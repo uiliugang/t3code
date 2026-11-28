@@ -1,3 +1,5 @@
+import { removeLocalStorageItem } from "../hooks/useLocalStorage";
+import { SIDEBAR_PREFERENCES_KEY } from "./sidebar/sidebarPreferences";
 import appCss from "../index.css?inline";
 import {
   scopedThreadKey,
@@ -61,6 +63,7 @@ vi.mock(import("../state/server"), async (original) => {
   const keybindings = compileResolvedKeybindingsConfig([
     { key: "mod+1", command: "thread.jump.1" },
     { key: "mod+2", command: "thread.jump.2" },
+    { key: "mod+3", command: "thread.jump.3" },
     { key: "mod+shift+[", command: "thread.previous" },
   ]);
   return { ...(await original()), primaryServerKeybindingsAtom: Atom.make(keybindings) };
@@ -204,66 +207,73 @@ describe("sidebar project folder new thread", () => {
 
 // regression: #38623 unsent drafts are listed above threads but mod+1..9 skipped them
 describe("sidebar numbered jumps", () => {
-  it("numbers the unsent draft at the top before the threads below it", async () => {
-    const initial = useComposerDraftStore.getState();
-    using stack = new DisposableStack();
-    stack.defer(() => useComposerDraftStore.setState(initial, true));
-    useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true);
-    const previousSettings = getClientSettings();
-    stack.defer(() => __setClientSettingsForTests(previousSettings));
-    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
-    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
-    const web = project("web");
-    vi.mocked(useProjects).mockReturnValue([web]);
-    const thread = threadShell(web.id, 0);
-    vi.mocked(useQuietThreadShells).mockReturnValue([thread]);
-    const threadRef = scopeThreadRef(thread.environmentId, thread.id);
-    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef });
-    vi.mocked(useHandleNewThread).mockReturnValue({
-      activeDraftThread: null,
-      activeThread: null,
-      defaultProjectRef: null,
-      defaultProjectFallbackReady: true,
-      handleNewThread: vi.fn(),
-      routeDraftId: null,
-      routeThreadRef: threadRef,
-    });
-    const draftId = DraftId.make("unsent-draft");
-    const drafts = useComposerDraftStore.getState();
-    drafts.setProjectDraftThreadId(scopeProjectRef(web.environmentId, web.id), draftId, {
-      threadId: ThreadId.make("unsent-draft-thread"),
-      createdAt: "2026-01-02T00:00:00.000Z",
-    });
-    drafts.setPrompt(draftId, "Unsent prompt");
+  it.each([false, true])(
+    "numbers drafts between pinned and active threads (pinned=%s)",
+    async (hasPinned) => {
+      const initial = useComposerDraftStore.getState();
+      using stack = new DisposableStack();
+      stack.defer(() => useComposerDraftStore.setState(initial, true));
+      useComposerDraftStore.setState(useComposerDraftStore.getInitialState(), true);
+      const previousSettings = getClientSettings();
+      stack.defer(() => __setClientSettingsForTests(previousSettings));
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+      using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+      const web = project("web");
+      vi.mocked(useProjects).mockReturnValue([web]);
+      const thread = threadShell(web.id, 0);
+      vi.mocked(useQuietThreadShells).mockReturnValue(
+        hasPinned
+          ? [{ ...threadShell(web.id, 1), pinnedAt: "2026-01-01T00:00:00.000Z" }, thread]
+          : [thread],
+      );
+      const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+      vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef });
+      vi.mocked(useHandleNewThread).mockReturnValue({
+        activeDraftThread: null,
+        activeThread: null,
+        defaultProjectRef: null,
+        defaultProjectFallbackReady: true,
+        handleNewThread: vi.fn(),
+        routeDraftId: null,
+        routeThreadRef: threadRef,
+      });
+      const draftId = DraftId.make("unsent-draft");
+      const drafts = useComposerDraftStore.getState();
+      drafts.setProjectDraftThreadId(scopeProjectRef(web.environmentId, web.id), draftId, {
+        threadId: ThreadId.make("unsent-draft-thread"),
+        createdAt: "2026-01-02T00:00:00.000Z",
+      });
+      drafts.setPrompt(draftId, "Unsent prompt");
 
-    await using screen = await render(
-      <SidebarProvider>
-        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
-      </SidebarProvider>,
-    );
-    const draftRow = screen.getByTestId("sidebar-draft-row");
-    await expect.element(draftRow).toBeInTheDocument();
-    await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
-    await userEvent.keyboard("{Control>}");
-    await expect.element(screen.getByText("Ctrl+1")).toBeVisible();
-    await expect.element(draftRow.getByText("Ctrl+1")).toBeVisible();
-    await expect.element(screen.getByText("Ctrl+2")).toBeVisible();
-    await userEvent.keyboard("{/Control}");
+      await using screen = await render(
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>,
+      );
+      const draftRow = screen.getByTestId("sidebar-draft-row");
+      await expect.element(draftRow).toBeInTheDocument();
+      await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
+      await userEvent.keyboard("{Control>}");
+      await expect.element(screen.getByText("Ctrl+1")).toBeVisible();
+      await expect.element(draftRow.getByText(hasPinned ? "Ctrl+2" : "Ctrl+1")).toBeVisible();
+      await expect.element(screen.getByText("Ctrl+2")).toBeVisible();
+      await userEvent.keyboard("{/Control}");
 
-    // Previous thread from the open thread steps up to the draft above it.
-    await userEvent.keyboard("{Control>}{Shift>}{BracketLeft}{/Shift}{/Control}");
-    await vi.waitFor(() =>
-      expect(screen.router!.state.location.pathname).toBe(`/draft/${draftId}`),
-    );
-    await userEvent.keyboard("{Control>}2{/Control}");
-    await vi.waitFor(() =>
-      expect(screen.router!.state.location.pathname).not.toBe(`/draft/${draftId}`),
-    );
-    await userEvent.keyboard("{Control>}1{/Control}");
-    await vi.waitFor(() =>
-      expect(screen.router!.state.location.pathname).toBe(`/draft/${draftId}`),
-    );
-  });
+      // Previous thread from the open thread steps up to the draft above it.
+      await userEvent.keyboard("{Control>}{Shift>}{BracketLeft}{/Shift}{/Control}");
+      await vi.waitFor(() =>
+        expect(screen.router!.state.location.pathname).toBe(`/draft/${draftId}`),
+      );
+      await userEvent.keyboard(hasPinned ? "{Control>}3{/Control}" : "{Control>}2{/Control}");
+      await vi.waitFor(() =>
+        expect(screen.router!.state.location.pathname).not.toBe(`/draft/${draftId}`),
+      );
+      await userEvent.keyboard(hasPinned ? "{Control>}2{/Control}" : "{Control>}1{/Control}");
+      await vi.waitFor(() =>
+        expect(screen.router!.state.location.pathname).toBe(`/draft/${draftId}`),
+      );
+    },
+  );
 });
 
 function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShell {
@@ -343,7 +353,7 @@ describe("sidebar render isolation", () => {
     const beforeHold = rowRenders();
     await userEvent.keyboard(`{${modifier}>}`);
     await act(() => vi.advanceTimersByTime(THREAD_JUMP_HINT_SHOW_DELAY_MS));
-    expect(jumpLabelsSince(beforeHold), "holding Mod showed no jump hints").toHaveLength(2);
+    expect(jumpLabelsSince(beforeHold), "holding Mod showed no jump hints").toHaveLength(3);
     const beforeRelease = rowRenders();
     await userEvent.keyboard(`{/${modifier}}`);
     expect(rowRenders()).toBeGreaterThan(beforeRelease);
@@ -588,8 +598,14 @@ describe("sidebar thread menu on a phone", () => {
 
 describe("sidebar selection menu", () => {
   it("counts only the selected threads Settle will settle", async () => {
+    using preferences = new DisposableStack();
+    removeLocalStorageItem(SIDEBAR_PREFERENCES_KEY);
+    preferences.defer(() => removeLocalStorageItem(SIDEBAR_PREFERENCES_KEY));
     const activeProject = project("active");
     const activeThread = threadShell(activeProject.id, 0);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([[activeProject.environmentId, makeServerConfig([])]]),
+    );
     const settledThread = makeThreadFixture({
       environmentId: activeProject.environmentId,
       projectId: activeProject.id,
@@ -623,6 +639,10 @@ describe("sidebar selection menu", () => {
         <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
       </SidebarProvider>,
     );
+    await expect.element(screen.getByText("Thread 1").first()).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Filter threads" }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Settled", exact: true }).click();
+    await userEvent.keyboard("{Escape}");
     await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
     const selection = useThreadSelectionStore.getState();
     selection.clearSelection();
@@ -640,6 +660,9 @@ describe("sidebar selection menu", () => {
 
 describe("sidebar settled pagination", () => {
   it("keeps the viewport in place when showing more settled threads", async () => {
+    using preferences = new DisposableStack();
+    removeLocalStorageItem(SIDEBAR_PREFERENCES_KEY);
+    preferences.defer(() => removeLocalStorageItem(SIDEBAR_PREFERENCES_KEY));
     using stack = new DisposableStack();
     const style = document.createElement("style");
     style.textContent = appCss;
@@ -705,6 +728,9 @@ describe("sidebar settled pagination", () => {
         <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
       </SidebarProvider>,
     );
+    await screen.getByRole("button", { name: "Filter threads" }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Settled", exact: true }).click();
+    await userEvent.keyboard("{Escape}");
     const shelf = screen.container.querySelector<HTMLElement>(
       '[data-sidebar-row="shelf:settled"]',
     )!;

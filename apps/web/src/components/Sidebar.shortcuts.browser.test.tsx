@@ -5,6 +5,8 @@ import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import "~/index.css";
+
 import { AppRoot } from "~/AppRoot";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
 import "~/components/ChatView";
@@ -51,6 +53,7 @@ it("leaves thread shortcuts and their hints to the preview when their rules excl
   using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
+    boringSidebarEnabled: false,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
   await page.viewport(1400, 900);
@@ -66,6 +69,7 @@ it("leaves thread shortcuts and their hints to the preview when their rules excl
 
   const previewChrome = document.createElement("div");
   previewChrome.dataset.previewPanelMode = "browser";
+  previewChrome.style.cssText = "position: fixed; top: 0; right: 0; z-index: 100";
   previewChrome.innerHTML = '<button type="button">Reload</button>';
   document.body.append(previewChrome);
   using _chrome = { [Symbol.dispose]: () => previewChrome.remove() };
