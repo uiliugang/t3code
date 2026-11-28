@@ -113,6 +113,79 @@ function Column({ supportsUltracode = true }: { supportsUltracode?: boolean }) {
   );
 }
 
+it("keeps all six Codex reasoning levels selectable in a narrow picker", async () => {
+  function CodexColumn() {
+    const [options, setOptions] = useState<ReadonlyArray<ProviderOptionSelection>>([]);
+    const traits: TraitsSelectionInput = {
+      provider: ProviderDriverKind.make("codex"),
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-6.2-astra",
+      models: [
+        {
+          slug: "gpt-6.2-astra",
+          name: "GPT-6.2-Astra",
+          isCustom: false,
+          capabilities: createModelCapabilities({
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                label: "Reasoning",
+                type: "select",
+                currentValue: "xhigh",
+                options: [
+                  { id: "low", label: "Low" },
+                  { id: "medium", label: "Medium" },
+                  { id: "high", label: "High" },
+                  { id: "xhigh", label: "Extra High" },
+                  { id: "max", label: "Max" },
+                  { id: "ultra", label: "Ultra" },
+                ],
+              },
+            ],
+          }),
+        },
+      ],
+      modelOptions: options,
+      onModelOptionsChange: (next) => setOptions(next ?? []),
+    };
+    return (
+      <div className="w-80">
+        <ComposerEffortColumn traits={traits} />
+        <p role="status" data-options={JSON.stringify(options)}>
+          {describeComposerEffort(traits, "label", "sm").suffix}
+        </p>
+      </div>
+    );
+  }
+
+  await using screen = await render(<CodexColumn />, { router: false }); // no routes involved
+  const group = screen.getByRole("radiogroup", { name: "Reasoning" });
+  const status = screen.getByRole("status");
+  await expect.element(group.getByRole("radio")).toHaveLength(6);
+  await expect.element(screen.getByRole("radio", { name: "xhigh", exact: true })).toBeChecked();
+  await expect.element(status).toHaveTextContent("xhigh");
+
+  const box = group.element().getBoundingClientRect();
+  for (const choice of group.element().querySelectorAll<HTMLElement>('[role="radio"]')) {
+    const rect = choice.getBoundingClientRect();
+    expect(rect.left).toBeGreaterThanOrEqual(box.left);
+    expect(rect.right).toBeLessThanOrEqual(box.right);
+    expect(choice.scrollWidth).toBeLessThanOrEqual(choice.clientWidth);
+  }
+
+  await screen.getByRole("radio", { name: "xhigh", exact: true }).click();
+  await userEvent.keyboard("{End}{Enter}");
+  await expect.element(screen.getByRole("radio", { name: "Ultra", exact: true })).toBeChecked();
+  await expect.element(status).toHaveTextContent("Ultra");
+  expect(JSON.parse(status.element().getAttribute("data-options")!)).toEqual([
+    { id: "reasoningEffort", value: "ultra" },
+  ]);
+  await screen.getByRole("radio", { name: "xhigh", exact: true }).click();
+  expect(JSON.parse(status.element().getAttribute("data-options")!)).toEqual([
+    { id: "reasoningEffort", value: "xhigh" },
+  ]);
+});
+
 it("keeps reasoning choices separate from mode and mutually exclusive speed options", async () => {
   await using screen = await render(<Column />, { router: false }); // no routes involved
   const status = screen.getByRole("status");

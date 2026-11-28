@@ -39,6 +39,10 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 type SelectDescriptor = Extract<ProviderOptionDescriptor, { type: "select" }>;
 type BooleanDescriptor = Extract<ProviderOptionDescriptor, { type: "boolean" }>;
 
+function compactEffortLabel(label: string) {
+  return label.replaceAll("Extra High", "xhigh");
+}
+
 /** Service tiers and Claude's speed options sit in the footer. */
 function splitSpeed(
   selects: ReadonlyArray<SelectDescriptor>,
@@ -148,9 +152,9 @@ export function describeComposerEffort(
       traits.reportedModelSelection,
     );
   if (!word && !glyph && !fast && !display.ultracode && !contextWindow)
-    return { suffix: null, detail: display.label };
+    return { suffix: null, detail: compactEffortLabel(display.label) };
   return {
-    detail: display.label,
+    detail: compactEffortLabel(display.label),
     suffix: (
       <span
         className={cn(
@@ -161,7 +165,7 @@ export function describeComposerEffort(
       >
         {word ? (
           <span data-composer-control-label className="max-w-24 truncate">
-            {word}
+            {compactEffortLabel(word)}
           </span>
         ) : glyph ? (
           <EffortGlyph count={glyph.count} filled={glyph.filled} size={size} />
@@ -268,7 +272,10 @@ function EffortSegments(props: {
           { id: "off", label: t("Off") },
           { id: "on", label: t("On") },
         ]
-      : selectableProviderOptionChoices(control.descriptor);
+      : selectableProviderOptionChoices(control.descriptor).map((choice) => ({
+          ...choice,
+          label: compactEffortLabel(choice.label),
+        }));
   const value =
     control.kind === "boolean"
       ? control.descriptor.currentValue === true
