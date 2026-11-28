@@ -15,7 +15,7 @@ import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
-import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { __setClientSettingsForTests, updateClientSettings } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import {
   CLAUDE_PROVIDER,
@@ -155,6 +155,20 @@ it("drops the compaction offer on a cold Claude thread while /clear is armed", a
   await expect
     .element(page.getByRole("button", { name: /tokens of history before sending/ }))
     .not.toBeInTheDocument();
+
+  const meter = page.getByRole("button", { name: "Context window 25% used" });
+  await expect.element(meter).toBeVisible();
+  await meter.click();
+  await expect
+    .element(page.getByRole("progressbar", { name: "Context window usage" }))
+    .toHaveAttribute("aria-valuenow", "25");
+  await expect.element(page.getByRole("button", { name: "Compact context" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+
+  await act(() => updateClientSettings({ contextWindowMeterEnabled: false }));
+  await expect.element(meter).not.toBeInTheDocument();
+  await act(() => updateClientSettings({ contextWindowMeterEnabled: true }));
+  await expect.element(meter).toBeVisible();
 
   const editor = page.getByTestId("composer-editor");
   await userEvent.click(editor);
