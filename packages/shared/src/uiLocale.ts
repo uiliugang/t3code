@@ -3446,8 +3446,6 @@ const zhCN: Readonly<Record<string, string>> = {
   Implement: "实施",
   "Implement in a new thread": "在新会话中实施",
   Compact: "压缩",
-  "Click to compact first": "点击以先压缩上下文",
-  "Click to keep full history": "点击以保留完整历史",
   Unavailable: "不可用",
   "Open command palette": "打开命令面板",
   "Search models...": "搜索模型…",
