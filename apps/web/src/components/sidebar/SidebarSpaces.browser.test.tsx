@@ -4,7 +4,7 @@ import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
 import appCss from "../../index.css?inline";
 import { SidebarProvider } from "../ui/sidebar";
@@ -148,8 +148,37 @@ it("keeps the active Space visible and overflow choices reachable by keyboard in
   const selected = screen.getByRole("button", { name: "Space 7", exact: true });
   await expect.element(selected).toHaveAttribute("aria-pressed", "true");
   await selected.click();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(current).toHaveAttribute("aria-pressed", "true");
+  await expect.element(current).toHaveFocus();
   await userEvent.tab();
   await expect.element(more).toHaveFocus();
   await userEvent.keyboard("{Enter}");
   await expect.element(page.getByRole("menuitem", { name: "Space 8", exact: true })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  const rail = screen.getByRole("group", { name: "Spaces", exact: true }).element();
+  const wheel = () => {
+    const event = new WheelEvent("wheel", { deltaX: -80, bubbles: true });
+    Object.defineProperty(event, "timeStamp", { value: 1000 });
+    return event;
+  };
+  await act(() => {
+    rail.dispatchEvent(wheel());
+  });
+  await expect.element(selected).toHaveAttribute("aria-pressed", "true");
+  await act(() => {
+    rail.dispatchEvent(wheel());
+  });
+  await expect.element(selected).toHaveAttribute("aria-pressed", "true");
+  const start = new Touch({ identifier: 1, target: rail, clientX: 160, clientY: 20 });
+  const end = new Touch({ identifier: 1, target: rail, clientX: 60, clientY: 22 });
+  await act(() => {
+    rail.dispatchEvent(new TouchEvent("touchstart", { touches: [start], bubbles: true }));
+    rail.dispatchEvent(new TouchEvent("touchend", { changedTouches: [end], bubbles: true }));
+  });
+  await expect.element(current).toHaveAttribute("aria-pressed", "true");
+  const bounds = current.element().getBoundingClientRect();
+  const viewport = rail.getBoundingClientRect();
+  expect(bounds.left).toBeGreaterThanOrEqual(viewport.left);
+  expect(bounds.right).toBeLessThanOrEqual(viewport.right + 1);
 });

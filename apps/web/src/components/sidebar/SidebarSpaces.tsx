@@ -17,7 +17,7 @@ import {
   PlusIcon,
   TrashIcon,
 } from "lucide-react";
-import { type CSSProperties, useId, useState } from "react";
+import { type CSSProperties, useId, useRef, useState } from "react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { pressLightProps } from "../../lib/pressLight";
@@ -55,8 +55,6 @@ import {
 } from "./sidebarSpaceSession";
 
 const RETURNS = "t3code:sidebar:space-return";
-/* More dots than this read as confetti, so the rest sit behind an overflow menu. */
-const RAIL_DOTS = 3;
 const ReturnRefs = Schema.fromJsonString(Schema.Record(Schema.String, ScopedThreadRef));
 const decodeReturns = Schema.decodeUnknownOption(ReturnRefs);
 const encodeReturns = Schema.encodeSync(ReturnRefs);
@@ -134,7 +132,6 @@ export function useSidebarSpaces() {
 
 export type SpaceProjectOption = { readonly ref: ScopedProjectRef; readonly label: string };
 
-/** The Space pill under the title bar: identity of the current scope and the switcher for all of them. */
 export function SidebarSpacePicker({
   spaces,
   active,
@@ -154,7 +151,7 @@ export function SidebarSpacePicker({
       <MenuTrigger
         render={
           <Button
-            variant={active === null ? "ghost" : "tile"}
+            variant="ghost"
             size="pill"
             aria-label={t("Switch Space")}
             {...pressLightProps}
@@ -165,12 +162,7 @@ export function SidebarSpacePicker({
             ) : (
               <SpaceAvatar space={active} />
             )}
-            <span className="truncate">{active?.name ?? t("All projects")}</span>
-            {active === null ? null : (
-              <span aria-hidden className="text-2xs font-medium text-muted-foreground tabular-nums">
-                {active.projectRefs.length}
-              </span>
-            )}
+            <span className="truncate">{active?.name ?? t("Workbench")}</span>
             <ChevronsUpDownIcon aria-hidden className="ml-auto text-muted-foreground" />
           </Button>
         }
@@ -225,22 +217,76 @@ export function SidebarSpaceFooter({
   readonly onCreate: () => void;
 }) {
   const t = useUiTranslation();
-  const firstSpaces = spaces.slice(0, RAIL_DOTS);
-  const visibleSpaces =
-    active && !firstSpaces.some((space) => space.id === active.id)
-      ? [...firstSpaces.slice(0, RAIL_DOTS - 1), active]
-      : firstSpaces;
-  const otherSpaces = spaces.filter((space) => !visibleSpaces.some(({ id }) => id === space.id));
+  const touchStart = useRef<{ x: number; y: number } | null>(null);
+  const wheelGesture = useRef({ time: 0, delta: 0, handled: false });
+  const currentIndex =
+    active === null ? 0 : spaces.findIndex((space) => space.id === active.id) + 1;
+  const selectIndex = (index: number) =>
+    onSelect(spaces[Math.max(0, Math.min(index, spaces.length)) - 1] ?? null);
+  const step = (direction: number) => selectIndex(currentIndex + direction);
   return (
     <div className="flex min-w-0 items-center gap-1.5">
-      <div role="group" aria-label={t("Spaces")} className="flex min-w-0 flex-1 items-center gap-1">
+      <div
+        role="group"
+        aria-label={t("Spaces")}
+        className="flex min-w-0 flex-1 touch-pan-y items-center gap-1 overflow-x-auto overscroll-x-contain scrollbar-none"
+        onTouchStart={(event) => {
+          const touch = event.touches[0];
+          touchStart.current = touch ? { x: touch.clientX, y: touch.clientY } : null;
+        }}
+        onTouchEnd={(event) => {
+          const start = touchStart.current;
+          const end = event.changedTouches[0];
+          touchStart.current = null;
+          if (!start || !end) return;
+          const dx = end.clientX - start.x;
+          const dy = end.clientY - start.y;
+          if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) step(dx < 0 ? 1 : -1);
+        }}
+        onTouchCancel={() => {
+          touchStart.current = null;
+        }}
+        onWheel={(event) => {
+          if (Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
+          const gesture = wheelGesture.current;
+          if (event.timeStamp - gesture.time > 200) {
+            gesture.delta = 0;
+            gesture.handled = false;
+          }
+          gesture.time = event.timeStamp;
+          gesture.delta += event.deltaX;
+          if (!gesture.handled && Math.abs(gesture.delta) > 40) {
+            gesture.handled = true;
+            step(gesture.delta > 0 ? 1 : -1);
+          }
+        }}
+        onKeyDown={(event) => {
+          if (
+            event.key === "ArrowRight" ||
+            event.key === "ArrowLeft" ||
+            event.key === "Home" ||
+            event.key === "End"
+          ) {
+            event.preventDefault();
+            const index =
+              event.key === "Home"
+                ? 0
+                : event.key === "End"
+                  ? spaces.length
+                  : currentIndex + (event.key === "ArrowRight" ? 1 : -1);
+            selectIndex(index);
+            const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>("button");
+            buttons[Math.max(0, Math.min(index, spaces.length))]?.focus();
+          }
+        }}
+      >
         <RailDot
           label={t("All projects")}
           active={active === null}
           style={{ "--space-rgb": "138, 145, 160" } as CSSProperties}
           onClick={() => onSelect(null)}
         />
-        {visibleSpaces.map((space) => (
+        {spaces.map((space) => (
           <RailDot
             key={space.id}
             label={space.name}
@@ -249,24 +295,25 @@ export function SidebarSpaceFooter({
             onClick={() => onSelect(space)}
           />
         ))}
-        {otherSpaces.length > 0 ? (
-          <Menu>
-            <MenuTrigger
-              render={<Button variant="ghost" size="icon-sm" aria-label={t("More Spaces")} />}
-            >
-              <EllipsisIcon />
-            </MenuTrigger>
-            <MenuPopup side="top" align="start">
-              {otherSpaces.map((space) => (
-                <MenuItem key={space.id} style={spaceStyle(space)} onClick={() => onSelect(space)}>
-                  <SpaceAvatar space={space} className="size-5 rounded-md text-3xs" />
-                  {space.name}
-                </MenuItem>
-              ))}
-            </MenuPopup>
-          </Menu>
-        ) : null}
       </div>
+      {spaces.length > 3 ? (
+        <Menu>
+          <MenuTrigger
+            render={<Button variant="ghost" size="icon-sm" aria-label={t("More Spaces")} />}
+          >
+            <EllipsisIcon />
+          </MenuTrigger>
+          <MenuPopup side="top" align="start">
+            {spaces.map((space) => (
+              <MenuItem key={space.id} onClick={() => onSelect(space)}>
+                <SpaceAvatar space={space} className="size-5" />
+                <span className="min-w-0 flex-1 truncate">{space.name}</span>
+                {active?.id === space.id ? <CheckIcon /> : null}
+              </MenuItem>
+            ))}
+          </MenuPopup>
+        </Menu>
+      ) : null}
       <Tooltip>
         <TooltipTrigger
           render={
@@ -306,6 +353,9 @@ function RailDot({
             type="button"
             aria-label={label}
             aria-pressed={active}
+            ref={(node) => {
+              if (active) node?.scrollIntoView({ block: "nearest", inline: "nearest" });
+            }}
             onClick={onClick}
             style={style}
             className="group/dot grid size-8 shrink-0 cursor-pointer place-items-center rounded-lg outline-hidden hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-pressed:bg-sidebar-row-selected"

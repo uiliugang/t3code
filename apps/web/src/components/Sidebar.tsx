@@ -290,7 +290,8 @@ import { SidebarContent, SidebarGroup, useSidebar } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { TooltipScrollDismissArea } from "./ui/tooltip";
-import { SidebarHumanActionInbox } from "./sidebar/SidebarHumanActionInbox";
+import { SidebarArchivedThreads } from "./sidebar/SidebarArchivedThreads";
+import { useSidebarPreferences } from "./sidebar/sidebarPreferences";
 import { SidebarNotice } from "./sidebar/SidebarNotice";
 import {
   composerDraftHasUserContent,
@@ -464,6 +465,7 @@ function routeThreadOnly(
 
 // Separate hooks cache maps independently of later Sidebar hooks and preserve dnd-kit inputs.
 function useSidebarThreads(input: {
+  readonly showSettled: boolean;
   readonly projectScopeKey: string | null;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   readonly serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>;
@@ -548,7 +550,7 @@ function useSidebarThreads(input: {
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: olderSettledScopes([...serverConfigs.keys()], scopedProjectKeys),
-    expanded: settledShelfExpanded,
+    expanded: input.showSettled && settledShelfExpanded,
     visibleCount: settledVisibleCount,
   });
   const listedSettledThreads = settledThreads.filter(olderSettledShelf.isListed);
@@ -568,9 +570,11 @@ function useSidebarThreads(input: {
     }
     return visible.length === settledThreads.length ? settledThreads : visible;
   })();
-  const renderedSettledThreads = settledShelfExpanded
-    ? visibleSettledThreads
-    : routeThreadOnly(visibleSettledThreads, shelfRouteThreadKey);
+  const renderedSettledThreads = !input.showSettled
+    ? EMPTY_THREADS
+    : settledShelfExpanded
+      ? visibleSettledThreads
+      : routeThreadOnly(visibleSettledThreads, shelfRouteThreadKey);
   const visibleSnoozedThreads = snoozedShelfExpanded
     ? snoozedThreads
     : routeThreadOnly(snoozedThreads, shelfRouteThreadKey);
@@ -632,7 +636,7 @@ function useSidebarThreads(input: {
       ...activeThreads,
       ...workingThreads,
       ...snoozedThreads,
-      ...settledThreads,
+      ...(input.showSettled ? settledThreads : []),
     ],
     settledVisibleCount,
     settledCount,
@@ -645,6 +649,7 @@ function useSidebarThreads(input: {
       })),
     settledShelfExpanded,
     toggleSettledShelf: () => setSettledShelfExpanded((value) => !value),
+    expandSettledShelf: () => setSettledShelfExpanded(true),
     snoozedShelfExpanded,
     toggleSnoozedShelf: () => setSnoozedShelfExpanded((value) => !value),
     workingShelfExpanded,
@@ -1057,6 +1062,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       );
     },
   });
+  const [sidebarPreferences, setSidebarPreferences] = useSidebarPreferences();
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
   const newThreadContext = useHandleNewThread();
@@ -1498,6 +1504,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     showMoreSettled,
     settledShelfExpanded,
     toggleSettledShelf,
+    expandSettledShelf,
     snoozedShelfExpanded,
     toggleSnoozedShelf,
     workingShelfExpanded,
@@ -1518,6 +1525,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     pinnedKeysById,
     activeKeysById,
   } = useSidebarThreads({
+    showSettled: sidebarPreferences.settled,
     projectScopeKey,
     scopedProjectKeys,
     serverConfigs,
@@ -1621,11 +1629,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeDraftIdForRows,
     draftTerminalLabels,
   );
-  // Draft rows sit above the threads, so jumps and traversal reach them first.
-  // Search hides them, so they drop out while it is open.
+  // Match the rendered order: pinned threads, drafts, then the remaining shelves.
+  // Search hides drafts, so they drop out while it is open.
   const listedDraftIds = isSearchingThreads ? EMPTY_DRAFT_IDS : draftIds;
   const draftIdByRowKey = new Map<string, DraftId>(listedDraftIds.map((id) => [`draft:${id}`, id]));
-  const orderedRowKeys = [...draftIdByRowKey.keys(), ...orderedThreadKeys];
+  const orderedRowKeys = [
+    ...pinnedKeys,
+    ...draftIdByRowKey.keys(),
+    ...orderedThreadKeys.slice(pinnedKeys.length),
+  ];
   const routeDraftRowKey = `draft:${routeDraftIdForRows}`;
   const routeRowKey = draftIdByRowKey.has(routeDraftRowKey) ? routeDraftRowKey : routeRowThreadKey;
 
@@ -3371,7 +3383,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
   const switchSpace = (space: SidebarSpace | null) => {
     const nextId = space?.id ?? null;
-    if (nextId === activeSpaceId) return;
+    if (nextId === activeSpaceId) {
+      goToSpace(space);
+      return;
+    }
     spaces.select(nextId);
     if (space === null) setPersistedProjectScopeKeys([]);
     clearSelection();
@@ -3394,23 +3409,33 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   return (
     <SidebarFolderDrop>
-      <SidebarChromeHeader isElectron={isElectron} isInSpace={isCustomSpace} />
-      <div className="px-2">
-        <SidebarSpacePicker
-          spaces={spaces.spaces}
-          active={spaces.active}
-          onSelect={switchSpace}
-          onEdit={() => setSpaceEditor({ editing: spaces.active })}
-          onCreate={() => setSpaceEditor({ editing: null })}
-        />
-      </div>
+      <SidebarChromeHeader
+        isElectron={isElectron}
+        workspace={
+          <SidebarSpacePicker
+            spaces={spaces.spaces}
+            active={spaces.active}
+            onSelect={switchSpace}
+            onEdit={() => setSpaceEditor({ editing: spaces.active })}
+            onCreate={() => setSpaceEditor({ editing: null })}
+          />
+        }
+      />
       <SidebarContent
         ref={sidebarContentRef}
         className="min-h-full"
         fixedHeader={
           <SidebarGroup className="z-[1]">
-            <SidebarHumanActionInbox />
             <SidebarThreadHeader
+              showSettled={sidebarPreferences.settled}
+              showArchived={sidebarPreferences.archived}
+              onShowSettledChange={(settled) => {
+                setSidebarPreferences((current) => ({ ...current, settled }));
+                if (settled) expandSettledShelf();
+              }}
+              onShowArchivedChange={(archived) =>
+                setSidebarPreferences((current) => ({ ...current, archived }))
+              }
               hasProjects={!isCustomSpace && projectGroups.length > 0}
               projectScope={
                 <Combobox
@@ -3771,7 +3796,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   ? t("Searching thread messages…")
                   : threadSearch.failed
                     ? t("Couldn't search thread messages")
-                    : t("No threads found")}
+                    : t(
+                        sidebarPreferences.archived
+                          ? "No matching unarchived threads"
+                          : "No threads found",
+                      )}
               </p>
             )
           ) : null}
@@ -3854,7 +3883,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             workingThreads.length +
             snoozedThreads.length ===
             0 &&
-          (settledCount === 0 || scopedProjectGroups.length > 0) ? (
+          (settledCount === 0 || !sidebarPreferences.settled || scopedProjectGroups.length > 0) ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
               {projects.length === 0 ? (
                 <>
@@ -3895,7 +3924,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   </button>
                 </>
               ) : (
-                t("No threads yet")
+                t(settledCount > 0 ? "No active threads found." : "No threads yet")
               )}
             </div>
           ) : null}
@@ -4035,7 +4064,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       );
                     };
                     const from = isContextDrag ? null : (dragState?.activeSection ?? null);
-                    const items: ReactNode[] = [
+                    const items: ReactNode[] = [];
+                    const pinnedItems: ReactNode[] = [];
+                    const draftBlock = (
                       <SidebarDraftBlock
                         key="draft-sessions"
                         draftIds={draftIds}
@@ -4047,13 +4078,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         routeDraftId={routeDraftIdForRows}
                         onNavigateToDraft={navigateToDraft}
                         onDraftContextMenu={handleDraftContextMenu}
-                      />,
-                    ];
+                      />
+                    );
+                    if (sidebarListItems.length === 0) items.push(draftBlock);
                     for (const item of sidebarListItems) {
                       if (item.kind === "thread") {
                         // Folders draw active rows in their own place below.
                         if (projectFolders !== null && item.section === "active") continue;
-                        items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
+                        (item.section === "pinned" ? pinnedItems : items).push(
+                          renderThreadRow(threadByKey.get(item.key)!, item.section),
+                        );
                         continue;
                       }
                       if (projectFolders !== null && item.marker === "active-placeholder") {
@@ -4108,7 +4142,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       }
                       switch (item.marker) {
                         case "pinned-header":
-                          items.push(
+                          pinnedItems.push(
                             <SidebarDragBoundary
                               key="pinned-header"
                               marker="pinned-header"
@@ -4119,6 +4153,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           );
                           break;
                         case "pinned-divider":
+                          items.push(
+                            pinnedThreads.length > 0 ? (
+                              <li
+                                key="pinned-threads"
+                                data-sidebar-pinned
+                                role="presentation"
+                                className={cn(
+                                  "rounded-lg bg-sidebar",
+                                  from === null && "sticky top-0 z-10 max-h-60 overflow-y-auto",
+                                )}
+                              >
+                                <ul role="presentation">{pinnedItems.slice()}</ul>
+                              </li>
+                            ) : (
+                              pinnedItems.slice()
+                            ),
+                          );
+                          items.push(draftBlock);
                           items.push(
                             <SidebarDragBoundary
                               key="pinned-divider"
@@ -4178,6 +4230,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           );
                           break;
                         case "settled-header":
+                          if (!sidebarPreferences.settled && from === null) break;
                           items.push(
                             <SidebarSectionHeader
                               key="settled-shelf-header"
@@ -4197,6 +4250,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           );
                           break;
                         case "settled-placeholder":
+                          if (!sidebarPreferences.settled && from === null) break;
                           items.push(
                             <SidebarSectionPlaceholder
                               key="settled-placeholder"
@@ -4218,7 +4272,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     }
                     return items;
                   })()}
-                  {settledShelfExpanded && hiddenSettledCount > 0 ? (
+                  {sidebarPreferences.settled && settledShelfExpanded && hiddenSettledCount > 0 ? (
                     <li className="list-none">
                       <button
                         type="button"
@@ -4250,6 +4304,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 </ul>
               </SortableContext>
             </DndContext>
+          ) : null}
+          {sidebarPreferences.archived ? (
+            <SidebarArchivedThreads projectKeys={scopedProjectKeys} query={threadSearchQuery} />
           ) : null}
         </SidebarGroup>
       </SidebarContent>

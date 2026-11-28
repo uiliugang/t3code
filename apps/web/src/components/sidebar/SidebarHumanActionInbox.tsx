@@ -22,7 +22,8 @@ import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/sess
 import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle, DialogTrigger } from "../ui/dialog";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "../ui/sidebar";
+import { SidebarMenuButton, SidebarMenuItem, useSidebar } from "../ui/sidebar";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 
@@ -105,14 +106,21 @@ function InboxRow({
   );
 }
 
-export function SidebarHumanActionInbox() {
+export function SidebarHumanActionInbox({
+  pinned,
+  open,
+  onOpenChange: setOpen,
+}: {
+  readonly pinned: boolean;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}) {
   const t = useUiTranslation();
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebar();
   const { environments } = useEnvironments();
   const canRead = useEnvironmentsWithScope(environments, AuthOrchestrationReadScope);
   const canOperate = useEnvironmentsWithScope(environments, AuthOrchestrationOperateScope);
-  const [open, setOpen] = useState(false);
   const navigated = useRef(false);
   const checking = useRef<AbortController | null>(null);
   const [checkingKey, setCheckingKey] = useState<string | null>(null);
@@ -213,35 +221,37 @@ export function SidebarHumanActionInbox() {
         setOpen(next);
       }}
     >
-      <SidebarMenu className="mb-1">
-        <SidebarMenuItem>
-          <DialogTrigger render={<SidebarMenuButton />}>
-            <span className="relative">
-              <InboxIcon aria-hidden />
-              {counts.all > 0 ? (
-                <span
-                  aria-hidden
-                  className="absolute -top-0.5 -right-1 size-1.5 rounded-full bg-warning-foreground motion-reduce:animate-none"
-                />
-              ) : null}
-            </span>
-            <span>{t("Waiting for me")}</span>
+      {pinned ? (
+        <SidebarMenuItem className="shrink-0">
+          <SharedTooltipTrigger
+            label={t("Waiting for me")}
+            render={
+              <DialogTrigger
+                render={
+                  <SidebarMenuButton
+                    size="icon"
+                    aria-label={
+                      counts.all > 0
+                        ? `${t("Waiting for me")} · ${counts.all}`
+                        : t("Waiting for me")
+                    }
+                  />
+                }
+              />
+            }
+          >
+            <InboxIcon aria-hidden />
             {counts.all > 0 ? (
               <span
-                key={counts.all}
-                aria-label={
-                  counts.all === 1
-                    ? t("{count} request waiting", { count: 1 })
-                    : t("{count} requests waiting", { count: counts.all })
-                }
-                className="ml-auto inline-flex h-5 min-w-5 animate-(--animate-space-pop) items-center justify-center rounded-full bg-warning/15 px-1 text-2xs leading-none font-bold text-warning-foreground motion-reduce:animate-none"
+                aria-hidden
+                className="absolute top-0 right-0 grid min-w-3.5 rounded-full bg-warning-surface px-0.5 text-3xs font-semibold text-warning-foreground"
               >
                 {counts.all}
               </span>
             ) : null}
-          </DialogTrigger>
+          </SharedTooltipTrigger>
         </SidebarMenuItem>
-      </SidebarMenu>
+      ) : null}
       <DialogPopup
         className="flex max-h-[min(36rem,85vh)] flex-col sm:max-w-md"
         finalFocus={() => !navigated.current}
