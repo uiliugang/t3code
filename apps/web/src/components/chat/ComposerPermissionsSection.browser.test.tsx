@@ -122,7 +122,6 @@ function PickerWithPermissions() {
         <PopoverTrigger>Model</PopoverTrigger>
         <PopoverPopup {...composerMenuProps}>
           <ComposerPickerFooter
-            usage={null}
             traits={null}
             runtimeMode={mode}
             runtimeModeOptions={options}
