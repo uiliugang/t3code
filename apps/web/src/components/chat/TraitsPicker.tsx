@@ -142,6 +142,17 @@ export function useTraitsSelection({
         : (getDescriptorStringValue(descriptor, modelSelection, reportedModelSelection) ?? ""),
     currentLabel: (descriptor: ProviderOptionDescriptor) =>
       getProviderOptionCurrentLabel(descriptor, modelSelection, reportedModelSelection),
+    changeOptions: (updates: ProviderOptions) => {
+      updateModelOptions(
+        buildProviderOptionSelectionsFromDescriptors(
+          updates.reduce(
+            (descriptors, update) =>
+              replaceDescriptorCurrentValue(descriptors, update.id, update.value),
+            selected.descriptors,
+          ),
+        ),
+      );
+    },
     changeSelect: (
       descriptor: Extract<ProviderOptionDescriptor, { type: "select" }>,
       value: string,

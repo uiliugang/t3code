@@ -228,15 +228,14 @@ export function ComposerControlsBar(props: {
         pickerOwnsModeShortcut ? "composer.effort composer.mode" : "composer.effort"
       }
       effortColumn={<ComposerEffortColumn traits={traitsInput} />}
-      renderFooter={(usage) => (
+      footer={
         <ComposerPickerFooter
-          usage={usage}
           traits={traitsInput}
           runtimeMode={compatibleRuntimeMode}
           runtimeModeOptions={props.readOnlySideChat ? [] : compatibleRuntimeModeOptions}
           onRuntimeModeChange={handleRuntimeModeChange}
         />
-      )}
+      }
       terminalOpen={terminalOpen}
       open={modelPickerOpen}
       instanceIndicatorBackground={

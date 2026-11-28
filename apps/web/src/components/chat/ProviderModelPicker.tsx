@@ -87,8 +87,10 @@ function lockBackgroundScroll(popup: HTMLElement | null) {
   };
 }
 
-/** What a docked effort column needs from its picker: the model it serves. */
-export const DockedPickerContext = createContext<{ modelLabel: string }>({ modelLabel: "" });
+export const DockedPickerContext = createContext<{ modelLabel: string; usage: ReactNode }>({
+  modelLabel: "",
+  usage: null,
+});
 
 export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   environmentId: EnvironmentId | null;
@@ -129,14 +131,11 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
    * stays open until Escape or an outside press, and picking a model moves focus to its levels.
    */
   effortColumn?: ReactNode;
-  renderFooter?: (usage: ReactNode) => ReactNode;
+  footer?: ReactNode;
 }) {
   const t = useUiTranslation();
   const composerFloatingLayerProps = useComposerMenuProps();
   const [uncontrolledIsMenuOpen, setUncontrolledIsMenuOpen] = useState(false);
-  const [browsedInstanceId, setBrowsedInstanceId] = useState<
-    ProviderInstanceId | "favorites" | null
-  >(null);
   const isMenuOpen = props.open ?? uncontrolledIsMenuOpen;
   const registry = useContext(RegistryContext);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
@@ -192,7 +191,6 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     activeEntry !== null && shouldShowInstanceBadge(activeEntry, props.instanceEntries);
 
   const setIsMenuOpen = (open: boolean) => {
-    if (!open) setBrowsedInstanceId(null);
     props.onOpenChange?.(open);
     if (props.open === undefined) {
       setUncontrolledIsMenuOpen(open);
@@ -231,7 +229,6 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
 
   const handleInstanceModelChange = (instanceId: ProviderInstanceId, model: string) => {
     if (props.disabled) return;
-    setBrowsedInstanceId(instanceId);
     props.onInstanceModelChange(instanceId, model);
     if (!docked) {
       setIsMenuOpen(false);
@@ -327,7 +324,6 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           : (props.getModelDisabledReason?.(instanceId, model) ?? null)
       }
       onInstanceModelChange={handleInstanceModelChange}
-      onBrowseInstanceChange={setBrowsedInstanceId}
       {...(docked
         ? {
             docked,
@@ -483,7 +479,12 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         touchBackdrop
       >
         {props.effortColumn ? (
-          <DockedPickerContext value={{ modelLabel: triggerTitle }}>
+          <DockedPickerContext
+            value={{
+              modelLabel: triggerTitle,
+              usage: <ProviderWeeklyUsage providers={activeEntry ? [activeEntry] : []} />,
+            }}
+          >
             <div className="flex max-h-(--available-height) flex-col sm:w-120">
               {/* The list gives up height first, so a model with more options never pushes the
                   settings or the footer out of a short window. */}
@@ -501,17 +502,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               >
                 {props.effortColumn}
               </div>
-              {props.renderFooter?.(
-                <ProviderWeeklyUsage
-                  providers={props.instanceEntries.filter(
-                    (entry) =>
-                      entry.instanceId ===
-                      (browsedInstanceId === "favorites" || browsedInstanceId === null
-                        ? activeInstanceId
-                        : browsedInstanceId),
-                  )}
-                />,
-              )}
+              {props.footer}
             </div>
           </DockedPickerContext>
         ) : (
