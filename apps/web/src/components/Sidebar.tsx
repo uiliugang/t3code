@@ -267,13 +267,6 @@ import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { canOpenThreadHandoff, openThreadHandoff } from "./chat/ThreadHandoffDialog";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
-import {
-  prepareProjectNotesSelection,
-  localNotesEnvironment,
-  ProjectNotesDialog,
-  type ProjectNotesSelection,
-} from "./projectNotes/ProjectNotesDialog";
-import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { Button } from "./ui/button";
 import { isProjectPinShortcut, ProjectPinButton } from "./ProjectPinButton";
 import {
@@ -1402,22 +1395,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const target = entry?.targetProject ?? group;
     void handleNewThread(scopeProjectRef(target.environmentId, target.id));
   });
-  const [notesProject, setNotesProject] = useState<ProjectNotesSelection | null>(null);
-  const notesOpenAttempt = useRef(0);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- native Notes authority is independent of the environment WebSocket
-  useEffect(() => {
-    const unsubscribe = window.desktopBridge?.onProjectNotesRevoked?.(() => {
-      notesOpenAttempt.current += 1;
-      setNotesProject(null);
-    });
-    return () => {
-      notesOpenAttempt.current += 1;
-      unsubscribe?.();
-    };
-  }, []);
-  const notesPrimaryEnvironment = useAtomValue(primaryEnvironmentIdAtom);
-  if (notesProject !== null && notesProject.environmentId !== notesPrimaryEnvironment)
-    setNotesProject(null);
   const handleProjectFolderContextMenu = useStableCallback(
     (
       group: SidebarProjectSnapshot,
@@ -1427,10 +1404,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const api = readLocalApi();
       if (!api) return;
       void (async () => {
-        const canOpenNotes =
-          window.desktopBridge?.onProjectNotesRevoked !== undefined &&
-          appAtomRegistry.get(primaryEnvironmentIdAtom) === group.environmentId &&
-          (await localNotesEnvironment()) === group.environmentId;
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             [
@@ -1444,7 +1417,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   ]
                 : []),
               { id: "project-settings", label: gt("Project settings"), icon: "settings" },
-              ...(canOpenNotes ? [{ id: "project-notes", label: t("Project notes") }] : []),
             ],
             position,
             source,
@@ -1464,22 +1436,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "project-settings":
             openProjectSettings(group);
-            return;
-          case "project-notes":
-            if (canOpenNotes) {
-              const attempt = ++notesOpenAttempt.current;
-              const selection = await prepareProjectNotesSelection(
-                group.environmentId,
-                group.id,
-                group.title,
-              );
-              if (
-                selection !== null &&
-                notesOpenAttempt.current === attempt &&
-                appAtomRegistry.get(primaryEnvironmentIdAtom) === group.environmentId
-              )
-                setNotesProject(selection);
-            }
             return;
         }
       })();
@@ -4344,13 +4300,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             startSpaceDraft(chooseSpaceProject, ref);
           }}
           onClose={() => setChooseSpaceProject(null)}
-        />
-      ) : null}
-      {notesProject ? (
-        <ProjectNotesDialog
-          key={`${notesProject.environmentId}:${notesProject.projectId}`}
-          project={notesProject}
-          onClose={() => setNotesProject(null)}
         />
       ) : null}
     </SidebarFolderDrop>

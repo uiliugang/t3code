@@ -38,8 +38,6 @@ const buttonVariants = cva(
         "sm-pill": "h-8 gap-1.5 rounded-full px-2.5 sm:h-7",
         "sm-multiline":
           "min-h-8 gap-1.5 px-[calc(--spacing(2.5)-1px)] py-[calc(--spacing(1)-1px)] whitespace-normal sm:min-h-7",
-        "list-item":
-          "h-auto min-h-10 w-full justify-start gap-2 px-2.5 py-2 text-start whitespace-normal font-normal sm:min-h-10",
         pill: "h-9 w-full justify-start gap-2 rounded-xl px-1.5 text-start whitespace-normal font-semibold sm:h-9",
         row: "min-h-13 w-full justify-start gap-3 rounded-xl px-2.5 py-1.5 text-start whitespace-normal font-normal sm:min-h-13",
         xl: "h-11 px-[calc(--spacing(4)-1px)] text-lg sm:h-10 sm:text-base [&_svg:not([class*='size-'])]:size-5 sm:[&_svg:not([class*='size-'])]:size-4.5",
