@@ -1,6 +1,20 @@
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { isMeituanServiceEnabled } from "@t3tools/contracts";
 import {
+  DndContext,
+  PointerSensor,
+  KeyboardSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import {
+  arrayMove,
+  SortableContext,
+  rectSortingStrategy,
+  sortableKeyboardCoordinates,
+} from "@dnd-kit/sortable";
+import {
   ArrowLeftIcon,
   ChartNoAxesColumnIcon,
   ClipboardListIcon,
@@ -22,6 +36,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { issueEnvironment } from "../../state/issues";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { SidebarHumanActionInbox } from "./SidebarHumanActionInbox";
+import { SidebarShortcut } from "./SidebarShortcut";
 import { useSidebarPreferences } from "./sidebarPreferences";
 import {
   Menu,
@@ -45,7 +60,6 @@ import {
   SidebarFooter,
   SidebarMenu,
   SidebarMenuButton,
-  SidebarMenuItem,
   SidebarTrigger,
   useSidebar,
 } from "../ui/sidebar";
@@ -141,46 +155,17 @@ export function SidebarBrandWidthProbe({
   );
 }
 
-function SidebarUtilityItem({
-  icon,
-  label,
-  onClick,
-  onIntent,
-  current,
-}: {
-  icon: ReactNode;
-  label: string;
-  onClick: () => void;
-  onIntent?: () => void;
-  current?: boolean;
-}) {
-  return (
-    <SidebarMenuItem className="shrink-0">
-      <SharedTooltipTrigger
-        render={
-          <SidebarMenuButton
-            aria-label={label}
-            aria-current={current ? "page" : undefined}
-            isActive={current === true}
-            onClick={onClick}
-            onPointerEnter={onIntent}
-            onFocus={onIntent}
-            size="icon"
-          >
-            {icon}
-          </SidebarMenuButton>
-        }
-        label={label}
-        side="top"
-      />
-    </SidebarMenuItem>
-  );
-}
-
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const t = useUiTranslation();
   const [preferences, setPreferences] = useSidebarPreferences();
   const [inboxOpen, setInboxOpen] = useState(false);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+      keyboardCodes: { start: ["Space"], end: ["Space"], cancel: ["Escape"] },
+    }),
+  );
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
   const { isMobile, setOpenMobile } = useSidebar();
@@ -277,20 +262,78 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       onClick: () => setInboxOpen(true),
     },
   ] as const;
+  const pinnedShortcuts = preferences.shortcuts.flatMap(
+    (id) => shortcuts.find((item) => item.id === id) ?? [],
+  );
+  const shownShortcuts = preferences.shortcuts.includes("inbox")
+    ? pinnedShortcuts
+    : [...pinnedShortcuts, shortcuts[shortcuts.length - 1]!];
+  const shortcutLabel = (id: string | number) =>
+    shortcuts.find((item) => item.id === id)?.label ?? "";
   return (
     <div className="flex min-w-0 items-center gap-1">
-      <SidebarMenu className="min-w-0 flex-1 flex-row flex-wrap items-center">
-        {shortcuts
-          .filter((item) => item.id !== "inbox" && preferences.shortcuts.includes(item.id))
-          .map((item) => (
-            <SidebarUtilityItem key={item.id} {...item} />
-          ))}
-        <SidebarHumanActionInbox
-          pinned={preferences.shortcuts.includes("inbox")}
-          open={inboxOpen}
-          onOpenChange={setInboxOpen}
-        />
-      </SidebarMenu>
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        accessibility={{
+          screenReaderInstructions: {
+            draggable: t(
+              "Press Space to reorder, arrow keys to move, Space to save, or Escape to cancel. Press Enter to open.",
+            ),
+          },
+          announcements: {
+            onDragStart: ({ active }) =>
+              t("Reordering {shortcut}", { shortcut: shortcutLabel(active.id) }),
+            onDragOver: ({ active, over }) =>
+              over
+                ? t("Move {shortcut} to position {position}", {
+                    shortcut: shortcutLabel(active.id),
+                    position: pinnedShortcuts.findIndex((item) => item.id === over.id) + 1,
+                  })
+                : undefined,
+            onDragEnd: () => t("Shortcut order saved"),
+            onDragCancel: () => t("Reordering cancelled"),
+          },
+        }}
+        onDragEnd={({ active, over }) => {
+          if (!over || active.id === over.id) return;
+          setPreferences((current) => {
+            const from = current.shortcuts.findIndex((id) => id === active.id);
+            const to = current.shortcuts.findIndex((id) => id === over.id);
+            return from < 0 || to < 0
+              ? current
+              : {
+                  ...current,
+                  shortcuts: arrayMove([...current.shortcuts], from, to),
+                };
+          });
+        }}
+      >
+        <SortableContext
+          items={pinnedShortcuts.map((item) => item.id)}
+          strategy={rectSortingStrategy}
+        >
+          <SidebarMenu
+            aria-label={t("Sidebar shortcuts")}
+            className="min-w-0 flex-1 flex-row flex-wrap items-center"
+          >
+            {shownShortcuts.map((item) =>
+              item.id === "inbox" ? (
+                <SidebarHumanActionInbox
+                  key={item.id}
+                  pinned={preferences.shortcuts.includes("inbox")}
+                  open={inboxOpen}
+                  onOpenChange={setInboxOpen}
+                />
+              ) : (
+                <SidebarShortcut key={item.id} {...item}>
+                  {item.icon}
+                </SidebarShortcut>
+              ),
+            )}
+          </SidebarMenu>
+        </SortableContext>
+      </DndContext>
       <Menu>
         <SharedTooltipTrigger
           label={t("Sidebar shortcuts")}
@@ -326,7 +369,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
                   setPreferences((current) => ({
                     ...current,
                     shortcuts: checked
-                      ? [...current.shortcuts, item.id]
+                      ? [...new Set([...current.shortcuts, item.id])]
                       : current.shortcuts.filter((id) => id !== item.id),
                   }))
                 }

@@ -22,8 +22,8 @@ import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/sess
 import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle, DialogTrigger } from "../ui/dialog";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { SidebarMenuButton, SidebarMenuItem, useSidebar } from "../ui/sidebar";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { useSidebar } from "../ui/sidebar";
+import { SidebarShortcut } from "./SidebarShortcut";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 
@@ -222,35 +222,21 @@ export function SidebarHumanActionInbox({
       }}
     >
       {pinned ? (
-        <SidebarMenuItem className="shrink-0">
-          <SharedTooltipTrigger
-            label={t("Waiting for me")}
-            render={
-              <DialogTrigger
-                render={
-                  <SidebarMenuButton
-                    size="icon"
-                    aria-label={
-                      counts.all > 0
-                        ? `${t("Waiting for me")} · ${counts.all}`
-                        : t("Waiting for me")
-                    }
-                  />
-                }
-              />
-            }
-          >
-            <InboxIcon aria-hidden />
-            {counts.all > 0 ? (
-              <span
-                aria-hidden
-                className="absolute top-0 right-0 grid min-w-3.5 rounded-full bg-warning-surface px-0.5 text-3xs font-semibold text-warning-foreground"
-              >
-                {counts.all}
-              </span>
-            ) : null}
-          </SharedTooltipTrigger>
-        </SidebarMenuItem>
+        <SidebarShortcut
+          id="inbox"
+          label={counts.all > 0 ? `${t("Waiting for me")} · ${counts.all}` : t("Waiting for me")}
+          renderButton={(button) => <DialogTrigger render={button} />}
+        >
+          <InboxIcon aria-hidden />
+          {counts.all > 0 ? (
+            <span
+              aria-hidden
+              className="absolute top-0 right-0 grid min-w-3.5 rounded-full bg-warning-surface px-0.5 text-3xs font-semibold text-warning-foreground"
+            >
+              {counts.all}
+            </span>
+          ) : null}
+        </SidebarShortcut>
       ) : null}
       <DialogPopup
         className="flex max-h-[min(36rem,85vh)] flex-col sm:max-w-md"

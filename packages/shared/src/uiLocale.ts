@@ -3813,6 +3813,12 @@ const zhCN: Readonly<Record<string, string>> = {
   Snoozed: "已暂停",
   Workbench: "工作台",
   "Sidebar shortcuts": "侧栏快捷入口",
+  "Press Space to reorder, arrow keys to move, Space to save, or Escape to cancel. Press Enter to open.":
+    "按空格键开始排序，方向键移动，再按空格键保存，Esc 取消。按回车键打开。",
+  "Reordering {shortcut}": "正在调整{shortcut}的位置",
+  "Move {shortcut} to position {position}": "将{shortcut}移动到第 {position} 位",
+  "Shortcut order saved": "快捷入口顺序已保存",
+  "Reordering cancelled": "已取消排序",
   "Pin to top": "固定到顶部",
   "Filter threads": "筛选会话",
   "Close thread search": "收起会话搜索",
