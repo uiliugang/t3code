@@ -361,6 +361,12 @@ export function QueuedRunsControl({
           const delegationRunId = item.runId;
           const profileId = delegationRunId === null ? undefined : profileIds.get(delegationRunId);
           const selectedProfile = delegationProfiles.find((profile) => profile.id === profileId);
+          const unavailableProfile = profileId !== undefined && selectedProfile === undefined;
+          const delegationButtonLabel = selectedProfile
+            ? gt("Delegate · {name}", { name: selectedProfile.name })
+            : unavailableProfile
+              ? gt("Unavailable agent")
+              : gt("Delegate");
           const showDelegation =
             supportsDelegation &&
             workflow?.canDelegate === true &&
@@ -449,18 +455,23 @@ export function QueuedRunsControl({
                       <Button
                         size="xs"
                         variant="ghost-muted"
-                        aria-label={gt("Delegate to new agent")}
-                        disabled={
-                          busyRunId !== null ||
-                          (profileId !== undefined && selectedProfile === undefined)
+                        aria-label={
+                          profileId === undefined
+                            ? gt("Delegate to new agent")
+                            : delegationButtonLabel
                         }
+                        disabled={busyRunId !== null || unavailableProfile}
                         onClick={() => void delegateMessage(delegationRunId, profileId)}
                       >
                         <GitForkIcon />
-                        <span className="max-w-20 truncate sm:max-w-32 pointer-coarse:max-w-12">
-                          {selectedProfile
-                            ? gt("Delegate · {name}", { name: selectedProfile.name })
-                            : gt("Delegate")}
+                        <span
+                          className={
+                            unavailableProfile
+                              ? undefined
+                              : "max-w-20 truncate sm:max-w-32 pointer-coarse:max-w-12"
+                          }
+                        >
+                          {delegationButtonLabel}
                         </span>
                       </Button>
                     </SharedTooltipTrigger>
@@ -487,9 +498,9 @@ export function QueuedRunsControl({
                           }}
                         >
                           <MenuRadioItem value="current" closeOnClick>
-                            <span className="flex max-w-64 flex-col pe-4">
+                            <span className="flex max-w-64 flex-col pe-4 whitespace-normal wrap-anywhere">
                               {gt("Follow current thread")}
-                              <span className="truncate text-xs text-muted-foreground">
+                              <span className="text-xs text-muted-foreground">
                                 {delegationLabel(projection.thread.modelSelection)}
                               </span>
                             </span>
@@ -501,9 +512,9 @@ export function QueuedRunsControl({
                               value={`profile:${profile.id}`}
                               closeOnClick
                             >
-                              <span className="flex max-w-64 flex-col pe-4">
-                                <span className="truncate">{profile.name}</span>
-                                <span className="truncate text-xs text-muted-foreground">
+                              <span className="flex max-w-64 flex-col pe-4 whitespace-normal wrap-anywhere">
+                                <span>{profile.name}</span>
+                                <span className="text-xs text-muted-foreground">
                                   {delegationLabel(profile.modelSelection)}
                                 </span>
                               </span>

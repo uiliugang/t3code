@@ -205,14 +205,17 @@ it("selects a delegation profile without sending and keeps each message's select
   await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
   expect(state.command).not.toHaveBeenCalled();
   await expect.element(page.getByText("Delegate · Code review", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Delegate · Code review", exact: true }))
+    .toBeVisible();
 
-  await page.getByRole("button", { name: "Delegate to new agent", exact: true }).nth(1).click();
+  await page.getByRole("button", { name: "Delegate to new agent", exact: true }).last().click();
   expect(state.command).toHaveBeenLastCalledWith({
     environmentId: "environment:test",
     input: expect.objectContaining({ type: "queued-run.delegate", runId: "run:second" }),
   });
   expect(state.command.mock.lastCall?.[0].input).not.toHaveProperty("profileId");
-  await page.getByRole("button", { name: "Delegate to new agent", exact: true }).nth(0).click();
+  await page.getByRole("button", { name: "Delegate · Code review", exact: true }).click();
   expect(state.command).toHaveBeenLastCalledWith({
     environmentId: "environment:test",
     input: expect.objectContaining({ runId: "run:first", profileId: "review" }),
@@ -242,8 +245,9 @@ it("blocks a removed profile until the user explicitly selects a replacement", a
   await page.getByRole("menuitemradio", { name: /Code review/ }).click();
   await act(() => registry.set(state.profilesAtom!, []));
   await expect
-    .element(page.getByRole("button", { name: "Delegate to new agent", exact: true }).nth(0))
+    .element(page.getByRole("button", { name: "Unavailable agent", exact: true }))
     .toBeDisabled();
+  await expect.element(page.getByText("Unavailable agent", { exact: true })).toBeVisible();
   expect(state.command).not.toHaveBeenCalled();
   await page.getByRole("button", { name: "Delegation agent", exact: true }).nth(0).click();
   await page.getByRole("menuitemradio", { name: /Follow current thread/ }).click();
