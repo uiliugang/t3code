@@ -1,6 +1,6 @@
 import { observeResize } from "../../lib/observeResize";
 import { useGT, useMessages } from "gt-react";
-import { use, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { use, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
@@ -32,6 +32,8 @@ export function ThreadAgentTabs() {
   const gt = useGT();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchId = useId();
   const [overflow, setOverflow] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const tabIds = workspace?.tabs.map(({ id }) => id).join("\0");
@@ -99,7 +101,8 @@ export function ThreadAgentTabs() {
         open={open}
         onOpenChange={(next) => {
           setOpen(next);
-          if (next) setQuery("");
+          setSearchOpen(false);
+          setQuery("");
         }}
       >
         <PopoverTrigger
@@ -132,15 +135,47 @@ export function ThreadAgentTabs() {
           </span>
         </PopoverTrigger>
         <PopoverPopup align="end" width="md" touchBackdrop>
-          <PopoverTitle>{gt("All agents")}</PopoverTitle>
-          <input
-            type="search"
-            aria-label={gt("Search agents")}
-            placeholder={gt("Search agents")}
-            value={query}
-            onChange={(event) => setQuery(event.currentTarget.value)}
-            className="my-3 h-11 w-full rounded-lg bg-muted px-3 text-sm focus-visible:outline-2 focus-visible:outline-ring"
-          />
+          <div className="flex min-h-11 items-center justify-between gap-3">
+            <PopoverTitle>{gt("All agents")}</PopoverTitle>
+            <button
+              type="button"
+              aria-label={gt("Search agents")}
+              aria-expanded={searchOpen}
+              aria-controls={searchOpen ? searchId : undefined}
+              onClick={() => {
+                setSearchOpen(!searchOpen);
+                if (searchOpen) setQuery("");
+              }}
+              className="grid size-[44px] shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-expanded:bg-accent"
+            >
+              <span className="grid size-6 place-items-center" aria-hidden>
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                >
+                  <circle cx="10.75" cy="10.75" r="6.75" />
+                  <path d="m16 16 4.25 4.25" />
+                </svg>
+              </span>
+            </button>
+          </div>
+          {searchOpen ? (
+            <input
+              ref={(element) => element?.focus({ preventScroll: true })}
+              id={searchId}
+              type="search"
+              aria-label={gt("Search agents")}
+              placeholder={gt("Search agents")}
+              value={query}
+              onChange={(event) => setQuery(event.currentTarget.value)}
+              className="mb-3 block h-11 w-full rounded-lg bg-muted px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            />
+          ) : null}
           <div className="max-h-64 overflow-y-auto">
             {tabs
               .filter(({ name }) =>

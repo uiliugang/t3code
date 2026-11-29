@@ -807,9 +807,22 @@ const ConversationTimeline = memo(function ConversationTimeline({
       rawRows.findLast((row) => row.kind === "working") ??
       rawRows.find((row) => row.kind === "turn-fold" && row.runId === agentWorkspace.runId)
     )?.id;
+  const agentTabsRowIndex = agentTabsRowId
+    ? rawRows.findIndex((row) => row.id === agentTabsRowId)
+    : -1;
   const rows = useStableRows(
     agentWorkspace
-      ? rawRows.filter((row) => {
+      ? rawRows.filter((row, index) => {
+          if (
+            agentWorkspace.detail &&
+            agentTabsRowIndex !== -1 &&
+            index > agentTabsRowIndex &&
+            (row.kind === "assistant-meta" ||
+              (row.kind === "message" && row.message.role === "assistant")) &&
+            row.message.runId === agentWorkspace.runId
+          ) {
+            return false;
+          }
           if (row.kind !== "event" || row.projectedItem.item.type !== "subagent") return true;
           return !(row.subagents ?? [row.projectedItem]).every(
             ({ item }) => item.type === "subagent" && agentWorkspace.members.has(item.subagentId),
@@ -1547,6 +1560,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           <AudioPreviewUnmountContext value={onAudioUnmount}>
             <TimelineRowContent row={item} showAgentTabs={item.id === agentTabsRowId} />
           </AudioPreviewUnmountContext>
+          {item.id === agentTabsRowId ? <AgentDetailSlot /> : null}
         </div>
       </div>
     </TimelineRowCtx>
@@ -1561,6 +1575,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
         <div className="messages-timeline-row-frame">
           <div className="chat-content-lane flex min-h-11 items-center border-b border-border/60">
             <ThreadAgentTabs />
+          </div>
+          <div className="chat-content-lane">
+            <AgentDetailSlot />
           </div>
         </div>
       ) : null}
@@ -1708,6 +1725,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
     </>
   );
 });
+
+function AgentDetailSlot() {
+  // The mounted row can be reused without re-running renderItem when only the selected agent changes.
+  return use(ThreadAgentTabsContext)?.detail ?? null;
+}
 
 function TimelineHistoryControl(props: MessagesTimelineHistoryControls) {
   const t = useUiTranslation();

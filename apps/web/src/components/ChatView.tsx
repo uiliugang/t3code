@@ -3840,7 +3840,6 @@ export default function ChatView(props: ChatViewProps) {
               parent: sideChatParentPanel,
               projection: embedded || isProviderSubagent ? null : serverProjection,
               status: agentTabStatus(serverThread?.source, "idle"),
-              startedAt: activeWorkStartedAt ?? null,
             }}
             findOptions={{
               skills: timelineSkills,
@@ -3983,7 +3982,7 @@ export default function ChatView(props: ChatViewProps) {
                             : null,
                       })}
                   onOpenThread={onOpenRelatedThreadStable}
-                  parentThreadLink={parentThreadLink}
+                  parentThreadLink={readOnlyAgentTab ? null : parentThreadLink}
                   workflowOpening={workflowOpening}
                   supportsConversationRollback={supportsConversationRollback}
                   threadStartCheckpointAvailable={threadStartCheckpointAvailable}

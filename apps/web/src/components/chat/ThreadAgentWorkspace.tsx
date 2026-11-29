@@ -1,17 +1,13 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import { deriveThreadAgentTabs } from "@t3tools/client-runtime/state/thread-subagents";
-import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import type {
   OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
   ScopedThreadRef,
 } from "@t3tools/contracts";
-import { useGT, useMessages } from "gt-react";
+import { useGT } from "gt-react";
 import { useId, useRef, useState, type ReactNode } from "react";
-import * as DateTime from "effect/DateTime";
-import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
-import { tickTextContent } from "../../lib/tickTextContent";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
@@ -24,7 +20,6 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { Button } from "../ui/button";
 import { LinkedThread } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
-import { ThreadAgentTabs } from "./ThreadAgentTabs";
 import { MAIN_AGENT_TAB, ThreadAgentTabsContext } from "./threadAgentTabsContext";
 import type { AgentStatus } from "./agentStatusColors";
 import { useQuietThreadShell } from "../../state/entities";
@@ -33,11 +28,9 @@ export function ThreadAgentWorkspace(props: {
   readonly parent: SideChatParentPanel;
   readonly projection: Pick<OrchestrationV2ThreadProjection, "runs" | "subagents"> | null;
   readonly status: AgentStatus;
-  readonly startedAt: string | null;
   readonly children: ReactNode;
 }) {
   const gt = useGT();
-  const m = useMessages();
   const [chosen, setChosen] = useState(MAIN_AGENT_TAB);
   const [order, setOrder] = useState<readonly string[]>([]);
   const panelId = useId();
@@ -65,14 +58,6 @@ export function ThreadAgentWorkspace(props: {
       tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
     });
   });
-  const run = props.projection?.runs.find((entry) => entry.id === turn?.runId);
-  const elapsed =
-    run?.startedAt && run.completedAt
-      ? formatDuration(
-          DateTime.toEpochMillis(run.completedAt) - DateTime.toEpochMillis(run.startedAt),
-          m,
-        )
-      : null;
   const mainName = gt("Main agent");
   const workspace = turn && {
     tabs: [
@@ -95,78 +80,37 @@ export function ThreadAgentWorkspace(props: {
     selected: selected?.id ?? MAIN_AGENT_TAB,
     select,
     panelId,
+    detail: selected ? (
+      <section
+        id={panelId}
+        role="tabpanel"
+        aria-label={formatSubagentDisplayTitle(selected.title ?? "").trim() || gt("Subagent")}
+        className="relative flex min-w-0 flex-col pt-3"
+      >
+        <ThreadAgentTabsContext value={null}>
+          <AgentWorkspaceDetail
+            key={selected.id}
+            agent={selected}
+            parent={props.parent}
+            returnToMain={() => select(MAIN_AGENT_TAB)}
+          />
+        </ThreadAgentTabsContext>
+      </section>
+    ) : null,
   };
   return (
-    <div ref={root} className="relative flex min-h-0 min-w-0 flex-1" data-thread-agent-workspace>
-      <ThreadAgentTabsContext value={workspace}>
-        <div
-          id={selected ? undefined : panelId}
-          role={!selected && workspace ? "tabpanel" : undefined}
-          aria-label={!selected && workspace ? mainName : undefined}
-          inert={selected !== undefined}
-          className="relative flex min-h-0 min-w-0 flex-1"
-        >
-          {props.children}
-        </div>
-        {selected ? (
-          <div className="absolute inset-0 z-30 flex min-h-0 flex-col bg-background">
-            <div className="mx-auto flex min-h-11 w-full max-w-(--chat-content-max-width) items-center gap-2 border-b border-border/60 px-4 sm:px-6">
-              <span className="min-w-0 truncate text-sm text-muted-foreground tabular-nums">
-                {elapsed ? (
-                  <>
-                    <span className="max-sm:sr-only">
-                      {gt("Worked for {duration}", { duration: elapsed })}
-                    </span>
-                    <span aria-hidden className="sm:hidden">
-                      {elapsed}
-                    </span>
-                  </>
-                ) : props.startedAt ? (
-                  <AgentWorkspaceTimer
-                    startedAt={props.startedAt}
-                    parentRef={props.parent.hostRef}
-                  />
-                ) : null}
-              </span>
-              <ThreadAgentTabs />
-            </div>
-            <section
-              id={panelId}
-              role="tabpanel"
-              aria-label={workspace?.tabs.find(({ id }) => id === selected.id)?.name}
-              className="relative flex min-h-0 flex-1 flex-col"
-            >
-              <ThreadAgentTabsContext value={null}>
-                <AgentWorkspaceDetail
-                  key={selected.id}
-                  agent={selected}
-                  parent={props.parent}
-                  returnToMain={() => select(MAIN_AGENT_TAB)}
-                />
-              </ThreadAgentTabsContext>
-            </section>
-          </div>
-        ) : null}
-      </ThreadAgentTabsContext>
-    </div>
-  );
-}
-
-function AgentWorkspaceTimer({
-  startedAt,
-  parentRef,
-}: {
-  readonly startedAt: string;
-  readonly parentRef: ScopedThreadRef;
-}) {
-  const gt = useGT();
-  return (
-    <>
-      <span className="max-sm:sr-only">{gt("Working for")} </span>
-      <span
-        ref={tickTextContent(() => formatWorkingTimerNow(startedAt, parentRef.environmentId), true)}
-      />
-    </>
+    <ThreadAgentTabsContext value={workspace}>
+      <div
+        ref={root}
+        id={selected || !workspace ? undefined : panelId}
+        role={!selected && workspace ? "tabpanel" : undefined}
+        aria-label={!selected && workspace ? mainName : undefined}
+        className="relative flex min-h-0 min-w-0 flex-1"
+        data-thread-agent-workspace
+      >
+        {props.children}
+      </div>
+    </ThreadAgentTabsContext>
   );
 }
 
@@ -188,15 +132,17 @@ function AgentWorkspaceDetail({
   );
   if (remote && !remoteThread && !localThreadId && agent.status !== "pending") {
     return (
-      <LinkedThread
-        panelRef={null}
-        visible
-        surface={linkedThreadSurface({
-          ...remote,
-          viaEnvironmentId: parent.hostRef.environmentId,
-          title: agent.title,
-        })}
-      />
+      <div className="h-[min(28rem,55dvh)] min-h-64">
+        <LinkedThread
+          panelRef={null}
+          visible
+          surface={linkedThreadSurface({
+            ...remote,
+            viaEnvironmentId: parent.hostRef.environmentId,
+            title: agent.title,
+          })}
+        />
+      </div>
     );
   }
   if (
@@ -210,13 +156,15 @@ function AgentWorkspaceDetail({
       parent.hostRef.threadId,
     );
     return (
-      <SideThreadPane
-        parentRef={ref}
-        surface={{ id: `thread:${threadId}`, kind: "thread", threadId }}
-        parentPanel={parent}
-        inlineAgent
-        onClose={returnToMain}
-      />
+      <div className="h-[min(28rem,55dvh)] min-h-64">
+        <SideThreadPane
+          parentRef={ref}
+          surface={{ id: `thread:${threadId}`, kind: "thread", threadId }}
+          parentPanel={parent}
+          inlineAgent
+          onClose={returnToMain}
+        />
+      </div>
     );
   }
 
@@ -255,7 +203,7 @@ function AgentWorkspaceSummary({
     }
   };
   return (
-    <div className="mx-auto w-full max-w-(--chat-content-max-width) flex-1 overflow-y-auto px-4 py-8 text-sm leading-relaxed sm:px-6">
+    <div className="min-w-0 px-1 py-4 text-sm leading-relaxed">
       {pending ? (
         <p className="mb-6 text-muted-foreground">
           {queued ? gt("Queued") : gt("Waiting to start")}

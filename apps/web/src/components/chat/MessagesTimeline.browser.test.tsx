@@ -37,6 +37,7 @@ import { environmentThreadDetails } from "../../state/threads";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { MessagesTimeline } from "./MessagesTimeline";
+import { MAIN_AGENT_TAB, ThreadAgentTabsContext } from "./threadAgentTabsContext";
 import { createWorkspaceFocusController, workspaceAreaProps } from "../../lib/workspaceFocus";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
 import { makeStreamingTimelineFixture } from "../../test-fixtures";
@@ -3085,6 +3086,89 @@ it("keeps concurrent approvals actionable outside collapsed work and restores se
   await expect
     .element(screen.getByRole("button", { name: "Open the current tab", exact: true }))
     .toBeVisible();
+});
+
+it("selects an agent under the same work row and keeps the parent prompt and earlier reply", async () => {
+  setup();
+  const fixture = makeStreamingTimelineFixture("Main response");
+  const { runId } = fixture;
+  const entries = deriveTimelineEntriesFromVisibleTurnItems({
+    visibleTurnItems: fixture.visibleTurnItems.map((row) =>
+      row.item.type === "assistant_message" && row.item.runId === runId
+        ? {
+            ...row,
+            item: {
+              ...row.item,
+              status: "completed",
+              completedAt: DateTime.makeUnsafe(fixture.time(8)),
+              streaming: false,
+            },
+          }
+        : row,
+    ),
+    optimisticMessages: [],
+  });
+  const props = baseProps();
+  function Conversation() {
+    const [selected, select] = useState(MAIN_AGENT_TAB);
+    return (
+      <ThreadAgentTabsContext
+        value={{
+          tabs: [
+            { id: MAIN_AGENT_TAB, name: "Main agent", status: "completed" },
+            { id: "design", name: "Design", status: "completed" },
+            { id: "review", name: "Review", status: "running" },
+          ],
+          members: new Set(),
+          runId,
+          selected,
+          select,
+          panelId: "agent-detail",
+          detail:
+            selected === MAIN_AGENT_TAB ? null : (
+              <section id="agent-detail" role="tabpanel" aria-label={selected}>
+                {selected === "design" ? "Design result" : "Review result"}
+              </section>
+            ),
+        }}
+      >
+        <MessagesTimeline
+          {...props}
+          timelineEntries={entries}
+          latestRun={{
+            runId,
+            status: "completed",
+            startedAt: fixture.time(5),
+            completedAt: fixture.time(8),
+          }}
+        />
+      </ThreadAgentTabsContext>
+    );
+  }
+  await using screen = await renderElement(<Conversation />);
+  await expect.element(screen.getByText("Main response")).toBeVisible();
+  const mainTab = screen.getByRole("tab", { name: /^Main agent/ });
+  const designTab = screen.getByRole("tab", { name: /^Design/ });
+  const originalTab = designTab.element();
+  const workRow = originalTab.closest('[data-timeline-row-kind="turn-fold"]');
+  expect(workRow).not.toBeNull();
+
+  await userEvent.click(designTab);
+  const detail = screen.getByRole("tabpanel", { name: "design" });
+  await expect.element(detail).toBeVisible();
+  expect(workRow?.parentElement?.contains(detail.element())).toBe(true);
+  expect(designTab.element()).toBe(originalTab);
+  await expect.element(screen.getByText("Continue", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Done", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Main response")).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("tab", { name: /^Review/ }));
+  await expect.element(screen.getByText("Review result")).toBeVisible();
+  await expect.element(screen.getByText("Design result")).not.toBeInTheDocument();
+  expect(designTab.element()).toBe(originalTab);
+
+  await userEvent.click(mainTab);
+  await expect.element(screen.getByText("Main response")).toBeVisible();
 });
 
 it("offers current-worktree and new-worktree destinations when forking in a git repository", async () => {
