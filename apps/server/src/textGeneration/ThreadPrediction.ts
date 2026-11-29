@@ -81,6 +81,7 @@ const make = Effect.gen(function* () {
       const result = yield* generation
         .generatePredictedMessage({
           cwd: shell.worktreePath ?? project.value.workspaceRoot,
+          projectId: shell.projectId,
           messages: messages.map((message) => ({
             role: message.role as "user" | "assistant",
             text: message.text.slice(-3_000),

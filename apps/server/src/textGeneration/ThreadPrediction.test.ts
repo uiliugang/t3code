@@ -108,6 +108,7 @@ it.effect("predicts from thread detail with a body-free shell and reuses concurr
       Effect.gen(function* () {
         calls++;
         assert.equal(request.cwd, "/home/user/app-worktree");
+        assert.equal(request.projectId, projectId);
         assert.equal(request.messages.length, 8);
         assert(request.messages.every((message) => message.text.length <= 3_000));
         assert.deepEqual(
