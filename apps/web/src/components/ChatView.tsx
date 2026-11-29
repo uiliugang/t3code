@@ -1,3 +1,13 @@
+import { PullRequestGlyph } from "./pullRequest/pullRequestIcons";
+import {
+  Globe2,
+  TerminalSquare,
+  Files,
+  FileDiff,
+  Link,
+  Smartphone,
+  MessagesSquare,
+} from "lucide-react";
 import { useUiTranslation } from "../hooks/useUiTranslation";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -3564,6 +3574,62 @@ export default function ChatView(props: ChatViewProps) {
     />
   ) : null;
   const panelToggleControlProps = {
+    shortcuts: [
+      {
+        label: gt("Browser"),
+        icon: <Globe2 className="size-4" />,
+        available: canOperatePreview && browserAvailable,
+        onClick: () => {
+          void createBrowserSurface();
+        },
+      },
+      {
+        label: gt("Terminal"),
+        icon: <TerminalSquare className="size-4" />,
+        available: activeProject !== null && canOperateTerminal,
+        onClick: addTerminalSurfaceStable,
+      },
+      {
+        label: gt("Files"),
+        icon: <Files className="size-4" />,
+        available: activeProject !== null,
+        onClick: addFilesSurfaceStable,
+      },
+      {
+        label: gt("Diff"),
+        icon: <FileDiff className="size-4" />,
+        available: diffAvailable,
+        onClick: addDiffSurfaceStable,
+      },
+      {
+        label: gt("Pull request"),
+        icon: <PullRequestGlyph.pullRequest className="size-4" />,
+        available: pullRequestSurfaceAvailable,
+        onClick: addPullRequestSurfaceStable,
+      },
+      {
+        label: gt("Linked items"),
+        icon: <Link className="size-4" />,
+        available: linkedItemsSurfaceAvailable,
+        onClick: addPullRequestsSurfaceStable,
+      },
+      {
+        label: gt("Device"),
+        icon: <Smartphone className="size-4" />,
+        available: activeThreadRef !== null,
+        onClick: addDeviceSurfaceStable,
+      },
+      ...(sideChatsOffered
+        ? [
+            {
+              label: gt("Side chat"),
+              icon: <MessagesSquare className="size-4" />,
+              available: sideChat.available && !sideChatDisabledReason,
+              onClick: openSideChatStable,
+            },
+          ]
+        : []),
+    ],
     showTerminalControl: false,
     terminalAvailable: activeProject !== null,
     terminalOpen: terminalUiState.terminalOpen,
@@ -3582,6 +3648,7 @@ export default function ChatView(props: ChatViewProps) {
   const panelToggleControls = (
     <PanelLayoutControls
       {...panelToggleControlProps}
+      shortcuts={inlineRightPanelOwnsTitleBar ? undefined : panelToggleControlProps.shortcuts}
       showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
     />
   );
