@@ -15,6 +15,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { ServerSettings } from "@t3tools/contracts";
 import { BUILT_IN_THEMES, RESERVED_THEME_IDS } from "@t3tools/shared/themePalettes";
 import * as Struct from "effect/Struct";
+import type { ReactNode } from "react";
 
 import {
   ensureClientSettingsHydrated,
@@ -67,7 +68,7 @@ export function resolveApplicationTransferEnvironment<
   );
 }
 
-export function ApplicationConfigurationSettings() {
+export function ApplicationConfigurationSettings({ children }: { children?: ReactNode }) {
   const t = useUiTranslation();
   const { scope, search } = useSettingsScope();
   const { environments } = useEnvironments();
@@ -226,6 +227,7 @@ export function ApplicationConfigurationSettings() {
           {t("Choose one connected environment to import or export app settings.")}
         </p>
       )}
+      {children}
       {supportsProjectImport && environment ? (
         <ProjectImportHistory environmentId={environment.environmentId} />
       ) : null}
