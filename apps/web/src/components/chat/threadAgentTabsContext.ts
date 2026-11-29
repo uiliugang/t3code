@@ -1,0 +1,21 @@
+import type { OrchestrationV2Subagent, RunId, ScopedThreadRef } from "@t3tools/contracts";
+import { createContext } from "react";
+import type { AgentStatus } from "./agentStatusColors";
+
+export type AgentTab = {
+  readonly id: string;
+  readonly name: string;
+  readonly status: AgentStatus;
+  readonly threadRef?: ScopedThreadRef | undefined;
+};
+
+export const ThreadAgentTabsContext = createContext<{
+  readonly tabs: readonly AgentTab[];
+  readonly members: ReadonlySet<OrchestrationV2Subagent["id"]>;
+  readonly runId: RunId | null;
+  readonly selected: string;
+  readonly select: (id: string) => void;
+  readonly panelId: string;
+} | null>(null);
+
+export const MAIN_AGENT_TAB = "main";

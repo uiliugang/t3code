@@ -1,3 +1,4 @@
+import { ThreadAgentTabs } from "./ThreadAgentTabs";
 import { waitingOnSubagentsLabel } from "@t3tools/client-runtime/state/subagentRuntime";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { WorkLogButton, WorkLogList, WorkLogRow } from "./WorkLog";
@@ -351,7 +352,13 @@ function ExpandedWorkGroupEntries({
 
 const workEntryKey = (entry: TimelineWorkEntry) => entry.id;
 
-export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
+export function WorkingTimelineRow({
+  row,
+  showAgentTabs,
+}: {
+  row: Extract<TimelineRow, { kind: "working" }>;
+  showAgentTabs: boolean;
+}) {
   const t = useUiTranslation();
   const {
     isCompacting,
@@ -367,7 +374,8 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     <CompactingLabel createdAt={row.createdAt} />
   ) : row.createdAt ? (
     <>
-      {t("Working for")} <WorkingTimer createdAt={row.createdAt} />
+      <span className={showAgentTabs ? "max-sm:sr-only" : undefined}>{t("Working for")} </span>
+      <WorkingTimer createdAt={row.createdAt} />
       {runningOutputTokensPerSecond === undefined
         ? null
         : ` · ${t("{rate} tokens/s", {
@@ -378,11 +386,11 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     t("Working...")
   );
   return (
-    <div className="border-b border-border/60 pb-2 pt-1">
+    <div className="flex min-w-0 items-center gap-2 border-b border-border/60 pb-2 pt-1">
       <div className="flex min-h-6 min-w-0 flex-wrap items-baseline gap-x-2 px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
         <span
           ref={shimmer ? observeVisibleAnimation : undefined}
-          className="relative max-w-full overflow-hidden"
+          className={cn("relative max-w-full overflow-hidden", showAgentTabs && "truncate")}
         >
           {label}
           {shimmer ? <ActivityShimmerOverlay>{label}</ActivityShimmerOverlay> : null}
@@ -391,6 +399,7 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
           <BackgroundWorktreeSetupChip snapshot={backgroundWorktreeSetup} />
         ) : null}
       </div>
+      {showAgentTabs ? <ThreadAgentTabs /> : null}
     </div>
   );
 }

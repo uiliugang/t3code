@@ -149,6 +149,8 @@ import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
+import { ThreadAgentTabs } from "./ThreadAgentTabs";
+import { ThreadAgentTabsContext } from "./threadAgentTabsContext";
 
 function timelineListStateFor(identity: string): {
   readonly identity: string;
@@ -798,7 +800,24 @@ const ConversationTimeline = memo(function ConversationTimeline({
     toolCallVisibility,
     revealedMessageId,
   });
-  const rows = useStableRows(rawRows, listIdentityKey);
+  const agentWorkspace = use(ThreadAgentTabsContext);
+  const agentTabsRowId =
+    agentWorkspace &&
+    (
+      rawRows.findLast((row) => row.kind === "working") ??
+      rawRows.find((row) => row.kind === "turn-fold" && row.runId === agentWorkspace.runId)
+    )?.id;
+  const rows = useStableRows(
+    agentWorkspace
+      ? rawRows.filter((row) => {
+          if (row.kind !== "event" || row.projectedItem.item.type !== "subagent") return true;
+          return !(row.subagents ?? [row.projectedItem]).every(
+            ({ item }) => item.type === "subagent" && agentWorkspace.members.has(item.subagentId),
+          );
+        })
+      : rawRows,
+    listIdentityKey,
+  );
   const speed = latestRun?.latestCompletedOutputSpeed;
   const showFallbackSpeed =
     speed !== undefined &&
@@ -1526,7 +1545,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           data-timeline-root="true"
         >
           <AudioPreviewUnmountContext value={onAudioUnmount}>
-            <TimelineRowContent row={item} />
+            <TimelineRowContent row={item} showAgentTabs={item.id === agentTabsRowId} />
           </AudioPreviewUnmountContext>
         </div>
       </div>
@@ -1538,6 +1557,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
       composerInset={anchoredEndSpace ? 0 : contentInsetEndAdjustment}
       onGrow={onFooterGrow}
     >
+      {agentWorkspace && !agentTabsRowId ? (
+        <div className="messages-timeline-row-frame">
+          <div className="chat-content-lane flex min-h-11 items-center border-b border-border/60">
+            <ThreadAgentTabs />
+          </div>
+        </div>
+      ) : null}
       {footer}
       {showFallbackSpeed ? (
         <div className="messages-timeline-row-frame">
@@ -1781,7 +1807,13 @@ function getItemType(item: MessagesTimelineRow) {
     : `message:${item.message.id}`;
 }
 
-const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
+const TimelineRowContent = memo(function TimelineRowContent({
+  row,
+  showAgentTabs,
+}: {
+  row: TimelineRow;
+  showAgentTabs?: boolean;
+}) {
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
   const isSubagentGroup = row.kind === "event" && row.projectedItem.item.type === "subagent";
   const isWorkLogRow =
@@ -1850,7 +1882,9 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
           {row.kind === "thinking" ? <ThinkingTimelineRow row={row} /> : null}
         </WorkLogBlock>
       ) : null}
-      {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
+      {row.kind === "turn-fold" ? (
+        <TurnFoldTimelineRow key={row.id} row={row} showAgentTabs={showAgentTabs === true} />
+      ) : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
@@ -1863,7 +1897,9 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "sent-message" ? <SentMessageTimelineRow row={row} /> : null}
       {row.kind === "viewed-images" ? <ViewedImagesTimelineRow row={row} /> : null}
       {row.kind === "mcp-app" ? <McpAppTimelineRow row={row} /> : null}
-      {row.kind === "working" ? <WorkingTimelineRow row={row} /> : null}
+      {row.kind === "working" ? (
+        <WorkingTimelineRow row={row} showAgentTabs={showAgentTabs === true} />
+      ) : null}
       {row.kind === "worktree-setup" ? <WorktreeSetupTimelineRow row={row} /> : null}
       {row.kind === "event" ? <V2EventTimelineRow row={row} /> : null}
     </div>
@@ -2007,29 +2043,51 @@ function WorkHistorySkeleton() {
   );
 }
 
-function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-fold" }> }) {
+function TurnFoldTimelineRow({
+  row,
+  showAgentTabs,
+}: {
+  row: Extract<TimelineRow, { kind: "turn-fold" }>;
+  showAgentTabs: boolean;
+}) {
   const t = useUiTranslation();
   const ctx = use(TimelineRowCtx);
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
     ctx.onToggleTurnFold(row.runId),
   );
+  const fullLabel = formatTurnFoldLabel(row.label, t);
+  const compactDuration = showAgentTabs && row.label.duration;
   const label = (
-    <span>
-      {formatTurnFoldLabel(row.label, t)}
-      {row.outputTokensPerSecond === undefined
-        ? null
-        : ` · ${t("{rate} tokens/s", {
-            rate: Math.round(row.outputTokensPerSecond * 10) / 10,
-          })}`}
-      {error ? ` · ${error}` : ""}
-    </span>
+    <>
+      {compactDuration ? (
+        <span aria-hidden className="shrink-0 sm:hidden">
+          {compactDuration}
+        </span>
+      ) : null}
+      <span
+        className={cn(showAgentTabs && "min-w-0 truncate", compactDuration && "max-sm:sr-only")}
+      >
+        {fullLabel}
+        {row.outputTokensPerSecond === undefined
+          ? null
+          : ` · ${t("{rate} tokens/s", {
+              rate: Math.round(row.outputTokensPerSecond * 10) / 10,
+            })}`}
+        {error ? ` · ${error}` : ""}
+      </span>
+    </>
   );
 
   return (
     <div className="group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1">
       <div className="relative flex items-center gap-1">
         {row.summaryOnly ? (
-          <div className="px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
+          <div
+            className={cn(
+              "px-1 text-sm leading-relaxed text-muted-foreground tabular-nums",
+              showAgentTabs && "min-w-0 truncate sm:shrink-0",
+            )}
+          >
             {label}
           </div>
         ) : (
@@ -2039,7 +2097,10 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
             data-scroll-anchor-ignore
             onClick={toggle}
             aria-busy={loading}
-            className="flex cursor-pointer select-none items-center gap-1 rounded-md px-1 text-sm leading-relaxed text-muted-foreground tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+            className={cn(
+              "flex cursor-pointer select-none items-center gap-1 rounded-md px-1 text-sm leading-relaxed text-muted-foreground tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+              showAgentTabs && "min-w-0 sm:shrink-0",
+            )}
           >
             {label}
             {row.expanded ? (
@@ -2049,11 +2110,15 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
             )}
           </button>
         )}
-        <TimelineRowTimestamp
-          createdAt={row.createdAt}
-          timestampFormat={ctx.timestampFormat}
-          className="ms-auto"
-        />
+        {showAgentTabs ? (
+          <ThreadAgentTabs />
+        ) : (
+          <TimelineRowTimestamp
+            createdAt={row.createdAt}
+            timestampFormat={ctx.timestampFormat}
+            className="ms-auto"
+          />
+        )}
       </div>
       {loading ? <WorkHistorySkeleton /> : null}
     </div>

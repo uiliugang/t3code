@@ -91,6 +91,21 @@ export function deriveThreadTurnSubagents(
   };
 }
 
+export function deriveThreadAgentTabs(
+  projection: Pick<Projection, "runs" | "subagents">,
+): ThreadTurnSubagents | null {
+  const turn = deriveThreadTurnSubagents(projection);
+  if (turn === null) return null;
+  const subagents = turn.subagents.filter(
+    (agent) =>
+      ((turn.turnActive || turn.latestTurn) && agent.runId === turn.runId) ||
+      isActiveSubagentStatus(agent.status) ||
+      agent.workflow !== undefined,
+  );
+  if (subagents.length === 0) return null;
+  return { ...turn, subagents };
+}
+
 export function resolveSubagentPillSegment(
   turn: ThreadTurnSubagents | null,
   t: UiTranslator = translateUi.bind(null, "en"),
