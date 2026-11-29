@@ -12,6 +12,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
+import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
 import { useEnvironmentScope } from "../../state/session";
 import { SidebarArchivedThreads } from "./SidebarArchivedThreads";
 
@@ -44,6 +45,10 @@ function archived(id: string, project = projectId): OrchestrationV2ThreadShell {
 }
 
 it("scopes archived threads to the Space and search, restores only the selected thread", async () => {
+  using preferences = new DisposableStack();
+  const storageKey = "t3code:sidebar:archived-expanded";
+  removeLocalStorageItem(storageKey);
+  preferences.defer(() => removeLocalStorageItem(storageKey));
   const refresh = vi.fn();
   unarchiveThread.mockResolvedValue(AsyncResult.success(undefined));
   vi.mocked(useEnvironmentScope).mockReturnValue(true);
@@ -73,6 +78,10 @@ it("scopes archived threads to the Space and search, restores only the selected 
       query="release"
     />,
   );
+  const shelf = screen.getByRole("button", { name: "Archived", exact: true });
+  await expect.element(shelf).toHaveAttribute("aria-expanded", "false");
+  await expect.element(screen.getByText("Release notes", { exact: true })).not.toBeInTheDocument();
+  await shelf.click();
   await expect.element(screen.getByText("Release notes", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("Other topic")).not.toBeInTheDocument();
   await expect.element(screen.getByText("Release elsewhere")).not.toBeInTheDocument();

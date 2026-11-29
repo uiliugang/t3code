@@ -24,7 +24,7 @@ import {
   MonitorIcon,
   PinIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { memo } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
@@ -151,16 +151,12 @@ export function SidebarEnvironmentPicker({
     <Menu>
       <MenuTrigger
         render={
-          <Button
-            variant="ghost"
-            size="sm"
+          <SidebarScopeTrigger
             aria-label={t("Filter by environment: {environment}", { environment: label })}
-            className="min-w-0 max-w-full justify-start"
+            icon={<MonitorIcon />}
           >
-            <MonitorIcon />
-            <span className="min-w-0 truncate">{label}</span>
-            <ChevronDownIcon className="text-muted-foreground" />
-          </Button>
+            {label}
+          </SidebarScopeTrigger>
         }
       />
       <MenuPopup align="start">
@@ -181,6 +177,20 @@ export function SidebarEnvironmentPicker({
         </MenuRadioGroup>
       </MenuPopup>
     </Menu>
+  );
+}
+
+export function SidebarScopeTrigger({
+  icon,
+  children,
+  ...props
+}: ComponentProps<typeof Button> & { icon: ReactNode }) {
+  return (
+    <Button {...props} variant="ghost" size="sm" className="min-w-0 max-w-full justify-start">
+      {icon}
+      <span className="min-w-0 truncate">{children}</span>
+      <ChevronDownIcon className="text-muted-foreground" />
+    </Button>
   );
 }
 
