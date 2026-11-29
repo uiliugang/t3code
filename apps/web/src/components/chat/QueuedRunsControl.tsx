@@ -354,7 +354,7 @@ export function QueuedRunsControl({
           const selectedProfile = delegationProfiles.find((profile) => profile.id === profileId);
           const showDelegation =
             supportsDelegation &&
-            activeRun?.rootNodeId != null &&
+            workflow?.canDelegate === true &&
             projection !== undefined &&
             delegationRunId !== null &&
             !isEditing &&

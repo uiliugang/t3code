@@ -4,6 +4,7 @@ import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
 import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -117,6 +118,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import { workspaceFixture } from "./testkit/workspaceFixtures.ts";
 
 const layerPlatformTest = Layer.mergeAll(
+  ProviderRegistryMock.layer(),
   Layer.mock(TerminalManager.TerminalManager)({
     subscribeMetadata: (listener) =>
       listener({ type: "snapshot", terminals: [] }).pipe(Effect.as(() => {})),

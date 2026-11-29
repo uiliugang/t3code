@@ -21,6 +21,7 @@ import {
   RunAttemptId,
   RunId,
   RuntimeRequestId,
+  type ServerProvider,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -45,6 +46,7 @@ import {
 } from "../observability/Metrics.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
+import { mergeProviderSnapshot } from "../provider/ProviderRegistry.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -1329,6 +1331,150 @@ it.effect("delegates one queued message atomically and replays its accepted rece
       task.childThreadId,
     );
   }).pipe(Effect.provide(layerTest)),
+);
+
+const queuedDelegationFixture = Effect.fn("test.queuedDelegationFixture")(function* (
+  kind: "side-chat" | "preparing-worktree" | "normal",
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const threadId = ThreadId.make(`thread:delegate-${kind}`);
+  const provenance = { threadId, createdBy: "user", creationSource: "web" } as const;
+  yield* orchestrator.dispatch({
+    ...provenance,
+    type: "thread.create",
+    commandId: CommandId.make("create-delegation-parent"),
+    projectId: ProjectId.make("project:delegation"),
+    title: "Delegation parent",
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+  });
+  if (kind === "side-chat") {
+    const thread = yield* projections.getThread(threadId);
+    yield* projections.apply({
+      id: EventId.make("event:read-only-side-chat"),
+      type: "thread.metadata-updated",
+      threadId,
+      occurredAt: yield* DateTime.now,
+      payload: { ...thread, lineage: { ...thread.lineage, sideChat: true } },
+    });
+  }
+  yield* orchestrator.dispatch({
+    ...provenance,
+    type: "message.dispatch",
+    commandId: CommandId.make("start-delegation-parent"),
+    messageId: MessageId.make("message:parent"),
+    text: "Keep working",
+    attachments: [],
+    dispatchMode:
+      kind === "preparing-worktree"
+        ? { type: "defer_start", workspaceStrategy: { type: "worktree", baseRef: "main" } }
+        : { type: "start_immediately" },
+  });
+  yield* orchestrator.dispatch({
+    ...provenance,
+    type: "message.dispatch",
+    commandId: CommandId.make("queue-delegation-prompt"),
+    messageId: MessageId.make("message:queued"),
+    text: "Review the pending changes",
+    attachments: [],
+    dispatchMode: { type: "queue_after_active" },
+  });
+  const parent = yield* orchestrator.getThreadProjection(threadId);
+  const queued = parent.runs.find((run) => run.status === "queued")!;
+  return {
+    ...provenance,
+    type: "queued-run.delegate",
+    commandId: CommandId.make("delegate-queued-prompt"),
+    runId: queued.id,
+  } as const;
+});
+
+it.effect.each([
+  { kind: "side-chat", reason: "Side chats are read-only" },
+  { kind: "preparing-worktree", reason: "finish preparing" },
+] as const)("preserves queued work in a $kind", ({ kind, reason }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const command = yield* queuedDelegationFixture(kind);
+    const rejected = yield* orchestrator.dispatch(command).pipe(Effect.flip);
+    assert.equal(rejected._tag, "OrchestratorDispatchError");
+    if (rejected._tag === "OrchestratorDispatchError") {
+      assert.include(String(rejected.cause), reason);
+    }
+    const parent = yield* orchestrator.getThreadProjection(command.threadId);
+    assert.equal(parent.runs.find((run) => run.id === command.runId)?.status, "queued");
+    assert.isEmpty(parent.subagents);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+const readyDelegationProvider = {
+  instanceId,
+  driver: adapter.driver,
+  enabled: true,
+  installed: true,
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-11-28T10:00:00Z",
+  version: "1.0.0",
+  models: [{ slug: modelSelection.model, name: "Codex", isCustom: false, capabilities: null }],
+  slashCommands: [],
+  skills: [],
+} satisfies ServerProvider;
+
+it.effect.each([true, false])(
+  "delegates with a failed provider probe only while its catalog is retained (%s)",
+  (retainCatalog) => {
+    const failedProbe = {
+      ...readyDelegationProvider,
+      status: "error",
+      auth: { status: "unknown" },
+      checkedAt: "2026-11-28T10:01:00Z",
+      models: [],
+    } satisfies ServerProvider;
+    const provider = mergeProviderSnapshot(
+      retainCatalog ? readyDelegationProvider : undefined,
+      failedProbe,
+    );
+    const profiles = [{ id: "review", name: "Reviewer", modelSelection }];
+    const layerCatalog = Layer.mergeAll(
+      layerDatabase,
+      ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(layerDatabase),
+      ),
+      ProviderReplayHarness.layerWithRegistry(
+        { name: "queued-delegation-catalog" },
+        ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        {
+          databaseLayer: layerDatabase,
+          runEffectWorker: false,
+          providers: [provider],
+          delegationProfiles: profiles,
+        },
+      ),
+    );
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const command = yield* queuedDelegationFixture("normal");
+      const result = yield* orchestrator
+        .dispatch({ ...command, profileId: profiles[0]!.id })
+        .pipe(Effect.exit);
+      const parent = yield* orchestrator.getThreadProjection(command.threadId);
+      assert.equal(Exit.isSuccess(result), retainCatalog);
+      assert.equal(
+        parent.runs.find((run) => run.id === command.runId)?.status,
+        retainCatalog ? "cancelled" : "queued",
+      );
+      assert.deepEqual(
+        parent.subagents.map((task) => task.delegationProfileName),
+        retainCatalog ? ["Reviewer"] : [],
+      );
+    }).pipe(Effect.provide(layerCatalog));
+  },
 );
 
 it.effect("keeps delegated child pull-request links independent of the parent", () =>

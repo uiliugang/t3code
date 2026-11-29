@@ -361,7 +361,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         const showDelegation =
           canDelegate &&
           config?.environment.capabilities.queuedRunDelegation === true &&
-          workflow?.activeRun?.rootNodeId != null &&
+          workflow?.canDelegate === true &&
           !controls.isEditing &&
           message !== undefined &&
           isDelegatableQueuedMessage(message);

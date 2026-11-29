@@ -204,6 +204,7 @@ import {
   type ShellSnapshotOptions,
 } from "./ProjectionStore.ts";
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
@@ -1725,6 +1726,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const providerAdapters = yield* ProviderAdapterRegistryV2;
+  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const providerSessions = yield* ProviderSessionManagerV2;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
@@ -10688,6 +10690,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (!isDelegatableQueuedMessage(message)) {
         return yield* refuse("This queued message cannot be delegated.");
       }
+      if (parent.thread.lineage.sideChat === true) {
+        return yield* refuse("Side chats are read-only. Delegate from the parent thread.");
+      }
       const parentRun = parent.runs.find(isActiveRun);
       if (
         parent.thread.deletedAt !== null ||
@@ -10696,6 +10701,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (yield* stopReachedRun(command, command.threadId, parentRun.id))
       ) {
         return yield* refuse("The parent turn is no longer active.");
+      }
+      if (
+        parentRun.status === "preparing" ||
+        (yield* worktreeSetupTracker.workspaceIsHeld(command.threadId))
+      ) {
+        return yield* refuse("Wait for the workspace to finish preparing before delegating.");
       }
       const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
       const profile = settings.delegationProfiles.find(
@@ -10714,15 +10725,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         return yield* refuse("This provider is disabled for the project. Choose another agent.");
       }
-      const provider = yield* (
-        providerAdapters.getSnapshot?.(modelSelection.instanceId) ?? Effect.undefined
+      const provider = (yield* providerRegistry.getProviders).find(
+        (candidate) => candidate.instanceId === modelSelection.instanceId,
       );
       if (
         provider !== undefined &&
         (!isProviderAvailable(provider) ||
           !provider.enabled ||
           !provider.installed ||
-          provider.status === "error" ||
+          (provider.status === "error" && provider.modelsRetained !== true) ||
           provider.status === "disabled" ||
           provider.auth.status === "unauthenticated")
       ) {
@@ -18169,6 +18180,7 @@ export const layer: Layer.Layer<
   | IdAllocator.IdAllocatorV2
   | ProjectStore.ProjectStoreV2
   | ProviderAdapterRegistryV2
+  | ProviderRegistry.ProviderRegistry
   | ProviderSessionManagerV2
   | ProviderSwitchServiceV2
   | ProjectionStoreV2
