@@ -87,7 +87,26 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect.each([54, 78, 79, 80, 87, 90, 96, 97, 98, 99, 100, 101, 102, 108, 119, 126, 129])(
+  it.effect(
+    "reserves retired Notes migration 138 without creating tables or deleting existing notes",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations();
+        assert.deepStrictEqual(
+          yield* sql`SELECT name FROM sqlite_master WHERE name IN ('project_notes', 'project_note_mutations')`,
+          [],
+        );
+        yield* sql`CREATE TABLE project_notes (markdown TEXT NOT NULL)`;
+        yield* sql`INSERT INTO project_notes VALUES ('保留已保存的笔记')`;
+        assert.deepStrictEqual(yield* runMigrations(), []);
+        assert.deepStrictEqual(yield* sql`SELECT markdown FROM project_notes`, [
+          { markdown: "保留已保存的笔记" },
+        ]);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect.each([54, 78, 79, 80, 87, 90, 96, 97, 98, 99, 100, 101, 102, 108, 119, 126, 129, 137])(
     "upgrades a database at exactly %s",
     (id) =>
       Effect.gen(function* () {

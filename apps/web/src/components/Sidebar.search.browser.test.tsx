@@ -53,6 +53,8 @@ it("keeps the search query and results after opening a result", async () => {
   await vi.waitFor(() => {
     expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`);
   });
+  await screen.getByRole("button", { name: "Search threads", exact: true }).click();
+  await expect.element(search).toHaveFocus();
   await userEvent.fill(search, "search-");
   await expect.element(results.getByRole("option")).toHaveLength(2);
 
@@ -62,4 +64,26 @@ it("keeps the search query and results after opening a result", async () => {
   });
   await expect.element(search).toHaveValue("search-");
   await expect.element(results.getByRole("option")).toHaveLength(2);
+  await search.click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(search).toHaveValue("");
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(screen.getByRole("button", { name: "Search threads", exact: true }))
+    .toHaveFocus();
+  await expect.element(search).not.toBeInTheDocument();
+
+  const shortcuts = screen.getByRole("button", { name: "Sidebar shortcuts" });
+  await shortcuts.click();
+  await page.getByRole("menuitemcheckbox", { name: "Settings", exact: true }).click();
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(screen.getByRole("button", { name: "Settings", exact: true }))
+    .not.toBeInTheDocument();
+  expect(localStorage.getItem("t3code:sidebar:preferences")).not.toContain('"settings"');
+  await shortcuts.click();
+  await expect.element(page.getByRole("menuitem", { name: "Settings", exact: true })).toBeVisible();
+  await page.getByRole("menuitemcheckbox", { name: "Settings", exact: true }).click();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(screen.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
 });

@@ -1000,6 +1000,99 @@ it.effect("reports an unusable host over a merely failing one", () =>
   }),
 );
 
+it.effect("reports one Meituan credential failure across the affected checkouts", () =>
+  Effect.gen(function* () {
+    const kind = SourceControlProviderKind.make("meituan");
+    const attempts: string[] = [];
+    const service = yield* makeService({
+      projects: Array.from({ length: 15 }, (_, index) =>
+        project({
+          id: `p${index}`,
+          title: `service-${index}`,
+          workspaceRoot: `/repo-${index}`,
+          repository: `team/service-${index}`,
+          provider: kind,
+          host: "git.sankuai.com",
+        }),
+      ),
+      providers: [
+        fakePullRequestProvider(kind, {
+          getViewer: ({ cwd }) => {
+            attempts.push(cwd);
+            return Effect.fail(
+              new PullRequestProviderError({
+                provider: kind,
+                operation: "getViewer",
+                reason: "unauthenticated",
+                detail: "The credential was rejected.",
+                meituanSignIn: "expired",
+              }),
+            );
+          },
+        }),
+      ],
+    });
+
+    const error = yield* Effect.flip(service.list({ state: "open" }));
+    assert.strictEqual(error._tag, "PullRequestUnavailableError");
+    assert.strictEqual(attempts.length, 1);
+    assert.lengthOf(error.listResult?.errors ?? [], 15);
+    assert.isTrue(
+      error.listResult?.errors.every(({ meituanSignIn }) => meituanSignIn === "expired"),
+    );
+  }),
+);
+
+it.effect("keeps readable repositories when a Meituan list read rejects its cached account", () =>
+  Effect.gen(function* () {
+    const kind = SourceControlProviderKind.make("meituan");
+    const service = yield* makeService({
+      projects: [
+        project({
+          id: "meituan",
+          title: "service",
+          workspaceRoot: "/service",
+          repository: "team/service",
+          provider: kind,
+          host: "git.sankuai.com",
+        }),
+        project({ id: "github", title: "docs", workspaceRoot: "/docs", repository: "team/docs" }),
+      ],
+      providers: [
+        fakePullRequestProvider(kind, {
+          listChangeRequests: () =>
+            Effect.fail(
+              new PullRequestProviderError({
+                provider: kind,
+                operation: "listChangeRequests",
+                reason: "unauthenticated",
+                detail: "The credential was rejected.",
+                meituanSignIn: "expired",
+              }),
+            ),
+        }),
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: () =>
+            Effect.succeed({
+              items: [changeRequest(42, "2026-07-02T00:00:00Z")],
+              truncated: false,
+              continues: false,
+            }),
+        }),
+      ],
+    });
+    const result = yield* service.list({ state: "open" });
+    assert.deepStrictEqual(
+      result.entries.map(({ projectId, number }) => [projectId, number]),
+      [[ProjectId.make("github"), 42]],
+    );
+    assert.deepStrictEqual(
+      result.errors.map(({ projectId, meituanSignIn }) => [projectId, meituanSignIn]),
+      [[ProjectId.make("meituan"), "expired"]],
+    );
+  }),
+);
+
 it.effect("tells two hosts of one kind apart in the switcher and the filter", () =>
   Effect.gen(function* () {
     const service = yield* makeService({

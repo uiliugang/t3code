@@ -1,14 +1,31 @@
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { isMeituanServiceEnabled } from "@t3tools/contracts";
 import {
+  DndContext,
+  PointerSensor,
+  KeyboardSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import {
+  arrayMove,
+  SortableContext,
+  rectSortingStrategy,
+  sortableKeyboardCoordinates,
+} from "@dnd-kit/sortable";
+import {
   ArrowLeftIcon,
   ChartNoAxesColumnIcon,
   ClipboardListIcon,
   SettingsIcon,
+  EllipsisIcon,
+  InboxIcon,
+  PinIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
-import { memo } from "react";
-import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+import { memo, useState } from "react";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
@@ -18,7 +35,19 @@ import { serverEnvironment } from "../../state/server";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { issueEnvironment } from "../../state/issues";
 import { sourceControlEnvironment } from "../../state/sourceControl";
-import { T3Wordmark } from "../T3Wordmark";
+import { SidebarHumanActionInbox } from "./SidebarHumanActionInbox";
+import { SidebarShortcut } from "./SidebarShortcut";
+import { useSidebarPreferences } from "./sidebarPreferences";
+import {
+  Menu,
+  MenuTrigger,
+  MenuPopup,
+  MenuItem,
+  MenuCheckboxItem,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuSeparator,
+} from "../ui/menu";
 import { NavigationHistoryControls } from "../NavigationHistoryControls";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -31,7 +60,6 @@ import {
   SidebarFooter,
   SidebarMenu,
   SidebarMenuButton,
-  SidebarMenuItem,
   SidebarTrigger,
   useSidebar,
 } from "../ui/sidebar";
@@ -46,8 +74,10 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
+  workspace,
 }: {
   isElectron: boolean;
+  workspace: ReactNode;
 }) {
   const t = useUiTranslation();
   const stageLabel = useEnvironmentStageLabel();
@@ -62,34 +92,39 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       : null;
 
   return (
-    <div
-      className={cn(
-        "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-3",
-        isElectron && "drag-region",
-      )}
-    >
-      {backdropVariant ? <SidebarStageBackdrop variant={backdropVariant} /> : null}
-      <div className="relative top-[calc(var(--workspace-controls-top)-env(safe-area-inset-top))] z-10 ml-[calc(var(--workspace-controls-left)+1px-env(safe-area-inset-left))] flex shrink-0 items-center md:hidden">
-        <SidebarTrigger
-          variant={backdropVariant ? "media-navigation" : "ghost"}
-          className="relative top-auto translate-y-0"
-          aria-label={t("Toggle main sidebar")}
-        />
-      </div>
-      <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5">
-        <div className="flex shrink-0 items-center gap-1">
-          <SidebarBrand onBackdrop={backdropVariant !== null} />
+    <>
+      <div
+        className={cn(
+          "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-3",
+          isElectron && "drag-region",
+        )}
+      >
+        {backdropVariant ? <SidebarStageBackdrop variant={backdropVariant} /> : null}
+        <div className="relative top-[calc(var(--workspace-controls-top)-env(safe-area-inset-top))] z-10 ml-[calc(var(--workspace-controls-left)+1px-env(safe-area-inset-left))] flex shrink-0 items-center md:hidden">
+          <SidebarTrigger
+            variant={backdropVariant ? "media-navigation" : "ghost"}
+            className="relative top-auto translate-y-0"
+            aria-label={t("Toggle main sidebar")}
+          />
         </div>
-        {pillLabel ? (
-          <div className="ml-1 flex h-7 items-center">
-            <Badge data-environment-identification="pill" size="sm" variant="secondary">
-              {pillLabel}
-            </Badge>
+        <div className="relative z-10 flex min-w-0 flex-1 items-center gap-2">
+          <div className="[-webkit-app-region:no-drag] flex min-w-0 flex-1 items-center md:ml-[var(--workspace-titlebar-content-left)]">
+            {workspace}
           </div>
-        ) : null}
+          {pillLabel ? (
+            <div className="ml-1 flex h-7 items-center">
+              <Badge data-environment-identification="pill" size="sm" variant="secondary">
+                {pillLabel}
+              </Badge>
+            </div>
+          ) : null}
+        </div>
+        <NavigationHistoryControls onBackdrop={backdropVariant !== null} />
       </div>
-      <NavigationHistoryControls onBackdrop={backdropVariant !== null} />
-    </div>
+      <div className="shrink-0 px-2">
+        <SidebarUtilityMenu />
+      </div>
+    </>
   );
 });
 
@@ -111,7 +146,7 @@ export function SidebarBrandWidthProbe({
       ref={observeWidth}
     >
       <div className="ml-[var(--workspace-titlebar-content-left)] flex gap-1">
-        <SidebarBrandMark onBackdrop={false} />
+        <span className="w-24" />
         {typeof window !== "undefined" && window.navigation ? (
           <div className="w-16 shrink-0" />
         ) : null}
@@ -120,79 +155,22 @@ export function SidebarBrandWidthProbe({
   );
 }
 
-function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
-  const t = useUiTranslation();
-  return (
-    <Link
-      aria-label={t("T3 Code home")}
-      className={cn(
-        "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
-        onBackdrop ? "text-white" : "text-foreground",
-      )}
-      to="/"
-    >
-      <SidebarBrandMark onBackdrop={onBackdrop} />
-    </Link>
-  );
-}
-
-function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
-  return (
-    <span className="inline-flex min-w-0 items-baseline gap-1 text-sm font-medium tracking-tight">
-      <T3Wordmark aria-label="T3" className="h-[1cap] w-auto shrink-0" />
-      <span
-        className={cn(
-          "truncate [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
-          onBackdrop ? "text-white/70" : "text-muted-foreground",
-        )}
-      >
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
-        {"Code"}
-      </span>
-    </span>
-  );
-}
-
-function SidebarUtilityItem({
-  icon,
-  label,
-  onClick,
-  onIntent,
-}: {
-  icon: ReactNode;
-  label: string;
-  onClick: () => void;
-  onIntent?: () => void;
-}) {
-  return (
-    <SidebarMenuItem className="shrink-0">
-      <SharedTooltipTrigger
-        render={
-          <SidebarMenuButton
-            aria-label={label}
-            onClick={onClick}
-            onPointerEnter={onIntent}
-            onFocus={onIntent}
-            size="icon"
-          >
-            {icon}
-          </SidebarMenuButton>
-        }
-        label={label}
-        side="top"
-      />
-    </SidebarMenuItem>
-  );
-}
-
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const t = useUiTranslation();
+  const [preferences, setPreferences] = useSidebarPreferences();
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+      keyboardCodes: { start: ["Space"], end: ["Space"], cancel: ["Escape"] },
+    }),
+  );
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
   const { isMobile, setOpenMobile } = useSidebar();
-  const isOnUtilityPage = useLocation({
-    select: (location) => isSidebarUtilityPage(location.pathname),
-  });
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const isOnUtilityPage = isSidebarUtilityPage(pathname);
   const pullRequestsSupported = usePullRequestsSupported();
   const environmentIds = useConnectedEnvironmentIds();
   const closeMobileSidebar = () => {
@@ -224,74 +202,205 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigateToMainApp();
   };
 
+  const shortcuts = [
+    {
+      id: "settings",
+      icon: <SettingsIcon />,
+      label: t("Settings"),
+      current: pathname.startsWith("/settings"),
+      onClick: handleSettingsClick,
+    },
+    ...(pullRequestsSupported
+      ? [
+          {
+            id: "pullRequests" as const,
+            icon: <PullRequestGlyph.pullRequest />,
+            label: t("Pull requests"),
+            current: pathname === "/pull-requests",
+            onClick: handlePullRequestsClick,
+          },
+        ]
+      : []),
+    {
+      id: "requirements",
+      icon: <ClipboardListIcon />,
+      label: t("Requirements board"),
+      current: pathname === "/requirements" || pathname === "/issues",
+      onClick: () => {
+        closeMobileSidebar();
+        void navigate({ to: "/requirements" });
+      },
+      onIntent: () => {
+        void prefetchRequirementIssues(
+          appAtomRegistry,
+          sourceControlEnvironment.issues,
+          environmentIds,
+          undefined,
+          (id) =>
+            isMeituanServiceEnabled(
+              appAtomRegistry.get(serverEnvironment.settingsValueAtom(id)),
+              "requirements",
+            ),
+          (id) =>
+            appAtomRegistry.get(serverEnvironment.configValueAtom(id))?.requirementIssueTrackers
+              ? issueEnvironment.list
+              : undefined,
+        );
+      },
+    },
+    {
+      id: "usage",
+      icon: <ChartNoAxesColumnIcon />,
+      label: t("Usage"),
+      current: pathname === "/usage",
+      onClick: handleUsageClick,
+    },
+    {
+      id: "inbox",
+      icon: <InboxIcon />,
+      label: t("Waiting for me"),
+      onClick: () => setInboxOpen(true),
+    },
+  ] as const;
+  const pinnedShortcuts = preferences.shortcuts.flatMap(
+    (id) => shortcuts.find((item) => item.id === id) ?? [],
+  );
+  const shownShortcuts = preferences.shortcuts.includes("inbox")
+    ? pinnedShortcuts
+    : [...pinnedShortcuts, shortcuts[shortcuts.length - 1]!];
+  const shortcutLabel = (id: string | number) =>
+    shortcuts.find((item) => item.id === id)?.label ?? "";
   return (
-    <SidebarMenu className="flex-row items-center">
-      {isOnUtilityPage ? (
-        <SidebarMenuItem className="min-w-0 flex-1">
-          <SidebarMenuButton onClick={handleBackClick}>
-            <ArrowLeftIcon />
-            <span>{t("Back")}</span>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
-      ) : (
-        <>
-          <SidebarUtilityItem
-            icon={<SettingsIcon />}
-            label={t("Settings")}
-            onClick={handleSettingsClick}
-          />
-          {pullRequestsSupported ? (
-            <SidebarUtilityItem
-              icon={<PullRequestGlyph.pullRequest />}
-              label={t("Pull requests")}
-              onClick={handlePullRequestsClick}
+    <div className="flex min-w-0 items-center gap-1">
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        accessibility={{
+          screenReaderInstructions: {
+            draggable: t(
+              "Press Space to reorder, arrow keys to move, Space to save, or Escape to cancel. Press Enter to open.",
+            ),
+          },
+          announcements: {
+            onDragStart: ({ active }) =>
+              t("Reordering {shortcut}", { shortcut: shortcutLabel(active.id) }),
+            onDragOver: ({ active, over }) =>
+              over
+                ? t("Move {shortcut} to position {position}", {
+                    shortcut: shortcutLabel(active.id),
+                    position: pinnedShortcuts.findIndex((item) => item.id === over.id) + 1,
+                  })
+                : undefined,
+            onDragEnd: () => t("Shortcut order saved"),
+            onDragCancel: () => t("Reordering cancelled"),
+          },
+        }}
+        onDragEnd={({ active, over }) => {
+          if (!over || active.id === over.id) return;
+          setPreferences((current) => {
+            const from = current.shortcuts.findIndex((id) => id === active.id);
+            const to = current.shortcuts.findIndex((id) => id === over.id);
+            return from < 0 || to < 0
+              ? current
+              : {
+                  ...current,
+                  shortcuts: arrayMove([...current.shortcuts], from, to),
+                };
+          });
+        }}
+      >
+        <SortableContext
+          items={pinnedShortcuts.map((item) => item.id)}
+          strategy={rectSortingStrategy}
+        >
+          <SidebarMenu
+            aria-label={t("Sidebar shortcuts")}
+            className="min-w-0 flex-1 flex-row flex-wrap items-center"
+          >
+            {shownShortcuts.map((item) =>
+              item.id === "inbox" ? (
+                <SidebarHumanActionInbox
+                  key={item.id}
+                  pinned={preferences.shortcuts.includes("inbox")}
+                  open={inboxOpen}
+                  onOpenChange={setInboxOpen}
+                />
+              ) : (
+                <SidebarShortcut key={item.id} {...item}>
+                  {item.icon}
+                </SidebarShortcut>
+              ),
+            )}
+          </SidebarMenu>
+        </SortableContext>
+      </DndContext>
+      <Menu>
+        <SharedTooltipTrigger
+          label={t("Sidebar shortcuts")}
+          render={
+            <MenuTrigger
+              render={<SidebarMenuButton size="icon" aria-label={t("Sidebar shortcuts")} />}
             />
-          ) : null}
-          <SidebarUtilityItem
-            icon={<ClipboardListIcon />}
-            label={t("Requirements board")}
-            onIntent={() => {
-              void prefetchRequirementIssues(
-                appAtomRegistry,
-                sourceControlEnvironment.issues,
-                environmentIds,
-                undefined,
-                (id) =>
-                  isMeituanServiceEnabled(
-                    appAtomRegistry.get(serverEnvironment.settingsValueAtom(id)),
-                    "requirements",
-                  ),
-                (id) =>
-                  appAtomRegistry.get(serverEnvironment.configValueAtom(id))
-                    ?.requirementIssueTrackers
-                    ? issueEnvironment.list
-                    : undefined,
-              );
-            }}
-            onClick={() => {
-              closeMobileSidebar();
-              void navigate({ to: "/requirements" });
-            }}
-          />
-          <SidebarUtilityItem
-            icon={<ChartNoAxesColumnIcon />}
-            label={t("Usage")}
-            onClick={handleUsageClick}
-          />
-        </>
-      )}
-      <SidebarThreadUndoNotice />
-      <SidebarUpdatePill />
-    </SidebarMenu>
+          }
+        >
+          <EllipsisIcon />
+        </SharedTooltipTrigger>
+        <MenuPopup align="end">
+          {shortcuts.map((item) => (
+            <MenuItem key={item.id} onClick={item.onClick}>
+              {item.icon}
+              {item.label}
+            </MenuItem>
+          ))}
+          <MenuSeparator />
+          <MenuGroup>
+            <MenuGroupLabel>
+              <span className="flex items-center gap-2">
+                <PinIcon className="size-3" />
+                {t("Pin to top")}
+              </span>
+            </MenuGroupLabel>
+            {shortcuts.map((item) => (
+              <MenuCheckboxItem
+                key={item.id}
+                checked={preferences.shortcuts.includes(item.id)}
+                closeOnClick={false}
+                onCheckedChange={(checked) =>
+                  setPreferences((current) => ({
+                    ...current,
+                    shortcuts: checked
+                      ? [...new Set([...current.shortcuts, item.id])]
+                      : current.shortcuts.filter((id) => id !== item.id),
+                  }))
+                }
+              >
+                {item.label}
+              </MenuCheckboxItem>
+            ))}
+          </MenuGroup>
+        </MenuPopup>
+      </Menu>
+      {isOnUtilityPage ? (
+        <SidebarMenuButton size="icon" aria-label={t("Back")} onClick={handleBackClick}>
+          <ArrowLeftIcon />
+        </SidebarMenuButton>
+      ) : null}
+    </div>
   );
 });
 
-export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
+export const SidebarChromeFooter = memo(function SidebarChromeFooter({
+  children,
+}: {
+  children?: ReactNode;
+}) {
   return (
     <SidebarFooter>
       <SidebarProviderUpdatePill />
       <SidebarUpdateArchitectureWarning />
-      <SidebarUtilityMenu />
+      <SidebarThreadUndoNotice />
+      <SidebarUpdatePill />
+      {children}
     </SidebarFooter>
   );
 });

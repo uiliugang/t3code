@@ -87,8 +87,10 @@ function lockBackgroundScroll(popup: HTMLElement | null) {
   };
 }
 
-/** What a docked effort column needs from its picker: the model it serves. */
-export const DockedPickerContext = createContext<{ modelLabel: string }>({ modelLabel: "" });
+export const DockedPickerContext = createContext<{ modelLabel: string; usage: ReactNode }>({
+  modelLabel: "",
+  usage: null,
+});
 
 export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   environmentId: EnvironmentId | null;
@@ -125,18 +127,15 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   /** Composer shortcuts this trigger answers besides the picker's own. */
   triggerShortcuts?: string;
   /**
-   * Docks an effort column beside the list and a footer under both. The popup then stays open
-   * until Escape or an outside press, and picking a model moves focus to its levels.
+   * Docks the selected model's settings under the list and a footer under both. The popup then
+   * stays open until Escape or an outside press, and picking a model moves focus to its levels.
    */
   effortColumn?: ReactNode;
-  renderFooter?: (usage: ReactNode) => ReactNode;
+  footer?: ReactNode;
 }) {
   const t = useUiTranslation();
   const composerFloatingLayerProps = useComposerMenuProps();
   const [uncontrolledIsMenuOpen, setUncontrolledIsMenuOpen] = useState(false);
-  const [browsedInstanceId, setBrowsedInstanceId] = useState<
-    ProviderInstanceId | "favorites" | null
-  >(null);
   const isMenuOpen = props.open ?? uncontrolledIsMenuOpen;
   const registry = useContext(RegistryContext);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
@@ -192,7 +191,6 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     activeEntry !== null && shouldShowInstanceBadge(activeEntry, props.instanceEntries);
 
   const setIsMenuOpen = (open: boolean) => {
-    if (!open) setBrowsedInstanceId(null);
     props.onOpenChange?.(open);
     if (props.open === undefined) {
       setUncontrolledIsMenuOpen(open);
@@ -231,7 +229,6 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
 
   const handleInstanceModelChange = (instanceId: ProviderInstanceId, model: string) => {
     if (props.disabled) return;
-    setBrowsedInstanceId(instanceId);
     props.onInstanceModelChange(instanceId, model);
     if (!docked) {
       setIsMenuOpen(false);
@@ -327,7 +324,6 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           : (props.getModelDisabledReason?.(instanceId, model) ?? null)
       }
       onInstanceModelChange={handleInstanceModelChange}
-      onBrowseInstanceChange={setBrowsedInstanceId}
       {...(docked
         ? {
             docked,
@@ -478,40 +474,35 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           : {})}
         className="before:hidden"
         padding="none"
+        // This popup changes size in place as models and their options change.
+        animateResize={!docked}
         touchBackdrop
       >
         {props.effortColumn ? (
-          <DockedPickerContext value={{ modelLabel: triggerTitle }}>
-            <div className="flex max-h-(--available-height) flex-col">
-              {/* One fixed height, so a model with more options never resizes the popup. Short
-                  windows shrink it and keep the footer. */}
-              <div className="flex h-86.5 min-h-0 max-sm:h-auto max-sm:flex-col">
-                {picker}
-                <div
-                  data-model-picker-effort
-                  className="flex min-h-0 w-48 flex-col sm:shrink-0 border-l border-border/70 bg-muted/40 max-sm:h-64 max-sm:w-full max-sm:border-t max-sm:border-l-0"
-                  onKeyDown={(event) => {
-                    if (event.key !== "ArrowLeft" || event.altKey || event.ctrlKey || event.metaKey)
-                      return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    searchInputRef.current?.focus();
-                  }}
-                >
-                  {props.effortColumn}
-                </div>
+          <DockedPickerContext
+            value={{
+              modelLabel: triggerTitle,
+              usage: <ProviderWeeklyUsage providers={activeEntry ? [activeEntry] : []} />,
+            }}
+          >
+            <div className="flex max-h-(--available-height) flex-col sm:w-120">
+              {/* The list gives up height first, so a model with more options never pushes the
+                  settings or the footer out of a short window. */}
+              {picker}
+              <div
+                data-model-picker-effort
+                className="flex shrink-0 flex-col border-t border-border/70"
+                onKeyDown={(event) => {
+                  if (event.key !== "ArrowLeft" || event.altKey || event.ctrlKey || event.metaKey)
+                    return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  searchInputRef.current?.focus();
+                }}
+              >
+                {props.effortColumn}
               </div>
-              {props.renderFooter?.(
-                <ProviderWeeklyUsage
-                  providers={props.instanceEntries.filter(
-                    (entry) =>
-                      entry.instanceId ===
-                      (browsedInstanceId === "favorites" || browsedInstanceId === null
-                        ? activeInstanceId
-                        : browsedInstanceId),
-                  )}
-                />,
-              )}
+              {props.footer}
             </div>
           </DockedPickerContext>
         ) : (

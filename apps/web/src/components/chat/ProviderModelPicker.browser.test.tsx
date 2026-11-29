@@ -5,7 +5,7 @@ import {
   type ModelSelection,
 } from "@t3tools/contracts";
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
-import { useState } from "react";
+import { type ReactNode, use, useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -14,7 +14,7 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
-import { ProviderModelPicker } from "./ProviderModelPicker";
+import { DockedPickerContext, ProviderModelPicker } from "./ProviderModelPicker";
 
 it("keeps each registry image when adding a model from another ACP agent", async () => {
   const icons = [
@@ -120,6 +120,11 @@ it("keeps a docked picker open after a pick and hands focus to that model's effo
         { slug: "original", name: "Original model" },
         { slug: "second", name: "Second model" },
         { slug: "plain", name: "Plain model" },
+        ...Array.from({ length: 5 }, (_, index) => ({
+          slug: `sample-${index}`,
+          name: `Sample model ${index}`,
+          isLegacy: index >= 2,
+        })),
       ],
     ],
   ]);
@@ -148,31 +153,48 @@ it("keeps a docked picker open after a pick and hands focus to that model's effo
     plain: [],
   };
 
+  function EffortWithUsage({ children }: { children: ReactNode }) {
+    const { usage } = use(DockedPickerContext);
+    return (
+      <>
+        <div aria-label="Provider usage">{usage}</div>
+        {children}
+      </>
+    );
+  }
+
   function Picker() {
     const [model, setModel] = useState("original");
+    const [activeInstance, setActiveInstance] = useState(instanceId);
     return (
       <ProviderModelPicker
         environmentId={null}
-        activeInstanceId={instanceId}
+        activeInstanceId={activeInstance}
         model={model}
         lockedProvider={null}
         instanceEntries={entries}
         modelOptionsByInstance={options}
         triggerAriaLabel="Choose model"
-        onInstanceModelChange={(_, selected) => setModel(selected)}
-        renderFooter={(usage) => <div aria-label="Provider usage">{usage}</div>}
-        effortColumn={(levels[model] ?? []).map((level, index, all) => (
-          <button
-            key={level}
-            type="button"
-            role="radio"
-            aria-checked={index === all.length - 1}
-            data-effort-row
-            data-effort-level
-          >
-            {level}
-          </button>
-        ))}
+        onInstanceModelChange={(instance, selected) => {
+          setActiveInstance(instance);
+          setModel(selected);
+        }}
+        effortColumn={
+          <EffortWithUsage>
+            {(levels[model] ?? []).map((level, index, all) => (
+              <button
+                key={level}
+                type="button"
+                role="radio"
+                aria-checked={index === all.length - 1}
+                data-effort-row
+                data-effort-level
+              >
+                {level}
+              </button>
+            ))}
+          </EffortWithUsage>
+        }
       />
     );
   }
@@ -181,10 +203,43 @@ it("keeps a docked picker open after a pick and hands focus to that model's effo
   await screen.getByRole("button", { name: "Choose model" }).click();
   const search = page.getByPlaceholder(/Search models\.\.\.|搜索模型…/);
   await expect.element(search).toHaveFocus();
+
+  const list = page.getByRole("listbox").element();
+  const scroller = list.firstElementChild as HTMLElement;
+  const rowBounds = () =>
+    Array.from(list.querySelectorAll('[role="option"]'), (row) => row.getBoundingClientRect());
+  await vi.waitFor(() => {
+    const rows = rowBounds();
+    const { bottom } = scroller.getBoundingClientRect();
+    expect(rows).toHaveLength(8);
+    expect(rows[4]!.bottom).toBeLessThanOrEqual(bottom + 1);
+    expect(rows[5]!.top).toBeGreaterThanOrEqual(bottom - 1);
+  });
+  scroller.scrollTop = scroller.scrollHeight;
+  expect(rowBounds().at(-1)!.bottom).toBeLessThanOrEqual(scroller.getBoundingClientRect().bottom);
+  scroller.scrollTop = 0;
+
   await userEvent.keyboard("{ArrowRight}");
   await expect.element(page.getByRole("radio", { name: "High" })).toHaveFocus();
   await userEvent.keyboard("{ArrowLeft}");
   await expect.element(search).toHaveFocus();
+
+  // The search is one icon until used. Typing opens it over every provider, and Escape closes
+  // the search before a second Escape closes the picker.
+  await expect
+    .element(page.getByRole("button", { name: "Other Codex", exact: true }))
+    .toBeVisible();
+  await userEvent.type(search, "Other");
+  await expect
+    .element(page.getByRole("button", { name: "Other Codex", exact: true }))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByRole("option")).toHaveLength(1);
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(page.getByRole("button", { name: "Other Codex", exact: true }))
+    .toBeVisible();
+  await expect.element(search).toHaveValue("");
+  await expect.element(page.getByRole("option", { name: /Plain model/ })).toBeVisible();
 
   await page.getByRole("option", { name: /Second model/ }).click();
   await expect.element(page.getByRole("radio", { name: "Medium" })).toHaveFocus();
@@ -192,18 +247,32 @@ it("keeps a docked picker open after a pick and hands focus to that model's effo
     .element(page.getByLabelText("Provider usage").getByText("Codex", { exact: true }))
     .toBeVisible();
   await expect
-    .element(page.getByLabelText("Provider usage").getByText("--", { exact: true }))
+    .element(page.getByLabelText("Provider usage").getByText("Unknown", { exact: true }))
     .toBeVisible();
   await page.getByRole("button", { name: "Other Codex", exact: true }).click();
+  await expect
+    .element(page.getByLabelText("Provider usage").getByText("Codex", { exact: true }))
+    .toBeVisible();
+  await page.getByRole("option", { name: /Original model/ }).click();
   await expect
     .element(page.getByLabelText("Provider usage").getByText("Other Codex", { exact: true }))
     .toBeVisible();
   await expect
     .element(page.getByLabelText("Provider usage").getByText("72%", { exact: true }))
     .toBeVisible();
+  await page.getByRole("button", { name: "Other Codex: 72% weekly remaining" }).click();
+  await expect
+    .element(page.getByText("Other Codex: 72% weekly remaining", { exact: true }))
+    .toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("radio", { name: "High" })).toBeVisible();
   await page.getByRole("button", { name: "Codex", exact: true }).click();
   await expect
-    .element(page.getByLabelText("Provider usage").getByText("--", { exact: true }))
+    .element(page.getByLabelText("Provider usage").getByText("72%", { exact: true }))
+    .toBeVisible();
+  await page.getByRole("option", { name: /Second model/ }).click();
+  await expect
+    .element(page.getByLabelText("Provider usage").getByText("Unknown", { exact: true }))
     .toBeVisible();
 
   await page.getByRole("option", { name: /Plain model/ }).click();

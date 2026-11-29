@@ -1,7 +1,9 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   editHeldPullRequestListEntries,
+  meituanCodeListSignInIssue,
   pullRequestHostAnswer,
+  pullRequestPartialList,
   pullRequestPendingEditsFor,
 } from "@t3tools/client-runtime/state/pull-requests";
 import { RegistryContext, useAtomMount, useAtomSubscribe, useAtomValue } from "@effect/atom-react";
@@ -12,16 +14,20 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
+  MeituanCodeSignInIssue,
   PullRequestDiffStat,
   PullRequestListInput,
+  PullRequestListResult,
   PullRequestListStatsInput,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import { msg, useMessages } from "gt-react-native";
 import { use, useMemo, useState } from "react";
 import { environmentCatalog } from "../../connection/catalog";
+import { useStableCallback } from "../../lib/useStableCallback";
 import { m } from "../../i18n/messages";
 import {
   composerPullRequests,
@@ -46,6 +52,13 @@ import {
 type ListTarget = { readonly environmentId: EnvironmentId; readonly input: PullRequestListInput };
 type Read = <A>(atom: Atom.Atom<A>) => A;
 
+const pageSignInFor = Atom.family((_key: string) =>
+  Atom.make<{
+    readonly issue: MeituanCodeSignInIssue;
+    readonly head: PullRequestListResult;
+  } | null>(null).pipe(Atom.setIdleTTL(5 * 60_000)),
+);
+
 /** The head the list query holds now, cached or answered. */
 function currentHead(read: Read, target: ListTarget) {
   return AsyncResult.getOrElse(
@@ -66,9 +79,11 @@ const sourcesFamily = Atom.family((key: string) => {
   return Atom.make((get) =>
     targets.map((target) => {
       const pages = currentPages(get, target);
+      const pageSignIn = get(pageSignInFor(pullRequestListPagesKey(target)));
       return {
         target,
         result: get(composerPullRequests.list(target)),
+        pageSignIn: pageSignIn?.head === pages?.head ? pageSignIn?.issue : undefined,
         pages:
           pages === null
             ? null
@@ -110,16 +125,30 @@ async function loadNextPages(
         },
       );
       if (signal.aborted) return;
-      if (response._tag === "Failure") throw squashAtomCommandFailure(response);
-      if (response.value.errors.length)
-        throw new Error(response.value.errors.map((error) => error.message).join("\n"));
-      const pagesAtom = pullRequestListPagesFamily(pullRequestListPagesKey(target));
-      const next = appendPullRequestListPage(
-        currentPages((atom) => registry.get(atom), target) ?? pages,
-        response.value,
-        input,
-      );
+      const pagesKey = pullRequestListPagesKey(target);
+      const previous = currentPages((atom) => registry.get(atom), target) ?? pages;
+      // A first-page refresh may have rebuilt the cursors while this continuation was in flight.
+      if (previous.head !== pages.head) return;
+      const failure = response._tag === "Failure" ? squashAtomCommandFailure(response) : undefined;
+      const value = response._tag === "Success" ? response.value : pullRequestPartialList(failure);
+      const signIn = meituanCodeListSignInIssue(value?.errors ?? [], failure);
+      if (signIn !== undefined) {
+        registry.set(pageSignInFor(pagesKey), { issue: signIn, head: pages.head });
+      } else if (failure !== undefined) {
+        throw failure;
+      }
+      const pagesAtom = pullRequestListPagesFamily(pagesKey);
+      if (!value) {
+        registry.set(pagesAtom, { ...previous, nextCursors: {}, truncated: false });
+        return;
+      }
+      const errors = value.errors.filter((error) => error.meituanSignIn === undefined);
+      const unrelatedError =
+        errors.length > 0 ? new Error(errors.map((error) => error.message).join("\n")) : null;
+      if (unrelatedError && signIn === undefined) throw unrelatedError;
+      const next = appendPullRequestListPage(previous, value, input);
       registry.set(pagesAtom, next);
+      if (unrelatedError) throw unrelatedError;
       if (
         input.cursors &&
         Object.keys(next.nextCursors).length &&
@@ -157,6 +186,7 @@ async function refreshHeads(
       );
       if (signal.aborted) return;
       if (response._tag === "Failure") throw squashAtomCommandFailure(response);
+      registry.set(pageSignInFor(pullRequestListPagesKey(target)), null);
       registry.set(
         pullRequestListPagesFamily(pullRequestListPagesKey(target)),
         pullRequestListHead(null, response.value),
@@ -234,6 +264,24 @@ export function usePullRequestList(targets: readonly ListTarget[]) {
     registry.set(pageAtom, Atom.Reset);
     registry.set(refreshAtom, undefined);
   };
+  const reloadAfterMeituanSignIn = useStableCallback(async (environmentId: EnvironmentId) => {
+    const target = targets.find((candidate) => candidate.environmentId === environmentId);
+    if (!target) return true;
+    const response = await executeAtomQuery(
+      registry,
+      pullRequestHostAnswer(composerPullRequests.list(target)),
+      { refresh: true, reportFailure: false },
+    );
+    if (response._tag === "Success") {
+      registry.set(pageSignInFor(pullRequestListPagesKey(target)), null);
+      registry.set(
+        pullRequestListPagesFamily(pullRequestListPagesKey(target)),
+        pullRequestListHead(null, response.value),
+      );
+      return true;
+    }
+    return meituanCodeListSignInIssue([], squashAtomCommandFailure(response)) !== undefined;
+  });
 
   const data = useMemo(
     () =>
@@ -341,10 +389,13 @@ export function usePullRequestList(targets: readonly ListTarget[]) {
     if (patched) registry.set(pagesAtom, patched);
     registry.refresh(composerPullRequests.list(target));
   };
+  const meituanSignIns = new Map<EnvironmentId, MeituanCodeSignInIssue>();
   const errors = useMemo(
     () =>
       sources.flatMap(({ target, result }) => {
         if (result._tag !== "Failure") return [];
+        const failure = Option.getOrUndefined(Cause.findErrorOption(result.cause));
+        if (meituanCodeListSignInIssue([], failure)) return [];
         const cause = Cause.squash(result.cause);
         return [
           {
@@ -359,12 +410,35 @@ export function usePullRequestList(targets: readonly ListTarget[]) {
       }),
     [sources, messages],
   );
-  const listing = useMemo(
-    () => ({ ...data, entries, errors: [...data.errors, ...errors] }),
-    [data, entries, errors],
-  );
+  const partialErrors = sources.flatMap(({ target, result, pageSignIn }) => {
+    const failure =
+      result._tag === "Failure"
+        ? Option.getOrUndefined(Cause.findErrorOption(result.cause))
+        : undefined;
+    const partial = pullRequestPartialList(failure);
+    const signIn =
+      meituanCodeListSignInIssue(
+        partial?.errors ??
+          data.errors.filter((error) => error.environmentId === target.environmentId),
+        failure,
+      ) ?? pageSignIn;
+    if (signIn !== undefined) meituanSignIns.set(target.environmentId, signIn);
+    return (
+      partial?.errors.map((error) => ({ ...error, environmentId: target.environmentId })) ?? []
+    );
+  });
+  const listing = {
+    ...data,
+    entries,
+    errors: [
+      ...[...data.errors, ...partialErrors].filter((error) => error.meituanSignIn === undefined),
+      ...errors,
+    ],
+  };
   return {
     data: listing,
+    meituanSignIns,
+    reloadAfterMeituanSignIn,
     entries,
     error: errors.map((error) => error.message).join("\n") || null,
     isPending: sources.some(({ result }) => result.waiting) && !data.entries.length,

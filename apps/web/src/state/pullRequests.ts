@@ -7,18 +7,20 @@ import {
   createPullRequestStackAtomFamily,
   pullRequestPendingEditsFor,
   pullRequestHostAnswer,
+  pullRequestPartialList,
+  meituanCodeListSignInIssue,
   type PullRequestPendingEdit,
   type PullRequestViewerRef,
 } from "@t3tools/client-runtime/state/pull-requests";
 import {
   PullRequestListResult,
-  PullRequestOperationError,
-  PullRequestUnavailableError,
+  type MeituanCodeSignInIssue,
   type EnvironmentId,
   type ProjectId,
   type PullRequestChecksState,
   type PullRequestFilesViewedResult,
   type PullRequestListInput,
+  type PullRequestListCursors,
   type PullRequestFilterOptionsInput,
   type PullRequestListStatsInput,
   type PullRequestListEntry,
@@ -617,6 +619,7 @@ export interface EnvironmentQueryTarget<Input> {
 interface EnvironmentQueryError {
   readonly environmentId: EnvironmentId;
   readonly message: string;
+  readonly meituanSignIn?: MeituanCodeSignInIssue | undefined;
 }
 
 interface MergedEnvironmentQueryView<A> {
@@ -624,26 +627,24 @@ interface MergedEnvironmentQueryView<A> {
   readonly values: ReadonlyArray<readonly [EnvironmentId, A]>;
   readonly error: EnvironmentQueryError | null;
   readonly isPending: boolean;
+  readonly failures: ReadonlyMap<EnvironmentId, MeituanCodeSignInIssue>;
 }
 
 const failedListObservedAt = new WeakMap<object, number>();
-const isUnavailableList = Schema.is(PullRequestUnavailableError);
-const isFailedList = Schema.is(PullRequestOperationError);
 
 export function observeFailedPullRequestList(
   result: AsyncResult.Failure<PullRequestListResult, unknown>,
 ): { readonly value: PullRequestListResult; readonly observedAt: number } | undefined {
   if (result.waiting) return undefined;
   const error = Option.getOrNull(Cause.findErrorOption(result.cause));
-  if ((!isUnavailableList(error) && !isFailedList(error)) || error.listResult === undefined) {
-    return undefined;
-  }
+  const listResult = pullRequestPartialList(error);
+  if (listResult === undefined) return undefined;
   let observedAt = failedListObservedAt.get(result.cause);
   if (observedAt === undefined) {
     observedAt = Date.now();
     failedListObservedAt.set(result.cause, observedAt);
   }
-  return { value: error.listResult, observedAt };
+  return { value: listResult, observedAt };
 }
 
 // Use one derived atom for variable fan-out; unreachable environments must not hide other rows.
@@ -662,17 +663,24 @@ function createMergedEnvironmentQuery<Input, A>(
       const values: Array<readonly [EnvironmentId, A]> = [];
       const observations: Array<readonly [EnvironmentId, A, number]> = [];
       const pendingEnvironments = new Set<EnvironmentId>();
+      const failures = new Map<EnvironmentId, MeituanCodeSignInIssue>();
       let error: EnvironmentQueryError | null = null;
       let isPending = false;
       for (const target of targets) {
         const result = get(atomFor(target));
         isPending ||= result.waiting;
         if (result.waiting) pendingEnvironments.add(target.environmentId);
-        if (result._tag === "Failure" && error === null) {
-          error = {
-            environmentId: target.environmentId,
-            message: formatEnvironmentQueryError(result.cause),
-          };
+        if (result._tag === "Failure") {
+          const cause = Option.getOrNull(Cause.findErrorOption(result.cause));
+          const meituanSignIn = meituanCodeListSignInIssue([], cause);
+          if (meituanSignIn !== undefined) failures.set(target.environmentId, meituanSignIn);
+          if (error === null || (error.meituanSignIn && !meituanSignIn)) {
+            error = {
+              environmentId: target.environmentId,
+              message: formatEnvironmentQueryError(result.cause),
+              meituanSignIn,
+            };
+          }
         }
         const value = AsyncResult.getOrElse(result, () => null);
         if (value !== null) values.push([target.environmentId, value]);
@@ -688,6 +696,7 @@ function createMergedEnvironmentQuery<Input, A>(
       return {
         values,
         error,
+        failures,
         isPending,
         // Another batch can still find a readable checkout on this environment.
         observations: observations.filter(
@@ -700,6 +709,7 @@ function createMergedEnvironmentQuery<Input, A>(
     observations: [],
     values: [],
     error: null,
+    failures: new Map(),
     isPending: false,
   }).pipe(Atom.withLabel(`${label}:empty`));
   return function useMergedQuery(targets: ReadonlyArray<EnvironmentQueryTarget<Input>>) {
@@ -772,8 +782,25 @@ export interface MergedPullRequestListView {
   readonly error: EnvironmentQueryError | null;
   readonly isPending: boolean;
   readonly observations: ReadonlyArray<readonly [EnvironmentId, PullRequestListResult, number]>;
+  readonly meituanSignIns: ReadonlyMap<EnvironmentId, MeituanCodeSignInIssue>;
   readonly refresh: (targets?: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>>) => void;
   readonly retry: () => void;
+}
+
+export function mergeMeituanListSignIns(
+  baseline: MergedPullRequestListView["meituanSignIns"],
+  active: Pick<MergedPullRequestListView, "meituanSignIns" | "observations">,
+  cursors: Readonly<Record<string, PullRequestListCursors>> | null,
+  carried?: MergedPullRequestListView["meituanSignIns"],
+) {
+  const issues = new Map(carried);
+  for (const [environmentId, issue] of baseline) issues.set(environmentId, issue);
+  for (const [environmentId] of active.observations) {
+    // A continuation only reads the repositories with cursors.
+    if (cursors?.[environmentId] === undefined) issues.delete(environmentId);
+  }
+  for (const [environmentId, issue] of active.meituanSignIns) issues.set(environmentId, issue);
+  return issues;
 }
 
 // Merge inside each hook: the React Compiler memoizes it on `query.values` only there, and
@@ -788,6 +815,7 @@ export function usePullRequestList(
     error: query.error,
     isPending: query.isPending,
     observations: query.observations,
+    meituanSignIns: listSignInIssues(query),
     refresh: query.refresh,
     retry: query.retry,
   };
@@ -803,9 +831,19 @@ export function usePullRequestHostList(
     error: query.error,
     isPending: query.isPending,
     observations: query.observations,
+    meituanSignIns: listSignInIssues(query),
     refresh: query.refresh,
     retry: query.retry,
   };
+}
+
+function listSignInIssues(query: MergedEnvironmentQueryView<PullRequestListResult>) {
+  const issues = new Map(query.failures);
+  for (const [environmentId, value] of query.observations) {
+    const issue = meituanCodeListSignInIssue(value.errors);
+    if (issue && issues.get(environmentId) !== "expired") issues.set(environmentId, issue);
+  }
+  return issues;
 }
 
 export function usePullRequestListStats(

@@ -15,6 +15,37 @@ const layerFor = (run: SourceControlHost.SourceControlHost["Service"]["process"]
   MCodeCli.layer.pipe(Layer.provide(TestHost.layer({ process: { run } })));
 
 describe("Meituan pull requests", () => {
+  it.effect.each([
+    { stderr: "error: HTTP 401 Unauthorized", expected: "expired" },
+    {
+      stderr: "error: all tokens are invalid or expired. Run code-cli auth login",
+      expected: "unverified",
+    },
+  ])("preserves the authentication signal from $stderr", ({ stderr, expected }) =>
+    Effect.gen(function* () {
+      const provider = yield* Provider.make.pipe(
+        Effect.provide(
+          layerFor((input) =>
+            Effect.fail(
+              new VcsProcessExitError({
+                operation: input.operation,
+                command: input.command,
+                cwd: input.cwd,
+                exitCode: 1,
+                detail: "Authentication failed.",
+                failureKind: input.classifyFailure?.(stderr) ?? "command-failed",
+              }),
+            ),
+          ),
+        ),
+      );
+      expect(yield* Effect.flip(provider.getViewer(repositoryRef))).toMatchObject({
+        reason: "unauthenticated",
+        meituanSignIn: expected,
+      });
+    }),
+  );
+
   it.effect.each([false, true])(
     "adds MIS reviewers with an explicit failure warning (failure: %s)",
     (fails) =>
