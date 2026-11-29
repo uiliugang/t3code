@@ -3,6 +3,7 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import {
   EnvironmentId,
   IssueTrackerKind,
+  NodeId,
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
   ProviderDriverKind,
@@ -1190,6 +1191,61 @@ it("a subagent tab shows its read-only bar under no header of its own", async ()
     .not.toBeInTheDocument();
   await expect
     .element(screen.getByRole("textbox", { name: `Message ${parent.title}`, exact: true }))
+    .toBeVisible();
+});
+
+it("opens the full thread from an app-owned subagent tab", async () => {
+  const parent = threadWithHistory("delegate-parent", 1);
+  const child = threadWithHistory("delegate-child", 1);
+  const parentRun = parent.runs[0]!;
+  const at = parentRun.requestedAt;
+  await page.viewport(1400, 900);
+  using _environment = installFakeEnvironment([parent, child]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${parent.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    router: false,
+  });
+  await expect
+    .element(screen.getByRole("textbox", { name: `Message ${parent.title}`, exact: true }))
+    .toBeVisible();
+  await emitThreadEvent(parent.id, {
+    type: "subagent.updated",
+    payload: {
+      id: NodeId.make("queued-delegation"),
+      threadId: parent.id,
+      runId: parentRun.id,
+      parentNodeId: NodeId.make("delegate-parent-root"),
+      origin: "app_owned",
+      createdBy: "user",
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: parentRun.providerInstanceId,
+      providerThreadId: null,
+      childThreadId: child.id,
+      nativeTaskRef: null,
+      prompt: "Check the delegated message",
+      title: child.title,
+      model: null,
+      status: "completed",
+      result: null,
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+    },
+  });
+
+  await userEvent.click(screen.getByRole("tab", { name: child.title, exact: false }));
+  const panel = screen.getByRole("tabpanel", { name: child.title });
+  await expect.element(panel.getByText("Read only", { exact: true })).toBeVisible();
+  await userEvent.click(panel.getByRole("button", { name: "Open thread" }));
+  await expect
+    .element(screen.getByRole("textbox", { name: `Message ${child.title}`, exact: true }))
     .toBeVisible();
 });
 
