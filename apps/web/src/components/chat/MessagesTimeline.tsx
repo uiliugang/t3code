@@ -773,8 +773,16 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const pendingApprovalRequestIds = new Set(
     pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
   );
+  const agentWorkspace = use(ThreadAgentTabsContext);
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
-    timelineEntries,
+    timelineEntries: agentWorkspace
+      ? timelineEntries.filter(
+          (entry) =>
+            entry.kind !== "event" ||
+            entry.projectedItem.item.type !== "subagent" ||
+            !agentWorkspace.members.has(entry.projectedItem.item.subagentId),
+        )
+      : timelineEntries,
     pendingApprovalRequestIds,
     latestRun,
     usageLimitRunId,
@@ -793,7 +801,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
     toolCallVisibility,
     revealedMessageId,
   });
-  const agentWorkspace = use(ThreadAgentTabsContext);
   const agentTabsRowId =
     agentWorkspace &&
     (
@@ -826,15 +833,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     if (agentFindTarget && mainReplyHidden) selectAgent?.(MAIN_AGENT_TAB, { focus: false });
   }, [agentFindTarget, mainReplyHidden, selectAgent]);
   const rows = useStableRows(
-    agentWorkspace
-      ? rawRows.filter((row, index) => {
-          if (hidesMainReply(row, index)) return false;
-          if (row.kind !== "event" || row.projectedItem.item.type !== "subagent") return true;
-          return !(row.subagents ?? [row.projectedItem]).every(
-            ({ item }) => item.type === "subagent" && agentWorkspace.members.has(item.subagentId),
-          );
-        })
-      : rawRows,
+    agentWorkspace ? rawRows.filter((row, index) => !hidesMainReply(row, index)) : rawRows,
     listIdentityKey,
   );
   const speed = latestRun?.latestCompletedOutputSpeed;
