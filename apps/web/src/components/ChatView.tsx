@@ -322,6 +322,7 @@ import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { useCitedHistory } from "./chat/citationProcedure";
 import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
 import { agentTabStatus } from "./chat/agentStatusColors";
+import { Button } from "./ui/button";
 import { ReadOnlyComposerBar, ReadOnlyComposerLead } from "./chat/ReadOnlyComposerBar";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
