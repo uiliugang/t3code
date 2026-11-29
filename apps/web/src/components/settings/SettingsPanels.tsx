@@ -76,6 +76,7 @@ import {
 } from "./useScopedSettings";
 import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
+import { DelegationProfilesSettings } from "./DelegationProfilesSettings";
 import { scopedIdleCompaction } from "./scopedSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
@@ -1396,6 +1397,7 @@ export function ChatSettingsPanel() {
             </Select>
           }
         />
+        <DelegationProfilesSettings />
       </SettingsSection>
 
       <SettingsSection id="activity" title={gt("Activity")}>

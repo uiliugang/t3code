@@ -4145,5 +4145,12 @@
   "da58916ee78e8a6f": "Use a trusted pairing link",
   "0e26b146e213bedc": "If the environment shows a code, compare it in the host’s Sharing & access settings and approve this device.",
   "a71afe1099a59acd": "pin",
-  "2d3005e2cd158d2d": "pinned projects"
+  "2d3005e2cd158d2d": "pinned projects",
+  "23b64455dbc93bfc": "Could not delegate queued message",
+  "14a533c70cd8d8f7": "Message delegated",
+  "64776e0fbbddb513": "View messages",
+  "ab5771dc61c29925": "Delegate to new agent",
+  "d487bb91330d41b0": "Delegation agent",
+  "e9414ab5a3a83778": "Follow current thread",
+  "a4b92e7ecc1f1fa0": "Unavailable agent"
 }

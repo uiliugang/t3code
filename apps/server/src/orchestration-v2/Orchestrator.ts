@@ -28,6 +28,7 @@ import {
   type GuestMessageId,
   isCompactionCommandMessage,
   isDeliveredProviderTurn,
+  isProviderAvailable,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   MessageId,
@@ -97,7 +98,7 @@ import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullR
 import { outputRequestProblem } from "./runOutput.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
-import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+import { isDelegatableQueuedMessage, isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
@@ -203,6 +204,7 @@ import {
   type ShellSnapshotOptions,
 } from "./ProjectionStore.ts";
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
@@ -700,6 +702,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "run.output.submit":
     case "queued-message.promote-to-steer":
     case "queued-run.start":
+    case "queued-run.delegate":
     case "queue.resume":
     case "queued-run.reorder":
     case "queued-run.cancel":
@@ -1723,6 +1726,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const providerAdapters = yield* ProviderAdapterRegistryV2;
+  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const providerSessions = yield* ProviderSessionManagerV2;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
@@ -10371,6 +10375,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }>,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+      queued?: {
+        readonly message: OrchestrationV2ConversationMessage;
+        readonly profileName: string | undefined;
+      },
     ) {
       const parentProjection = yield* projectionStore
         .getRunProviderRecords(command.parentThreadId, command.parentRunId, command.parentNodeId)
@@ -10380,6 +10388,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         );
       if (
+        queued === undefined &&
         parentProjection.thread.workspace !== undefined &&
         command.workspaceStrategy?.type !== "worktree"
       )
@@ -10486,9 +10495,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         childThreadId,
         nativeTaskRef: null,
         prompt: command.task,
-        title: command.title ?? null,
+        title: queued === undefined ? (command.title ?? null) : taskTitle,
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
+        ...(queued?.profileName === undefined ? {} : { delegationProfileName: queued.profileName }),
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
         status: "running",
         result: null,
@@ -10588,7 +10598,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         senderThreadId: command.parentThreadId,
         messageId: childMessageId,
         text: command.task,
-        attachments: [],
+        attachments: queued?.message.attachments ?? [],
+        ...(queued?.message.context === undefined ? {} : { context: queued.message.context }),
         modelSelection: command.modelSelection,
         dispatchMode:
           command.workspaceStrategy === undefined
@@ -10642,6 +10653,155 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: spawnTransfer,
       });
+    },
+  );
+
+  const dispatchQueuedRunDelegation = Effect.fn("Orchestrator.dispatchQueuedRunDelegation")(
+    function* (
+      command: Extract<OrchestrationV2Command, { readonly type: "queued-run.delegate" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    ) {
+      const refuse = (cause: string) =>
+        new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause,
+        });
+      const parent = yield* loadProjectionForCommand(
+        command,
+        ["runs", "messages", "nodes", "attempts"],
+        {
+          runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
+          messageRoles: ["user"],
+          messageRunIds: [command.runId],
+          omitSettledLeafNodes: true,
+        },
+      );
+      const queuedRun = parent.runs.find(
+        (run) => run.id === command.runId && run.status === "queued",
+      );
+      const message = parent.messages.find(
+        (candidate) => candidate.id === queuedRun?.userMessageId,
+      );
+      if (queuedRun === undefined || message === undefined) {
+        return yield* refuse("This message is no longer queued.");
+      }
+      if (!isDelegatableQueuedMessage(message)) {
+        return yield* refuse("This queued message cannot be delegated.");
+      }
+      if (parent.thread.lineage.sideChat === true) {
+        return yield* refuse("Side chats are read-only. Delegate from the parent thread.");
+      }
+      const parentRun = parent.runs.find(isActiveRun);
+      if (
+        parent.thread.deletedAt !== null ||
+        parent.thread.archivedAt !== null ||
+        parentRun?.rootNodeId == null ||
+        (yield* stopReachedRun(command, command.threadId, parentRun.id))
+      ) {
+        return yield* refuse("The parent turn is no longer active.");
+      }
+      if (
+        parentRun.status === "preparing" ||
+        (yield* worktreeSetupTracker.workspaceIsHeld(command.threadId))
+      ) {
+        return yield* refuse("Wait for the workspace to finish preparing before delegating.");
+      }
+      const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
+      const profile = settings.delegationProfiles.find(
+        (candidate) => candidate.id === command.profileId,
+      );
+      if (command.profileId !== undefined && profile === undefined) {
+        return yield* refuse("This agent profile no longer exists. Choose another agent.");
+      }
+      const modelSelection = profile?.modelSelection ?? parent.thread.modelSelection;
+      if (
+        !resolveProjectProviderInstanceEnabled(
+          settings,
+          parent.thread.projectId,
+          modelSelection.instanceId,
+        )
+      ) {
+        return yield* refuse("This provider is disabled for the project. Choose another agent.");
+      }
+      const provider = (yield* providerRegistry.getProviders).find(
+        (candidate) => candidate.instanceId === modelSelection.instanceId,
+      );
+      if (
+        provider !== undefined &&
+        (!isProviderAvailable(provider) ||
+          !provider.enabled ||
+          !provider.installed ||
+          (provider.status === "error" && provider.modelsRetained !== true) ||
+          provider.status === "disabled" ||
+          provider.auth.status === "unauthenticated")
+      ) {
+        return yield* refuse("This provider is unavailable. Choose another agent.");
+      }
+      if (profile !== undefined) {
+        const model = provider?.models.find((candidate) => candidate.slug === modelSelection.model);
+        if (model === undefined) {
+          return yield* refuse("This model is unavailable. Choose another agent.");
+        }
+        if (
+          modelSelection.options?.some(
+            ({ id, value }) =>
+              !model.capabilities?.optionDescriptors?.some(
+                (descriptor) =>
+                  descriptor.id === id &&
+                  descriptor.type === "select" &&
+                  descriptor.role !== "mode" &&
+                  descriptor.options.some((option) => option.id === value),
+              ),
+          )
+        ) {
+          return yield* refuse(
+            "This model's reasoning setting is unavailable. Update the agent profile.",
+          );
+        }
+      }
+      const now = yield* DateTime.now;
+      yield* dispatchDelegatedTaskRequest(
+        {
+          type: "delegated_task.request",
+          commandId: command.commandId,
+          createdBy: command.createdBy,
+          creationSource: command.creationSource,
+          parentThreadId: command.threadId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId,
+          task: message.text,
+          modelSelection,
+          runtimeMode: parent.thread.runtimeMode,
+          interactionMode: parent.thread.interactionMode,
+          completionWake: "always",
+          createdAt: now,
+        },
+        events,
+        effects,
+        { message, profileName: profile?.name },
+      );
+      yield* emitQueuedRunCancellation({
+        command,
+        events,
+        projection: parent,
+        run: queuedRun,
+        now,
+      });
+      if (message.attachments.length > 0) {
+        // The cancelled draft must not purge the files now owned by the child.
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "message.updated",
+          threadId: command.threadId,
+          runId: queuedRun.id,
+          occurredAt: now,
+          payload: { ...message, attachments: [], updatedAt: now },
+        });
+      }
     },
   );
 
@@ -16731,6 +16891,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "queued-run.cancel":
         yield* dispatchQueuedRunCancel(command, events);
         break;
+      case "queued-run.delegate":
+        yield* dispatchQueuedRunDelegation(command, events, effects);
+        break;
       case "queued-run.edit":
         yield* dispatchQueuedRunEdit(command, events, effects);
         break;
@@ -18017,6 +18180,7 @@ export const layer: Layer.Layer<
   | IdAllocator.IdAllocatorV2
   | ProjectStore.ProjectStoreV2
   | ProviderAdapterRegistryV2
+  | ProviderRegistry.ProviderRegistry
   | ProviderSessionManagerV2
   | ProviderSwitchServiceV2
   | ProjectionStoreV2

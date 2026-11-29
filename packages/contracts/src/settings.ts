@@ -1428,7 +1428,20 @@ export const PromptSuggestionPreference = Schema.Struct({
 });
 export type PromptSuggestionPreference = typeof PromptSuggestionPreference.Type;
 
+const DelegationProfile = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+  modelSelection: PhysicalModelSelection,
+});
+const DelegationProfiles = Schema.Array(DelegationProfile).check(
+  Schema.makeFilter(
+    (profiles) => new Set(profiles.map((profile) => profile.id)).size === profiles.length,
+  ),
+);
+export type DelegationProfile = typeof DelegationProfile.Type;
+
 export const ServerSettings = Schema.Struct({
+  delegationProfiles: DelegationProfiles.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   virtualModels: Schema.NullOr(VirtualModels).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2042,6 +2055,12 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   favorites: Schema.optionalKey(ModelFavorites),
   providerModelPreferences: Schema.optionalKey(ProviderModelPreferences),
+  updateDelegationProfile: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({ type: Schema.Literal("save"), profile: DelegationProfile }),
+      Schema.Struct({ type: Schema.Literal("remove"), id: TrimmedNonEmptyString }),
+    ]),
+  ),
   // Applied under the settings service's write lock, only while still unset.
   migrateModelPreferences: Schema.optionalKey(
     Schema.Struct({

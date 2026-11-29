@@ -48,6 +48,7 @@ import {
   getInitialServerConfig,
   isRpcClientError,
   request,
+  requestGuarded,
 } from "../rpc/client.ts";
 import { repositoryCheckpointScopeIds } from "../state/threadRepositories.ts";
 
@@ -1273,6 +1274,14 @@ export const cancelQueuedRun = Effect.fn("EnvironmentCommands.cancelQueuedRun")(
     threadId: input.threadId,
     runId: input.runId,
   });
+});
+
+export const delegateQueuedRun = Effect.fn("EnvironmentCommands.delegateQueuedRun")(function* (
+  command: Extract<OrchestrationV2Command, { type: "queued-run.delegate" }>,
+) {
+  return yield* resendAfterSocketLoss(
+    requestGuarded(ORCHESTRATION_V2_WS_METHODS.delegateQueuedRun, command),
+  );
 });
 
 export const retryWorkspacePreparation = Effect.fn("EnvironmentCommands.retryWorkspacePreparation")(

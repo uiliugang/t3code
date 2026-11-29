@@ -162,6 +162,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadStop: Schema.optionalKey(Schema.Boolean),
   /** Settling closes every terminal; older servers require per-action stopOnSettle. */
   threadTerminalCleanup: Schema.optionalKey(Schema.Boolean),
+  queuedRunDelegation: Schema.optionalKey(Schema.Boolean),
   meituanIntegration: Schema.optionalKey(Schema.Boolean),
   meituanDaxiangToggle: Schema.optionalKey(Schema.Boolean),
   daxiangApprovalMonitor: Schema.optionalKey(Schema.Boolean),

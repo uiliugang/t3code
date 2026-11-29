@@ -506,6 +506,7 @@ export function applyServerSettingsPatch(
     setModelsHidden,
     setProviderModelOrder,
     providerModelPreferences,
+    updateDelegationProfile,
     automaticGitFetchInterval,
     providerHealthRefreshInterval,
     backgroundActivityProfile,
@@ -617,6 +618,14 @@ export function applyServerSettingsPatch(
   }
   const { promptSuggestionPreference: previousPreference, ...currentWithoutPreference } = current;
   const next = deepMerge(currentWithoutPreference, patchForMerge);
+  const delegationProfiles = new Map(
+    current.delegationProfiles.map((profile) => [profile.id, profile]),
+  );
+  if (updateDelegationProfile?.type === "save") {
+    delegationProfiles.set(updateDelegationProfile.profile.id, updateDelegationProfile.profile);
+  } else if (updateDelegationProfile?.type === "remove") {
+    delegationProfiles.delete(updateDelegationProfile.id);
+  }
   let nextPreference = previousPreference;
   if (promptSuggestionPreference === null) {
     nextPreference = undefined;
@@ -807,6 +816,7 @@ export function applyServerSettingsPatch(
     automaticGitFetchInterval: resolvedBackgroundActivity.automaticGitFetchInterval,
     providerHealthRefreshInterval: resolvedBackgroundActivity.providerHealthRefreshInterval,
     backgroundActivityProfile: resolvedBackgroundActivity.profile,
+    delegationProfiles: [...delegationProfiles.values()],
   };
   if (!selectionPatch) {
     return nextWithReplacements;

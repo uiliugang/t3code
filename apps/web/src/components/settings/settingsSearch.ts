@@ -934,6 +934,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "delegation-profiles",
+    title: msg("Agent profiles"),
+    to: "/settings/chat",
+    searchTerms: [msg("delegate queued messages to another agent")],
+    scope: "environment-defaults",
+  },
+  {
     id: "provider-update-checks",
     title: msg("Provider update checks"),
     to: "/settings/maintenance",

@@ -122,6 +122,26 @@ describe("thread workflows", () => {
     expect(threadSupportsProviderHandoff({ ...projection, providerThreads: [] })).toBe(false);
   });
 
+  it.each([
+    { sideChat: false, status: "running", eligible: true },
+    { sideChat: true, status: "running", eligible: false },
+    { sideChat: false, status: "preparing", eligible: false },
+  ])(
+    "gates delegation for sideChat=$sideChat and a $status run",
+    ({ sideChat, status, eligible }) => {
+      const state = deriveThreadQueueWorkflowState({
+        thread: { id: "thread", lineage: { sideChat } },
+        runs: [{ id: "active", status, rootNodeId: "root" }],
+        messages: [],
+        providerThreads: [],
+        providerTurns: [],
+        providerSessions: [],
+      } as never);
+
+      expect(state.canDelegate).toBe(eligible);
+    },
+  );
+
   it("sorts queued messages and gates promotion from capabilities", () => {
     const state = deriveThreadQueueWorkflowState({
       thread: { id: "thread", activeProviderThreadId: "provider-thread" },

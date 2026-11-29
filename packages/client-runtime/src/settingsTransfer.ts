@@ -75,6 +75,7 @@ const applicationServerSettingsTransferPolicy = {
   setProviderModelOrder: "local",
   favorites: "portable",
   providerModelPreferences: "portable",
+  updateDelegationProfile: "local",
   migrateModelPreferences: "local",
   worktreeCleanup: "portable",
   storageCleanup: "portable",

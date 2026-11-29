@@ -1062,6 +1062,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
   title: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
   modelSelection: Schema.optional(ModelSelection),
+  delegationProfileName: Schema.optionalKey(TrimmedNonEmptyString),
   executedModel: Schema.optional(Schema.String),
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
@@ -3326,6 +3327,15 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
 ]);
 export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJson.Type;
 
+const QueuedRunDelegationCommand = Schema.Struct({
+  type: Schema.Literal("queued-run.delegate"),
+  ...OrchestrationV2CreationFields,
+  commandId: CommandId,
+  threadId: ThreadId,
+  runId: RunId,
+  profileId: Schema.optionalKey(TrimmedNonEmptyString),
+});
+
 export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
@@ -3739,6 +3749,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
   }),
+  QueuedRunDelegationCommand,
   Schema.Struct({
     type: Schema.Literal("queued-run.reorder"),
     commandId: CommandId,
@@ -4142,6 +4153,7 @@ export type OrchestrationV2PendingHumanActionSnapshot =
 
 export const ORCHESTRATION_V2_WS_METHODS = {
   dispatchCommand: "orchestration.dispatchCommand",
+  delegateQueuedRun: "orchestration.delegateQueuedRun",
   getTurnDiff: "orchestration.getTurnDiff",
   getFullThreadDiff: "orchestration.getFullThreadDiff",
   searchThreads: "orchestration.searchThreads",
@@ -4255,6 +4267,7 @@ export type OrchestrationV2ThreadLaunchResult = typeof OrchestrationV2ThreadLaun
 
 export const OrchestrationV2DispatchCommandResult = Schema.Struct({
   sequence: NonNegativeInt,
+  childThreadId: Schema.optionalKey(ThreadId),
 });
 export type OrchestrationV2DispatchCommandResult = typeof OrchestrationV2DispatchCommandResult.Type;
 
@@ -4820,6 +4833,10 @@ export const OrchestrationV2RpcSchemas = {
   },
   dispatchCommand: {
     input: OrchestrationV2Command,
+    output: OrchestrationV2DispatchCommandResult,
+  },
+  delegateQueuedRun: {
+    input: QueuedRunDelegationCommand,
     output: OrchestrationV2DispatchCommandResult,
   },
   getTurnDiff: {
