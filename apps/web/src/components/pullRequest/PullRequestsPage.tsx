@@ -136,6 +136,8 @@ import {
   usePullRequestTurnRefreshes,
   useSharedPullRequestSummary,
   type EnvironmentQueryTarget,
+  type MergedPullRequestListView,
+  mergeMeituanListSignIns,
 } from "~/state/pullRequests";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { cn } from "~/lib/utils";
@@ -366,6 +368,7 @@ export function PullRequestsPage() {
      * host forever.
      */
     regrown: ReadonlyArray<string>;
+    signIns?: MergedPullRequestListView["meituanSignIns"];
     /** The turn refreshes a continuation was read under; a later turn makes its cursors stale. */
     turn: string;
   }>({ key: filterKey, size: PAGE_SIZE, cursors: null, regrown: [], turn: turnRefreshToken });
@@ -434,11 +437,12 @@ export function PullRequestsPage() {
     }));
   const baselineTargets = baselineTargetsFor(environmentQueries);
   const baselineQuery = usePullRequestHostList(baselineTargets);
-  const meituanSignIns = new Map(baselineQuery.meituanSignIns);
-  for (const [environmentId] of listQuery.observations) meituanSignIns.delete(environmentId);
-  for (const [environmentId, issue] of listQuery.meituanSignIns) {
-    meituanSignIns.set(environmentId, issue);
-  }
+  const meituanSignIns = mergeMeituanListSignIns(
+    baselineQuery.meituanSignIns,
+    listQuery,
+    sentCursors,
+    page.key === filterKey ? page.signIns : undefined,
+  );
   const observedHosts = rememberPullRequestHosts(
     rememberPullRequestHosts(hostReads, baselineQuery.observations),
     listQuery.observations,
@@ -699,6 +703,7 @@ export function PullRequestsPage() {
         size: regrown.length === 0 ? pageSize : Math.min(pageSize + PAGE_SIZE, MAX_PAGE_SIZE),
         cursors: nextCursors,
         regrown,
+        signIns: meituanSignIns,
         turn: turnRefreshToken,
       });
       return;
@@ -1022,31 +1027,24 @@ export function PullRequestsPage() {
     refreshListAndStats(requestedStatsScope);
     setDetailRefreshToken((token) => token + 1);
   };
-  const reloadAfterMeituanSignIn = useStableCallback(async (environmentId: EnvironmentId) => {
-    const targets = listTargetsFor(
-      environmentQueries.filter((query) => query.environmentId === environmentId),
-      environmentId,
-    );
-    listQuery.refresh(
-      [
-        ...baselineTargets,
-        ...facetTargets,
-        ...partitionTargets.authored,
-        ...partitionTargets.reviewing,
-      ].filter((target) => target.environmentId === environmentId),
-    );
-    if (sentCursors !== null) {
-      setPage((current) => {
-        if (current.key !== filterKey || current.cursors === null) return current;
-        const cursors = Object.fromEntries(
-          Object.entries(current.cursors).filter(([id]) => id !== environmentId),
-        );
-        return {
-          ...current,
-          cursors,
-          regrown: [...new Set([...current.regrown, environmentId])],
-          turn: turnRefreshToken,
-        };
+  const applyMeituanListReload = useStableCallback(
+    (environmentId: EnvironmentId, requestedPage: typeof page) => {
+      if (page !== requestedPage || filterKey !== requestedPage.key) return;
+      const signIns = new Map(meituanSignIns);
+      signIns.delete(environmentId);
+      if (page.cursors === null) {
+        setPage({ ...page, signIns });
+        return;
+      }
+      const cursors = Object.fromEntries(
+        Object.entries(page.cursors).filter(([id]) => id !== environmentId),
+      );
+      setPage({
+        ...page,
+        cursors,
+        regrown: [...new Set([...page.regrown, environmentId])],
+        signIns,
+        turn: turnRefreshToken,
       });
       setOrdered((current) =>
         current?.key === filterKey
@@ -1056,7 +1054,15 @@ export function PullRequestsPage() {
             }
           : current,
       );
-    }
+    },
+  );
+  const reloadAfterMeituanSignIn = useStableCallback(async (environmentId: EnvironmentId) => {
+    const targets = listTargetsFor(
+      environmentQueries.filter((query) => query.environmentId === environmentId),
+      environmentId,
+    );
+    if (targets.length === 0) return true;
+    const previousIssue = meituanSignIns.get(environmentId);
     const responses = await Promise.all(
       targets.map((target) =>
         executeAtomQuery(
@@ -1069,11 +1075,38 @@ export function PullRequestsPage() {
         ),
       ),
     );
-    return responses.every(
+    const settled = responses.every(
       (response) =>
         response._tag === "Success" ||
         meituanCodeListSignInIssue([], squashAtomCommandFailure(response)) !== undefined,
     );
+    const recovered = responses.every(
+      (response) =>
+        response._tag === "Success" && !meituanCodeListSignInIssue(response.value.errors),
+    );
+    if (recovered) {
+      const loaded = new Set(targets.map(pullRequestEnvironment.list));
+      listQuery.refresh(
+        [
+          ...baselineTargets,
+          ...facetTargets,
+          ...partitionTargets.authored,
+          ...partitionTargets.reviewing,
+        ].filter(
+          (target) =>
+            target.environmentId === environmentId &&
+            !loaded.has(pullRequestEnvironment.list(target)),
+        ),
+      );
+      applyMeituanListReload(environmentId, page);
+    } else if (!settled && previousIssue) {
+      setPage((current) =>
+        current === page
+          ? { ...current, signIns: new Map(current.signIns).set(environmentId, previousIssue) }
+          : current,
+      );
+    }
+    return settled;
   });
   const {
     hosts,

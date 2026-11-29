@@ -20,6 +20,7 @@ import {
   type PullRequestChecksState,
   type PullRequestFilesViewedResult,
   type PullRequestListInput,
+  type PullRequestListCursors,
   type PullRequestFilterOptionsInput,
   type PullRequestListStatsInput,
   type PullRequestListEntry,
@@ -784,6 +785,22 @@ export interface MergedPullRequestListView {
   readonly meituanSignIns: ReadonlyMap<EnvironmentId, MeituanCodeSignInIssue>;
   readonly refresh: (targets?: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>>) => void;
   readonly retry: () => void;
+}
+
+export function mergeMeituanListSignIns(
+  baseline: MergedPullRequestListView["meituanSignIns"],
+  active: Pick<MergedPullRequestListView, "meituanSignIns" | "observations">,
+  cursors: Readonly<Record<string, PullRequestListCursors>> | null,
+  carried?: MergedPullRequestListView["meituanSignIns"],
+) {
+  const issues = new Map(carried);
+  for (const [environmentId, issue] of baseline) issues.set(environmentId, issue);
+  for (const [environmentId] of active.observations) {
+    // A continuation only reads the repositories with cursors.
+    if (cursors?.[environmentId] === undefined) issues.delete(environmentId);
+  }
+  for (const [environmentId, issue] of active.meituanSignIns) issues.set(environmentId, issue);
+  return issues;
 }
 
 // Merge inside each hook: the React Compiler memoizes it on `query.values` only there, and

@@ -10,7 +10,12 @@ import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-const mocks = vi.hoisted(() => ({ failPage: false, signInOnPage: false }));
+const mocks = vi.hoisted(() => ({
+  failPage: false,
+  failMeituanHead: false,
+  signInOnPage: false,
+  waitForPage: null as Promise<void> | null,
+}));
 
 vi.mock("../../connection/catalog", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -39,27 +44,31 @@ vi.mock("../../state/pull-requests", async () => {
   });
   const list = Atom.family((key: string) => {
     const target: { environmentId: string; input: PullRequestListInput } = JSON.parse(key);
-    const response = page(target.input.cursors ? {} : { "github.com org/repo": "next" });
     return Atom.make(
       Effect.suspend(() => {
+        const response = page(target.input.cursors ? {} : { "github.com org/repo": "next" });
         if (target.environmentId === "offline")
           return Effect.fail(
             new PullRequestListTestError({ message: "Environment is not connected." }),
           );
         if (target.input.cursors && mocks.failPage)
           return Effect.fail(new PullRequestListTestError({ message: "Page failed." }));
+        if (!target.input.cursors && mocks.failMeituanHead && target.environmentId === "meituan")
+          return Effect.fail(new PullRequestListTestError({ message: "Refresh failed." }));
         if (target.input.cursors && mocks.signInOnPage && target.environmentId === "meituan")
-          return Effect.succeed({
-            ...response,
-            errors: [
-              {
-                projectId: ProjectId.make("p1"),
-                projectTitle: "Example",
-                message: "Example could not be read.",
-                meituanSignIn: "expired" as const,
-              },
-            ],
-          });
+          return Effect.promise(() => mocks.waitForPage ?? Promise.resolve()).pipe(
+            Effect.as({
+              ...response,
+              errors: [
+                {
+                  projectId: ProjectId.make("p1"),
+                  projectTitle: "Example",
+                  message: "Example could not be read.",
+                  meituanSignIn: "expired" as const,
+                },
+              ],
+            }),
+          );
         return Effect.succeed(response);
       }),
     );
@@ -87,6 +96,8 @@ import { usePullRequestList } from "./usePullRequestList";
 function setup(ids: readonly string[]) {
   mocks.failPage = false;
   mocks.signInOnPage = false;
+  mocks.failMeituanHead = false;
+  mocks.waitForPage = null;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const registry = AtomRegistry.make();
   const targets = ids.map((id) => ({
@@ -162,9 +173,33 @@ it("keeps a Meituan sign-in failure scoped to the environment during pagination"
   expect(probe.latest.data.errors).toEqual([]);
   expect(probe.latest.hasMore).toBe(false);
 
+  mocks.failMeituanHead = true;
+  await act(async () => {
+    expect(await probe.latest.reloadAfterMeituanSignIn(environmentId)).toBe(false);
+  });
+  expect([...probe.latest.meituanSignIns]).toEqual([[environmentId, "expired"]]);
+
+  mocks.failMeituanHead = false;
   await act(async () => {
     expect(await probe.latest.reloadAfterMeituanSignIn(environmentId)).toBe(true);
   });
+  expect([...probe.latest.meituanSignIns]).toEqual([]);
+  expect(probe.latest.hasMore).toBe(true);
+});
+
+it("discards an expired continuation that returns after the environment has reloaded", async () => {
+  const environmentId = EnvironmentId.make("meituan");
+  using probe = setup([environmentId]);
+  await act(async () => probe.latest.onRefresh());
+  const pending = Promise.withResolvers<void>();
+  mocks.signInOnPage = true;
+  mocks.waitForPage = pending.promise;
+  await act(async () => probe.latest.loadMore());
+
+  await act(async () => {
+    expect(await probe.latest.reloadAfterMeituanSignIn(environmentId)).toBe(true);
+  });
+  await act(async () => pending.resolve());
   expect([...probe.latest.meituanSignIns]).toEqual([]);
   expect(probe.latest.hasMore).toBe(true);
 });

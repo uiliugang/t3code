@@ -17,6 +17,7 @@ import type {
   MeituanCodeSignInIssue,
   PullRequestDiffStat,
   PullRequestListInput,
+  PullRequestListResult,
   PullRequestListStatsInput,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -52,7 +53,10 @@ type ListTarget = { readonly environmentId: EnvironmentId; readonly input: PullR
 type Read = <A>(atom: Atom.Atom<A>) => A;
 
 const pageSignInFor = Atom.family((_key: string) =>
-  Atom.make<MeituanCodeSignInIssue | undefined>(undefined).pipe(Atom.setIdleTTL(5 * 60_000)),
+  Atom.make<{
+    readonly issue: MeituanCodeSignInIssue;
+    readonly head: PullRequestListResult;
+  } | null>(null).pipe(Atom.setIdleTTL(5 * 60_000)),
 );
 
 /** The head the list query holds now, cached or answered. */
@@ -75,10 +79,11 @@ const sourcesFamily = Atom.family((key: string) => {
   return Atom.make((get) =>
     targets.map((target) => {
       const pages = currentPages(get, target);
+      const pageSignIn = get(pageSignInFor(pullRequestListPagesKey(target)));
       return {
         target,
         result: get(composerPullRequests.list(target)),
-        pageSignIn: get(pageSignInFor(pullRequestListPagesKey(target))),
+        pageSignIn: pageSignIn?.head === pages?.head ? pageSignIn?.issue : undefined,
         pages:
           pages === null
             ? null
@@ -120,16 +125,19 @@ async function loadNextPages(
         },
       );
       if (signal.aborted) return;
+      const pagesKey = pullRequestListPagesKey(target);
+      const previous = currentPages((atom) => registry.get(atom), target) ?? pages;
+      // A first-page refresh may have rebuilt the cursors while this continuation was in flight.
+      if (previous.head !== pages.head) return;
       const failure = response._tag === "Failure" ? squashAtomCommandFailure(response) : undefined;
       const value = response._tag === "Success" ? response.value : pullRequestPartialList(failure);
       const signIn = meituanCodeListSignInIssue(value?.errors ?? [], failure);
       if (signIn !== undefined) {
-        registry.set(pageSignInFor(pullRequestListPagesKey(target)), signIn);
+        registry.set(pageSignInFor(pagesKey), { issue: signIn, head: pages.head });
       } else if (failure !== undefined) {
         throw failure;
       }
-      const pagesAtom = pullRequestListPagesFamily(pullRequestListPagesKey(target));
-      const previous = currentPages((atom) => registry.get(atom), target) ?? pages;
+      const pagesAtom = pullRequestListPagesFamily(pagesKey);
       if (!value) {
         registry.set(pagesAtom, { ...previous, nextCursors: {}, truncated: false });
         return;
@@ -177,8 +185,8 @@ async function refreshHeads(
         },
       );
       if (signal.aborted) return;
-      registry.set(pageSignInFor(pullRequestListPagesKey(target)), undefined);
       if (response._tag === "Failure") throw squashAtomCommandFailure(response);
+      registry.set(pageSignInFor(pullRequestListPagesKey(target)), null);
       registry.set(
         pullRequestListPagesFamily(pullRequestListPagesKey(target)),
         pullRequestListHead(null, response.value),
@@ -265,16 +273,14 @@ export function usePullRequestList(targets: readonly ListTarget[]) {
       { refresh: true, reportFailure: false },
     );
     if (response._tag === "Success") {
-      registry.set(pageSignInFor(pullRequestListPagesKey(target)), undefined);
+      registry.set(pageSignInFor(pullRequestListPagesKey(target)), null);
       registry.set(
         pullRequestListPagesFamily(pullRequestListPagesKey(target)),
         pullRequestListHead(null, response.value),
       );
       return true;
     }
-    const signIn = meituanCodeListSignInIssue([], squashAtomCommandFailure(response));
-    registry.set(pageSignInFor(pullRequestListPagesKey(target)), signIn);
-    return signIn !== undefined;
+    return meituanCodeListSignInIssue([], squashAtomCommandFailure(response)) !== undefined;
   });
 
   const data = useMemo(
