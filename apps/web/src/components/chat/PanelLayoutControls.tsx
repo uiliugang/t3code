@@ -4,9 +4,11 @@ import {
   SquareMenuIcon,
   Maximize2Icon,
   Minimize2Icon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
 } from "lucide-react";
 import { useGT } from "gt-react";
-import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
+import { memo, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
@@ -21,6 +23,9 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 const THREAD_PANEL_HEADER_INSET_PX = 12;
 
 export interface PanelLayoutControlsProps {
+  shortcuts?:
+    | { label: string; icon: ReactNode; available: boolean; onClick: () => void }[]
+    | undefined;
   showThreadPanelControl?: boolean;
   showTerminalControl?: boolean;
   showRightPanelControl?: boolean;
@@ -41,6 +46,7 @@ export interface PanelLayoutControlsProps {
 }
 
 export const PanelLayoutControls = memo(function PanelLayoutControls({
+  shortcuts,
   showThreadPanelControl = true,
   showTerminalControl = true,
   showRightPanelControl = true,
@@ -60,6 +66,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   onToggleRightPanel,
 }: PanelLayoutControlsProps) {
   const t = useUiTranslation();
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const rightPanelUnavailable = rightPanelUnavailableLabel ?? t("Right panel is unavailable");
   const threadPanelToggle = (
     <Toggle
@@ -96,6 +103,50 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       className="flex h-full shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
       data-panel-layout-controls
     >
+      {shortcuts ? (
+        <>
+          {shortcutsOpen ? (
+            <div
+              className="flex max-w-[min(16rem,40vw)] items-center gap-1 overflow-x-auto"
+              role="group"
+              aria-label={t("Add panel surface")}
+            >
+              {shortcuts.map((action) => (
+                <SharedTooltipTrigger
+                  key={action.label}
+                  label={action.label}
+                  render={<span className="flex shrink-0" />}
+                >
+                  <Toggle
+                    size="sm"
+                    variant="ghost"
+                    pressed={false}
+                    disabled={!action.available}
+                    aria-label={action.label}
+                    onPressedChange={action.onClick}
+                  >
+                    {action.icon}
+                  </Toggle>
+                </SharedTooltipTrigger>
+              ))}
+            </div>
+          ) : null}
+          <Toggle
+            size="sm"
+            variant="ghost"
+            pressed={shortcutsOpen}
+            aria-expanded={shortcutsOpen}
+            aria-label={t("Add panel surface")}
+            onPressedChange={setShortcutsOpen}
+          >
+            {shortcutsOpen ? (
+              <ChevronRightIcon className="size-4" />
+            ) : (
+              <ChevronLeftIcon className="size-4" />
+            )}
+          </Toggle>
+        </>
+      ) : null}
       {showThreadPanelControl ? threadPanelControl : null}
       {showTerminalControl ? (
         <SharedTooltipTrigger
