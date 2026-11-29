@@ -113,6 +113,7 @@ export interface PredictedMessageGenerationInput {
   cwd: string;
   messages: ReadonlyArray<{ readonly role: "user" | "assistant"; readonly text: string }>;
   modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
 }
 
 export interface TranscriptionPostProcessingInput {

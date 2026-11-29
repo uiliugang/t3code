@@ -10,6 +10,10 @@ import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { __setClientSettingsForTests, persistClientSettingsPatch } from "../../hooks/useSettings";
 import type { UpdateEverythingRow } from "./updateEverything.logic";
 import { setUpdateEverythingRun } from "./updateEverythingRun";
+import { SidebarChromeFooter } from "./SidebarChrome";
+import { SidebarProvider } from "../ui/sidebar";
+import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
+import { SIDEBAR_PREFERENCES_KEY } from "./sidebarPreferences";
 
 const mocks = vi.hoisted(() => {
   const listeners = new Set<() => void>();
@@ -49,6 +53,10 @@ vi.mock("./useUpdateEverything", () => ({
     rows: mocks.rows,
     restarts: [],
   }),
+}));
+vi.mock("../../state/environments", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/environments")>()),
+  usePullRequestsSupported: () => true,
 }));
 
 function nightlyUpdate(releaseNotes: DesktopUpdateState["releaseNotes"]): DesktopUpdateState {
@@ -108,9 +116,9 @@ describe("SidebarUpdatePill visibility", () => {
     },
   );
 
-  it("keeps the update entry visible while downloading without a list marker wrapper", async () => {
+  it("keeps the footer update entry visible while downloading without a list marker wrapper", async () => {
     setup({ ...nightlyUpdate([]), status: "downloading", downloadPercent: 42 });
-    await using screen = await render(<SidebarUpdatePill />);
+    await using screen = await render(<SidebarUpdatePill placement="footer" />);
     const button = screen.getByRole("button");
     await expect.element(button).toBeVisible();
     await expect.element(button).toHaveAttribute("aria-disabled", "true");
@@ -180,6 +188,51 @@ describe("SidebarUpdatePill visibility", () => {
     } finally {
       setUpdateEverythingRun(() => null);
     }
+  });
+
+  it("keeps pinned shortcuts on one row when a footer update starts and exposes the compact run actions", async () => {
+    setup({ ...nightlyUpdate([]), status: "downloading", downloadPercent: 42 });
+    await page.viewport(1400, 900);
+    using _clock = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    using cleanup = new DisposableStack();
+    cleanup.defer(() => removeLocalStorageItem(SIDEBAR_PREFERENCES_KEY));
+    cleanup.defer(() => setUpdateEverythingRun(() => null));
+    localStorage.setItem(
+      SIDEBAR_PREFERENCES_KEY,
+      JSON.stringify({ shortcuts: ["settings", "pullRequests", "requirements", "usage"] }),
+    );
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <SidebarProvider>
+          <div className="w-64">
+            <SidebarChromeFooter />
+          </div>
+        </SidebarProvider>
+      </AppAtomRegistryProvider>,
+    );
+    const list = screen.getByRole("list", { name: "Sidebar shortcuts" });
+    const footerHeight = screen.container.querySelector('[data-sidebar="footer"]')!.clientHeight;
+    await act(() =>
+      setUpdateEverythingRun(() => ({
+        phase: "countdown",
+        localVersion: "0.0.50-nightly.2",
+        machines: [],
+        restartAt: 1_700_000_005_000,
+      })),
+    );
+    const settings = list.getByRole("button", { name: "Settings" });
+    const usage = list.getByRole("button", { name: "Usage" });
+    expect(usage.element().getBoundingClientRect().top).toBe(
+      settings.element().getBoundingClientRect().top,
+    );
+    expect(screen.container.querySelector('[data-sidebar="footer"]')!.clientHeight).toBe(
+      footerHeight,
+    );
+    const update = screen.getByRole("button", { name: /Restart in/ });
+    await userEvent.click(update);
+    await expect.element(page.getByRole("button", { name: "Later" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(update).toHaveFocus();
   });
 });
 

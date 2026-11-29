@@ -3,6 +3,7 @@ import { m, type MessageResolver } from "../../i18n/messages";
 import {
   getDescriptorStringValue,
   getTraitSelectChange,
+  getProviderOptionDisplayLabel,
   isReasoningSelect,
   selectableProviderOptionChoices,
 } from "@t3tools/client-runtime/model-traits";
@@ -88,7 +89,7 @@ function getSelectedTraits(
   const modelIsUnavailable =
     keepsUnavailableModelOptions(provider, model) &&
     resolveSelectableModel(provider, model, models) === null;
-  const descriptors = modelIsUnavailable
+  const sourceDescriptors = modelIsUnavailable
     ? buildUnavailableModelOptionDescriptors(
         includePlanAgent
           ? modelOptions
@@ -99,6 +100,12 @@ function getSelectedTraits(
         caps,
         selections: modelOptions,
       });
+  const descriptors: ReadonlyArray<ProviderOptionDescriptor> = sourceDescriptors.map(
+    (descriptor) => ({
+      ...descriptor,
+      label: getProviderOptionDisplayLabel(descriptor, resolve),
+    }),
+  );
   const selectDescriptors = descriptors.filter(
     (descriptor): descriptor is Extract<ProviderOptionDescriptor, { type: "select" }> =>
       descriptor.type === "select",

@@ -8,7 +8,7 @@ import {
 } from "@t3tools/client-runtime/settings-transfer";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { DownloadIcon, UploadIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { randomUUID } from "../../lib/utils";
@@ -34,6 +34,7 @@ export function SettingsTransfer({
   importFile,
   environmentId = null,
   supportsProjectImport = false,
+  actions,
 }: {
   title: string;
   description: string;
@@ -43,6 +44,7 @@ export function SettingsTransfer({
   importFile: (file: SettingsFile) => Promise<void>;
   environmentId?: EnvironmentId | null;
   supportsProjectImport?: boolean;
+  actions?: ReactNode;
 }) {
   const t = useUiTranslation();
   const fileInput = useRef<HTMLInputElement>(null);
@@ -167,7 +169,7 @@ export function SettingsTransfer({
         title={title}
         description={description}
         control={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void exportFile()}>
               <UploadIcon /> {t("Export")}
             </Button>
@@ -179,6 +181,7 @@ export function SettingsTransfer({
             >
               <DownloadIcon /> {t("Import")}
             </Button>
+            {actions}
             <input
               ref={fileInput}
               type="file"

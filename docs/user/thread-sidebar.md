@@ -41,11 +41,15 @@ Enable **Settings → Appearance → Repositories & groups → Boring sidebar (g
 
 ## Settle, snooze, and archive
 
-| Action      | When to use          | Effect                                                                                                                                         |
-| ----------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Settle**  | Task is done for now | Moves to **Settled**; stays searchable; any new message reactivates it. Closes idle terminals (and stops actions with `stopOnSettle: true`).   |
-| **Snooze**  | Defer until later    | Hides until wake time (thread keeps working in the background). Wakes early on approvals, questions, errors, or new messages.                  |
-| **Archive** | Out of the way       | Leaves sidebar and search; lives in **Settings → Archive**. Refuses new messages (including from agents and scheduled tasks) until unarchived. |
+| Action      | When to use          | Effect                                                                                                                                       |
+| ----------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Settle**  | Task is done for now | Moves to **Settled**; stays searchable; any new message reactivates it. Closes idle terminals (and stops actions with `stopOnSettle: true`). |
+| **Snooze**  | Defer until later    | Hides until wake time (thread keeps working in the background). Wakes early on approvals, questions, errors, or new messages.                |
+| **Archive** | Out of the way       | Removes the thread from the active list. Refuses new messages (including from agents and scheduled tasks) until unarchived.                  |
+
+To find or restore an archived thread, expand **Archived** in the web or desktop
+sidebar, or open **Settings → Archive**. While the sidebar section is open, the
+sidebar search filters archived threads by title.
 
 Choose **Settle thread** from its menu to move finished work out of the active list
 without deleting the conversation. **Un-settle thread** restores it to active work

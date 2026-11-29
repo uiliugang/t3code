@@ -23,8 +23,10 @@ import {
   ChevronDownIcon,
   MonitorIcon,
   PinIcon,
+  PinOffIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useGT } from "gt-react";
+import type { ComponentProps, ReactNode } from "react";
 import { memo } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
@@ -38,18 +40,7 @@ import { issueEnvironment } from "../../state/issues";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { SidebarShortcut } from "./SidebarShortcut";
 import { useSidebarPreferences } from "./sidebarPreferences";
-import {
-  Menu,
-  MenuTrigger,
-  MenuPopup,
-  MenuItem,
-  MenuCheckboxItem,
-  MenuGroup,
-  MenuGroupLabel,
-  MenuSeparator,
-  MenuRadioGroup,
-  MenuRadioItem,
-} from "../ui/menu";
+import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuRadioGroup, MenuRadioItem } from "../ui/menu";
 import { NavigationHistoryControls } from "../NavigationHistoryControls";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -74,6 +65,7 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { ConnectionStatusDot } from "../ConnectionStatusDot";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -98,7 +90,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
     <>
       <div
         className={cn(
-          "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-3",
+          "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-2",
           isElectron && "drag-region",
         )}
       >
@@ -112,11 +104,10 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
         </div>
         <div className="relative z-10 flex min-w-0 flex-1 items-center gap-2 md:ml-[var(--workspace-titlebar-content-left)]">
           <NavigationHistoryControls onBackdrop={backdropVariant !== null} />
-          <div className="flex min-w-0 flex-1 items-center gap-1 md:not-only:justify-end">
+          <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
             <div className="[-webkit-app-region:no-drag] flex min-w-0 items-center">
               {environmentFilter}
             </div>
-            <SidebarUpdatePill placement="header" />
             {pillLabel ? (
               <div className="ml-1 flex h-7 items-center">
                 <Badge data-environment-identification="pill" size="sm" variant="secondary">
@@ -126,9 +117,6 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             ) : null}
           </div>
         </div>
-      </div>
-      <div className="shrink-0 px-2">
-        <SidebarUtilityMenu />
       </div>
     </>
   );
@@ -144,6 +132,7 @@ export function SidebarEnvironmentPicker({
   onSelect: (id: EnvironmentId | null) => void;
 }) {
   const t = useUiTranslation();
+  const connectedEnvironmentIds = new Set(useConnectedEnvironmentIds());
   const all = t("All environments");
   const label =
     environments.find((environment) => environment.environmentId === selectedId)?.label ?? all;
@@ -151,36 +140,60 @@ export function SidebarEnvironmentPicker({
     <Menu>
       <MenuTrigger
         render={
-          <Button
-            variant="ghost"
-            size="sm"
+          <SidebarScopeTrigger
             aria-label={t("Filter by environment: {environment}", { environment: label })}
-            className="min-w-0 max-w-full justify-start"
+            icon={<MonitorIcon />}
           >
-            <MonitorIcon />
-            <span className="min-w-0 truncate">{label}</span>
-            <ChevronDownIcon className="text-muted-foreground" />
-          </Button>
+            {label}
+          </SidebarScopeTrigger>
         }
       />
-      <MenuPopup align="start">
+      <MenuPopup align="end">
         <MenuRadioGroup value={selectedId ?? ""}>
           <MenuRadioItem value="" closeOnClick onClick={() => onSelect(null)}>
             {all}
           </MenuRadioItem>
-          {environments.map(({ environmentId, label }) => (
-            <MenuRadioItem
-              key={environmentId}
-              value={environmentId}
-              closeOnClick
-              onClick={() => onSelect(environmentId)}
-            >
-              <span className="block truncate">{label}</span>
-            </MenuRadioItem>
-          ))}
+          {environments.map(({ environmentId, label }) => {
+            const connected = connectedEnvironmentIds.has(environmentId);
+            const status = t(connected ? "Connected" : "Offline");
+            return (
+              <MenuRadioItem
+                key={environmentId}
+                value={environmentId}
+                closeOnClick
+                onClick={() => onSelect(environmentId)}
+              >
+                <span className="flex min-w-0 items-center gap-3">
+                  <span className="min-w-0 max-w-40 flex-1 truncate">{label}</span>
+                  <SharedTooltipTrigger
+                    render={<span role="img" aria-label={status} />}
+                    label={status}
+                  >
+                    <ConnectionStatusDot
+                      dotClassName={connected ? "bg-success" : "bg-destructive"}
+                    />
+                  </SharedTooltipTrigger>
+                </span>
+              </MenuRadioItem>
+            );
+          })}
         </MenuRadioGroup>
       </MenuPopup>
     </Menu>
+  );
+}
+
+export function SidebarScopeTrigger({
+  icon,
+  children,
+  ...props
+}: ComponentProps<typeof Button> & { icon: ReactNode }) {
+  return (
+    <Button {...props} variant="ghost" size="sm" className="min-w-0 max-w-full justify-start">
+      {icon}
+      <span className="min-w-0 truncate">{children}</span>
+      <ChevronDownIcon className="text-muted-foreground" />
+    </Button>
   );
 }
 
@@ -198,7 +211,7 @@ export function SidebarBrandWidthProbe({
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none invisible fixed top-0 left-0 flex w-max border-r border-transparent pr-3"
+      className="pointer-events-none invisible fixed top-0 left-0 flex w-max border-r border-transparent pr-2"
       ref={observeWidth}
     >
       <div className="ml-[var(--workspace-titlebar-content-left)] flex gap-1">
@@ -214,6 +227,7 @@ export function SidebarBrandWidthProbe({
 
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const t = useUiTranslation();
+  const gt = useGT();
   const [preferences, setPreferences] = useSidebarPreferences();
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -362,7 +376,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         >
           <SidebarMenu
             aria-label={t("Sidebar shortcuts")}
-            className="min-w-0 flex-1 flex-row flex-wrap items-center"
+            className="w-auto min-w-0 flex-auto flex-row flex-wrap items-center"
           >
             {pinnedShortcuts.map((item) => (
               <SidebarShortcut key={item.id} {...item}>
@@ -372,6 +386,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           </SidebarMenu>
         </SortableContext>
       </DndContext>
+      <SidebarUpdatePill placement="footer" />
       <Menu>
         <SharedTooltipTrigger
           label={t("Sidebar shortcuts")}
@@ -383,39 +398,40 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         >
           <EllipsisIcon />
         </SharedTooltipTrigger>
-        <MenuPopup align="end">
-          {shortcuts.map((item) => (
-            <MenuItem key={item.id} onClick={item.onClick}>
-              {item.icon}
-              {item.label}
-            </MenuItem>
-          ))}
-          <MenuSeparator />
-          <MenuGroup>
-            <MenuGroupLabel>
-              <span className="flex items-center gap-2">
-                <PinIcon className="size-3" />
-                {t("Pin to top")}
-              </span>
-            </MenuGroupLabel>
-            {shortcuts.map((item) => (
-              <MenuCheckboxItem
-                key={item.id}
-                checked={preferences.shortcuts.includes(item.id)}
-                closeOnClick={false}
-                onCheckedChange={(checked) =>
-                  setPreferences((current) => ({
-                    ...current,
-                    shortcuts: checked
-                      ? [...new Set([...current.shortcuts, item.id])]
-                      : current.shortcuts.filter((id) => id !== item.id),
-                  }))
-                }
-              >
-                {item.label}
-              </MenuCheckboxItem>
-            ))}
-          </MenuGroup>
+        <MenuPopup align="end" side="top">
+          {shortcuts.map((item) => {
+            const pinned = preferences.shortcuts.includes(item.id);
+            const pinLabel = pinned
+              ? gt("Unpin {name}", { name: item.label })
+              : gt("Pin {name}", { name: item.label });
+            return (
+              <div key={item.id} className="flex items-center gap-1">
+                <MenuItem className="min-w-0 flex-1" onClick={item.onClick}>
+                  {item.icon}
+                  <span className="truncate">{item.label}</span>
+                </MenuItem>
+                <SharedTooltipTrigger
+                  label={pinLabel}
+                  render={
+                    <MenuItem
+                      aria-label={pinLabel}
+                      closeOnClick={false}
+                      onClick={() =>
+                        setPreferences((current) => ({
+                          ...current,
+                          shortcuts: current.shortcuts.includes(item.id)
+                            ? current.shortcuts.filter((id) => id !== item.id)
+                            : [...current.shortcuts, item.id],
+                        }))
+                      }
+                    />
+                  }
+                >
+                  {pinned ? <PinOffIcon /> : <PinIcon />}
+                </SharedTooltipTrigger>
+              </div>
+            );
+          })}
         </MenuPopup>
       </Menu>
       {isOnUtilityPage ? (
@@ -433,7 +449,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
       <SidebarProviderUpdatePill />
       <SidebarUpdateArchitectureWarning />
       <SidebarThreadUndoNotice />
-      <SidebarUpdatePill placement="footer" />
+      <SidebarUtilityMenu />
     </SidebarFooter>
   );
 });

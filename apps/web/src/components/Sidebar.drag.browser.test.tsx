@@ -155,8 +155,6 @@ it("persists shortcut drag order without opening the destination and supports ke
     SIDEBAR_PREFERENCES_KEY,
     JSON.stringify({
       shortcuts: ["requirements", "settings", "usage", "inbox"],
-      settled: false,
-      archived: false,
     }),
   );
   const first = threadWithHistory("shortcut-order", 1);
@@ -229,12 +227,18 @@ it("persists shortcut drag order without opening the destination and supports ke
   await expect.element(usage).toHaveFocus();
 
   await page.getByRole("button", { name: "Sidebar shortcuts", exact: true }).click();
-  const pin = page.getByRole("menuitemcheckbox", { name: "Usage" });
-  await pin.click();
+  await page.getByRole("menuitem", { name: "Unpin Usage" }).click();
   expect(order()).toEqual(["requirements", "settings"]);
-  await pin.click();
+  expect(router.state.location.pathname).toBe(initialPath);
+  const pin = page.getByRole("menuitem", { name: "Pin Usage", exact: true });
+  await expect.element(pin).toBeVisible();
+  pin.element().focus();
+  await userEvent.keyboard("{Enter}");
   expect(order()).toEqual(["requirements", "settings", "usage"]);
   expect(savedOrder()).toEqual(order());
+  expect(router.state.location.pathname).toBe(initialPath);
+  await expect.element(page.getByRole("menuitem", { name: "Unpin Usage" })).toHaveFocus();
+  await expect.element(page.getByRole("menuitem", { name: "Usage", exact: true })).toBeVisible();
   await userEvent.keyboard("{Escape}");
   usage.element().focus();
   await userEvent.keyboard("{Enter}");

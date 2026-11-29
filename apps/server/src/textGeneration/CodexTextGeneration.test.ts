@@ -671,7 +671,11 @@ const PREFLIGHT_PRIMARY_STATES = [
   "disabled, fallback disabled for project",
 ] as const;
 
-it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (primaryState) =>
+it.effect.each(
+  PREFLIGHT_PRIMARY_STATES.flatMap((primaryState) =>
+    (["title", "prediction"] as const).map((operation) => ({ primaryState, operation })),
+  ),
+)("text generation preflight: $operation / $primaryState", ({ primaryState, operation }) =>
   Effect.gen(function* () {
     const primary = ProviderInstanceId.make("codex");
     const fallback = ProviderInstanceId.make("claude_work");
@@ -766,7 +770,11 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
         orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
         textGeneration: TextGeneration.TextGeneration.of({
           generateWorkItemDraft: () => Effect.die("unused"),
-          generatePredictedMessage: () => Effect.die("unused"),
+          generatePredictedMessage: (input) =>
+            Effect.sync(() => {
+              calls.push(input.modelSelection);
+              return { text: "Generated prediction" };
+            }),
           generateCommitMessage: () => Effect.die("unused"),
           generatePrContent: () => Effect.die("unused"),
           generateBranchName: () => Effect.die("unused"),
@@ -812,24 +820,34 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
         ),
       ),
     );
-    const generated = yield* service
-      .generateThreadTitle({
-        cwd: "/tmp",
-        message: "hello",
-        linkedContext: "",
-        modelSelection:
-          primaryState === "disabled, thread default model cannot generate text"
-            ? threadDefault
-            : selection,
-        projectId,
-      })
-      .pipe(Effect.exit);
+    const request = {
+      cwd: "/tmp",
+      modelSelection:
+        primaryState === "disabled, thread default model cannot generate text"
+          ? threadDefault
+          : selection,
+      projectId,
+    };
+    const generated = yield* operation === "title"
+      ? service
+          .generateThreadTitle({ ...request, message: "hello", linkedContext: "" })
+          .pipe(Effect.exit)
+      : service
+          .generatePredictedMessage({
+            ...request,
+            messages: [{ role: "user", text: "hello" }],
+          })
+          .pipe(Effect.exit);
     if (primaryState === "disabled, fallback disabled for project") {
-      expect(Exit.isFailure(generated)).toBe(true);
+      expect(generated._tag).toBe("Failure");
       expect(calls).toEqual([]);
       return;
     }
-    expect(generated).toEqual(Exit.succeed({ title: "Generated title" }));
+    expect(generated).toEqual(
+      Exit.succeed(
+        operation === "title" ? { title: "Generated title" } : { text: "Generated prediction" },
+      ),
+    );
     expect(calls).toEqual([
       primaryState === "ready" ||
       primaryState === "pending" ||

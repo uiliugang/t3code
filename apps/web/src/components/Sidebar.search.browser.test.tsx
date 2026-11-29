@@ -75,7 +75,7 @@ it("keeps the search query and results after opening a result", async () => {
 
   const shortcuts = screen.getByRole("button", { name: "Sidebar shortcuts" });
   await shortcuts.click();
-  await page.getByRole("menuitemcheckbox", { name: "Settings", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Unpin Settings", exact: true }).click();
   await userEvent.keyboard("{Escape}");
   await expect
     .element(screen.getByRole("button", { name: "Settings", exact: true }))
@@ -83,7 +83,7 @@ it("keeps the search query and results after opening a result", async () => {
   expect(localStorage.getItem("t3code:sidebar:preferences")).not.toContain('"settings"');
   await shortcuts.click();
   await expect.element(page.getByRole("menuitem", { name: "Settings", exact: true })).toBeVisible();
-  await page.getByRole("menuitemcheckbox", { name: "Settings", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Pin Settings", exact: true }).click();
   await userEvent.keyboard("{Escape}");
   await expect.element(screen.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
 });

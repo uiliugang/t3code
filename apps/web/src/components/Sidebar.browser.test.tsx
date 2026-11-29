@@ -47,6 +47,7 @@ import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
+import { useUiStateStore } from "../uiStateStore";
 import { readLocalApi } from "../localApi";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
@@ -84,7 +85,8 @@ vi.mock("../commandPaletteBus", () => ({
   openCommandPalette: vi.fn(),
   isCommandPaletteOpen: () => false,
 }));
-vi.mock("./sidebar/SidebarChrome", () => ({
+vi.mock("./sidebar/SidebarChrome", async (original) => ({
+  ...(await original<typeof import("./sidebar/SidebarChrome")>()),
   SidebarChromeHeader: () => null,
   SidebarChromeFooter: () => null,
   SidebarEnvironmentPicker: () => null,
@@ -103,6 +105,37 @@ function project(id: string): Project {
     scripts: [],
   };
 }
+
+it("uses the header project picker when searching threads", async () => {
+  using stack = new DisposableStack();
+  const previousSettings = getClientSettings();
+  stack.defer(() => __setClientSettingsForTests(previousSettings));
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  const ui = useUiStateStore.getState();
+  stack.defer(() => ui.setSidebarProjectScopeKeys(ui.sidebarProjectScopeKeys));
+  ui.setSidebarProjectScopeKeys([]);
+  vi.mocked(useProjects).mockReturnValue([project("active"), project("idle")]);
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+
+  const allProjects = screen.getByRole("combobox", { name: "All projects", exact: true });
+  await expect.element(allProjects).toHaveTextContent("All projects");
+  await screen.getByRole("button", { name: "Search threads", exact: true }).click();
+  const threadSearch = screen.getByRole("combobox", { name: "Search threads" });
+  await expect.element(threadSearch).toHaveFocus();
+  await allProjects.click();
+  await expect.element(page.getByRole("combobox", { name: "Search projects" })).toHaveFocus();
+  await page.getByRole("option", { name: /^active$/i }).click();
+  const selected = screen.getByRole("combobox", { name: /^Projects: active$/i });
+  await expect.element(selected.getByText(/^active$/i)).toBeVisible();
+  await expect.element(threadSearch).toBeVisible();
+  await selected.click();
+  await page.getByRole("option", { name: "All projects", exact: true }).click();
+  await expect.element(allProjects).toBeVisible();
+});
 
 describe("sidebar header new thread", () => {
   it.each([
@@ -310,8 +343,6 @@ describe("sidebar environment filter", () => {
         SIDEBAR_PREFERENCES_KEY,
         JSON.stringify({
           shortcuts: [],
-          settled: false,
-          archived: false,
           environmentId,
         }),
       );
@@ -396,8 +427,8 @@ describe("sidebar environment filter", () => {
     selectEnvironment();
     await screen.rerender(tree());
     await vi.waitFor(() => {
-      const rowKeys = Array.from(screen.container.querySelectorAll("[data-sidebar-row]"), (row) =>
-        row.getAttribute("data-sidebar-row"),
+      const rowKeys = Array.from(screen.container.querySelectorAll("[data-thread-item]"), (row) =>
+        row.getAttribute("data-thread-item"),
       );
       expect(rowKeys).toEqual([
         scopedThreadKey(scopeThreadRef(older.environmentId, older.id)),
@@ -790,7 +821,10 @@ describe("sidebar thread menu on a phone", () => {
 describe("sidebar selection menu", () => {
   it("counts only the selected threads Settle will settle", async () => {
     using preferences = new DisposableStack();
-    removeLocalStorageItem(SIDEBAR_PREFERENCES_KEY);
+    localStorage.setItem(
+      SIDEBAR_PREFERENCES_KEY,
+      JSON.stringify({ shortcuts: [], settled: false, archived: true }),
+    );
     preferences.defer(() => removeLocalStorageItem(SIDEBAR_PREFERENCES_KEY));
     const activeProject = project("active");
     const activeThread = threadShell(activeProject.id, 0);
@@ -811,7 +845,16 @@ describe("sidebar selection menu", () => {
       .mockResolvedValue(null);
     vi.mocked(readLocalApi).mockReturnValue({ contextMenu: { show } } as unknown as LocalApi);
     vi.mocked(useProjects).mockReturnValue([activeProject]);
-    vi.mocked(useQuietThreadShells).mockReturnValue([activeThread, settledThread]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      activeThread,
+      settledThread,
+      makeThreadFixture({
+        environmentId: activeProject.environmentId,
+        projectId: activeProject.id,
+        id: ThreadId.make("snoozed-thread"),
+        snoozedUntil: "2099-01-01T00:00:00.000Z",
+      }),
+    ]);
     vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: settledRef });
     vi.mocked(useHandleNewThread).mockReturnValue({
       activeDraftThread: null,
@@ -830,10 +873,22 @@ describe("sidebar selection menu", () => {
         <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
       </SidebarProvider>,
     );
-    await expect.element(screen.getByText("Thread 1").first()).not.toBeInTheDocument();
-    await screen.getByRole("button", { name: "Filter threads" }).click();
-    await page.getByRole("menuitemcheckbox", { name: "Settled", exact: true }).click();
-    await userEvent.keyboard("{Escape}");
+    const snoozed = screen.getByRole("button", { name: /^Snoozed/ });
+    const settled = screen.getByRole("button", { name: /^Settled/ });
+    const archived = screen.getByRole("button", { name: /^Archived/ });
+    await expect.element(snoozed).toBeVisible();
+    await expect.element(settled).toBeVisible();
+    await expect.element(archived).toBeVisible();
+    await expect.element(archived).toHaveAttribute("aria-expanded", "true");
+    expect(snoozed.element().compareDocumentPosition(settled.element())).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(settled.element().compareDocumentPosition(archived.element())).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    await expect
+      .element(screen.getByRole("button", { name: "Filter threads" }))
+      .not.toBeInTheDocument();
     await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
     const selection = useThreadSelectionStore.getState();
     selection.clearSelection();
@@ -919,9 +974,6 @@ describe("sidebar settled pagination", () => {
         <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
       </SidebarProvider>,
     );
-    await screen.getByRole("button", { name: "Filter threads" }).click();
-    await page.getByRole("menuitemcheckbox", { name: "Settled", exact: true }).click();
-    await userEvent.keyboard("{Escape}");
     const shelf = screen.container.querySelector<HTMLElement>(
       '[data-sidebar-row="shelf:settled"]',
     )!;
