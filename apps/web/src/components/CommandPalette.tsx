@@ -838,13 +838,12 @@ function OpenCommandPaletteDialog(props: {
   const currentProjectEnvironmentId =
     activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null;
   const currentProjectId = activeThread?.projectId ?? activeDraftThread?.projectId ?? null;
-  const scratchEnvironment = scratchEnvironmentId(
-    newThreadEnvironmentId ?? currentProjectEnvironmentId,
-  );
   const scratchTargetEnvironmentId =
-    newThreadEnvironmentId === undefined || newThreadEnvironmentId === scratchEnvironment
-      ? scratchEnvironment
-      : null;
+    newThreadEnvironmentId === undefined
+      ? scratchEnvironmentId(currentProjectEnvironmentId)
+      : scratchWorkspaceRootFor(newThreadEnvironmentId) !== null
+        ? newThreadEnvironmentId
+        : null;
   const supportsTriage = (environmentId: EnvironmentId | null) =>
     environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
       ?.environment.capabilities.triage === true;

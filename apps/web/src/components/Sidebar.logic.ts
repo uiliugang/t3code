@@ -1,8 +1,10 @@
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   resolveThreadConnectionStatus,
   resolveThreadWorkingStartedAt,
+  type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -619,6 +621,25 @@ export function filterSidebarV2VisibleThreads<
   );
 }
 
+export function scopeSidebarDelegatedUnderParent(
+  environmentId: EnvironmentId | null,
+  threads: ReadonlyArray<Pick<EnvironmentThreadShell, "id" | "environmentId" | "delegatedFrom">>,
+  delegatedUnderParent: ReadonlySet<string>,
+): ReadonlySet<string> {
+  if (environmentId === null) return delegatedUnderParent;
+  const scoped = new Set<string>();
+  for (const thread of threads) {
+    if (
+      thread.environmentId !== environmentId ||
+      thread.delegatedFrom?.environmentId !== environmentId
+    )
+      continue;
+    const key = threadKey(scopeThreadRef(thread.environmentId, thread.id));
+    if (delegatedUnderParent.has(key)) scoped.add(key);
+  }
+  return scoped;
+}
+
 export function buildBulkTitleRegenerationContextMenuItem(input: {
   supportedCount: number;
   actionableCount: number;
@@ -834,15 +855,19 @@ export function resolveScopedNewThreadProjectRef<
   TRef extends { readonly environmentId: string; readonly projectId: string },
 >(input: {
   shiftKey: boolean;
+  environmentId?: string | null;
   scopedProjectGroups: readonly {
     readonly environmentId: string;
     readonly id: string;
     readonly memberProjectRefs: readonly TRef[];
   }[];
-  viewed: { readonly environmentId: string; readonly projectId: string } | null | undefined;
+  viewed: TRef | null | undefined;
 }): TRef | null {
+  if (input.shiftKey) {
+    return input.viewed && input.viewed.environmentId === input.environmentId ? input.viewed : null;
+  }
   const [group, ...otherGroups] = input.scopedProjectGroups;
-  if (input.shiftKey || !group || otherGroups.length > 0) return null;
+  if (!group || otherGroups.length > 0) return null;
   const memberAt = (environmentId: string, projectId: string) =>
     group.memberProjectRefs.find(
       (ref) => ref.environmentId === environmentId && ref.projectId === projectId,

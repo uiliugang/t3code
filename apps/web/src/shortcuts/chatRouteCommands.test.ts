@@ -8,7 +8,9 @@ import * as previewActions from "../components/preview/previewActionBus";
 import * as settings from "../hooks/useSettings";
 import * as storage from "../hooks/useLocalStorage";
 import * as threadActions from "../lib/chatThreadActions";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import * as entities from "../state/entities";
+import { environmentSummaries } from "../state/presentation";
 import * as projectsState from "../state/projects";
 import * as session from "../state/session";
 import { Atom } from "effect/reactivity";
@@ -31,6 +33,45 @@ function project(id: string): Project {
 }
 
 describe("new thread commands", () => {
+  it("keeps both new-thread shortcuts in the selected sidebar environment", () => {
+    const localProject = project("on-screen");
+    const remoteId = EnvironmentId.make("remote");
+    using _projects = vi
+      .spyOn(entities, "readProjects")
+      .mockReturnValue([localProject, { ...project("on-remote"), environmentId: remoteId }]);
+    using _storedProject = vi
+      .spyOn(storage, "getLocalStorageItem")
+      .mockReturnValue("local:on-screen");
+    using _preferences = vi.spyOn(storage, "readLocalStorageValue").mockReturnValue({
+      environmentId: remoteId,
+    });
+    const get = appAtomRegistry.get.bind(appAtomRegistry);
+    using _catalog = vi
+      .spyOn(appAtomRegistry, "get")
+      .mockImplementation((atom) =>
+        atom === environmentSummaries.identitiesAtom
+          ? ([{ environmentId: remoteId, label: "Remote" }] as never)
+          : get(atom),
+      );
+    using openPicker = vi.spyOn(commandPalette, "openCommandPalette").mockImplementation(() => {});
+    using startLocal = vi.spyOn(threadActions, "startNewThreadFromContext").mockResolvedValue(true);
+    using register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
+    const router = { state: { matches: [] } } as unknown as AnyRouter;
+    using stack = new DisposableStack();
+    stack.defer(installChatRouteCommands(router));
+    const commands = register.mock.calls[0]![0];
+    const event = { preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as KeyboardEvent;
+
+    commands["chat.new"]!(event);
+    commands["chat.newLocal"]!(event);
+
+    expect(openPicker.mock.calls).toEqual([
+      [{ open: "new-thread-in", environmentId: remoteId }],
+      [{ open: "new-thread-in", environmentId: remoteId }],
+    ]);
+    expect(startLocal).not.toHaveBeenCalled();
+  });
+
   it.each([
     { mode: "normal", count: 2, command: "chat.new", picker: true },
     { mode: "boring", count: 2, command: "chat.new", picker: true },

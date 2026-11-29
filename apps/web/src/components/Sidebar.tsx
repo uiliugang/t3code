@@ -136,7 +136,7 @@ import {
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
-import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
+import { useSidebarProjectGroupViews } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerSettleAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
@@ -207,6 +207,7 @@ import {
   resolveSidebarDropVerb,
   resolveSidebarThreadSection,
   resolveSidebarReorderableThreadKeys,
+  scopeSidebarDelegatedUnderParent,
   searchSidebarThreads,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
@@ -272,7 +273,7 @@ import {
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { TooltipScrollDismissArea } from "./ui/tooltip";
 import { SidebarArchivedThreads } from "./sidebar/SidebarArchivedThreads";
-import { useSidebarPreferences } from "./sidebar/sidebarPreferences";
+import { resolveSidebarEnvironmentId, useSidebarPreferences } from "./sidebar/sidebarPreferences";
 import {
   composerDraftHasUserContent,
   DraftId,
@@ -379,6 +380,7 @@ type SidebarOptimisticDrop = {
 
 interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly observedThreads: readonly EnvironmentThreadShell[];
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   /** Tasks linked environments run for a listed thread; they show under it. */
   readonly delegatedUnderParent: ReadonlySet<string>;
@@ -452,6 +454,7 @@ function useSidebarThreads(input: {
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly observedThreads: readonly EnvironmentThreadShell[];
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
   readonly departingThreadKey: string | null;
@@ -515,6 +518,7 @@ function useSidebarThreads(input: {
 
   const partition = partitionSidebarThreads({
     threads,
+    observedThreads: input.observedThreads,
     scopedProjectKeys,
     delegatedUnderParent,
     serverConfigs,
@@ -679,7 +683,8 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   } = input;
   const preciseNow = new Date().toISOString();
   const visible = filterSidebarV2VisibleThreads(threads, scopedProjectKeys, delegatedUnderParent);
-  const inboxObservation = inboxReturns.observe(workingShelfEnabled ? threads : null);
+  // A filtered-out thread is still active and can return while its environment is hidden.
+  const inboxObservation = inboxReturns.observe(workingShelfEnabled ? input.observedThreads : null);
   const pinned: EnvironmentThreadShell[] = [];
   const active: EnvironmentThreadShell[] = [];
   const working: EnvironmentThreadShell[] = [];
@@ -874,7 +879,7 @@ function useSidebarLookups(
       ? allServerConfigs
       : new Map([...allServerConfigs].filter(([id]) => id === environmentId));
   const providerEntriesByEnvironment = useAtomValue(sidebarProviderEntriesAtom);
-  const projectGroups = useSidebarProjectGroups(environmentId);
+  const { projectGroups, allGroupsByKey } = useSidebarProjectGroupViews(environmentId);
   const environmentLabelById = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
@@ -903,6 +908,7 @@ function useSidebarLookups(
     projects,
     serverConfigs,
     projectGroups,
+    allGroupsByKey,
     environmentLabelById,
     providerEntriesByEnvironment,
     projectByKey,
@@ -975,13 +981,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const messages = useMessages();
   const [sidebarPreferences, setSidebarPreferences] = useSidebarPreferences();
   const environments = useEnvironmentIdentities();
-  const environmentFilterId =
-    environments.find(({ environmentId }) => environmentId === sidebarPreferences.environmentId)
-      ?.environmentId ?? null;
+  const environmentFilterId = resolveSidebarEnvironmentId(
+    sidebarPreferences.environmentId,
+    environments,
+  );
   const {
     projects,
     serverConfigs,
     projectGroups,
+    allGroupsByKey,
     environmentLabelById,
     providerEntriesByEnvironment,
     projectByKey,
@@ -989,7 +997,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectGroupByScopeKey,
     projectScopeItems: lookupProjectScopeItems,
   } = useSidebarLookups(environmentFilterId, environments);
-  const delegatedUnderParent = useDelegatedUnderParent();
+  const allDelegatedUnderParent = useDelegatedUnderParent();
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -1180,19 +1188,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           chosenProjectGroups.flatMap((project) => project.memberProjectRefs.map(scopedProjectKey)),
         );
   const allThreads = useQuietThreadShells();
-  const threads =
-    environmentFilterId === null
-      ? allThreads
-      : allThreads.filter((thread) => thread.environmentId === environmentFilterId);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
-  const listedThreads =
+  const observedThreads =
     promotingDraftThreadKeys.length === 0
-      ? threads
-      : threads.map((thread) =>
+      ? allThreads
+      : allThreads.map((thread) =>
           promotingDraftThreadKeys.includes(threadShellKey(thread))
             ? asLaunchingThread(thread)
             : thread,
         );
+  const threads =
+    environmentFilterId === null
+      ? observedThreads
+      : observedThreads.filter((thread) => thread.environmentId === environmentFilterId);
+  const delegatedUnderParent = scopeSidebarDelegatedUnderParent(
+    environmentFilterId,
+    threads,
+    allDelegatedUnderParent,
+  );
   const routeRowThreadKey =
     routeThreadRef === null
       ? null
@@ -1312,11 +1325,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       });
     },
   );
-  const {
-    canPinProjectGroup: canPinProject,
-    setProjectGroupPinned,
-    toggleProjectGroupPin,
-  } = useProjectPin();
+  const projectPin = useProjectPin();
+  const completeProjectGroup = (group: SidebarProjectSnapshot) =>
+    allGroupsByKey.get(group.projectKey) ?? group;
+  const canPinProject = (group: SidebarProjectSnapshot) =>
+    projectPin.canPinProjectGroup(completeProjectGroup(group));
+  const toggleProjectGroupPin = (group: SidebarProjectSnapshot) =>
+    projectPin.toggleProjectGroupPin(completeProjectGroup(group));
   const handleProjectSettings = useStableCallback(
     (
       event: ReactMouseEvent<HTMLElement> | ReactKeyboardEvent<HTMLInputElement>,
@@ -1378,7 +1393,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "pin":
           case "unpin":
-            setProjectGroupPinned(group, clicked.value === "pin");
+            projectPin.setProjectGroupPinned(completeProjectGroup(group), clicked.value === "pin");
             return;
           case "project-settings":
             openProjectSettings(group);
@@ -1433,7 +1448,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
-    threads: listedThreads,
+    threads,
+    observedThreads,
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
@@ -3150,12 +3166,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       )
     : null;
 
+  const currentProjectRef = resolveThreadActionProjectRef({
+    ...newThreadContext,
+    activeThread: newThreadContext.activeThread ?? undefined,
+  });
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: event?.shiftKey ?? false,
+      environmentId: environmentFilterId,
       // The folder sidebar's header button always opens the picker.
       scopedProjectGroups: boringSidebarEnabled ? [] : scopedProjectGroups,
-      viewed: newThreadContext.activeThread ?? newThreadContext.activeDraftThread,
+      viewed:
+        environmentFilterId === null
+          ? (newThreadContext.activeThread ?? newThreadContext.activeDraftThread)
+          : currentProjectRef,
     });
     if (scopedProjectRef) {
       if (isMobile) setOpenMobile(false);
@@ -3192,7 +3216,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   const newThreadShortcutLabel =
     shortcutLabelForCommand(keybindings, "chat.new") ??
-    (shouldCreateNewThreadInCurrentProject(false, scopeGroups.length, projectGroups.length)
+    (environmentFilterId === null &&
+    shouldCreateNewThreadInCurrentProject(false, scopeGroups.length, projectGroups.length)
       ? shortcutLabelForCommand(keybindings, "chat.newLocal")
       : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
@@ -3495,11 +3520,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               newThreadShortcutLabel={newThreadShortcutLabel}
               newThreadInProjectShortcutLabel={newThreadInProjectShortcutLabel}
               showNewThreadInProjectHint={
-                !shouldCreateNewThreadInCurrentProject(
-                  false,
-                  scopeGroups.length,
-                  projectGroups.length,
-                )
+                environmentFilterId !== null
+                  ? currentProjectRef?.environmentId === environmentFilterId
+                  : !shouldCreateNewThreadInCurrentProject(
+                      false,
+                      scopeGroups.length,
+                      projectGroups.length,
+                    )
               }
               searchInputRef={threadSearchInputRef}
               searchQuery={threadSearchQuery}

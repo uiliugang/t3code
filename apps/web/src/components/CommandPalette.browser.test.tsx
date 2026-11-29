@@ -8,6 +8,7 @@ import { openCommandPalette } from "../commandPaletteBus";
 import { dispatchCommandPalette, useCommandPaletteStore } from "../commandPaletteStore";
 import { LAST_USED_PROJECT_STORAGE_KEY } from "../hooks/useHandleNewThread";
 import { removeLocalStorageItem } from "../hooks/useLocalStorage";
+import { useScratchProject } from "../hooks/useScratchProject";
 import { makeThreadFixture } from "../test-fixtures";
 import type { Project, Thread } from "../types";
 import { CommandPalette } from "./CommandPalette";
@@ -19,6 +20,7 @@ const entities = vi.hoisted(() => ({
   delegatedUnderParent: new Set<string>() as ReadonlySet<string>,
   handleNewThread: vi.fn(async () => undefined),
 }));
+vi.mock("../hooks/useScratchProject", { spy: true });
 vi.mock("../state/server", async (original) => {
   const actual = await original<typeof import("../state/server")>();
   const { Atom } = await import("effect/reactivity");
@@ -319,6 +321,29 @@ describe("CommandPalette open intents", () => {
         projectId: remote.id,
       }),
     );
+  });
+
+  it("starts without a project on the selected environment when the primary also supports it", async () => {
+    const local = makeProject("Local project");
+    const remoteId = EnvironmentId.make("remote");
+    const startScratchThread = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(useScratchProject).mockReturnValue({
+      scratchEnvironmentId: () => local.environmentId,
+      scratchWorkspaceRootFor: () => "/scratch",
+      startScratchThread,
+      openScratchProject: vi.fn().mockResolvedValue(null),
+    });
+    try {
+      setup({ projects: [local, { ...makeProject("Remote project"), environmentId: remoteId }] });
+      await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+      openCommandPalette({ open: "new-thread-in", environmentId: remoteId });
+      await page.getByRole("option", { name: /No project/ }).click();
+
+      expect(startScratchThread).toHaveBeenCalledExactlyOnceWith(remoteId);
+    } finally {
+      vi.mocked(useScratchProject).mockReset();
+    }
   });
 
   it("numbers filtered New thread in... rows from 1 and jumps to them", async () => {

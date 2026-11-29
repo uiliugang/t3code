@@ -1,7 +1,11 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useMessages } from "gt-react";
 
-import { orderItemsByPreferredIds, sortSidebarV2ProjectGroups } from "../components/Sidebar.logic";
+import {
+  orderItemsByPreferredIds,
+  scopeSidebarDelegatedUnderParent,
+  sortSidebarV2ProjectGroups,
+} from "../components/Sidebar.logic";
 import {
   getProjectOrderKey,
   selectProjectGroupingSettings,
@@ -12,12 +16,8 @@ import { useDelegatedUnderParent, useProjects, useQuietThreadShells } from "../s
 import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
 import { useClientSettings } from "./useSettings";
 
-export function useSidebarProjectGroups(environmentId: EnvironmentId | null = null) {
-  const allProjects = useProjects();
-  const projects =
-    environmentId === null
-      ? allProjects
-      : allProjects.filter((project) => project.environmentId === environmentId);
+export function useSidebarProjectGroupViews(environmentId: EnvironmentId | null = null) {
+  const projects = useProjects();
   // Activity order lags a running thread's streaming ticks until its next
   // real change; reading every tick re-rendered the whole sidebar with it.
   const threads = useQuietThreadShells();
@@ -40,15 +40,38 @@ export function useSidebarProjectGroups(environmentId: EnvironmentId | null = nu
   const labels = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
-  const unsortedGroups = buildSidebarProjectSnapshots(
-    {
-      projects: sortOrder === "manual" ? orderedProjects : projects,
-      groupScratchProjects: true,
-      settings: groupingSettings,
-      primaryEnvironmentId,
-      resolveEnvironmentLabel: (environmentId) => labels.get(environmentId) ?? null,
-    },
-    resolve,
+  const buildGroups = (projects: typeof ordered) =>
+    buildSidebarProjectSnapshots(
+      {
+        projects,
+        groupScratchProjects: true,
+        settings: groupingSettings,
+        primaryEnvironmentId,
+        resolveEnvironmentLabel: (environmentId) => labels.get(environmentId) ?? null,
+      },
+      resolve,
+    );
+  const ordered = sortOrder === "manual" ? orderedProjects : projects;
+  const allGroups = buildGroups(ordered);
+  const allGroupsByKey = new Map(allGroups.map((group) => [group.projectKey, group] as const));
+  const visibleGroups =
+    environmentId === null
+      ? allGroups
+      : buildGroups(ordered.filter((project) => project.environmentId === environmentId)).map(
+          (group) => ({
+            ...group,
+            pinned: allGroupsByKey.get(group.projectKey)?.pinned ?? group.pinned,
+          }),
+        );
+  const projectGroups = sortSidebarV2ProjectGroups(
+    visibleGroups,
+    threads,
+    sortOrder,
+    scopeSidebarDelegatedUnderParent(environmentId, threads, delegatedUnderParent),
   );
-  return sortSidebarV2ProjectGroups(unsortedGroups, threads, sortOrder, delegatedUnderParent);
+  return { allGroupsByKey, projectGroups };
+}
+
+export function useSidebarProjectGroups() {
+  return useSidebarProjectGroupViews().projectGroups;
 }
