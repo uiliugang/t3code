@@ -160,9 +160,7 @@ it("persists shortcut drag order without opening the destination and supports ke
     }),
   );
   const first = threadWithHistory("shortcut-order", 1);
-  using _environment = installFakeEnvironment([first], {
-    capabilities: { pendingHumanActions: true },
-  });
+  using _environment = installFakeEnvironment([first]);
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     uiLanguage: "en",
@@ -177,16 +175,16 @@ it("persists shortcut drag order without opening the destination and supports ke
     router: false,
   });
   const list = page.getByRole("list", { name: "Sidebar shortcuts" });
-  const inbox = list.getByRole("button", { name: "Waiting for me" });
-  await expect.element(inbox).toBeVisible();
+  const usage = list.getByRole("button", { name: "Usage" });
+  await expect.element(usage).toBeVisible();
   const order = () =>
     [...list.element().querySelectorAll("[data-shortcut]")].map((node) =>
       node.getAttribute("data-shortcut"),
     );
   const savedOrder = () => JSON.parse(localStorage.getItem(SIDEBAR_PREFERENCES_KEY)!).shortcuts;
-  expect(order()).toEqual(["requirements", "settings", "usage", "inbox"]);
+  expect(order()).toEqual(["requirements", "settings", "usage"]);
   const initialPath = router.state.location.pathname;
-  const source = inbox.element().getBoundingClientRect();
+  const source = usage.element().getBoundingClientRect();
   const target = list
     .getByRole("button", { name: "Requirements board" })
     .element()
@@ -207,46 +205,38 @@ it("persists shortcut drag order without opening the destination and supports ke
     [Symbol.dispose]: () => document.dispatchEvent(pointer("pointerup", -100, 100)),
   };
   await act(() => {
-    inbox.element().dispatchEvent(pointer("pointerdown", source.x + 15, source.y + 15));
+    usage.element().dispatchEvent(pointer("pointerdown", source.x + 15, source.y + 15));
     document.dispatchEvent(pointer("pointermove", source.x + 5, source.y + 15));
   });
-  await expect.element(inbox).toHaveAttribute("aria-pressed", "true");
+  await expect.element(usage).toHaveAttribute("aria-pressed", "true");
   await act(() => document.dispatchEvent(pointer("pointermove", target.x + 15, target.y + 15)));
   await act(() => document.dispatchEvent(pointer("pointerup", target.x + 15, target.y + 15)));
-  await vi.waitFor(() => expect(order()).toEqual(["inbox", "requirements", "settings", "usage"]));
+  await vi.waitFor(() => expect(order()).toEqual(["usage", "requirements", "settings"]));
   expect(savedOrder()).toEqual(order());
   expect(router.state.location.pathname).toBe(initialPath);
-  await expect
-    .element(page.getByRole("dialog", { name: "Waiting for me" }))
-    .not.toBeInTheDocument();
 
-  inbox.element().focus();
+  usage.element().focus();
   await userEvent.keyboard(" ");
   await userEvent.keyboard("{ArrowRight}");
   await userEvent.keyboard("{Escape}");
-  expect(savedOrder()).toEqual(["inbox", "requirements", "settings", "usage"]);
-  await expect.element(inbox).toHaveFocus();
+  expect(savedOrder()).toEqual(["usage", "requirements", "settings"]);
+  await expect.element(usage).toHaveFocus();
   await userEvent.keyboard(" ");
   await userEvent.keyboard("{ArrowRight}");
   await userEvent.keyboard(" ");
-  await vi.waitFor(() => expect(order()).toEqual(["requirements", "inbox", "settings", "usage"]));
+  await vi.waitFor(() => expect(order()).toEqual(["requirements", "usage", "settings"]));
   expect(savedOrder()).toEqual(order());
-  await expect.element(inbox).toHaveFocus();
-  await expect
-    .element(page.getByRole("dialog", { name: "Waiting for me" }))
-    .not.toBeInTheDocument();
+  await expect.element(usage).toHaveFocus();
 
   await page.getByRole("button", { name: "Sidebar shortcuts", exact: true }).click();
-  const pin = page.getByRole("menuitemcheckbox", { name: "Waiting for me" });
+  const pin = page.getByRole("menuitemcheckbox", { name: "Usage" });
+  await pin.click();
+  expect(order()).toEqual(["requirements", "settings"]);
   await pin.click();
   expect(order()).toEqual(["requirements", "settings", "usage"]);
-  await pin.click();
-  expect(order()).toEqual(["requirements", "settings", "usage", "inbox"]);
   expect(savedOrder()).toEqual(order());
   await userEvent.keyboard("{Escape}");
-  inbox.element().focus();
+  usage.element().focus();
   await userEvent.keyboard("{Enter}");
-  await expect.element(page.getByRole("dialog", { name: "Waiting for me" })).toBeVisible();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(inbox).toHaveFocus();
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/usage"));
 });

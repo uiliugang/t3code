@@ -9,6 +9,7 @@ import {
 import * as shelfHooks from "../state/olderSettledShelf";
 import { createWorkspaceFocusController, workspaceAreaProps } from "../lib/workspaceFocus";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
@@ -28,10 +29,20 @@ import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { makeThreadFixture } from "../test-fixtures";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useNowMinute } from "../hooks/useNowMinute";
+import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
-import { useProjects, useServerConfigs, useQuietThreadShells } from "../state/entities";
-import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
+import {
+  useDelegatedUnderParent,
+  useProjects,
+  useServerConfigs,
+  useQuietThreadShells,
+} from "../state/entities";
+import {
+  useConnectedEnvironmentIds,
+  useEnvironmentIdentities,
+  usePrimaryEnvironmentId,
+} from "../state/environments";
 import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -51,6 +62,7 @@ vi.mock("../state/entities", { spy: true });
 vi.mock("../state/environments", { spy: true });
 vi.mock("../hooks/useHandleNewThread", { spy: true });
 vi.mock("../hooks/useNowMinute", { spy: true });
+vi.mock("../hooks/useProjectGroupUpdate", { spy: true });
 vi.mock("../hooks/useThreadRouteTarget", { spy: true });
 vi.mock("./sidebar/SidebarThreadRow", { spy: true });
 vi.mock("../state/session", { spy: true });
@@ -75,6 +87,7 @@ vi.mock("../commandPaletteBus", () => ({
 vi.mock("./sidebar/SidebarChrome", () => ({
   SidebarChromeHeader: () => null,
   SidebarChromeFooter: () => null,
+  SidebarEnvironmentPicker: () => null,
 }));
 
 function project(id: string): Project {
@@ -284,6 +297,184 @@ function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShel
     title: `Thread ${index}`,
   });
 }
+
+describe("sidebar environment filter", () => {
+  function preferences(stack: DisposableStack) {
+    const previous = localStorage.getItem(SIDEBAR_PREFERENCES_KEY);
+    stack.defer(() => {
+      if (previous === null) localStorage.removeItem(SIDEBAR_PREFERENCES_KEY);
+      else localStorage.setItem(SIDEBAR_PREFERENCES_KEY, previous);
+    });
+    return (environmentId?: EnvironmentId) => {
+      localStorage.setItem(
+        SIDEBAR_PREFERENCES_KEY,
+        JSON.stringify({
+          shortcuts: [],
+          settled: false,
+          archived: false,
+          environmentId,
+        }),
+      );
+    };
+  }
+
+  it("keeps the return order across filters and lists tasks whose parent is on another environment", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      uiLanguage: "en",
+      boringSidebarEnabled: false,
+      sidebarWorkingShelfEnabled: true,
+    });
+    const local = project("local-project");
+    const remote = { ...project("remote-project"), environmentId: EnvironmentId.make("remote") };
+    const older = { ...threadShell(local.id, 41), createdAt: "2026-01-01T00:00:00.000Z" };
+    const newer = { ...threadShell(local.id, 42), createdAt: "2026-01-02T00:00:00.000Z" };
+    const working = {
+      ...older,
+      runtime: {
+        status: "running" as const,
+        providerInstanceId: older.providerInstanceId,
+        providerName: null,
+        activeRunId: null,
+        lastError: null,
+        updatedAt: older.updatedAt,
+      },
+    };
+    const child = {
+      ...threadShell(remote.id, 43),
+      environmentId: remote.environmentId,
+      delegatedFrom: { environmentId: older.environmentId, threadId: older.id, title: older.title },
+    };
+    const remoteChild = {
+      ...threadShell(remote.id, 44),
+      environmentId: remote.environmentId,
+      delegatedFrom: { environmentId: child.environmentId, threadId: child.id, title: child.title },
+    };
+    vi.mocked(useProjects).mockReturnValue([local, remote]);
+    vi.mocked(useEnvironmentIdentities).mockReturnValue([
+      { environmentId: local.environmentId, label: "Local" },
+      { environmentId: remote.environmentId, label: "Remote" },
+    ]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([working, newer, child, remoteChild]);
+    vi.mocked(useDelegatedUnderParent).mockReturnValue(
+      new Set([
+        threadKey(scopeThreadRef(child.environmentId, child.id)),
+        threadKey(scopeThreadRef(remoteChild.environmentId, remoteChild.id)),
+      ]),
+    );
+    stack.defer(() => vi.mocked(useDelegatedUnderParent).mockReset());
+    const selectEnvironment = preferences(stack);
+    selectEnvironment();
+    const tree = () => (
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>
+    );
+    await using screen = await render(tree());
+    await expect.element(screen.getByText(newer.title, { exact: true })).toBeVisible();
+    await expect.element(screen.getByText(child.title, { exact: true })).not.toBeInTheDocument();
+    expect(screen.container.querySelector('[data-sidebar-row="shelf:working"]')).not.toBeNull();
+
+    selectEnvironment(remote.environmentId);
+    await screen.rerender(tree());
+    await expect.element(screen.getByText(child.title, { exact: true })).toBeVisible();
+    await expect
+      .element(screen.getByText(remoteChild.title, { exact: true }))
+      .not.toBeInTheDocument();
+
+    const waitingForApproval = { ...older, hasPendingApprovals: true };
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      waitingForApproval,
+      newer,
+      child,
+      remoteChild,
+    ]);
+    await screen.rerender(tree());
+    selectEnvironment();
+    await screen.rerender(tree());
+    await vi.waitFor(() => {
+      const rowKeys = Array.from(screen.container.querySelectorAll("[data-sidebar-row]"), (row) =>
+        row.getAttribute("data-sidebar-row"),
+      );
+      expect(rowKeys).toEqual([
+        scopedThreadKey(scopeThreadRef(older.environmentId, older.id)),
+        scopedThreadKey(scopeThreadRef(newer.environmentId, newer.id)),
+      ]);
+    });
+  });
+
+  it("sends the full repository group when unpinning from one environment", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      uiLanguage: "en",
+      boringSidebarEnabled: true,
+    });
+    const repositoryIdentity = {
+      canonicalKey: "github.com/acme/pin-test",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://github.com/acme/pin-test.git",
+      },
+      displayName: "acme/pin-test",
+    };
+    const local = {
+      ...project("pin-test-local"),
+      repositoryIdentity,
+      pinnedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const remote = {
+      ...project("pin-test-remote"),
+      repositoryIdentity,
+      environmentId: EnvironmentId.make("remote"),
+    };
+    preferences(stack)(remote.environmentId);
+    vi.mocked(useProjects).mockReturnValue([local, remote]);
+    vi.mocked(useEnvironmentIdentities).mockReturnValue([
+      { environmentId: local.environmentId, label: "Local" },
+      { environmentId: remote.environmentId, label: "Remote" },
+    ]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      { ...threadShell(remote.id, 51), environmentId: remote.environmentId },
+    ]);
+    const unpin = vi.fn();
+    vi.mocked(useProjectPin).mockReturnValue({
+      canPinProjectGroup: () => true,
+      setProjectGroupPinned: unpin,
+      toggleProjectGroupPin: vi.fn(),
+    });
+    stack.defer(() => vi.mocked(useProjectPin).mockReset());
+    const show = vi.fn().mockResolvedValue("unpin");
+    vi.mocked(readLocalApi).mockReturnValue({ contextMenu: { show } } as unknown as LocalApi);
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "pin-test-remote", exact: true }), {
+      button: "right",
+    });
+
+    expect(show.mock.lastCall?.[0]).toContainEqual(expect.objectContaining({ id: "unpin" }));
+    await vi.waitFor(() =>
+      expect(unpin).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          memberProjects: expect.arrayContaining([
+            expect.objectContaining({ id: local.id }),
+            expect.objectContaining({ id: remote.id }),
+          ]),
+        }),
+        false,
+      ),
+    );
+  });
+});
 
 describe("sidebar render isolation", () => {
   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads

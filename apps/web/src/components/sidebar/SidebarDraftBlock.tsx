@@ -1,4 +1,4 @@
-import { sidebarSpaceProjectKey } from "@t3tools/client-runtime/sidebar-spaces";
+import { scopedProjectKey } from "@t3tools/client-runtime/environment";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import type { ContextMenuSource } from "@t3tools/contracts";
 import { contextMenuSourceOf } from "../../contextMenuSource";
@@ -225,6 +225,7 @@ function listedDraftComposer(draftId: string | null): ComposerThreadDraftState |
  * row it had on arrival (frozen content), so its row and jump number stay put.
  */
 export function useSidebarDrafts(
+  environmentId: EnvironmentId | null,
   scopedProjectKeys: ReadonlySet<string> | null,
   routeDraftId: string | null,
   terminalLabels: ReadonlyMap<string, string>,
@@ -242,13 +243,17 @@ export function useSidebarDrafts(
     useShallow((store) => {
       const listed: [string, DraftSessionState][] = [];
       for (const [draftKey, session] of Object.entries(store.draftThreadsByThreadKey)) {
-        if (session.promotedTo != null) continue;
+        if (
+          session.promotedTo != null ||
+          (environmentId !== null && session.environmentId !== environmentId)
+        )
+          continue;
         if (
           scopedProjectKeys !== null &&
-          !scopedProjectKeys.has(sidebarSpaceProjectKey(session)) &&
+          !scopedProjectKeys.has(scopedProjectKey(session)) &&
           !(session.selectedProjectIds ?? []).some((id) =>
             scopedProjectKeys.has(
-              sidebarSpaceProjectKey({ environmentId: session.environmentId, projectId: id }),
+              scopedProjectKey({ environmentId: session.environmentId, projectId: id }),
             ),
           )
         ) {

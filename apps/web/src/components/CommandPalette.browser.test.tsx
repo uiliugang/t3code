@@ -8,14 +8,10 @@ import { openCommandPalette } from "../commandPaletteBus";
 import { dispatchCommandPalette, useCommandPaletteStore } from "../commandPaletteStore";
 import { LAST_USED_PROJECT_STORAGE_KEY } from "../hooks/useHandleNewThread";
 import { removeLocalStorageItem } from "../hooks/useLocalStorage";
+import { useScratchProject } from "../hooks/useScratchProject";
 import { makeThreadFixture } from "../test-fixtures";
 import type { Project, Thread } from "../types";
 import { CommandPalette } from "./CommandPalette";
-import {
-  SIDEBAR_SPACE_DEFINITIONS,
-  selectActiveSidebarSpace,
-  sidebarSpaceCommands,
-} from "./sidebar/sidebarSpaceSession";
 
 const entities = vi.hoisted(() => ({
   projects: [] as ReadonlyArray<Project>,
@@ -24,6 +20,7 @@ const entities = vi.hoisted(() => ({
   delegatedUnderParent: new Set<string>() as ReadonlySet<string>,
   handleNewThread: vi.fn(async () => undefined),
 }));
+vi.mock("../hooks/useScratchProject", { spy: true });
 vi.mock("../state/server", async (original) => {
   const actual = await original<typeof import("../state/server")>();
   const { Atom } = await import("effect/reactivity");
@@ -259,45 +256,6 @@ describe("CommandPalette open intents", () => {
     await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/local/parent"));
   });
 
-  it("opens the globally selected project even if it has no threads and a Space is active", async () => {
-    const member = makeProject("member-project");
-    const target = makeProject("outside-project");
-    setup({ projects: [member, target] });
-    localStorage.setItem(
-      SIDEBAR_SPACE_DEFINITIONS,
-      JSON.stringify([
-        {
-          id: "work",
-          name: "Work",
-          projectRefs: [{ environmentId: member.environmentId, projectId: member.id }],
-        },
-      ]),
-    );
-    selectActiveSidebarSpace("work");
-    const openInSpace = vi.fn();
-    const unsubscribe = sidebarSpaceCommands.subscribe(openInSpace);
-    try {
-      await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
-      openCommandPalette({ query: "outside-project" });
-      await page
-        .getByRole("option", { name: /outside-project/ })
-        .first()
-        .click();
-
-      await vi.waitFor(() =>
-        expect(entities.handleNewThread).toHaveBeenCalledWith({
-          environmentId: target.environmentId,
-          projectId: target.id,
-        }),
-      );
-      expect(openInSpace).not.toHaveBeenCalled();
-    } finally {
-      unsubscribe();
-      selectActiveSidebarSpace(null);
-      removeLocalStorageItem(SIDEBAR_SPACE_DEFINITIONS);
-    }
-  });
-
   it("starts a thread in an open copy when the current project's copy is archived", async () => {
     const repositoryIdentity = {
       canonicalKey: "github.com/example/acme",
@@ -335,6 +293,57 @@ describe("CommandPalette open intents", () => {
         projectId: open.id,
       }),
     );
+  });
+
+  it("scopes the project picker for a new thread to the requested environment", async () => {
+    const remote = {
+      ...makeProject("Remote project"),
+      environmentId: EnvironmentId.make("remote"),
+    };
+    const local = makeProject("Local project");
+    setup({
+      projects: [local, remote],
+      activeThread: makeThreadFixture({ environmentId: local.environmentId, projectId: local.id }),
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    openCommandPalette({ open: "new-thread-in", environmentId: remote.environmentId });
+    const remoteOption = page.getByRole("option", { name: /Remote project/ });
+    await expect.element(remoteOption).toBeVisible();
+    await expect
+      .element(page.getByRole("option", { name: /Local project/ }))
+      .not.toBeInTheDocument();
+    await remoteOption.click();
+
+    await vi.waitFor(() =>
+      expect(entities.handleNewThread).toHaveBeenCalledWith({
+        environmentId: remote.environmentId,
+        projectId: remote.id,
+      }),
+    );
+  });
+
+  it("starts without a project on the selected environment when the primary also supports it", async () => {
+    const local = makeProject("Local project");
+    const remoteId = EnvironmentId.make("remote");
+    const startScratchThread = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(useScratchProject).mockReturnValue({
+      scratchEnvironmentId: () => local.environmentId,
+      scratchWorkspaceRootFor: () => "/scratch",
+      startScratchThread,
+      openScratchProject: vi.fn().mockResolvedValue(null),
+    });
+    try {
+      setup({ projects: [local, { ...makeProject("Remote project"), environmentId: remoteId }] });
+      await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+      openCommandPalette({ open: "new-thread-in", environmentId: remoteId });
+      await page.getByRole("option", { name: /No project/ }).click();
+
+      expect(startScratchThread).toHaveBeenCalledExactlyOnceWith(remoteId);
+    } finally {
+      vi.mocked(useScratchProject).mockReset();
+    }
   });
 
   it("numbers filtered New thread in... rows from 1 and jumps to them", async () => {

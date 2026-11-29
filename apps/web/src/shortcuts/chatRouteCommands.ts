@@ -1,4 +1,3 @@
-import { sidebarSpaceCommands } from "../components/sidebar/sidebarSpaceSession";
 import { AuthPreviewOperateScope, type EnvironmentId } from "@t3tools/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
@@ -10,8 +9,15 @@ import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { dispatchPreviewAction, type PreviewAction } from "../components/preview/previewActionBus";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
+import {
+  readSidebarPreferences,
+  resolveSidebarEnvironmentId,
+} from "../components/sidebar/sidebarPreferences";
 import { isBrowserSurfaceFocused } from "../lib/previewFocus";
-import { shouldCreateNewThreadInCurrentProject } from "../components/Sidebar.logic";
+import {
+  resolveScopedNewThreadProjectRef,
+  shouldCreateNewThreadInCurrentProject,
+} from "../components/Sidebar.logic";
 import {
   createNewThreadHandler,
   readLastUsedProjectKey,
@@ -19,14 +25,20 @@ import {
 } from "../hooks/useHandleNewThread";
 import { createScratchProjectActions } from "../hooks/useScratchProject";
 import { getClientSettings } from "../hooks/useSettings";
-import { startNewThreadFromContext } from "../lib/chatThreadActions";
-import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
+import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
+import {
+  pickableProjectGroups,
+  selectProjectGroupingSettings,
+} from "@t3tools/client-runtime/state/project-grouping";
 import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
+import {
+  buildSidebarProjectSnapshots,
+  resolveSidebarProjectScopeKeys,
+} from "../sidebarProjectGrouping";
 import { readProjects, readThreadShell } from "../state/entities";
 import { defaultProjectFallbackReadyAtom } from "../state/projects";
-import { environmentPresentations } from "../state/presentation";
+import { environmentPresentations, environmentSummaries } from "../state/presentation";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { readEnvironmentScope } from "../state/session";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -98,14 +110,21 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
     };
   };
   // Grouped like the sidebar, so the shortcut and the New thread button agree.
-  const readProjectGroups = () =>
+  const readProjectGroups = (environmentId: EnvironmentId | null = null) =>
     buildSidebarProjectSnapshots({
-      projects: readProjects(),
+      projects: readProjects().filter(
+        (project) => environmentId === null || project.environmentId === environmentId,
+      ),
       groupScratchProjects: true,
       settings: selectProjectGroupingSettings(getClientSettings()),
       primaryEnvironmentId: appAtomRegistry.get(primaryEnvironmentIdAtom),
       resolveEnvironmentLabel: () => null,
     });
+  const readSidebarEnvironmentId = () =>
+    resolveSidebarEnvironmentId(
+      readSidebarPreferences().environmentId,
+      appAtomRegistry.get(environmentSummaries.identitiesAtom),
+    );
   const canOperatePreview = (environmentId: EnvironmentId) =>
     readEnvironmentScope(environmentId, AuthPreviewOperateScope);
 
@@ -114,9 +133,33 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
     event.stopPropagation();
   };
 
+  const startNewInEnvironment = (environmentId: EnvironmentId, shiftKey: boolean) => {
+    const settings = getClientSettings();
+    const groups = pickableProjectGroups(readProjectGroups(environmentId));
+    const keys = resolveSidebarProjectScopeKeys({
+      groups,
+      keys: useUiStateStore.getState().sidebarProjectScopeKeys,
+      settings: selectProjectGroupingSettings(settings),
+    });
+    const projectRef = resolveScopedNewThreadProjectRef({
+      shiftKey,
+      environmentId,
+      scopedProjectGroups: settings.boringSidebarEnabled
+        ? []
+        : groups.filter((group) => keys.includes(group.projectKey)),
+      viewed: resolveThreadActionProjectRef(readThreadContext()),
+    });
+    if (projectRef) void handleNewThread(projectRef);
+    else openCommandPalette({ open: "new-thread-in", environmentId });
+  };
+
   const startNewLocal: CommandHandler = (event) => {
     claim(event);
-    if (sidebarSpaceCommands.newThread()) return;
+    const environmentId = readSidebarEnvironmentId();
+    if (environmentId !== null) {
+      startNewInEnvironment(environmentId, true);
+      return;
+    }
     // With no current or open project, such as when every project is archived, pick one.
     void startNewThreadFromContext(readThreadContext()).then((started) => {
       if (!started) openCommandPalette({ open: "new-thread-in" });
@@ -143,16 +186,22 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
       "chat.newLocal": startNewLocal,
       "chat.newWithoutProject": (event) => {
         const { activeThread, activeDraftThread } = readThreadContext();
-        const environmentId = scratch.scratchEnvironmentId(
-          activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null,
-        );
-        if (environmentId === null) return;
+        const scopedId = readSidebarEnvironmentId();
+        const environmentId =
+          scopedId ??
+          scratch.scratchEnvironmentId(
+            activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null,
+          );
+        if (environmentId === null || scratch.scratchWorkspaceRootFor(environmentId) === null)
+          return;
         claim(event);
         void scratch.startScratchThread(environmentId);
       },
       "chat.new": (event) => {
-        if (sidebarSpaceCommands.newThread()) {
+        const environmentId = readSidebarEnvironmentId();
+        if (environmentId !== null) {
           claim(event);
+          startNewInEnvironment(environmentId, false);
           return;
         }
         const groups = readProjectGroups();
