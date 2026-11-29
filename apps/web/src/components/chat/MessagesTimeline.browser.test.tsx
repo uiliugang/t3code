@@ -3119,6 +3119,7 @@ it("selects an agent under the same work row and keeps the parent prompt and ear
             { id: "design", name: "Design", status: "completed" },
             { id: "review", name: "Review", status: "running" },
           ],
+          visibleAgentIds: new Set([MAIN_AGENT_TAB, "design", "review"]),
           members: new Set(),
           runId,
           selected,

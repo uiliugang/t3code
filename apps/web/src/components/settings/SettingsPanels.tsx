@@ -1,3 +1,4 @@
+import { AgentStatusColorsSettings } from "./AgentStatusColorsSettings";
 import { PromptSuggestionSettingsRow } from "./PromptSuggestionSettingsRow";
 import { useEnvironmentSettingTargets } from "./useEnvironmentSettingTargets";
 import type { ProviderInstanceId } from "@t3tools/contracts";
@@ -1398,6 +1399,7 @@ export function ChatSettingsPanel() {
           }
         />
         <DelegationProfilesSettings />
+        <AgentStatusColorsSettings />
       </SettingsSection>
 
       <SettingsSection id="activity" title={gt("Activity")}>

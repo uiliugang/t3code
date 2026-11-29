@@ -15,7 +15,8 @@ import {
 import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle, DialogTrigger } from "../ui/dialog";
 import { Input } from "../ui/input";
-import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { SettingsRow } from "./settingsLayout";
+import { useSearchableSetting } from "./settingsSearch";
 
 const statuses = Object.keys(AGENT_STATUS_STYLES) as AgentStatus[];
 const hexColor = /^#[0-9a-f]{6}$/i;
@@ -30,43 +31,42 @@ function setColor(status: AgentStatus, value?: string) {
 export function AgentStatusColorsSettings() {
   const gt = useGT();
   const [open, setOpen] = useState(false);
+  const setting = useSearchableSetting();
   return (
-    <SettingsSection id="agent-status-colors" title={gt("Agent status colors")} hideTitle>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <SettingsRow
-          title={gt("Agent status colors")}
-          description={gt("Default colors follow the sidebar.")}
-          control={
-            <DialogTrigger render={<Button variant="outline" size="sm" />}>
-              {gt("Customize")}
-            </DialogTrigger>
-          }
-        />
-        <DialogPopup bottomStickOnMobile={false}>
-          <div className="flex min-h-0 flex-col gap-4">
-            <DialogTitle>{gt("Agent status colors")}</DialogTitle>
-            <DialogDescription>
-              {gt("Default colors follow the sidebar. Changes apply to agent tabs.")}
-            </DialogDescription>
-            {open ? (
-              <div className="max-h-[min(360px,50dvh)] min-h-0 overflow-y-auto px-1">
-                {statuses.map((status) => (
-                  <AgentStatusColorRow key={status} status={status} />
-                ))}
-              </div>
-            ) : null}
-            <div className="flex justify-end">
-              <Button
-                variant="outline"
-                onClick={() => void updateClientSettings({ agentStatusColors: {} })}
-              >
-                {gt("Restore all defaults")}
-              </Button>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <SettingsRow
+        {...setting("agent-status-colors")}
+        description={gt("Default colors follow the sidebar.")}
+        control={
+          <DialogTrigger render={<Button variant="outline" size="sm" />}>
+            {gt("Customize")}
+          </DialogTrigger>
+        }
+      />
+      <DialogPopup bottomStickOnMobile={false}>
+        <div className="flex min-h-0 flex-col gap-4">
+          <DialogTitle>{gt("Agent status colors")}</DialogTitle>
+          <DialogDescription>
+            {gt("Default colors follow the sidebar. Changes apply to agent tabs.")}
+          </DialogDescription>
+          {open ? (
+            <div className="max-h-[min(360px,50dvh)] min-h-0 overflow-y-auto px-1">
+              {statuses.map((status) => (
+                <AgentStatusColorRow key={status} status={status} />
+              ))}
             </div>
+          ) : null}
+          <div className="flex justify-end">
+            <Button
+              variant="outline"
+              onClick={() => void updateClientSettings({ agentStatusColors: {} })}
+            >
+              {gt("Restore all defaults")}
+            </Button>
           </div>
-        </DialogPopup>
-      </Dialog>
-    </SettingsSection>
+        </div>
+      </DialogPopup>
+    </Dialog>
   );
 }
 

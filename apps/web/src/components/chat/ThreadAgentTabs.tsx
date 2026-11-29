@@ -13,7 +13,7 @@ import {
   type AgentStatus,
 } from "./agentStatusColors";
 import { useQuietThreadShell } from "../../state/entities";
-import { ThreadAgentTabsContext, type AgentTab } from "./threadAgentTabsContext";
+import { MAIN_AGENT_TAB, ThreadAgentTabsContext, type AgentTab } from "./threadAgentTabsContext";
 
 function AgentStatusDot({ status }: { status: AgentStatus }) {
   const color = useClientSettings((settings) => settings.agentStatusColors[status]);
@@ -36,7 +36,9 @@ export function ThreadAgentTabs() {
   const searchId = useId();
   const [overflow, setOverflow] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const tabIds = workspace?.tabs.map(({ id }) => id).join("\0");
+  const childTabs = workspace?.tabs.filter(({ id }) => id !== MAIN_AGENT_TAB) ?? [];
+  const visibleChildren = childTabs.filter(({ id }) => workspace?.visibleAgentIds.has(id));
+  const tabIds = visibleChildren.map(({ id }) => id).join("\0");
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the overflow affordance follows the rendered tab widths
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
@@ -86,7 +88,7 @@ export function ThreadAgentTabs() {
           role="presentation"
           className="flex min-w-0 overflow-x-auto scrollbar-none"
         >
-          {tabs.slice(1).map((tab) => (
+          {visibleChildren.map((tab) => (
             <AgentTabButton
               key={tab.id}
               tab={tab}
@@ -114,6 +116,7 @@ export function ThreadAgentTabs() {
                 "flex size-[44px] shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                 !open &&
                   !overflow &&
+                  childTabs.length === visibleChildren.length &&
                   "pointer-fine:sm:opacity-0 group-hover/agent-tabs:opacity-100 group-focus-within/agent-tabs:opacity-100",
               )}
             />
@@ -135,8 +138,22 @@ export function ThreadAgentTabs() {
           </span>
         </PopoverTrigger>
         <PopoverPopup align="end" width="md" touchBackdrop>
-          <div className="flex min-h-11 items-center justify-between gap-3">
-            <PopoverTitle>{gt("All agents")}</PopoverTitle>
+          <div className="relative flex min-h-[44px] items-center justify-between gap-3">
+            <div className={searchOpen ? "sr-only" : undefined}>
+              <PopoverTitle>{gt("All agents")}</PopoverTitle>
+            </div>
+            {searchOpen ? (
+              <input
+                ref={(element) => element?.focus({ preventScroll: true })}
+                id={searchId}
+                type="search"
+                aria-label={gt("Search agents")}
+                placeholder={gt("Search agents")}
+                value={query}
+                onChange={(event) => setQuery(event.currentTarget.value)}
+                className="h-[44px] w-full min-w-0 rounded-lg bg-muted ps-3 pe-12 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-search-cancel-button]:appearance-none"
+              />
+            ) : null}
             <button
               type="button"
               aria-label={gt("Search agents")}
@@ -146,7 +163,10 @@ export function ThreadAgentTabs() {
                 setSearchOpen(!searchOpen);
                 if (searchOpen) setQuery("");
               }}
-              className="grid size-[44px] shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-expanded:bg-accent"
+              className={cn(
+                "grid size-[44px] shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                searchOpen && "absolute end-0",
+              )}
             >
               <span className="grid size-6 place-items-center" aria-hidden>
                 <svg
@@ -158,26 +178,20 @@ export function ThreadAgentTabs() {
                   strokeWidth="1.5"
                   strokeLinecap="round"
                 >
-                  <circle cx="10.75" cy="10.75" r="6.75" />
-                  <path d="m16 16 4.25 4.25" />
+                  {searchOpen ? (
+                    <path d="m6 6 12 12M18 6 6 18" />
+                  ) : (
+                    <>
+                      <circle cx="10.75" cy="10.75" r="6.75" />
+                      <path d="m16 16 4.25 4.25" />
+                    </>
+                  )}
                 </svg>
               </span>
             </button>
           </div>
-          {searchOpen ? (
-            <input
-              ref={(element) => element?.focus({ preventScroll: true })}
-              id={searchId}
-              type="search"
-              aria-label={gt("Search agents")}
-              placeholder={gt("Search agents")}
-              value={query}
-              onChange={(event) => setQuery(event.currentTarget.value)}
-              className="mb-3 block h-11 w-full rounded-lg bg-muted px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            />
-          ) : null}
           <div className="max-h-64 overflow-y-auto">
-            {tabs
+            {childTabs
               .filter(({ name }) =>
                 name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
               )
@@ -194,7 +208,7 @@ export function ThreadAgentTabs() {
               ))}
           </div>
           <Link
-            to="/settings/appearance"
+            to="/settings/chat"
             hash="agent-status-colors"
             className="mt-3 inline-flex min-h-11 items-center rounded-lg px-3 text-sm text-muted-foreground hover:bg-accent"
             onClick={() => setOpen(false)}

@@ -11,6 +11,7 @@ export type AgentTab = {
 
 export const ThreadAgentTabsContext = createContext<{
   readonly tabs: readonly AgentTab[];
+  readonly visibleAgentIds: ReadonlySet<string>;
   readonly members: ReadonlySet<OrchestrationV2Subagent["id"]>;
   readonly runId: RunId | null;
   readonly selected: string;
@@ -20,3 +21,4 @@ export const ThreadAgentTabsContext = createContext<{
 } | null>(null);
 
 export const MAIN_AGENT_TAB = "main";
+export const MAX_VISIBLE_CHILD_AGENTS = 3;

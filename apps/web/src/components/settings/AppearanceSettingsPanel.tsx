@@ -1,4 +1,3 @@
-import { AgentStatusColorsSettings } from "./AgentStatusColorsSettings";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import type { CSSProperties } from "react";
 import { useState } from "react";
@@ -176,8 +175,6 @@ export function AppearanceSettingsPanel() {
           />
         </div>
       </SettingsSection>
-
-      <AgentStatusColorsSettings />
 
       <SettingsSection id="appearance-interface" title={gt("Interface")}>
         <SettingsRow

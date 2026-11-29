@@ -389,12 +389,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "appearance",
   },
   {
-    id: "agent-status-colors",
-    title: msg("Agent status colors"),
-    to: "/settings/appearance",
-    searchTerms: ["agent tab dot colors 状态颜色 色点"],
-  },
-  {
     // Prefixed because the slider control already owns the `appearance-contrast` id.
     id: "setting-appearance-contrast",
     title: msg("Contrast"),
@@ -928,6 +922,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Follow-up behavior"),
     to: "/settings/chat",
     searchTerms: [msg("queue steer running turn send default behavior composer")],
+  },
+  {
+    id: "agent-status-colors",
+    title: msg("Agent status colors"),
+    to: "/settings/chat",
+    searchTerms: ["agent tab dot colors 状态颜色 色点"],
   },
   {
     id: "side-thread-open-target",

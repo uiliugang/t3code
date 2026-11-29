@@ -20,7 +20,11 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { Button } from "../ui/button";
 import { LinkedThread } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
-import { MAIN_AGENT_TAB, ThreadAgentTabsContext } from "./threadAgentTabsContext";
+import {
+  MAIN_AGENT_TAB,
+  MAX_VISIBLE_CHILD_AGENTS,
+  ThreadAgentTabsContext,
+} from "./threadAgentTabsContext";
 import type { AgentStatus } from "./agentStatusColors";
 import { useQuietThreadShell } from "../../state/entities";
 
@@ -33,6 +37,7 @@ export function ThreadAgentWorkspace(props: {
   const gt = useGT();
   const [chosen, setChosen] = useState(MAIN_AGENT_TAB);
   const [order, setOrder] = useState<readonly string[]>([]);
+  const [recent, setRecent] = useState<readonly string[]>([]);
   const panelId = useId();
   const root = useRef<HTMLDivElement>(null);
   const turn = props.projection ? deriveThreadAgentTabs(props.projection) : null;
@@ -46,10 +51,16 @@ export function ThreadAgentWorkspace(props: {
   if (nextOrder.length !== order.length || nextOrder.some((id, index) => id !== order[index])) {
     setOrder(nextOrder);
   }
+  const visibleChildIds = Array.from(
+    new Set([...recent.filter((id) => members.has(id)), ...nextOrder]),
+  ).slice(0, MAX_VISIBLE_CHILD_AGENTS);
   const selected = members.get(chosen);
   if (chosen !== MAIN_AGENT_TAB && selected === undefined) setChosen(MAIN_AGENT_TAB);
   const select = useStableCallback((id: string) => {
     setChosen(id);
+    if (id !== MAIN_AGENT_TAB) {
+      setRecent(Array.from(new Set([id, ...visibleChildIds])).slice(0, MAX_VISIBLE_CHILD_AGENTS));
+    }
     requestAnimationFrame(() => {
       const tab = Array.from(
         root.current?.querySelectorAll<HTMLButtonElement>("[data-agent-tab]") ?? [],
@@ -75,6 +86,7 @@ export function ThreadAgentWorkspace(props: {
               : undefined,
         })),
     ],
+    visibleAgentIds: new Set([MAIN_AGENT_TAB, ...visibleChildIds]),
     members: new Set(turn.subagents.filter((agent) => !agent.workflow).map((agent) => agent.id)),
     runId: turn.runId,
     selected: selected?.id ?? MAIN_AGENT_TAB,
