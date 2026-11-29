@@ -3994,6 +3994,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             environmentId={environmentFilterId}
             projectKeys={scopedProjectKeys}
             query={threadSearchQuery}
+            defaultExpanded={sidebarPreferences.archived ?? false}
           />
         </SidebarGroup>
       </SidebarContent>

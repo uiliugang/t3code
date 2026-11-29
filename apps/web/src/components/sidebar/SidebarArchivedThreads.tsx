@@ -24,15 +24,17 @@ export function SidebarArchivedThreads({
   environmentId: selectedEnvironmentId,
   projectKeys,
   query,
+  defaultExpanded = false,
 }: {
   readonly environmentId?: EnvironmentId | null;
   readonly projectKeys: ReadonlySet<string> | null;
   readonly query: string;
+  readonly defaultExpanded?: boolean;
 }) {
   const t = useUiTranslation();
   const [expanded, setExpanded] = useLocalStorage(
     "t3code:sidebar:archived-expanded",
-    false,
+    defaultExpanded,
     Schema.Boolean,
   );
   const { environments } = useEnvironments();

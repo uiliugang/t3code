@@ -823,7 +823,7 @@ describe("sidebar selection menu", () => {
     using preferences = new DisposableStack();
     localStorage.setItem(
       SIDEBAR_PREFERENCES_KEY,
-      JSON.stringify({ shortcuts: [], settled: false, archived: false }),
+      JSON.stringify({ shortcuts: [], settled: false, archived: true }),
     );
     preferences.defer(() => removeLocalStorageItem(SIDEBAR_PREFERENCES_KEY));
     const activeProject = project("active");
@@ -875,10 +875,11 @@ describe("sidebar selection menu", () => {
     );
     const snoozed = screen.getByRole("button", { name: /^Snoozed/ });
     const settled = screen.getByRole("button", { name: /^Settled/ });
-    const archived = screen.getByRole("button", { name: "Archived", exact: true });
+    const archived = screen.getByRole("button", { name: /^Archived/ });
     await expect.element(snoozed).toBeVisible();
     await expect.element(settled).toBeVisible();
     await expect.element(archived).toBeVisible();
+    await expect.element(archived).toHaveAttribute("aria-expanded", "true");
     expect(snoozed.element().compareDocumentPosition(settled.element())).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );

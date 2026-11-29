@@ -6,13 +6,36 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createArchivedThreadSnapshotsAtomFamily,
   makeArchivedThreadsEnvironmentKey,
 } from "./archivedThreads.ts";
 import { v2Project, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+
+it("does not read live thread filters when no archive environments are selected", () => {
+  const readHiddenThreads = vi.fn((): ReadonlySet<string> => new Set());
+  const readLiveThreads = vi.fn((): ReadonlyArray<ScopedThreadRef> => []);
+  const snapshotsAtom = createArchivedThreadSnapshotsAtomFamily<Error>({
+    getSnapshotAtom: () =>
+      Atom.make(AsyncResult.initial<OrchestrationV2ArchivedShellSnapshot, Error>()),
+    hiddenThreadTagsAtom: () => Atom.make(null),
+    hiddenThreadKeysAtom: Atom.make(readHiddenThreads),
+    liveThreadRefsAtom: Atom.make(readLiveThreads),
+    anyEnvironmentHidingAtom: Atom.make(true),
+    labelPrefix: "test:archived-thread-snapshots",
+  });
+  const registry = AtomRegistry.make();
+  expect(registry.get(snapshotsAtom(makeArchivedThreadsEnvironmentKey([])))).toEqual({
+    snapshots: [],
+    error: null,
+    isLoading: false,
+  });
+  expect(readHiddenThreads).not.toHaveBeenCalled();
+  expect(readLiveThreads).not.toHaveBeenCalled();
+  registry.dispose();
+});
 
 it("does not expose an archived snapshot failure message", () => {
   const environmentId = EnvironmentId.make("env-sensitive");

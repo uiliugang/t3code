@@ -60,6 +60,7 @@ export function createArchivedThreadSnapshotsAtomFamily<E>(options: {
 }) {
   return Atom.family((environmentKey: string) =>
     Atom.make((get): ArchivedThreadSnapshotsState => {
+      if (environmentKey === "") return { snapshots: [], error: null, isLoading: false };
       const snapshots: ArchivedSnapshotEntry[] = [];
       const environments: TagFilteredEnvironment[] = [];
       let error: string | null = null;
