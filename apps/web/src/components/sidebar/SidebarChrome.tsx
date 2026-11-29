@@ -211,15 +211,13 @@ export function SidebarBrandWidthProbe({
   return (
     <div
       aria-hidden="true"
+      inert
       className="pointer-events-none invisible fixed top-0 left-0 flex w-max border-r border-transparent pr-2"
       ref={observeWidth}
     >
-      <div className="ml-[var(--workspace-titlebar-content-left)] flex gap-1">
-        <span className="w-24" />
-        <span className="w-7 shrink-0" />
-        {typeof window !== "undefined" && window.navigation ? (
-          <div className="w-16 shrink-0" />
-        ) : null}
+      <div className="ml-[var(--workspace-titlebar-content-left)] flex items-center gap-2">
+        <NavigationHistoryControls />
+        <span className="w-12 shrink-0" />
       </div>
     </div>
   );
