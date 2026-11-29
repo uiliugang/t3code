@@ -3846,7 +3846,7 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     parentThreadId: ThreadId,
     taskId: NodeId,
-    completionWake: Schema.Literals(["always", "settled_only", "never"]),
+    completionWake: Schema.Literals(["always", "settled_only"]),
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.completion-delivery.acknowledge"),

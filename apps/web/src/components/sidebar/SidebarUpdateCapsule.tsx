@@ -80,6 +80,8 @@ export function SidebarUpdateCapsule({
   current,
   local,
   icon,
+  popoverSide = "top",
+  popoverAlign = "end",
   onRestart,
 }: {
   readonly run: UpdateEverythingRun;
@@ -87,6 +89,8 @@ export function SidebarUpdateCapsule({
   readonly current: ReadonlyArray<UpdateEverythingMachine>;
   readonly local: UpdateRunLocalState;
   readonly icon: ReactNode;
+  readonly popoverSide?: "top" | "bottom";
+  readonly popoverAlign?: "start" | "end";
   readonly onRestart?: () => Promise<void>;
 }) {
   const machines = useUpdateRunMachineViews(run, current);
@@ -182,7 +186,7 @@ export function SidebarUpdateCapsule({
           {restartSeconds !== null ? m(msg("{seconds}s", { seconds: restartSeconds })) : icon}
         </span>
       </div>
-      <PopoverPopup side="bottom" align="start" padding="compact" width="sm">
+      <PopoverPopup side={popoverSide} align={popoverAlign} padding="compact" width="sm">
         <div className="flex flex-col gap-1 text-xs">
           {run.localVersion !== null ? (
             <div className="flex items-center justify-between gap-3">

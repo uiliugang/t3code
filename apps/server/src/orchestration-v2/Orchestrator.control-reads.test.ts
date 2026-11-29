@@ -55,6 +55,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import { workspaceFixture } from "./testkit/workspaceFixtures.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 declare module "node:sqlite" {
@@ -1527,6 +1528,91 @@ it.effect("refuses queued delegation when the target provider cannot enforce rea
   }).pipe(Effect.provide(layerNonReadOnly));
 });
 
+it.effect(
+  "refuses queued delegation before cancelling the queued run when the target provider cannot enforce a multi-repository workspace",
+  () => {
+    const singleRootReadOnlyAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+      ...adapter,
+      getCapabilities: () =>
+        Effect.succeed({
+          ...CodexProviderCapabilitiesV2,
+          runtimePolicy: {
+            ...CodexProviderCapabilitiesV2.runtimePolicy,
+            supportsReadOnly: true,
+          },
+          workspace: {
+            ...CodexProviderCapabilitiesV2.workspace,
+            multipleRoots: false,
+          },
+        }),
+    };
+    const layerSingleRoot = Layer.mergeAll(
+      layerDatabase,
+      ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(layerDatabase),
+      ),
+      ProviderReplayHarness.layerWithRegistry(
+        { name: "queued-delegation-single-root" },
+        ProviderAdapterRegistry.layerFromAdapters([singleRootReadOnlyAdapter]),
+        {
+          databaseLayer: layerDatabase,
+          runEffectWorker: false,
+          providers: [readyDelegationProvider],
+        },
+      ),
+    );
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const command = yield* queuedDelegationFixture("normal");
+      const thread = yield* projections.getThread(command.threadId);
+      yield* projections.apply({
+        id: EventId.make("event:queued-delegate:multi-repo-workspace"),
+        type: "thread.metadata-updated",
+        threadId: command.threadId,
+        occurredAt: yield* DateTime.now,
+        payload: { ...thread, workspace: workspaceFixture({ projectId: thread.projectId }) },
+      });
+
+      const rejected = yield* orchestrator.dispatch(command).pipe(Effect.flip);
+      assert.equal(rejected._tag, "OrchestratorDispatchError");
+      if (rejected._tag === "OrchestratorDispatchError") {
+        assert.include(String(rejected.cause), "workspace configuration");
+      }
+      const parent = yield* orchestrator.getThreadProjection(command.threadId);
+      assert.equal(parent.runs.find((run) => run.id === command.runId)?.status, "queued");
+      assert.isEmpty(parent.subagents);
+    }).pipe(Effect.provide(layerSingleRoot));
+  },
+);
+
+it.effect("refuses direct shared-workspace delegation from a side chat", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const command = yield* queuedDelegationFixture("side-chat");
+    const sideChat = yield* orchestrator.getThreadProjection(command.threadId);
+    const activeRun = sideChat.runs[0]!;
+    const rejected = yield* orchestrator
+      .dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("side-chat-direct-shared-delegate"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        parentThreadId: command.threadId,
+        parentRunId: activeRun.id,
+        parentNodeId: activeRun.rootNodeId!,
+        task: "Try writing in the shared checkout",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        completionWake: "always",
+      })
+      .pipe(Effect.flip);
+    assert.equal(rejected._tag, "OrchestratorDispatchError");
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("records queued delegation results without waking or steering the parent session", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1538,10 +1624,40 @@ it.effect("records queued delegation results without waking or steering the pare
 
     const delegated = yield* projections.getThreadProjection(command.threadId);
     const task = delegated.subagents[0]!;
+    assert.isUndefined(task.completionDelivery);
     const childThreadId = task.childThreadId!;
     const child = yield* projections.getThreadRecords(childThreadId, ["runs"]);
     const childRun = child.runs[0]!;
     const now = yield* DateTime.now;
+
+    // A queued delegation must not be upgraded back to waking its parent, nor delegate into the shared checkout.
+    const wakePolicyRejected = yield* orchestrator
+      .dispatch({
+        type: "delegated_task.wake-policy",
+        commandId: CommandId.make("queued-delegate-wake-policy"),
+        parentThreadId: command.threadId,
+        taskId: task.id,
+        completionWake: "always",
+      })
+      .pipe(Effect.flip);
+    assert.equal(wakePolicyRejected._tag, "OrchestratorDispatchError");
+    const sharedGrandchildRejected = yield* orchestrator
+      .dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("queued-delegate-shared-grandchild"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        parentThreadId: childThreadId,
+        parentRunId: childRun.id,
+        parentNodeId: childRun.rootNodeId!,
+        task: "Try writing in the shared checkout",
+        modelSelection: childRun.modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        completionWake: "always",
+      })
+      .pipe(Effect.flip);
+    assert.equal(sharedGrandchildRejected._tag, "OrchestratorDispatchError");
 
     // A question from a queued-delegated child must not wake or steer the parent either.
     const question: OrchestrationV2DomainEvent = {
@@ -1565,9 +1681,37 @@ it.effect("records queued delegation results without waking or steering the pare
     yield* eventSink.write({ events: [question] });
     yield* reactor.handle(question);
 
+    // A child-local interrupt (e.g. promoting a queued command) while the parent was never stopped
+    // must not rewrite a race-completed child run to "interrupted".
     yield* eventSink.write({
       commandId: CommandId.make("command:runtime-reconcile:queued-delegate"),
       events: [
+        {
+          id: EventId.make("event:queued-delegate:child-local-interrupt"),
+          type: "turn-item.updated",
+          threadId: childThreadId,
+          runId: childRun.id,
+          nodeId: childRun.rootNodeId!,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("item:queued-delegate:child-local-interrupt"),
+            threadId: childThreadId,
+            runId: childRun.id,
+            nodeId: childRun.rootNodeId!,
+            providerThreadId: null,
+            providerTurnId: ProviderTurnId.make("provider-turn:queued-delegate:initial"),
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 0,
+            status: "completed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "run_interrupt_request",
+            message: "Promoted queued command",
+          },
+        },
         {
           id: EventId.make("event:queued-delegate:child-answer"),
           type: "turn-item.updated",
@@ -1636,7 +1780,67 @@ it.effect("records queued delegation results without waking or steering the pare
     const afterFollowup = yield* projections.getThreadProjection(command.threadId);
     const followupTask = afterFollowup.subagents.find((candidate) => candidate.id !== task.id);
     assert.equal(followupTask?.completionWake, "never");
-    assert.equal(followupTask?.completionDelivery?.state, "disposed");
+    assert.isUndefined(followupTask?.completionDelivery);
+
+    // When the parent is stopped while the queued-delegated child is active, a late completed run ends interrupted.
+    yield* orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("stop-parent-with-queued-delegate"),
+      threadId: command.threadId,
+    });
+    const afterParentStop = yield* projections.getThreadProjection(command.threadId);
+    assert.equal(
+      afterParentStop.subagents.find((candidate) => candidate.id === followupTask?.id)
+        ?.completionDelivery?.state,
+      "disposed",
+    );
+    const childAfterFollowup = yield* projections.getThreadRecords(childThreadId, ["runs"]);
+    const followupRun = childAfterFollowup.runs.find((candidate) => candidate.id !== childRun.id)!;
+    yield* eventSink.write({
+      commandId: CommandId.make("command:runtime-reconcile:queued-delegate-stopped"),
+      events: [
+        {
+          id: EventId.make("event:queued-delegate:followup-interrupt"),
+          type: "turn-item.updated",
+          threadId: childThreadId,
+          runId: followupRun.id,
+          nodeId: followupRun.rootNodeId!,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("item:queued-delegate:followup-interrupt"),
+            threadId: childThreadId,
+            runId: followupRun.id,
+            nodeId: followupRun.rootNodeId!,
+            providerThreadId: null,
+            providerTurnId: ProviderTurnId.make("provider-turn:queued-delegate:followup"),
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "completed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "run_interrupt_request",
+            message: "Stopped with parent",
+          },
+        },
+        {
+          id: EventId.make("event:queued-delegate:followup-completed"),
+          type: "run.updated",
+          threadId: childThreadId,
+          runId: followupRun.id,
+          occurredAt: now,
+          payload: { ...followupRun, status: "completed", completedAt: now },
+        },
+      ],
+    });
+    yield* orchestrator.recoverDelegatedTasks;
+    const afterStoppedFollowup = yield* projections.getThreadProjection(command.threadId);
+    const stoppedFollowupTask = afterStoppedFollowup.subagents.find(
+      (candidate) => candidate.id === followupTask?.id,
+    );
+    assert.equal(stoppedFollowupTask?.status, "interrupted");
   }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
 );
 

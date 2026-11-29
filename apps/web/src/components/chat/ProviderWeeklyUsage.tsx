@@ -1,7 +1,6 @@
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { providerLogoColor } from "./ProviderInstanceIcon";
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { collectProviderWeeklyUsage } from "./ProviderWeeklyUsage.logic";
 
@@ -54,9 +53,6 @@ export function ProviderWeeklyUsage({
                 provider: item.displayName,
                 percent: item.remaining,
               });
-        const provider = providers.find((entry) => entry.instanceId === item.instanceId);
-        const accent =
-          item.accentColor ?? (provider ? providerLogoColor(provider.driverKind) : null);
         return (
           <Popover key={item.instanceId}>
             <PopoverTrigger
@@ -68,7 +64,7 @@ export function ProviderWeeklyUsage({
                 />
               }
             >
-              <span className="text-primary" style={accent ? { color: accent } : undefined}>
+              <span className="text-primary">
                 <UsageRing remaining={item.remaining} />
               </span>
               <span className="min-w-0 truncate text-muted-foreground">{item.displayName}</span>

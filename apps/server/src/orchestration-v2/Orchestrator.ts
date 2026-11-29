@@ -4090,6 +4090,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             .filter(
               (task) =>
                 !wakeTaskIds.includes(task.id) &&
+                task.completionWake !== "never" &&
                 task.completionDelivery?.state !== "acknowledged" &&
                 task.completionDelivery?.state !== "delivered" &&
                 task.completionDelivery?.state !== "disposed",
@@ -4120,6 +4121,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const task of tasks) {
       if (
         keptTaskIds.has(task.id) ||
+        (wakeTaskIds !== undefined && task.completionWake === "never") ||
         task.completionDelivery?.state === "acknowledged" ||
         task.completionDelivery?.state === "delivered" ||
         task.completionDelivery?.state === "disposed"
@@ -10390,6 +10392,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
       const readOnlyWorkspace = queued !== undefined && command.workspaceStrategy === undefined;
       if (
+        (parentProjection.thread.lineage.sideChat === true ||
+          parentProjection.thread.lineage.readOnlyWorkspace === true) &&
+        command.workspaceStrategy?.type !== "worktree"
+      )
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            parentProjection.thread.lineage.sideChat === true
+              ? "Side chats are read-only. Use worktree isolation or delegate from the parent thread."
+              : "Read-only delegated threads cannot delegate shared-workspace tasks. Use worktree isolation or delegate from the parent thread.",
+        });
+      if (
         !readOnlyWorkspace &&
         parentProjection.thread.workspace !== undefined &&
         command.workspaceStrategy?.type !== "worktree"
@@ -10453,6 +10468,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             commandType: command.type,
             cause:
               "This provider cannot enforce read-only execution in a shared workspace. Choose Codex or Claude, or wait for the current turn to finish.",
+          });
+        }
+        const workspace = parentProjection.thread.workspace;
+        if (
+          workspace !== undefined &&
+          ((workspace.bindings.length > 1 && capabilities.workspace?.multipleRoots !== true) ||
+            workspace.bindings.some((binding) => binding.accessIntent === "read_only") ||
+            !workspace.bindings.some((binding) => binding.rootId === workspace.primaryRootId))
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The provider cannot enforce this workspace configuration.",
           });
         }
       }
@@ -10929,8 +10957,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = message.createdAt;
     const adapter = yield* providerAdapters.get(run.providerInstanceId);
     const taskId = idAllocator.derive.delegatedTaskNode({ commandId: command.commandId });
+    const { completionDelivery: _previousCompletionDelivery, ...baseOriginal } = original;
     const task: OrchestrationV2Subagent = {
-      ...original,
+      ...baseOriginal,
       createdBy: command.createdBy,
       driver: adapter.driver,
       id: taskId,
@@ -10943,10 +10972,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       prompt: command.text,
       title: child.title,
       completionWake: original.completionWake === "never" ? "never" : "always",
-      completionDelivery:
-        original.completionWake === "never"
-          ? { state: "disposed", observedByRunId: null }
-          : { state: "pending", observedByRunId: null },
+      ...(original.completionWake === "never"
+        ? {}
+        : { completionDelivery: { state: "pending" as const, observedByRunId: null } }),
       status: run.status === "queued" ? (run.queueHeld === true ? "idle" : "pending") : "running",
       progress: undefined,
       cancelledRunId: undefined,
@@ -11472,6 +11500,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: `Delegated task ${command.taskId} is not an app-owned task of thread ${command.parentThreadId}.`,
+      });
+    }
+    if (task.completionWake === "never") {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Delegated task ${command.taskId} never wakes its parent.`,
       });
     }
     if (task.completionWake === command.completionWake) {
@@ -14135,10 +14170,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         task.origin === "app_owned" &&
         task.runId !== null &&
-        task.completionWake !== "never" &&
         delivery !== "acknowledged" &&
         delivery !== "delivered" &&
-        delivery !== "disposed"
+        delivery !== "disposed" &&
+        (task.completionWake !== "never" || isOrchestrationV2WorkActive(task.status))
       ) {
         cohortRunIds.add(task.runId);
       }
@@ -15993,7 +16028,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // provider turn and interrupted nothing.
       const cancelled = cancelCoversRun(childControls, task.cancelledRunId, childRun);
       const stopped =
-        task.completionWake !== "never" &&
         task.completionDelivery?.state === "disposed" &&
         childResult.turnItems.some(
           (item) =>

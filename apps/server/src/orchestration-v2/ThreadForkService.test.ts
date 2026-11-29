@@ -368,6 +368,25 @@ it.effect("preserves side chat permissions until an isolated fork is requested",
     assert.isTrue(isolatedFork.targetThread.lineage.isolatedWorkspace);
     assert.isNull(isolatedFork.targetThread.worktreePath);
 
+    const readOnlyDelegatedProjection = {
+      ...sideChatSource,
+      thread: {
+        ...sideChatSource.thread,
+        lineage: {
+          ...sideChatSource.thread.lineage,
+          relationshipToParent: "subagent" as const,
+          readOnlyWorkspace: true,
+        },
+      },
+    };
+    const inPlaceReadOnlyFork = yield* planFork(sourceRun, readOnlyDelegatedProjection);
+    assert.isTrue(inPlaceReadOnlyFork.targetThread.lineage.readOnlyWorkspace);
+    const isolatedReadOnlyFork = yield* planFork(sourceRun, readOnlyDelegatedProjection, {
+      isolateWorkspace: true,
+    });
+    assert.isUndefined(isolatedReadOnlyFork.targetThread.lineage.readOnlyWorkspace);
+    assert.isTrue(isolatedReadOnlyFork.targetThread.lineage.isolatedWorkspace);
+
     const nested = yield* planFork(sourceRun, sideChatProjection, { sideChat: true }).pipe(
       Effect.flip,
     );

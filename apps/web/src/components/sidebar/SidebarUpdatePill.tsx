@@ -196,11 +196,16 @@ export async function installLocalUpdate(
   }
 }
 
-export function SidebarUpdatePill() {
-  return <SidebarUpdateControl />;
+export function SidebarUpdatePill({
+  placement = "both",
+}: {
+  /** `header`: top-bar update icon; `footer`: expandable active-run capsule; `both`: standalone default. */
+  readonly placement?: "header" | "footer" | "both";
+} = {}) {
+  return <SidebarUpdateControl placement={placement} />;
 }
 
-function SidebarUpdateControl() {
+function SidebarUpdateControl({ placement }: { readonly placement: "header" | "footer" | "both" }) {
   const state = useDesktopUpdateState();
   const gt = useGT();
   const messages = useMessages();
@@ -434,6 +439,7 @@ function SidebarUpdateControl() {
   );
 
   if (run !== null) {
+    if (placement === "header") return null;
     const local: UpdateRunLocalState =
       run.localVersion === null
         ? null
@@ -441,12 +447,19 @@ function SidebarUpdateControl() {
           ? { status: "downloading", percent: state.downloadPercent }
           : { status: "waiting" };
     return (
-      <div className="@container/sidebar-update relative z-10 flex shrink-0 [-webkit-app-region:no-drag]">
+      <div
+        className={cn(
+          "@container/sidebar-update relative z-10 flex min-w-7 flex-1 [-webkit-app-region:no-drag]",
+          placement === "footer" && "ml-auto min-w-8",
+        )}
+      >
         <SidebarUpdateCapsule
           run={run}
           current={everything.machines}
           local={local}
           icon={statusIcon}
+          popoverSide={placement === "footer" ? "top" : "bottom"}
+          popoverAlign={placement === "footer" ? "end" : "start"}
           {...(run.localVersion === null && action === "install" && window.desktopBridge
             ? {
                 onRestart: async () => {
@@ -468,6 +481,7 @@ function SidebarUpdateControl() {
       </div>
     );
   }
+  if (placement === "footer") return null;
 
   const updateButton = (
     <button

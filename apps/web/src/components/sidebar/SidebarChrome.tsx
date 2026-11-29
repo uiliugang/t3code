@@ -111,7 +111,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           <div className="[-webkit-app-region:no-drag] flex min-w-0 items-center md:ml-[var(--workspace-titlebar-content-left)]">
             {workspace}
           </div>
-          <SidebarUpdatePill />
+          <SidebarUpdatePill placement="header" />
           {pillLabel ? (
             <div className="ml-1 flex h-7 items-center">
               <Badge data-environment-identification="pill" size="sm" variant="secondary">
@@ -148,6 +148,7 @@ export function SidebarBrandWidthProbe({
     >
       <div className="ml-[var(--workspace-titlebar-content-left)] flex gap-1">
         <span className="w-24" />
+        <span className="w-7 shrink-0" />
         {typeof window !== "undefined" && window.navigation ? (
           <div className="w-16 shrink-0" />
         ) : null}
@@ -400,6 +401,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
       <SidebarProviderUpdatePill />
       <SidebarUpdateArchitectureWarning />
       <SidebarThreadUndoNotice />
+      <SidebarUpdatePill placement="footer" />
       {children}
     </SidebarFooter>
   );

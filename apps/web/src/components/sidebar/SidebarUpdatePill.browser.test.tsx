@@ -6,8 +6,10 @@ import "~/index.css";
 import { act, render } from "../../../test/render";
 import { SidebarUpdatePill } from "./SidebarUpdatePill";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { __setClientSettingsForTests, persistClientSettingsPatch } from "../../hooks/useSettings";
 import type { UpdateEverythingRow } from "./updateEverything.logic";
+import { setUpdateEverythingRun } from "./updateEverythingRun";
 
 const mocks = vi.hoisted(() => {
   const listeners = new Set<() => void>();
@@ -43,6 +45,7 @@ vi.mock("./useUpdateEverything", () => ({
     summary: "Update everything",
     version: null,
     providerCount: 0,
+    machines: [],
     rows: mocks.rows,
     restarts: [],
   }),
@@ -112,6 +115,71 @@ describe("SidebarUpdatePill visibility", () => {
     await expect.element(button).toBeVisible();
     await expect.element(button).toHaveAttribute("aria-disabled", "true");
     expect(button.element().closest("li")).toBeNull();
+  });
+
+  it("expands the active update capsule in the footer while hiding the header icon", async () => {
+    setup({ ...nightlyUpdate([]), status: "downloading", downloadPercent: 42 });
+    setUpdateEverythingRun(() => ({
+      phase: "countdown",
+      localVersion: "0.0.50-nightly.2",
+      machines: [],
+      startedAt: 1_700_000_000_000,
+      restartAt: 4_102_444_800_000,
+      providerCount: 0,
+    }));
+    try {
+      await using screen = await render(
+        <AppAtomRegistryProvider>
+          <div>
+            <div data-testid="header" className="flex w-64 items-center gap-1">
+              <span>Workspace</span>
+              <SidebarUpdatePill placement="header" />
+              <span data-testid="after-pill">Staging</span>
+            </div>
+            <div data-testid="footer" className="flex w-64 items-center">
+              <SidebarUpdatePill placement="footer" />
+            </div>
+          </div>
+        </AppAtomRegistryProvider>,
+      );
+      const header = screen.getByTestId("header").element();
+      expect(header.querySelector("button")).toBeNull();
+      const laterButton = screen.getByRole("button", { name: "Later" });
+      await expect.element(laterButton).toBeVisible();
+    } finally {
+      setUpdateEverythingRun(() => null);
+    }
+  });
+
+  it("reserves layout width for the standalone update capsule without overlapping siblings", async () => {
+    setup({ ...nightlyUpdate([]), status: "downloading", downloadPercent: 42 });
+    setUpdateEverythingRun(() => ({
+      phase: "servers",
+      localVersion: "0.0.50-nightly.2",
+      machines: [],
+      startedAt: 1_700_000_000_000,
+      restartAt: null,
+      providerCount: 0,
+    }));
+    try {
+      await using screen = await render(
+        <AppAtomRegistryProvider>
+          <div className="flex w-64 items-center gap-1">
+            <span>Workspace</span>
+            <SidebarUpdatePill />
+            <span data-testid="after-pill">Staging</span>
+          </div>
+        </AppAtomRegistryProvider>,
+      );
+      const button = screen.getByRole("button");
+      await expect.element(button).toBeVisible();
+      const capsuleRect = button.element().getBoundingClientRect();
+      const siblingRect = screen.getByTestId("after-pill").element().getBoundingClientRect();
+      expect(capsuleRect.width).toBeGreaterThanOrEqual(27);
+      expect(siblingRect.left).toBeGreaterThanOrEqual(capsuleRect.right - 0.5);
+    } finally {
+      setUpdateEverythingRun(() => null);
+    }
   });
 });
 
