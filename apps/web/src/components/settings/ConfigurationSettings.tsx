@@ -15,6 +15,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { ServerSettings } from "@t3tools/contracts";
 import { BUILT_IN_THEMES, RESERVED_THEME_IDS } from "@t3tools/shared/themePalettes";
 import * as Struct from "effect/Struct";
+import type { ReactNode } from "react";
 
 import {
   ensureClientSettingsHydrated,
@@ -41,7 +42,7 @@ import {
   updateCustomTheme,
 } from "../../themePalette";
 import { SettingsTransfer } from "./SettingsTransfer";
-import { SettingsSection } from "./settingsLayout";
+import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { ProjectImportHistory } from "./ProjectImportHistory";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
@@ -67,7 +68,7 @@ export function resolveApplicationTransferEnvironment<
   );
 }
 
-export function ApplicationConfigurationSettings() {
+export function ApplicationConfigurationSettings({ actions }: { actions?: ReactNode }) {
   const t = useUiTranslation();
   const { scope, search } = useSettingsScope();
   const { environments } = useEnvironments();
@@ -108,6 +109,7 @@ export function ApplicationConfigurationSettings() {
             "Back up this client's preferences and themes, plus the selected environment's shortcuts, defaults and project/workspace definitions as JSON. Import restores them to this client and the selected environment. Credentials and machine paths are excluded.",
           )}
           canImport={canWrite && canWriteBindings}
+          actions={actions}
           createFile={async () => {
             await ensureClientSettingsHydrated();
             const config = appAtomRegistry.get(
@@ -222,9 +224,11 @@ export function ApplicationConfigurationSettings() {
           }}
         />
       ) : (
-        <p className="p-4 text-sm text-muted-foreground">
-          {t("Choose one connected environment to import or export app settings.")}
-        </p>
+        <SettingsRow
+          title={t("This device")}
+          description={t("Choose one connected environment to import or export app settings.")}
+          control={actions}
+        />
       )}
       {supportsProjectImport && environment ? (
         <ProjectImportHistory environmentId={environment.environmentId} />

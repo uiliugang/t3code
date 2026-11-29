@@ -798,7 +798,20 @@ export function GeneralSettingsPanel() {
 
   return (
     <SettingsPageContainer key={restoreSignal}>
-      <ApplicationConfigurationSettings />
+      <ApplicationConfigurationSettings
+        actions={
+          <Button
+            size="sm"
+            variant="destructive-outline"
+            title={t("This device")}
+            disabled={changedSettingLabels.length === 0}
+            onClick={() => void restoreDefaults()}
+          >
+            <RotateCcwIcon />
+            {t("Restore device defaults")}
+          </Button>
+        }
+      />
       <SettingsSection id="notifications" title={gt("Notifications")}>
         <NotificationSettings />
         <SettingsRow
@@ -1158,22 +1171,6 @@ export function GeneralSettingsPanel() {
                 </SelectItem>
               </SelectPopup>
             </Select>
-          }
-        />
-      </SettingsSection>
-      <SettingsSection title={t("Restore defaults")}>
-        <SettingsRow
-          title={t("This device")}
-          control={
-            <Button
-              size="sm"
-              variant="destructive-outline"
-              disabled={changedSettingLabels.length === 0}
-              onClick={() => void restoreDefaults()}
-            >
-              <RotateCcwIcon />
-              {t("Restore device defaults")}
-            </Button>
           }
         />
       </SettingsSection>
