@@ -17,7 +17,7 @@ import {
   SETTINGS_DEVICE_ONLY_PATHS,
   SettingsScopeSentence,
 } from "../components/settings/SettingsScopeSentence";
-import { SettingsPageContainer, SettingsPageFrame } from "../components/settings/settingsLayout";
+import { SettingsPageContainer } from "../components/settings/settingsLayout";
 import { useRenderedSettingsPathname } from "../components/settings/useRenderedSettingsPathname";
 import {
   retainSettingsScope,
@@ -114,6 +114,7 @@ function SettingsContentLayout() {
   const contentArea = workspaceAreaProps("settings", 1, gt("Settings content"));
   const navPathname = useLocation({ select: (location) => location.pathname });
   const pathname = useRenderedSettingsPathname();
+  const isGeneral = pathname === "/settings/general";
   const { search, environment } = useSettingsScope();
   const contentScopeKey =
     pathname === "/settings/diagnostics" || pathname === "/settings/providers"
@@ -126,20 +127,16 @@ function SettingsContentLayout() {
       <div className="relative flex min-h-0 flex-1">
         <SettingsSidebarNav pathname={navPathname} />
         <div {...contentArea} className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <header className="relative shrink-0 border-b">
-            <div className="scrollbar-gutter-both overflow-hidden">
-              <SettingsPageFrame className="min-h-12 flex-row flex-wrap items-center gap-x-3 gap-y-1.5 py-1.5">
-                <SettingsBreadcrumb
-                  pathname={pathname}
-                  className="me-auto shrink max-sm:flex max-sm:min-h-9 max-sm:items-center max-sm:pe-10"
-                />
-                <SettingsScopeSentence
-                  pathname={pathname}
-                  className="ms-auto justify-end max-sm:basis-full"
-                />
-              </SettingsPageFrame>
-            </div>
-            <div className="absolute end-2 top-2 sm:top-2.5">
+          <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b py-1.5 ps-5 pe-2">
+            <SettingsBreadcrumb
+              pathname={pathname}
+              className={isGeneral ? "shrink" : "me-auto shrink"}
+            />
+            <SettingsScopeSentence
+              pathname={pathname}
+              className={isGeneral ? "flex-1" : "max-sm:order-3 max-sm:basis-full"}
+            />
+            <div className={isGeneral ? "ms-auto shrink-0" : "shrink-0"}>
               <AppRouteModalClose />
             </div>
           </header>
