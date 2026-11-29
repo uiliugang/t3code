@@ -80,6 +80,8 @@ export function SidebarUpdateCapsule({
   current,
   local,
   icon,
+  popoverSide = "top",
+  popoverAlign = "end",
   onRestart,
 }: {
   readonly run: UpdateEverythingRun;
@@ -87,6 +89,8 @@ export function SidebarUpdateCapsule({
   readonly current: ReadonlyArray<UpdateEverythingMachine>;
   readonly local: UpdateRunLocalState;
   readonly icon: ReactNode;
+  readonly popoverSide?: "top" | "bottom";
+  readonly popoverAlign?: "start" | "end";
   readonly onRestart?: () => Promise<void>;
 }) {
   const machines = useUpdateRunMachineViews(run, current);
@@ -126,7 +130,7 @@ export function SidebarUpdateCapsule({
     <Popover>
       <div
         className={cn(
-          "relative ml-auto flex h-8 w-8 shrink-0 items-center justify-end rounded-full bg-sidebar-control-surface text-sidebar-foreground transition-[width] duration-200 ease-out motion-reduce:transition-none",
+          "relative flex h-7 w-7 shrink-0 items-center justify-end rounded-full bg-sidebar-control-surface text-sidebar-foreground transition-[width] duration-200 ease-out motion-reduce:transition-none",
           restartSeconds === null
             ? "@min-[5rem]/sidebar-update:w-full"
             : "@min-[12rem]/sidebar-update:w-full",
@@ -170,7 +174,7 @@ export function SidebarUpdateCapsule({
         ) : null}
         <span
           className={cn(
-            "pointer-events-none relative grid size-8 shrink-0 place-items-center",
+            "pointer-events-none relative grid size-7 shrink-0 place-items-center",
             view.action !== null &&
               (restartSeconds === null
                 ? "@min-[5rem]/sidebar-update:hidden"
@@ -182,7 +186,7 @@ export function SidebarUpdateCapsule({
           {restartSeconds !== null ? m(msg("{seconds}s", { seconds: restartSeconds })) : icon}
         </span>
       </div>
-      <PopoverPopup side="top" align="end" padding="compact" width="sm">
+      <PopoverPopup side={popoverSide} align={popoverAlign} padding="compact" width="sm">
         <div className="flex flex-col gap-1 text-xs">
           {run.localVersion !== null ? (
             <div className="flex items-center justify-between gap-3">

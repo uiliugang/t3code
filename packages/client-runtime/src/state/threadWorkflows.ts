@@ -224,6 +224,7 @@ export function deriveThreadQueueWorkflowState(
     isHeld: projection.runs.some((run) => run.status === "queued" && run.queueHeld === true),
     canDelegate:
       projection.thread.lineage?.sideChat !== true &&
+      projection.thread.lineage?.readOnlyWorkspace !== true &&
       projection.thread.archivedAt == null &&
       projection.thread.deletedAt == null &&
       activeRun?.rootNodeId != null &&

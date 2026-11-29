@@ -485,7 +485,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               usage: <ProviderWeeklyUsage providers={activeEntry ? [activeEntry] : []} />,
             }}
           >
-            <div className="flex max-h-(--available-height) flex-col sm:w-120">
+            <div className="flex max-h-(--available-height) flex-col sm:w-104">
               {/* The list gives up height first, so a model with more options never pushes the
                   settings or the footer out of a short window. */}
               {picker}

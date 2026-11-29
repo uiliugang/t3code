@@ -123,14 +123,15 @@ describe("thread workflows", () => {
   });
 
   it.each([
-    { sideChat: false, status: "running", eligible: true },
-    { sideChat: true, status: "running", eligible: false },
-    { sideChat: false, status: "preparing", eligible: false },
+    { sideChat: false, readOnlyWorkspace: false, status: "running", eligible: true },
+    { sideChat: true, readOnlyWorkspace: false, status: "running", eligible: false },
+    { sideChat: false, readOnlyWorkspace: true, status: "running", eligible: false },
+    { sideChat: false, readOnlyWorkspace: false, status: "preparing", eligible: false },
   ])(
-    "gates delegation for sideChat=$sideChat and a $status run",
-    ({ sideChat, status, eligible }) => {
+    "gates delegation for sideChat=$sideChat readOnlyWorkspace=$readOnlyWorkspace and a $status run",
+    ({ sideChat, readOnlyWorkspace, status, eligible }) => {
       const state = deriveThreadQueueWorkflowState({
-        thread: { id: "thread", lineage: { sideChat } },
+        thread: { id: "thread", lineage: { sideChat, readOnlyWorkspace } },
         runs: [{ id: "active", status, rootNodeId: "root" }],
         messages: [],
         providerThreads: [],

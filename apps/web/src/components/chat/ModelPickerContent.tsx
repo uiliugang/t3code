@@ -184,7 +184,7 @@ const DOCKED_ROW_UNITS = 9.5;
 // Includes both padding layers and room for the virtualizer to round row heights.
 const DOCKED_LIST_CHROME_UNITS = 5;
 const DOCKED_LIST_SCROLLING_CHROME_UNITS = 3.5;
-const DOCKED_LIST_MAX_ROWS = 5;
+const DOCKED_LIST_MAX_ROWS = 6;
 
 function ModelListSeparator() {
   return <div className="h-0.5" />;
