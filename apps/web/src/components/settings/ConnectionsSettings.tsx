@@ -1383,13 +1383,17 @@ function ConnectionsSettingsContent({
       </SettingsPageContainer>
     );
 
+  const hasLocalEnvironmentSetting = Boolean(desktopBridge?.setLocalEnvironmentEnabled);
+
   return (
     <SettingsPageContainer>
-      {desktopBridge ? (
-        <SettingsSection id="this-app" title={t("This app")}>
-          <LocalEnvironmentSetting />
-        </SettingsSection>
-      ) : null}
+      <SettingsSection
+        id={hasLocalEnvironmentSetting ? "this-app" : "linked-environment-settings"}
+        title={hasLocalEnvironmentSetting ? t("This app") : gt("Linking between environments")}
+      >
+        {hasLocalEnvironmentSetting ? <LocalEnvironmentSetting /> : null}
+        <LinkedEnvironmentEnableSettings settingTargets={linkingTargets} />
+      </SettingsSection>
       <SettingsSection
         {...searchableSetting("remote-environments")}
         title={t("Environments")}
@@ -1490,7 +1494,6 @@ function ConnectionsSettingsContent({
           }}
         />
       ) : null}
-      <LinkedEnvironmentEnableSettings settingTargets={linkingTargets} />
       {environmentsView === "list"
         ? peerLinkHosts.map((environment, index) => (
             <LinkedEnvironmentsSettings
