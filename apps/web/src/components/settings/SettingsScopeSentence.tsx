@@ -110,7 +110,7 @@ function AccessHeaderEnvironmentScopeMenu({
   const { candidates, environment } = useAccessEnvironment(requested);
   if (candidates.length === 0 || environment === null) return null;
   return (
-    <div className={cn("flex min-w-0 flex-wrap items-center gap-1.5", className)}>
+    <div className={cn("flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5", className)}>
       <EnvironmentScopeMenu
         value={{ machine: environment.environmentId }}
         groups={[]}
@@ -137,7 +137,7 @@ export function SettingsScopeSentence({
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   if (scope === null || SETTINGS_NO_SCOPE_HEADER_PATHS.has(pathname)) return null;
 
-  const containerClassName = cn("flex min-w-0 flex-wrap items-center gap-1.5", className);
+  const containerClassName = cn("flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5", className);
 
   if (pathname === "/settings/access") {
     return (
