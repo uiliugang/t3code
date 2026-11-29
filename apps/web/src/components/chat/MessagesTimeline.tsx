@@ -150,7 +150,7 @@ import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
 import { ThreadAgentTabs } from "./ThreadAgentTabs";
-import { ThreadAgentTabsContext } from "./threadAgentTabsContext";
+import { MAIN_AGENT_TAB, ThreadAgentTabsContext } from "./threadAgentTabsContext";
 
 function timelineListStateFor(identity: string): {
   readonly identity: string;
@@ -810,19 +810,32 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const agentTabsRowIndex = agentTabsRowId
     ? rawRows.findIndex((row) => row.id === agentTabsRowId)
     : -1;
+  const hidesMainReply = (row: TimelineRow, index: number) =>
+    agentWorkspace?.detail != null &&
+    agentTabsRowIndex !== -1 &&
+    index > agentTabsRowIndex &&
+    (row.kind === "assistant-meta" ||
+      (row.kind === "message" && row.message.role === "assistant")) &&
+    row.message.runId === agentWorkspace.runId;
+  const rawFindRowIndex = activeFindMatch
+    ? rawRows.findIndex((row) => row.id === activeFindMatch.entryId)
+    : -1;
+  const rawFindRow = rawRows[rawFindRowIndex];
+  const agentFindTarget =
+    findActive && rawFindRow ? `${listIdentityKey}\0${findNavigationId}\0${rawFindRow.id}` : null;
+  const mainReplyHidden = rawFindRow !== undefined && hidesMainReply(rawFindRow, rawFindRowIndex);
+  const handledAgentFindTarget = useRef<string | null>(null);
+  const selectAgent = agentWorkspace?.select;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- find navigation reveals a hidden reply without taking focus from the search field
+  useEffect(() => {
+    if (agentFindTarget === handledAgentFindTarget.current) return;
+    handledAgentFindTarget.current = agentFindTarget;
+    if (agentFindTarget && mainReplyHidden) selectAgent?.(MAIN_AGENT_TAB, { focus: false });
+  }, [agentFindTarget, mainReplyHidden, selectAgent]);
   const rows = useStableRows(
     agentWorkspace
       ? rawRows.filter((row, index) => {
-          if (
-            agentWorkspace.detail &&
-            agentTabsRowIndex !== -1 &&
-            index > agentTabsRowIndex &&
-            (row.kind === "assistant-meta" ||
-              (row.kind === "message" && row.message.role === "assistant")) &&
-            row.message.runId === agentWorkspace.runId
-          ) {
-            return false;
-          }
+          if (hidesMainReply(row, index)) return false;
           if (row.kind !== "event" || row.projectedItem.item.type !== "subagent") return true;
           return !(row.subagents ?? [row.projectedItem]).every(
             ({ item }) => item.type === "subagent" && agentWorkspace.members.has(item.subagentId),

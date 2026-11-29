@@ -3156,7 +3156,13 @@ it("selects an agent under the same work row and keeps the parent prompt and ear
     optimisticMessages: [],
   });
   const props = baseProps();
-  function Conversation() {
+  const mainReply = entries.find(
+    (entry) =>
+      entry.kind === "message" &&
+      entry.message.role === "assistant" &&
+      entry.message.runId === runId,
+  )!;
+  function Conversation({ findNavigationId = 0 }: { findNavigationId?: number }) {
     const [selected, select] = useState(MAIN_AGENT_TAB);
     return (
       <ThreadAgentTabsContext
@@ -3183,6 +3189,15 @@ it("selects an agent under the same work row and keeps the parent prompt and ear
         <MessagesTimeline
           {...props}
           timelineEntries={entries}
+          {...(findNavigationId
+            ? {
+                findOpen: true,
+                findExpanded: true,
+                findQuery: "Main response",
+                activeFindMatch: { entryId: mainReply.id, runId, occurrence: 0 },
+                findNavigationId,
+              }
+            : {})}
           latestRun={{
             runId,
             status: "completed",
@@ -3217,6 +3232,16 @@ it("selects an agent under the same work row and keeps the parent prompt and ear
 
   await userEvent.click(mainTab);
   await expect.element(screen.getByText("Main response")).toBeVisible();
+
+  await userEvent.click(designTab);
+  await screen.rerender(<Conversation findNavigationId={1} />);
+  await expect.element(mainTab).toHaveAttribute("aria-selected", "true");
+  await expect.element(screen.getByText("Main response")).toBeVisible();
+
+  await userEvent.click(designTab);
+  await expect.element(designTab).toHaveAttribute("aria-selected", "true");
+  await screen.rerender(<Conversation findNavigationId={2} />);
+  await expect.element(mainTab).toHaveAttribute("aria-selected", "true");
 });
 
 it("offers current-worktree and new-worktree destinations when forking in a git repository", async () => {

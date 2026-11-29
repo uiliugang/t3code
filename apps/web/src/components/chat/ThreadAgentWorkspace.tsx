@@ -56,11 +56,12 @@ export function ThreadAgentWorkspace(props: {
   ).slice(0, MAX_VISIBLE_CHILD_AGENTS);
   const selected = members.get(chosen);
   if (chosen !== MAIN_AGENT_TAB && selected === undefined) setChosen(MAIN_AGENT_TAB);
-  const select = useStableCallback((id: string) => {
+  const select = useStableCallback((id: string, { focus = true } = {}) => {
     setChosen(id);
     if (id !== MAIN_AGENT_TAB) {
       setRecent(Array.from(new Set([id, ...visibleChildIds])).slice(0, MAX_VISIBLE_CHILD_AGENTS));
     }
+    if (!focus) return;
     requestAnimationFrame(() => {
       const tab = Array.from(
         root.current?.querySelectorAll<HTMLButtonElement>("[data-agent-tab]") ?? [],
