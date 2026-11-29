@@ -47,6 +47,7 @@ import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
+import { useUiStateStore } from "../uiStateStore";
 import { readLocalApi } from "../localApi";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
@@ -84,7 +85,8 @@ vi.mock("../commandPaletteBus", () => ({
   openCommandPalette: vi.fn(),
   isCommandPaletteOpen: () => false,
 }));
-vi.mock("./sidebar/SidebarChrome", () => ({
+vi.mock("./sidebar/SidebarChrome", async (original) => ({
+  ...(await original<typeof import("./sidebar/SidebarChrome")>()),
   SidebarChromeHeader: () => null,
   SidebarChromeFooter: () => null,
   SidebarEnvironmentPicker: () => null,
@@ -103,6 +105,37 @@ function project(id: string): Project {
     scripts: [],
   };
 }
+
+it("uses the header project picker when searching threads", async () => {
+  using stack = new DisposableStack();
+  const previousSettings = getClientSettings();
+  stack.defer(() => __setClientSettingsForTests(previousSettings));
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  const ui = useUiStateStore.getState();
+  stack.defer(() => ui.setSidebarProjectScopeKeys(ui.sidebarProjectScopeKeys));
+  ui.setSidebarProjectScopeKeys([]);
+  vi.mocked(useProjects).mockReturnValue([project("active"), project("idle")]);
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+
+  const allProjects = screen.getByRole("combobox", { name: "All projects", exact: true });
+  await expect.element(allProjects).toHaveTextContent("All projects");
+  await screen.getByRole("button", { name: "Search threads", exact: true }).click();
+  const threadSearch = screen.getByRole("combobox", { name: "Search threads" });
+  await expect.element(threadSearch).toHaveFocus();
+  await allProjects.click();
+  await expect.element(page.getByRole("combobox", { name: "Search projects" })).toHaveFocus();
+  await page.getByRole("option", { name: /^active$/i }).click();
+  const selected = screen.getByRole("combobox", { name: /^Projects: active$/i });
+  await expect.element(selected.getByText(/^active$/i)).toBeVisible();
+  await expect.element(threadSearch).toBeVisible();
+  await selected.click();
+  await page.getByRole("option", { name: "All projects", exact: true }).click();
+  await expect.element(allProjects).toBeVisible();
+});
 
 describe("sidebar header new thread", () => {
   it.each([

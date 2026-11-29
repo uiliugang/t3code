@@ -269,8 +269,9 @@ import {
   SidebarChromeFooter,
   SidebarChromeHeader,
   SidebarEnvironmentPicker,
+  SidebarScopeTrigger,
 } from "./sidebar/SidebarChrome";
-import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
+import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { TooltipScrollDismissArea } from "./ui/tooltip";
 import { SidebarArchivedThreads } from "./sidebar/SidebarArchivedThreads";
 import { resolveSidebarEnvironmentId, useSidebarPreferences } from "./sidebar/sidebarPreferences";
@@ -1269,6 +1270,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       projectScopeFilter.contains(item, query, (candidate) => candidate.label),
   });
   const scopedProjectGroups = revealWidensScope ? [] : chosenProjectGroups;
+  const selectedProject = scopedProjectGroups.length === 1 ? scopedProjectGroups[0] : undefined;
+  const scopedProjectNames = scopedProjectGroups.map((project) => project.displayName).join(", ");
   const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
   const scopedProjectKeys = revealWidensScope ? null : chosenScopeProjectKeys;
   const threadSearch = useThreadSearch(
@@ -3228,7 +3231,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         fixedHeader={
           <SidebarGroup className="z-[1]">
             <SidebarThreadHeader
-              hasProjects={projectGroups.length > 0}
               projectScope={
                 <Combobox
                   items={projectScopeItems}
@@ -3271,54 +3273,38 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 >
                   <ComboboxTrigger
                     render={
-                      <SidebarHeaderIconButton
-                        label={
+                      <SidebarScopeTrigger
+                        aria-label={
                           scopedProjectGroups.length > 0
-                            ? gt("Projects: {projects}", {
-                                projects: scopedProjectGroups
-                                  .map((project) => project.displayName)
-                                  .join(", "),
-                              })
-                            : gt("Projects")
+                            ? gt("Projects: {projects}", { projects: scopedProjectNames })
+                            : t("All projects")
                         }
-                      />
-                    }
-                  >
-                    {scopedProjectGroups.length > 1 ? (
-                      <span className="flex shrink-0">
-                        {scopedProjectGroups.slice(0, 2).map((project, index) => (
-                          <span
-                            key={project.projectKey}
-                            className={
-                              index === 0
-                                ? "flex"
-                                : "-ml-1 flex rounded-[25%] bg-sidebar ring-2 ring-sidebar"
-                            }
-                          >
+                        icon={
+                          selectedProject ? (
                             <ProjectFavicon
-                              project={project}
-                              fallbackProjects={groupIconFallbacks(project.memberProjects, project)}
-                              className="size-3.5"
+                              project={selectedProject}
+                              fallbackProjects={groupIconFallbacks(
+                                selectedProject.memberProjects,
+                                selectedProject,
+                              )}
+                              className="size-4 shrink-0"
                             />
-                          </span>
-                        ))}
-                      </span>
-                    ) : scopedProjectGroups[0] ? (
-                      <span className="flex shrink-0">
-                        <ProjectFavicon
-                          project={scopedProjectGroups[0]}
-                          fallbackProjects={groupIconFallbacks(
-                            scopedProjectGroups[0].memberProjects,
-                            scopedProjectGroups[0],
-                          )}
-                          className="size-4"
-                        />
-                      </span>
-                    ) : (
-                      <FolderIcon className="size-4" />
-                    )}
-                  </ComboboxTrigger>
-                  {/* Refocusing the trigger after a pointer close shows its focus ring and opens its tooltip. */}
+                          ) : (
+                            <FolderIcon />
+                          )
+                        }
+                      >
+                        {selectedProject ? (
+                          <ProjectLabel
+                            name={selectedProject.displayName}
+                            project={selectedProject}
+                          />
+                        ) : (
+                          scopedProjectNames || t("All projects")
+                        )}
+                      </SidebarScopeTrigger>
+                    }
+                  />
                   <ComboboxPopup
                     align="start"
                     collisionAvoidance={{ side: "flip", align: "shift" }}
@@ -3421,21 +3407,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               project={project ?? undefined}
                               className="flex-1 text-sm"
                             />
-                            {project && showProjectEnvironments ? (
-                              <ProjectEnvironmentBadge
-                                group={project}
-                                primaryEnvironmentId={primaryEnvironmentId}
-                                machineByEnvironmentId={environmentMachineById}
-                              />
-                            ) : null}
-                            {project && canPinProject(project) ? (
-                              <ProjectPinButton
-                                name={project.displayName}
-                                pinned={project.pinned}
-                                shortcutLabel={shortcutLabelForCommand(keybindings, "thread.pin")}
-                                onToggle={() => toggleProjectGroupPin(project)}
-                              />
-                            ) : null}
                             {project && showProjectEnvironments ? (
                               <ProjectEnvironmentBadge
                                 group={project}

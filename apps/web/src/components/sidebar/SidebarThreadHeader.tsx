@@ -17,7 +17,6 @@ import { SidebarInput, SidebarMenuButton } from "../ui/sidebar";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export interface SidebarThreadHeaderProps {
-  hasProjects: boolean;
   projectScope: ReactNode;
   onNewThread: (event: ReactMouseEvent) => void;
   newThreadDisabled: boolean;
@@ -35,7 +34,6 @@ export interface SidebarThreadHeaderProps {
 }
 
 export function SidebarThreadHeader({
-  hasProjects,
   projectScope,
   onNewThread,
   newThreadDisabled,
@@ -67,14 +65,46 @@ export function SidebarThreadHeader({
     : t("New thread");
 
   return (
-    <div className="flex items-center gap-1">
-      {!expanded ? (
-        <span className="min-w-0 flex-1 px-2 text-xs font-medium text-sidebar-muted-foreground">
-          {t("Threads")}
-        </span>
-      ) : null}
+    <div className="flex flex-col gap-1">
+      <div className="flex min-w-0 items-center gap-1">
+        <div className="min-w-0 flex-1">{projectScope}</div>
+        {!expanded ? (
+          <SidebarHeaderIconButton
+            label={t("Search threads")}
+            ref={(node) => {
+              if (node && returnSearchFocus.current) {
+                node.focus();
+                returnSearchFocus.current = false;
+              }
+            }}
+            onClick={() => setSearchOpen(true)}
+          >
+            <SearchIcon />
+          </SidebarHeaderIconButton>
+        ) : null}
+        <SidebarHeaderIconButton
+          label={t("New thread")}
+          disabled={newThreadDisabled}
+          onClick={onNewThread}
+          tooltip={
+            showNewThreadInProjectHint ? (
+              <span className="flex flex-col gap-0.5">
+                <span>{newThreadLabel}</span>
+                <span className="text-muted-foreground">
+                  {t("New thread in current project: Shift+click")}
+                  {newThreadInProjectShortcutLabel ? ` (${newThreadInProjectShortcutLabel})` : ""}
+                </span>
+              </span>
+            ) : (
+              newThreadLabel
+            )
+          }
+        >
+          <SquarePenIcon />
+        </SidebarHeaderIconButton>
+      </div>
       {expanded ? (
-        <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
+        <div className="flex h-8 min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
           <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
           <SidebarInput
             ref={searchInputRef}
@@ -107,69 +137,31 @@ export function SidebarThreadHeader({
             }
             className="min-w-0 flex-1"
           />
-          {expanded ? (
-            <Button
-              type="button"
-              size="icon-micro"
-              variant="ghost-muted"
-              className="shrink-0"
-              aria-label={t(isSearching ? "Clear thread search" : "Close thread search")}
-              onClick={() => {
-                if (searchQuery.length > 0) {
-                  onClearSearch();
-                  searchInputRef.current?.focus();
-                } else {
-                  returnSearchFocus.current = true;
-                  setSearchOpen(false);
-                }
-              }}
-            >
-              <XIcon className="size-3" />
-            </Button>
-          ) : null}
+          <Button
+            type="button"
+            size="icon-micro"
+            variant="ghost-muted"
+            className="shrink-0"
+            aria-label={t(isSearching ? "Clear thread search" : "Close thread search")}
+            onClick={() => {
+              if (searchQuery.length > 0) {
+                onClearSearch();
+                searchInputRef.current?.focus();
+              } else {
+                returnSearchFocus.current = true;
+                setSearchOpen(false);
+              }
+            }}
+          >
+            <XIcon className="size-3" />
+          </Button>
         </div>
-      ) : (
-        <SidebarHeaderIconButton
-          label={t("Search threads")}
-          ref={(node) => {
-            if (node && returnSearchFocus.current) {
-              node.focus();
-              returnSearchFocus.current = false;
-            }
-          }}
-          onClick={() => setSearchOpen(true)}
-        >
-          <SearchIcon />
-        </SidebarHeaderIconButton>
-      )}
-      <div className="flex shrink-0 items-center">
-        {hasProjects ? projectScope : null}
-        <SidebarHeaderIconButton
-          label={t("New thread")}
-          disabled={newThreadDisabled}
-          onClick={onNewThread}
-          tooltip={
-            showNewThreadInProjectHint ? (
-              <span className="flex flex-col gap-0.5">
-                <span>{newThreadLabel}</span>
-                <span className="text-muted-foreground">
-                  {t("New thread in current project: Shift+click")}
-                  {newThreadInProjectShortcutLabel ? ` (${newThreadInProjectShortcutLabel})` : ""}
-                </span>
-              </span>
-            ) : (
-              newThreadLabel
-            )
-          }
-        >
-          <SquarePenIcon />
-        </SidebarHeaderIconButton>
-      </div>
+      ) : null}
     </div>
   );
 }
 
-export function SidebarHeaderIconButton({
+function SidebarHeaderIconButton({
   label,
   tooltip = label,
   className,
@@ -196,6 +188,7 @@ export function SidebarHeaderIconButton({
         />
       }
       label={tooltip}
+      side="bottom"
     >
       {children}
       <span
