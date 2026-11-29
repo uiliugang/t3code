@@ -67,7 +67,7 @@ export function SidebarThreadHeader({
   return (
     <div className="flex flex-col gap-1">
       <div className="flex min-w-0 items-center gap-1">
-        <div className="min-w-0 flex-1">{projectScope}</div>
+        {!expanded ? <div className="min-w-0 flex-1">{projectScope}</div> : null}
         {!expanded ? (
           <SidebarHeaderIconButton
             label={t("Search threads")}
@@ -81,6 +81,60 @@ export function SidebarThreadHeader({
           >
             <SearchIcon />
           </SidebarHeaderIconButton>
+        ) : null}
+        {expanded ? (
+          <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
+            <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
+            <SidebarInput
+              ref={searchInputRef}
+              nativeInput
+              type="search"
+              value={searchQuery}
+              onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (
+                  event.key === "Escape" &&
+                  !event.nativeEvent.isComposing &&
+                  searchQuery.length === 0
+                ) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  returnSearchFocus.current = true;
+                  setSearchOpen(false);
+                } else onSearchKeyDown(event);
+              }}
+              placeholder={t("Search threads")}
+              aria-label={t("Search threads")}
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={resultsVisible}
+              aria-controls={resultsVisible ? "sidebar-thread-search-results" : undefined}
+              aria-activedescendant={
+                activeResultExists
+                  ? `sidebar-thread-search-result-${activeSearchResultIndex}`
+                  : undefined
+              }
+              className="min-w-0 flex-1"
+            />
+            <Button
+              type="button"
+              size="icon-micro"
+              variant="ghost-muted"
+              className="shrink-0"
+              aria-label={t(isSearching ? "Clear thread search" : "Close thread search")}
+              onClick={() => {
+                if (searchQuery.length > 0) {
+                  onClearSearch();
+                  searchInputRef.current?.focus();
+                } else {
+                  returnSearchFocus.current = true;
+                  setSearchOpen(false);
+                }
+              }}
+            >
+              <XIcon className="size-3" />
+            </Button>
+          </div>
         ) : null}
         <SidebarHeaderIconButton
           label={t("New thread")}
@@ -103,60 +157,6 @@ export function SidebarThreadHeader({
           <SquarePenIcon />
         </SidebarHeaderIconButton>
       </div>
-      {expanded ? (
-        <div className="flex h-8 min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
-          <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
-          <SidebarInput
-            ref={searchInputRef}
-            nativeInput
-            type="search"
-            value={searchQuery}
-            onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (
-                event.key === "Escape" &&
-                !event.nativeEvent.isComposing &&
-                searchQuery.length === 0
-              ) {
-                event.preventDefault();
-                event.stopPropagation();
-                returnSearchFocus.current = true;
-                setSearchOpen(false);
-              } else onSearchKeyDown(event);
-            }}
-            placeholder={t("Search")}
-            aria-label={t("Search threads")}
-            role="combobox"
-            aria-autocomplete="list"
-            aria-expanded={resultsVisible}
-            aria-controls={resultsVisible ? "sidebar-thread-search-results" : undefined}
-            aria-activedescendant={
-              activeResultExists
-                ? `sidebar-thread-search-result-${activeSearchResultIndex}`
-                : undefined
-            }
-            className="min-w-0 flex-1"
-          />
-          <Button
-            type="button"
-            size="icon-micro"
-            variant="ghost-muted"
-            className="shrink-0"
-            aria-label={t(isSearching ? "Clear thread search" : "Close thread search")}
-            onClick={() => {
-              if (searchQuery.length > 0) {
-                onClearSearch();
-                searchInputRef.current?.focus();
-              } else {
-                returnSearchFocus.current = true;
-                setSearchOpen(false);
-              }
-            }}
-          >
-            <XIcon className="size-3" />
-          </Button>
-        </div>
-      ) : null}
     </div>
   );
 }
