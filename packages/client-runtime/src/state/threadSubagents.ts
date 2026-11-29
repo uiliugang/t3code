@@ -94,7 +94,12 @@ export function deriveThreadTurnSubagents(
 export function deriveThreadAgentTabs(
   projection: Pick<Projection, "runs" | "subagents">,
 ): ThreadTurnSubagents | null {
-  const turn = deriveThreadTurnSubagents(projection);
+  const turn = deriveThreadTurnSubagents({
+    ...projection,
+    subagents: projection.subagents.filter(
+      (agent) => agent.origin === "app_owned" && agent.createdBy === "user",
+    ),
+  });
   if (turn === null) return null;
   const subagents = turn.subagents.filter(
     (agent) =>

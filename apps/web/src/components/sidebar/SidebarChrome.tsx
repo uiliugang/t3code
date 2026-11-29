@@ -110,20 +110,22 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             aria-label={t("Toggle main sidebar")}
           />
         </div>
-        <div className="relative z-10 flex min-w-0 flex-1 items-center gap-1">
-          <div className="[-webkit-app-region:no-drag] flex min-w-0 items-center md:ml-[var(--workspace-titlebar-content-left)]">
-            {environmentFilter}
-          </div>
-          <SidebarUpdatePill placement="header" />
-          {pillLabel ? (
-            <div className="ml-1 flex h-7 items-center">
-              <Badge data-environment-identification="pill" size="sm" variant="secondary">
-                {pillLabel}
-              </Badge>
+        <div className="relative z-10 flex min-w-0 flex-1 items-center gap-2 md:ml-[var(--workspace-titlebar-content-left)]">
+          <NavigationHistoryControls onBackdrop={backdropVariant !== null} />
+          <div className="flex min-w-0 flex-1 items-center gap-1 md:not-only:justify-end">
+            <div className="[-webkit-app-region:no-drag] flex min-w-0 items-center">
+              {environmentFilter}
             </div>
-          ) : null}
+            <SidebarUpdatePill placement="header" />
+            {pillLabel ? (
+              <div className="ml-1 flex h-7 items-center">
+                <Badge data-environment-identification="pill" size="sm" variant="secondary">
+                  {pillLabel}
+                </Badge>
+              </div>
+            ) : null}
+          </div>
         </div>
-        <NavigationHistoryControls onBackdrop={backdropVariant !== null} />
       </div>
       <div className="shrink-0 px-2">
         <SidebarUtilityMenu />

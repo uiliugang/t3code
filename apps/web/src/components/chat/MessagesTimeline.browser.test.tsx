@@ -3089,6 +3089,58 @@ it("keeps concurrent approvals actionable outside collapsed work and restores se
     .toBeVisible();
 });
 
+it("keeps automatic subagents in task rows when a user delegation has a tab", async () => {
+  setup();
+  const entries: Entry[] = ["manual", "automatic-a", "automatic-b"].map((id) => ({
+    id,
+    kind: "event",
+    createdAt: CREATED_AT,
+    projectedItem: v2Item("subagent", {
+      id,
+      subagentId: NodeId.make(id),
+      origin: "app_owned",
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      childThreadId: null,
+      title: id,
+      prompt: id,
+      result: null,
+    }),
+  }));
+  await using screen = await renderElement(
+    <ThreadAgentTabsContext
+      value={{
+        tabs: [
+          { id: MAIN_AGENT_TAB, name: "Main agent", status: "running" },
+          { id: "manual", name: "Manual delegation", status: "running" },
+        ],
+        visibleAgentIds: new Set([MAIN_AGENT_TAB, "manual"]),
+        members: new Set([NodeId.make("manual")]),
+        runId: RunId.make("run-1"),
+        selected: MAIN_AGENT_TAB,
+        select: () => {},
+        panelId: "agent-detail",
+        detail: null,
+      }}
+    >
+      <MessagesTimeline
+        {...baseProps()}
+        timelineEntries={entries}
+        isWorking
+        runningRunId={RunId.make("run-1")}
+        activeTurnStartedAt={CREATED_AT}
+      />
+    </ThreadAgentTabsContext>,
+  );
+  await expect.element(screen.getByRole("tab", { name: /^Manual delegation/ })).toBeVisible();
+  const group = screen.getByRole("button", { name: "2 subagents", exact: true });
+  await expect.element(group).toBeVisible();
+  await userEvent.click(group);
+  await expect.element(screen.getByText("automatic-a", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("automatic-b", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("manual", { exact: true })).not.toBeInTheDocument();
+});
+
 it("only shows the agent menu when some tabs do not fit the four-agent limit", async () => {
   setup();
   const agents = [

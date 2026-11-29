@@ -59,11 +59,15 @@ const panel = (threadId: string) => (
   />
 );
 
-it("pages servers four at a time, collapses back, and resets on thread switch", async () => {
+it("shows the total while collapsed, pages servers when open, and resets on thread switch", async () => {
   await using screen = await render(panel("a"));
+  const servers = page.getByRole("button", { name: "Servers 10" });
   const count = (selector: string) => screen.container.querySelectorAll(selector).length;
   const expectRows = (rows: number) => vi.waitFor(() => expect(count("li")).toBe(rows));
 
+  await expect.element(servers).toHaveAttribute("aria-expanded", "false");
+  await expectRows(0);
+  await servers.click();
   await expectRows(4);
   await page.getByRole("button", { name: "Show 4 more" }).click();
   await expectRows(8);
@@ -75,15 +79,23 @@ it("pages servers four at a time, collapses back, and resets on thread switch", 
 
   await page.getByRole("button", { name: "Show 4 more" }).click();
   await expectRows(8);
+  await servers.click();
+  await expectRows(0);
+  await servers.click();
+  await expectRows(8);
   await screen.rerender(panel("b"));
-  await expectRows(4);
+  await expect.element(servers).toHaveAttribute("aria-expanded", "false");
+  await expectRows(0);
   await screen.rerender(panel("a"));
+  await expect.element(servers).toHaveAttribute("aria-expanded", "false");
+  await servers.click();
   await expectRows(4);
 });
 
 it("opens a remote server in the system browser through the forward a modified click starts", async () => {
   shell.openExternal.mockClear();
   await using _screen = await render(panel("a"));
+  await page.getByRole("button", { name: "Servers 10" }).click();
   await page.getByText("localhost:3000", { exact: true }).click({ modifiers: ["ControlOrMeta"] });
   await vi.waitFor(() =>
     expect(shell.openExternal).toHaveBeenCalledWith("http://localhost:45000/"),

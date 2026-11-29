@@ -348,9 +348,25 @@ describe("deriveThreadTurnSubagents", () => {
 });
 
 describe("deriveThreadAgentTabs", () => {
-  const settled = subagent({ id: "finished", status: "completed" });
-  const queued = subagent({ id: "queued", status: "pending", startedAt: null });
-  const failed = subagent({ id: "failed", status: "failed" });
+  const settled = subagent({ id: "finished", createdBy: "user", status: "completed" });
+  const queued = subagent({ id: "queued", createdBy: "user", status: "pending", startedAt: null });
+  const failed = subagent({ id: "failed", createdBy: "user", status: "failed" });
+
+  it("only puts user-created app-owned delegations in tabs", () => {
+    const automatic = [
+      subagent({ id: "native", origin: "provider_native" }),
+      subagent({ id: "delegated" }),
+      subagent({ id: "workflow", workflow: { phases: [], agents: [] } }),
+    ];
+    expect(deriveThreadAgentTabs({ runs: [activeRun], subagents: automatic })).toBeNull();
+    const tabs = deriveThreadAgentTabs({
+      runs: [activeRun],
+      subagents: [...automatic, settled, queued, failed],
+    });
+    expect(tabs?.subagents.map(({ id }) => id)).toEqual(["failed", "finished", "queued"]);
+    expect(tabs?.liveCount).toBe(1);
+    expect(tabs?.settledCount).toBe(2);
+  });
 
   it("keeps terminal agents until another turn starts, even when a follow-up is queued", () => {
     const next = run("run-2", "queued", { started: false });
