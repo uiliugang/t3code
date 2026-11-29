@@ -14,6 +14,16 @@ const REASONING_DESCRIPTOR_IDS: ReadonlySet<string> = new Set([
   "thinking",
 ]);
 
+export function getProviderOptionDisplayLabel(
+  descriptor: Pick<ProviderOptionDescriptor, "id" | "label">,
+  resolve: MFunctionType = mFallback,
+): string {
+  return descriptor.id === "thinking" &&
+    ["Thinking", "思考中", "Thinking intensity", "思考强度"].includes(descriptor.label)
+    ? resolve(msg("Thinking intensity"))
+    : descriptor.label;
+}
+
 /** The model's reasoning control: a known effort id, or a select its agent marked as reasoning. */
 export function isReasoningControl(descriptor: ProviderOptionDescriptor): boolean {
   return (
@@ -162,18 +172,19 @@ export function buildTraitsTriggerDisplay(
         continue;
       }
     }
+    const optionLabel = getProviderOptionDisplayLabel(descriptor, resolve);
     const label =
       input.ultrathinkPromptControlled && descriptor.id === input.primarySelectDescriptorId
         ? "Ultrathink"
         : descriptor.type === "boolean"
           ? descriptor.currentValue === true
-            ? resolve(msg("{label} On", { label: descriptor.label }))
-            : resolve(msg("{label} Off", { label: descriptor.label }))
+            ? resolve(msg("{label} On", { label: optionLabel }))
+            : resolve(msg("{label} Off", { label: optionLabel }))
           : (getProviderOptionCurrentLabel(
               descriptor,
               input.modelSelection,
               input.reportedModelSelection,
-            ) ?? (descriptor.id === "thinking" ? descriptor.label : null));
+            ) ?? (descriptor.id === "thinking" ? optionLabel : null));
     if (typeof label === "string" && label.length > 0) {
       if (reasoningLabelIndex === -1 && isReasoningSelect(descriptor)) {
         reasoningLabelIndex = labels.length;
