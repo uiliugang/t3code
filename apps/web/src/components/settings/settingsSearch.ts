@@ -105,7 +105,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/diffs": msg("Diffs & pull requests"),
   "/settings/keybindings": msg("Keybindings"),
   "/settings/providers": msg("Providers"),
-  "/settings/agents": msg("Agent profiles"),
+  "/settings/agents": msg("Subagents"),
   "/settings/skills": "Skills",
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
@@ -929,13 +929,13 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "agent-status-colors",
     title: msg("Agent status colors"),
-    to: "/settings/chat",
+    to: "/settings/agents",
     searchTerms: ["agent tab dot colors 状态颜色 色点"],
   },
   {
     id: "side-thread-open-target",
     title: msg("Open automatic subagents and side chats in"),
-    to: "/settings/chat",
+    to: "/settings/agents",
     searchTerms: [
       msg(
         "subagent side chat linked thread click right panel side panel main view command ctrl middle click",
@@ -1703,6 +1703,7 @@ const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
 ]);
 // Section anchors that moved but are not search results themselves.
 const MOVED_SECTION_ANCHORS: Readonly<Record<string, SettingsPath>> = {
+  "side-threads": "/settings/agents",
   "branch-management": "/settings/worktrees",
   "authorized-clients": "/settings/access",
   "text-generation": "/settings/threads",

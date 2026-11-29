@@ -58,6 +58,8 @@ import {
 } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 
+import { SubagentDisplaySettings } from "./SubagentDisplaySettings";
+
 export function DelegationProfilesSettings() {
   const { environment } = useSettingsScope();
   const gt = useGT();
@@ -80,6 +82,7 @@ export function DelegationProfilesSettings() {
           profiles={config.settings.delegationProfiles}
         />
       )}
+      <SubagentDisplaySettings />
     </SettingsPageContainer>
   );
 }
@@ -235,16 +238,16 @@ function DelegationProfilesEditor(props: {
         >
           <CollapsiblePanel animate={false}>
             {props.profiles.length === 0 ? (
-              <p className="px-3 py-4 text-sm text-muted-foreground sm:px-4">
+              <p className="px-4 py-6 text-sm text-muted-foreground sm:px-4">
                 {gt("No agent profiles yet.")}
               </p>
             ) : (
-              <ul className="grid gap-4 px-3 py-4 sm:px-4">
+              <ul className="grid gap-6 px-4 py-6">
                 {props.profiles.map((profile) => (
                   <li key={profile.id} className="group flex min-w-0 items-center gap-4">
-                    <div className="grid min-w-0 flex-1 gap-1">
+                    <div className="grid min-w-0 flex-1 gap-2">
                       <h3 className="wrap-anywhere text-sm font-medium">{profile.name}</h3>
-                      <p className="wrap-anywhere text-xs text-muted-foreground">
+                      <p className="wrap-anywhere text-sm text-muted-foreground">
                         {[
                           entries.find(
                             (provider) => provider.instanceId === profile.modelSelection.instanceId,
