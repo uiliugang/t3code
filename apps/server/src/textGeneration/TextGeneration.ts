@@ -222,11 +222,13 @@ export const make = Effect.gen(function* () {
     }),
     generatePredictedMessage: Effect.fn("TextGeneration.generatePredictedMessage")(
       function (input) {
-        return resolveInstance(
-          registry,
+        return generate(
           "generatePredictedMessage",
-          input.modelSelection.instanceId,
-        ).pipe(Effect.flatMap((textGeneration) => textGeneration.generatePredictedMessage(input)));
+          input.modelSelection,
+          null,
+          (service, modelSelection) =>
+            service.generatePredictedMessage({ ...input, modelSelection }),
+        );
       },
     ),
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
