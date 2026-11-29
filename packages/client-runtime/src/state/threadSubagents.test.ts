@@ -9,7 +9,11 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import { deriveThreadTurnSubagents, resolveSubagentPillSegment } from "./threadSubagents.ts";
+import {
+  deriveThreadAgentTabs,
+  deriveThreadTurnSubagents,
+  resolveSubagentPillSegment,
+} from "./threadSubagents.ts";
 
 const at = (iso: string) => DateTime.makeUnsafe(iso);
 
@@ -340,5 +344,37 @@ describe("deriveThreadTurnSubagents", () => {
       label: "1 done",
       accessibilityLabel: "1 agent done",
     });
+  });
+});
+
+describe("deriveThreadAgentTabs", () => {
+  const settled = subagent({ id: "finished", status: "completed" });
+  const queued = subagent({ id: "queued", status: "pending", startedAt: null });
+  const failed = subagent({ id: "failed", status: "failed" });
+
+  it("keeps terminal agents until another turn starts, even when a follow-up is queued", () => {
+    const next = run("run-2", "queued", { started: false });
+    expect(
+      deriveThreadAgentTabs({
+        runs: [finishedRun, next],
+        subagents: [settled, failed, queued],
+      })?.subagents.map(({ id }) => id),
+    ).toEqual(expect.arrayContaining(["finished", "failed", "queued"]));
+
+    expect(
+      deriveThreadAgentTabs({
+        runs: [finishedRun, run("run-2", "completed")],
+        subagents: [settled, failed, queued],
+      })?.subagents.map(({ id }) => id),
+    ).toEqual(["queued"]);
+  });
+
+  it("hides the workspace after a later turn with no remaining agents", () => {
+    expect(
+      deriveThreadAgentTabs({
+        runs: [finishedRun, run("run-2", "completed")],
+        subagents: [settled, failed],
+      }),
+    ).toBeNull();
   });
 });

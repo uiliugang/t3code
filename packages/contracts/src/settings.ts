@@ -378,7 +378,13 @@ export const VoiceTranscriptionDestination = Schema.Union([
 ]);
 export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination.Type;
 
+const AgentStatusColors = Schema.Record(
+  Schema.String,
+  Schema.String.check(Schema.isPattern(/^#[0-9a-fA-F]{6}$/)),
+);
+
 export const ClientSettingsSchema = Schema.Struct({
+  agentStatusColors: AgentStatusColors.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   uiLanguage: Schema.Literals(["en", "zh-CN"]).pipe(
     Schema.withDecodingDefault(Effect.succeed("zh-CN" as const)),
   ),
@@ -2372,6 +2378,7 @@ export function requiredScopesForProjectMutation(
 }
 
 export const ClientSettingsPatch = Schema.Struct({
+  agentStatusColors: Schema.optionalKey(AgentStatusColors),
   uiLanguage: Schema.optionalKey(Schema.Literals(["en", "zh-CN"])),
   notificationMode: Schema.optionalKey(NotificationMode),
   inAppNotificationsEnabled: Schema.optionalKey(Schema.Boolean),

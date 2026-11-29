@@ -62,6 +62,7 @@ export default function SideThreadPane(props: {
   readonly surface: ThreadSurface;
   readonly parentPanel: SideChatParentPanel;
   readonly onClose: () => void;
+  readonly inlineAgent?: boolean;
 }) {
   const { parentRef, surface } = props;
   const { threadId } = surface;
@@ -71,7 +72,7 @@ export default function SideThreadPane(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the parent panel as host in the panel store, and closes this side chat's find with its pane
   useEffect(() => {
     const ref = scopeThreadRef(parentRef.environmentId, threadId);
-    const unhost = hostRightPanel(ref, parentRef);
+    const unhost = props.inlineAgent ? () => {} : hostRightPanel(ref, parentRef);
     return () => {
       unhost();
       // Crossing the sheet breakpoint remounts the pane in the same commit, which re-hosts it.
@@ -79,7 +80,7 @@ export default function SideThreadPane(props: {
         if (rightPanelHostRef(ref) === ref) closeThreadFindIn(scopedThreadKey(ref));
       });
     };
-  }, [parentRef, threadId]);
+  }, [parentRef, props.inlineAgent, threadId]);
   const shell = useQuietThreadShell(threadRef);
   const parent = useQuietThreadShell(parentRef);
   const bootstrapComplete = isThreadRouteSnapshotAuthoritative(
@@ -102,7 +103,7 @@ export default function SideThreadPane(props: {
   const thread = shell ?? projection?.thread ?? null;
   // A tab opens for side chats and subagents only, so an unloaded one is still one of them.
   const kind = sideThreadKindOf(thread) ?? "subagent";
-  const isSideChat = kind === "side-chat";
+  const isSideChat = !props.inlineAgent && kind === "side-chat";
   const canOperate = useEnvironmentScope(parentRef.environmentId, AuthOrchestrationOperateScope);
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
@@ -345,7 +346,11 @@ export default function SideThreadPane(props: {
               environmentId={parentRef.environmentId}
               threadId={threadId}
               routeKind="server"
-              embedded={props.parentPanel}
+              embedded={
+                props.inlineAgent
+                  ? { ...props.parentPanel, returnFromAgentTab: props.onClose }
+                  : props.parentPanel
+              }
             />
           </ComposerHandleContext>
         </BackgroundThreadContext>

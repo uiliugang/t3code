@@ -329,6 +329,8 @@ import {
 import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { useCitedHistory } from "./chat/citationProcedure";
 import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
+import { agentTabStatus } from "./chat/agentStatusColors";
+import { ReadOnlyComposerBar, ReadOnlyComposerLead } from "./chat/ReadOnlyComposerBar";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
@@ -2084,7 +2086,8 @@ export default function ChatView(props: ChatViewProps) {
     turnDiffSummaries.some((summary) => summary.repositories !== undefined);
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
-  const composerMounted = !showProviderSubagentBar;
+  const readOnlyAgentTab = parentPanel?.returnFromAgentTab !== undefined;
+  const composerMounted = !showProviderSubagentBar && !readOnlyAgentTab;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -3833,6 +3836,11 @@ export default function ChatView(props: ChatViewProps) {
 
         <div className="relative flex min-h-0 min-w-0 flex-1">
           <ThreadFindCanvas
+            agentWorkspace={{
+              parent: sideChatParentPanel,
+              projection: embedded || isProviderSubagent ? null : serverProjection,
+              status: agentTabStatus(serverThread?.source, "idle"),
+            }}
             findOptions={{
               skills: timelineSkills,
               progressive: serverConfig?.threadFindProgressive === true,
@@ -3974,7 +3982,7 @@ export default function ChatView(props: ChatViewProps) {
                             : null,
                       })}
                   onOpenThread={onOpenRelatedThreadStable}
-                  parentThreadLink={parentThreadLink}
+                  parentThreadLink={readOnlyAgentTab ? null : parentThreadLink}
                   workflowOpening={workflowOpening}
                   supportsConversationRollback={supportsConversationRollback}
                   threadStartCheckpointAvailable={threadStartCheckpointAvailable}
@@ -4087,7 +4095,9 @@ export default function ChatView(props: ChatViewProps) {
                                 modelLabel={providerSubagentModelLabel}
                                 effortLabel={providerSubagentEffortLabel}
                                 status={providerSubagentStatus}
-                                onOpenParent={parentThreadLink?.open ?? null}
+                                onOpenParent={
+                                  parentPanel?.returnFromAgentTab ?? parentThreadLink?.open ?? null
+                                }
                                 actions={
                                   selectedProviderEntry?.driverKind === "antigravity" ? (
                                     <NativeChildWorkDialog
@@ -4097,6 +4107,28 @@ export default function ChatView(props: ChatViewProps) {
                                   ) : null
                                 }
                               />
+                            ) : null}
+                            {readOnlyAgentTab && !showProviderSubagentBar ? (
+                              <ReadOnlyComposerBar
+                                actions={
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() =>
+                                      void navigate({
+                                        to: "/$environmentId/$threadId",
+                                        params: buildThreadRouteParams(routeThreadRef),
+                                      })
+                                    }
+                                  >
+                                    {gt("Open thread")}
+                                  </Button>
+                                }
+                              >
+                                <ReadOnlyComposerLead>
+                                  <span className="text-muted-foreground">{t("Read only")}</span>
+                                </ReadOnlyComposerLead>
+                              </ReadOnlyComposerBar>
                             ) : null}
                             {composerMounted && unboundModelMessage ? (
                               <p role="alert" className="px-3 py-2 text-sm text-destructive">

@@ -4,6 +4,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { useState, type ReactNode } from "react";
 
 import { act, render } from "../../../test/render";
+import { AgentStatusColorsSettings } from "./AgentStatusColorsSettings";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { ThemeColorField } from "./ThemeColorPicker";
 
@@ -73,6 +74,22 @@ function ControlledThemeField() {
   const [value, setValue] = useState("#408080");
   return <ThemeColorField role="accent" value={value} onChange={(_, next) => setValue(next)} />;
 }
+
+it("expands agent color controls inline and collapses them with the same trigger", async () => {
+  await using screen = await render(<AgentStatusColorsSettings />);
+  const trigger = screen.getByRole("button", { name: "Agent status colors" });
+  const color = screen.getByRole("textbox", { name: "Working HEX" });
+  await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect.element(color).not.toBeInTheDocument();
+  await act(async () => trigger.element().focus());
+  await userEvent.keyboard("{Enter}");
+  await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect.element(color).toBeVisible();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await userEvent.click(trigger);
+  await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect.element(color).not.toBeInTheDocument();
+});
 
 describe("theme color field", () => {
   it("jumps hue to both endpoints without changing saturation or brightness", async () => {
