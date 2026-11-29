@@ -360,7 +360,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         >
           <SidebarMenu
             aria-label={t("Sidebar shortcuts")}
-            className="min-w-0 flex-1 flex-row flex-wrap items-center"
+            className="w-auto min-w-0 flex-auto flex-row flex-wrap items-center"
           >
             {pinnedShortcuts.map((item) => (
               <SidebarShortcut key={item.id} {...item}>
