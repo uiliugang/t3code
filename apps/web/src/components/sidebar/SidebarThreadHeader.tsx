@@ -1,5 +1,6 @@
+import { useGT } from "gt-react";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
+import { SearchIcon, PlusIcon, SquarePenIcon, FolderPlusIcon, XIcon } from "lucide-react";
 import {
   useState,
   useEffect,
@@ -14,6 +15,7 @@ import {
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { SidebarInput, SidebarMenuButton } from "../ui/sidebar";
+import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuShortcut } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export interface SidebarThreadHeaderProps {
@@ -21,8 +23,7 @@ export interface SidebarThreadHeaderProps {
   onNewThread: (event: ReactMouseEvent) => void;
   newThreadDisabled: boolean;
   newThreadShortcutLabel: string | null | undefined;
-  newThreadInProjectShortcutLabel: string | null | undefined;
-  showNewThreadInProjectHint: boolean;
+  onAddProject: () => void;
   searchInputRef: RefObject<HTMLInputElement | null>;
   searchQuery: string;
   onSearchQueryChange: (value: string) => void;
@@ -38,8 +39,7 @@ export function SidebarThreadHeader({
   onNewThread,
   newThreadDisabled,
   newThreadShortcutLabel,
-  newThreadInProjectShortcutLabel,
-  showNewThreadInProjectHint,
+  onAddProject,
   searchInputRef,
   searchQuery,
   onSearchQueryChange,
@@ -50,7 +50,9 @@ export function SidebarThreadHeader({
   onClearSearch,
 }: SidebarThreadHeaderProps) {
   const t = useUiTranslation();
+  const gt = useGT();
   const [searchOpen, setSearchOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
   const returnSearchFocus = useRef(false);
   const expanded = searchOpen || searchQuery.length > 0;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the search input after the user expands it
@@ -60,9 +62,6 @@ export function SidebarThreadHeader({
   const resultsVisible = isSearching && searchResultCount > 0;
   // Shrinking results can remove the active option; never leave aria-activedescendant pointing at it.
   const activeResultExists = resultsVisible && activeSearchResultIndex < searchResultCount;
-  const newThreadLabel = newThreadShortcutLabel
-    ? t("New thread ({shortcut})", { shortcut: newThreadShortcutLabel })
-    : t("New thread");
 
   return (
     <div className="flex flex-col gap-1">
@@ -136,26 +135,38 @@ export function SidebarThreadHeader({
             </Button>
           </div>
         ) : null}
-        <SidebarHeaderIconButton
-          label={t("New thread")}
-          disabled={newThreadDisabled}
-          onClick={onNewThread}
-          tooltip={
-            showNewThreadInProjectHint ? (
-              <span className="flex flex-col gap-0.5">
-                <span>{newThreadLabel}</span>
-                <span className="text-muted-foreground">
-                  {t("New thread in current project: Shift+click")}
-                  {newThreadInProjectShortcutLabel ? ` (${newThreadInProjectShortcutLabel})` : ""}
-                </span>
-              </span>
-            ) : (
-              newThreadLabel
-            )
-          }
-        >
-          <SquarePenIcon />
-        </SidebarHeaderIconButton>
+        <Menu open={createOpen} onOpenChange={setCreateOpen}>
+          <MenuTrigger
+            render={
+              <SidebarMenuButton
+                size="icon"
+                type="button"
+                aria-label={gt("New thread or project")}
+                className="relative size-7 shrink-0"
+              />
+            }
+          >
+            <PlusIcon
+              className={cn(
+                "transition-transform duration-150 motion-reduce:transition-none",
+                createOpen && "rotate-45",
+              )}
+            />
+          </MenuTrigger>
+          <MenuPopup align="end">
+            <MenuItem disabled={newThreadDisabled} onClick={onNewThread}>
+              <SquarePenIcon />
+              {t("New thread")}
+              {newThreadShortcutLabel ? (
+                <MenuShortcut>{newThreadShortcutLabel}</MenuShortcut>
+              ) : null}
+            </MenuItem>
+            <MenuItem onClick={onAddProject}>
+              <FolderPlusIcon />
+              {t("Add project")}
+            </MenuItem>
+          </MenuPopup>
+        </Menu>
       </div>
     </div>
   );
