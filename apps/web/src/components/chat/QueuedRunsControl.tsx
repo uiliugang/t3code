@@ -58,7 +58,16 @@ import { GuestMessageName } from "./guestMessageStyle";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import {
+  Menu,
+  MenuTrigger,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuRadioItemIndicator,
+  MenuSeparator,
+  MenuItem,
+} from "../ui/menu";
 
 export interface EditQueuedRunRequest {
   readonly runId: RunId;
@@ -352,6 +361,12 @@ export function QueuedRunsControl({
           const delegationRunId = item.runId;
           const profileId = delegationRunId === null ? undefined : profileIds.get(delegationRunId);
           const selectedProfile = delegationProfiles.find((profile) => profile.id === profileId);
+          const unavailableProfile = profileId !== undefined && selectedProfile === undefined;
+          const delegationButtonLabel = selectedProfile
+            ? gt("Delegate · {name}", { name: selectedProfile.name })
+            : unavailableProfile
+              ? gt("Unavailable agent")
+              : gt("Delegate");
           const showDelegation =
             supportsDelegation &&
             workflow?.canDelegate === true &&
@@ -429,66 +444,98 @@ export function QueuedRunsControl({
                   </>
                 ) : null}
                 {showDelegation ? (
-                  <span className="flex min-w-0 flex-wrap items-center gap-1">
-                    <Button
-                      size="xs"
-                      variant="ghost-muted"
-                      disabled={busyRunId !== null}
-                      onClick={() => void delegateMessage(delegationRunId, profileId)}
+                  <span className="flex shrink-0 items-center">
+                    <SharedTooltipTrigger
+                      label={
+                        selectedProfile?.name ??
+                        (profileId ? gt("Unavailable agent") : gt("Follow current thread"))
+                      }
+                      render={<span className="flex items-center pointer-coarse:min-h-11" />}
                     >
-                      <GitForkIcon />
-                      {gt("Delegate to new agent")}
-                    </Button>
-                    <Select
-                      value={profileId ? `profile:${profileId}` : "current"}
-                      onValueChange={(value) => {
-                        if (typeof value !== "string") return;
-                        setProfileIds((previous) => {
-                          const next = new Map(previous);
-                          if (value === "current") next.delete(delegationRunId);
-                          else next.set(delegationRunId, value.slice("profile:".length));
-                          return next;
-                        });
-                      }}
-                      disabled={busyRunId !== null}
-                    >
-                      <SelectTrigger size="sm" aria-label={gt("Delegation agent")}>
-                        <SelectValue>
-                          <span className="max-w-36 truncate">
-                            {selectedProfile?.name ??
-                              (profileId ? gt("Unavailable agent") : gt("Follow current thread"))}
-                          </span>
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectPopup align="end" alignItemWithTrigger={false}>
-                        <SelectItem value="current">
-                          <span className="flex flex-col">
-                            {gt("Follow current thread")}
-                            <span className="text-xs text-muted-foreground">
-                              {delegationLabel(projection.thread.modelSelection)}
-                            </span>
-                          </span>
-                        </SelectItem>
-                        {delegationProfiles.map((profile) => (
-                          <SelectItem key={profile.id} value={`profile:${profile.id}`}>
-                            <span className="flex flex-col">
-                              {profile.name}
+                      <Button
+                        size="xs"
+                        variant="ghost-muted"
+                        aria-label={
+                          profileId === undefined
+                            ? gt("Delegate to new agent")
+                            : delegationButtonLabel
+                        }
+                        disabled={busyRunId !== null || unavailableProfile}
+                        onClick={() => void delegateMessage(delegationRunId, profileId)}
+                      >
+                        <GitForkIcon />
+                        <span
+                          className={
+                            unavailableProfile
+                              ? undefined
+                              : "max-w-20 truncate sm:max-w-32 pointer-coarse:max-w-12"
+                          }
+                        >
+                          {delegationButtonLabel}
+                        </span>
+                      </Button>
+                    </SharedTooltipTrigger>
+                    <Menu>
+                      <span className="flex shrink-0 items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11">
+                        <MenuTrigger
+                          render={<Button size="icon-xs" variant="ghost-muted" />}
+                          aria-label={gt("Delegation agent")}
+                          disabled={busyRunId !== null}
+                        >
+                          <ChevronDownIcon />
+                        </MenuTrigger>
+                      </span>
+                      <MenuPopup align="end">
+                        <MenuRadioGroup
+                          value={profileId ? `profile:${profileId}` : "current"}
+                          onValueChange={(value) => {
+                            setProfileIds((previous) => {
+                              const next = new Map(previous);
+                              if (value === "current") next.delete(delegationRunId);
+                              else next.set(delegationRunId, value.slice("profile:".length));
+                              return next;
+                            });
+                          }}
+                        >
+                          <MenuRadioItem value="current" closeOnClick>
+                            <span className="flex max-w-64 flex-col pe-4 whitespace-normal wrap-anywhere">
+                              {gt("Follow current thread")}
                               <span className="text-xs text-muted-foreground">
-                                {delegationLabel(profile.modelSelection)}
+                                {delegationLabel(projection.thread.modelSelection)}
                               </span>
                             </span>
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                    <Link
-                      to="/settings/agents"
-                      search={{ machine: props.environmentId }}
-                      hash="delegation-profiles"
-                      className="px-1 text-2xs underline"
-                    >
-                      {gt("Manage agent profiles")}
-                    </Link>
+                            <MenuRadioItemIndicator />
+                          </MenuRadioItem>
+                          {delegationProfiles.map((profile) => (
+                            <MenuRadioItem
+                              key={profile.id}
+                              value={`profile:${profile.id}`}
+                              closeOnClick
+                            >
+                              <span className="flex max-w-64 flex-col pe-4 whitespace-normal wrap-anywhere">
+                                <span>{profile.name}</span>
+                                <span className="text-xs text-muted-foreground">
+                                  {delegationLabel(profile.modelSelection)}
+                                </span>
+                              </span>
+                              <MenuRadioItemIndicator />
+                            </MenuRadioItem>
+                          ))}
+                        </MenuRadioGroup>
+                        <MenuSeparator />
+                        <MenuItem
+                          render={
+                            <Link
+                              to="/settings/agents"
+                              search={{ machine: props.environmentId }}
+                              hash="delegation-profiles"
+                            />
+                          }
+                        >
+                          {gt("Manage agent profiles")}
+                        </MenuItem>
+                      </MenuPopup>
+                    </Menu>
                   </span>
                 ) : null}
                 {item.pending ? (
@@ -511,54 +558,62 @@ export function QueuedRunsControl({
                   </>
                 ) : (
                   <>
-                    <Tooltip>
-                      {/* The span keeps the tooltip, and its reason, on a disabled button. */}
-                      <TooltipTrigger render={<span className="flex shrink-0" />}>
-                        <Button
-                          size="icon-xs"
-                          variant="ghost-muted"
-                          aria-label={t("Edit queued message")}
-                          disabled={
-                            item.runId === null ||
-                            !item.editable ||
-                            busyRunId !== null ||
-                            props.editBlockedReason !== null
+                    <span className="flex shrink-0 items-center opacity-0 focus-within:opacity-100 group-focus-within/queued:opacity-100 group-hover/queued:opacity-100 pointer-coarse:opacity-100">
+                      <Tooltip>
+                        {/* The span keeps the tooltip, and its reason, on a disabled button. */}
+                        <TooltipTrigger
+                          render={
+                            <span className="flex shrink-0 items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11" />
                           }
-                          onClick={() => {
-                            if (item.runId !== null && item.messageId !== null) {
-                              props.onEditQueuedRun({
-                                runId: item.runId,
-                                messageId: item.messageId,
-                                text: item.text,
-                                attachments: item.attachments,
-                              });
-                            }
-                          }}
                         >
-                          <PencilIcon />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipPopup>
-                        {props.editBlockedReason ??
-                          `${t("Edit in the composer")}${item.serverIndex === queued.length - 1 && props.editShortcutLabel ? ` (${props.editShortcutLabel})` : ""}`}
-                      </TooltipPopup>
-                    </Tooltip>
-                    <SharedTooltipTrigger
-                      render={
-                        <Button
-                          size="icon-xs"
-                          variant="ghost-muted"
-                          aria-label={t("Remove queued message")}
-                          disabled={item.runId === null || busyRunId !== null}
-                          onClick={() => {
-                            if (item.runId !== null) void remove(item.runId);
-                          }}
-                        />
-                      }
-                      label={t("Remove from queue")}
-                    >
-                      <XIcon />
-                    </SharedTooltipTrigger>
+                          <Button
+                            size="icon-xs"
+                            variant="ghost-muted"
+                            aria-label={t("Edit queued message")}
+                            disabled={
+                              item.runId === null ||
+                              !item.editable ||
+                              busyRunId !== null ||
+                              props.editBlockedReason !== null
+                            }
+                            onClick={() => {
+                              if (item.runId !== null && item.messageId !== null) {
+                                props.onEditQueuedRun({
+                                  runId: item.runId,
+                                  messageId: item.messageId,
+                                  text: item.text,
+                                  attachments: item.attachments,
+                                });
+                              }
+                            }}
+                          >
+                            <PencilIcon />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipPopup>
+                          {props.editBlockedReason ??
+                            `${t("Edit in the composer")}${item.serverIndex === queued.length - 1 && props.editShortcutLabel ? ` (${props.editShortcutLabel})` : ""}`}
+                        </TooltipPopup>
+                      </Tooltip>
+                      <span className="flex shrink-0 items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11">
+                        <SharedTooltipTrigger
+                          render={
+                            <Button
+                              size="icon-xs"
+                              variant="ghost-muted"
+                              aria-label={t("Remove queued message")}
+                              disabled={item.runId === null || busyRunId !== null}
+                              onClick={() => {
+                                if (item.runId !== null) void remove(item.runId);
+                              }}
+                            />
+                          }
+                          label={t("Remove from queue")}
+                        >
+                          <XIcon />
+                        </SharedTooltipTrigger>
+                      </span>
+                    </span>
                   </>
                 )}
               </QueuedMessage>
@@ -714,7 +769,7 @@ function QueuedMessage(props: {
           </div>
         ) : null}
       </div>
-      <div className="flex items-center gap-0.5 pe-1 text-xs text-muted-foreground">
+      <div className="flex max-w-full flex-wrap items-center justify-end gap-1 text-xs text-muted-foreground">
         {props.message ? (
           <span className="me-1 flex flex-wrap items-center justify-end gap-2 px-1 opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/queued:opacity-100">
             {attribution === "agent" &&

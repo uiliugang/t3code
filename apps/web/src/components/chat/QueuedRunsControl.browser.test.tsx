@@ -5,6 +5,8 @@ import {
   EnvironmentId,
   MessageId,
   OrchestrationV2DispatchCommandError,
+  ProviderInstanceId,
+  type DelegationProfile,
   ThreadId,
 } from "@t3tools/contracts";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
@@ -24,7 +26,31 @@ const state = vi.hoisted(() => ({
   threadState: null as unknown as Atom.Writable<AsyncResult.AsyncResult<EnvironmentThreadState>>,
   workflow: null as unknown,
   commandResult: undefined as unknown,
+  command: vi.fn(),
+  canDelegate: false,
+  delegationSupported: false,
+  profiles: [] as ReadonlyArray<DelegationProfile>,
+  profilesAtom: null as Atom.Writable<ReadonlyArray<DelegationProfile>> | null,
 }));
+
+vi.mock(import("../../state/server"), async (importOriginal) => {
+  const actual = await importOriginal();
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: (() => {
+        const profiles = (state.profilesAtom ??= Atom.make(state.profiles).pipe(Atom.keepAlive));
+        return Atom.make((get) => ({
+          settings: { delegationProfiles: get(profiles) },
+          environment: { capabilities: { queuedRunDelegation: state.delegationSupported } },
+          providers: [],
+        }));
+      }) as never,
+    },
+  };
+});
 
 vi.mock(import("@t3tools/client-runtime/state/thread-workflows"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -66,15 +92,26 @@ vi.mock(import("../../state/threads"), async (importOriginal) => {
       data: Option.some(makeThreadProjectionFixture()),
     }),
   ).pipe(Atom.keepAlive);
+  const actual = await importOriginal();
   return {
-    ...(await importOriginal()),
+    ...actual,
     environmentThreadDetails: createEnvironmentThreadDetailAtoms(() => state.threadState),
+    threadEnvironment: {
+      ...actual.threadEnvironment,
+      delegateQueuedRun: {
+        ...actual.threadEnvironment.delegateQueuedRun,
+        permissionAtom: (() => Atom.make(state.canDelegate)) as never,
+      },
+    },
   };
 });
 
 vi.mock(import("../../state/use-atom-command"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useAtomCommand: (() => async () => state.commandResult) as never,
+  useAtomCommand: (() => async (input: unknown) => {
+    state.command(input);
+    return state.commandResult;
+  }) as never,
 }));
 
 vi.mock(import("../../assets/assetUrls"), async (importOriginal) => ({
@@ -96,6 +133,44 @@ import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 function setup() {
   state.workflow = null;
   state.commandResult = undefined;
+  state.command.mockClear();
+  state.canDelegate = false;
+  state.delegationSupported = false;
+  state.profiles = [];
+  state.profilesAtom = null;
+}
+
+function setupDelegation() {
+  setup();
+  state.canDelegate = true;
+  state.delegationSupported = true;
+  state.commandResult = AsyncResult.success({});
+  state.profiles = [
+    {
+      id: "review",
+      name: "Code review",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+    },
+  ];
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: true,
+    canDelegate: true,
+    queuedRuns: ["first", "second"].map((name) => ({
+      run: { id: `run:${name}`, userMessageId: `message:${name}` },
+      text: name,
+      attachments: [],
+      message: {
+        id: `message:${name}`,
+        role: "user",
+        text: name,
+        attachments: [],
+        createdAt: DateTime.makeUnsafe("2026-11-29T12:00:00.000Z"),
+        createdBy: "user",
+        creationSource: "web",
+      },
+    })),
+  };
 }
 
 const baseProps = {
@@ -114,6 +189,82 @@ const baseProps = {
 async function renderQueue(props: Partial<ComponentProps<typeof QueuedRunsControl>> = {}) {
   return renderUi(<QueuedRunsControl {...baseProps} {...props} />);
 }
+
+it("selects a delegation profile without sending and keeps each message's selection separate", async () => {
+  setupDelegation();
+  await using _screen = await renderQueue();
+
+  await page.getByRole("button", { name: "Delegation agent", exact: true }).nth(0).click();
+  await expect
+    .element(page.getByRole("menuitemradio", { name: /Follow current thread/ }))
+    .toHaveAttribute("aria-checked", "true");
+  await expect
+    .element(page.getByRole("menuitem", { name: "Manage agent profiles" }))
+    .toHaveAttribute("href", "/settings/agents?machine=environment%3Atest#delegation-profiles");
+  await page.getByRole("menuitemradio", { name: /Code review/ }).click();
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  expect(state.command).not.toHaveBeenCalled();
+  await expect.element(page.getByText("Delegate · Code review", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Delegate · Code review", exact: true }))
+    .toBeVisible();
+
+  await page.getByRole("button", { name: "Delegate to new agent", exact: true }).last().click();
+  expect(state.command).toHaveBeenLastCalledWith({
+    environmentId: "environment:test",
+    input: expect.objectContaining({ type: "queued-run.delegate", runId: "run:second" }),
+  });
+  expect(state.command.mock.lastCall?.[0].input).not.toHaveProperty("profileId");
+  await page.getByRole("button", { name: "Delegate · Code review", exact: true }).click();
+  expect(state.command).toHaveBeenLastCalledWith({
+    environmentId: "environment:test",
+    input: expect.objectContaining({ runId: "run:first", profileId: "review" }),
+  });
+});
+
+it("keeps the default delegation and management entry available without saved profiles", async () => {
+  setupDelegation();
+  state.profiles = [];
+  await using _screen = await renderQueue();
+  await page.getByRole("button", { name: "Delegation agent", exact: true }).nth(0).click();
+  expect(page.getByRole("menuitemradio").all()).toHaveLength(1);
+  await expect.element(page.getByRole("menuitem", { name: "Manage agent profiles" })).toBeVisible();
+});
+
+it("blocks a removed profile until the user explicitly selects a replacement", async () => {
+  setupDelegation();
+  const registry = AtomRegistry.make();
+  await using stack = new AsyncDisposableStack();
+  stack.defer(() => registry.dispose());
+  await using _screen = await renderUi(
+    <RegistryContext.Provider value={registry}>
+      <QueuedRunsControl {...baseProps} />
+    </RegistryContext.Provider>,
+  );
+  await page.getByRole("button", { name: "Delegation agent", exact: true }).nth(0).click();
+  await page.getByRole("menuitemradio", { name: /Code review/ }).click();
+  await act(() => registry.set(state.profilesAtom!, []));
+  await expect
+    .element(page.getByRole("button", { name: "Unavailable agent", exact: true }))
+    .toBeDisabled();
+  await expect.element(page.getByText("Unavailable agent", { exact: true })).toBeVisible();
+  expect(state.command).not.toHaveBeenCalled();
+  await page.getByRole("button", { name: "Delegation agent", exact: true }).nth(0).click();
+  await page.getByRole("menuitemradio", { name: /Follow current thread/ }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Delegate to new agent", exact: true }).nth(0))
+    .toBeEnabled();
+});
+
+it.each(["permission", "capability"])("hides delegation without its %s", async (missing) => {
+  setupDelegation();
+  if (missing === "permission") state.canDelegate = false;
+  else state.delegationSupported = false;
+  await using _screen = await renderQueue();
+  await expect
+    .element(page.getByRole("button", { name: "Delegate to new agent", exact: true }))
+    .not.toBeInTheDocument();
+});
 
 it.each([false, true])(
   "opens queued images in the existing gallery, pending=%s",
