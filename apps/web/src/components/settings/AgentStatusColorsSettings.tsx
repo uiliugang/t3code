@@ -1,6 +1,6 @@
 import { useTheme } from "../../hooks/useTheme";
 import { useGT, useMessages } from "gt-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import {
   getClientSettings,
   updateClientSettings,
@@ -13,9 +13,9 @@ import {
   type AgentStatus,
 } from "../chat/agentStatusColors";
 import { Button } from "../ui/button";
-import { Dialog, DialogDescription, DialogPopup, DialogTitle, DialogTrigger } from "../ui/dialog";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Input } from "../ui/input";
-import { SettingsRow } from "./settingsLayout";
+import { useSettingsSearchTarget } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 
 const statuses = Object.keys(AGENT_STATUS_STYLES) as AgentStatus[];
@@ -30,43 +30,58 @@ function setColor(status: AgentStatus, value?: string) {
 
 export function AgentStatusColorsSettings() {
   const gt = useGT();
-  const [open, setOpen] = useState(false);
   const setting = useSearchableSetting();
+  const { id, title } = setting("agent-status-colors");
+  const targetRef = useSettingsSearchTarget<HTMLButtonElement>(id);
+  const descriptionId = useId();
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <SettingsRow
-        {...setting("agent-status-colors")}
-        description={gt("Default colors follow the sidebar.")}
-        control={
-          <DialogTrigger render={<Button variant="outline" size="sm" />}>
-            {gt("Customize")}
-          </DialogTrigger>
-        }
-      />
-      <DialogPopup bottomStickOnMobile={false}>
-        <div className="flex min-h-0 flex-col gap-4">
-          <DialogTitle>{gt("Agent status colors")}</DialogTitle>
-          <DialogDescription>
+    <Collapsible>
+      <CollapsibleTrigger
+        id={id}
+        ref={targetRef}
+        aria-label={title}
+        aria-describedby={descriptionId}
+        className="group flex min-h-11 w-full items-center justify-between gap-4 rounded-b-xl px-3 py-3 text-start outline-none hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-panel-open:rounded-none sm:px-4"
+      >
+        <span className="grid min-w-0 gap-1">
+          <span className="text-sm font-medium">{title}</span>
+          <span
+            id={descriptionId}
+            className="text-balance text-xs leading-normal text-muted-foreground"
+          >
             {gt("Default colors follow the sidebar. Changes apply to agent tabs.")}
-          </DialogDescription>
-          {open ? (
-            <div className="max-h-[min(360px,50dvh)] min-h-0 overflow-y-auto px-1">
-              {statuses.map((status) => (
-                <AgentStatusColorRow key={status} status={status} />
-              ))}
-            </div>
-          ) : null}
-          <div className="flex justify-end">
+          </span>
+        </span>
+        <svg
+          aria-hidden
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="size-5 shrink-0 text-muted-foreground group-data-panel-open:rotate-180"
+        >
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </CollapsibleTrigger>
+      <CollapsiblePanel animate={false}>
+        <div className="divide-y divide-border/50 border-t border-border/50">
+          {statuses.map((status) => (
+            <AgentStatusColorRow key={status} status={status} />
+          ))}
+          <div className="flex justify-end px-3 py-3 sm:px-4">
             <Button
               variant="outline"
+              size="sm"
               onClick={() => void updateClientSettings({ agentStatusColors: {} })}
             >
               {gt("Restore all defaults")}
             </Button>
           </div>
         </div>
-      </DialogPopup>
-    </Dialog>
+      </CollapsiblePanel>
+    </Collapsible>
   );
 }
 
@@ -81,7 +96,7 @@ function AgentStatusColorRow({ status }: { readonly status: AgentStatus }) {
   const [invalid, setInvalid] = useState(false);
   const resolved = custom ?? defaultHex;
   const background = getComputedStyle(document.documentElement)
-    .getPropertyValue("--popover")
+    .getPropertyValue("--background")
     .trim();
   const lowContrast =
     custom !== undefined &&
@@ -96,9 +111,9 @@ function AgentStatusColorRow({ status }: { readonly status: AgentStatus }) {
     } else setInvalid(true);
   };
   return (
-    <div className="py-1">
-      <div className="grid min-h-14 grid-cols-[minmax(0,1fr)_44px_96px_52px] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_44px_96px_64px] sm:gap-3">
-        <span className="min-w-0 text-sm">
+    <div className="px-3 py-3 sm:px-4">
+      <div className="grid grid-cols-[minmax(0,1fr)_36px_96px_56px] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_36px_112px_64px]">
+        <span className="min-w-0 wrap-break-word text-sm">
           {name}
           <span
             key={theme + resolvedTheme}
@@ -114,7 +129,7 @@ function AgentStatusColorRow({ status }: { readonly status: AgentStatus }) {
         <input
           type="color"
           aria-label={gt("{status} color", { status: name })}
-          className="h-11 w-11 cursor-pointer rounded-lg bg-transparent p-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-color-swatch]:rounded-lg [&::-webkit-color-swatch]:border-0 [&::-webkit-color-swatch-wrapper]:p-0"
+          className="h-8 w-full cursor-pointer rounded-lg border border-input bg-background p-1 focus-visible:outline-2 focus-visible:outline-ring"
           value={resolved}
           onChange={(event) => {
             setDraft(null);
@@ -123,7 +138,6 @@ function AgentStatusColorRow({ status }: { readonly status: AgentStatus }) {
           }}
         />
         <Input
-          size="compact"
           font="mono"
           value={draft ?? resolved}
           aria-label={gt("{status} HEX", { status: name })}
@@ -154,7 +168,7 @@ function AgentStatusColorRow({ status }: { readonly status: AgentStatus }) {
         </Button>
       </div>
       {invalid || lowContrast ? (
-        <p role="status" className="text-xs text-muted-foreground">
+        <p role="status" className="mt-2 text-xs text-muted-foreground">
           {invalid
             ? gt("Use a six-digit HEX color.")
             : gt("This color may be hard to see against the current background.")}

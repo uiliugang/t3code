@@ -37,6 +37,7 @@ import { environmentThreadDetails } from "../../state/threads";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { MessagesTimeline } from "./MessagesTimeline";
+import { ThreadAgentTabs } from "./ThreadAgentTabs";
 import { MAIN_AGENT_TAB, ThreadAgentTabsContext } from "./threadAgentTabsContext";
 import { createWorkspaceFocusController, workspaceAreaProps } from "../../lib/workspaceFocus";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
@@ -3086,6 +3087,52 @@ it("keeps concurrent approvals actionable outside collapsed work and restores se
   await expect
     .element(screen.getByRole("button", { name: "Open the current tab", exact: true }))
     .toBeVisible();
+});
+
+it("only shows the agent menu when some tabs do not fit the four-agent limit", async () => {
+  setup();
+  const agents = [
+    { id: MAIN_AGENT_TAB, name: "Main agent", status: "completed" },
+    { id: "design", name: "Design", status: "completed" },
+    { id: "review", name: "Review", status: "running" },
+    { id: "accessibility", name: "Accessibility", status: "running" },
+    { id: "regression", name: "Regression", status: "pending" },
+  ] as const;
+  const renderTabs = (agentCount: number) => (
+    <ThreadAgentTabsContext
+      value={{
+        tabs: agents.slice(0, agentCount),
+        visibleAgentIds: new Set(agents.slice(0, 4).map(({ id }) => id)),
+        members: new Set(),
+        runId: null,
+        selected: MAIN_AGENT_TAB,
+        select: () => {},
+        panelId: "agent-detail",
+        detail: null,
+      }}
+    >
+      <ThreadAgentTabs />
+    </ThreadAgentTabsContext>
+  );
+  await using screen = await renderElement(renderTabs(1));
+  const tablist = screen.getByRole("tablist", { name: "Agents" });
+  const menu = screen.getByRole("button", { name: "All agents" });
+  await expect.element(tablist).not.toBeInTheDocument();
+
+  for (const agentCount of [2, 3, 4]) {
+    await screen.rerender(renderTabs(agentCount));
+    await expect.element(tablist).toBeVisible();
+    expect(tablist.getByRole("tab").all()).toHaveLength(agentCount);
+    await expect.element(menu).not.toBeInTheDocument();
+  }
+
+  await screen.rerender(renderTabs(5));
+  expect(tablist.getByRole("tab").all()).toHaveLength(4);
+  await userEvent.click(menu);
+  const popup = page.getByRole("dialog", { name: "All agents" });
+  await expect.element(popup.getByRole("button", { name: /^Regression/ })).toBeVisible();
+  await expect.element(popup.getByRole("button", { name: /^Main agent/ })).not.toBeInTheDocument();
+  await expect.element(popup.getByText("Agent status colors")).not.toBeInTheDocument();
 });
 
 it("selects an agent under the same work row and keeps the parent prompt and earlier reply", async () => {
