@@ -1,6 +1,11 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { heldPullRequestListEntriesAtom } from "@t3tools/client-runtime/state/pull-requests";
+import {
+  heldPullRequestListEntriesAtom,
+  meituanCodeListSignInIssue,
+  pullRequestHostAnswer,
+} from "@t3tools/client-runtime/state/pull-requests";
+import { executeAtomQuery, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
@@ -96,6 +101,8 @@ import { PullRequestListEmptyState } from "./PullRequestListEmptyState";
 import { PullRequestListGhost } from "./PullRequestGhosts";
 import { type PullRequestRowTarget } from "./PullRequestRow";
 import { PullRequestsUnavailableState } from "./PullRequestsUnavailableState";
+import { MeituanCodeSignInNotice } from "./MeituanCodeSignInNotice";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { RightPanelTabs, type RightPanelTabsHandle } from "../RightPanelTabs";
 import { isCommandPaletteOpen } from "~/commandPaletteBus";
 import { isElectron } from "~/env";
@@ -376,10 +383,15 @@ export function PullRequestsPage() {
     });
   }
 
-  const listTargetsFor = (queries: typeof environmentQueries) =>
+  const listTargetsFor = (queries: typeof environmentQueries, restart?: EnvironmentId) =>
     queries.flatMap(({ environmentId, projectIds }) => {
-      const cursors = sentCursors?.[environmentId];
-      if (sentCursors !== null && cursors === undefined && !sentRegrown.includes(environmentId)) {
+      const cursors = restart === environmentId ? undefined : sentCursors?.[environmentId];
+      if (
+        restart !== environmentId &&
+        sentCursors !== null &&
+        cursors === undefined &&
+        !sentRegrown.includes(environmentId)
+      ) {
         return [];
       }
       return [
@@ -422,6 +434,11 @@ export function PullRequestsPage() {
     }));
   const baselineTargets = baselineTargetsFor(environmentQueries);
   const baselineQuery = usePullRequestHostList(baselineTargets);
+  const meituanSignIns = new Map(baselineQuery.meituanSignIns);
+  for (const [environmentId] of listQuery.observations) meituanSignIns.delete(environmentId);
+  for (const [environmentId, issue] of listQuery.meituanSignIns) {
+    meituanSignIns.set(environmentId, issue);
+  }
   const observedHosts = rememberPullRequestHosts(
     rememberPullRequestHosts(hostReads, baselineQuery.observations),
     listQuery.observations,
@@ -1005,6 +1022,59 @@ export function PullRequestsPage() {
     refreshListAndStats(requestedStatsScope);
     setDetailRefreshToken((token) => token + 1);
   };
+  const reloadAfterMeituanSignIn = useStableCallback(async (environmentId: EnvironmentId) => {
+    const targets = listTargetsFor(
+      environmentQueries.filter((query) => query.environmentId === environmentId),
+      environmentId,
+    );
+    listQuery.refresh(
+      [
+        ...baselineTargets,
+        ...facetTargets,
+        ...partitionTargets.authored,
+        ...partitionTargets.reviewing,
+      ].filter((target) => target.environmentId === environmentId),
+    );
+    if (sentCursors !== null) {
+      setPage((current) => {
+        if (current.key !== filterKey || current.cursors === null) return current;
+        const cursors = Object.fromEntries(
+          Object.entries(current.cursors).filter(([id]) => id !== environmentId),
+        );
+        return {
+          ...current,
+          cursors,
+          regrown: [...new Set([...current.regrown, environmentId])],
+          turn: turnRefreshToken,
+        };
+      });
+      setOrdered((current) =>
+        current?.key === filterKey
+          ? {
+              ...current,
+              entries: current.entries.filter((entry) => entry.environmentId !== environmentId),
+            }
+          : current,
+      );
+    }
+    const responses = await Promise.all(
+      targets.map((target) =>
+        executeAtomQuery(
+          appAtomRegistry,
+          pullRequestHostAnswer(pullRequestEnvironment.list(target)),
+          {
+            refresh: true,
+            reportFailure: false,
+          },
+        ),
+      ),
+    );
+    return responses.every(
+      (response) =>
+        response._tag === "Success" ||
+        meituanCodeListSignInIssue([], squashAtomCommandFailure(response)) !== undefined,
+    );
+  });
   const {
     hosts,
     displayGroups,
@@ -1265,15 +1335,25 @@ export function PullRequestsPage() {
       {panelToggleControls}
     </div>
   );
-  const listError = listQuery.error
-    ? `${environmentLabels.get(listQuery.error.environmentId) || t("Environment")}: ${listQuery.error.message}`
-    : null;
+  const listError =
+    listQuery.error && !listQuery.error.meituanSignIn
+      ? `${environmentLabels.get(listQuery.error.environmentId) || t("Environment")}: ${listQuery.error.message}`
+      : null;
   const carriedToNothing =
     shownCount === 0 &&
     typedQuery.length === 0 &&
     (!querySettled || (showingCarried && listQuery.isPending));
   const listBody = (
     <>
+      {[...meituanSignIns].map(([environmentId, issue]) => (
+        <MeituanCodeSignInNotice
+          key={environmentId}
+          environmentId={environmentId}
+          issue={issue}
+          showEnvironment={capableEnvironments.length > 1}
+          reload={reloadAfterMeituanSignIn}
+        />
+      ))}
       {!capabilityKnown ? (
         <PullRequestListGhost rows={7} caption={t("Loading pull requests…")} />
       ) : !pullRequestsSupported ? (
@@ -1281,7 +1361,7 @@ export function PullRequestsPage() {
           title={t("Pull requests unavailable")}
           error={t("Update your T3 Code servers to browse pull requests.")}
         />
-      ) : firstLoad ? (
+      ) : firstLoad && meituanSignIns.size === 0 ? (
         <PullRequestListGhost rows={7} caption={t("Loading pull requests…")} />
       ) : listError && shownCount === 0 ? (
         <PullRequestsUnavailableState
@@ -1289,7 +1369,7 @@ export function PullRequestsPage() {
           refreshing={listQuery.isPending}
           onRetry={listQuery.retry}
         />
-      ) : carriedToNothing ? (
+      ) : shownCount === 0 && meituanSignIns.size > 0 ? null : carriedToNothing ? (
         <PullRequestListGhost rows={7} />
       ) : shownCount === 0 ? (
         <PullRequestListEmptyState

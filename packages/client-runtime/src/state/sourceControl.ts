@@ -1,18 +1,23 @@
 import {
   RequirementIssueError,
   RequirementIssueListResult,
+  SourceControlProviderKind,
+  SourceControlSignInError,
   issueSourceKey,
   WS_METHODS,
   type EnvironmentId,
   type MaintainableTool,
+  type MeituanCodeSignInIssue,
   type ServerSettings,
 } from "@t3tools/contracts";
+import { msg } from "gt-i18n";
 import type { UiTranslator } from "@t3tools/shared/uiLocale";
 import { issueSourceProjectIdBatches } from "../issueSources.ts";
-import { Atom } from "effect/reactivity";
+import { Atom, type AtomRegistry } from "effect/reactivity";
 import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import {
   createAtomCommandScheduler,
@@ -20,6 +25,8 @@ import {
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
   createEnvironmentSubscriptionAtomFamily,
+  runAtomCommand,
+  squashAtomCommandFailure,
 } from "./runtime.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as Persistence from "../platform/persistence.ts";
@@ -32,6 +39,70 @@ const unconfiguredSourceMessage = new RequirementIssueError({
   operation: "resolve",
   reason: "invalid-target",
 }).message;
+
+type MeituanSignInState =
+  | "idle"
+  | "starting"
+  | "waiting"
+  | "cancelling"
+  | "failed"
+  | "cancel-failed"
+  | "refreshing"
+  | "refresh-failed";
+
+const meituanSignInInput = {
+  provider: SourceControlProviderKind.make("meituan"),
+  host: "git.sankuai.com",
+};
+const isSignInError = Schema.is(SourceControlSignInError);
+
+export function meituanSignInNotice(
+  issue: MeituanCodeSignInIssue,
+  state: MeituanSignInState,
+  canSignIn: boolean,
+  connected: boolean,
+) {
+  return {
+    title:
+      issue === "expired"
+        ? msg("Meituan Code sign-in has expired")
+        : msg("Meituan Code sign-in could not be verified"),
+    detail: !connected
+      ? msg("Reconnect to this environment to sign in.")
+      : !canSignIn
+        ? msg("Ask this environment's administrator to sign in to Meituan Code.")
+        : state === "waiting" || state === "cancelling"
+          ? msg("Confirm sign-in in MOA.")
+          : state === "failed"
+            ? msg("Could not sign in to Meituan Code. Try again.")
+            : state === "cancel-failed"
+              ? msg("Could not cancel sign-in. Try again.")
+              : state === "refresh-failed"
+                ? msg("Could not refresh pull requests. Try again.")
+                : null,
+    action:
+      !connected || !canSignIn
+        ? null
+        : state === "waiting" || state === "cancelling" || state === "cancel-failed"
+          ? {
+              kind: "cancel" as const,
+              label: msg("Cancel sign-in"),
+              disabled: state === "cancelling",
+            }
+          : state === "refreshing" || state === "refresh-failed"
+            ? {
+                kind: "refresh" as const,
+                label:
+                  state === "refreshing" ? msg("Refreshing pull requests…") : msg("Retry refresh"),
+                disabled: state === "refreshing",
+              }
+            : {
+                kind: "signIn" as const,
+                label: state === "starting" ? msg("Starting sign-in…") : msg("Sign in again"),
+                disabled: state === "starting",
+              },
+  };
+}
 
 const retainFailedIssueGroups = Effect.fn("sourceControl.retainFailedIssueGroups")(function* (
   result: typeof RequirementIssueListResult.Type,
@@ -136,7 +207,90 @@ export function createSourceControlEnvironmentAtoms<R, E>(
         { concurrency: 2 },
       ).pipe(Effect.map(Array.flatten)),
   });
+  // A pending server authorization must not hold up other source control commands.
+  const startSignIn = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:source-control:sign-in-start",
+    tag: WS_METHODS.sourceControlSignInStart,
+  });
+  const waitForSignIn = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:source-control:sign-in-wait",
+    tag: WS_METHODS.sourceControlSignInWait,
+  });
+  const cancelSignIn = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:source-control:sign-in-cancel",
+    tag: WS_METHODS.sourceControlSignInCancel,
+  });
+  const invalidateAfterSignIn = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:source-control:invalidate-after-sign-in",
+    tag: WS_METHODS.pullRequestsInvalidate,
+  });
+  const meituanSignInState = Atom.family((_environmentId: EnvironmentId) =>
+    Atom.make<MeituanSignInState>("idle").pipe(Atom.setIdleTTL(5 * 60_000)),
+  );
+  const retryMeituanList = async (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+    reload: () => Promise<boolean> | boolean,
+  ) => {
+    const state = meituanSignInState(environmentId);
+    registry.set(state, "refreshing");
+    const invalidation = await runAtomCommand(
+      registry,
+      invalidateAfterSignIn,
+      { environmentId, input: { notifyReaders: false } },
+      { reportFailure: false },
+    );
+    const refreshed = invalidation._tag === "Success" && (await reload());
+    registry.set(state, refreshed ? "idle" : "refresh-failed");
+  };
+  const reconnectMeituanCode = async (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+    reload: () => Promise<boolean> | boolean,
+  ) => {
+    const state = meituanSignInState(environmentId);
+    const current = registry.get(state);
+    if (current !== "idle" && current !== "failed") return;
+    registry.set(state, "starting");
+    const target = { environmentId, input: meituanSignInInput };
+    const options = { reportFailure: false };
+    const started = await runAtomCommand(registry, startSignIn, target, options);
+    if (started._tag !== "Success") {
+      registry.set(state, "failed");
+      return;
+    }
+    registry.set(state, "waiting");
+    const result = await runAtomCommand(registry, waitForSignIn, target, options);
+    if (result._tag === "Success") {
+      await retryMeituanList(registry, environmentId, reload);
+    } else {
+      const error = squashAtomCommandFailure(result);
+      registry.set(state, isSignInError(error) && error.reason === "cancelled" ? "idle" : "failed");
+    }
+  };
+  const cancelMeituanCodeSignIn = async (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+  ) => {
+    const state = meituanSignInState(environmentId);
+    const current = registry.get(state);
+    if (current !== "waiting" && current !== "cancel-failed") return;
+    registry.set(state, "cancelling");
+    const result = await runAtomCommand(
+      registry,
+      cancelSignIn,
+      { environmentId, input: meituanSignInInput },
+      { reportFailure: false },
+    );
+    if (result._tag !== "Success" && registry.get(state) === "cancelling") {
+      registry.set(state, "cancel-failed");
+    }
+  };
   return {
+    meituanSignInState,
+    reconnectMeituanCode,
+    retryMeituanList,
+    cancelMeituanCodeSignIn,
     sourceChanges,
     issueSources,
     tools: createEnvironmentSubscriptionAtomFamily(runtime, {
@@ -307,19 +461,9 @@ export function createSourceControlEnvironmentAtoms<R, E>(
         key: ({ environmentId }) => environmentId,
       },
     }),
-    // Unscheduled: a pending sign-in waits on the user for minutes and must not hold up clones.
-    startSignIn: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:source-control:sign-in-start",
-      tag: WS_METHODS.sourceControlSignInStart,
-    }),
-    waitForSignIn: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:source-control:sign-in-wait",
-      tag: WS_METHODS.sourceControlSignInWait,
-    }),
-    cancelSignIn: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:source-control:sign-in-cancel",
-      tag: WS_METHODS.sourceControlSignInCancel,
-    }),
+    startSignIn,
+    waitForSignIn,
+    cancelSignIn,
     projectClones: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:source-control:project-clones",
       tag: WS_METHODS.subscribeProjectClones,

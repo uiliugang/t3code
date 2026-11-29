@@ -35,6 +35,7 @@ import {
 import { SavedViewsMenu } from "../layout/workspace/SavedViewsMenu";
 import { pullRequestViewMatches } from "./pullRequestSavedViews";
 import { usePullRequestList } from "./usePullRequestList";
+import { MeituanCodeSignInNotice } from "./MeituanCodeSignInNotice";
 import { usePullRequestListControls } from "./usePullRequestListControls";
 import { usePullRequestListActions } from "./usePullRequestListActions";
 import {
@@ -228,18 +229,13 @@ export function PullRequestsScreen(
   const paneRole = usePaneRole();
   const sidebar = props.sidebar === true || (primaryColumn !== null && paneRole === "sidebar");
   const selectedKey = props.selectedPullRequestKey ?? primaryColumn?.selectedPullRequestKey;
-  const connectedKey = connectedTargets.map((target) => target.environmentId).join("\n");
-  const entries = useMemo(
-    () =>
-      filterPullRequestList(
-        result.entries,
-        controls,
-        result.data?.viewers ?? {},
-        query,
-        result.data.localSearchHosts,
-        new Set(connectedKey.split("\n")),
-      ),
-    [result.entries, controls, query, result.data, connectedKey],
+  const entries = filterPullRequestList(
+    result.entries,
+    controls,
+    result.data.viewers,
+    query,
+    result.data.localSearchHosts,
+    new Set(connectedTargets.map((target) => target.environmentId)),
   );
   const facets = pullRequestListFacets(result.entries);
   const [knownFacets, setKnownFacets] = useState({ environmentId, source: facets, ...facets });
@@ -404,6 +400,21 @@ export function PullRequestsScreen(
               }
               filters={filters}
             />
+            {[...result.meituanSignIns].map(([id, issue]) => (
+              <MeituanCodeSignInNotice
+                key={id}
+                environmentId={id}
+                issue={issue}
+                environmentLabel={
+                  targets.length > 1
+                    ? environments.find((environment) => environment.environmentId === id)
+                        ?.environmentLabel
+                    : undefined
+                }
+                connected={connectedTargets.some((target) => target.environmentId === id)}
+                reload={result.reloadAfterMeituanSignIn}
+              />
+            ))}
             {result.data?.errors.length ? (
               <PullRequestListErrorsBanner
                 key={JSON.stringify(targets)}
@@ -451,7 +462,8 @@ export function PullRequestsScreen(
           ) : undefined
         }
         ListEmptyComponent={
-          result.isPending && connectedTargets.length > 0 ? (
+          result.meituanSignIns.size > 0 && result.error === null ? null : result.isPending &&
+            connectedTargets.length > 0 ? (
             <View className="items-center py-12">
               <AppActivityIndicator colorClassName="accent-icon" />
             </View>

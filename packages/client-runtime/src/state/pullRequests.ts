@@ -30,6 +30,8 @@ import {
   type PullRequestLabelCandidateList,
   type PullRequestState,
   PullRequestOperationError,
+  PullRequestUnavailableError,
+  type MeituanCodeSignInIssue,
   PullRequestSummary,
   type VcsStatusResult,
 } from "@t3tools/contracts";
@@ -210,6 +212,29 @@ export function pullRequestPendingEditsFor(
 
 export function pullRequestHostAnswer<A>(reader: Atom.Atom<A>): Atom.Atom<A> {
   return (uneditedReaders.get(reader) ?? reader) as Atom.Atom<A>;
+}
+
+const isUnavailableList = Schema.is(PullRequestUnavailableError);
+const isFailedList = Schema.is(PullRequestOperationError);
+
+export function pullRequestPartialList(error: unknown): PullRequestListResult | undefined {
+  return isUnavailableList(error) || isFailedList(error) ? error.listResult : undefined;
+}
+
+export function meituanCodeListSignInIssue(
+  errors: PullRequestListResult["errors"],
+  failure?: unknown,
+): MeituanCodeSignInIssue | undefined {
+  if (errors.some((error) => error.meituanSignIn === "expired")) return "expired";
+  if (errors.some((error) => error.meituanSignIn === "unverified")) return "unverified";
+  if (
+    isUnavailableList(failure) &&
+    failure.provider === "meituan" &&
+    failure.reason === "cli-unauthenticated"
+  ) {
+    return failure.meituanSignIn ?? "unverified";
+  }
+  return undefined;
 }
 
 function loadedValue<A>(registry: AtomRegistry.AtomRegistry, atom: Atom.Atom<unknown>) {

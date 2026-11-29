@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import { MeituanCodeSignInIssue } from "@t3tools/contracts";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import {
   isMissingExecutable,
@@ -30,6 +31,7 @@ export class MCodeError extends Schema.TaggedError<MCodeError, { readonly brand:
       "self-review",
     ]),
     cause: Schema.optional(Schema.Defect()),
+    meituanSignIn: Schema.optional(MeituanCodeSignInIssue),
     userFacingDetail: Schema.optional(Schema.String),
   },
 ) {
@@ -133,6 +135,7 @@ const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 const make = Effect.gen(function* () {
   const host = yield* SourceControlHost.SourceControlHost;
   const run = Effect.fn("MCodeCli.run")(function* (input: CommandInput) {
+    let signInIssue: MeituanCodeSignInIssue | undefined;
     return yield* host.process
       .run({
         ...input,
@@ -141,12 +144,22 @@ const make = Effect.gen(function* () {
         // Match code-cli's production endpoint; the platform serves this API over HTTP.
         env: { MCODE_HOST: "http://git.sankuai.com" },
         maxOutputBytes: input.maxOutputBytes ?? 2_000_000,
-        classifyFailure: (stderr) =>
-          /auth login|token.*(?:invalid|expired)|no token|not authenticated/iu.test(stderr)
+        classifyFailure: (stderr) => {
+          if (/all tokens are invalid or expired/iu.test(stderr)) {
+            signInIssue = "unverified";
+          } else if (
+            /token.*(?:invalid|expired)|not authenticated|\b(?:HTTP|status)\s+401\b/iu.test(stderr)
+          ) {
+            signInIssue = "expired";
+          } else if (/no token|auth login/iu.test(stderr)) {
+            signInIssue = "unverified";
+          }
+          return signInIssue !== undefined
             ? "authentication"
             : /not found|does not exist/iu.test(stderr)
               ? "not-found"
-              : null,
+              : null;
+        },
         concurrency: { key: "meituan-code-cli", limit: 4 },
       })
       .pipe(
@@ -164,6 +177,9 @@ const make = Effect.gen(function* () {
                       ? "rate-limited"
                       : "failed",
               cause,
+              ...(cause._tag === "VcsProcessExitError" && cause.failureKind === "authentication"
+                ? { meituanSignIn: signInIssue ?? "expired" }
+                : {}),
             }),
         ),
       );

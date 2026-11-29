@@ -45,6 +45,7 @@ export const make = Effect.gen(function* () {
           ? cause.reason
           : "failed",
       detail: cause.message,
+      meituanSignIn: cause.meituanSignIn,
       cause,
     });
   const unsupported = (operation: string) =>
@@ -92,9 +93,12 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.mapError(failure)),
     );
     if (auth.status !== "authenticated" || Option.isNone(auth.account))
-      return yield* failure(
-        new MCodeCli.MCodeError({ operation: "getViewer", reason: "unauthenticated" }),
-      );
+      return yield* new PullRequestProviderError({
+        provider: definition.kind,
+        operation: "getViewer",
+        reason: "failed",
+        detail: Option.getOrElse(auth.detail, () => "Could not verify the Meituan Code account."),
+      });
     return auth.account.value;
   });
   const permissions = (pr: Json.PullRequest, viewer: string): PullRequestViewerPermissions => ({

@@ -443,10 +443,14 @@ export const PullRequestProviderSummary = Schema.Struct({
 });
 export type PullRequestProviderSummary = typeof PullRequestProviderSummary.Type;
 
+export const MeituanCodeSignInIssue = Schema.Literals(["expired", "unverified"]);
+export type MeituanCodeSignInIssue = typeof MeituanCodeSignInIssue.Type;
+
 export const PullRequestListProjectError = Schema.Struct({
   projectId: ProjectId,
   projectTitle: TrimmedNonEmptyString,
   message: TrimmedNonEmptyString,
+  meituanSignIn: Schema.optional(MeituanCodeSignInIssue),
 });
 export type PullRequestListProjectError = typeof PullRequestListProjectError.Type;
 
@@ -658,6 +662,7 @@ export type PullRequestFilterOptions = typeof PullRequestFilterOptions.Type;
 export const PullRequestInvalidateInput = Schema.Struct({
   reference: Schema.optional(PullRequestRef),
   filesViewedOnly: Schema.optional(Schema.Boolean),
+  notifyReaders: Schema.optional(Schema.Boolean),
 });
 export type PullRequestInvalidateInput = typeof PullRequestInvalidateInput.Type;
 
@@ -1050,6 +1055,7 @@ export class PullRequestUnavailableError extends Schema.TaggedError<
   {
     reason: PullRequestUnavailableReason,
     provider: Schema.optional(SourceControlProviderKind),
+    meituanSignIn: Schema.optional(MeituanCodeSignInIssue),
     listResult: Schema.optional(PullRequestListResult),
     /**
      * What the host needs on the server, in its own words. Absent from older servers, which
