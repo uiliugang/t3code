@@ -1,6 +1,6 @@
 import { useTheme } from "../../hooks/useTheme";
 import { useGT, useMessages } from "gt-react";
-import { useId, useState } from "react";
+import { Fragment, useId, useState } from "react";
 import {
   getClientSettings,
   updateClientSettings,
@@ -34,6 +34,7 @@ export function AgentStatusColorsSettings() {
   const { id, title } = setting("agent-status-colors");
   const targetRef = useSettingsSearchTarget<HTMLButtonElement>(id);
   const descriptionId = useId();
+  const [resetVersion, setResetVersion] = useState(0);
   return (
     <Collapsible>
       <CollapsibleTrigger
@@ -67,14 +68,19 @@ export function AgentStatusColorsSettings() {
       </CollapsibleTrigger>
       <CollapsiblePanel animate={false}>
         <div className="divide-y divide-border/50 border-t border-border/50">
-          {statuses.map((status) => (
-            <AgentStatusColorRow key={status} status={status} />
-          ))}
+          <Fragment key={resetVersion}>
+            {statuses.map((status) => (
+              <AgentStatusColorRow key={status} status={status} />
+            ))}
+          </Fragment>
           <div className="flex justify-end px-3 py-3 sm:px-4">
             <Button
               variant="outline"
               size="sm"
-              onClick={() => void updateClientSettings({ agentStatusColors: {} })}
+              onClick={() => {
+                void updateClientSettings({ agentStatusColors: {} });
+                setResetVersion((version) => version + 1);
+              }}
             >
               {gt("Restore all defaults")}
             </Button>

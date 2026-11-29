@@ -91,6 +91,20 @@ it("expands agent color controls inline and collapses them with the same trigger
   await expect.element(color).not.toBeInTheDocument();
 });
 
+it("clears an invalid agent color draft when restoring all defaults", async () => {
+  await using screen = await render(<AgentStatusColorsSettings />);
+  await userEvent.click(screen.getByRole("button", { name: "Agent status colors" }));
+  const color = screen.getByRole("textbox", { name: "Working HEX" });
+  const defaultColor = (color.element() as HTMLInputElement).value;
+  await userEvent.fill(color, "#xyz");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(color).toHaveAttribute("aria-invalid", "true");
+
+  await userEvent.click(screen.getByRole("button", { name: "Restore all defaults" }));
+  await expect.element(color).toHaveValue(defaultColor);
+  await expect.element(color).not.toHaveAttribute("aria-invalid");
+});
+
 describe("theme color field", () => {
   it("jumps hue to both endpoints without changing saturation or brightness", async () => {
     await using _screen = await render(<ControlledThemeField />);
