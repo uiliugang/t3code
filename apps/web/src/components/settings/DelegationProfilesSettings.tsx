@@ -3,6 +3,7 @@ import type {
   DelegationProfile,
   EnvironmentId,
   ModelSelection,
+  SelectProviderOptionDescriptor,
   ServerSettingsPatch,
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
@@ -111,31 +112,56 @@ function DelegationProfilesEditor(props: {
     EMPTY_SERVER_PROVIDERS;
   const entries = deriveProviderInstanceEntries(providers);
   const settings = useEnvironmentSettings(props.environmentId);
-  const modelOptions = getCustomModelOptionsByInstance(
-    settings,
-    providers,
-    draft?.modelSelection?.instanceId,
-    draft?.modelSelection?.model,
+  const modelOptions = new Map(
+    getCustomModelOptionsByInstance(
+      settings,
+      providers,
+      draft?.modelSelection?.instanceId,
+      draft?.modelSelection?.model,
+    ),
   );
   const selectedProvider = entries.find(
     (entry) => entry.instanceId === draft?.modelSelection?.instanceId,
   );
-  const model = (
-    selectedProvider ? modelOptions.get(selectedProvider.instanceId) : undefined
-  )?.find((model) => model.slug === draft?.modelSelection?.model);
+  const model = selectedProvider?.models.find(
+    (model) => model.slug === draft?.modelSelection?.model,
+  );
+  if (selectedProvider && model) {
+    const options = modelOptions.get(selectedProvider.instanceId) ?? [];
+    if (!options.some((option) => option.slug === model.slug)) {
+      modelOptions.set(selectedProvider.instanceId, [model, ...options]);
+    }
+  }
   const modelAvailable =
     selectedProvider !== undefined &&
     isProviderInstancePickerReady(selectedProvider) &&
-    model !== undefined &&
-    !model.isUnavailable;
+    model !== undefined;
+  // Queued delegation only accepts non-mode select options, including on older hosts.
+  const optionDescriptors =
+    model?.capabilities?.optionDescriptors?.filter(
+      (descriptor): descriptor is SelectProviderOptionDescriptor =>
+        descriptor.type === "select" && descriptor.role !== "mode",
+    ) ?? [];
+  const selectedOptions = draft?.modelSelection?.options?.filter((option) =>
+    optionDescriptors.some(
+      (descriptor) =>
+        descriptor.id === option.id &&
+        descriptor.options.some((choice) => choice.id === option.value),
+    ),
+  );
   const traits: TraitsSelectionInput | null =
-    selectedProvider && draft?.modelSelection
+    selectedProvider && model && draft?.modelSelection
       ? {
           provider: selectedProvider.driverKind,
           instanceId: selectedProvider.instanceId,
-          models: selectedProvider.models,
+          models: [
+            {
+              ...model,
+              capabilities: { ...model.capabilities, optionDescriptors },
+            },
+          ],
           model: draft.modelSelection.model,
-          modelOptions: draft.modelSelection.options,
+          modelOptions: selectedOptions,
           allowPromptInjectedEffort: false,
           onModelOptionsChange: (options) => {
             if (saving || !permitted || !draft.modelSelection) return;
@@ -288,7 +314,11 @@ function DelegationProfilesEditor(props: {
                     profile: {
                       id: draft.id,
                       name: draft.name.trim(),
-                      modelSelection: draft.modelSelection,
+                      modelSelection: {
+                        instanceId: draft.modelSelection.instanceId,
+                        model: draft.modelSelection.model,
+                        ...(selectedOptions?.length ? { options: selectedOptions } : {}),
+                      },
                     },
                   });
                 }}

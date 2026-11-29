@@ -21,13 +21,14 @@ const state = vi.hoisted(() => ({
   permitted: true,
   profiles: [] as readonly DelegationProfile[],
   providers: [] as readonly ServerProvider[],
+  settings: null as typeof DEFAULT_UNIFIED_SETTINGS | null,
   update: vi.fn<(input: unknown) => Promise<{ _tag: "Success" | "Failure" }>>(),
   command: null as unknown,
 }));
 
 vi.mock(import("../../hooks/useSettings"), async (original) => ({
   ...(await original()),
-  useEnvironmentSettings: (() => DEFAULT_UNIFIED_SETTINGS) as never,
+  useEnvironmentSettings: (() => state.settings ?? DEFAULT_UNIFIED_SETTINGS) as never,
 }));
 
 vi.mock(import("../../state/server"), async (original) => {
@@ -74,6 +75,7 @@ function setup() {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
   initializeI18n(() => {});
   state.permitted = true;
+  state.settings = null;
   state.update.mockReset().mockResolvedValue({ _tag: "Success" });
   state.providers = [
     {
@@ -113,9 +115,19 @@ function setup() {
                   { id: "priority", label: "Fast" },
                 ],
               },
+              {
+                id: "sessionMode",
+                label: "Session mode",
+                type: "select",
+                role: "mode",
+                currentValue: "bypass",
+                options: [{ id: "bypass", label: "Bypass permissions" }],
+              },
+              { id: "fastMode", label: "Fast mode", type: "boolean", currentValue: false },
             ],
           },
         },
+        { slug: "other-model", name: "Other model", isCustom: false, capabilities: null },
       ],
       slashCommands: [],
       skills: [],
@@ -181,6 +193,7 @@ it("edits through the shared model panel, preserves speed, and retains a failed 
   await expect
     .element(page.getByRole("radiogroup", { name: "Reasoning", exact: true }))
     .toBeVisible();
+  await expect.element(page.getByText("Session mode", { exact: true })).not.toBeInTheDocument();
   await page.getByRole("radio", { name: "Low", exact: true }).click();
   await expect
     .element(page.getByRole("radio", { name: "Fast", exact: true }))
@@ -236,6 +249,58 @@ it("edits through the shared model panel, preserves speed, and retains a failed 
             name: "Updated",
             modelSelection: { instanceId: "replay", model: "test-model" },
           },
+        },
+      },
+    },
+  });
+});
+
+it("keeps a catalog model editable when hidden and removes unsupported saved options", async () => {
+  setup();
+  state.settings = {
+    ...DEFAULT_UNIFIED_SETTINGS,
+    providerModelPreferences: {
+      [ProviderInstanceId.make("replay")]: { hiddenModels: ["test-model"], modelOrder: [] },
+    },
+  };
+  const profile = state.profiles[0]!;
+  state.profiles = [
+    {
+      ...profile,
+      modelSelection: {
+        ...profile.modelSelection,
+        options: [
+          ...profile.modelSelection.options!,
+          { id: "sessionMode", value: "bypass" },
+          { id: "fastMode", value: true },
+        ],
+      },
+    },
+  ];
+  await using screen = await render(<Editor />);
+  await screen.getByRole("button", { name: "Actions for First" }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  const name = page.getByRole("textbox", { name: "Agent profile name" });
+  await userEvent.clear(name);
+  await userEvent.type(name, "Renamed");
+  await expect
+    .element(
+      page
+        .getByRole("button", { name: /^Provider and model/ })
+        .getByText("Test model", { exact: true }),
+    )
+    .toBeVisible();
+  const save = page.getByRole("button", { name: "Save changes", exact: true });
+  await expect.element(save).toBeEnabled();
+  await save.click();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  expect(state.update).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "remote",
+    input: {
+      patch: {
+        updateDelegationProfile: {
+          type: "save",
+          profile: { ...profile, name: "Renamed" },
         },
       },
     },
