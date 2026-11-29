@@ -9,6 +9,7 @@ import {
   CircleAlertIcon,
   CircleIcon,
   LaptopIcon,
+  RotateCcwIcon,
   MinusIcon,
   TerminalIcon,
   XIcon,
@@ -29,6 +30,7 @@ import { WorkLogRow } from "./WorkLog";
 interface WorktreeSetupCardProps {
   snapshot: WorktreeSetupSnapshot;
   onCancel: (() => void) | null;
+  onRetry?: (() => void) | null;
   onWorkLocally: (() => void) | null;
   onOpenTerminal: (() => void) | null;
 }
@@ -334,6 +336,7 @@ function CollapsedSummaryRow({ snapshot }: { snapshot: WorktreeSetupSnapshot }) 
 export function WorktreeSetupCard({
   snapshot,
   onCancel,
+  onRetry,
   onWorkLocally,
   onOpenTerminal,
   embedded = false,
@@ -400,6 +403,18 @@ export function WorktreeSetupCard({
           <Button type="button" size="xs" variant="ghost-muted" onClick={onWorkLocally}>
             <LaptopIcon aria-hidden />
             {t("Work locally")}
+          </Button>
+        ) : null}
+        {!embedded && snapshot.phase === "failed" ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={!onRetry}
+            onClick={onRetry ?? undefined}
+          >
+            <RotateCcwIcon aria-hidden />
+            {t("Retry")}
           </Button>
         ) : null}
         {onCancel && running ? (
