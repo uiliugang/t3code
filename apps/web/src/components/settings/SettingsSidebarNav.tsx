@@ -88,6 +88,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/requirements": ClipboardListIcon,
   "/settings/keybindings": KeyboardIcon,
   "/settings/providers": BotIcon,
+  "/settings/agents": BotIcon,
   "/settings/skills": BookOpenIcon,
   "/settings/threads": MessagesSquareIcon,
   "/settings/browser": GlobeIcon,

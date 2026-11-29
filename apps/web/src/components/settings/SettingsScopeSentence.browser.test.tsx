@@ -117,6 +117,7 @@ it("shows environment and project controls on scoped pages, environment-only on 
     "/settings/connections",
     "/settings/access",
     "/settings/skills",
+    "/settings/agents",
   ]) {
     await using screen = await render(
       <ScopeHarness

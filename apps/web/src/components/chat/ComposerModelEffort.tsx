@@ -759,20 +759,30 @@ function PermissionsMenu(props: {
 }
 
 /** The model picker's footer: speed stays one click away, permissions sit one menu deeper. */
-export function ComposerPickerFooter(props: {
-  traits: TraitsSelectionInput | null;
-  runtimeMode: RuntimeMode;
-  runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
-  onRuntimeModeChange: (mode: RuntimeMode) => void;
-}) {
+export function ComposerPickerFooter(
+  props: { traits: TraitsSelectionInput | null } & (
+    | {
+        runtimeMode: RuntimeMode;
+        runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
+        onRuntimeModeChange: (mode: RuntimeMode) => void;
+      }
+    | {
+        runtimeMode?: never;
+        runtimeModeOptions?: never;
+        onRuntimeModeChange?: never;
+      }
+  ),
+) {
   return (
-    <div className="flex items-center justify-between gap-2 border-t border-border/70 px-3.5 py-2">
+    <div className="flex items-center justify-between gap-2 border-t border-border/70 px-3.5 py-2 empty:hidden">
       {props.traits ? <SpeedControl traits={props.traits} /> : null}
-      <PermissionsMenu
-        runtimeMode={props.runtimeMode}
-        options={props.runtimeModeOptions}
-        onChange={props.onRuntimeModeChange}
-      />
+      {props.runtimeMode === undefined ? null : (
+        <PermissionsMenu
+          runtimeMode={props.runtimeMode}
+          options={props.runtimeModeOptions}
+          onChange={props.onRuntimeModeChange}
+        />
+      )}
     </div>
   );
 }

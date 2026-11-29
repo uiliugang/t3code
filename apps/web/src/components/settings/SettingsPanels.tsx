@@ -77,7 +77,6 @@ import {
 } from "./useScopedSettings";
 import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
-import { DelegationProfilesSettings } from "./DelegationProfilesSettings";
 import { scopedIdleCompaction } from "./scopedSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
@@ -1363,24 +1362,24 @@ export function ChatSettingsPanel() {
         />
       </SettingsSection>
 
-      <SettingsSection id="side-threads" title={gt("Subagents and side chats")}>
+      <SettingsSection id="side-threads" title={gt("Agents and side chats")}>
         <SettingsRow
           {...setting("side-thread-open-target")}
           description={
             settings.sideThreadOpenTarget === "panel"
               ? gt(
-                  "Where a click opens a subagent, a side chat, or a thread on a linked environment. {modifier}-click or middle-click opens it in the main view instead.",
+                  "Automatic subagents, side chats, and linked threads open here. {modifier}-click or middle-click opens them in the main view. Tasks you delegate use agent tabs.",
                   { modifier: modifierLabel },
                 )
               : gt(
-                  "Where a click opens a subagent, a side chat, or a thread on a linked environment. {modifier}-click or middle-click opens it in the side panel instead.",
+                  "Automatic subagents, side chats, and linked threads open here. {modifier}-click or middle-click opens them in the side panel. Tasks you delegate use agent tabs.",
                   { modifier: modifierLabel },
                 )
           }
           resetAction={
             settings.sideThreadOpenTarget !== DEFAULT_UNIFIED_SETTINGS.sideThreadOpenTarget ? (
               <SettingResetButton
-                ariaLabel={gt("Reset where subagents and side chats open to default")}
+                ariaLabel={gt("Reset where automatic subagents and side chats open to default")}
                 onClick={() =>
                   updateSettings({
                     sideThreadOpenTarget: DEFAULT_UNIFIED_SETTINGS.sideThreadOpenTarget,
@@ -1401,7 +1400,7 @@ export function ChatSettingsPanel() {
               <SelectTrigger
                 size="sm"
                 className="w-auto min-w-0"
-                aria-label={gt("Open subagents and side chats in")}
+                aria-label={gt("Open automatic subagents and side chats in")}
               >
                 <SelectValue>
                   {settings.sideThreadOpenTarget === "panel" ? gt("Side panel") : gt("Main view")}
@@ -1418,7 +1417,6 @@ export function ChatSettingsPanel() {
             </Select>
           }
         />
-        <DelegationProfilesSettings />
         <AgentStatusColorsSettings />
       </SettingsSection>
 

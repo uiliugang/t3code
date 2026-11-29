@@ -144,6 +144,16 @@ describe("searchSettings", () => {
     }
   });
 
+  it("finds agent profiles on their environment page below providers", () => {
+    expect(searchSettings("agent profiles")[0]).toMatchObject({
+      id: "delegation-profiles",
+      to: "/settings/agents",
+      scope: "environment",
+    });
+    const paths = settingsNavGroups(false).flatMap((group) => group.paths);
+    expect(paths[paths.indexOf("/settings/providers") + 1]).toBe("/settings/agents");
+  });
+
   it("finds the Scheduled tasks page", () => {
     expect(searchSettings("scheduled tasks")[0]).toMatchObject({
       id: "scheduled-tasks",
@@ -458,6 +468,7 @@ describe("source control host search items", () => {
 
 describe("movedSettingsPath", () => {
   it("sends old links to the page their row moved to", () => {
+    expect(movedSettingsPath("/settings/chat", "delegation-profiles")).toBe("/settings/agents");
     expect(movedSettingsPath("/settings/source-control", "issue-trackers")).toBe(
       "/settings/requirements",
     );

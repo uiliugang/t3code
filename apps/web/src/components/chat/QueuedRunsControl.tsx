@@ -482,7 +482,7 @@ export function QueuedRunsControl({
                       </SelectPopup>
                     </Select>
                     <Link
-                      to="/settings/chat"
+                      to="/settings/agents"
                       search={{ machine: props.environmentId }}
                       hash="delegation-profiles"
                       className="px-1 text-2xs underline"
