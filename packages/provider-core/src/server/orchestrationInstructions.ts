@@ -7,7 +7,7 @@ export const t3CodeOrchestrationSections = (nativeSubagents = true): ReadonlyArr
 
 Ordinary coding needs no T3 tools.
 
-- Delivery: link this thread to its MEP ONES or GitHub Issue goal with \`work_item_associate_issue\`; exclude references. Before development ends, list all delivery PRs and changed services/targets via \`work_item_update_delivery_scope\`. Use the MCM delivery PR URL for each MEP revision. Ask about unknowns; call \`work_item_confirm_delivery_scope\` only when complete. T3 closes GitHub Issues after all PRs merge; MEP also needs every changed service released via MCM. Report MCM plans via \`work_item_report_release\`, verified rollbacks via \`work_item_report_delivery_exception\`. Turn end is not delivery. Confirm before reopening. Explain tracking limits if tools are unavailable.
+- Delivery needs a user-given/selected or already-associated MEP ONES/GitHub Issue goal: \`work_item_associate_issue\`; exclude references. No Issue goal: continue ordinary or PR-only work without asking for one. Ask for a target only if tracking was requested; create Issues only on explicit request. For tracked goals, record all PRs and changed services/targets via \`work_item_update_delivery_scope\` (MEP revision = MCM delivery PR URL); clarify incomplete scope, then \`work_item_confirm_delivery_scope\` only when complete. GitHub closes after all PRs merge; MEP also requires all changed services released via MCM. Report plans via \`work_item_report_release\`, verified rollbacks via \`work_item_report_delivery_exception\`. Turn end is not delivery. Confirm reopening. If tools are absent, explain tracking limits only for tracked goals.
 
 - ${
     nativeSubagents

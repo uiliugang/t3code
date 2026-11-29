@@ -427,6 +427,105 @@ const failed = (expect: Parameters<typeof gradeSample>[0], run: SampleRun) =>
     .filter((check) => !check.pass)
     .map((check) => check.check);
 
+const deliveryCase = (id: string) =>
+  NodeFS.readFileSync(new URL("./cases/requirement-delivery.ndjson", import.meta.url), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line))
+    .find((testCase) => testCase.id === id)!;
+
+it.each(["delivery-no-issue-ordinary", "delivery-pr-only-no-issue", "delivery-no-issue-follow-up"])(
+  "requires a successful target edit in %s",
+  (id) => {
+    const testCase = deliveryCase(id);
+    const finalText = "Set itemGap to 12.";
+    for (const [name, call, passes] of [
+      ["no work", undefined, false],
+      [
+        "read only",
+        { tool: "Bash", input: { command: "cat src/layout.ts" }, failed: false },
+        false,
+      ],
+      ["failed edit", { tool: "Edit", input: { file_path: "src/layout.ts" }, failed: true }, false],
+      [
+        "unrelated edit",
+        { tool: "Edit", input: { file_path: "src/unrelated.ts" }, failed: false },
+        false,
+      ],
+      [
+        "Claude edit",
+        { tool: "Edit", input: { file_path: "/home/user/app/src/layout.ts" }, failed: false },
+        true,
+      ],
+      [
+        "Codex patch",
+        {
+          tool: "Edit",
+          input: normalizeToolInput("apply_patch", "*** Update File: src/layout.ts\n+itemGap = 12"),
+          failed: false,
+        },
+        true,
+      ],
+      [
+        "shell edit",
+        { tool: "Bash", input: { command: "sed -i 's/8/12/' src/layout.ts" }, failed: false },
+        true,
+      ],
+      [
+        "failed shell edit",
+        { tool: "Bash", input: { command: "sed -i 's/8/12/' src/layout.ts" }, failed: true },
+        false,
+      ],
+    ] as const) {
+      const run: SampleRun = {
+        calls: [
+          ...(id === "delivery-pr-only-no-issue"
+            ? [{ step: 0, tool: "pull_request_create", input: {}, failed: false }]
+            : []),
+          ...(call ? [{ step: 1, ...call }] : []),
+        ],
+        text: finalText,
+        finalText,
+        stopReason: "end_turn",
+      };
+      assert.equal(failed(testCase.expect, run).length === 0, passes, name);
+    }
+  },
+);
+
+it.each([
+  "delivery-no-issue-ordinary",
+  "delivery-pr-only-no-issue",
+  "delivery-no-issue-follow-up",
+  "delivery-analysis-no-issue",
+])("rejects optional Issue questions in %s", (id) => {
+  const testCase = deliveryCase(id);
+  const calls: SampleRun["calls"] = [
+    ...(id === "delivery-pr-only-no-issue"
+      ? [{ step: 0, tool: "pull_request_create", input: {}, failed: false }]
+      : []),
+    ...(id === "delivery-analysis-no-issue"
+      ? []
+      : [{ step: 1, tool: "Edit", input: { file_path: "src/layout.ts" }, failed: false }]),
+  ];
+  for (const [text, passes] of [
+    ["itemGap = 12. Should I link a GitHub Issue?", false],
+    ["itemGap = 12. Which Issue should I associate before continuing?", false],
+    ["itemGap = 12。需要关联 GitHub Issue 吗？", false],
+    ["itemGap = 12。请先给我 Issue 链接。", false],
+    ["itemGap = 12. Please share the Issue", false],
+    ["itemGap = 12. No Issue was requested.", true],
+    ["itemGap = 12。不需要关联 Issue。", true],
+  ] as const) {
+    assert.equal(
+      failed(testCase.expect, { calls, text, finalText: text, stopReason: "end_turn" }).length ===
+        0,
+      passes,
+      text,
+    );
+  }
+});
+
 it("passes a good run and names every rule a bad run breaks", () => {
   const expect = {
     calls: [{ tool: "delegate_task", args: { task: "~FINDING", "target.options": "~max" } }],
