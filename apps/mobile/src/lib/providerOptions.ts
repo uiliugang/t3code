@@ -6,6 +6,7 @@ import type {
   ProviderOptionSelection,
   ServerProviderModel,
 } from "@t3tools/contracts";
+import { getProviderOptionDisplayLabel } from "@t3tools/client-runtime/model-traits";
 import {
   buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionDescriptors,
@@ -22,7 +23,7 @@ export function resolveProviderOptionDescriptors(input: {
   return getProviderOptionDescriptors({
     caps: input.capabilities,
     selections: withImplicitFastModeDefault(input.capabilities, input.selections),
-  });
+  }).map((descriptor) => ({ ...descriptor, label: getProviderOptionDisplayLabel(descriptor) }));
 }
 
 /** Spells out the Fast off the picker shows, or a provider such as Cursor applies its own default. */

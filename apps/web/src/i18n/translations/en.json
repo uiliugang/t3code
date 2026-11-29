@@ -6807,7 +6807,6 @@
   "3bd2282029241bc5": "Fast",
   "4efe395e6c8a653d": "Max",
   "43ce39492822b846": "Fast Mode",
-  "587214ccd4e5df93": "Thinking",
   "3bdf1e9299d35b97": "Off",
   "85f9d2674d5589a4": "Minimal",
   "b527ed8da5bc9ef9": "Build",
@@ -7980,5 +7979,7 @@
   "0ec35d2e3f37e349": "Restore default color for {status}",
   "90e19ab2fba5da15": "Restore",
   "3563756f38d4d50e": "Use a six-digit HEX color.",
-  "5df7db0beee0616d": "This color may be hard to see against the current background."
+  "5df7db0beee0616d": "This color may be hard to see against the current background.",
+  "c254b6ecdb52ea12": "Thinking intensity",
+  "b76c98a0f1296a79": "Thinking intensity"
 }
