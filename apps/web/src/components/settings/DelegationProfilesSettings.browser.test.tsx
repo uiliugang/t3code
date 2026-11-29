@@ -1,0 +1,331 @@
+import { RegistryProvider } from "@effect/atom-react";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  DEFAULT_UNIFIED_SETTINGS,
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type DelegationProfile,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+
+import { act, render } from "../../../test/render";
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { initializeI18n } from "../../i18n/initializeI18n";
+
+const state = vi.hoisted(() => ({
+  permitted: true,
+  profiles: [] as readonly DelegationProfile[],
+  providers: [] as readonly ServerProvider[],
+  settings: null as typeof DEFAULT_UNIFIED_SETTINGS | null,
+  update: vi.fn<(input: unknown) => Promise<{ _tag: "Success" | "Failure" }>>(),
+  command: null as unknown,
+}));
+
+vi.mock(import("../../hooks/useSettings"), async (original) => ({
+  ...(await original()),
+  useEnvironmentSettings: (() => state.settings ?? DEFAULT_UNIFIED_SETTINGS) as never,
+}));
+
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const permissions = Atom.family((permitted: boolean) => Atom.make(permitted));
+  const providers = Atom.family((value: readonly ServerProvider[]) => Atom.make(value));
+  const command = {
+    ...actual.serverEnvironment.updateSettings,
+    permissionAtom: () => permissions(state.permitted),
+  };
+  state.command = command;
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      updateSettings: command,
+      providersValueAtom: (() => providers(state.providers)) as never,
+    },
+  };
+});
+vi.mock(import("../../state/use-atom-command"), async (original) => ({
+  ...(await original()),
+  useAtomCommand: ((command: unknown) =>
+    command === state.command ? state.update : async () => ({ _tag: "Success" })) as never,
+}));
+vi.mock(import("./SettingsScopeContext"), async (original) => ({
+  ...(await original()),
+  useSettingsScope: (() => ({
+    environment: {
+      environmentId: EnvironmentId.make("remote"),
+      label: "Remote Mac",
+      serverConfig: {
+        settings: { delegationProfiles: state.profiles },
+        environment: { capabilities: { queuedRunDelegation: true } },
+      },
+    },
+  })) as never,
+}));
+
+import { DelegationProfilesSettings } from "./DelegationProfilesSettings";
+
+function setup() {
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  initializeI18n(() => {});
+  state.permitted = true;
+  state.settings = null;
+  state.update.mockReset().mockResolvedValue({ _tag: "Success" });
+  state.providers = [
+    {
+      instanceId: ProviderInstanceId.make("replay"),
+      driver: ProviderDriverKind.make("acpRegistry"),
+      displayName: "Replay (dev)",
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-11-30T00:00:00.000Z",
+      models: [
+        {
+          slug: "test-model",
+          name: "Test model",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                label: "Reasoning",
+                type: "select",
+                currentValue: "high",
+                options: [
+                  { id: "low", label: "Low" },
+                  { id: "high", label: "High", isDefault: true },
+                ],
+              },
+              {
+                id: "serviceTier",
+                label: "Speed",
+                type: "select",
+                currentValue: "default",
+                options: [
+                  { id: "default", label: "Standard", isDefault: true },
+                  { id: "priority", label: "Fast" },
+                ],
+              },
+              {
+                id: "sessionMode",
+                label: "Session mode",
+                type: "select",
+                role: "mode",
+                currentValue: "bypass",
+                options: [{ id: "bypass", label: "Bypass permissions" }],
+              },
+              { id: "fastMode", label: "Fast mode", type: "boolean", currentValue: false },
+            ],
+          },
+        },
+        { slug: "other-model", name: "Other model", isCustom: false, capabilities: null },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+  ];
+  state.profiles = [
+    {
+      id: "first",
+      name: "First",
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("replay"),
+        model: "test-model",
+        options: [
+          { id: "reasoningEffort", value: "high" },
+          { id: "serviceTier", value: "priority" },
+        ],
+      },
+    },
+  ];
+}
+
+function Editor() {
+  return (
+    <RegistryProvider>
+      <DelegationProfilesSettings />
+    </RegistryProvider>
+  );
+}
+
+it("keeps adding reachable while collapsed and returns focus after cancelling", async () => {
+  setup();
+  state.profiles = [...state.profiles, { ...state.profiles[0]!, id: "second", name: "Second" }];
+  await using screen = await render(<Editor />);
+  const collapse = screen.getByRole("button", { name: "Agent profiles 2", exact: true });
+  await collapse.click();
+  await expect.element(screen.getByText("First", { exact: true })).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Second", { exact: true })).not.toBeInTheDocument();
+  const add = screen.getByRole("button", { name: "Add agent profile", exact: true });
+  await add.click();
+  const name = page.getByRole("textbox", { name: "Agent profile name" });
+  await expect.element(name).toHaveFocus();
+  await expect
+    .element(
+      page.getByRole("dialog").getByRole("button", { name: "Add agent profile", exact: true }),
+    )
+    .toBeDisabled();
+  await userEvent.type(name, "Draft only");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await expect.element(add).toHaveFocus();
+  expect(state.update).not.toHaveBeenCalled();
+});
+
+it("edits through the shared model panel, preserves speed, and retains a failed draft", async () => {
+  setup();
+  await using screen = await render(<Editor />);
+  await screen.getByRole("button", { name: "Actions for First" }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  const name = page.getByRole("textbox", { name: "Agent profile name" });
+  await userEvent.clear(name);
+  await userEvent.type(name, "  Updated  ");
+  await page.getByRole("button", { name: /^Provider and model/ }).click();
+  await expect
+    .element(page.getByRole("radiogroup", { name: "Reasoning", exact: true }))
+    .toBeVisible();
+  await expect.element(page.getByText("Session mode", { exact: true })).not.toBeInTheDocument();
+  await page.getByRole("radio", { name: "Low", exact: true }).click();
+  await expect
+    .element(page.getByRole("radio", { name: "Fast", exact: true }))
+    .toHaveAttribute("aria-checked", "true");
+  await userEvent.keyboard("{Escape}");
+  const pending = Promise.withResolvers<{ _tag: "Success" | "Failure" }>();
+  state.update.mockReturnValueOnce(pending.promise);
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect.element(name).toBeDisabled();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("dialog")).toBeVisible();
+  await act(async () => {
+    pending.resolve({ _tag: "Failure" });
+    await pending.promise;
+  });
+  await expect.element(name).toHaveValue("  Updated  ");
+  await expect
+    .element(page.getByRole("button", { name: "Save changes", exact: true }))
+    .toBeEnabled();
+  expect(state.update).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "remote",
+    input: {
+      patch: {
+        updateDelegationProfile: {
+          type: "save",
+          profile: {
+            id: "first",
+            name: "Updated",
+            modelSelection: {
+              instanceId: "replay",
+              model: "test-model",
+              options: [
+                { id: "reasoningEffort", value: "low" },
+                { id: "serviceTier", value: "priority" },
+              ],
+            },
+          },
+        },
+      },
+    },
+  });
+  await page.getByRole("button", { name: "Use model defaults", exact: true }).click();
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  expect(state.update).toHaveBeenLastCalledWith({
+    environmentId: "remote",
+    input: {
+      patch: {
+        updateDelegationProfile: {
+          type: "save",
+          profile: {
+            id: "first",
+            name: "Updated",
+            modelSelection: { instanceId: "replay", model: "test-model" },
+          },
+        },
+      },
+    },
+  });
+});
+
+it("keeps a catalog model editable when hidden and removes unsupported saved options", async () => {
+  setup();
+  state.settings = {
+    ...DEFAULT_UNIFIED_SETTINGS,
+    providerModelPreferences: {
+      [ProviderInstanceId.make("replay")]: { hiddenModels: ["test-model"], modelOrder: [] },
+    },
+  };
+  const profile = state.profiles[0]!;
+  state.profiles = [
+    {
+      ...profile,
+      modelSelection: {
+        ...profile.modelSelection,
+        options: [
+          ...profile.modelSelection.options!,
+          { id: "sessionMode", value: "bypass" },
+          { id: "fastMode", value: true },
+        ],
+      },
+    },
+  ];
+  await using screen = await render(<Editor />);
+  await screen.getByRole("button", { name: "Actions for First" }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  const name = page.getByRole("textbox", { name: "Agent profile name" });
+  await userEvent.clear(name);
+  await userEvent.type(name, "Renamed");
+  await expect
+    .element(
+      page
+        .getByRole("button", { name: /^Provider and model/ })
+        .getByText("Test model", { exact: true }),
+    )
+    .toBeVisible();
+  const save = page.getByRole("button", { name: "Save changes", exact: true });
+  await expect.element(save).toBeEnabled();
+  await save.click();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  expect(state.update).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "remote",
+    input: {
+      patch: {
+        updateDelegationProfile: {
+          type: "save",
+          profile: { ...profile, name: "Renamed" },
+        },
+      },
+    },
+  });
+});
+
+it("confirms deletion and disables editing for read-only access", async () => {
+  setup();
+  await using screen = await render(<Editor />);
+  const actions = screen.getByRole("button", { name: "Actions for First" });
+  await actions.click();
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+  expect(state.update).not.toHaveBeenCalled();
+  await expect.element(actions).toHaveFocus();
+  await actions.click();
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click();
+  await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
+  expect(state.update).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "remote",
+    input: { patch: { updateDelegationProfile: { type: "remove", id: "first" } } },
+  });
+  state.permitted = false;
+  await screen.rerender(<Editor key="read-only" />);
+  await expect.element(screen.getByRole("button", { name: "Add agent profile" })).toBeDisabled();
+  await expect.element(actions).toBeDisabled();
+});

@@ -220,7 +220,7 @@ export function SettingsScopeSentence({
     onChange: scope.selectScope,
   };
 
-  if (pathname === "/settings/skills") {
+  if (pathname === "/settings/skills" || pathname === "/settings/agents") {
     return (
       <div className={containerClassName}>
         <EnvironmentScopeMenu

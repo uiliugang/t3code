@@ -526,7 +526,7 @@ export function QueuedRunsControl({
                         <MenuItem
                           render={
                             <Link
-                              to="/settings/chat"
+                              to="/settings/agents"
                               search={{ machine: props.environmentId }}
                               hash="delegation-profiles"
                             />

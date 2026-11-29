@@ -200,7 +200,7 @@ it("selects a delegation profile without sending and keeps each message's select
     .toHaveAttribute("aria-checked", "true");
   await expect
     .element(page.getByRole("menuitem", { name: "Manage agent profiles" }))
-    .toHaveAttribute("href", "/settings/chat?machine=environment%3Atest#delegation-profiles");
+    .toHaveAttribute("href", "/settings/agents?machine=environment%3Atest#delegation-profiles");
   await page.getByRole("menuitemradio", { name: /Code review/ }).click();
   await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
   expect(state.command).not.toHaveBeenCalled();

@@ -1,15 +1,19 @@
 import { useAtomValue } from "@effect/atom-react";
-import { isReasoningSelect } from "@t3tools/client-runtime/model-traits";
 import type {
+  DelegationProfile,
   EnvironmentId,
   ModelSelection,
-  ServerSettings,
+  SelectProviderOptionDescriptor,
   ServerSettingsPatch,
 } from "@t3tools/contracts";
-import { useState } from "react";
-import { useGT } from "gt-react";
+import { Link } from "@tanstack/react-router";
+import { useGT, useMessages } from "gt-react";
+import { ChevronDownIcon, MoreVerticalIcon } from "lucide-react";
+import { useId, useRef, useState } from "react";
 
 import { randomUUID } from "../../lib/utils";
+import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import {
   deriveProviderInstanceEntries,
   isProviderInstancePickerReady,
@@ -17,226 +21,434 @@ import {
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import {
+  ComposerEffortColumn,
+  ComposerPickerFooter,
+  describeComposerEffort,
+} from "../chat/ComposerModelEffort";
+import type { TraitsSelectionInput } from "../chat/TraitsPicker";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
 import { Button } from "../ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog";
 import { Input } from "../ui/input";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { SettingsRow } from "./settingsLayout";
+import { Label } from "../ui/label";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Spinner } from "../ui/spinner";
+import {
+  SETTINGS_PICKER_TRIGGER_CLASSNAME,
+  SettingsPageContainer,
+  SettingsSection,
+} from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 
 export function DelegationProfilesSettings() {
-  const { environment, scope } = useSettingsScope();
+  const { environment } = useSettingsScope();
+  const gt = useGT();
   const config = environment?.serverConfig;
-  if (
-    environment == null ||
-    config == null ||
-    config.environment.capabilities.queuedRunDelegation !== true ||
-    scope.kind === "project" ||
-    scope.kind === "checkout"
-  )
-    return null;
   return (
-    <DelegationProfilesEditor
-      key={environment.environmentId}
-      environmentId={environment.environmentId}
-      label={environment.label}
-      profiles={config.settings.delegationProfiles}
-    />
+    <SettingsPageContainer>
+      {environment == null || config == null ? (
+        <p className="text-sm text-muted-foreground">
+          {gt("Connect an environment to manage agent profiles.")}
+        </p>
+      ) : config.environment.capabilities.queuedRunDelegation !== true ? (
+        <p className="text-sm text-muted-foreground">
+          {gt("Update {environment} to manage agent profiles.", { environment: environment.label })}
+        </p>
+      ) : (
+        <DelegationProfilesEditor
+          key={environment.environmentId}
+          environmentId={environment.environmentId}
+          label={environment.label}
+          profiles={config.settings.delegationProfiles}
+        />
+      )}
+    </SettingsPageContainer>
   );
 }
 
 function DelegationProfilesEditor(props: {
   readonly environmentId: EnvironmentId;
   readonly label: string;
-  readonly profiles: ServerSettings["delegationProfiles"];
+  readonly profiles: readonly DelegationProfile[];
 }) {
   const gt = useGT();
+  const formId = useId();
+  const messages = useMessages();
+  const nameRef = useRef<HTMLInputElement>(null);
+  const openerRef = useRef<HTMLButtonElement | null>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
+  const [expanded, setExpanded] = useState(true);
   const [draft, setDraft] = useState<{
     id: string;
     name: string;
     modelSelection: ModelSelection | null;
   } | null>(null);
+  const [removing, setRemoving] = useState<DelegationProfile | null>(null);
   const [saving, setSaving] = useState(false);
   const update = useAtomCommand(serverEnvironment.updateSettings, "agent profiles");
   const permitted = useAtomValue(
     serverEnvironment.updateSettings.permissionAtom(props.environmentId),
   );
-  const profiles = props.profiles;
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ??
     EMPTY_SERVER_PROVIDERS;
   const entries = deriveProviderInstanceEntries(providers);
-  const selectedProvider = providers.find(
-    (provider) => provider.instanceId === draft?.modelSelection?.instanceId,
+  const settings = useEnvironmentSettings(props.environmentId);
+  const modelOptions = new Map(
+    getCustomModelOptionsByInstance(
+      settings,
+      providers,
+      draft?.modelSelection?.instanceId,
+      draft?.modelSelection?.model,
+    ),
+  );
+  const selectedProvider = entries.find(
+    (entry) => entry.instanceId === draft?.modelSelection?.instanceId,
   );
   const model = selectedProvider?.models.find(
     (model) => model.slug === draft?.modelSelection?.model,
   );
-  const reasoning = model?.capabilities?.optionDescriptors?.find(isReasoningSelect);
-  const value = draft?.modelSelection?.options?.find(
-    (option) => option.id === reasoning?.id,
-  )?.value;
-  const modelOptions = new Map(entries.map((entry) => [entry.instanceId, entry.models]));
+  if (selectedProvider && model) {
+    const options = modelOptions.get(selectedProvider.instanceId) ?? [];
+    if (!options.some((option) => option.slug === model.slug)) {
+      modelOptions.set(selectedProvider.instanceId, [model, ...options]);
+    }
+  }
+  const modelAvailable =
+    selectedProvider !== undefined &&
+    isProviderInstancePickerReady(selectedProvider) &&
+    model !== undefined;
+  // Queued delegation only accepts non-mode select options, including on older hosts.
+  const optionDescriptors =
+    model?.capabilities?.optionDescriptors?.filter(
+      (descriptor): descriptor is SelectProviderOptionDescriptor =>
+        descriptor.type === "select" && descriptor.role !== "mode",
+    ) ?? [];
+  const selectedOptions = draft?.modelSelection?.options?.filter((option) =>
+    optionDescriptors.some(
+      (descriptor) =>
+        descriptor.id === option.id &&
+        descriptor.options.some((choice) => choice.id === option.value),
+    ),
+  );
+  const traits: TraitsSelectionInput | null =
+    selectedProvider && model && draft?.modelSelection
+      ? {
+          provider: selectedProvider.driverKind,
+          instanceId: selectedProvider.instanceId,
+          models: [
+            {
+              ...model,
+              capabilities: { ...model.capabilities, optionDescriptors },
+            },
+          ],
+          model: draft.modelSelection.model,
+          modelOptions: selectedOptions,
+          allowPromptInjectedEffort: false,
+          onModelOptionsChange: (options) => {
+            if (saving || !permitted || !draft.modelSelection) return;
+            const { options: _previous, ...selection } = draft.modelSelection;
+            setDraft({
+              ...draft,
+              modelSelection: { ...selection, ...(options ? { options } : {}) },
+            });
+          },
+        }
+      : null;
+  const effort = describeComposerEffort(traits, "label", "sm", messages);
   const first = entries.find(
-    (entry) => isProviderInstancePickerReady(entry) && entry.models.length > 0,
+    (entry) =>
+      isProviderInstancePickerReady(entry) &&
+      modelOptions.get(entry.instanceId)?.some((model) => !model.isUnavailable),
   );
   const activeInstanceId = draft?.modelSelection?.instanceId ?? first?.instanceId;
+  const editing = props.profiles.some((profile) => profile.id === draft?.id);
+  const canSave = permitted && !saving && !!draft?.name.trim() && modelAvailable;
   const write = async (change: NonNullable<ServerSettingsPatch["updateDelegationProfile"]>) => {
+    if (!permitted || saving) return;
     setSaving(true);
     const result = await update({
       environmentId: props.environmentId,
       input: { patch: { updateDelegationProfile: change } },
-    }).finally(() => {
-      setSaving(false);
     });
-    if (result._tag === "Success") setDraft(null);
+    setSaving(false);
+    if (result._tag === "Success") {
+      setDraft(null);
+      setRemoving(null);
+      if (change.type === "save") setExpanded(true);
+    }
   };
+  const finalFocus = () => (openerRef.current?.isConnected ? openerRef.current : addRef.current);
   return (
     <>
-      <SettingsRow
-        id="delegation-profiles"
-        title={gt("Agent profiles")}
-        description={props.label}
-        control={
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!permitted || saving || draft !== null}
-            onClick={() => setDraft({ id: randomUUID(), name: "", modelSelection: null })}
-          >
-            {gt("Add agent profile")}
-          </Button>
-        }
-      />
-      {profiles.map((profile) => (
-        <SettingsRow
-          key={profile.id}
-          title={profile.name}
-          description={[
-            providers.find((provider) => provider.instanceId === profile.modelSelection.instanceId)
-              ?.displayName ?? profile.modelSelection.instanceId,
-            profile.modelSelection.model,
-            ...(profile.modelSelection.options?.map((option) => option.value) ?? []),
-          ].join(" · ")}
-          control={
-            <div className="flex gap-2">
+      <Collapsible open={expanded} onOpenChange={setExpanded}>
+        <SettingsSection
+          id="delegation-profiles"
+          variant="plain"
+          title={
+            <CollapsibleTrigger className="group flex min-h-11 items-center gap-2 rounded-lg text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+              {gt("Agent profiles")}
+              <span className="text-sm font-normal text-muted-foreground">
+                {props.profiles.length}
+              </span>
+              <ChevronDownIcon
+                aria-hidden
+                strokeWidth="1.5"
+                className="size-[18px] shrink-0 text-muted-foreground group-data-panel-open:rotate-180"
+              />
+            </CollapsibleTrigger>
+          }
+          headerAction={
+            <div className="flex min-h-11 items-center">
               <Button
+                ref={addRef}
                 size="sm"
-                variant="ghost"
+                variant="outline"
                 disabled={!permitted || saving}
-                onClick={() => setDraft(profile)}
+                onClick={(event) => {
+                  openerRef.current = event.currentTarget;
+                  setDraft({ id: randomUUID(), name: "", modelSelection: null });
+                }}
               >
-                {gt("Edit")}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={!permitted || saving}
-                onClick={() => void write({ type: "remove", id: profile.id })}
-              >
-                {gt("Delete")}
+                {gt("Add agent profile")}
               </Button>
             </div>
           }
-        />
-      ))}
-      {draft === null ? null : (
-        <form
-          className="flex flex-wrap items-center gap-2 p-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (
-              !permitted ||
-              saving ||
-              !draft.name.trim() ||
-              draft.modelSelection === null ||
-              model === undefined
-            )
-              return;
-            const profile = {
-              id: draft.id,
-              name: draft.name.trim(),
-              modelSelection: draft.modelSelection,
-            };
-            void write({ type: "save", profile });
-          }}
         >
-          <Input
-            size="sm"
-            aria-label={gt("Agent profile name")}
-            placeholder={gt("Agent profile name")}
-            value={draft.name}
-            maxLength={80}
-            disabled={saving}
-            onChange={(event) => setDraft({ ...draft, name: event.target.value })}
-          />
-          {activeInstanceId === undefined ? null : (
-            <ProviderModelPicker
-              environmentId={props.environmentId}
-              activeInstanceId={activeInstanceId}
-              model={draft.modelSelection?.model ?? ""}
-              {...(draft.modelSelection === null ? { triggerLabel: gt("Choose model") } : {})}
-              lockedProvider={null}
-              instanceEntries={entries}
-              modelOptionsByInstance={modelOptions}
-              disabled={saving}
-              onInstanceModelChange={(instanceId, model) =>
-                setDraft({ ...draft, modelSelection: { instanceId, model } })
-              }
-            />
+          <CollapsiblePanel animate={false}>
+            {props.profiles.length === 0 ? (
+              <p className="px-3 py-4 text-sm text-muted-foreground sm:px-4">
+                {gt("No agent profiles yet.")}
+              </p>
+            ) : (
+              <ul className="grid gap-4 px-3 py-4 sm:px-4">
+                {props.profiles.map((profile) => (
+                  <li key={profile.id} className="group flex min-w-0 items-center gap-4">
+                    <div className="grid min-w-0 flex-1 gap-1">
+                      <h3 className="wrap-anywhere text-sm font-medium">{profile.name}</h3>
+                      <p className="wrap-anywhere text-xs text-muted-foreground">
+                        {[
+                          entries.find(
+                            (provider) => provider.instanceId === profile.modelSelection.instanceId,
+                          )?.displayName ?? profile.modelSelection.instanceId,
+                          profile.modelSelection.model,
+                          ...(profile.modelSelection.options?.map((option) => option.value) ?? []),
+                        ].join(" · ")}
+                      </p>
+                    </div>
+                    <div className="shrink-0 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 pointer-coarse:opacity-100 has-[[data-popup-open]]:opacity-100">
+                      <Menu>
+                        <MenuTrigger
+                          render={
+                            <Button
+                              size="icon-sm"
+                              variant="ghost-muted"
+                              disabled={!permitted || saving}
+                              aria-label={gt("Actions for {name}", { name: profile.name })}
+                            />
+                          }
+                          onClick={(event) => {
+                            openerRef.current = event.currentTarget;
+                          }}
+                        >
+                          <MoreVerticalIcon aria-hidden strokeWidth="1.5" className="size-[18px]" />
+                        </MenuTrigger>
+                        <MenuPopup align="end">
+                          <MenuItem onClick={() => setDraft(profile)}>{gt("Edit")}</MenuItem>
+                          <MenuItem variant="destructive" onClick={() => setRemoving(profile)}>
+                            {gt("Delete")}
+                          </MenuItem>
+                        </MenuPopup>
+                      </Menu>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CollapsiblePanel>
+        </SettingsSection>
+      </Collapsible>
+      <Dialog
+        open={draft !== null}
+        onOpenChange={(open) => {
+          if (!open && !saving) setDraft(null);
+        }}
+      >
+        <DialogPopup initialFocus={nameRef} finalFocus={finalFocus}>
+          <DialogHeader>
+            <DialogTitle>
+              {editing ? gt("Edit agent profile") : gt("Add agent profile")}
+            </DialogTitle>
+            <DialogDescription>
+              {gt("Saved on {environment}", { environment: props.label })}
+            </DialogDescription>
+          </DialogHeader>
+          {draft === null ? null : (
+            <DialogPanel>
+              <form
+                id={formId}
+                className="grid gap-6"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!canSave || draft.modelSelection === null) return;
+                  void write({
+                    type: "save",
+                    profile: {
+                      id: draft.id,
+                      name: draft.name.trim(),
+                      modelSelection: {
+                        instanceId: draft.modelSelection.instanceId,
+                        model: draft.modelSelection.model,
+                        ...(selectedOptions?.length ? { options: selectedOptions } : {}),
+                      },
+                    },
+                  });
+                }}
+              >
+                <div className="grid gap-2">
+                  <Label htmlFor={formId + "-name"}>{gt("Agent profile name")}</Label>
+                  <Input
+                    ref={nameRef}
+                    id={formId + "-name"}
+                    value={draft.name}
+                    maxLength={80}
+                    autoComplete="off"
+                    disabled={saving || !permitted}
+                    onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+                  />
+                </div>
+                <div className="grid gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label render={<span />}>{gt("Provider and model")}</Label>
+                    {draft.modelSelection?.options?.length ? (
+                      <Button
+                        size="xs"
+                        variant="ghost-muted"
+                        disabled={saving || !permitted}
+                        onClick={() => {
+                          if (!draft.modelSelection) return;
+                          const { instanceId, model } = draft.modelSelection;
+                          setDraft({ ...draft, modelSelection: { instanceId, model } });
+                        }}
+                      >
+                        {gt("Use model defaults")}
+                      </Button>
+                    ) : null}
+                  </div>
+                  {activeInstanceId === undefined ? (
+                    <p className="text-sm text-muted-foreground">
+                      {gt("No available models. Set up a provider first.")}
+                    </p>
+                  ) : (
+                    <ProviderModelPicker
+                      environmentId={props.environmentId}
+                      activeInstanceId={activeInstanceId}
+                      model={draft.modelSelection?.model ?? ""}
+                      {...(draft.modelSelection === null
+                        ? { triggerLabel: gt("Choose model") }
+                        : {})}
+                      triggerAriaLabel={gt("Provider and model")}
+                      triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME + " w-full sm:max-w-none"}
+                      lockedProvider={null}
+                      instanceEntries={entries}
+                      modelOptionsByInstance={modelOptions}
+                      isComposerOwned={false}
+                      triggerSuffix={effort.suffix}
+                      triggerDetail={effort.detail}
+                      effortColumn={<ComposerEffortColumn traits={traits} />}
+                      footer={<ComposerPickerFooter traits={traits} />}
+                      disabled={saving || !permitted}
+                      onInstanceModelChange={(instanceId, model) =>
+                        setDraft({
+                          ...draft,
+                          modelSelection:
+                            draft.modelSelection?.instanceId === instanceId &&
+                            draft.modelSelection.model === model
+                              ? draft.modelSelection
+                              : { instanceId, model },
+                        })
+                      }
+                    />
+                  )}
+                  {draft.modelSelection !== null && !modelAvailable ? (
+                    <p role="alert" className="text-sm text-destructive">
+                      {gt("This model is unavailable. Choose another model.")}
+                    </p>
+                  ) : null}
+                  {first === undefined ? (
+                    <Link
+                      to="/settings/providers"
+                      search={{ machine: props.environmentId }}
+                      className="w-fit text-sm underline"
+                    >
+                      {gt("Manage providers")}
+                    </Link>
+                  ) : null}
+                </div>
+              </form>
+            </DialogPanel>
           )}
-          {reasoning === undefined || draft.modelSelection === null ? null : (
-            <Select
-              value={typeof value === "string" ? `effort:${value}` : "default"}
-              onValueChange={(next) => {
-                if (typeof next !== "string" || draft.modelSelection === null) return;
-                const { instanceId, model } = draft.modelSelection;
-                setDraft({
-                  ...draft,
-                  modelSelection: {
-                    instanceId,
-                    model,
-                    ...(next === "default"
-                      ? {}
-                      : {
-                          options: [{ id: reasoning.id, value: next.slice("effort:".length) }],
-                        }),
-                  },
-                });
+          <DialogFooter variant="bare">
+            <Button variant="outline" disabled={saving} onClick={() => setDraft(null)}>
+              {gt("Cancel")}
+            </Button>
+            <Button type="submit" form={formId} disabled={!canSave}>
+              {saving ? <Spinner /> : null}
+              {saving ? gt("Saving…") : editing ? gt("Save changes") : gt("Add agent profile")}
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
+      <AlertDialog
+        open={removing !== null}
+        onOpenChange={(open) => {
+          if (!open && !saving) setRemoving(null);
+        }}
+      >
+        <AlertDialogPopup finalFocus={finalFocus}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{gt("Delete agent profile?")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {gt("Delete {name}? Existing delegated tasks will keep running.", {
+                name: removing?.name ?? "",
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose render={<Button variant="outline" disabled={saving} />}>
+              {gt("Cancel")}
+            </AlertDialogClose>
+            <Button
+              variant="destructive"
+              disabled={saving || !permitted}
+              onClick={() => {
+                if (removing) void write({ type: "remove", id: removing.id });
               }}
             >
-              <SelectTrigger size="sm" aria-label={gt("Reasoning effort")}>
-                <SelectValue>
-                  {reasoning.options.find((option) => option.id === value)?.label ?? gt("Default")}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="default">{gt("Default")}</SelectItem>
-                {reasoning.options.map((option) => (
-                  <SelectItem key={option.id} value={`effort:${option.id}`}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          )}
-          <Button
-            type="submit"
-            size="sm"
-            disabled={saving || !permitted || !draft.name.trim() || model === undefined}
-          >
-            {gt("Save")}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            disabled={saving}
-            onClick={() => setDraft(null)}
-          >
-            {gt("Cancel")}
-          </Button>
-        </form>
-      )}
+              {saving ? <Spinner /> : null}
+              {gt("Delete")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
     </>
   );
 }

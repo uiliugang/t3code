@@ -29,6 +29,7 @@ export type SettingsPath =
   | "/settings/diffs"
   | "/settings/keybindings"
   | "/settings/providers"
+  | "/settings/agents"
   | "/settings/skills"
   | "/settings/threads"
   | "/settings/browser"
@@ -104,6 +105,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/diffs": msg("Diffs & pull requests"),
   "/settings/keybindings": msg("Keybindings"),
   "/settings/providers": msg("Providers"),
+  "/settings/agents": msg("Agent profiles"),
   "/settings/skills": "Skills",
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
@@ -154,6 +156,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     heading: msg("Agents"),
     paths: [
       "/settings/providers",
+      "/settings/agents",
       "/settings/skills",
       "/settings/threads",
       "/settings/browser",
@@ -931,7 +934,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "side-thread-open-target",
-    title: msg("Open subagents and side chats in"),
+    title: msg("Open automatic subagents and side chats in"),
     to: "/settings/chat",
     searchTerms: [
       msg(
@@ -942,9 +945,9 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "delegation-profiles",
     title: msg("Agent profiles"),
-    to: "/settings/chat",
+    to: "/settings/agents",
     searchTerms: [msg("delegate queued messages to another agent")],
-    scope: "environment-defaults",
+    scope: "environment",
   },
   {
     id: "provider-update-checks",
@@ -1666,6 +1669,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/diffs": null,
   "/settings/keybindings": null,
   "/settings/providers": null,
+  "/settings/agents": "environment",
   "/settings/skills": "environment",
   "/settings/threads": null,
   "/settings/browser": null,
@@ -1689,6 +1693,7 @@ const RENAMED_SETTINGS_PATHS: Readonly<Record<string, SettingsPath>> = {
   "/settings/beta": "/settings/labs",
 };
 const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
+  "/settings/chat",
   "/settings/general",
   "/settings/appearance",
   "/settings/source-control",
