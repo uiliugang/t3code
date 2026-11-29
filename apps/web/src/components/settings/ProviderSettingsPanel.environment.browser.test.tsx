@@ -499,8 +499,24 @@ describe("EnvironmentProviderSettings routing", () => {
 describe("EnvironmentProviderSettings provider list", () => {
   it("selects a provider when its row is clicked near the edge", async () => {
     await setup();
-    await setProviders([provider()]);
+    const snapshot = provider();
+    await setProviders([
+      {
+        ...snapshot,
+        usageLimits: {
+          checkedAt: snapshot.checkedAt,
+          windows: [{ id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 32 }],
+        },
+      },
+    ]);
     await using _screen = await render(panel());
+    const codexUsage = page.getByRole("button", { name: "Codex: 68% weekly remaining" });
+    await expect.element(codexUsage).toBeVisible();
+    await userEvent.click(codexUsage);
+    await expect
+      .element(page.getByText("Codex: 68% weekly remaining", { exact: true }))
+      .toBeVisible();
+    await userEvent.keyboard("{Escape}");
     const select = page.getByRole("button", { name: "Select Claude" });
     await expect.element(select).toHaveAttribute("aria-pressed", "false");
     const row = page.elementLocator(select.element().closest('[data-slot="settings-row"]')!);
@@ -508,6 +524,10 @@ describe("EnvironmentProviderSettings provider list", () => {
     await userEvent.click(row, { position: { x: 3, y: 3 } });
 
     await expect.element(select).toHaveAttribute("aria-pressed", "true");
+    await expect.element(codexUsage).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "Claude: weekly usage unavailable" }))
+      .toBeVisible();
   });
 });
 

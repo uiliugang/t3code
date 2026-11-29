@@ -67,6 +67,8 @@ import {
 } from "./ProviderSettingsForm";
 import { ProviderModelsSection } from "./ProviderModelsSection";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { ProviderWeeklyUsageBadge } from "../chat/ProviderWeeklyUsage";
+import { providerWeeklyRemaining } from "../chat/ProviderWeeklyUsage.logic";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
@@ -1430,7 +1432,19 @@ export function ProviderInstanceCard({
 
   return (
     <>
-      <SettingsSection title={displayName} icon={titleIconNode} headerAction={editorHeaderAction}>
+      <SettingsSection
+        title={displayName}
+        icon={titleIconNode}
+        titleAction={
+          <div className="ms-2 shrink-0">
+            <ProviderWeeklyUsageBadge
+              displayName={displayName}
+              remaining={providerWeeklyRemaining(liveProvider?.usageLimits)}
+            />
+          </div>
+        }
+        headerAction={editorHeaderAction}
+      >
         <SettingsRow title={t("Status")} status={statusContent} />
         <SettingsRow
           title={t("Display name")}

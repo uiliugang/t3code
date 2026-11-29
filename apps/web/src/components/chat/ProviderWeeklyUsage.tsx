@@ -34,6 +34,51 @@ function UsageRing({ remaining }: { remaining: number | null }) {
   );
 }
 
+export function ProviderWeeklyUsageBadge({
+  displayName,
+  remaining,
+  showProviderName = false,
+}: {
+  displayName: string;
+  remaining: number | null;
+  showProviderName?: boolean;
+}) {
+  const t = useUiTranslation();
+  const label =
+    remaining === null
+      ? t("{provider}: weekly usage unavailable", { provider: displayName })
+      : t("{provider}: {percent}% weekly remaining", {
+          provider: displayName,
+          percent: remaining,
+        });
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            aria-label={label}
+            className="flex min-h-7 min-w-0 cursor-pointer items-center gap-1 rounded-full bg-foreground/[0.11] px-2.5 text-xs outline-none hover:bg-foreground/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11"
+          />
+        }
+      >
+        <span className="text-primary">
+          <UsageRing remaining={remaining} />
+        </span>
+        {showProviderName ? (
+          <span className="min-w-0 truncate text-muted-foreground">{displayName}</span>
+        ) : null}
+        <span className="shrink-0 font-semibold tabular-nums text-foreground">
+          {remaining === null ? t("Unknown") : `${remaining}%`}
+        </span>
+      </PopoverTrigger>
+      <PopoverPopup side="bottom" align="end" tooltipStyle {...composerFloatingLayerProps}>
+        {label}
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
 export function ProviderWeeklyUsage({
   providers,
 }: {
@@ -45,39 +90,14 @@ export function ProviderWeeklyUsage({
 
   return (
     <div role="group" aria-label={t("Weekly remaining")} className="flex min-w-0 items-center">
-      {items.map((item) => {
-        const label =
-          item.remaining === null
-            ? t("{provider}: weekly usage unavailable", { provider: item.displayName })
-            : t("{provider}: {percent}% weekly remaining", {
-                provider: item.displayName,
-                percent: item.remaining,
-              });
-        return (
-          <Popover key={item.instanceId}>
-            <PopoverTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label={label}
-                  className="flex min-h-7 min-w-0 cursor-pointer items-center gap-1 rounded-full bg-foreground/[0.11] px-2.5 text-xs outline-none hover:bg-foreground/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11"
-                />
-              }
-            >
-              <span className="text-primary">
-                <UsageRing remaining={item.remaining} />
-              </span>
-              <span className="min-w-0 truncate text-muted-foreground">{item.displayName}</span>
-              <span className="shrink-0 font-semibold tabular-nums text-foreground">
-                {item.remaining === null ? t("Unknown") : `${item.remaining}%`}
-              </span>
-            </PopoverTrigger>
-            <PopoverPopup side="bottom" align="end" tooltipStyle {...composerFloatingLayerProps}>
-              {label}
-            </PopoverPopup>
-          </Popover>
-        );
-      })}
+      {items.map((item) => (
+        <ProviderWeeklyUsageBadge
+          key={item.instanceId}
+          displayName={item.displayName}
+          remaining={item.remaining}
+          showProviderName
+        />
+      ))}
     </div>
   );
 }

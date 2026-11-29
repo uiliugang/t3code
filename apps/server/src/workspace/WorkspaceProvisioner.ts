@@ -151,6 +151,38 @@ export const layer = Layer.effect(
       VALUES (${state.threadId}, ${payload})
       ON CONFLICT(thread_id) DO UPDATE SET payload_json = excluded.payload_json`;
     });
+    const allocateDirectoryNames = Effect.fn("WorkspaceProvisioner.allocateDirectoryNames")(
+      function* (directory: string, names: ReadonlyArray<string>) {
+        yield* fs.makeDirectory(directory, { recursive: true });
+        // Probe on the destination volume so its filename equivalence rules decide collisions.
+        const probe = yield* fs.makeTempDirectoryScoped({
+          directory,
+          prefix: ".t3-workspace-names-",
+        });
+        for (const name of names) {
+          yield* fs.writeFileString(path.join(probe, name), "", { flag: "wx" }).pipe(
+            Effect.catchIf(
+              (error) => error.reason._tag === "AlreadyExists",
+              () => Effect.void,
+            ),
+          );
+        }
+        const allocated = [];
+        for (const name of names) {
+          let candidate = name;
+          if ((yield* fs.readFileString(path.join(probe, name))).length > 0) {
+            let suffix = 2;
+            do {
+              candidate = `${name}-${suffix++}`;
+            } while (yield* fs.exists(path.join(probe, candidate)));
+          }
+          yield* fs.writeFileString(path.join(probe, candidate), "allocated");
+          allocated.push(candidate);
+        }
+        return allocated;
+      },
+      Effect.scoped,
+    );
 
     return WorkspaceProvisioner.of({
       prepare: Effect.fn("WorkspaceProvisioner.prepare")(
@@ -424,14 +456,16 @@ export const layer = Layer.effect(
                     ? input.generatedBranchName
                     : undefined;
                 const resources = [];
+                const directoryNames = isolated
+                  ? yield* allocateDirectoryNames(
+                      worktreesDirectory,
+                      resolved.resources.map((source) => source.name),
+                    )
+                  : [];
                 for (const [index, source] of resolved.resources.entries()) {
                   const binding = resolved.bindings.find((item) => item.resourceId === source.id)!;
                   const targetPath = isolated
-                    ? path.join(
-                        worktreesDirectory,
-                        `workspace-${token}`,
-                        `${index + 1}-${source.name}`,
-                      )
+                    ? path.join(worktreesDirectory, `workspace-${token}`, directoryNames[index]!)
                     : source.checkoutRoot;
                   const carryCheckoutRoot = carryChanges
                     ? carryCheckoutByRootId.get(binding.rootId)

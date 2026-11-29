@@ -17,6 +17,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
@@ -184,6 +185,7 @@ it.live.each([
         }
         if (!async) yield* Deferred.succeed(completion, { exitCode: 0, durationMs: 1 });
         const prepared = yield* Fiber.join(preparing);
+        assert.equal(path.basename(prepared.workspace.resources[0]!.checkoutRoot), "source");
         assert.equal(yield* Deferred.isDone(completion), !async);
         assert.deepEqual(yield* Ref.get(baselines), [!async]);
         const snapshot = yield* tracker.get(threadId);
@@ -432,6 +434,10 @@ it.live(
           },
         });
         assert.equal(workspace.sourceProjectVersion, 1);
+        assert.deepEqual(
+          workspace.resources.map((resource) => path.basename(resource.checkoutRoot)),
+          ["frontend", "backend"],
+        );
         assert.deepEqual(yield* Ref.get(checkoutModes), [true, true]);
         assert.lengthOf(workspace.resources, 2);
         assert.deepEqual(
@@ -859,13 +865,139 @@ it.live(
         const blocked = yield* provisioner.prepare(delegatedInput).pipe(Effect.flip);
         assert.include(blocked.message, "must start from main or master");
         yield* Ref.set(strictChild, false);
+        const [savedPreparation] = yield* sql<{
+          payload_json: string;
+        }>`SELECT payload_json FROM workspace_preparations WHERE thread_id = ${delegatedInput.threadId}`;
+        const preparationJson = Schema.fromJsonString(WorkspaceProvisioner.Preparation);
+        const pending = yield* Schema.decodeEffect(preparationJson)(savedPreparation!.payload_json);
+        const legacyPayload = yield* Schema.encodeEffect(preparationJson)({
+          ...pending,
+          resources: pending.resources.map((resource, index) => ({
+            ...resource,
+            path: path.join(path.dirname(resource.path), `${index + 1}-${resource.source.name}`),
+          })),
+        });
+        yield* sql`UPDATE workspace_preparations SET payload_json = ${legacyPayload} WHERE thread_id = ${delegatedInput.threadId}`;
         const delegated = yield* provisioner.prepare(delegatedInput);
         yield* delegated.completion;
+        assert.deepEqual(
+          delegated.workspace.resources.map((resource) => path.basename(resource.checkoutRoot)),
+          ["1-frontend", "2-backend"],
+        );
         const checkout = delegated.workspace.resources[0]!.checkoutRoot;
         assert.equal(
           (yield* git.resolveCommit({ cwd: checkout, revision: "HEAD" })).commitSha,
           commitSha,
         );
+        yield* fs.writeFileString(path.join(checkout, "legacy.txt"), "keep legacy work");
+        const resumed = yield* provisioner.prepare(delegatedInput);
+        assert.equal(resumed.workspace.resources[0]!.checkoutRoot, checkout);
+        assert.equal(
+          yield* fs.readFileString(path.join(checkout, "legacy.txt")),
+          "keep legacy work",
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live.each([
+  {
+    kind: "ASCII",
+    names: ["repo", "repo", "repo-2", "REPO"],
+    equivalentName: "REPO",
+    distinctNames: ["repo", "repo-3", "repo-2", "REPO"],
+    collidingNames: ["repo", "repo-3", "repo-2", "REPO-4"],
+  },
+  {
+    kind: "Greek sigma",
+    names: ["Σ", "ς", "ς-2"],
+    equivalentName: "ς",
+    distinctNames: ["Σ", "ς", "ς-2"],
+    collidingNames: ["Σ", "ς-3", "ς-2"],
+  },
+  {
+    kind: "multi-character Unicode",
+    names: ["ß", "ss", "ss-2"],
+    equivalentName: "ss",
+    distinctNames: ["ß", "ss", "ss-2"],
+    collidingNames: ["ß", "ss-3", "ss-2"],
+  },
+])(
+  "keeps $kind repository names distinct without consuming another repository's name",
+  ({ names, equivalentName, distinctNames, collidingNames }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const temp = yield* fs.makeTempDirectoryScoped({ prefix: "workspace-names-" });
+      const roots: Array<ProjectWorkspaceRoot> = [];
+      for (const [index, name] of names.entries()) {
+        const cwd = path.join(temp, String(index), name);
+        yield* fs.makeDirectory(cwd, { recursive: true });
+        yield* git.execute({ operation: "test", cwd, args: ["init", "-b", "main"] });
+        yield* fs.writeFileString(path.join(cwd, "file.txt"), String(index));
+        yield* git.execute({ operation: "test", cwd, args: ["add", "."] });
+        yield* git.execute({
+          operation: "test",
+          cwd,
+          args: [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "initial",
+          ],
+        });
+        roots.push({
+          id: WorkspaceRootId.make(`root-${index}`),
+          alias: `root-${index}`,
+          sourcePath: cwd,
+          description: "",
+          accessIntent: "write",
+          defaultSelected: true,
+        });
+      }
+      const expectedNames = (yield* fs.exists(path.join(temp, "0", equivalentName)))
+        ? collidingNames
+        : distinctNames;
+      const layer = WorkspaceProvisioner.layer.pipe(
+        Layer.provide(Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({})),
+        Layer.provide(
+          Layer.mock(CheckpointStore.CheckpointStore)({
+            captureCheckpoint: () => Effect.succeed(null),
+          }),
+        ),
+        Layer.provide(ServerConfig.layerTest(temp, path.join(temp, "state"))),
+      );
+      yield* Effect.gen(function* () {
+        const provisioner = yield* WorkspaceProvisioner.WorkspaceProvisioner;
+        const { workspace, completion } = yield* provisioner.prepare({
+          threadId: ThreadId.make("repository-names"),
+          projectId: ProjectId.make("repository-names"),
+          config: { version: 1, primaryRootId: roots[0]!.id, roots },
+          strategy: { type: "worktree", baseRef: "main", startFromOrigin: false },
+        });
+        yield* completion;
+        assert.deepEqual(
+          workspace.resources.map((resource) => path.basename(resource.checkoutRoot)),
+          expectedNames,
+        );
+        assert.deepEqual(
+          workspace.bindings.map((binding) => binding.rootId),
+          roots.map((root) => root.id),
+        );
+        for (const [index, resource] of workspace.resources.entries()) {
+          assert.equal(
+            yield* fs.readFileString(path.join(resource.checkoutRoot, "file.txt")),
+            String(index),
+          );
+        }
+        const workspaceDirectory = path.dirname(workspace.resources[0]!.checkoutRoot);
+        assert.deepEqual(yield* fs.readDirectory(path.dirname(workspaceDirectory)), [
+          path.basename(workspaceDirectory),
+        ]);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
