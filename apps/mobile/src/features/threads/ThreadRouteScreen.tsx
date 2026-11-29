@@ -29,7 +29,6 @@ import { useGT, useMessages } from "gt-react-native";
 import * as Option from "effect/Option";
 import {
   AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
   DEFAULT_SERVER_SETTINGS,
@@ -97,11 +96,6 @@ import { GitOverviewSheet } from "./git/GitOverviewSheet";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectedThreadGitActions } from "../../state/use-selected-thread-git-actions";
 import { useSelectedThreadGitState } from "../../state/use-selected-thread-git-state";
-import { hasLiveHumanAction } from "@t3tools/client-runtime/state/human-action-inbox";
-import {
-  useLiveMobileHumanAction,
-  type MobileHumanActionTarget,
-} from "../../state/human-action-inbox";
 import { useSelectedThreadRequests } from "../../state/use-selected-thread-requests";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
 import { useThreadComposerState } from "../../state/use-thread-composer-state";
@@ -187,7 +181,6 @@ type ThreadRouteScreenRouteProps = StaticScreenProps<{
   readonly draft?: NewTaskDraftRouteParams;
   readonly inspector?: ThreadInspectorTarget;
   readonly prompt?: string | string[];
-  readonly pendingHumanAction?: MobileHumanActionTarget & { readonly activation: string };
 }>;
 
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
@@ -197,7 +190,6 @@ interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
 }
 
 function ThreadUnavailableScreen(props: {
-  readonly detail?: string;
   readonly actionLabel: string;
   readonly onAction: () => void;
 }) {
@@ -216,9 +208,7 @@ function ThreadUnavailableScreen(props: {
       >
         <EmptyState
           title={gt("Thread unavailable")}
-          detail={
-            props.detail ?? gt("This thread is not available in the current mobile snapshot.")
-          }
+          detail={gt("This thread is not available in the current mobile snapshot.")}
           actionLabel={props.actionLabel}
           onAction={props.onAction}
         />
@@ -349,16 +339,6 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     return withInspectorHeader(<OpeningThreadLoadingScreen />);
   }
 
-  if (params.pendingHumanAction) {
-    return withInspectorHeader(
-      <ThreadUnavailableScreen
-        detail={t("This request is no longer available.")}
-        actionLabel={t("Back")}
-        onAction={() => navigation.goBack()}
-      />,
-    );
-  }
-
   if (
     routeName === "Thread" &&
     !props.inspectorPresentation &&
@@ -425,58 +405,7 @@ function ThreadRouteContent(
   const composer = useThreadComposerState({ startSideChat });
   const gitState = useSelectedThreadGitState();
   const gitActions = useSelectedThreadGitActions();
-  const requestedAction = props.route.params?.pendingHumanAction;
-  const [ignoredAction, setIgnoredAction] = useState<string | null>(null);
-  const canReadThread = useEnvironmentScope(
-    selectedThread?.environmentId ?? null,
-    AuthOrchestrationReadScope,
-  );
-  const requestedInboxTarget =
-    requestedAction &&
-    ignoredAction !== requestedAction.activation &&
-    requestedAction.environmentId === selectedThread?.environmentId &&
-    requestedAction.threadId === selectedThread.id
-      ? requestedAction
-      : null;
-  const authorizedTarget = canReadThread && canOperateThread ? requestedInboxTarget : null;
-  const inboxStatus = useLiveMobileHumanAction(authorizedTarget);
-  const liveTarget =
-    authorizedTarget !== null &&
-    inboxStatus === "ready" &&
-    selectedThreadDetailState.status === "live" &&
-    selectedThreadDetail !== null &&
-    hasLiveHumanAction(selectedThreadDetail, authorizedTarget)
-      ? authorizedTarget
-      : null;
-  const [failedInboxHistory, setFailedInboxHistory] = useState<string | null>(null);
-  const shouldLoadInboxHistory =
-    (selectedThreadDetailState.history.hasMoreHistory ||
-      selectedThreadDetailState.history.loading) &&
-    authorizedTarget !== null &&
-    inboxStatus === "ready" &&
-    selectedThreadDetailState.status === "live" &&
-    selectedThreadDetail !== null &&
-    liveTarget === null &&
-    failedInboxHistory !== authorizedTarget.activation;
-  const requests = useSelectedThreadRequests(
-    requestedInboxTarget === null ? undefined : liveTarget,
-  );
-  const targetShown =
-    liveTarget?.kind === "approval"
-      ? requests.activePendingApproval !== null
-      : requests.activePendingUserInput !== null;
-  const inboxTargetNotice =
-    requestedInboxTarget !== null && !targetShown
-      ? {
-          message:
-            shouldLoadInboxHistory ||
-            inboxStatus === "checking" ||
-            (inboxStatus === "ready" && selectedThreadDetailState.status !== "live")
-              ? t("Checking…")
-              : t("This request is no longer available."),
-          onContinue: () => setIgnoredAction(requestedInboxTarget.activation),
-        }
-      : null;
+  const requests = useSelectedThreadRequests();
   useThreadStatusAnnouncements({
     threadKey:
       selectedThread === null || isProviderNativeSubagentThread(selectedThread.source)
@@ -516,47 +445,6 @@ function ThreadRouteContent(
     label: t("load earlier thread history"),
     reportFailure: false,
   });
-  const inboxHistory = shouldLoadInboxHistory ? authorizedTarget : null;
-  const inboxHistoryActivation = inboxHistory?.activation;
-  const inboxHistoryItem = inboxHistory?.targetItemId;
-  const inboxHistoryEnvironment = inboxHistory?.environmentId;
-  const inboxHistoryThread = inboxHistory?.threadId;
-  const inboxHistoryLoading = selectedThreadDetailState.history.loading;
-  const inboxHasOlderHistory = selectedThreadDetailState.history.hasMoreHistory;
-  const startedInboxHistory = useRef<string | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pages the exact live request's source card into the thread window
-  useEffect(() => {
-    if (
-      !inboxHistoryActivation ||
-      !inboxHistoryItem ||
-      !inboxHistoryEnvironment ||
-      !inboxHistoryThread ||
-      inboxHistoryLoading ||
-      !inboxHasOlderHistory ||
-      startedInboxHistory.current === inboxHistoryActivation
-    )
-      return;
-    startedInboxHistory.current = inboxHistoryActivation;
-    void loadEarlierHistory({
-      environmentId: inboxHistoryEnvironment,
-      input: { threadId: inboxHistoryThread, throughEntryId: inboxHistoryItem },
-    }).then((result) => {
-      if (startedInboxHistory.current !== inboxHistoryActivation) return;
-      if (result._tag === "Success" && result.value._tag === "busy") {
-        startedInboxHistory.current = null;
-        return;
-      }
-      setFailedInboxHistory(inboxHistoryActivation);
-    });
-  }, [
-    inboxHasOlderHistory,
-    inboxHistoryActivation,
-    inboxHistoryEnvironment,
-    inboxHistoryItem,
-    inboxHistoryLoading,
-    inboxHistoryThread,
-    loadEarlierHistory,
-  ]);
   const historyControls = (() => {
     const history = selectedThreadDetailState.history;
     if (!selectedThread) {
@@ -1275,9 +1163,6 @@ function ThreadRouteContent(
               }
             : null
         }
-        inboxTargeted={requestedInboxTarget !== null}
-        inboxTargetNotice={inboxTargetNotice}
-        inboxQuestionActivation={liveTarget?.kind === "user_input" ? liveTarget.activation : null}
         activePendingApproval={requests.activePendingApproval}
         activePendingApprovals={requests.activePendingApprovals}
         respondingApprovalId={requests.respondingApprovalId}

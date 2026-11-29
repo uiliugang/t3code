@@ -1,5 +1,5 @@
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { isMeituanServiceEnabled } from "@t3tools/contracts";
+import { isMeituanServiceEnabled, type EnvironmentId } from "@t3tools/contracts";
 import {
   DndContext,
   PointerSensor,
@@ -20,11 +20,12 @@ import {
   ClipboardListIcon,
   SettingsIcon,
   EllipsisIcon,
-  InboxIcon,
+  ChevronDownIcon,
+  MonitorIcon,
   PinIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
-import { memo, useState } from "react";
+import { memo } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
@@ -35,7 +36,6 @@ import { serverEnvironment } from "../../state/server";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { issueEnvironment } from "../../state/issues";
 import { sourceControlEnvironment } from "../../state/sourceControl";
-import { SidebarHumanActionInbox } from "./SidebarHumanActionInbox";
 import { SidebarShortcut } from "./SidebarShortcut";
 import { useSidebarPreferences } from "./sidebarPreferences";
 import {
@@ -47,6 +47,8 @@ import {
   MenuGroup,
   MenuGroupLabel,
   MenuSeparator,
+  MenuRadioGroup,
+  MenuRadioItem,
 } from "../ui/menu";
 import { NavigationHistoryControls } from "../NavigationHistoryControls";
 import {
@@ -55,6 +57,7 @@ import {
   SidebarStageBackdrop,
   useEnvironmentStageLabel,
 } from "../SidebarStageBackdrop";
+import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import {
   SidebarFooter,
@@ -74,10 +77,10 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
-  workspace,
+  environmentFilter,
 }: {
   isElectron: boolean;
-  workspace: ReactNode;
+  environmentFilter: ReactNode;
 }) {
   const t = useUiTranslation();
   const stageLabel = useEnvironmentStageLabel();
@@ -109,7 +112,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
         </div>
         <div className="relative z-10 flex min-w-0 flex-1 items-center gap-2">
           <div className="[-webkit-app-region:no-drag] flex min-w-0 flex-1 items-center md:ml-[var(--workspace-titlebar-content-left)]">
-            {workspace}
+            {environmentFilter}
           </div>
           {pillLabel ? (
             <div className="ml-1 flex h-7 items-center">
@@ -127,6 +130,56 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
     </>
   );
 });
+
+export function SidebarEnvironmentPicker({
+  environments,
+  selectedId,
+  onSelect,
+}: {
+  environments: readonly { environmentId: EnvironmentId; label: string }[];
+  selectedId: EnvironmentId | null;
+  onSelect: (id: EnvironmentId | null) => void;
+}) {
+  const t = useUiTranslation();
+  const all = t("All environments");
+  const label =
+    environments.find((environment) => environment.environmentId === selectedId)?.label ?? all;
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={t("Filter by environment: {environment}", { environment: label })}
+            className="min-w-0 max-w-full justify-start"
+          >
+            <MonitorIcon />
+            <span className="min-w-0 truncate">{label}</span>
+            <ChevronDownIcon className="text-muted-foreground" />
+          </Button>
+        }
+      />
+      <MenuPopup align="start">
+        <MenuRadioGroup value={selectedId ?? ""}>
+          <MenuRadioItem value="" closeOnClick onClick={() => onSelect(null)}>
+            {all}
+          </MenuRadioItem>
+          {environments.map(({ environmentId, label }) => (
+            <MenuRadioItem
+              key={environmentId}
+              value={environmentId}
+              closeOnClick
+              onClick={() => onSelect(environmentId)}
+            >
+              <span className="block truncate">{label}</span>
+            </MenuRadioItem>
+          ))}
+        </MenuRadioGroup>
+      </MenuPopup>
+    </Menu>
+  );
+}
 
 export function SidebarBrandWidthProbe({
   onWidthChange,
@@ -158,7 +211,6 @@ export function SidebarBrandWidthProbe({
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const t = useUiTranslation();
   const [preferences, setPreferences] = useSidebarPreferences();
-  const [inboxOpen, setInboxOpen] = useState(false);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, {
@@ -255,19 +307,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       current: pathname === "/usage",
       onClick: handleUsageClick,
     },
-    {
-      id: "inbox",
-      icon: <InboxIcon />,
-      label: t("Waiting for me"),
-      onClick: () => setInboxOpen(true),
-    },
   ] as const;
   const pinnedShortcuts = preferences.shortcuts.flatMap(
     (id) => shortcuts.find((item) => item.id === id) ?? [],
   );
-  const shownShortcuts = preferences.shortcuts.includes("inbox")
-    ? pinnedShortcuts
-    : [...pinnedShortcuts, shortcuts[shortcuts.length - 1]!];
   const shortcutLabel = (id: string | number) =>
     shortcuts.find((item) => item.id === id)?.label ?? "";
   return (
@@ -317,20 +360,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             aria-label={t("Sidebar shortcuts")}
             className="min-w-0 flex-1 flex-row flex-wrap items-center"
           >
-            {shownShortcuts.map((item) =>
-              item.id === "inbox" ? (
-                <SidebarHumanActionInbox
-                  key={item.id}
-                  pinned={preferences.shortcuts.includes("inbox")}
-                  open={inboxOpen}
-                  onOpenChange={setInboxOpen}
-                />
-              ) : (
-                <SidebarShortcut key={item.id} {...item}>
-                  {item.icon}
-                </SidebarShortcut>
-              ),
-            )}
+            {pinnedShortcuts.map((item) => (
+              <SidebarShortcut key={item.id} {...item}>
+                {item.icon}
+              </SidebarShortcut>
+            ))}
           </SidebarMenu>
         </SortableContext>
       </DndContext>
@@ -389,18 +423,13 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   );
 });
 
-export const SidebarChromeFooter = memo(function SidebarChromeFooter({
-  children,
-}: {
-  children?: ReactNode;
-}) {
+export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
   return (
     <SidebarFooter>
       <SidebarProviderUpdatePill />
       <SidebarUpdateArchitectureWarning />
       <SidebarThreadUndoNotice />
       <SidebarUpdatePill />
-      {children}
     </SidebarFooter>
   );
 });

@@ -77,7 +77,6 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.skillsSubscribe
   | typeof WS_METHODS.providerAuthSubscribe
   | typeof WS_METHODS.providerInstallSubscribe
-  | typeof ORCHESTRATION_V2_WS_METHODS.subscribePendingHumanActions
   | typeof ORCHESTRATION_V2_WS_METHODS.subscribeShell
   | typeof ORCHESTRATION_V2_WS_METHODS.subscribeThread
   | typeof WS_METHODS.peerLinksSubscribeThread
@@ -315,7 +314,7 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
     input: EnvironmentRpcInput<TTag>,
     stream: Stream.Stream<EnvironmentRpcStreamValue<TTag>, EnvironmentRpcStreamFailure<TTag>>,
   ) => Stream.Stream<A, EnvironmentRpcStreamFailure<TTag>>,
-  options?: SubscriptionOptions<TTag> & { readonly retryValue?: A; readonly resetValue?: A },
+  options?: SubscriptionOptions<TTag> & { readonly retryValue?: A },
 ): Stream.Stream<
   A,
   EnvironmentRpcStreamFailure<TTag>,
@@ -338,8 +337,7 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
       return sessions.pipe(
         Stream.switchMap(
           Option.match({
-            onNone: () =>
-              options?.resetValue === undefined ? Stream.empty : Stream.succeed(options.resetValue),
+            onNone: () => Stream.empty,
             onSome: (session) => {
               const method = (
                 tag === WS_METHODS.subscribeServerConfig
@@ -484,9 +482,7 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                     }),
                   ),
                 );
-              return options?.resetValue === undefined
-                ? subscribeToSession()
-                : Stream.concat(Stream.succeed(options.resetValue), subscribeToSession());
+              return subscribeToSession();
             },
           }),
         ),
@@ -561,18 +557,6 @@ export function subscribe<TTag extends EnvironmentSubscriptionRpcTag>(
   EnvironmentSupervisor.EnvironmentSupervisor
 > {
   return subscribeDynamic(tag, () => Effect.succeed(input), options);
-}
-
-export function subscribeResetOnSession<TTag extends EnvironmentSubscriptionRpcTag>(
-  tag: TTag,
-  input: EnvironmentRpcInput<TTag>,
-) {
-  return subscribeDynamicMapped<TTag, EnvironmentRpcStreamValue<TTag> | null>(
-    tag,
-    () => Effect.succeed(input),
-    (_session, _input, stream) => stream,
-    { resetValue: null, retryValue: null },
-  );
 }
 
 const sessionCapabilities = (session: RpcSession) =>

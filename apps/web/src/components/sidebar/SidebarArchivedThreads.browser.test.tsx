@@ -1,5 +1,5 @@
 import "~/index.css";
-import { sidebarSpaceProjectKey } from "@t3tools/client-runtime/sidebar-spaces";
+import { scopedProjectKey } from "@t3tools/client-runtime/environment";
 import {
   EnvironmentId,
   ProjectId,
@@ -69,7 +69,7 @@ it("scopes archived threads to the Space and search, restores only the selected 
   });
   await using screen = await render(
     <SidebarArchivedThreads
-      projectKeys={new Set([sidebarSpaceProjectKey({ environmentId, projectId })])}
+      projectKeys={new Set([scopedProjectKey({ environmentId, projectId })])}
       query="release"
     />,
   );

@@ -1,5 +1,3 @@
-import { useSidebarSpaces } from "./sidebar/SidebarSpaces";
-import { sidebarSpaceCommands } from "./sidebar/sidebarSpaceSession";
 import { ProjectLabel } from "./ProjectLabel";
 import { useUiTranslation } from "../hooks/useUiTranslation";
 import { resolveDraftProjectSelection } from "./createWorkspace";
@@ -452,7 +450,6 @@ function OpenCommandPaletteDialog(props: {
   readonly initialContext: CommandPaletteReturnContext | undefined;
 }) {
   const t = useUiTranslation();
-  const sidebarSpaces = useSidebarSpaces();
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
@@ -637,11 +634,21 @@ function OpenCommandPaletteDialog(props: {
     defaultProjectRef,
     handleNewThread,
   });
+  const newThreadEnvironmentId =
+    props.openIntent?.kind === "new-thread-in" &&
+    currentView?.groups[0]?.value === NEW_THREAD_IN_GROUP
+      ? props.openIntent.environmentId
+      : undefined;
+  const selectionEnvironmentId = newThreadEnvironmentId ?? newThreadSelection?.environmentId;
   const projectPickerEntries = buildSidebarProjectPickerEntries({
     groups: pickableProjectGroups(projectGroups),
     preferredProjectRef: contextualProjectRef,
-    ...(newThreadSelection ? { selectionEnvironmentId: newThreadSelection.environmentId } : {}),
-  });
+    ...(selectionEnvironmentId === undefined ? {} : { selectionEnvironmentId }),
+  }).filter(
+    ({ targetProject }) =>
+      newThreadEnvironmentId === undefined ||
+      targetProject.environmentId === newThreadEnvironmentId,
+  );
   const pickerProjects = projectPickerEntries.map(({ group, targetProject }) => ({
     ...targetProject,
     displayName: group.displayName,
@@ -831,7 +838,13 @@ function OpenCommandPaletteDialog(props: {
   const currentProjectEnvironmentId =
     activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null;
   const currentProjectId = activeThread?.projectId ?? activeDraftThread?.projectId ?? null;
-  const scratchTargetEnvironmentId = scratchEnvironmentId(currentProjectEnvironmentId);
+  const scratchEnvironment = scratchEnvironmentId(
+    newThreadEnvironmentId ?? currentProjectEnvironmentId,
+  );
+  const scratchTargetEnvironmentId =
+    newThreadEnvironmentId === undefined || newThreadEnvironmentId === scratchEnvironment
+      ? scratchEnvironment
+      : null;
   const supportsTriage = (environmentId: EnvironmentId | null) =>
     environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
       ?.environment.capabilities.triage === true;
@@ -989,7 +1002,6 @@ function OpenCommandPaletteDialog(props: {
 
   const openingOrderThreadItems = useOrderWhileOpen(
     (() => {
-      if (sidebarSpaces.active !== null) return [];
       const isScratch = (project: CommandPaletteProject) =>
         isScratchProject(project, scratchWorkspaceRootFor(project.environmentId));
       const currentEntry =
@@ -1025,6 +1037,8 @@ function OpenCommandPaletteDialog(props: {
           const group = projectGroupByTargetKey.get(`${project.environmentId}:${project.id}`);
           const contextualProjectIsEligible =
             contextualProjectRef !== null &&
+            (newThreadEnvironmentId === undefined ||
+              contextualProjectRef.environmentId === newThreadEnvironmentId) &&
             group?.memberProjects.some(
               (member) =>
                 member.environmentId === contextualProjectRef.environmentId &&
@@ -1489,33 +1503,7 @@ function OpenCommandPaletteDialog(props: {
 
   const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
 
-  if (sidebarSpaces.active !== null) {
-    actionItems.push({
-      kind: "action",
-      value: "action:new-thread-in-space",
-      searchTerms: ["new thread", "new chat", "space", "draft"],
-      title: t("New thread in this Space"),
-      icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
-      shortcutCommand: "chat.newLocal",
-      run: () => {
-        sidebarSpaceCommands.newThread();
-        return Promise.resolve();
-      },
-    });
-  }
-  if (sidebarSpaces.spaces.length > 0) {
-    for (const space of [{ id: null, name: t("All projects") }, ...sidebarSpaces.spaces]) {
-      actionItems.push({
-        kind: "action",
-        value: `action:switch-space:${space.id ?? "all"}`,
-        searchTerms: ["space", "switch", space.name],
-        title: t("Switch Space to {name}", { name: space.name }),
-        icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
-        run: () => Promise.resolve(sidebarSpaceCommands.switch(space.id)),
-      });
-    }
-  }
-  if (sidebarSpaces.active === null && projects.length > 0) {
+  if (projects.length > 0) {
     const activeProjectTitle =
       projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
       currentProject?.title ??

@@ -1,6 +1,6 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type { ReactElement, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { cn } from "../../lib/utils";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
@@ -12,7 +12,6 @@ export function SidebarShortcut({
   onClick,
   onIntent,
   current,
-  renderButton,
 }: {
   id: string;
   label: string;
@@ -20,7 +19,6 @@ export function SidebarShortcut({
   onClick?: () => void;
   onIntent?: () => void;
   current?: boolean;
-  renderButton?: (button: ReactElement) => ReactElement;
 }) {
   const {
     attributes,
@@ -55,11 +53,7 @@ export function SidebarShortcut({
       style={{ transform: CSS.Translate.toString(transform), transition }}
     >
       <div className={cn("rounded-md", isDragging && "bg-background shadow-sm")}>
-        <SharedTooltipTrigger
-          render={renderButton ? renderButton(button) : button}
-          label={label}
-          side="top"
-        />
+        <SharedTooltipTrigger render={button} label={label} side="top" />
       </div>
     </SidebarMenuItem>
   );

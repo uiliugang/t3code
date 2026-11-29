@@ -1,16 +1,18 @@
+import { EnvironmentId, ForwardCompatibleArray } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 
 export const SIDEBAR_PREFERENCES_KEY = "t3code:sidebar:preferences";
 const SidebarPreferences = Schema.Struct({
-  shortcuts: Schema.Array(
-    Schema.Literals(["settings", "pullRequests", "requirements", "usage", "inbox"]),
+  shortcuts: ForwardCompatibleArray(
+    Schema.Literals(["settings", "pullRequests", "requirements", "usage"]),
   ),
+  environmentId: Schema.optionalKey(EnvironmentId),
   settled: Schema.Boolean,
   archived: Schema.Boolean,
 });
 const DEFAULT_PREFERENCES: typeof SidebarPreferences.Type = {
-  shortcuts: ["settings", "pullRequests", "requirements", "usage", "inbox"],
+  shortcuts: ["settings", "pullRequests", "requirements", "usage"],
   settled: false,
   archived: false,
 };

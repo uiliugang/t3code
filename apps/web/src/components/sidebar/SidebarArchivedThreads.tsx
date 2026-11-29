@@ -5,10 +5,10 @@ import { useState } from "react";
 import {
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
+  type EnvironmentId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { sidebarSpaceProjectKey } from "@t3tools/client-runtime/sidebar-spaces";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedProjectKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { useEnvironmentsWithScope, useEnvironmentScope } from "../../state/session";
 import { useThreadActions } from "../../hooks/useThreadActions";
@@ -18,9 +18,11 @@ import { toastManager } from "../ui/toast";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export function SidebarArchivedThreads({
+  environmentId: selectedEnvironmentId,
   projectKeys,
   query,
 }: {
+  readonly environmentId?: EnvironmentId | null;
   readonly projectKeys: ReadonlySet<string> | null;
   readonly query: string;
 }) {
@@ -31,7 +33,9 @@ export function SidebarArchivedThreads({
     environments
       .filter(
         ({ environmentId, connection }) =>
-          readable.has(environmentId) && connection.phase === "connected",
+          (selectedEnvironmentId == null || environmentId === selectedEnvironmentId) &&
+          readable.has(environmentId) &&
+          connection.phase === "connected",
       )
       .map(({ environmentId }) => environmentId),
   );
@@ -42,9 +46,7 @@ export function SidebarArchivedThreads({
         .filter(
           (thread) =>
             (projectKeys === null ||
-              projectKeys.has(
-                sidebarSpaceProjectKey({ environmentId, projectId: thread.projectId }),
-              )) &&
+              projectKeys.has(scopedProjectKey({ environmentId, projectId: thread.projectId }))) &&
             thread.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
         )
         .map((thread) => ({
