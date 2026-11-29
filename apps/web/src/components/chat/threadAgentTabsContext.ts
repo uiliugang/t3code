@@ -15,7 +15,7 @@ export const ThreadAgentTabsContext = createContext<{
   readonly members: ReadonlySet<OrchestrationV2Subagent["id"]>;
   readonly runId: RunId | null;
   readonly selected: string;
-  readonly select: (id: string) => void;
+  readonly select: (id: string, options?: { readonly focus?: boolean }) => void;
   readonly panelId: string;
   readonly detail: ReactNode;
 } | null>(null);

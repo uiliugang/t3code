@@ -23,7 +23,7 @@ import { redoDepth, undoDepth } from "@tiptap/pm/history";
 import { NodeSelection } from "@tiptap/pm/state";
 import { createElement, createRef, useEffect, useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { cdp, userEvent } from "vite-plus/test/browser";
+import { cdp, commands, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, fakeTimers, render } from "../../test/render";
@@ -1328,32 +1328,33 @@ describe("Markdown markers around styled text", () => {
   it("keeps text a mouse drag selects still, and shows markers for a click on release", async () => {
     await using screen = await mountEditor("start **bold words** end");
     const { editor } = screen;
-    const frame = window.frameElement?.getBoundingClientRect() ?? { left: 0, top: 0 };
-    const point = (pos: number) => {
+    const moveTo = (pos: number) => {
+      const bounds = editor.view.dom.getBoundingClientRect();
       const { left, top, bottom } = editor.view.coordsAtPos(pos);
-      return { x: frame.left + left, y: frame.top + (top + bottom) / 2 };
+      return userEvent.hover(editor.view.dom, {
+        position: { x: left - bounds.left, y: (top + bottom) / 2 - bounds.top },
+      });
     };
-    const mouse = (
-      type: "mousePressed" | "mouseMoved" | "mouseReleased",
-      { x, y }: { x: number; y: number },
-    ) => cdp().send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
     const end = editor.state.doc.content.size - 1;
     const hidden = editor.state.doc.textContent;
-    await mouse("mousePressed", point(end));
-    for (const pos of [end - 2, "start bold wo".length + 1, "start bo".length + 1]) {
-      await mouse("mouseMoved", point(pos));
-      await vi.waitFor(() => expect(editor.state.selection.head).toBe(pos));
-      expect(editor.state.doc.textContent).toBe(hidden);
+    await moveTo(end);
+    await commands.pointerDown();
+    try {
+      for (const pos of [end - 2, "start bold wo".length + 1, "start bo".length + 1]) {
+        await moveTo(pos);
+        await vi.waitFor(() => expect(editor.state.selection.head).toBe(pos));
+        expect(editor.state.doc.textContent).toBe(hidden);
+      }
+    } finally {
+      await commands.pointerUp();
     }
-    const released = point("start bo".length + 1);
-    await mouse("mouseReleased", released);
     await vi.waitFor(() => expect(editor.state.selection.head).toBe("start bo".length + 1));
     const { from, to } = editor.state.selection;
     expect(editor.state.doc.textBetween(from, to)).toBe("ld words end");
     expect(editor.state.doc.textContent).toBe(hidden);
 
-    await mouse("mousePressed", released);
-    await mouse("mouseReleased", released);
+    await commands.pointerDown();
+    await commands.pointerUp();
     await vi.waitFor(() => expect(editor.state.doc.textContent).toBe("start **bold words** end"));
     expect(editor.state.selection.empty).toBe(true);
   });
