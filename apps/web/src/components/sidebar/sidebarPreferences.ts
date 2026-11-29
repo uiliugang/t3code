@@ -8,13 +8,9 @@ const SidebarPreferences = Schema.Struct({
     Schema.Literals(["settings", "pullRequests", "requirements", "usage"]),
   ),
   environmentId: Schema.optionalKey(EnvironmentId),
-  settled: Schema.Boolean,
-  archived: Schema.Boolean,
 });
 const DEFAULT_PREFERENCES: typeof SidebarPreferences.Type = {
   shortcuts: ["settings", "pullRequests", "requirements", "usage"],
-  settled: false,
-  archived: false,
 };
 
 export function useSidebarPreferences() {

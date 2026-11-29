@@ -1,6 +1,7 @@
-import { ArchiveIcon, ArchiveRestoreIcon } from "lucide-react";
+import { ArchiveRestoreIcon } from "lucide-react";
 import { useEnvironments } from "../../state/environments";
 import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 import { useState } from "react";
 import {
   AuthOrchestrationReadScope,
@@ -13,7 +14,9 @@ import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { useEnvironmentsWithScope, useEnvironmentScope } from "../../state/session";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { Button } from "../ui/button";
+import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { toastManager } from "../ui/toast";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -27,17 +30,24 @@ export function SidebarArchivedThreads({
   readonly query: string;
 }) {
   const t = useUiTranslation();
+  const [expanded, setExpanded] = useLocalStorage(
+    "t3code:sidebar:archived-expanded",
+    false,
+    Schema.Boolean,
+  );
   const { environments } = useEnvironments();
   const readable = useEnvironmentsWithScope(environments, AuthOrchestrationReadScope);
   const { snapshots, error, isLoading, refresh } = useArchivedThreadSnapshots(
-    environments
-      .filter(
-        ({ environmentId, connection }) =>
-          (selectedEnvironmentId == null || environmentId === selectedEnvironmentId) &&
-          readable.has(environmentId) &&
-          connection.phase === "connected",
-      )
-      .map(({ environmentId }) => environmentId),
+    expanded
+      ? environments
+          .filter(
+            ({ environmentId, connection }) =>
+              (selectedEnvironmentId == null || environmentId === selectedEnvironmentId) &&
+              readable.has(environmentId) &&
+              connection.phase === "connected",
+          )
+          .map(({ environmentId }) => environmentId)
+      : [],
   );
   const [limit, setLimit] = useState(50);
   const threads = snapshots
@@ -61,37 +71,47 @@ export function SidebarArchivedThreads({
         DateTime.toEpochMillis(a.archivedAt ?? a.createdAt),
     );
   return (
-    <section aria-label={t("Archived")} className="mt-3">
-      <div className="flex items-center gap-2 px-2 py-2 text-xs text-sidebar-muted-foreground">
-        <ArchiveIcon className="size-3.5" />
+    <section aria-label={t("Archived")} className="mx-0.5">
+      <CollapsibleSectionHeader
+        expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+        accessory={
+          expanded && !isLoading && !error ? (
+            <span className="font-normal tabular-nums">{threads.length}</span>
+          ) : undefined
+        }
+      >
         {t("Archived")}
-        <span className="ml-auto tabular-nums">{threads.length}</span>
-      </div>
-      {error ? (
-        <Button variant="ghost" size="sm" onClick={refresh}>
-          {t("Could not load archived threads")}. {t("Retry")}
-        </Button>
-      ) : null}
-      {threads.length === 0 ? (
-        <p role="status" className="px-2 py-3 text-xs text-sidebar-muted-foreground">
-          {isLoading ? t("Loading archived threads") : t("No archived threads")}
-        </p>
-      ) : null}
-      <ul>
-        {threads.slice(0, limit).map((thread) => (
-          <ArchivedRow
-            key={`${thread.environmentId}:${thread.id}`}
-            title={thread.title}
-            projectTitle={thread.projectTitle}
-            target={scopeThreadRef(thread.environmentId, thread.id)}
-            onRestored={refresh}
-          />
-        ))}
-      </ul>
-      {threads.length > limit ? (
-        <Button variant="ghost" size="sm" onClick={() => setLimit((current) => current + 50)}>
-          {t("Load more")}
-        </Button>
+      </CollapsibleSectionHeader>
+      {expanded ? (
+        <>
+          {error ? (
+            <Button variant="ghost" size="sm" onClick={refresh}>
+              {t("Could not load archived threads")}. {t("Retry")}
+            </Button>
+          ) : null}
+          {threads.length === 0 ? (
+            <p role="status" className="px-2 py-3 text-xs text-sidebar-muted-foreground">
+              {isLoading ? t("Loading archived threads") : t("No archived threads")}
+            </p>
+          ) : null}
+          <ul>
+            {threads.slice(0, limit).map((thread) => (
+              <ArchivedRow
+                key={`${thread.environmentId}:${thread.id}`}
+                title={thread.title}
+                projectTitle={thread.projectTitle}
+                target={scopeThreadRef(thread.environmentId, thread.id)}
+                onRestored={refresh}
+              />
+            ))}
+          </ul>
+          {threads.length > limit ? (
+            <Button variant="ghost" size="sm" onClick={() => setLimit((current) => current + 50)}>
+              {t("Load more")}
+            </Button>
+          ) : null}
+        </>
       ) : null}
     </section>
   );

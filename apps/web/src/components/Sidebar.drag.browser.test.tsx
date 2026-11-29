@@ -155,8 +155,6 @@ it("persists shortcut drag order without opening the destination and supports ke
     SIDEBAR_PREFERENCES_KEY,
     JSON.stringify({
       shortcuts: ["requirements", "settings", "usage", "inbox"],
-      settled: false,
-      archived: false,
     }),
   );
   const first = threadWithHistory("shortcut-order", 1);

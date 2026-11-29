@@ -1,5 +1,5 @@
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { SearchIcon, SquarePenIcon, XIcon, ListFilterIcon } from "lucide-react";
+import { SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
 import {
   useState,
   useEffect,
@@ -14,14 +14,9 @@ import {
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { SidebarInput, SidebarMenuButton } from "../ui/sidebar";
-import { Menu, MenuTrigger, MenuPopup, MenuCheckboxItem } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export interface SidebarThreadHeaderProps {
-  showSettled: boolean;
-  showArchived: boolean;
-  onShowSettledChange: (value: boolean) => void;
-  onShowArchivedChange: (value: boolean) => void;
   hasProjects: boolean;
   projectScope: ReactNode;
   onNewThread: (event: ReactMouseEvent) => void;
@@ -40,10 +35,6 @@ export interface SidebarThreadHeaderProps {
 }
 
 export function SidebarThreadHeader({
-  showSettled,
-  showArchived,
-  onShowSettledChange,
-  onShowArchivedChange,
   hasProjects,
   projectScope,
   onNewThread,
@@ -151,34 +142,6 @@ export function SidebarThreadHeader({
           <SearchIcon />
         </SidebarHeaderIconButton>
       )}
-      <Menu>
-        <MenuTrigger
-          render={
-            <SidebarHeaderIconButton
-              label={t("Filter threads")}
-              isActive={showSettled || showArchived}
-            />
-          }
-        >
-          <ListFilterIcon />
-        </MenuTrigger>
-        <MenuPopup align="end">
-          <MenuCheckboxItem
-            checked={showSettled}
-            onCheckedChange={onShowSettledChange}
-            closeOnClick={false}
-          >
-            {t("Settled")}
-          </MenuCheckboxItem>
-          <MenuCheckboxItem
-            checked={showArchived}
-            onCheckedChange={onShowArchivedChange}
-            closeOnClick={false}
-          >
-            {t("Archived")}
-          </MenuCheckboxItem>
-        </MenuPopup>
-      </Menu>
       <div className="flex shrink-0 items-center">
         {hasProjects ? projectScope : null}
         <SidebarHeaderIconButton
