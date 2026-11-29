@@ -199,7 +199,7 @@ export async function installLocalUpdate(
 export function SidebarUpdatePill({
   placement = "both",
 }: {
-  /** `header`: top-bar update icon; `footer`: expandable active-run capsule; `both`: standalone default. */
+  /** `header`: icon only; `footer`: bottom toolbar icon or active-run capsule; `both`: standalone default. */
   readonly placement?: "header" | "footer" | "both";
 } = {}) {
   return <SidebarUpdateControl placement={placement} />;
@@ -481,8 +481,6 @@ function SidebarUpdateControl({ placement }: { readonly placement: "header" | "f
       </div>
     );
   }
-  if (placement === "footer") return null;
-
   const updateButton = (
     <button
       type="button"
@@ -572,7 +570,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "header" | "f
           {!showReleaseNotesPopover ? (
             <TooltipPopup
               align="center"
-              side="bottom"
+              side={placement === "footer" ? "top" : "bottom"}
               variant={showUpdateDetails ? "glass" : "default"}
             >
               {idleTooltip?.detail ? (
@@ -600,7 +598,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "header" | "f
               }
             }}
             ref={releaseNotesPopupRef}
-            side="bottom"
+            side={placement === "footer" ? "top" : "bottom"}
             tooltipStyle
           >
             <SidebarUpdateReleaseNotes
