@@ -1435,6 +1435,7 @@ export const PromptSuggestionPreference = Schema.Struct({
 export type PromptSuggestionPreference = typeof PromptSuggestionPreference.Type;
 
 const DelegationProfile = Schema.Struct({
+  prompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32000))),
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
   modelSelection: PhysicalModelSelection,

@@ -1451,7 +1451,9 @@ it.effect.each([true, false])(
       retainCatalog ? readyDelegationProvider : undefined,
       failedProbe,
     );
-    const profiles = [{ id: "review", name: "Reviewer", modelSelection }];
+    const profiles = [
+      { id: "review", name: "Reviewer", modelSelection, prompt: "Check correctness first." },
+    ];
     const layerCatalog = Layer.mergeAll(
       layerDatabase,
       ProjectionStore.layer.pipe(
@@ -1480,6 +1482,10 @@ it.effect.each([true, false])(
       assert.equal(
         parent.runs.find((run) => run.id === command.runId)?.status,
         retainCatalog ? "cancelled" : "queued",
+      );
+      assert.deepEqual(
+        parent.subagents.map((task) => task.prompt),
+        retainCatalog ? ["Check correctness first.\n\nReview the pending changes"] : [],
       );
       assert.deepEqual(
         parent.subagents.map((task) => task.delegationProfileName),

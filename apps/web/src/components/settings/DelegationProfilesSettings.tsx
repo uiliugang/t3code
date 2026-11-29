@@ -47,6 +47,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
+import { Textarea } from "../ui/textarea";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -102,6 +103,7 @@ function DelegationProfilesEditor(props: {
   const [draft, setDraft] = useState<{
     id: string;
     name: string;
+    prompt?: string;
     modelSelection: ModelSelection | null;
   } | null>(null);
   const [removing, setRemoving] = useState<DelegationProfile | null>(null);
@@ -317,6 +319,7 @@ function DelegationProfilesEditor(props: {
                     profile: {
                       id: draft.id,
                       name: draft.name.trim(),
+                      ...(draft.prompt?.trim() ? { prompt: draft.prompt.trim() } : {}),
                       modelSelection: {
                         instanceId: draft.modelSelection.instanceId,
                         model: draft.modelSelection.model,
@@ -326,6 +329,17 @@ function DelegationProfilesEditor(props: {
                   });
                 }}
               >
+                <div className="grid gap-2">
+                  <Label htmlFor={formId + "-prompt"}>{gt("Subagent prompt")}</Label>
+                  <Textarea
+                    id={formId + "-prompt"}
+                    value={draft.prompt ?? ""}
+                    maxLength={32000}
+                    rows={6}
+                    disabled={saving || !permitted}
+                    onChange={(event) => setDraft({ ...draft, prompt: event.target.value })}
+                  />
+                </div>
                 <div className="grid gap-2">
                   <Label htmlFor={formId + "-name"}>{gt("Agent profile name")}</Label>
                   <Input

@@ -10819,7 +10819,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           parentThreadId: command.threadId,
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId,
-          task: message.text,
+          task: profile?.prompt?.trim()
+            ? `${profile.prompt.trim()}\n\n${message.text}`
+            : message.text,
           modelSelection,
           // Sharing an active parent's checkout cannot safely write concurrently or auto-steer back.
           runtimeMode: "approval-required",
