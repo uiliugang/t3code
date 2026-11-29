@@ -225,7 +225,7 @@ export const make = Effect.gen(function* () {
         return generate(
           "generatePredictedMessage",
           input.modelSelection,
-          null,
+          input.projectId,
           (service, modelSelection) =>
             service.generatePredictedMessage({ ...input, modelSelection }),
         );
