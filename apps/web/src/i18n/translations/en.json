@@ -7922,5 +7922,21 @@
   "a1eb65a69c08f3c7": "Close local simulators started by T3 Code after this long without agent use. Enter 0 to turn off idle shutdown.",
   "1bbc64165d861b35": "Limits how many local simulators can run or start at once. Enter 0 for no limit.",
   "0b809f17d7d04a11": "Idle shutdown (minutes)",
-  "4016c2874f86ebdb": "Maximum local simulator instances"
+  "4016c2874f86ebdb": "Maximum local simulator instances",
+  "23b64455dbc93bfc": "Could not delegate queued message",
+  "14a533c70cd8d8f7": "Message delegated",
+  "64776e0fbbddb513": "View messages",
+  "ab5771dc61c29925": "Delegate to new agent",
+  "d487bb91330d41b0": "Delegation agent",
+  "a4b92e7ecc1f1fa0": "Unavailable agent",
+  "e9414ab5a3a83778": "Follow current thread",
+  "766ac40977da6478": "Manage agent profiles",
+  "d309997d9c032db2": "Agent profiles",
+  "3d08246425b00c7b": "Add agent profile",
+  "a60efb5ca0f8d18d": "Agent profile name",
+  "bda161176d64ec51": "Choose model",
+  "7c6bcb6b82489564": "delegate queued messages to another agent",
+  "8b4eabdfc58b5fa0": "Edit",
+  "da49b8271b9dffa0": "Delete",
+  "762fcce45b65eea9": "Save"
 }

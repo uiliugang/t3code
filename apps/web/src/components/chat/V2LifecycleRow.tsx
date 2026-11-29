@@ -495,6 +495,12 @@ function SubagentTimelineLink(props: {
           <span className="min-w-0 truncate text-xs font-medium text-foreground">
             {props.title}
           </span>
+          {agent?.delegationProfileName !== undefined ||
+          (agent?.createdBy === "user" && agent.model !== null) ? (
+            <span className="min-w-0 truncate text-xs text-muted-foreground">
+              {agent.delegationProfileName ?? agent.model}
+            </span>
+          ) : null}
           {remote !== undefined ? (
             <span className="shrink-0 text-xs text-muted-foreground">{remote.label}</span>
           ) : null}

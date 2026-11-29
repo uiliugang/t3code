@@ -3,6 +3,7 @@ import * as NodeSqlite from "node:sqlite";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  ComposerContextId,
   MessageId,
   EventId,
   NodeId,
@@ -1212,6 +1213,121 @@ it.effect("settles only the stopped run's background work, once", () =>
       `${commandItem(2)}:running`,
       `${commandItem(3)}:running`,
     ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("delegates one queued message atomically and replays its accepted receipt", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:queued-delegation");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-queued-delegation"),
+      threadId,
+      projectId: ProjectId.make("project:queued-delegation"),
+      title: "Queued delegation",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: "feature/queued-delegation",
+      worktreePath: "/repo-worktree",
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const provenance = { threadId, createdBy: "user", creationSource: "web" } as const;
+    yield* orchestrator.dispatch({
+      ...provenance,
+      type: "message.dispatch",
+      commandId: CommandId.make("start-queued-delegation"),
+      messageId: MessageId.make("message:parent-delegation"),
+      text: "Continue the implementation",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+    });
+    const text = "$review";
+    const context = {
+      version: 1,
+      records: [
+        {
+          version: 1,
+          contextId: ComposerContextId.make("ctx_review"),
+          kind: "skill",
+          label: "$review",
+          name: "review",
+        },
+      ],
+    } as const;
+    const attachments = [
+      {
+        type: "image",
+        id: "queued-delegation-image",
+        name: "review.png",
+        mimeType: "image/png",
+        sizeBytes: 512,
+      },
+    ] as const;
+    yield* orchestrator.dispatch({
+      ...provenance,
+      type: "message.dispatch",
+      commandId: CommandId.make("queue-for-delegation"),
+      messageId: MessageId.make("message:queued-delegation"),
+      text,
+      attachments,
+      context,
+      modelSelection: { ...modelSelection, model: "queued-override" },
+      dispatchMode: { type: "queue_after_active" },
+    });
+    const before = yield* orchestrator.getThreadProjection(threadId);
+    const queued = before.runs.find((run) => run.status === "queued")!;
+    const command = {
+      ...provenance,
+      type: "queued-run.delegate",
+      commandId: CommandId.make("delegate-queued-message"),
+      runId: queued.id,
+    } as const;
+    const missing = yield* orchestrator
+      .dispatch({
+        ...command,
+        commandId: CommandId.make("delegate-with-missing-profile"),
+        profileId: "deleted-profile",
+      })
+      .pipe(Effect.flip);
+    assert.equal(missing._tag, "OrchestratorDispatchError");
+    const afterRefusal = yield* orchestrator.getThreadProjection(threadId);
+    assert.equal(afterRefusal.runs.find((run) => run.id === queued.id)?.status, "queued");
+    assert.lengthOf(afterRefusal.subagents, 0);
+    const results = yield* Effect.all(
+      [
+        orchestrator.dispatch(command).pipe(Effect.exit),
+        orchestrator
+          .dispatch({ ...command, commandId: CommandId.make("delegate-from-second-device") })
+          .pipe(Effect.exit),
+      ],
+      { concurrency: "unbounded" },
+    );
+    assert.equal(results.filter(Exit.isSuccess).length, 1);
+    const parent = yield* orchestrator.getThreadProjection(threadId);
+    assert.lengthOf(parent.subagents, 1);
+    assert.equal(parent.runs.find((run) => run.id === queued.id)?.status, "cancelled");
+    assert.equal(parent.runs[0]!.status, before.runs[0]!.status);
+    const task = parent.subagents[0]!;
+    const child = yield* orchestrator.getThreadProjection(task.childThreadId!);
+    assert.equal(child.thread.lineage.parentThreadId, threadId);
+    assert.equal(child.thread.worktreePath, parent.thread.worktreePath);
+    assert.deepEqual(child.runs[0]!.modelSelection, modelSelection);
+    assert.deepInclude(child.messages[0], { text, attachments, context });
+    const retry = yield* orchestrator.dispatch(
+      Exit.isSuccess(results[0])
+        ? command
+        : {
+            ...command,
+            commandId: CommandId.make("delegate-from-second-device"),
+          },
+    );
+    assert.equal(
+      retry.storedEvents.find(({ event }) => event.type === "thread.created")?.event.threadId,
+      task.childThreadId,
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

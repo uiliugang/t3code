@@ -107,6 +107,7 @@ export function withCreationProvenance(
     case "thread.fork":
     case "thread.merge_back":
     case "delegated_task.request":
+    case "queued-run.delegate":
       return { ...command, ...provenance };
     default:
       return command;

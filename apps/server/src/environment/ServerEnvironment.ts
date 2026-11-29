@@ -288,6 +288,7 @@ export const make = Effect.gen(function* () {
       serverResolvedCommandContext: true,
       threadStop: true,
       threadTerminalCleanup: true,
+      queuedRunDelegation: true,
       meituanIntegration: true,
       meituanDaxiangToggle: true,
       daxiangApprovalMonitor: true,

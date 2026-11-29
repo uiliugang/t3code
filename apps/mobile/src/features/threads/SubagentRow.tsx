@@ -36,6 +36,7 @@ type SubagentRowSubagent = Pick<
   | "progress"
   | "result"
   | "remoteChild"
+  | "delegationProfileName"
 >;
 
 export function SubagentRow(props: {
@@ -94,6 +95,11 @@ export function SubagentRow(props: {
             <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-subtle" />
           ) : null}
         </View>
+        {props.subagent.delegationProfileName === undefined ? null : (
+          <Text numberOfLines={1} className="text-xs text-foreground-muted">
+            {props.subagent.delegationProfileName}
+          </Text>
+        )}
         <SubagentMetadata environmentId={props.environmentId} subagent={props.subagent} />
         {detail ? (
           <Text
