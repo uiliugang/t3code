@@ -5,7 +5,24 @@ import { buildTraitsTriggerDisplay, getDescriptorStringValue } from "./modelTrai
 
 describe("buildTraitsTriggerDisplay", () => {
   it.each([
-    { currentValue: undefined, defaultValue: undefined, value: null, label: "Thinking" },
+    { id: "thinking", label: "Thinking", expected: "Thinking intensity" },
+    { id: "thinking", label: "思考中", expected: "Thinking intensity" },
+    { id: "thinking", label: "Thinking intensity", expected: "Thinking intensity" },
+    { id: "thinking", label: "思考强度", expected: "Thinking intensity" },
+    { id: "thinking", label: "Custom thinking", expected: "Custom thinking" },
+    { id: "custom", label: "Thinking", expected: "Thinking" },
+  ])("localizes only default thinking option labels: $id $label", ({ id, label, expected }) => {
+    expect(
+      buildTraitsTriggerDisplay({
+        descriptors: [{ id, label, type: "boolean", currentValue: true }],
+        primarySelectDescriptorId: null,
+        ultrathinkPromptControlled: false,
+      }).label,
+    ).toBe(`${expected} On`);
+  });
+
+  it.each([
+    { currentValue: undefined, defaultValue: undefined, value: null, label: "Thinking intensity" },
     { currentValue: undefined, defaultValue: "high", value: "high", label: "High" },
     { currentValue: "low", defaultValue: undefined, value: "low", label: "Low" },
     { currentValue: "max", defaultValue: "high", value: "max", label: "Max" },

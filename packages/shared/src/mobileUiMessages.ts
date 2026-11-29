@@ -563,6 +563,7 @@ export const mobileUiMessages: Readonly<Record<string, string>> = {
   "Retry workspace preparation": "重新准备工作区",
   "Long press to copy.": "长按可复制。",
   Thinking: "思考中",
+  "Thinking intensity": "思考强度",
   "Workflow started": "工作流已启动",
   "Worktree setup": "工作树设置",
   "Cancel setup": "取消设置",
