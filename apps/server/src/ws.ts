@@ -3085,7 +3085,7 @@ export const layerWsRpc = (
         [WS_METHODS.pullRequestsReportState]: (input) => pullRequests.reportState(input),
         [WS_METHODS.pullRequestsInvalidate]: (input) =>
           pullRequests
-            .invalidate(input, { notifyReaders: true })
+            .invalidate(input, { notifyReaders: input.notifyReaders !== false })
             .pipe(
               Effect.andThen(
                 input.reference === undefined || input.filesViewedOnly === true

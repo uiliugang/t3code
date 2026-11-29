@@ -44,7 +44,10 @@ import type {
   PullRequestVisibility,
   SourceControlProviderKind,
 } from "@t3tools/contracts";
-import { SourceControlProviderKind as SourceControlProviderKindSchema } from "@t3tools/contracts";
+import {
+  MeituanCodeSignInIssue,
+  SourceControlProviderKind as SourceControlProviderKindSchema,
+} from "@t3tools/contracts";
 
 export class PullRequestProviderError extends Schema.TaggedError<
   PullRequestProviderError,
@@ -61,6 +64,7 @@ export class PullRequestProviderError extends Schema.TaggedError<
     "failed",
   ]),
   detail: Schema.String,
+  meituanSignIn: Schema.optional(MeituanCodeSignInIssue),
   retryAt: Schema.optional(Schema.Number),
   /**
    * Why the host would not return a repository and what to change, in the reader's terms.

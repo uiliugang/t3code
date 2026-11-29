@@ -62,6 +62,7 @@ import {
   restoredPullRequestList,
   threadPullRequestLinkToSummary,
   observeFailedPullRequestList,
+  mergeMeituanListSignIns,
   subscribePullRequestFilesViewedAnswers,
   usePullRequestList,
 } from "./pullRequests";
@@ -129,6 +130,33 @@ it("observes both typed list failures without changing their status or replaying
       AsyncResult.failure(Cause.fail(new PullRequestUnavailableError({ reason: "cli-missing" }))),
     ),
   ).toBeUndefined();
+});
+
+it("keeps Meituan sign-in failures visible across successful continuation pages", () => {
+  const environmentId = EnvironmentId.make("mixed");
+  const issue = new Map([[environmentId, "expired"]] as const);
+  const baseline = new Map();
+  const active = {
+    meituanSignIns: new Map(),
+    observations: [
+      [
+        environmentId,
+        {
+          viewers: {},
+          providers: [],
+          entries: [],
+          errors: [],
+          truncated: false,
+          nextCursors: {},
+        },
+        1,
+      ],
+    ],
+  } satisfies Parameters<typeof mergeMeituanListSignIns>[1];
+  const cursors = { [environmentId]: { "github https://github.com team/repo": "next" } };
+  expect(mergeMeituanListSignIns(issue, active, cursors)).toEqual(issue);
+  expect(mergeMeituanListSignIns(baseline, active, cursors, issue)).toEqual(issue);
+  expect(mergeMeituanListSignIns(issue, active, null, issue).size).toBe(0);
 });
 
 function summary(overrides: Partial<PullRequestSummary> = {}): PullRequestSummary {

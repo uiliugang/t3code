@@ -11,6 +11,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -519,6 +520,7 @@ function toPullRequestErrorWith(
       return new PullRequestUnavailableError({
         reason: error.reason === "missing-tool" ? "cli-missing" : "cli-unauthenticated",
         provider: error.provider,
+        ...(error.meituanSignIn === undefined ? {} : { meituanSignIn: error.meituanSignIn }),
         ...(requirement === undefined ? {} : { requirement }),
         cause: error,
       });
@@ -1486,7 +1488,18 @@ export const make = Effect.gen(function* () {
         origin,
         inferredOrigin: inferred ? (true as const) : undefined,
       };
-      return Effect.firstSuccessOf(roots.map((cwd) => api.getViewer({ cwd, host }))).pipe(
+      return Effect.firstSuccessOf(
+        roots.map((cwd) =>
+          Effect.suspend(() => api.getViewer({ cwd, host })).pipe(
+            Effect.map(Result.succeed),
+            Effect.catchIf(
+              (error) => error.meituanSignIn !== undefined,
+              (error) => Effect.succeed(Result.fail(error)),
+            ),
+          ),
+        ),
+      ).pipe(
+        Effect.flatMap(Effect.fromResult),
         Effect.map((viewer) => ({
           ...identity,
           viewer: viewer as string | null,
@@ -1671,6 +1684,9 @@ export const make = Effect.gen(function* () {
       if (viewerCountByHost.get(result.host)?.length === 1) viewers[result.host] = result.viewer;
     }
     const viewerOfSource = (project: SupportedProject) => viewers[projectSourceKey(project)];
+    const viewerErrorBySource = new Map(
+      viewerResults.map((result) => [projectSourceKey(result), result.error]),
+    );
 
     const providers: ReadonlyArray<PullRequestProviderSummary> = [
       ...viewerResults.map((result) => {
@@ -1717,11 +1733,15 @@ export const make = Effect.gen(function* () {
     const readable = selected.filter((project) => viewerOfSource(project) !== undefined);
     const unreadable = selected
       .filter((project) => viewerOfSource(project) === undefined)
-      .map(({ project, repository }) => ({
-        projectId: project.id,
-        projectTitle: project.title,
-        message: `${repository} could not be read.`,
-      }));
+      .map((project) => {
+        const meituanSignIn = viewerErrorBySource.get(projectSourceKey(project))?.meituanSignIn;
+        return {
+          projectId: project.project.id,
+          projectTitle: project.project.title,
+          message: `${project.repository} could not be read.`,
+          ...(meituanSignIn === undefined ? {} : { meituanSignIn }),
+        };
+      });
     if (readable.length === 0) {
       const listResult: PullRequestListResult = {
         viewers: viewers as PullRequestListResult["viewers"],
@@ -1819,6 +1839,9 @@ export const make = Effect.gen(function* () {
                   {
                     projectId: project.project.id,
                     projectTitle: project.project.title,
+                    ...(error.meituanSignIn === undefined
+                      ? {}
+                      : { meituanSignIn: error.meituanSignIn }),
                     message:
                       error.accessHint === undefined
                         ? `${project.repository} could not be read.`
@@ -1851,7 +1874,12 @@ export const make = Effect.gen(function* () {
           Effect.flatMap((next) =>
             // A slice that failed keeps the cursor before it, so the reader can try again.
             next.errors.length > 0
-              ? Effect.succeed(batch)
+              ? Effect.succeed({
+                  ...batch,
+                  errors: next.errors.some((error) => error.meituanSignIn !== undefined)
+                    ? next.errors
+                    : batch.errors,
+                })
               : fill({ ...next, entries: [...batch.entries, ...next.entries] }, reads + 1),
           ),
         );
