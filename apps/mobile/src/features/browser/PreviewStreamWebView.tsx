@@ -363,9 +363,15 @@ function PreviewStreamDocumentView({
   };
   return (
     <View className="flex-1" style={{ backgroundColor: background }}>
-      {/* With control, the bar's menu offers releasing it, so the row would only take space. */}
-      {!compact && control?.controller !== "you" ? (
-        <View className="flex-row items-center justify-between gap-2 border-b border-secondary-border px-3 py-2">
+      {/* Keep the stream height stable: growing it reconnects capture and releases control. */}
+      {!compact ? (
+        <View
+          className="flex-row items-center justify-between gap-2 border-b border-secondary-border px-3 py-2"
+          style={{ opacity: control?.controller === "you" ? 0 : 1 }}
+          pointerEvents={control?.controller === "you" ? "none" : "auto"}
+          accessibilityElementsHidden={control?.controller === "you"}
+          importantForAccessibility={control?.controller === "you" ? "no-hide-descendants" : "auto"}
+        >
           <AppText className="text-xs text-foreground-muted">
             {previewStreamControlLabel(control, messages)}
           </AppText>
