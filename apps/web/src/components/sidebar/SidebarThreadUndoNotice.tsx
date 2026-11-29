@@ -11,7 +11,6 @@ import {
 import { cn } from "../../lib/utils";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { InlineButton } from "../ui/button";
-import { SidebarMenuItem } from "../ui/sidebar";
 
 const SHORT_SUMMARY = {
   Settled: msg("{count, plural, =1 {Settled,} other {Settled {count},}}"),
@@ -36,11 +35,7 @@ export function SidebarThreadUndoNotice() {
   if (!text) return null;
 
   return (
-    <SidebarMenuItem
-      className="@container flex min-w-0 flex-1"
-      aria-hidden={!summary}
-      inert={!summary}
-    >
+    <div className="@container flex min-w-0 flex-1" aria-hidden={!summary} inert={!summary}>
       <div
         onTransitionEnd={(event) => {
           if (!summary && event.target === event.currentTarget) setShownSummary(null);
@@ -63,6 +58,6 @@ export function SidebarThreadUndoNotice() {
         </InlineButton>
         <span>{text}</span>
       </div>
-    </SidebarMenuItem>
+    </div>
   );
 }

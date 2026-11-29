@@ -8,7 +8,7 @@ import { collectProviderWeeklyUsage } from "./ProviderWeeklyUsage.logic";
 /** The arc is the remaining weekly allowance; unknown usage has only an empty track. */
 function UsageRing({ remaining }: { remaining: number | null }) {
   return (
-    <svg aria-hidden="true" viewBox="0 0 16 16" className="size-5 shrink-0 -rotate-90">
+    <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 shrink-0 -rotate-90">
       <circle
         cx="8"
         cy="8"
@@ -64,7 +64,7 @@ export function ProviderWeeklyUsage({
                 <button
                   type="button"
                   aria-label={label}
-                  className="flex min-h-8 min-w-0 cursor-pointer items-center gap-1 rounded-full bg-foreground/[0.11] px-3 text-xs outline-none hover:bg-foreground/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11"
+                  className="flex min-h-7 min-w-0 cursor-pointer items-center gap-1 rounded-full bg-foreground/[0.11] px-2.5 text-xs outline-none hover:bg-foreground/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11"
                 />
               }
             >

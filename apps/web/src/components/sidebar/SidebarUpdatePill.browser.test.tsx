@@ -105,11 +105,13 @@ describe("SidebarUpdatePill visibility", () => {
     },
   );
 
-  it("keeps the update entry visible while downloading", async () => {
+  it("keeps the update entry visible while downloading without a list marker wrapper", async () => {
     setup({ ...nightlyUpdate([]), status: "downloading", downloadPercent: 42 });
     await using screen = await render(<SidebarUpdatePill />);
-    await expect.element(screen.getByRole("button")).toBeVisible();
-    await expect.element(screen.getByRole("button")).toHaveAttribute("aria-disabled", "true");
+    const button = screen.getByRole("button");
+    await expect.element(button).toBeVisible();
+    await expect.element(button).toHaveAttribute("aria-disabled", "true");
+    expect(button.element().closest("li")).toBeNull();
   });
 });
 

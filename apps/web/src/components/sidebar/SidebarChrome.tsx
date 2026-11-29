@@ -107,10 +107,11 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             aria-label={t("Toggle main sidebar")}
           />
         </div>
-        <div className="relative z-10 flex min-w-0 flex-1 items-center gap-2">
-          <div className="[-webkit-app-region:no-drag] flex min-w-0 flex-1 items-center md:ml-[var(--workspace-titlebar-content-left)]">
+        <div className="relative z-10 flex min-w-0 flex-1 items-center gap-1">
+          <div className="[-webkit-app-region:no-drag] flex min-w-0 items-center md:ml-[var(--workspace-titlebar-content-left)]">
             {workspace}
           </div>
+          <SidebarUpdatePill />
           {pillLabel ? (
             <div className="ml-1 flex h-7 items-center">
               <Badge data-environment-identification="pill" size="sm" variant="secondary">
@@ -399,7 +400,6 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
       <SidebarProviderUpdatePill />
       <SidebarUpdateArchitectureWarning />
       <SidebarThreadUndoNotice />
-      <SidebarUpdatePill />
       {children}
     </SidebarFooter>
   );

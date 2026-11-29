@@ -1314,7 +1314,11 @@ it.effect("delegates one queued message atomically and replays its accepted rece
     assert.equal(parent.runs[0]!.status, before.runs[0]!.status);
     const task = parent.subagents[0]!;
     const child = yield* orchestrator.getThreadProjection(task.childThreadId!);
+    assert.equal(task.completionWake, "never");
     assert.equal(child.thread.lineage.parentThreadId, threadId);
+    assert.equal(child.thread.lineage.readOnlyWorkspace, true);
+    assert.equal(child.thread.runtimeMode, "approval-required");
+    assert.equal(child.thread.interactionMode, "plan");
     assert.equal(child.thread.worktreePath, parent.thread.worktreePath);
     assert.deepEqual(child.runs[0]!.modelSelection, modelSelection);
     assert.deepInclude(child.messages[0], { text, attachments, context });
@@ -1334,7 +1338,7 @@ it.effect("delegates one queued message atomically and replays its accepted rece
 );
 
 const queuedDelegationFixture = Effect.fn("test.queuedDelegationFixture")(function* (
-  kind: "side-chat" | "preparing-worktree" | "normal",
+  kind: "side-chat" | "read-only-delegation" | "preparing-worktree" | "normal",
 ) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -1352,14 +1356,20 @@ const queuedDelegationFixture = Effect.fn("test.queuedDelegationFixture")(functi
     branch: null,
     worktreePath: null,
   });
-  if (kind === "side-chat") {
+  if (kind === "side-chat" || kind === "read-only-delegation") {
     const thread = yield* projections.getThread(threadId);
     yield* projections.apply({
-      id: EventId.make("event:read-only-side-chat"),
+      id: EventId.make(`event:${kind}`),
       type: "thread.metadata-updated",
       threadId,
       occurredAt: yield* DateTime.now,
-      payload: { ...thread, lineage: { ...thread.lineage, sideChat: true } },
+      payload: {
+        ...thread,
+        lineage: {
+          ...thread.lineage,
+          ...(kind === "side-chat" ? { sideChat: true } : { readOnlyWorkspace: true }),
+        },
+      },
     });
   }
   yield* orchestrator.dispatch({
@@ -1395,6 +1405,7 @@ const queuedDelegationFixture = Effect.fn("test.queuedDelegationFixture")(functi
 
 it.effect.each([
   { kind: "side-chat", reason: "Side chats are read-only" },
+  { kind: "read-only-delegation", reason: "Read-only delegated threads" },
   { kind: "preparing-worktree", reason: "finish preparing" },
 ] as const)("preserves queued work in a $kind", ({ kind, reason }) =>
   Effect.gen(function* () {
@@ -1475,6 +1486,158 @@ it.effect.each([true, false])(
       );
     }).pipe(Effect.provide(layerCatalog));
   },
+);
+
+it.effect("refuses queued delegation when the target provider cannot enforce read-only", () => {
+  const nonReadOnlyAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+    ...adapter,
+    getCapabilities: () =>
+      Effect.succeed({
+        ...CodexProviderCapabilitiesV2,
+        runtimePolicy: {
+          ...CodexProviderCapabilitiesV2.runtimePolicy,
+          supportsReadOnly: false,
+        },
+      }),
+  };
+  const layerNonReadOnly = Layer.mergeAll(
+    layerDatabase,
+    ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
+    ProviderReplayHarness.layerWithRegistry(
+      { name: "queued-delegation-non-read-only" },
+      ProviderAdapterRegistry.layerFromAdapters([nonReadOnlyAdapter]),
+      {
+        databaseLayer: layerDatabase,
+        runEffectWorker: false,
+        providers: [readyDelegationProvider],
+      },
+    ),
+  );
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const command = yield* queuedDelegationFixture("normal");
+    const rejected = yield* orchestrator.dispatch(command).pipe(Effect.flip);
+    assert.equal(rejected._tag, "OrchestratorDispatchError");
+    if (rejected._tag === "OrchestratorDispatchError") {
+      assert.include(String(rejected.cause), "read-only");
+    }
+    const parent = yield* orchestrator.getThreadProjection(command.threadId);
+    assert.equal(parent.runs.find((run) => run.id === command.runId)?.status, "queued");
+    assert.isEmpty(parent.subagents);
+  }).pipe(Effect.provide(layerNonReadOnly));
+});
+
+it.effect("records queued delegation results without waking or steering the parent session", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const reactor = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
+    const command = yield* queuedDelegationFixture("normal");
+    yield* orchestrator.dispatch(command);
+
+    const delegated = yield* projections.getThreadProjection(command.threadId);
+    const task = delegated.subagents[0]!;
+    const childThreadId = task.childThreadId!;
+    const child = yield* projections.getThreadRecords(childThreadId, ["runs"]);
+    const childRun = child.runs[0]!;
+    const now = yield* DateTime.now;
+
+    // A question from a queued-delegated child must not wake or steer the parent either.
+    const question: OrchestrationV2DomainEvent = {
+      id: EventId.make("event:queued-delegate:question"),
+      type: "runtime-request.updated",
+      threadId: childThreadId,
+      runId: childRun.id,
+      occurredAt: now,
+      payload: {
+        id: RuntimeRequestId.make("request:queued-delegate:question"),
+        nodeId: childRun.rootNodeId!,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "message" },
+        createdAt: now,
+        resolvedAt: null,
+      },
+    };
+    yield* eventSink.write({ events: [question] });
+    yield* reactor.handle(question);
+
+    yield* eventSink.write({
+      commandId: CommandId.make("command:runtime-reconcile:queued-delegate"),
+      events: [
+        {
+          id: EventId.make("event:queued-delegate:child-answer"),
+          type: "turn-item.updated",
+          threadId: childThreadId,
+          runId: childRun.id,
+          nodeId: childRun.rootNodeId!,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("item:queued-delegate:answer"),
+            threadId: childThreadId,
+            runId: childRun.id,
+            nodeId: childRun.rootNodeId!,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "assistant_message",
+            messageId: MessageId.make("message:queued-delegate:answer"),
+            text: "Read-only review findings",
+            streaming: false,
+          },
+        },
+        {
+          id: EventId.make("event:queued-delegate:child-completed"),
+          type: "run.updated",
+          threadId: childThreadId,
+          runId: childRun.id,
+          occurredAt: now,
+          payload: { ...childRun, status: "completed", completedAt: now },
+        },
+      ],
+    });
+    yield* orchestrator.recoverDelegatedTasks;
+
+    const finished = yield* projections.getThreadProjection(command.threadId);
+    assert.equal(finished.subagents[0]?.status, "completed");
+    assert.equal(finished.subagents[0]?.result, "Read-only review findings");
+    assert.equal(finished.subagents[0]?.completionDelivery?.state, "disposed");
+    assert.isUndefined(finished.runs[0]?.delegatedCompletion);
+    assert.lengthOf(
+      finished.messages.filter(
+        (message) =>
+          message.delegatedCompletion !== undefined || message.notification !== undefined,
+      ),
+      0,
+    );
+
+    // A follow-up in the child thread also preserves completionWake: "never".
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("follow-up-queued-delegate"),
+      threadId: childThreadId,
+      messageId: MessageId.make("message:queued-delegate:follow-up"),
+      text: "Check one more file",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const afterFollowup = yield* projections.getThreadProjection(command.threadId);
+    const followupTask = afterFollowup.subagents.find((candidate) => candidate.id !== task.id);
+    assert.equal(followupTask?.completionWake, "never");
+    assert.equal(followupTask?.completionDelivery?.state, "disposed");
+  }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
 );
 
 it.effect("keeps delegated child pull-request links independent of the parent", () =>

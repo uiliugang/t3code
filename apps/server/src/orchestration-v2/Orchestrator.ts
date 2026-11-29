@@ -2316,6 +2316,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 task.runId === parentRun.id &&
                 task.completionDelivery?.state === "pending" &&
                 isTerminalDelegatedTaskStatus(task.status) &&
+                task.completionWake !== "never" &&
                 (!parentIsLive || task.completionWake === "always"),
             )
             .map((task) => task.id)
@@ -10387,8 +10388,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
           ),
         );
+      const readOnlyWorkspace = queued !== undefined && command.workspaceStrategy === undefined;
       if (
-        queued === undefined &&
+        !readOnlyWorkspace &&
         parentProjection.thread.workspace !== undefined &&
         command.workspaceStrategy?.type !== "worktree"
       )
@@ -10443,6 +10445,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
+      if (readOnlyWorkspace) {
+        const capabilities = yield* targetAdapter.getCapabilities().pipe(mapDispatchError(command));
+        if (capabilities.runtimePolicy.supportsReadOnly !== true) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause:
+              "This provider cannot enforce read-only execution in a shared workspace. Choose Codex or Claude, or wait for the current turn to finish.",
+          });
+        }
+      }
 
       const now = command.createdAt ?? (yield* DateTime.now);
       const taskNodeId = idAllocator.derive.delegatedTaskNode({
@@ -10463,19 +10476,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.title === undefined ? {} : { title: command.title }),
         ordinal: (yield* subagentCount(command.parentThreadId)) + 1,
       });
+      const baseChildThread = makeSubagentChildThread({
+        parentThread: parentProjection.thread,
+        childThreadId,
+        parentNodeId: taskNodeId,
+        activeProviderThreadId: null,
+        providerInstanceId: command.modelSelection.instanceId,
+        modelSelection: command.modelSelection,
+        title: taskTitle,
+        now,
+        createdBy: command.createdBy,
+        creationSource: command.creationSource,
+      });
       const childThread: OrchestrationV2AppThread = {
-        ...makeSubagentChildThread({
-          parentThread: parentProjection.thread,
-          childThreadId,
-          parentNodeId: taskNodeId,
-          activeProviderThreadId: null,
-          providerInstanceId: command.modelSelection.instanceId,
-          modelSelection: command.modelSelection,
-          title: taskTitle,
-          now,
-          createdBy: command.createdBy,
-          creationSource: command.creationSource,
-        }),
+        ...baseChildThread,
+        ...(readOnlyWorkspace
+          ? { lineage: { ...baseChildThread.lineage, readOnlyWorkspace: true } }
+          : {}),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined
@@ -10693,6 +10710,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (parent.thread.lineage.sideChat === true) {
         return yield* refuse("Side chats are read-only. Delegate from the parent thread.");
       }
+      if (parent.thread.lineage.readOnlyWorkspace === true) {
+        return yield* refuse("Read-only delegated threads cannot delegate queued messages.");
+      }
       const parentRun = parent.runs.find(isActiveRun);
       if (
         parent.thread.deletedAt !== null ||
@@ -10773,9 +10793,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           parentNodeId: parentRun.rootNodeId,
           task: message.text,
           modelSelection,
-          runtimeMode: parent.thread.runtimeMode,
-          interactionMode: parent.thread.interactionMode,
-          completionWake: "always",
+          // Sharing an active parent's checkout cannot safely write concurrently or auto-steer back.
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+          completionWake: "never",
           createdAt: now,
         },
         events,
@@ -10921,8 +10942,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       modelSelection: run.modelSelection,
       prompt: command.text,
       title: child.title,
-      completionWake: "always",
-      completionDelivery: { state: "pending", observedByRunId: null },
+      completionWake: original.completionWake === "never" ? "never" : "always",
+      completionDelivery:
+        original.completionWake === "never"
+          ? { state: "disposed", observedByRunId: null }
+          : { state: "pending", observedByRunId: null },
       status: run.status === "queued" ? (run.queueHeld === true ? "idle" : "pending") : "running",
       progress: undefined,
       cancelledRunId: undefined,
@@ -14111,6 +14135,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         task.origin === "app_owned" &&
         task.runId !== null &&
+        task.completionWake !== "never" &&
         delivery !== "acknowledged" &&
         delivery !== "delivered" &&
         delivery !== "disposed"
@@ -15545,6 +15570,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const cohort = input.parentRun?.delegatedCompletion;
     if (
       input.parentRun === undefined ||
+      input.task.completionWake === "never" ||
       input.parentProjection.thread.archivedAt !== null ||
       input.parentProjection.thread.deletedAt !== null ||
       (cohort !== undefined && cohort.disposition !== "open")
@@ -15967,6 +15993,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // provider turn and interrupted nothing.
       const cancelled = cancelCoversRun(childControls, task.cancelledRunId, childRun);
       const stopped =
+        task.completionWake !== "never" &&
         task.completionDelivery?.state === "disposed" &&
         childResult.turnItems.some(
           (item) =>
@@ -16321,6 +16348,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (task) =>
           task.origin === "app_owned" &&
           task.runId === parentRun.id &&
+          task.completionWake !== "never" &&
           isTerminalDelegatedTaskStatus(task.status) &&
           (task.completionDelivery?.state === "pending" ||
             nextTaskStates.get(task.id)?.state === "pending"),

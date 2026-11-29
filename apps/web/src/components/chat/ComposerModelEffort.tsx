@@ -189,7 +189,7 @@ export function describeComposerEffort(
 }
 
 const COLUMN_ROW =
-  "flex h-9 w-full shrink-0 cursor-pointer items-center gap-2 rounded-md px-2.5 text-left text-sm text-foreground outline-none hover:bg-foreground/[0.09] focus-visible:bg-foreground/[0.09] disabled:cursor-not-allowed disabled:opacity-64";
+  "flex h-8 w-full shrink-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-sm text-foreground outline-none hover:bg-foreground/[0.09] focus-visible:bg-foreground/[0.09] disabled:cursor-not-allowed disabled:opacity-64";
 
 /** The levels share one line, so Up and Down step over the group instead of through it. */
 function rowOnAdjacentLine(
@@ -248,7 +248,7 @@ function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
 }
 
 const LEVEL_SEGMENT =
-  "flex min-h-10 min-w-0 cursor-pointer items-center justify-center rounded-xl px-1 text-xs whitespace-nowrap text-muted-foreground outline-none hover:text-foreground aria-checked:bg-popover aria-checked:font-medium aria-checked:text-primary aria-checked:shadow-sm aria-checked:ring-1 aria-checked:ring-inset aria-checked:ring-border/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default disabled:opacity-50 pointer-coarse:min-h-11 sm:text-sm";
+  "flex min-h-8 min-w-0 cursor-pointer items-center justify-center rounded-lg px-1 text-xs whitespace-nowrap text-muted-foreground outline-none hover:text-foreground aria-checked:bg-popover aria-checked:font-medium aria-checked:text-primary aria-checked:shadow-sm aria-checked:ring-1 aria-checked:ring-inset aria-checked:ring-border/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default disabled:opacity-50 pointer-coarse:min-h-11";
 
 type EffortChoice = {
   id: string;
@@ -292,7 +292,7 @@ function EffortSegments(props: {
     <div
       role="radiogroup"
       aria-label={descriptor.label}
-      className="grid gap-1 rounded-2xl bg-foreground/[0.07] p-1"
+      className="grid gap-1 rounded-xl bg-foreground/[0.07] p-1"
       style={{
         gridTemplateColumns: choices
           .map((choice) => `minmax(0, ${Math.max(1, choice.label.length / 4)}fr)`)
@@ -376,7 +376,7 @@ function EffortLevels(props: { traits: TraitsSelectionInput }) {
         {traits.descriptors.map((descriptor) => {
           const value = traits.currentLabel(descriptor);
           return value ? (
-            <div key={descriptor.id} className="flex h-9 items-center gap-2 px-2.5 text-sm">
+            <div key={descriptor.id} className="flex h-8 items-center gap-2 px-2 text-sm">
               <span className="min-w-0 flex-1 truncate text-muted-foreground">
                 {descriptor.label}
               </span>
@@ -395,7 +395,7 @@ function EffortLevels(props: { traits: TraitsSelectionInput }) {
     <>
       {effort ? <EffortSegments control={effort} traits={traits} locked={locked} /> : null}
       {others.length > 0 ? (
-        <div className="mt-4 flex flex-col gap-1">
+        <div className="flex flex-col gap-0.5">
           {others.map((control, index) =>
             control.kind === "boolean" ? (
               <OptionSwitchRow
@@ -421,7 +421,7 @@ function EffortLevels(props: { traits: TraitsSelectionInput }) {
 
 type TraitsSelection = ReturnType<typeof useTraitsSelection>;
 
-const OPTION_ROW = cn(COLUMN_ROW, "py-1.5");
+const OPTION_ROW = cn(COLUMN_ROW, "py-1");
 
 /** An option's name, then the choice it opens. */
 function OptionRowText(props: { label: string; value: string }) {
@@ -585,7 +585,7 @@ export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | nul
       : null;
   return (
     <>
-      <div className="flex shrink-0 items-center justify-between gap-3 px-4 pt-4 pb-4">
+      <div className="flex shrink-0 items-center justify-between gap-2 px-3.5 pt-2.5 pb-2">
         <div className="flex min-w-0 items-baseline gap-2 text-muted-foreground">
           <span className="shrink-0 text-sm font-medium">
             {controls?.effort?.descriptor.label ??
@@ -598,7 +598,7 @@ export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | nul
         <div className="min-w-0 max-w-1/2 shrink-0">{picker.usage}</div>
       </div>
       <div
-        className="flex max-h-64 flex-col gap-4 overflow-y-auto overscroll-contain px-4 pb-4 empty:hidden"
+        className="flex max-h-64 flex-col gap-2 overflow-y-auto overscroll-contain px-3.5 pb-2.5 empty:hidden"
         // Capture, so Up and Down on an option row move rows instead of opening its menu.
         onKeyDownCapture={moveBetweenRows}
       >
@@ -609,7 +609,7 @@ export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | nul
 }
 
 const FOOTER_SEGMENT =
-  "flex min-h-8 cursor-pointer items-center justify-center gap-1 rounded-lg px-2 pointer-coarse:min-h-11 text-muted-foreground text-xs outline-none hover:text-foreground data-checked:bg-popover data-checked:font-semibold data-checked:text-foreground data-checked:ring-1 data-checked:ring-inset data-checked:ring-border/70 data-checked:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
+  "flex min-h-7 cursor-pointer items-center justify-center gap-1 rounded-lg px-2 pointer-coarse:min-h-11 text-muted-foreground text-xs outline-none hover:text-foreground data-checked:bg-popover data-checked:font-semibold data-checked:text-foreground data-checked:ring-1 data-checked:ring-inset data-checked:ring-border/70 data-checked:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
 function SpeedSegment(props: {
   checked: boolean;
@@ -739,7 +739,7 @@ function PermissionsMenu(props: {
             type="button"
             data-composer-permissions-trigger
             aria-label={t("Permissions: {name}", { name: t(current.label) })}
-            className="ms-auto flex min-h-10 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-1 text-muted-foreground text-xs pointer-coarse:min-h-11 outline-none hover:bg-foreground/[0.09] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-popup-open:bg-foreground/[0.09]"
+            className="ms-auto flex min-h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-1.5 text-muted-foreground text-xs pointer-coarse:min-h-11 outline-none hover:bg-foreground/[0.09] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-popup-open:bg-foreground/[0.09]"
           />
         }
       >
@@ -766,7 +766,7 @@ export function ComposerPickerFooter(props: {
   onRuntimeModeChange: (mode: RuntimeMode) => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-2 border-t border-border/70 px-4 py-3">
+    <div className="flex items-center justify-between gap-2 border-t border-border/70 px-3.5 py-2">
       {props.traits ? <SpeedControl traits={props.traits} /> : null}
       <PermissionsMenu
         runtimeMode={props.runtimeMode}
