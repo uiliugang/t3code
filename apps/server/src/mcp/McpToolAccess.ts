@@ -133,27 +133,37 @@ const refuseReadOnlyClient = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
-function refuseSideChatWrites({ caller }: Caller) {
-  return caller?.lineage.sideChat === true
-    ? Effect.fail(
-        new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: "Side chats are read-only. Start an isolated task to make changes.",
-        }),
-      )
-    : Effect.void;
+function refuseReadOnlyThreadWrites({ caller }: Caller) {
+  if (caller?.lineage.sideChat === true) {
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: "Side chats are read-only. Start an isolated task to make changes.",
+      }),
+    );
+  }
+  if (caller?.lineage.readOnlyWorkspace === true) {
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "This delegated thread is read-only in a shared workspace. Start an isolated task to make changes.",
+      }),
+    );
+  }
+  return Effect.void;
 }
 
 const writingCaller = refuseReadOnlyClient.pipe(
   Effect.andThen(loadCaller()),
   Effect.tap(assertLiveCaller),
-  Effect.tap(refuseSideChatWrites),
+  Effect.tap(refuseReadOnlyThreadWrites),
 );
 
 const orchestratingCaller = refuseReadOnlyClient.pipe(
   Effect.andThen(readCaller()),
   Effect.tap(assertLiveCaller),
-  Effect.tap(refuseSideChatWrites),
+  Effect.tap(refuseReadOnlyThreadWrites),
 );
 
 const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(

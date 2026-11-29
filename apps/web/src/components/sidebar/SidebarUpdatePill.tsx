@@ -32,7 +32,6 @@ import { showDesktopUpdateDownloadedToast } from "../desktopUpdate.toast";
 import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { SidebarMenuItem } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   DesktopUpdateStatusIcon,
@@ -197,11 +196,16 @@ export async function installLocalUpdate(
   }
 }
 
-export function SidebarUpdatePill() {
-  return <SidebarUpdateControl />;
+export function SidebarUpdatePill({
+  placement = "both",
+}: {
+  /** `header`: top-bar update icon; `footer`: expandable active-run capsule; `both`: standalone default. */
+  readonly placement?: "header" | "footer" | "both";
+} = {}) {
+  return <SidebarUpdateControl placement={placement} />;
 }
 
-function SidebarUpdateControl() {
+function SidebarUpdateControl({ placement }: { readonly placement: "header" | "footer" | "both" }) {
   const state = useDesktopUpdateState();
   const gt = useGT();
   const messages = useMessages();
@@ -435,6 +439,7 @@ function SidebarUpdateControl() {
   );
 
   if (run !== null) {
+    if (placement === "header") return null;
     const local: UpdateRunLocalState =
       run.localVersion === null
         ? null
@@ -442,12 +447,19 @@ function SidebarUpdateControl() {
           ? { status: "downloading", percent: state.downloadPercent }
           : { status: "waiting" };
     return (
-      <SidebarMenuItem className="@container/sidebar-update ml-auto flex min-w-8 flex-1">
+      <div
+        className={cn(
+          "@container/sidebar-update relative z-10 flex min-w-7 flex-1 [-webkit-app-region:no-drag]",
+          placement === "footer" && "ml-auto min-w-8",
+        )}
+      >
         <SidebarUpdateCapsule
           run={run}
           current={everything.machines}
           local={local}
           icon={statusIcon}
+          popoverSide={placement === "footer" ? "top" : "bottom"}
+          popoverAlign={placement === "footer" ? "end" : "start"}
           {...(run.localVersion === null && action === "install" && window.desktopBridge
             ? {
                 onRestart: async () => {
@@ -466,9 +478,10 @@ function SidebarUpdateControl() {
             : {})}
         />
         {confirmDialog}
-      </SidebarMenuItem>
+      </div>
     );
   }
+  if (placement === "footer") return null;
 
   const updateButton = (
     <button
@@ -480,7 +493,7 @@ function SidebarUpdateControl() {
       }
       aria-disabled={isInteractionDisabled || undefined}
       className={cn(
-        "inline-flex size-8 items-center justify-center rounded-full outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset",
+        "inline-flex size-7 items-center justify-center rounded-full outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset",
         isInteractionDisabled ? "cursor-not-allowed" : "cursor-pointer",
         showUpdateIconState
           ? cn(
@@ -522,7 +535,7 @@ function SidebarUpdateControl() {
   );
 
   return (
-    <SidebarMenuItem className="ml-auto shrink-0">
+    <div className="relative z-10 shrink-0 [-webkit-app-region:no-drag]">
       <Popover
         handle={releaseNotesPopoverHandle}
         open={releaseNotesOpen && showReleaseNotesPopover}
@@ -559,7 +572,7 @@ function SidebarUpdateControl() {
           {!showReleaseNotesPopover ? (
             <TooltipPopup
               align="center"
-              side="top"
+              side="bottom"
               variant={showUpdateDetails ? "glass" : "default"}
             >
               {idleTooltip?.detail ? (
@@ -575,7 +588,7 @@ function SidebarUpdateControl() {
         </Tooltip>
         {showReleaseNotesPopover && state ? (
           <PopoverPopup
-            align="center"
+            align="start"
             aria-label={gt("Update release notes")}
             initialFocus={false}
             onKeyDownCapture={(event) => {
@@ -587,7 +600,7 @@ function SidebarUpdateControl() {
               }
             }}
             ref={releaseNotesPopupRef}
-            side="top"
+            side="bottom"
             tooltipStyle
           >
             <SidebarUpdateReleaseNotes
@@ -599,6 +612,6 @@ function SidebarUpdateControl() {
         ) : null}
       </Popover>
       {confirmDialog}
-    </SidebarMenuItem>
+    </div>
   );
 }

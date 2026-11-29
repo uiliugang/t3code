@@ -1722,7 +1722,7 @@ const zhCN: Readonly<Record<string, string>> = {
   Automations: "自动化",
   Lineage: "派生关系",
   "Side chats": "侧边对话",
-  "Restore device defaults": "恢复设备默认设置",
+  "Restore device defaults": "恢复默认",
   Word: "文字",
   "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while T3 Code is open.":
     "对话完成、失败或需要输入或审批时发送系统通知。仅在此设备打开 T3 Code 时生效。",

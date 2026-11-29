@@ -9,7 +9,7 @@ import { Kbd } from "../ui/kbd";
 import { cn } from "~/lib/utils";
 import { modelPickerModelKey } from "./modelPickerKeys";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { ProviderInstanceIcon, providerLogoColor } from "./ProviderInstanceIcon";
+import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export const ModelListRow = memo(function ModelListRow(props: {
@@ -43,10 +43,6 @@ export const ModelListRow = memo(function ModelListRow(props: {
     name: props.name,
     subProvider: props.subProvider,
   };
-  // The selected row names its model in the provider's own colour, where it has one.
-  const selectedColor = props.stacked
-    ? (props.providerAccentColor ?? providerLogoColor(props.driverKind) ?? "var(--primary)")
-    : undefined;
 
   const row = (
     <ComboboxItem
@@ -75,14 +71,11 @@ export const ModelListRow = memo(function ModelListRow(props: {
         indicatorBackground="var(--popover)"
         badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-5xs"
       />
-      <div
-        className="flex min-w-0 flex-1 items-center gap-2 text-left"
-        style={props.stacked && props.isSelected ? { color: selectedColor } : undefined}
-      >
+      <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
         <div
           className={cn(
             "min-w-0 truncate text-sm leading-snug",
-            props.stacked && props.isSelected && "font-semibold",
+            props.stacked && props.isSelected && "font-semibold text-foreground",
           )}
           // Names the row in full on hover only when it is cut off.
           onPointerEnter={(event) => {
@@ -94,7 +87,12 @@ export const ModelListRow = memo(function ModelListRow(props: {
           {/* The logo is decorative, so name the provider for screen readers. */}
           <span className="sr-only">, {props.providerDisplayName}</span>
         </div>
-        {props.isSelected ? <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" /> : null}
+        {props.isSelected ? (
+          <CheckIcon
+            className={cn("size-3.5 shrink-0", props.stacked && "text-primary")}
+            aria-hidden="true"
+          />
+        ) : null}
         {props.subProvider ? (
           <span className="min-w-0 shrink truncate text-xs text-muted-foreground/70">
             {props.subProvider}

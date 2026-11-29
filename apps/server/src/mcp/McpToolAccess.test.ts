@@ -29,6 +29,7 @@ const supervisedThreadId = ThreadId.make("thread:supervised");
 const planThreadId = ThreadId.make("thread:plan");
 const fullAccessThreadId = ThreadId.make("thread:full-access");
 const sideChatThreadId = ThreadId.make("thread:side-chat");
+const readOnlyDelegatedThreadId = ThreadId.make("thread:read-only-delegated");
 const endedThreadId = ThreadId.make("thread:ended");
 const backgroundThreadId = ThreadId.make("thread:background");
 const oldProviderThreadId = ThreadId.make("thread:old-provider-background");
@@ -54,6 +55,13 @@ const shells = new Map([
     {
       ...liveThreadShell(sideChatThreadId),
       lineage: { ...liveThreadShell(sideChatThreadId).lineage, sideChat: true },
+    },
+  ],
+  [
+    readOnlyDelegatedThreadId,
+    {
+      ...liveThreadShell(readOnlyDelegatedThreadId),
+      lineage: { ...liveThreadShell(readOnlyDelegatedThreadId).lineage, readOnlyWorkspace: true },
     },
   ],
   [endedThreadId, liveThreadShell(endedThreadId, { activeRunId: null })],
@@ -301,6 +309,11 @@ it.effect.each([
   ["starts_threads", threadCaller(sideChatThreadId), {}, "capability_denied"],
   ["writes_environment", threadCaller(sideChatThreadId), {}, "capability_denied"],
   ["acts_as_caller", threadCaller(sideChatThreadId), {}, "capability_denied"],
+  ["reads", threadCaller(readOnlyDelegatedThreadId), {}, "ran"],
+  ["writes", threadCaller(readOnlyDelegatedThreadId), {}, "capability_denied"],
+  ["starts_threads", threadCaller(readOnlyDelegatedThreadId), {}, "capability_denied"],
+  ["writes_environment", threadCaller(readOnlyDelegatedThreadId), {}, "capability_denied"],
+  ["acts_as_caller", threadCaller(readOnlyDelegatedThreadId), {}, "capability_denied"],
 
   ["writes", readOnlyClient, {}, "capability_denied"],
   ["writes_threads", readOnlyClient, { threadId: supervisedThreadId }, "capability_denied"],

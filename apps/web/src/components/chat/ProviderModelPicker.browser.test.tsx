@@ -102,6 +102,7 @@ it("keeps a docked picker open after a pick and hands focus to that model's effo
     {
       instanceId,
       driver: ProviderDriverKind.make("codex"),
+      accentColor: "#ffffff",
       enabled: true,
       installed: true,
       version: null,
@@ -212,9 +213,13 @@ it("keeps a docked picker open after a pick and hands focus to that model's effo
     const rows = rowBounds();
     const { bottom } = scroller.getBoundingClientRect();
     expect(rows).toHaveLength(8);
-    expect(rows[4]!.bottom).toBeLessThanOrEqual(bottom + 1);
-    expect(rows[5]!.top).toBeGreaterThanOrEqual(bottom - 1);
+    expect(rows[5]!.bottom).toBeLessThanOrEqual(bottom + 1);
+    expect(rows[6]!.top).toBeGreaterThanOrEqual(bottom - 1);
   });
+  const selectedOption = page.getByRole("option", { name: /Original model/ }).element();
+  expect(getComputedStyle(selectedOption.querySelector(".font-semibold")!).color).not.toBe(
+    "rgb(255, 255, 255)",
+  );
   scroller.scrollTop = scroller.scrollHeight;
   expect(rowBounds().at(-1)!.bottom).toBeLessThanOrEqual(scroller.getBoundingClientRect().bottom);
   scroller.scrollTop = 0;

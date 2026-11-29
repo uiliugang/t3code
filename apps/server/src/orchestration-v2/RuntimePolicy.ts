@@ -177,8 +177,9 @@ export const layerFromProjectStore: Layer.Layer<
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
         if (!input.preparingWorkspace) yield* requireIsolatedWorkspace(input.thread);
         const sideChat = input.thread.lineage.sideChat === true;
+        const readOnly = sideChat || input.thread.lineage.readOnlyWorkspace === true;
         const capabilities =
-          !sideChat || instance === undefined
+          !readOnly || instance === undefined
             ? undefined
             : yield* instance.orchestrationAdapter.getCapabilities().pipe(
                 Effect.mapError(
@@ -190,12 +191,13 @@ export const layerFromProjectStore: Layer.Layer<
                     }),
                 ),
               );
-        if (sideChat && capabilities?.runtimePolicy.supportsReadOnly !== true) {
+        if (readOnly && capabilities?.runtimePolicy.supportsReadOnly !== true) {
           return yield* new RuntimePolicyResolveError({
             projectId: input.thread.projectId,
             providerInstanceId: input.modelSelection.instanceId,
-            cause:
-              "This provider cannot enforce read-only side chats. Choose Codex or Claude, or start an isolated task.",
+            cause: sideChat
+              ? "This provider cannot enforce read-only side chats. Choose Codex or Claude, or start an isolated task."
+              : "This provider cannot enforce read-only execution in a shared workspace. Choose Codex or Claude, or start an isolated task.",
           });
         }
         const supportedRuntimeModes =
@@ -204,7 +206,7 @@ export const layerFromProjectStore: Layer.Layer<
             : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
         if (input.thread.workspace !== undefined) {
           const workspace = input.thread.workspace;
-          if (!sideChat && !input.preparingWorkspace && Option.isSome(projections)) {
+          if (!readOnly && !input.preparingWorkspace && Option.isSome(projections)) {
             const shell = yield* projections.value.getShellSnapshot().pipe(
               Effect.mapError(
                 (cause) =>
@@ -228,6 +230,7 @@ export const layerFromProjectStore: Layer.Layer<
                 thread.id === input.thread.id ||
                 sharesInheritedWorkspace ||
                 thread.lineage.sideChat === true ||
+                thread.lineage.readOnlyWorkspace === true ||
                 thread.deletedAt !== null ||
                 (!["preparing", "starting", "running", "waiting"].includes(thread.status) &&
                   (thread.pendingBackgroundTasks?.length ?? 0) === 0)
@@ -355,7 +358,7 @@ export const layerFromProjectStore: Layer.Layer<
           ));
         if (
           input.thread.workspace === undefined &&
-          !sideChat &&
+          !readOnly &&
           !input.preparingWorkspace &&
           Option.isSome(projections) &&
           Option.isSome(repositoryResolver)
@@ -366,6 +369,7 @@ export const layerFromProjectStore: Layer.Layer<
               (thread) =>
                 thread.id !== input.thread.id &&
                 thread.lineage.sideChat !== true &&
+                thread.lineage.readOnlyWorkspace !== true &&
                 thread.deletedAt === null &&
                 thread.workspace !== undefined,
             );
@@ -421,7 +425,7 @@ export const layerFromProjectStore: Layer.Layer<
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
-          ...(sideChat ? { approvalPolicy: "never", sandboxPolicy: { type: "readOnly" } } : {}),
+          ...(readOnly ? { approvalPolicy: "never", sandboxPolicy: { type: "readOnly" } } : {}),
           cwd,
           ...(input.thread.workspace === undefined ? {} : { workspace: input.thread.workspace }),
           ...(input.thread.workspace?.mode === "isolated" ||

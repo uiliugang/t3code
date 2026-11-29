@@ -4030,7 +4030,10 @@ export default function ChatView(props: ChatViewProps) {
                                 activePendingIsResponding={activePendingIsResponding}
                                 respondingRequestIds={respondingRequestIds}
                                 runtimeMode={runtimeMode}
-                                readOnlySideChat={activeThread?.lineage.sideChat === true}
+                                readOnlySideChat={
+                                  activeThread?.lineage.sideChat === true ||
+                                  activeThread?.lineage.readOnlyWorkspace === true
+                                }
                                 defaultRuntimeMode={defaultRuntimeMode}
                                 lockedProvider={modelPickerLockedProvider}
                                 providerStatuses={providerStatuses as ServerProvider[]}
