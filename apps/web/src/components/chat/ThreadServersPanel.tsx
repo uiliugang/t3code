@@ -15,7 +15,14 @@ import {
 import { isLoopbackHost } from "@t3tools/shared/preview";
 import { T, useGT, Var } from "gt-react";
 import { m } from "~/i18n/messages";
-import { CableIcon, GlobeIcon, SquareIcon, ChevronDownIcon, ChevronUpIcon } from "lucide-react";
+import {
+  CableIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  GlobeIcon,
+  ServerIcon,
+  SquareIcon,
+} from "lucide-react";
 import { type MouseEvent, useState } from "react";
 
 import {
@@ -40,13 +47,17 @@ import { previewEnvironment } from "../../state/preview";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { openDiscoveredPort } from "../preview/openDiscoveredPort";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
-import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./threadDetailsPanelStyles";
+import {
+  THREAD_DETAILS_PANEL_CHEVRON_CLASS,
+  THREAD_DETAILS_PANEL_ICON_CLASS,
+} from "./threadDetailsPanelStyles";
 
 const SERVER_PAGE_COUNT = 4;
 
@@ -175,8 +186,8 @@ function ThreadServersList(props: ThreadServersPanelProps) {
     setForwardingPort(null);
   };
 
-  return (
-    <ThreadDetailsSection headingId="thread-details-servers-heading" title={t("Servers")}>
+  const serverList = (
+    <CollapsiblePanel animate={false}>
       <ul className="m-0 list-none p-0">
         {servers.slice(0, visibleCount).map((server, index) => {
           const key = serverKey(server);
@@ -339,6 +350,32 @@ function ThreadServersList(props: ThreadServersPanelProps) {
             : t("Show less")}
         </ThreadDetailsControl>
       ) : null}
+    </CollapsiblePanel>
+  );
+
+  return (
+    <ThreadDetailsSection
+      headingId="thread-details-servers-heading"
+      title={t("Servers")}
+      showHeading={false}
+    >
+      <Collapsible>
+        <CollapsibleTrigger
+          render={<ThreadDetailsControl size="sm" variant="ghost" className="group/servers" />}
+        >
+          <ServerIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+          <span>{t("Servers")} </span>
+          <span className="text-muted-foreground tabular-nums">{servers.length}</span>
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              THREAD_DETAILS_PANEL_CHEVRON_CLASS,
+              "ms-auto group-data-panel-open/servers:rotate-180",
+            )}
+          />
+        </CollapsibleTrigger>
+        {serverList}
+      </Collapsible>
     </ThreadDetailsSection>
   );
 }
