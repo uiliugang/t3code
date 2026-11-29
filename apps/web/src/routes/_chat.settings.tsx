@@ -114,7 +114,6 @@ function SettingsContentLayout() {
   const contentArea = workspaceAreaProps("settings", 1, gt("Settings content"));
   const navPathname = useLocation({ select: (location) => location.pathname });
   const pathname = useRenderedSettingsPathname();
-  const isGeneral = pathname === "/settings/general";
   const { search, environment } = useSettingsScope();
   const contentScopeKey =
     pathname === "/settings/diagnostics" || pathname === "/settings/providers"
@@ -127,16 +126,12 @@ function SettingsContentLayout() {
       <div className="relative flex min-h-0 flex-1">
         <SettingsSidebarNav pathname={navPathname} />
         <div {...contentArea} className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b py-1.5 ps-5 pe-2">
-            <SettingsBreadcrumb
-              pathname={pathname}
-              className={isGeneral ? "shrink" : "me-auto shrink"}
-            />
-            <SettingsScopeSentence
-              pathname={pathname}
-              className={isGeneral ? "flex-1" : "max-sm:order-3 max-sm:basis-full"}
-            />
-            <div className={isGeneral ? "ms-auto shrink-0" : "shrink-0"}>
+          <header className="flex shrink-0 items-start gap-3 border-b py-1.5 ps-5 pe-2">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1.5">
+              <SettingsBreadcrumb pathname={pathname} className="flex min-h-9 items-center" />
+              <SettingsScopeSentence pathname={pathname} className="max-w-full" />
+            </div>
+            <div className="flex min-h-9 shrink-0 items-center">
               <AppRouteModalClose />
             </div>
           </header>
