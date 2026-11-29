@@ -108,9 +108,9 @@ describe("SidebarUpdatePill visibility", () => {
     },
   );
 
-  it("keeps the update entry visible while downloading without a list marker wrapper", async () => {
+  it("keeps the footer update entry visible while downloading without a list marker wrapper", async () => {
     setup({ ...nightlyUpdate([]), status: "downloading", downloadPercent: 42 });
-    await using screen = await render(<SidebarUpdatePill />);
+    await using screen = await render(<SidebarUpdatePill placement="footer" />);
     const button = screen.getByRole("button");
     await expect.element(button).toBeVisible();
     await expect.element(button).toHaveAttribute("aria-disabled", "true");
