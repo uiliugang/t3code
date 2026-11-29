@@ -1,11 +1,7 @@
 import { workspaceAreaProps } from "../lib/workspaceFocus";
-import { useUiTranslation } from "../hooks/useUiTranslation";
 import { Outlet, createFileRoute, redirect, useLocation, useRouter } from "@tanstack/react-router";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { RotateCcwIcon } from "lucide-react";
-import { Button } from "../components/ui/button";
-import { useSettingsRestore } from "../components/settings/SettingsPanels";
 
 import { AppRouteModal, AppRouteModalClose } from "../components/AppRouteModal";
 import { SettingsBreadcrumb } from "../components/settings/SettingsBreadcrumb";
@@ -21,7 +17,7 @@ import {
   SETTINGS_DEVICE_ONLY_PATHS,
   SettingsScopeSentence,
 } from "../components/settings/SettingsScopeSentence";
-import { SettingsPageContainer } from "../components/settings/settingsLayout";
+import { SettingsPageContainer, SettingsPageFrame } from "../components/settings/settingsLayout";
 import { useRenderedSettingsPathname } from "../components/settings/useRenderedSettingsPathname";
 import {
   retainSettingsScope,
@@ -33,22 +29,6 @@ import {
   isSettingsSearchScopeAvailable,
   movedSettingsPath,
 } from "../components/settings/settingsSearch";
-
-function RestoreDeviceDefaultsButton({ onRestored }: { onRestored: () => void }) {
-  const t = useUiTranslation();
-  const { changedSettingLabels, restoreDefaults } = useSettingsRestore(onRestored);
-  return (
-    <Button
-      size="xs"
-      variant="ghost"
-      disabled={changedSettingLabels.length === 0}
-      onClick={() => void restoreDefaults()}
-    >
-      <RotateCcwIcon className="mx-1 size-3.5" />
-      <span className="max-sm:sr-only">{t("Restore device defaults")}</span>
-    </Button>
-  );
-}
 
 function SettingsScopeBoundary({ pathname, children }: { pathname: string; children: ReactNode }) {
   const { scope, connectedEnvironments } = useSettingsScope();
@@ -141,29 +121,29 @@ function SettingsContentLayout() {
       : pathname === "/settings/connections"
         ? "connections"
         : JSON.stringify(search);
-  const [restoreSignal, setRestoreSignal] = useState(0);
-
   return (
     <AppRouteModal label={gt("Settings")}>
       <div className="relative flex min-h-0 flex-1">
         <SettingsSidebarNav pathname={navPathname} />
         <div {...contentArea} className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b py-1.5 ps-5 pe-2">
-            <SettingsBreadcrumb pathname={pathname} className="me-auto min-w-0 shrink" />
-            <SettingsScopeSentence
-              pathname={pathname}
-              className="max-sm:order-3 max-sm:basis-full"
-            />
-            <div className="flex shrink-0 items-center gap-1">
-              {pathname === "/settings/general" ? (
-                <RestoreDeviceDefaultsButton
-                  onRestored={() => setRestoreSignal((value) => value + 1)}
+          <header className="relative shrink-0 border-b">
+            <div className="scrollbar-gutter-both overflow-hidden">
+              <SettingsPageFrame className="min-h-12 flex-row flex-wrap items-center gap-x-3 gap-y-1.5 py-1.5">
+                <SettingsBreadcrumb
+                  pathname={pathname}
+                  className="me-auto shrink max-sm:flex max-sm:min-h-9 max-sm:items-center max-sm:pe-10"
                 />
-              ) : null}
+                <SettingsScopeSentence
+                  pathname={pathname}
+                  className="ms-auto justify-end max-sm:basis-full"
+                />
+              </SettingsPageFrame>
+            </div>
+            <div className="absolute end-2 top-2 sm:top-2.5">
               <AppRouteModalClose />
             </div>
           </header>
-          <div key={`${contentScopeKey}:${restoreSignal}`} className="min-h-0 flex flex-1 flex-col">
+          <div key={contentScopeKey} className="min-h-0 flex flex-1 flex-col">
             <SettingsScopeBoundary pathname={pathname}>
               <Outlet />
             </SettingsScopeBoundary>

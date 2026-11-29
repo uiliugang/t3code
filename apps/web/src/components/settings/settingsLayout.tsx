@@ -20,11 +20,12 @@ import {
   usePrimarySettingsAvailable,
 } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
-import { WorkspacePageContainer, type WorkspacePageWidth } from "../WorkspacePageContainer";
+import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
+import { useRenderedSettingsPathname } from "./useRenderedSettingsPathname";
 import {
   isProjectScopedSettingKey,
   listProjectOverrides,
@@ -625,15 +626,31 @@ export function SettingResetButton({
   );
 }
 
+export function SettingsPageFrame({
+  className,
+  children,
+}: {
+  className?: string;
+  children: ReactNode;
+}) {
+  const pathname = useRenderedSettingsPathname();
+  return (
+    <WorkspacePageContainer
+      width={pathname === "/settings/diagnostics" ? "expanded" : "readable"}
+      className={cn("sm:px-10", className)}
+    >
+      {children}
+    </WorkspacePageContainer>
+  );
+}
+
 export function SettingsPageContainer({
   children,
   className,
-  width = "readable",
   searchTargetFallbacks,
 }: {
   children: ReactNode;
   className?: string;
-  width?: WorkspacePageWidth;
   searchTargetFallbacks?: Readonly<Record<string, string | undefined>>;
 }) {
   const navigate = useNavigate();
@@ -662,9 +679,7 @@ export function SettingsPageContainer({
         className="topbar-scroll-fade scrollbar-gutter-both flex-1 overflow-y-auto"
         data-settings-page-scroll
       >
-        <WorkspacePageContainer width={width} className={cn("gap-8", className)}>
-          {children}
-        </WorkspacePageContainer>
+        <SettingsPageFrame className={cn("gap-8", className)}>{children}</SettingsPageFrame>
       </div>
     </SettingsSearchTargetProvider>
   );

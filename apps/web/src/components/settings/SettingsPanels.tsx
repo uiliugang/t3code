@@ -14,7 +14,7 @@ import { m as resolveMessage } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
 import { DiffColorsSettings } from "./DiffColorsSettings";
 import { NotificationSettings } from "./NotificationSettings";
-import { CheckIcon } from "lucide-react";
+import { CheckIcon, RotateCcwIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
@@ -558,7 +558,7 @@ function AboutVersionSection() {
   );
 }
 
-export function useSettingsRestore(onRestored?: () => void) {
+function useSettingsRestore(onRestored: () => void) {
   const t = useUiTranslation();
   const messages = useMessages();
   const gt = useGT();
@@ -722,7 +722,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       pullRequestLinksOpenInApp: DEFAULT_UNIFIED_SETTINGS.pullRequestLinksOpenInApp,
       enableAgentBrowserAccess: DEFAULT_UNIFIED_SETTINGS.enableAgentBrowserAccess,
     });
-    onRestored?.();
+    onRestored();
   };
 
   return {
@@ -791,9 +791,13 @@ export function GeneralSettingsPanel() {
     readLastEnabledProjectGroupingMode(),
   );
   const languageValue = settings.uiLanguage === "zh-CN" ? "zh" : "en";
+  const [restoreSignal, setRestoreSignal] = useState(0);
+  const { changedSettingLabels, restoreDefaults } = useSettingsRestore(() =>
+    setRestoreSignal((value) => value + 1),
+  );
 
   return (
-    <SettingsPageContainer>
+    <SettingsPageContainer key={restoreSignal}>
       <ApplicationConfigurationSettings />
       <SettingsSection id="notifications" title={gt("Notifications")}>
         <NotificationSettings />
@@ -1154,6 +1158,22 @@ export function GeneralSettingsPanel() {
                 </SelectItem>
               </SelectPopup>
             </Select>
+          }
+        />
+      </SettingsSection>
+      <SettingsSection title={t("Restore defaults")}>
+        <SettingsRow
+          title={t("This device")}
+          control={
+            <Button
+              size="sm"
+              variant="destructive-outline"
+              disabled={changedSettingLabels.length === 0}
+              onClick={() => void restoreDefaults()}
+            >
+              <RotateCcwIcon />
+              {t("Restore device defaults")}
+            </Button>
           }
         />
       </SettingsSection>
