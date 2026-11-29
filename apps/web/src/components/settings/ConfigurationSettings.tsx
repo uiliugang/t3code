@@ -42,7 +42,7 @@ import {
   updateCustomTheme,
 } from "../../themePalette";
 import { SettingsTransfer } from "./SettingsTransfer";
-import { SettingsSection } from "./settingsLayout";
+import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { ProjectImportHistory } from "./ProjectImportHistory";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
@@ -68,7 +68,7 @@ export function resolveApplicationTransferEnvironment<
   );
 }
 
-export function ApplicationConfigurationSettings({ children }: { children?: ReactNode }) {
+export function ApplicationConfigurationSettings({ actions }: { actions?: ReactNode }) {
   const t = useUiTranslation();
   const { scope, search } = useSettingsScope();
   const { environments } = useEnvironments();
@@ -109,6 +109,7 @@ export function ApplicationConfigurationSettings({ children }: { children?: Reac
             "Back up this client's preferences and themes, plus the selected environment's shortcuts, defaults and project/workspace definitions as JSON. Import restores them to this client and the selected environment. Credentials and machine paths are excluded.",
           )}
           canImport={canWrite && canWriteBindings}
+          actions={actions}
           createFile={async () => {
             await ensureClientSettingsHydrated();
             const config = appAtomRegistry.get(
@@ -223,11 +224,12 @@ export function ApplicationConfigurationSettings({ children }: { children?: Reac
           }}
         />
       ) : (
-        <p className="p-4 text-sm text-muted-foreground">
-          {t("Choose one connected environment to import or export app settings.")}
-        </p>
+        <SettingsRow
+          title={t("This device")}
+          description={t("Choose one connected environment to import or export app settings.")}
+          control={actions}
+        />
       )}
-      {children}
       {supportsProjectImport && environment ? (
         <ProjectImportHistory environmentId={environment.environmentId} />
       ) : null}
