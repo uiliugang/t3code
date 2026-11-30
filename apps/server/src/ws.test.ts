@@ -1297,6 +1297,18 @@ it.live("serves scoped RPC on the approved Noise socket until the device is revo
               contains: (candidate) => Effect.succeed(candidate === root),
             }),
             Layer.mock(DocumentText.DocumentText)({ ensure: () => Effect.undefined }),
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadRecords: (threadId) =>
+                Effect.fail(
+                  new Orchestrator.OrchestratorProjectionError({
+                    threadId,
+                    cause:
+                      threadId === "missing-thread"
+                        ? new ProjectionStore.ProjectionStoreThreadNotFoundError({ threadId })
+                        : new ProjectionStore.ProjectionStoreReadError({ threadId }),
+                  }),
+                ),
+            }),
             Layer.mock(TerminalManager.TerminalManager)({
               subscribeMetadata: (listener) =>
                 listener({ type: "snapshot", terminals: [], managerId: "noise-fixture" }).pipe(
@@ -1455,6 +1467,15 @@ it.live("serves scoped RPC on the approved Noise socket until the device is revo
       resource: { _tag: "attachment", attachmentId: "image" },
     }).pipe(Effect.flip);
     assert.equal(media._tag, "AssetAttachmentNotFoundError");
+    for (const [threadId, expected] of [
+      ["missing-thread", "AssetWorkspaceContextNotFoundError"],
+      ["broken-storage", "AssetWorkspaceContextResolutionError"],
+    ] as const) {
+      const result = yield* client[WS_METHODS.assetsCreateUrl]({
+        resource: { _tag: "workspace-file", threadId: ThreadId.make(threadId), path: "image.png" },
+      }).pipe(Effect.flip);
+      assert.equal(result._tag, expected);
+    }
     const resource = { _tag: "draft-workspace-file", cwd: root, path: "source.bin" } as const;
     const first = yield* client[WS_METHODS.assetsReadWorkspaceChunk]({
       resource,

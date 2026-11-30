@@ -153,6 +153,21 @@ const withHarness = <A, E, R>(
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped);
 
 describe("DesktopServerExposure", () => {
+  it.effect.each(["198.18.0.1", "198.19.255.254"])(
+    "does not advertise a TUN-only benchmark address %s as LAN",
+    (address) =>
+      withHarness(
+        { utun0: [{ address, family: "IPv4", internal: false }] },
+        Effect.gen(function* () {
+          const exposure = yield* DesktopServerExposure.DesktopServerExposure;
+          yield* exposure.configureFromSettings({ port: 4173 });
+          const error = yield* Effect.flip(exposure.setMode("network-accessible"));
+          assert.equal(error._tag, "DesktopServerExposureNoNetworkAddressError");
+          assert.isNull((yield* exposure.getState).advertisedHost);
+        }),
+      ),
+  );
+
   it.effect("uses cached Tailscale identity to exclude another VPN's pairing address", () => {
     let statusReads = 0;
     return withHarness(

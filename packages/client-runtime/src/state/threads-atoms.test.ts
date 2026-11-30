@@ -55,7 +55,11 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
   readonly snapshot?: OrchestrationV2ThreadDetailSnapshot;
   readonly socketSnapshot?: false;
   readonly transport?: "noise";
+  readonly initiallyMissing?: boolean;
 }) {
+  let present = !options?.initiallyMissing;
+  const existsAtom = Atom.make(present);
+  const httpRequests = yield* Queue.unbounded<number>();
   const subscriptions = yield* Queue.unbounded<{
     readonly afterSequence: number | undefined;
     readonly events: Queue.Queue<OrchestrationV2ThreadStreamItem>;
@@ -114,7 +118,7 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
     client,
     initialConfig: Effect.succeed({
       threadResumeCompletionMarker: true,
-      threadSnapshotPagination: true,
+      threadSnapshotPagination: !options?.initiallyMissing,
     } as never),
     subscribeServerConfig: (input = {}) => client.subscribeServerConfig(input),
     ready: Effect.void,
@@ -207,6 +211,8 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
           load: () =>
             Effect.sync(() => {
               httpLoads += 1;
+              Queue.offerUnsafe(httpRequests, httpLoads);
+              if (!present) return { _tag: "missing" as const };
               return {
                 _tag: "present" as const,
                 snapshot,
@@ -225,7 +231,7 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
       ),
     ),
   );
-  const raw = createEnvironmentThreadStateAtoms(runtime);
+  const raw = createEnvironmentThreadStateAtoms(runtime, () => existsAtom);
   const details = createEnvironmentThreadDetailAtoms(raw.stateAtom);
   const ref = { environmentId: TARGET.environmentId, threadId: THREAD_ID };
   const stateAtom = details.stateAtom(ref);
@@ -243,6 +249,11 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
     details,
     ref,
     subscriptions,
+    httpRequests,
+    confirmCreated: () => {
+      present = true;
+      registry.set(existsAtom, true);
+    },
     olderLoads,
     loadEarlier: () => historyController.loadEarlier(TARGET.environmentId, THREAD_ID),
     counts: () => ({ httpLoads, diskLoads, opened, active }),
@@ -273,6 +284,27 @@ describe("createEnvironmentThreadStateAtoms", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+
+  it.effect(
+    "recovers a mounted draft when the shell confirms creation after HTTP retries stop",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({ initiallyMissing: true });
+        const unmount = h.registry.mount(h.stateAtom);
+        expect(yield* Queue.take(h.httpRequests)).toBe(1);
+        expect(yield* Queue.take(h.httpRequests)).toBe(2);
+        expect(yield* Queue.take(h.httpRequests)).toBe(3);
+        yield* observeState(h.registry, h.stateAtom, (state) => state.status === "deleted");
+        h.confirmCreated();
+        const subscription = yield* Queue.take(h.subscriptions);
+        yield* Queue.offer(subscription.events, { kind: "synchronized" });
+        yield* observeState(h.registry, h.stateAtom, (state) => state.status === "live");
+        expect(currentThread(h.registry, h.stateAtom).thread.id).toBe(THREAD_ID);
+        expect(h.counts().httpLoads).toBe(4);
+        unmount();
+        yield* Deferred.await(subscription.closed);
+      }),
+  );
 
   it.effect("keeps warm data and resumes a completed cursor without loading another snapshot", () =>
     Effect.gen(function* () {

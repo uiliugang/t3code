@@ -433,14 +433,16 @@ it.effect("keeps requeueing a failed claim while the database is locked", () =>
     };
     const lockedWrites = yield* Ref.make(3);
     const requeued = yield* Ref.make(false);
+    const retryError = yield* Ref.make("");
     const firstLockTimeout = yield* Deferred.make<void>();
     const layerOutbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
       claimNext: () => Effect.succeedSome(claimedEffect),
       get: () => Effect.succeedSome(claimedEffect),
       awaitCancellation: () => Effect.never,
       clearCancellation: () => Effect.void,
-      retry: () =>
+      retry: (input) =>
         Effect.gen(function* () {
+          yield* Ref.update(retryError, (first) => first || input.error);
           if ((yield* Ref.getAndUpdate(lockedWrites, (count) => count - 1)) > 0) {
             yield* Deferred.succeed(firstLockTimeout, undefined);
             return yield* new EffectOutbox.EffectOutboxError({
@@ -484,6 +486,10 @@ it.effect("keeps requeueing a failed claim while the database is locked", () =>
     yield* Effect.exit(Fiber.join(workerFiber));
 
     assert.isTrue(yield* Ref.get(requeued));
+    assert.include(
+      yield* Ref.get(retryError),
+      `Failed to execute provider-runtime.continue (${effectId}).`,
+    );
   }),
 );
 

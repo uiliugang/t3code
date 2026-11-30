@@ -7,6 +7,7 @@ import {
   readUserLoginShell,
 } from "@t3tools/shared/shell";
 import * as Context from "effect/Context";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -68,9 +69,10 @@ export class DesktopShellEnvironmentCommandTimeoutError extends Schema.TaggedErr
 >()("DesktopShellEnvironmentCommandTimeoutError", {
   ...desktopShellEnvironmentCommandFields,
   timeoutMs: Schema.Number,
+  elapsedMs: Schema.Number,
 }) {
   override get message(): string {
-    return `Desktop shell environment ${this.probe} probe (${this.executable}) timed out after ${this.timeoutMs}ms.`;
+    return `Desktop shell environment ${this.probe} probe (${this.executable}) exceeded its ${this.timeoutMs}ms timeout budget; observed elapsed time was ${this.elapsedMs}ms.`;
   }
 }
 
@@ -240,6 +242,7 @@ const runCommandOutput = Effect.fn("desktop.shellEnvironment.runCommandOutput")(
   ChildProcessSpawner.ChildProcessSpawner
 > {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const startedAt = yield* Clock.monotonicTimeNanos;
   const fiber = yield* Effect.scoped(
     Effect.gen(function* () {
       const child = yield* spawner.spawn(
@@ -299,6 +302,7 @@ const runCommandOutput = Effect.fn("desktop.shellEnvironment.runCommandOutput")(
     executable: executableName(input.command),
     argumentCount: input.args.length,
     timeoutMs: Duration.toMillis(input.timeout),
+    elapsedMs: Number((yield* Clock.monotonicTimeNanos) - startedAt) / 1_000_000,
   });
 });
 

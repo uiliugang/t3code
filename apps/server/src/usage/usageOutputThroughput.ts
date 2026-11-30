@@ -1,5 +1,6 @@
 import { UsageProviderKind, type UsageSummary, type UsageSummaryInput } from "@t3tools/contracts";
 import { parseOpenCodeModelSlug } from "@t3tools/provider-opencode/server/OpenCodeRuntime";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -69,7 +70,7 @@ export const readUsageOutputThroughput = Effect.fn("UsageService.readOutputThrou
         AND json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens') > 0
       GROUP BY 1, 2, 3
       ORDER BY 1, 2, 3
-    `;
+    `.pipe(NodeSqliteClient.readOnly);
   const samples: NonNullable<UsageSummary["outputThroughput"]>[number][] = [];
   for (const row of rows) {
     if (row.durationMs <= 0 || !isUsageProvider(row.provider)) continue;

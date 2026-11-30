@@ -63,35 +63,64 @@ export class McmReleaseError extends Schema.TaggedError<
   McmReleaseError,
   { readonly brand: unique symbol }
 >()("McmReleaseError", {
+  reason: Schema.Literals([
+    "disabled",
+    "invalid-plan",
+    "unauthenticated",
+    "forbidden",
+    "not-found",
+    "timeout",
+    "truncated-output",
+    "command-failed",
+    "invalid-response",
+    "unavailable",
+  ]),
+  exitCode: Schema.optional(Schema.Number),
   cause: Schema.Defect(),
 }) {
   override get message(): string {
-    if (this.cause instanceof Error && this.cause.message.trim().length > 0) {
-      return this.cause.message;
+    switch (this.reason) {
+      case "disabled":
+        return "MCM queries require the Meituan requirements integration.";
+      case "invalid-plan":
+        return "Invalid MCM plan identifier.";
+      case "unauthenticated":
+        return "MCM authentication expired or is unavailable. Sign in again on the server.";
+      case "forbidden":
+        return "MCM denied access to this plan. Check the account's permissions.";
+      case "not-found":
+        return "The MCM plan was not found. Check the plan identifier.";
+      case "timeout":
+        return "The MCM plan query timed out. Check the server's connection.";
+      case "truncated-output":
+        return "The MCM plan response exceeded the output limit.";
+      case "invalid-response":
+        return "MCM returned an invalid plan response.";
+      case "command-failed":
+        return `The MCM command failed${this.exitCode === undefined ? "" : ` (exit code ${this.exitCode})`}.`;
+      case "unavailable":
+        return "Could not run the MCM plan query on this server.";
     }
-    if (typeof this.cause === "string" && this.cause.trim().length > 0) {
-      return this.cause;
-    }
-    return "MCM release query failed.";
   }
 }
 const isMcmReleaseError = Schema.is(McmReleaseError);
 
-function formatMcmCommandFailure(result: {
-  readonly code: number | null;
+function classifyMcmCommandFailure(result: {
   readonly timedOut: boolean;
   readonly stdoutTruncated: boolean;
   readonly stderr: string;
-}): string {
-  const details: string[] = [];
-  if (result.timedOut) details.push("timed out");
-  if (result.stdoutTruncated) details.push("stdout truncated");
-  if (result.code !== null && result.code !== 0) details.push(`exit code ${result.code}`);
-  const firstStderrLine = /\S[^\r\n]{0,239}/u.exec(result.stderr)?.[0].trimEnd();
-  if (firstStderrLine) details.push(firstStderrLine);
-  return details.length > 0
-    ? `Could not read MCM plan (${details.join("; ")})`
-    : "Could not read MCM plan";
+}): McmReleaseError["reason"] {
+  if (result.timedOut) return "timeout";
+  if (result.stdoutTruncated) return "truncated-output";
+  if (
+    /auth.*expired|not authenticated|unauthorized|no token|token.*(?:invalid|expired)|\b401\b/iu.test(
+      result.stderr,
+    )
+  )
+    return "unauthenticated";
+  if (/permission denied|forbidden|access denied|\b403\b/iu.test(result.stderr)) return "forbidden";
+  if (/not found|does not exist|\b404\b/iu.test(result.stderr)) return "not-found";
+  return "command-failed";
 }
 
 export class McmReleaseService extends Context.Service<
@@ -115,10 +144,14 @@ export const layer = Layer.effect(
       function* (planId: string, services: DeliveryScope["changedServices"]) {
         if (!isMeituanServiceEnabled(yield* settings.getSettings, "requirements"))
           return yield* new McmReleaseError({
+            reason: "disabled",
             cause: new Error("Meituan integration is disabled on this environment."),
           });
         if (!/^[1-9]\d*$/.test(planId))
-          return yield* new McmReleaseError({ cause: new Error("Invalid MCM plan identifier") });
+          return yield* new McmReleaseError({
+            reason: "invalid-plan",
+            cause: new Error("Invalid MCM plan identifier"),
+          });
         const invocation = yield* resolveMCodeCommand({
           operation: "McmReleaseService.read",
           cwd,
@@ -128,13 +161,17 @@ export const layer = Layer.effect(
         const result = yield* runner.run({ ...invocation, timeout: "30 seconds" });
         if (result.code !== 0 || result.timedOut || result.stdoutTruncated)
           return yield* new McmReleaseError({
-            cause: new Error(formatMcmCommandFailure(result)),
+            reason: classifyMcmCommandFailure(result),
+            ...(result.code === null ? {} : { exitCode: result.code }),
+            cause: new Error("MCM command returned an unsuccessful result."),
           });
-        const plan = yield* decodePlanJson(result.stdout);
+        const plan = yield* decodePlanJson(result.stdout).pipe(
+          Effect.mapError((cause) => new McmReleaseError({ reason: "invalid-response", cause })),
+        );
         return readMcmCoverage(plan, services);
       },
       Effect.mapError((cause) =>
-        isMcmReleaseError(cause) ? cause : new McmReleaseError({ cause }),
+        isMcmReleaseError(cause) ? cause : new McmReleaseError({ reason: "unavailable", cause }),
       ),
     );
     return { read };
