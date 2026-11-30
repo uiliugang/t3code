@@ -86,12 +86,16 @@ export function MeituanCodeSettings(props: {
       props.onChanged();
     } else setError(t("Could not save the MIS ID. Try again."));
   };
-  const request = async () => {
+  const request = async (method: "moa" | "browser" = "moa") => {
     setBusy(true);
     setError(null);
     const result = await (pending ? cancel : start)({
       environmentId: props.environmentId,
-      input: { provider: SourceControlProviderKind.make("meituan"), host: "git.sankuai.com" },
+      input: {
+        provider: SourceControlProviderKind.make("meituan"),
+        host: "git.sankuai.com",
+        method,
+      },
     });
     setBusy(false);
     if (result._tag !== "Success")
@@ -134,7 +138,7 @@ export function MeituanCodeSettings(props: {
         <p role="status" className="text-xs text-muted-foreground">
           {t(
             pending
-              ? "Signing in with MOA…"
+              ? "Signing in…"
               : authenticated
                 ? "Authenticated"
                 : props.item?.auth.status === "unauthenticated"
@@ -155,6 +159,17 @@ export function MeituanCodeSettings(props: {
               {t(pending ? "Cancel sign-in" : "Sign in with MOA")}
             </Button>
           ) : null}
+          {!pending ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={!canSignIn || busy || props.item?.status !== "available"}
+              onClick={() => void request("browser")}
+            >
+              {t("Sign in with browser SSO")}
+            </Button>
+          ) : null}
           <Button
             type="submit"
             size="xs"
@@ -164,6 +179,9 @@ export function MeituanCodeSettings(props: {
           </Button>
         </div>
       </div>
+      <p className="text-xs text-muted-foreground">
+        {t("Browser SSO opens on the server. Complete sign-in on that computer.")}
+      </p>
       {errorMessage ? (
         <p role="alert" className="text-xs text-destructive">
           {t(errorMessage)}

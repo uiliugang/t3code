@@ -29,20 +29,24 @@ const runProbe: SourceControlHost.SourceControlHost["Service"]["process"]["run"]
   );
 
 describe("Meituan authorization", () => {
-  it.effect.each(["", "other-account"])(
-    "signs in with the verified MOA account independently of the configured MIS: %j",
-    (mis) =>
+  it.effect.each([undefined, "moa", "browser"] as const)(
+    "signs in with the verified MOA account with the requested method: %j",
+    (method) =>
       Effect.scoped(
         Effect.gen(function* () {
           let logins = 0;
           const auth = yield* make.pipe(
             Effect.provide(
               TestHost.layer({
-                settings: settings(mis, [mis]),
+                settings: settings("other-account", ["other-account"]),
                 process: {
                   run: (input) => {
                     if (input.args.includes("login")) {
-                      expect(input.args).toEqual(["auth", "login", "--moa"]);
+                      expect(input.args).toEqual([
+                        "auth",
+                        "login",
+                        method === "browser" ? "--browser" : "--moa",
+                      ]);
                       expect(input.env?.MIS_ID).toBeUndefined();
                       logins++;
                       return Effect.succeed(
@@ -62,7 +66,9 @@ describe("Meituan authorization", () => {
           );
           yield* auth.discovery.probe("/repo").pipe(withMCodeCli);
           expect(logins).toBe(0);
-          expect(yield* auth.signIn.start(host)).toMatchObject({ delivery: "moa" });
+          expect(yield* auth.signIn.start(host, method)).toMatchObject({
+            delivery: method ?? "moa",
+          });
           expect(yield* auth.signIn.wait(host)).toEqual({ account: "zhangsan" });
           expect(logins).toBe(1);
         }),

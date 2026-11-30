@@ -78,10 +78,10 @@ export function MeituanCodeSettingsSection(props: {
       discovery.refresh();
     } else setError(t("Could not save the MIS ID. Try again."));
   };
-  const request = async () => {
+  const request = async (method: "moa" | "browser" = "moa") => {
     setBusy(true);
     setError(null);
-    const result = await (pending ? cancel : start)({ environmentId, input });
+    const result = await (pending ? cancel : start)({ environmentId, input: { ...input, method } });
     setBusy(false);
     if (result._tag !== "Success")
       setError(t("Could not start authorization. Rescan the server and try again."));
@@ -100,7 +100,7 @@ export function MeituanCodeSettingsSection(props: {
         label={t("Meituan Code")}
         value={t(
           pending
-            ? "Signing in with MOA…"
+            ? "Signing in…"
             : authenticated
               ? "Authenticated"
               : item?.auth.status === "unauthenticated"
@@ -151,6 +151,19 @@ export function MeituanCodeSettingsSection(props: {
               onPress={() => void request()}
             />
           ) : null}
+          {!pending ? (
+            <SettingsRow
+              icon="person.crop.circle"
+              label={t("Sign in with browser SSO")}
+              disabled={!canSignIn || busy || item?.status !== "available"}
+              onPress={() => void request("browser")}
+            />
+          ) : null}
+          <View className="px-4 py-3">
+            <Text className="text-sm text-foreground-muted">
+              {t("Browser SSO opens on the server. Complete sign-in on that computer.")}
+            </Text>
+          </View>
         </>
       ) : null}
     </SettingsSection>

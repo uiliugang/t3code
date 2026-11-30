@@ -2959,6 +2959,13 @@ const zhCN: Readonly<Record<string, string>> = {
     "MIS 号用于接收大象审批提醒，不用于登录。",
   "Use letters, numbers, dots, underscores or hyphens, starting with a letter.":
     "请以字母开头，仅使用字母、数字、点、下划线或连字符。",
+  "MOA sign-in failed. The server needs a supported MOA token-exchange setup. Try browser SSO.":
+    "MOA 登录失败。服务器需要配置受支持的 MOA 换票环境，可尝试浏览器 SSO 登录。",
+  "Sign in with browser SSO": "通过浏览器 SSO 登录",
+  "Browser SSO opens on the server. Complete sign-in on that computer.":
+    "浏览器 SSO 会在服务器上打开，请在该电脑上完成登录。",
+  "Browser SSO sign-in failed. Complete sign-in in the server browser, then try again.":
+    "浏览器 SSO 登录失败。请在服务器浏览器中完成登录后重试。",
   "Sign in with MOA": "通过 MOA 登录",
   "Signing in with MOA…": "正在通过 MOA 登录…",
   "MOA sign-in failed. Check that MOA is signed in on the server, then try again.":

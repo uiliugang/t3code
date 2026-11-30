@@ -21,7 +21,7 @@ import { discovery as cliDiscovery, parseMCodeAuth } from "./MCodeCli.ts";
 const HOST = "git.sankuai.com";
 const MCODE_HOST = `http://${HOST}`;
 const LOGIN_FAILED =
-  "MOA sign-in failed. Check that MOA is signed in on the server, then try again.";
+  "MOA sign-in failed. The server needs a supported MOA token-exchange setup. Try browser SSO.";
 const failure = (
   detail: string,
   reason: "failed" | "cancelled" | "not-started" | "unsupported" = "failed",
@@ -40,11 +40,17 @@ export const make = Effect.gen(function* () {
     | undefined;
   let state: NonNullable<SourceControlProviderDiscoveryItem["authorization"]> = { status: "idle" };
 
-  const begin = Effect.fn("MCodeAuthorization.begin")(function* () {
+  const begin = Effect.fn("MCodeAuthorization.begin")(function* (
+    method: "moa" | "browser" = "moa",
+  ) {
     if (current && state.status === "pending") return current.prompt;
+    const loginFailed =
+      method === "browser"
+        ? "Browser SSO sign-in failed. Complete sign-in in the server browser, then try again."
+        : LOGIN_FAILED;
     const done = yield* Deferred.make<{ readonly account: string }, SourceControlSignInError>();
     const prompt = {
-      delivery: "moa" as const,
+      delivery: method,
       expiresAt: (yield* Clock.currentTimeMillis) + 180_000,
     };
     state = { status: "pending" };
@@ -52,7 +58,7 @@ export const make = Effect.gen(function* () {
       .run({
         operation: "MCodeAuthorization.login",
         command: "code-cli",
-        args: ["auth", "login", "--moa"],
+        args: ["auth", "login", method === "browser" ? "--browser" : "--moa"],
         cwd: ".",
         env: { MCODE_HOST },
         allowNonZeroExit: true,
@@ -60,7 +66,7 @@ export const make = Effect.gen(function* () {
         maxOutputBytes: 16_000,
       })
       .pipe(
-        Effect.mapError(() => failure(LOGIN_FAILED)),
+        Effect.mapError(() => failure(loginFailed)),
         Effect.flatMap((output) =>
           output.exitCode === 0
             ? host.process
@@ -76,14 +82,14 @@ export const make = Effect.gen(function* () {
                 })
                 .pipe(
                   Effect.map(parseMCodeAuth),
-                  Effect.mapError(() => failure(LOGIN_FAILED)),
+                  Effect.mapError(() => failure(loginFailed)),
                   Effect.flatMap((auth) =>
                     auth.status === "authenticated" && Option.isSome(auth.account)
                       ? Effect.succeed({ account: auth.account.value })
-                      : Effect.fail(failure(LOGIN_FAILED)),
+                      : Effect.fail(failure(loginFailed)),
                   ),
                 )
-            : Effect.fail(failure(LOGIN_FAILED)),
+            : Effect.fail(failure(loginFailed)),
         ),
         Effect.tap(() =>
           Effect.sync(() => {
@@ -102,10 +108,10 @@ export const make = Effect.gen(function* () {
   });
 
   const signIn: SourceControlSignIn = {
-    start: Effect.fn("MCodeAuthorization.start")(function* (hostname) {
+    start: Effect.fn("MCodeAuthorization.start")(function* (hostname, method) {
       if (hostname !== HOST)
         return yield* failure("Meituan Code only signs in to git.sankuai.com.", "unsupported");
-      return yield* lock.withPermits(1)(begin());
+      return yield* lock.withPermits(1)(begin(method));
     }),
     wait: Effect.fn("MCodeAuthorization.wait")(function* (hostname) {
       if (hostname !== HOST || !current)
