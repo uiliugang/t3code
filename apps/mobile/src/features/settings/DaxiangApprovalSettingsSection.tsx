@@ -85,6 +85,7 @@ export function DaxiangApprovalSettingsSection({
   const [port, setPort] = useState<string | null>(null);
   const [prComment, setPrComment] = useState<string | null>(null);
   const [mcmComment, setMcmComment] = useState<string | null>(null);
+  const [mcmDelay, setMcmDelay] = useState<string | null>(null);
   if (!monitor) return null;
   const state = query.data;
   const portValue = port ?? String(monitor.chromeCdpPort);
@@ -309,6 +310,31 @@ export function DaxiangApprovalSettingsSection({
           "Automatically approve MCM plans and events",
           "Verify the pending state and current MCM plan level before approving. Never execute the change itself.",
         )}
+        {capabilities?.daxiangMcmApprovalDelay === true ? (
+          <View className="p-4">
+            <ConnectionFormField
+              label={t(msg("MCM approval delay (seconds)"))}
+              value={mcmDelay ?? String(monitor.mcmApprovalDelaySeconds)}
+              keyboardType="number-pad"
+              editable={allowed && !busy}
+              onChangeText={setMcmDelay}
+              onBlur={() => {
+                const text = mcmDelay ?? String(monitor.mcmApprovalDelaySeconds);
+                const value = Number(text);
+                setMcmDelay(null);
+                if (
+                  text.trim() &&
+                  Number.isInteger(value) &&
+                  value >= 0 &&
+                  value <= 86400 &&
+                  value !== monitor.mcmApprovalDelaySeconds
+                ) {
+                  void save({ mcmApprovalDelaySeconds: value });
+                }
+              }}
+            />
+          </View>
+        ) : null}
         <View className="p-4">
           <ConnectionFormField
             label={t("MCM approval comment")}

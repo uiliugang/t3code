@@ -2077,6 +2077,7 @@ const zhCN: Readonly<Record<string, string>> = {
   "Verify the pending state and current MCM plan level before approving. Never execute the change itself.":
     "审批前核实待审状态和 MCM 计划当前层级，绝不执行变更。",
   "MCM approval comment": "MCM 审批评论",
+  "MCM approval delay (seconds)": "MCM 审批延时（秒）",
   "Remind me about manual approvals": "人工审批提醒",
   "Show a notification and keep a recent record for Lion, RDS, DMS, or automatic approvals switched off. A DaXiang direct message is also sent when bot credentials and MIS are configured.":
     "对 Lion、RDS、DMS 或已关闭自动审批的链接显示通知并保留最近记录；配置机器人凭据和 MIS 后也会发送大象私聊。",
