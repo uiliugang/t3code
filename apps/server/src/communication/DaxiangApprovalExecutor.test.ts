@@ -217,6 +217,78 @@ it.effect("approves an MCM plan only at the current level assigned to the viewer
   }),
 );
 
+it.effect.each([
+  {
+    identify: "firstAuditor",
+    approveLevel: 1,
+    value: "yindashan, LIUGANG59 ",
+    expected: "approved",
+  },
+  { identify: "firstAuditor", approveLevel: 2, value: "liugang59", expected: "skipped" },
+  { identify: "secondAuditor", approveLevel: 2, value: "liugang59", expected: "approved" },
+  { identify: "thirdAuditor", approveLevel: 3, value: "liugang59", expected: "approved" },
+  { identify: "firstAuditor", approveLevel: 1, value: "liugang590", expected: "skipped" },
+  { identify: "firstAuditor", approveLevel: 1, value: "", expected: "skipped" },
+])(
+  "checks CLI approval fields at level $approveLevel for $value",
+  ({ identify, approveLevel, value, expected }) =>
+    Effect.gen(function* () {
+      const calls: string[] = [];
+      const layer = testLayer(calls, (command, args) => {
+        if (command === "mcm" && args[0] === "user") return JSON.stringify({ mis: "liugang59" });
+        if (command === "mcm" && args[0] === "plan" && args[1] === "detail") {
+          return JSON.stringify({
+            status: 1,
+            approveLevel,
+            approveFields: [{ identify, value }],
+          });
+        }
+        return "{}";
+      });
+      const result = yield* Executor.DaxiangApprovalExecutor.pipe(
+        Effect.flatMap((service) => service.execute(target(planUrl), behavior)),
+        Effect.provide(layer),
+      );
+      assert.strictEqual(result.outcome, expected, result.detail ?? undefined);
+      assert.strictEqual(
+        calls.some((command) => command.includes("plan approve")),
+        expected === "approved",
+      );
+    }),
+);
+
+it.effect.each([
+  { assigned: true, fieldMis: "other01", expected: "approved" },
+  { assigned: false, fieldMis: "liugang59", expected: "skipped" },
+])(
+  "prefers approval records over fields when assigned=$assigned",
+  ({ assigned, fieldMis, expected }) =>
+    Effect.gen(function* () {
+      const calls: string[] = [];
+      const layer = testLayer(calls, (command, args) => {
+        if (command === "mcm" && args[0] === "user") return JSON.stringify({ mis: "liugang59" });
+        if (command === "mcm" && args[0] === "plan" && args[1] === "detail") {
+          return JSON.stringify({
+            status: 1,
+            approveLevel: 1,
+            approveFields: [{ identify: "firstAuditor", value: fieldMis }],
+            planApproves: assigned ? [{ level: 1, status: 0, user: { mis: "liugang59" } }] : [],
+          });
+        }
+        return "{}";
+      });
+      const result = yield* Executor.DaxiangApprovalExecutor.pipe(
+        Effect.flatMap((service) => service.execute(target(planUrl), behavior)),
+        Effect.provide(layer),
+      );
+      assert.strictEqual(result.outcome, expected, result.detail ?? undefined);
+      assert.strictEqual(
+        calls.some((command) => command.includes("plan approve")),
+        assigned,
+      );
+    }),
+);
+
 it.effect("does not approve an MCM plan when the current level belongs to someone else", () =>
   Effect.gen(function* () {
     const calls: string[] = [];
