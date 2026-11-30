@@ -293,6 +293,7 @@ export const make = Effect.gen(function* () {
       meituanIntegration: true,
       meituanDaxiangToggle: true,
       daxiangApprovalMonitor: true,
+      daxiangMcmApprovalDelay: true,
       daxiangDumboWebEnhancement: true,
       daxiangApprovalBrowserLogin: true,
       sourceControlToolMaintenance: true,

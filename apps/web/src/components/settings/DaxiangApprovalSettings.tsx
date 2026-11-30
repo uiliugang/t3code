@@ -84,13 +84,15 @@ export function DaxiangApprovalSettings({
     port?: string;
     prComment?: string;
     mcmComment?: string;
+    mcmDelay?: string;
   }>({});
   const port = drafts.port ?? String(monitor.chromeCdpPort);
   const prComment = drafts.prComment ?? monitor.pullRequestComment;
   const mcmComment = drafts.mcmComment ?? monitor.mcmApproveComment;
-  const editDraft = (key: "port" | "prComment" | "mcmComment", value: string) =>
+  const mcmDelay = drafts.mcmDelay ?? String(monitor.mcmApprovalDelaySeconds);
+  const editDraft = (key: keyof typeof drafts, value: string) =>
     setDrafts((current) => ({ ...current, [key]: value }));
-  const clearDraft = (key: "port" | "prComment" | "mcmComment") =>
+  const clearDraft = (key: keyof typeof drafts) =>
     setDrafts((current) => ({ ...current, [key]: undefined }));
   const state = query.data;
   const portNumber = Number(port);
@@ -344,6 +346,36 @@ export function DaxiangApprovalSettings({
           "Automatically approve MCM plans and events",
           "Verify the pending approval state and current MCM plan level before approving. This never executes the change itself.",
         )}
+        {capabilities?.daxiangMcmApprovalDelay === true ? (
+          <div className="grid gap-2 py-2 sm:max-w-sm">
+            <Label htmlFor={`approval-mcm-delay-${environmentId}`}>
+              {t(msg("MCM approval delay (seconds)"))}
+            </Label>
+            <Input
+              id={`approval-mcm-delay-${environmentId}`}
+              type="number"
+              min={0}
+              max={86400}
+              step={1}
+              value={mcmDelay}
+              disabled={!allowed || busy}
+              onChange={(event) => editDraft("mcmDelay", event.target.value)}
+              onBlur={() => {
+                const value = Number(mcmDelay);
+                clearDraft("mcmDelay");
+                if (
+                  mcmDelay.trim() &&
+                  Number.isInteger(value) &&
+                  value >= 0 &&
+                  value <= 86400 &&
+                  value !== monitor.mcmApprovalDelaySeconds
+                ) {
+                  void save({ mcmApprovalDelaySeconds: value });
+                }
+              }}
+            />
+          </div>
+        ) : null}
         <div className="grid gap-1.5 py-2 sm:max-w-sm">
           <Label htmlFor={`approval-mcm-comment-${environmentId}`}>
             {t("MCM approval comment")}

@@ -153,7 +153,7 @@ const WorkflowStopTool = Tool.make("t3_workflow_stop", {
 
 const BackgroundWaitTool = Tool.make("t3_background_wait", {
   description:
-    "Keep this thread in Working while background work runs. Pass its task ID once started. Not for work left running (dev server, watcher). `waiting=false` clears. Doesn't stop tasks.",
+    "Wait for background tests/builds: pass their IDs, then end your turn; completion wakes you. No sleep/polling. Exclude dev servers/watchers. `waiting=false` unmarks, never stops.",
   parameters: Schema.Struct({
     taskIds: Schema.Array(TrimmedNonEmptyString).check(
       Schema.isMinLength(1),
@@ -216,7 +216,7 @@ const DeleteScheduledTaskTool = Tool.make("delete_scheduled_task", {
 
 const RequestSecretTool = Tool.make("request_secret", {
   description:
-    'Open private secret card now; never offer. One value per single-line input; never combine. One-use `secretRef`, or `delivery: "file"`: read only inside its command, e.g. `adb pair <ip:port> "$(cat <file>)"`. Asked how: call now. Sign-in link: `url`. Pasted secret for child/script: `value`; never from old threads.',
+    'Need a secret, even as a child: open this card, not a chat ask or manual sign-in handoff. One value/input. One-use `secretRef`, or `delivery:"file"`: T3-managed file, consume only in its command; never print/copy. Asked how: call now. Sign-in URL: `url`. Pasted secret: `value`, never from old threads.',
   parameters: OrchestratorMcpRequestSecretInput,
   success: OrchestratorMcpRequestSecretResult,
   failure: OrchestratorMcpFailure,

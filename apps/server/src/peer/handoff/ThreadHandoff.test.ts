@@ -172,7 +172,7 @@ const layerTestHost = Layer.mergeAll(NodeHttpServer.layerTest, VcsProcess.layer)
 /** A real orchestrator on an in-memory database, with a capturing provider. */
 const layerOrchestration = (
   name: string,
-  workspace: string,
+  workspace: string | undefined,
   captured: Ref.Ref<ReadonlyArray<CapturedTurn>>,
   holdTurn?: Effect.Effect<void>,
 ) => {
@@ -186,7 +186,7 @@ const layerOrchestration = (
     {
       name,
       runtimePolicyOverride: {
-        cwd: workspace,
+        ...(workspace === undefined ? {} : { cwd: workspace }),
         approvalPolicy: "never",
         sandboxPolicy: { type: "readOnly", access: { type: "fullAccess" }, networkAccess: false },
       },
@@ -230,11 +230,14 @@ const serveBox = (
   stateDir: string,
   captured: Ref.Ref<ReadonlyArray<CapturedTurn>>,
   projects: ReadonlyArray<Project> = [projectAt("project:box", boxRepo)],
+  useThreadWorkingDirectory = false,
 ) =>
   Effect.gen(function* () {
     const core = yield* Layer.mergeAll(
       ThreadImportService.layer.pipe(
-        Layer.provideMerge(layerOrchestration("box", boxRepo, captured)),
+        Layer.provideMerge(
+          layerOrchestration("box", useThreadWorkingDirectory ? undefined : boxRepo, captured),
+        ),
       ),
       VcsProcess.layer,
     ).pipe(
@@ -687,7 +690,13 @@ it.live.each([
         }
         const boxTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const laptopTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-        const b = yield* serveBox(boxProject, path.join(root, "box-state"), boxTurns);
+        const b = yield* serveBox(
+          boxProject,
+          path.join(root, "box-state"),
+          boxTurns,
+          undefined,
+          subdirectory,
+        );
         const dropped = yield* Ref.make(lost);
         const a = yield* makeLaptop(laptopProject, laptopTurns, undefined, dropped);
         yield* linkTo(a.links, b, "full-access");

@@ -1753,6 +1753,9 @@ export const ServerSettings = Schema.Struct({
       autoApprovePullRequest: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
       pullRequestComment: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed("LGTM"))),
       autoApproveMcm: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+      mcmApprovalDelaySeconds: Schema.Int.check(
+        Schema.isBetween({ minimum: 0, maximum: 86400 }),
+      ).pipe(Schema.withDecodingDefault(Effect.succeed(0))),
       mcmApproveComment: TrimmedString.pipe(
         Schema.withDecodingDefault(Effect.succeed("自动审批通过")),
       ),
@@ -2293,6 +2296,9 @@ export const ServerSettingsPatch = Schema.Struct({
           autoApprovePullRequest: Schema.optionalKey(Schema.Boolean),
           pullRequestComment: Schema.optionalKey(TrimmedString),
           autoApproveMcm: Schema.optionalKey(Schema.Boolean),
+          mcmApprovalDelaySeconds: Schema.optionalKey(
+            Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 86400 })),
+          ),
           mcmApproveComment: Schema.optionalKey(TrimmedString),
           notifyUnsupportedLinks: Schema.optionalKey(Schema.Boolean),
           autoOpenUnsupportedInBrowser: Schema.optionalKey(Schema.Boolean),

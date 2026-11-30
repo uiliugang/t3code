@@ -17,11 +17,14 @@ export function materializeReplayTranscriptRuntimeInstructions(
             ? "acpRegistry"
             : runtime.driver === "fx"
               ? "fx"
-              : undefined;
+              : runtime.driver === "muse"
+                ? "Muse Code"
+                : undefined;
   if (harness === undefined) return transcript;
   const instructions = buildRuntimeInstructions({ harness, model: runtime.model });
   // The notes name the model, so each prompt expects the ones for its session's current model.
   const sessionModels = new Map<unknown, string>();
+  const pendingMuseModels = new Map<unknown, { sessionId: unknown; model: string }>();
   const notesFor = (sessionId: unknown) => {
     const model = sessionModels.get(sessionId) ?? runtime.model;
     return model === runtime.model ? instructions : buildRuntimeInstructions({ harness, model });
@@ -77,6 +80,19 @@ export function materializeReplayTranscriptRuntimeInstructions(
     entries: transcript.entries.map((entry) => {
       if (entry.type === "emit_inbound") {
         const frame = asFrame(entry.frame);
+        if (runtime.driver === "muse") {
+          if (frame?.result === undefined && frame?.error === undefined) return entry;
+          const pending = pendingMuseModels.get(frame?.id);
+          pendingMuseModels.delete(frame?.id);
+          if (frame?.error === undefined) {
+            if (pending !== undefined) sessionModels.set(pending.sessionId, pending.model);
+            const session = isRecord(frame?.result) ? frame.result.session : undefined;
+            if (isRecord(session) && typeof session.modelId === "string") {
+              sessionModels.set(session.sessionId, session.modelId);
+            }
+          }
+          return entry;
+        }
         if (runtime.driver === "cursor") {
           if (
             (frame?.type === "agent.opened" || frame?.type === "run.started") &&
@@ -248,9 +264,56 @@ export function materializeReplayTranscriptRuntimeInstructions(
         openCompactions.clear();
         pendingPrompt = undefined;
         pendingKiroCompact = undefined;
+        pendingMuseModels.clear();
         return entry;
       }
       const params = "params" in frame && isRecord(frame.params) ? frame.params : undefined;
+      if (runtime.driver === "muse") {
+        if (
+          "method" in frame &&
+          frame.method === "session/setModel" &&
+          "id" in frame &&
+          isRecord(params?.model) &&
+          typeof params.model.modelId === "string"
+        ) {
+          pendingMuseModels.set(frame.id, {
+            sessionId: params.sessionId,
+            model: params.model.modelId,
+          });
+        }
+        if (
+          "method" in frame &&
+          frame.method === "session/start" &&
+          typeof params?.modelId === "string"
+        ) {
+          sessionModels.set(params.sessionId, params.modelId);
+        }
+        if (
+          "method" in frame &&
+          frame.method === "turn/start" &&
+          Array.isArray(params?.input) &&
+          promptPartText(params.input[0])?.startsWith("<runtime_info>") === true
+        ) {
+          // Muse prepends runtime notes on every turn, including the turn's effort setting.
+          const notes = buildRuntimeInstructions({
+            harness,
+            model: sessionModels.get(params.sessionId) ?? runtime.model,
+            reasoningEffort:
+              typeof params.reasoningEffort === "string" ? params.reasoningEffort : undefined,
+          });
+          return {
+            ...entry,
+            frame: {
+              ...frame,
+              params: {
+                ...params,
+                input: [{ type: "text", text: notes }, ...params.input.slice(1)],
+              },
+            },
+          };
+        }
+        return entry;
+      }
       const selectedModel =
         "method" in frame && frame.method === "session/set_config_option"
           ? params?.configId === "model"
@@ -301,8 +364,7 @@ export function materializeReplayTranscriptRuntimeInstructions(
         }
         const lastText = promptPartText(prompt.at(-1));
         const expected = notesFor(promptSessionId);
-        // A recording that switched models mid-thread already carries the
-        // instructions for the model each prompt ran on.
+        // Model-switch recordings can retain notes from an older instruction revision.
         const recordedNotes =
           lastText === expected || lastText?.startsWith("<runtime_info>") === true
             ? lastText
@@ -311,17 +373,22 @@ export function materializeReplayTranscriptRuntimeInstructions(
           recordedNotes === undefined && deliveredNotes.get(promptSessionId) !== expected;
         pendingPrompt = {
           sessionId: promptSessionId,
-          // Recorders normalize the notes they keep, so a recorded block stands for this model's.
           notes: recordedNotes !== undefined || resend ? expected : undefined,
           compact: false,
           compactionsAtSend: compactionCounts.get(promptSessionId) ?? 0,
         };
-        if (!resend) return entry;
+        if (!resend && (recordedNotes === undefined || recordedNotes === expected)) return entry;
         return {
           ...entry,
           frame: {
             ...frame,
-            params: { ...frame.params, prompt: [...prompt, { type: "text", text: expected }] },
+            params: {
+              ...frame.params,
+              prompt: [
+                ...(recordedNotes === undefined ? prompt : prompt.slice(0, -1)),
+                { type: "text", text: expected },
+              ],
+            },
           },
         };
       }
@@ -342,6 +409,7 @@ function promptPartText(part: unknown): string | undefined {
 }
 
 type ReplayFrame = {
+  readonly id?: unknown;
   readonly kind?: unknown;
   readonly type?: unknown;
   readonly agentId?: unknown;

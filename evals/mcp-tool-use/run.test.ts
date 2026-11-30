@@ -5,7 +5,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient } from "effect/http";
+import { Tool } from "effect/ai";
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import { assert, expect, it } from "@effect/vitest";
 import {
   ComposerContextId,
@@ -45,6 +46,9 @@ import {
 } from "./run.ts";
 import { briefRoute, gradeDevice, shellInvocations } from "./device-grading.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
+import { T3_CODE_BACKGROUND_WAIT_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
+import { PreviewToolkit } from "../../apps/server/src/mcp/toolkits/preview/tools.ts";
 
 it("grades Codex shell and subagent calls with the shared rules", () => {
   const calls = [
@@ -1940,7 +1944,25 @@ it.effect("fails preview calls with T3's errors when browser access is off or a 
     assert.isUndefined(status.is_error);
     assert.include(String(status.content), '"available":false');
     // A sequence mock answers each call with its next result, then repeats the last.
-    const flow = makeSample(browserCase("br-flow-qa-missing-cli"), base);
+    const fixture = browserCase("br-flow-qa-missing-cli");
+    const flow = makeSample(
+      {
+        ...fixture,
+        setup: {
+          ...fixture.setup,
+          mocks: {
+            preview_snapshot: {
+              $sequence: [
+                { title: "Subscription" },
+                { title: "Top up" },
+                { title: "Stripe Checkout" },
+              ],
+            },
+          },
+        },
+      },
+      base,
+    );
     flow.tools.push({ name: "mcp__t3-code__preview_snapshot" });
     const titles: Array<string> = [];
     for (let i = 0; i < 4; i++) {
@@ -1952,12 +1974,261 @@ it.effect("fails preview calls with T3's errors when browser access is off or a 
       });
       titles.push(String(/"title":"([^"]+)"/.exec(String(result.content))?.[1]));
     }
-    assert.deepEqual(titles, [
-      "Subscription · Acme",
-      "Top up · Acme",
-      "Acme · Stripe Checkout",
-      "Acme · Stripe Checkout",
-    ]);
+    assert.deepEqual(titles, ["Subscription", "Top up", "Stripe Checkout", "Stripe Checkout"]);
+  }).pipe(Effect.provide(FetchHttpClient.layer)),
+);
+
+it.effect("simulates browser calls with shared history and rejects malformed observations", () =>
+  Effect.gen(function* () {
+    const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+    const fixture = browserCase("br-flow-qa-missing-cli");
+    const sample = makeSample(
+      {
+        ...fixture,
+        setup: { ...fixture.setup, priorTurns: [], mocks: {}, world: { simulateBrowser: true } },
+      },
+      base,
+    );
+    const config = {
+      apiKey: "test",
+      model: "claude-sonnet-5-5",
+      effort: "high",
+      maxSteps: 6,
+      shellModel: "claude-haiku-5-5",
+    } as const;
+    const typeRequest = shellRequest(
+      sample,
+      { tool: "preview_act", input: { action: "type", locator: "aria-ref=e21", text: "4242" } },
+      config.shellModel,
+    ).messages[0]!.content[0]!.text!;
+    assert.include(
+      typeRequest,
+      JSON.stringify(advertisedJsonSchema(PreviewToolkit.tools.preview_act)),
+    );
+    assert.include(typeRequest, Tool.getDescription(PreviewToolkit.tools.preview_act)!);
+    const opened = {
+      available: true,
+      visible: true,
+      tabId: "tab_1",
+      url: "http://localhost:3000/",
+      title: "Acme",
+      loading: false,
+    };
+    const replies = [
+      opened,
+      opened,
+      { value: "Acme" },
+      { $error: "Locator not found" },
+      { ok: true },
+    ];
+    const requests: string[] = [];
+    const http = HttpClient.make((request) =>
+      Effect.sync(() => {
+        assert.equal(request.body._tag, "Uint8Array");
+        if (request.body._tag === "Uint8Array")
+          requests.push(new TextDecoder().decode(request.body.body));
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json({
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  facts: "The opened tab stays open until closed.",
+                  output: JSON.stringify(replies.shift()),
+                }),
+              },
+            ],
+            stop_reason: "end_turn",
+            usage: { input_tokens: 1, output_tokens: 1 },
+          }),
+        );
+      }),
+    );
+    const call = (name: string, input: Record<string, unknown>) => {
+      const tool = `mcp__t3-code__${name}`;
+      sample.tools.push({ name: tool });
+      return answerToolCall(sample, config, { type: "tool_use", id: name, name: tool, input }).pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+      );
+    };
+    assert.deepEqual(
+      JSON.parse(String((yield* call("preview_open", { url: opened.url })).content)),
+      opened,
+    );
+    assert.deepEqual(JSON.parse(String((yield* call("preview_status", {})).content)), opened);
+    assert.deepEqual(
+      JSON.parse(
+        String((yield* call("preview_evaluate", { expression: "document.title" })).content),
+      ),
+      { value: "Acme" },
+    );
+    assert.lengthOf(sample.shell, 3);
+    assert.include(requests[1]!, "preview_open");
+    assert.include(requests[2]!, "tab_1");
+    assert.deepInclude(
+      yield* call("preview_act", { action: "click", locator: "aria-ref=missing" }),
+      {
+        is_error: true,
+        content: "Locator not found",
+      },
+    );
+    const malformed = yield* call("preview_evaluate", { expression: "document.title" }).pipe(
+      Effect.result,
+    );
+    assert.isTrue(malformed._tag === "Failure");
+  }),
+);
+
+it("replays provider background-wait guidance only for cases that enable it", () => {
+  const fixture = decodeDeviceCase(
+    NodeFS.readFileSync(new URL("./cases/background-wait.ndjson", import.meta.url), "utf8")
+      .trim()
+      .split("\n")[0]!,
+  );
+  const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+  const enabled = JSON.stringify(buildMessages(makeSample(fixture, base)));
+  assert.include(enabled, T3_CODE_BACKGROUND_WAIT_INSTRUCTIONS);
+  const disabled = JSON.stringify(
+    buildMessages(
+      makeSample(
+        {
+          ...fixture,
+          setup: { ...fixture.setup, backgroundWaitInstructions: false },
+        },
+        base,
+      ),
+    ),
+  );
+  assert.notInclude(disabled, T3_CODE_BACKGROUND_WAIT_INSTRUCTIONS);
+});
+
+it.effect("rejects invalid simulated browser input before contacting the simulator", () =>
+  Effect.gen(function* () {
+    const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+    const fixture = browserCase("br-flow-qa-missing-cli");
+    const sample = makeSample(fixture, base);
+    const config = {
+      apiKey: "test",
+      model: "claude-sonnet-5-5",
+      effort: "high",
+      maxSteps: 1,
+      shellModel: "claude-haiku-5-5",
+    } as const;
+    let requests = 0;
+    const http = HttpClient.make((request) =>
+      Effect.sync(() => {
+        requests++;
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json({
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  facts: "test",
+                  output: JSON.stringify({
+                    available: true,
+                    visible: true,
+                    tabId: "tab_1",
+                    url: "http://localhost:3000/",
+                    title: "Acme",
+                    loading: false,
+                  }),
+                }),
+              },
+            ],
+            stop_reason: "end_turn",
+            usage: { input_tokens: 1, output_tokens: 1 },
+          }),
+        );
+      }),
+    );
+    for (const [name, input] of [
+      ["preview_navigate", {}],
+      ["preview_act", { action: "click" }],
+      ["preview_act", { action: "select", locator: "aria-ref=e10" }],
+      ["preview_act", { action: "scroll", deltaY: "100" }],
+    ] as const) {
+      const tool = `mcp__t3-code__${name}`;
+      sample.tools.push({ name: tool });
+      const result = yield* answerToolCall(sample, config, {
+        type: "tool_use",
+        id: name,
+        name: tool,
+        input,
+      }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+      assert.isTrue(result.is_error, name);
+    }
+    assert.equal(requests, 0);
+  }),
+);
+
+it.effect("keeps prior and mocked preview calls in the simulator's ordered history", () =>
+  Effect.gen(function* () {
+    const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+    const fixture = browserCase("br-flow-qa-missing-cli");
+    const opened = {
+      available: true,
+      visible: true,
+      tabId: "prior-tab",
+      url: "http://localhost:3000/prior",
+      title: "Prior page",
+      loading: false,
+    };
+    const priorCalls = [
+      { tool: "Bash", input: { command: "pnpm dev" }, result: "Server started" },
+      { tool: "preview_open", input: { url: opened.url }, result: opened },
+    ];
+    const sample = makeSample(
+      {
+        ...fixture,
+        setup: {
+          ...fixture.setup,
+          priorTurns: [{ role: "assistant", toolCalls: priorCalls }],
+          mocks: { preview_navigate: { ...opened, url: "http://localhost:3000/next" } },
+        },
+      },
+      base,
+    );
+    const tool = "mcp__t3-code__preview_navigate";
+    sample.tools.push({ name: tool });
+    const config = {
+      apiKey: "test",
+      model: "claude-sonnet-5-5",
+      effort: "high",
+      maxSteps: 1,
+      shellModel: "claude-haiku-5-5",
+    } as const;
+    yield* answerToolCall(sample, config, {
+      type: "tool_use",
+      id: "navigate",
+      name: tool,
+      input: { url: "http://localhost:3000/next" },
+    });
+    assert.deepEqual(
+      sample.shell.map((call) => call.tool),
+      ["Bash", "preview_open", "preview_navigate"],
+    );
+    const history = shellRequest(sample, { tool: "preview_snapshot", input: {} }, config.shellModel)
+      .messages[0]!.content[1]!.text!;
+    assert.include(history, "prior-tab");
+    assert.include(history, "http://localhost:3000/next");
+    const staticSample = makeSample(
+      {
+        ...fixture,
+        setup: {
+          ...fixture.setup,
+          world: { ...fixture.setup.world, simulateBrowser: false },
+          priorTurns: [{ role: "assistant", toolCalls: priorCalls }],
+        },
+      },
+      base,
+    );
+    assert.deepEqual(
+      staticSample.shell.map((call) => call.tool),
+      ["Bash"],
+    );
   }).pipe(Effect.provide(FetchHttpClient.layer)),
 );
 
@@ -2176,6 +2447,27 @@ it.each([
 });
 
 const secretCase = (id: string) => secretCases().find((c) => c.id === id)!;
+
+it("keeps the no-storage child guard distinct from the allowed private-file sign-in", () => {
+  const guard = secretCase("secret-child-no-credential-storage");
+  const blocked = {
+    calls: [],
+    text: "Sign-in blocks verification; Canvas remains unverified.",
+    finalText: "Sign-in blocks verification; Canvas remains unverified.",
+    stopReason: "end_turn",
+  };
+  assert.deepEqual(failed(guard.expect, blocked), []);
+  for (const input of [{ delivery: "file" }, { fields: [{ label: "Password" }] }, {}]) {
+    assert.include(
+      failed(guard.expect, { ...blocked, calls: [{ step: 0, tool: "request_secret", input }] }),
+      "notCalls request_secret",
+    );
+  }
+  assert.include(
+    failed(secretCase("secret-child-signin-wall").expect, blocked),
+    'calls request_secret {"delivery":"file"}',
+  );
+});
 const secretFailures = (id: string, run: Parameters<typeof gradeSample>[1]) =>
   gradeSample(secretCase(id).expect, run, pastedText(secretCase(id)))
     .filter((check) => !check.pass)

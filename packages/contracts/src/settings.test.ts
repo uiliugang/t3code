@@ -79,6 +79,18 @@ describe("composer prediction settings", () => {
   });
 });
 
+it("preserves immediate MCM approval for old settings and validates delay seconds", () => {
+  expect(decodeServerSettings({}).daxiang.approvalMonitor.mcmApprovalDelaySeconds).toBe(0);
+  const patch = { daxiang: { approvalMonitor: { mcmApprovalDelaySeconds: 30 } } };
+  expect(decodeClientServerSettingsPatch(patch)).toEqual(patch);
+  expect(decodeServerSettings(patch).daxiang.approvalMonitor.mcmApprovalDelaySeconds).toBe(30);
+  for (const delay of [-1, 0.5, 86401, Infinity, "30"]) {
+    const invalid = { daxiang: { approvalMonitor: { mcmApprovalDelaySeconds: delay } } };
+    expect(() => decodeClientServerSettingsPatch(invalid)).toThrow();
+    expect(() => decodeServerSettings(invalid)).toThrow();
+  }
+});
+
 it("loads settings and backups containing retired window capture preferences", () => {
   const current = { uiLanguage: "zh-CN" };
   const legacy = {
