@@ -1466,6 +1466,19 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     return false;
   });
 
+  const canProbeCheckoutStatus = (config: VcsProcess.VcsProcessOutput, capturing: boolean) => {
+    const value = (key: string) => CheckpointCaptureIndex.lastConfigValue(config.stdout, key);
+    const trustCtime = value("core.trustctime");
+    const hasFilters = /(?:^|\0)filter\.[^\0\n]+\.(?:clean|process)(?:\n|\0)/.test(config.stdout);
+    return !(
+      config.stdoutTruncated ||
+      (config.exitCode !== 0 && config.exitCode !== 1) ||
+      (trustCtime !== undefined && !CheckpointCaptureIndex.gitBool(trustCtime)) ||
+      value("core.checkstat")?.toLowerCase() === "minimal" ||
+      (capturing && hasFilters)
+    );
+  };
+
   const probeCheckoutStatus = Effect.fn("GitVcsDriver.probeCheckoutStatus")(function* (
     cwd: string,
     head: string,
@@ -1474,17 +1487,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
   ) {
     const value = (key: string) => CheckpointCaptureIndex.lastConfigValue(config.stdout, key);
-    const trustCtime = value("core.trustctime");
     const capturing = operation === VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
     const hasFilters = /(?:^|\0)filter\.[^\0\n]+\.(?:clean|process)(?:\n|\0)/.test(config.stdout);
-    if (
-      config.stdoutTruncated ||
-      (config.exitCode !== 0 && config.exitCode !== 1) ||
-      (trustCtime !== undefined && !CheckpointCaptureIndex.gitBool(trustCtime)) ||
-      value("core.checkstat")?.toLowerCase() === "minimal" ||
-      (capturing && hasFilters)
-    )
-      return null;
+    if (!canProbeCheckoutStatus(config, capturing)) return null;
     const sparseValue = value("core.sparsecheckout");
     const sparse = sparseValue !== undefined && CheckpointCaptureIndex.gitBool(sparseValue);
     const readRules = sparse
@@ -1605,35 +1610,60 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       ];
       const { gitCommonDir, indexPath, prefix, headExists, worktreeRoot, topLevel, head } =
         yield* resolveCaptureRepository(input.cwd);
+      const captureLocation = captureIndexes.locate({
+        gitCommonDir,
+        checkpointRef: input.checkpointRef,
+        cwd: input.cwd,
+      });
       let indexSeed: Effect.Success<ReturnType<typeof checkpointIndexes.load>>;
       // Read before the snapshot and pinned to the same HEAD: a switch that lands while files are
       // being staged then belongs to the next checkpoint instead of being applied to this one.
-      const [headMoves, { config, probe }, previous] = yield* Effect.all(
-        [
-          head === undefined ? Effect.succeed([]) : readHeadMoves(input.cwd),
-          Effect.gen(function* () {
-            const config = yield* readCheckpointConfig(input.cwd);
-            const probe =
-              !input.rebuildIndex &&
-              !input.excludePaths?.length &&
-              prefix === "" &&
-              indexPath !== undefined &&
-              head !== undefined
-                ? yield* probeCheckoutStatus(input.cwd, head, indexPath, config).pipe(
-                    Effect.catchIf(
-                      (error) => error._tag !== "StaleCaptureIndex",
-                      () => Effect.succeed(null),
-                    ),
-                  )
-                : null;
-            return { config, probe };
-          }),
-          input.previousCheckpointRef === undefined
-            ? Effect.succeed(null)
-            : readPreviousCheckpoint(input.cwd, input.previousCheckpointRef),
-        ],
-        { concurrency: 3 },
-      );
+      const [headMoves, { config, sparseConfigured, sparseCheckoutChecked, probe }, previous] =
+        yield* Effect.all(
+          [
+            head === undefined ? Effect.succeed([]) : readHeadMoves(input.cwd),
+            Effect.gen(function* () {
+              const config = yield* readCheckpointConfig(input.cwd);
+              const sparseValue = CheckpointCaptureIndex.lastConfigValue(
+                config.stdout,
+                "core.sparsecheckout",
+              );
+              const sparseConfigured =
+                sparseValue !== undefined && CheckpointCaptureIndex.gitBool(sparseValue);
+              const eligibleForProbe =
+                !input.rebuildIndex &&
+                !input.excludePaths?.length &&
+                prefix === "" &&
+                indexPath !== undefined &&
+                head !== undefined;
+              // Skip the upfront status scan when a kept capture index already exists for this scope;
+              // otherwise dirty turns scan the full worktree twice before discarding the probe.
+              const metaExists =
+                eligibleForProbe &&
+                topLevel !== undefined &&
+                (yield* fileSystem
+                  .exists(path.join(captureLocation.directory, "meta.json"))
+                  .pipe(Effect.orElseSucceed(() => false)));
+              const sparseCheckoutChecked =
+                metaExists && sparseConfigured ? yield* supportsSparseAdd(input.cwd) : undefined;
+              const hasKeptIndex = metaExists && sparseCheckoutChecked !== true;
+              const probe =
+                eligibleForProbe && !hasKeptIndex
+                  ? yield* probeCheckoutStatus(input.cwd, head, indexPath, config).pipe(
+                      Effect.catchIf(
+                        (error) => error._tag !== "StaleCaptureIndex",
+                        () => Effect.succeed(null),
+                      ),
+                    )
+                  : null;
+              return { config, sparseConfigured, sparseCheckoutChecked, probe };
+            }),
+            input.previousCheckpointRef === undefined
+              ? Effect.succeed(null)
+              : readPreviousCheckpoint(input.cwd, input.previousCheckpointRef),
+          ],
+          { concurrency: 3 },
+        );
       const lastMove = headMoves.at(0);
       // Moves share a second, so the mark also counts how many of that second it has seen.
       const headMark =
@@ -1838,15 +1868,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       );
 
       const range = yield* Effect.gen(function* () {
-        const sparseValue = CheckpointCaptureIndex.lastConfigValue(
-          config.stdout,
-          "core.sparsecheckout",
-        );
-        let sparseCheckout =
-          sparseValue !== undefined && CheckpointCaptureIndex.gitBool(sparseValue);
-        if (sparseCheckout) {
-          sparseCheckout = yield* supportsSparseAdd(input.cwd);
-        }
+        const sparseCheckout = sparseConfigured
+          ? (sparseCheckoutChecked ?? (yield* supportsSparseAdd(input.cwd)))
+          : false;
         // The working-tree root is never ignored. Probe a subdirectory without the trailing slash
         // Git adds to ".", which a blank or whitespace-only ignore line matches as an empty pattern.
         const workspaceIgnored =
@@ -1857,11 +1881,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           head === undefined || topLevel === undefined || sparseCheckout || workspaceIgnored
             ? undefined
             : {
-                location: captureIndexes.locate({
-                  gitCommonDir,
-                  checkpointRef: input.checkpointRef,
-                  cwd: input.cwd,
-                }),
+                location: captureLocation,
                 fingerprint: yield* captureIndexes.fingerprint({
                   cwd: input.cwd,
                   config: `${config.exitCode}\0${config.stdout}`,
@@ -1928,8 +1948,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         );
         const splitIndex =
           splitIndexValue !== undefined && CheckpointCaptureIndex.gitBool(splitIndexValue);
-        const sparseConfigured =
-          sparseValue !== undefined && CheckpointCaptureIndex.gitBool(sparseValue);
         const verifiedIndexConfig = sparseCheckout
           ? [...indexConfig, "-c", "index.sparse=true"]
           : indexConfig;
@@ -2608,7 +2626,24 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         // Only retain a fallback seed when the worktree snapshot still owns tempIndexPath.
         if (indexSeed && (previous === null || headMark === undefined))
           yield* checkpointIndexes.remember(indexSeed, tempIndexPath);
-        if (captureIndex !== undefined && reservation !== undefined && keptIndex) {
+        // Once the working tree matches HEAD again, drop the kept index so clean captures
+        // resume the head-tree fast path instead of skipping status probing forever.
+        const canResumeCleanHeadFastPath =
+          lastMove !== undefined &&
+          lastMove.to === head &&
+          treeOid === lastMove.tree &&
+          !input.excludePaths?.length &&
+          prefix === "" &&
+          indexPath !== undefined &&
+          !splitIndex &&
+          !(sparseConfigured && !sparseCheckout) &&
+          canProbeCheckoutStatus(config, true);
+        if (
+          captureIndex !== undefined &&
+          reservation !== undefined &&
+          keptIndex &&
+          !canResumeCleanHeadFastPath
+        ) {
           yield* captureIndexes.save({
             ...captureIndex,
             reservation,

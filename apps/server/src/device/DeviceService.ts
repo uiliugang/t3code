@@ -334,6 +334,16 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         new DeviceOperationError({ operation: "settings", reason: "settings_failed", cause }),
     ),
   );
+  const touchManagedLocalDevice = Effect.fn("DeviceService.touchManagedLocalDevice")(function* (
+    hostId: DeviceHostId,
+    deviceId: DeviceId,
+  ) {
+    if (hostId !== LOCAL_DEVICE_HOST_ID) return;
+    const managed = managedLocalDevices.get(deviceId);
+    if (!managed) return;
+    const { idleMinutes } = yield* readDeviceSettings;
+    managed.idleSince = idleMinutes === 0 ? null : DateTime.toEpochMillis(yield* DateTime.now);
+  });
   const initialSettings = yield* readDeviceSettings;
 
   const statePubSub = yield* PubSub.unbounded<DeviceServiceState>();
@@ -881,9 +891,10 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         const bootedId = yield* Effect.gen(function* () {
           const id = yield* ready.devices.boot(starting, context);
           if (localSimulator) {
+            const { idleMinutes } = yield* readDeviceSettings;
             managedLocalDevices.set(id, {
               platform: starting.platform,
-              idleSince: DateTime.toEpochMillis(yield* DateTime.now),
+              idleSince: idleMinutes === 0 ? null : DateTime.toEpochMillis(yield* DateTime.now),
             });
           }
           state = yield* refresh(ready);
@@ -924,14 +935,18 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       };
       yield* lifecycleLock.withPermit(
         Effect.gen(function* () {
-          if (!(yield* readDeviceSettings).enabled)
+          const deviceSettings = yield* readDeviceSettings;
+          if (!deviceSettings.enabled)
             return yield* new DeviceHostUnavailableError({
               hostId: host.id,
               hostLabel: host.label,
               reason: "Device support was turned off while the device was opening.",
             });
           const managed = localSimulator ? managedLocalDevices.get(session.deviceId) : undefined;
-          if (managed) managed.idleSince = DateTime.toEpochMillis(yield* DateTime.now);
+          if (managed) {
+            managed.idleSince =
+              deviceSettings.idleMinutes === 0 ? null : DateTime.toEpochMillis(yield* DateTime.now);
+          }
           yield* publish((current) => ({
             ...current,
             sessions: [
@@ -993,7 +1008,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
 
   const releaseAgentSession = Effect.fn("DeviceService.releaseAgentSession")(function* (
     session: DeviceSession,
-    shouldRelease?: Effect.Effect<boolean>,
+    shouldRelease?: Effect.Effect<boolean, DeviceError>,
   ) {
     const host = yield* resolveHost(session.hostId);
     const name = yield* agentDeviceSession(session.threadId, session.hostId, session.deviceId).pipe(
@@ -1141,18 +1156,19 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     if (candidates.length === 0) return;
     const ready = yield* currentReadiness(LOCAL_DEVICE_HOST_ID);
     if (!ready) return;
+    let didShutdown = false;
     const [, failures] = yield* Effect.partition(candidates, (deviceId) =>
       lifecycleLock.withPermit(
         Effect.gen(function* () {
           const { enabled, idleMinutes } = yield* readDeviceSettings;
-          if (
-            !enabled ||
-            idleMinutes === 0 ||
-            [...openingDevices].some(({ hostId }) => hostId === LOCAL_DEVICE_HOST_ID)
-          )
-            return;
           const managed = managedLocalDevices.get(deviceId);
           if (!managed) return;
+          if (idleMinutes === 0) {
+            managed.idleSince = null;
+            return;
+          }
+          if (!enabled || [...openingDevices].some(({ hostId }) => hostId === LOCAL_DEVICE_HOST_ID))
+            return;
           const { platform } = managed;
           const now = DateTime.toEpochMillis(yield* DateTime.now);
           const { state } = yield* SynchronizedRef.get(stateRef);
@@ -1181,10 +1197,15 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           }
           const shouldShutdown = Effect.gen(function* () {
             const settings = yield* readDeviceSettings;
+            if (settings.idleMinutes === 0) {
+              managed.idleSince = null;
+              return false;
+            }
+            if (!settings.enabled) return false;
+            const currentNow = DateTime.toEpochMillis(yield* DateTime.now);
             if (
-              !settings.enabled ||
-              settings.idleMinutes === 0 ||
-              now - idleSince < settings.idleMinutes * 60_000
+              managed.idleSince === null ||
+              currentNow - managed.idleSince < settings.idleMinutes * 60_000
             )
               return false;
             if (!(yield* runningClaim)) return true;
@@ -1192,10 +1213,13 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             return false;
           });
           if (!(yield* shouldShutdown)) return;
-          for (const session of sessions) yield* releaseAgentSession(session);
+          for (const session of sessions) {
+            if (!(yield* releaseAgentSession(session, shouldShutdown))) return;
+          }
           if (sessions.length > 0 && !(yield* shouldShutdown)) return;
           yield* releaseLaunchers(sessions);
           yield* shutdownDevice(ready, deviceId, platform);
+          didShutdown = true;
           yield* publish((current) => ({
             ...current,
             sessions: current.sessions.filter((session) => !sessions.includes(session)),
@@ -1203,6 +1227,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         }),
       ),
     );
+    if (didShutdown) yield* refreshAfterShutdown(ready);
     if (failures[0] !== undefined) return yield* failures[0];
   });
 
@@ -1230,6 +1255,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const screenshot: DeviceService["Service"]["screenshot"] = Effect.fn("DeviceService.screenshot")(
     function* (input) {
       const { ready, device } = yield* resolveDevice(input.hostId, input.deviceId);
+      yield* touchManagedLocalDevice(ready.hostId, device.id);
       const bytes = yield* ready.devices.screenshot(device);
       const png = extractPng(bytes);
       if (png === undefined) {
@@ -1239,6 +1265,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           cause: `The hub returned ${bytes.length} bytes without a complete PNG.`,
         });
       }
+      yield* touchManagedLocalDevice(ready.hostId, device.id);
       return { device, png };
     },
   );
@@ -1259,7 +1286,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const detail: DeviceService["Service"]["detail"] = Effect.fn("DeviceService.detail")(
     function* (input) {
       const { ready, device } = yield* resolveDevice(input.hostId, input.deviceId);
+      yield* touchManagedLocalDevice(ready.hostId, device.id);
       const read = yield* readDeviceDetail(ready, device.platform, device.id);
+      yield* touchManagedLocalDevice(ready.hostId, device.id);
       return {
         hostId: ready.hostId,
         deviceId: device.id,
@@ -1273,6 +1302,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const action: DeviceService["Service"]["action"] = Effect.fn("DeviceService.action")(
     function* (input) {
       const { ready, device } = yield* resolveDevice(input.hostId, input.deviceId);
+      yield* touchManagedLocalDevice(ready.hostId, device.id);
       yield* runDeviceAction(ready, device.platform, input);
       return yield* detail({ hostId: ready.hostId, deviceId: device.id });
     },
@@ -1393,6 +1423,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
                   hostLabel: host.label,
                   reason: "Host configuration changed. Retry the operation.",
                 });
+              yield* touchManagedLocalDevice(host.id, input.deviceId);
               if (ready.devices.agentEndpoint) {
                 const endpoint = yield* ready.devices.agentEndpoint(input.deviceId);
                 return {
@@ -1456,6 +1487,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               )
             )
               return Option.none();
+            yield* touchManagedLocalDevice(target.hostId, target.deviceId);
             const launcher = yield* launchers.bind({ session, targetArgs });
             boundLaunchers.set(session, launcher);
             return Option.some(launcher);

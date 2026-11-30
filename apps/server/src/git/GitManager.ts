@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Cache from "effect/Cache";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -1832,6 +1833,15 @@ export const make = Effect.gen(function* () {
         ? Effect.void
         : PubSub.publish(pullRequestStateChanges, key);
     });
+  const authFailedPrLookupKeys = new Set<string>();
+  const trackAuthFailedPrLookupKey = (key: string) => {
+    authFailedPrLookupKeys.delete(key);
+    if (authFailedPrLookupKeys.size >= PR_LOOKUP_CACHE_CAPACITY) {
+      const oldestKey = authFailedPrLookupKeys.keys().next().value;
+      if (oldestKey !== undefined) authFailedPrLookupKeys.delete(oldestKey);
+    }
+    authFailedPrLookupKeys.add(key);
+  };
   const prLookupCache = yield* Cache.makeWith(
     (key: string) => {
       const [
@@ -1878,9 +1888,15 @@ export const make = Effect.gen(function* () {
       timeToLive: (exit, key) => {
         if (Exit.isSuccess(exit)) {
           prLookupFailureStreakByKey.delete(key);
+          authFailedPrLookupKeys.delete(key);
           return exit.value.latest?.state === "open"
             ? PR_LOOKUP_CACHE_TTL
             : PR_LOOKUP_NO_OPEN_PR_CACHE_TTL;
+        }
+        if (isSourceControlAuthError(Cause.squash(exit.cause))) {
+          trackAuthFailedPrLookupKey(key);
+        } else {
+          authFailedPrLookupKeys.delete(key);
         }
         return nextPrLookupFailureTtl(key);
       },
@@ -1947,6 +1963,7 @@ export const make = Effect.gen(function* () {
     const branchKey = `${cwd}\u0000${details.branch}`;
     const cacheKey = prLookupCacheKey(cwd, details);
     if (refreshMissingPullRequest) {
+      yield* clearAuthFailures(cwd);
       const cached = yield* Cache.getOption(prLookupCache, cacheKey).pipe(
         Effect.orElseSucceed(() => Option.none()),
       );
@@ -2632,11 +2649,47 @@ export const make = Effect.gen(function* () {
     return Arr.sort(merged, pullRequestUpdatedAtDescOrder)[0] ?? null;
   });
 
-  const authFailures = yield* Cache.make<string, SourceControlProviderError | null>({
+  const authFailures = yield* Cache.make<string, SourceControlProviderError>({
     capacity: PR_LOOKUP_CACHE_CAPACITY,
     timeToLive: Duration.minutes(5),
-    lookup: () => Effect.succeed(null),
+    lookup: () => Effect.die("authFailures entries are populated via Cache.set"),
   });
+  const clearAuthFailures = (cwd: string) =>
+    normalizeStatusCacheKey(cwd).pipe(
+      Effect.flatMap((cacheCwd) =>
+        Cache.keys(authFailures).pipe(
+          Effect.flatMap((keys) => {
+            const normalizedSuffix = `\u0000${cacheCwd}`;
+            const rawSuffix = `\u0000${cwd}`;
+            const matching = [...keys].filter(
+              (key) => key.endsWith(normalizedSuffix) || key.endsWith(rawSuffix),
+            );
+            return Effect.forEach(matching, (key) => Cache.invalidate(authFailures, key), {
+              discard: true,
+            });
+          }),
+        ),
+      ),
+    );
+  const clearAuthFailedPrLookups = (cwd: string) =>
+    normalizeStatusCacheKey(cwd).pipe(
+      Effect.flatMap((cacheCwd) => {
+        const prefix = `${cacheCwd}\u0000`;
+        const rawPrefix = `${cwd}\u0000`;
+        const matching = [...authFailedPrLookupKeys].filter(
+          (key) => key.startsWith(prefix) || key.startsWith(rawPrefix),
+        );
+        return Effect.forEach(
+          matching,
+          (key) => {
+            authFailedPrLookupKeys.delete(key);
+            prLookupFailureStreakByKey.delete(key);
+            return Cache.invalidate(prLookupCache, key);
+          },
+          { discard: true },
+        );
+      }),
+    );
   const findLatestPrForHeadContext = Effect.fn("findLatestPrForHeadContext")(function* (
     cwd: string,
     headContext: BranchHeadContext,
@@ -2645,9 +2698,10 @@ export const make = Effect.gen(function* () {
     const parsedByNumber = new Map<number, PullRequestInfo>();
 
     const provider = yield* sourceControlProviders.resolve({ cwd, refresh: true });
-    const authKey = `${provider.kind}\u0000${cwd}`;
-    const authFailure = yield* Cache.get(authFailures, authKey);
-    if (authFailure !== null) return yield* authFailure;
+    const cacheCwd = yield* normalizeStatusCacheKey(cwd);
+    const authKey = `${provider.kind}\u0000${cacheCwd}`;
+    const authFailure = yield* Cache.getOption(authFailures, authKey);
+    if (Option.isSome(authFailure)) return yield* authFailure.value;
     const probe = headBranchProbe(
       provider,
       headContext.headSelectors,
@@ -2666,6 +2720,7 @@ export const make = Effect.gen(function* () {
           limit: probe.limit,
         })
         .pipe(
+          Effect.tap(() => Cache.invalidate(authFailures, authKey)),
           Effect.tapError((error) =>
             isSourceControlAuthError(error) ? Cache.set(authFailures, authKey, error) : Effect.void,
           ),
@@ -3831,6 +3886,7 @@ export const make = Effect.gen(function* () {
       ...(localBranchExists ? {} : { remoteName }),
     });
     if (options.refresh) {
+      yield* clearAuthFailures(cacheCwd);
       const cached = yield* Cache.getOption(prLookupCache, cacheKey).pipe(
         Effect.orElseSucceed(() => Option.none()),
       );
@@ -3997,6 +4053,8 @@ export const make = Effect.gen(function* () {
       yield* invalidateRemoteStatusResultCache(cwd);
       yield* bumpPrLookupEpoch(cwd);
       yield* forgetPrLookupGitState(cwd);
+      yield* clearAuthFailures(cwd);
+      yield* clearAuthFailedPrLookups(cwd);
     },
   );
 
@@ -4012,6 +4070,7 @@ export const make = Effect.gen(function* () {
         reference: normalizePullRequestReference(input.reference),
       })
       .pipe(Effect.map((resolved) => toResolvedPullRequest(resolved)));
+    yield* clearAuthFailures(input.cwd);
 
     return { pullRequest };
   }, asUserAction);

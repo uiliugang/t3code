@@ -21,7 +21,7 @@ import {
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
 } from "@t3tools/contracts";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
@@ -443,6 +443,57 @@ describe("orchestration V2 wire projection", () => {
     const bytes = Buffer.byteLength(bounded.output ?? "", "utf8");
     expect(bytes).toBeGreaterThan(PROVIDER_SEND_TURN_MAX_FILE_BYTES);
     expect(bytes).toBeLessThan(command.output.length);
+  });
+
+  it("skips Buffer.byteLength on short strings and truncates multibyte and surrogate boundaries safely", () => {
+    const failedFileChange = (diffStr: string): OrchestrationV2TurnItem => ({
+      ...base,
+      type: "file_change",
+      status: "failed",
+      fileName: "src/main.ts",
+      additions: 1,
+      deletions: 0,
+      diffStr,
+    });
+
+    const byteLengthSpy = vi.spyOn(Buffer, "byteLength");
+    try {
+      for (const diffStr of [
+        "a".repeat(10_922),
+        "中".repeat(10_922),
+        "😀".repeat(5_461),
+        "\uD800".repeat(10_922),
+      ]) {
+        const projected = projectTurnItemForWire(failedFileChange(diffStr));
+        expect(projected.type === "file_change" ? projected.diffStr : null).toBe(diffStr);
+      }
+      expect(byteLengthSpy).not.toHaveBeenCalled();
+    } finally {
+      byteLengthSpy.mockRestore();
+    }
+
+    const exactEmojiFit = "😀".repeat(8_192);
+    const exactEmojiProjected = projectTurnItemForWire(failedFileChange(exactEmojiFit));
+    expect(exactEmojiProjected.type === "file_change" ? exactEmojiProjected.diffStr : null).toBe(
+      exactEmojiFit,
+    );
+
+    for (const [oversized, expectNoReplacement] of [
+      ["中".repeat(10_923), true],
+      ["😀".repeat(8_193), true],
+      ["\uD800".repeat(10_923), false],
+    ] as const) {
+      const projected = projectTurnItemForWire(failedFileChange(oversized));
+      if (projected.type !== "file_change" || projected.diffStr === undefined) {
+        throw new Error("expected failed file_change diffStr");
+      }
+      expect(projected.diffStr.endsWith("\n… output truncated for transport")).toBe(true);
+      expect(Buffer.byteLength(projected.diffStr, "utf8")).toBeLessThanOrEqual(32_768);
+      if (expectNoReplacement) {
+        const prefix = projected.diffStr.slice(0, -"\n… output truncated for transport".length);
+        expect(prefix.endsWith("�")).toBe(false);
+      }
+    }
   });
 
   it("retains only result identities and failure metadata in live tool events", () => {
