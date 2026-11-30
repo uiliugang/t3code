@@ -157,14 +157,15 @@ function Editor() {
   );
 }
 
-it("keeps adding reachable while collapsed and returns focus after cancelling", async () => {
+it("keeps profiles visible and returns focus to the add icon after cancelling", async () => {
   setup();
   state.profiles = [...state.profiles, { ...state.profiles[0]!, id: "second", name: "Second" }];
   await using screen = await render(<Editor />);
-  const collapse = screen.getByRole("button", { name: "Agent profiles 2", exact: true });
-  await collapse.click();
-  await expect.element(screen.getByText("First", { exact: true })).not.toBeInTheDocument();
-  await expect.element(screen.getByText("Second", { exact: true })).not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: "Agent profiles 2", exact: true }))
+    .not.toBeInTheDocument();
+  await expect.element(screen.getByText("First", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Second", { exact: true })).toBeVisible();
   const add = screen.getByRole("button", { name: "Add agent profile", exact: true });
   await add.click();
   const name = page.getByRole("textbox", { name: "Agent profile name" });

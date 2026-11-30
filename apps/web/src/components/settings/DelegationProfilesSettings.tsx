@@ -8,7 +8,7 @@ import type {
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
-import { ChevronDownIcon, MoreVerticalIcon } from "lucide-react";
+import { MoreVerticalIcon, PlusIcon } from "lucide-react";
 import { useId, useRef, useState } from "react";
 
 import { randomUUID } from "../../lib/utils";
@@ -37,7 +37,6 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import {
   Dialog,
   DialogDescription,
@@ -47,9 +46,11 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
+import { Textarea } from "../ui/textarea";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
@@ -57,6 +58,8 @@ import {
   SettingsSection,
 } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
+
+import { SubagentDisplaySettings } from "./SubagentDisplaySettings";
 
 export function DelegationProfilesSettings() {
   const { environment } = useSettingsScope();
@@ -80,6 +83,7 @@ export function DelegationProfilesSettings() {
           profiles={config.settings.delegationProfiles}
         />
       )}
+      <SubagentDisplaySettings />
     </SettingsPageContainer>
   );
 }
@@ -95,10 +99,10 @@ function DelegationProfilesEditor(props: {
   const nameRef = useRef<HTMLInputElement>(null);
   const openerRef = useRef<HTMLButtonElement | null>(null);
   const addRef = useRef<HTMLButtonElement>(null);
-  const [expanded, setExpanded] = useState(true);
   const [draft, setDraft] = useState<{
     id: string;
     name: string;
+    prompt?: string;
     modelSelection: ModelSelection | null;
   } | null>(null);
   const [removing, setRemoving] = useState<DelegationProfile | null>(null);
@@ -193,99 +197,93 @@ function DelegationProfilesEditor(props: {
     if (result._tag === "Success") {
       setDraft(null);
       setRemoving(null);
-      if (change.type === "save") setExpanded(true);
     }
   };
   const finalFocus = () => (openerRef.current?.isConnected ? openerRef.current : addRef.current);
   return (
     <>
-      <Collapsible open={expanded} onOpenChange={setExpanded}>
-        <SettingsSection
-          id="delegation-profiles"
-          variant="plain"
-          title={
-            <CollapsibleTrigger className="group flex min-h-11 items-center gap-2 rounded-lg text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-              {gt("Agent profiles")}
-              <span className="text-sm font-normal text-muted-foreground">
-                {props.profiles.length}
-              </span>
-              <ChevronDownIcon
-                aria-hidden
-                strokeWidth="1.5"
-                className="size-[18px] shrink-0 text-muted-foreground group-data-panel-open:rotate-180"
-              />
-            </CollapsibleTrigger>
-          }
-          headerAction={
-            <div className="flex min-h-11 items-center">
+      <SettingsSection
+        id="delegation-profiles"
+        variant="plain"
+        title={
+          <>
+            {gt("Agent profiles")}
+            <span className="text-sm font-normal text-muted-foreground">
+              {props.profiles.length}
+            </span>
+          </>
+        }
+        headerAction={
+          <SharedTooltipTrigger
+            label={gt("Add agent profile")}
+            render={
               <Button
                 ref={addRef}
-                size="sm"
-                variant="outline"
+                size="icon-sm"
+                variant="ghost-muted"
+                aria-label={gt("Add agent profile")}
                 disabled={!permitted || saving}
                 onClick={(event) => {
                   openerRef.current = event.currentTarget;
                   setDraft({ id: randomUUID(), name: "", modelSelection: null });
                 }}
-              >
-                {gt("Add agent profile")}
-              </Button>
-            </div>
-          }
-        >
-          <CollapsiblePanel animate={false}>
-            {props.profiles.length === 0 ? (
-              <p className="px-3 py-4 text-sm text-muted-foreground sm:px-4">
-                {gt("No agent profiles yet.")}
-              </p>
-            ) : (
-              <ul className="grid gap-4 px-3 py-4 sm:px-4">
-                {props.profiles.map((profile) => (
-                  <li key={profile.id} className="group flex min-w-0 items-center gap-4">
-                    <div className="grid min-w-0 flex-1 gap-1">
-                      <h3 className="wrap-anywhere text-sm font-medium">{profile.name}</h3>
-                      <p className="wrap-anywhere text-xs text-muted-foreground">
-                        {[
-                          entries.find(
-                            (provider) => provider.instanceId === profile.modelSelection.instanceId,
-                          )?.displayName ?? profile.modelSelection.instanceId,
-                          profile.modelSelection.model,
-                          ...(profile.modelSelection.options?.map((option) => option.value) ?? []),
-                        ].join(" · ")}
-                      </p>
-                    </div>
-                    <div className="shrink-0 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 pointer-coarse:opacity-100 has-[[data-popup-open]]:opacity-100">
-                      <Menu>
-                        <MenuTrigger
-                          render={
-                            <Button
-                              size="icon-sm"
-                              variant="ghost-muted"
-                              disabled={!permitted || saving}
-                              aria-label={gt("Actions for {name}", { name: profile.name })}
-                            />
-                          }
-                          onClick={(event) => {
-                            openerRef.current = event.currentTarget;
-                          }}
-                        >
-                          <MoreVerticalIcon aria-hidden strokeWidth="1.5" className="size-[18px]" />
-                        </MenuTrigger>
-                        <MenuPopup align="end">
-                          <MenuItem onClick={() => setDraft(profile)}>{gt("Edit")}</MenuItem>
-                          <MenuItem variant="destructive" onClick={() => setRemoving(profile)}>
-                            {gt("Delete")}
-                          </MenuItem>
-                        </MenuPopup>
-                      </Menu>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </CollapsiblePanel>
-        </SettingsSection>
-      </Collapsible>
+              />
+            }
+          >
+            <PlusIcon aria-hidden strokeWidth="1.5" className="size-[18px]" />
+          </SharedTooltipTrigger>
+        }
+      >
+        {props.profiles.length === 0 ? (
+          <p className="px-4 py-6 text-sm text-muted-foreground sm:px-4">
+            {gt("No agent profiles yet.")}
+          </p>
+        ) : (
+          <ul className="grid gap-6 px-4 py-6">
+            {props.profiles.map((profile) => (
+              <li key={profile.id} className="group flex min-w-0 items-center gap-4">
+                <div className="grid min-w-0 flex-1 gap-2">
+                  <h3 className="wrap-anywhere text-sm font-medium">{profile.name}</h3>
+                  <p className="wrap-anywhere text-sm text-muted-foreground">
+                    {[
+                      entries.find(
+                        (provider) => provider.instanceId === profile.modelSelection.instanceId,
+                      )?.displayName ?? profile.modelSelection.instanceId,
+                      profile.modelSelection.model,
+                      ...(profile.modelSelection.options?.map((option) => option.value) ?? []),
+                    ].join(" · ")}
+                  </p>
+                </div>
+                <div className="shrink-0 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 pointer-coarse:opacity-100 has-[[data-popup-open]]:opacity-100">
+                  <Menu>
+                    <MenuTrigger
+                      render={
+                        <Button
+                          size="icon-sm"
+                          variant="ghost-muted"
+                          disabled={!permitted || saving}
+                          aria-label={gt("Actions for {name}", { name: profile.name })}
+                        />
+                      }
+                      onClick={(event) => {
+                        openerRef.current = event.currentTarget;
+                      }}
+                    >
+                      <MoreVerticalIcon aria-hidden strokeWidth="1.5" className="size-[18px]" />
+                    </MenuTrigger>
+                    <MenuPopup align="end">
+                      <MenuItem onClick={() => setDraft(profile)}>{gt("Edit")}</MenuItem>
+                      <MenuItem variant="destructive" onClick={() => setRemoving(profile)}>
+                        {gt("Delete")}
+                      </MenuItem>
+                    </MenuPopup>
+                  </Menu>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </SettingsSection>
       <Dialog
         open={draft !== null}
         onOpenChange={(open) => {
@@ -314,6 +312,7 @@ function DelegationProfilesEditor(props: {
                     profile: {
                       id: draft.id,
                       name: draft.name.trim(),
+                      ...(draft.prompt?.trim() ? { prompt: draft.prompt.trim() } : {}),
                       modelSelection: {
                         instanceId: draft.modelSelection.instanceId,
                         model: draft.modelSelection.model,
@@ -323,6 +322,17 @@ function DelegationProfilesEditor(props: {
                   });
                 }}
               >
+                <div className="grid gap-2">
+                  <Label htmlFor={formId + "-prompt"}>{gt("Subagent prompt")}</Label>
+                  <Textarea
+                    id={formId + "-prompt"}
+                    value={draft.prompt ?? ""}
+                    maxLength={32000}
+                    rows={6}
+                    disabled={saving || !permitted}
+                    onChange={(event) => setDraft({ ...draft, prompt: event.target.value })}
+                  />
+                </div>
                 <div className="grid gap-2">
                   <Label htmlFor={formId + "-name"}>{gt("Agent profile name")}</Label>
                   <Input

@@ -10500,7 +10500,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       const taskTitle = subagentThreadTitle({
         parentTitle: parentProjection.thread.title,
-        prompt: command.task,
+        prompt: queued?.message.text ?? command.task,
         ...(command.title === undefined ? {} : { title: command.title }),
         ordinal: (yield* subagentCount(command.parentThreadId)) + 1,
       });
@@ -10819,7 +10819,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           parentThreadId: command.threadId,
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId,
-          task: message.text,
+          task: profile?.prompt?.trim()
+            ? `${profile.prompt.trim()}\n\n${message.text}`
+            : message.text,
           modelSelection,
           // Sharing an active parent's checkout cannot safely write concurrently or auto-steer back.
           runtimeMode: "approval-required",
