@@ -4,14 +4,22 @@ This fork does not send product usage events, T3 Connect client traces, or mobil
 
 ## Agent activity for mobile notifications
 
-When **Publish agent activity** is enabled on a fork host, it sends a signed wake signal
-identifying the environment. T3 Connect and Firebase can see the recipient, environment ID
-and delivery timing. An approved Android phone reads project and thread titles, activity
-status and other notification details from the host over its encrypted connection.
-See [mobile notifications](./mobile-notifications.md).
+When **Publish agent activity** is enabled, a relay with activity wake support receives a signed
+wake signal identifying the environment. T3 Connect and Firebase can see the recipient,
+environment ID and delivery timing. An approved Android phone reads notification details from
+the host over its encrypted connection. Private relays always use this mode.
 
-To stop sending wake signals, turn off **Publish agent activity** under **Settings > Sharing & access**
-on the host. Notification preferences on each phone control what it displays.
+If the official relay does not support activity wakes, the host uses compatibility notifications.
+The official relay can read environment and thread IDs, project and thread titles, model names,
+activity status, timestamps and notification links. Push providers can read the notification
+content generated from that metadata. Transport uses HTTPS, but this metadata is not end-to-end
+encrypted. Notification metadata does not include chat messages, tool output, files, provider
+credentials or activity detail fields. Project and thread titles can themselves contain sensitive
+information.
+
+To stop publishing, turn off **Publish agent activity** under **Settings > Sharing & access** on
+the host. Notification preferences on each phone control what it displays.
+See [mobile notifications](./mobile-notifications.md).
 
 ## Export diagnostics to your own receiver
 

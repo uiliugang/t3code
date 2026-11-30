@@ -4158,5 +4158,6 @@
   "6c9fa9cabd79bf13": "{providerName} is temporarily limiting requests, so this diff couldn't be loaded. Try again after the limit resets, or view the changes on {providerName}.",
   "c79ee39675cd1f87": "The environment couldn't reach {providerName}",
   "866a1425650ba456": "Check the environment's network connection to {providerName}, then try again, or open {providerName} in your browser.",
-  "1b150bc25fe1cc12": "MCM approval delay (seconds)"
+  "1b150bc25fe1cc12": "MCM approval delay (seconds)",
+  "74e5cfe1d9d6cd29": "Encrypted activity wakes are preferred. If the official relay requires compatibility mode, it can read environment and thread IDs, project and thread titles, model names, activity status, timestamps, and notification links without end-to-end encryption. Push providers can read notification content. Notification metadata does not include chat messages, tool output, files, or provider credentials. Private relays keep encrypted wake delivery."
 }

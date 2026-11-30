@@ -6119,8 +6119,6 @@
   "1f4561b932e49fe8": "Make this environment available to your other devices through T3 Connect.",
   "bf1a82ceb6a864f5": "This environment was removed from T3 Connect. Run `t3 connect link` on the host to link it again.",
   "818e1ff39ebdf4a6": "Run `t3 connect link` on the host, then restart T3 Code there.",
-  "0a3123a6ce981075": "Sign in to send activity to mobile notifications and Live Activities.",
-  "f03931e2c7eedad0": "Allow mobile devices to receive activity updates from this environment.",
   "5f8ca828eca1ce1a": "Publish agent activity to mobile clients",
   "1132cf6ffb8e55a2": "Keep webhook requests for up to 24 hours while this environment is offline, then deliver them. Off: T3 Connect only forwards requests and stores nothing.",
   "b4cdd0400e43b2fc": "Hold webhook requests while this environment is offline",
@@ -8001,5 +7999,6 @@
   "06e82ea8992da9d2": "This provider does not support read-only delegation. Choose another model.",
   "c79ee39675cd1f87": "The environment couldn't reach {providerName}",
   "866a1425650ba456": "Check the environment's network connection to {providerName}, then try again, or open {providerName} in your browser.",
-  "1b150bc25fe1cc12": "MCM approval delay (seconds)"
+  "1b150bc25fe1cc12": "MCM approval delay (seconds)",
+  "74e5cfe1d9d6cd29": "Encrypted activity wakes are preferred. If the official relay requires compatibility mode, it can read environment and thread IDs, project and thread titles, model names, activity status, timestamps, and notification links without end-to-end encryption. Push providers can read notification content. Notification metadata does not include chat messages, tool output, files, or provider credentials. Private relays keep encrypted wake delivery."
 }

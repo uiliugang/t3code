@@ -31,6 +31,7 @@ import {
 } from "@t3tools/client-runtime/connection";
 import * as Option from "effect/Option";
 import { msg, useGT, useMessages } from "gt-react";
+import { agentActivityPrivacyDisclosure } from "@t3tools/shared/agentAwarenessCopy";
 import { m, type MessageResolver } from "../../i18n/messages";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
@@ -900,30 +901,26 @@ function ConfiguredCloudLinkRow({
           description={gt("Run `t3 connect link` on the host, then restart T3 Code there.")}
         />
       )}
-      {signedOut && showSwitch ? null : (
-        <SettingsRow
-          title={setting("publish-agent-activity").title}
-          description={
-            signedOut
-              ? gt("Sign in to send activity to mobile notifications and Live Activities.")
-              : gt("Allow mobile devices to receive activity updates from this environment.")
-          }
-          managed={connectDenial}
-          control={
-            signedOut ? (
+      <SettingsRow
+        title={setting("publish-agent-activity").title}
+        description={messages(agentActivityPrivacyDisclosure)}
+        managed={connectDenial}
+        control={
+          signedOut ? (
+            showSwitch ? null : (
               signInButton
-            ) : (
-              <CloudLinkSwitch
-                ariaLabel={gt("Publish agent activity to mobile clients")}
-                checked={publishAgentActivity}
-                disabled={switchDisabled || publishNeedsConfigure}
-                disabledReason={disabledReason ?? (publishNeedsConfigure ? configureReason : null)}
-                onCheckedChange={(enabled) => void updatePublishAgentActivity(enabled)}
-              />
             )
-          }
-        />
-      )}
+          ) : (
+            <CloudLinkSwitch
+              ariaLabel={gt("Publish agent activity to mobile clients")}
+              checked={publishAgentActivity}
+              disabled={switchDisabled || publishNeedsConfigure}
+              disabledReason={disabledReason ?? (publishNeedsConfigure ? configureReason : null)}
+              onCheckedChange={(enabled) => void updatePublishAgentActivity(enabled)}
+            />
+          )
+        }
+      />
       {managedTunnelActive && !signedOut ? (
         <SettingsRow
           title={setting("hold-webhooks-while-offline").title}

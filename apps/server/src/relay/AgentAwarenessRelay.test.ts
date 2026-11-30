@@ -166,7 +166,8 @@ describe("startup agent activity", () => {
 
 const makeTestRelay = Effect.fnUntraced(function* (
   options: {
-    readonly respond?: (attempt: number) => Response;
+    readonly respond?: (attempt: number, url: string) => Response;
+    readonly relayUrl?: string;
     readonly failSecretRead?: (name: string) => boolean;
     readonly linked?: boolean;
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
@@ -179,8 +180,14 @@ const makeTestRelay = Effect.fnUntraced(function* (
       ? []
       : [
           [PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true")],
-          [RELAY_URL_SECRET, new TextEncoder().encode("https://relay.example.test")],
-          [RELAY_ISSUER_SECRET, new TextEncoder().encode("https://relay.example.test")],
+          [
+            RELAY_URL_SECRET,
+            new TextEncoder().encode(options.relayUrl ?? "https://relay.example.test"),
+          ],
+          [
+            RELAY_ISSUER_SECRET,
+            new TextEncoder().encode(options.relayUrl ?? "https://relay.example.test"),
+          ],
           [RELAY_ENVIRONMENT_CREDENTIAL_SECRET, new TextEncoder().encode("credential-1")],
         ],
   );
@@ -274,6 +281,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly url: string;
     readonly authorization: string | null;
     readonly state: RelayAgentActivityState | null;
+    readonly protocol: "wake" | "legacy";
   }> = [];
   let loadDetails: AgentAwarenessRelay.AgentAwarenessRelay["Service"]["readActivity"];
   const http = HttpClient.make((request) =>
@@ -281,17 +289,22 @@ const makeTestRelay = Effect.fnUntraced(function* (
       if (request.body._tag !== "Uint8Array")
         return yield* Effect.die("Expected a serialized wake");
       const payload = JSON.parse(new TextDecoder().decode(request.body.body));
-      assert.equal(
-        new URL(request.url).pathname,
-        "/v1/environments/relay-environment/agent-activity/wake",
-      );
-      assert.deepEqual(Object.keys(payload), ["proof"]);
+      const legacy =
+        new URL(request.url).pathname !== "/v1/environments/relay-environment/agent-activity/wake";
+      assert.sameMembers(Object.keys(payload), legacy ? ["state", "proof"] : ["proof"]);
+      if (legacy) {
+        assert.equal(
+          new URL(request.url).pathname,
+          `/v1/environments/relay-environment/threads/${THREAD_ID}/agent-activity`,
+        );
+      }
       const [header, claims] = payload.proof.split(".");
       assert.equal(
         JSON.parse(Buffer.from(header, "base64url").toString()).typ,
-        "t3-env-activity-wake+jwt",
+        legacy ? "t3-env-activity+jwt" : "t3-env-activity-wake+jwt",
       );
-      assert.sameMembers(Object.keys(JSON.parse(Buffer.from(claims, "base64url").toString())), [
+      const decodedClaims = JSON.parse(Buffer.from(claims, "base64url").toString());
+      assert.sameMembers(Object.keys(decodedClaims), [
         "iss",
         "aud",
         "sub",
@@ -299,16 +312,38 @@ const makeTestRelay = Effect.fnUntraced(function* (
         "iat",
         "exp",
         "environmentId",
+        ...(legacy ? ["threadId", "state"] : []),
       ]);
+      if (legacy) {
+        assert.equal(decodedClaims.threadId, THREAD_ID);
+        assert.deepEqual(decodedClaims.state, payload.state);
+        if (payload.state !== null) {
+          assert.sameMembers(Object.keys(payload.state), [
+            "environmentId",
+            "threadId",
+            "projectTitle",
+            "threadTitle",
+            "modelTitle",
+            "phase",
+            "headline",
+            "updatedAt",
+            "deepLink",
+          ]);
+        }
+      }
       const states = yield* loadDetails().pipe(Effect.orDie);
       publications.push({
         url: request.url,
         authorization: request.headers.authorization ?? null,
-        state: states.find((state) => state.threadId === THREAD_ID) ?? null,
+        state: legacy
+          ? payload.state
+          : (states.find((state) => state.threadId === THREAD_ID) ?? null),
+        protocol: legacy ? "legacy" : "wake",
       });
       return HttpClientResponse.fromWeb(
         request,
-        options.respond?.(publications.length) ?? Response.json({ ok: true, deliveries: [] }),
+        options.respond?.(publications.length, request.url) ??
+          Response.json({ ok: true, deliveries: [] }),
       );
     }),
   );
@@ -1095,6 +1130,157 @@ describe("AgentAwarenessRelay", () => {
       yield* TestClock.adjust("10 minutes");
       yield* relay.drain;
       assert.deepEqual(delivered, ["running", "completed"]);
+    }),
+  );
+
+  it.effect(
+    "falls back to signed metadata only for the official relay and clears finished rows",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(DateTime.makeUnsafe(NOW).epochMilliseconds);
+        const { relay, currentShell, publications } = yield* makeTestRelay({
+          relayUrl: "https://relay.t3.codes/",
+          respond: (_attempt, url) =>
+            url.endsWith("/wake")
+              ? new Response(null, { status: 404 })
+              : Response.json({ ok: true, deliveries: [] }),
+        });
+        yield* relay.publishThread(THREAD_ID);
+        assert.deepEqual(
+          publications.map((p) => p.protocol),
+          ["wake", "legacy"],
+        );
+        assert.include(publications[1]?.state, {
+          projectTitle: "Project",
+          threadTitle: "Thread",
+          modelTitle: "test-model",
+          phase: "running",
+        });
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications.length, 2);
+
+        yield* Ref.set(currentShell, shell({ title: "Updated title" }));
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications[2]?.protocol, "legacy");
+        assert.equal(publications[2]?.state?.threadTitle, "Updated title");
+
+        yield* Ref.set(
+          currentShell,
+          shell({ status: "completed", latestRunCompletedAt: DateTime.makeUnsafe(NOW) }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(publications[3]?.state?.phase, "completed");
+        assert.notProperty(publications[3]?.state, "detail");
+        assert.equal((yield* relay.readActivity())[0]?.detail, "Review the completed task.");
+
+        yield* Ref.set(currentShell, null);
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(publications[4]?.protocol, "legacy");
+        assert.equal(publications[4]?.state, null);
+      }),
+  );
+
+  it.effect("retries a failed compatibility publication without probing wake again", () =>
+    Effect.gen(function* () {
+      const { relay, publications } = yield* makeTestRelay({
+        relayUrl: "https://relay.t3.codes",
+        respond: (attempt, url) =>
+          url.endsWith("/wake")
+            ? new Response(null, { status: 404 })
+            : attempt === 2
+              ? new Response(null, { status: 503 })
+              : Response.json({ ok: true, deliveries: [] }),
+      });
+      yield* relay.publishThread(THREAD_ID);
+      assert.deepEqual(
+        publications.map((p) => p.protocol),
+        ["wake", "legacy"],
+      );
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
+      assert.deepEqual(
+        publications.map((p) => p.protocol),
+        ["wake", "legacy", "legacy"],
+      );
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.length, 3);
+    }),
+  );
+
+  it.effect("keeps custom relays wake-only after using official relay compatibility", () =>
+    Effect.gen(function* () {
+      const { relay, secrets, currentShell, publications } = yield* makeTestRelay({
+        relayUrl: "https://relay.t3.codes",
+        respond: (_attempt, url) =>
+          url.startsWith("https://relay.t3.codes/")
+            ? new Response(null, { status: 404 })
+            : Response.json({ ok: true, deliveries: [] }),
+      });
+      yield* relay.publishThread(THREAD_ID);
+      yield* secrets.set(
+        RELAY_URL_SECRET,
+        new TextEncoder().encode("https://private.example.test"),
+      );
+      yield* secrets.set(
+        RELAY_ISSUER_SECRET,
+        new TextEncoder().encode("https://private.example.test"),
+      );
+      yield* Ref.set(currentShell, shell({ title: "Private project activity" }));
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.at(-1)?.protocol, "wake");
+      assert.isTrue(publications.at(-1)?.url.startsWith("https://private.example.test/") ?? false);
+    }),
+  );
+
+  it.effect("returns to encrypted wake delivery when the official relay gains support", () =>
+    Effect.gen(function* () {
+      let supported = false;
+      const { relay, currentShell, publications } = yield* makeTestRelay({
+        relayUrl: "https://relay.t3.codes",
+        respond: (_attempt, url) =>
+          url.endsWith("/wake") && !supported
+            ? new Response(null, { status: 404 })
+            : Response.json({ ok: true, deliveries: [] }),
+      });
+      yield* relay.publishThread(THREAD_ID);
+      assert.deepEqual(
+        publications.map((p) => p.protocol),
+        ["wake", "legacy"],
+      );
+      supported = true;
+      yield* TestClock.adjust("60 minutes");
+      yield* relay.drain;
+      yield* Ref.set(currentShell, shell({ title: "Encrypted again" }));
+      yield* relay.publishThread(THREAD_ID);
+      assert.deepEqual(
+        publications.map((p) => p.protocol),
+        ["wake", "legacy", "wake", "wake"],
+      );
+    }),
+  );
+
+  it.effect.each([
+    { relayUrl: "https://relay.t3.codes", status: 401 },
+    { relayUrl: "https://relay.t3.codes", status: 403 },
+    { relayUrl: "https://relay.t3.codes", status: 410 },
+    { relayUrl: "https://relay.t3.codes", status: 500 },
+    { relayUrl: "https://relay.t3.codes.example.test", status: 404 },
+    { relayUrl: "https://private.example.test", status: 404 },
+  ])("never sends metadata to $relayUrl after wake status $status", ({ relayUrl, status }) =>
+    Effect.gen(function* () {
+      const { relay, publications } = yield* makeTestRelay({
+        relayUrl,
+        respond: () => new Response(null, { status }),
+      });
+      yield* relay.publishThread(THREAD_ID);
+      assert.deepEqual(
+        publications.map((p) => p.protocol),
+        ["wake"],
+      );
     }),
   );
 

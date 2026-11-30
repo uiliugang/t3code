@@ -30,14 +30,22 @@ class AgentMessagingService : ExpoFirebaseMessagingService() {
       val type = intent.getStringExtra("message_type")
       if (type == null || type == "gcm") {
         val message = RemoteMessage(intent.extras ?: return)
-        if (message.notification != null || !ActivityWake.isWake(message.data)) return
+        if (message.notification != null ||
+          (!ActivityWake.isWake(message.data) && message.data["t3_kind"] != "agent_activity")
+        ) {
+          return
+        }
       }
     }
     super.handleIntent(intent)
   }
 
   override fun onMessageReceived(remoteMessage: RemoteMessage) {
-    if (remoteMessage.notification == null) ActivityWake.enqueue(this, remoteMessage.data)
+    if (remoteMessage.notification != null) return
+    when (remoteMessage.data["t3_kind"]) {
+      "agent_activity_wake" -> ActivityWake.enqueue(this, remoteMessage.data)
+      "agent_activity" -> AgentNotifications.receive(this, remoteMessage.data)
+    }
   }
 }
 

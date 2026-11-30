@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import {
   RelayApi,
+  type RelayAgentActivityPublishProofPayload,
   type RelayAgentActivityWakeProofPayload,
   type RelayAgentActivityState,
 } from "@t3tools/contracts/relay";
@@ -21,7 +22,11 @@ import {
 } from "@t3tools/shared/agentAwareness";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
-import { normalizeRelayIssuer, RELAY_ACTIVITY_WAKE_TYP } from "@t3tools/shared/relayJwt";
+import {
+  normalizeRelayIssuer,
+  RELAY_ACTIVITY_PUBLISH_TYP,
+  RELAY_ACTIVITY_WAKE_TYP,
+} from "@t3tools/shared/relayJwt";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -319,6 +324,29 @@ const makeWakeProof = Effect.fn("AgentAwarenessRelay.makeWakeProof")(function* (
   return yield* signingKey.sign({ typ: RELAY_ACTIVITY_WAKE_TYP, payload });
 });
 
+const makePublishProof = Effect.fn("AgentAwarenessRelay.makePublishProof")(function* (input: {
+  readonly relayIssuer: string;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly state: RelayAgentActivityState | null;
+  readonly jti: string;
+}) {
+  const now = yield* DateTime.now;
+  const payload = {
+    iss: `t3-env:${input.environmentId}`,
+    aud: normalizeRelayIssuer(input.relayIssuer),
+    sub: input.environmentId,
+    jti: input.jti,
+    iat: Math.floor(now.epochMilliseconds / 1_000),
+    exp: Math.floor(DateTime.add(now, { minutes: 5 }).epochMilliseconds / 1_000),
+    environmentId: input.environmentId,
+    threadId: input.threadId,
+    state: input.state,
+  } satisfies RelayAgentActivityPublishProofPayload;
+  const signingKey = yield* EnvironmentSigningKey;
+  return yield* signingKey.sign({ typ: RELAY_ACTIVITY_PUBLISH_TYP, payload });
+});
+
 function describeThreadShellForAwareness(
   thread: Option.Option<AgentAwarenessThread>,
 ): Record<string, unknown> {
@@ -512,7 +540,9 @@ export const make = Effect.gen(function* () {
   let unsupportedWakeBlockedUntilNanos: bigint | null = null;
   let unsupportedWakeProbePending = false;
   let unsupportedWakeTimer: Fiber.Fiber<void> | undefined;
+  let officialRelayCompatibility = false;
   const clearUnsupportedWake = Effect.gen(function* () {
+    officialRelayCompatibility = false;
     unsupportedWakeBlockedUntilNanos = null;
     unsupportedWakeProbePending = false;
     if (unsupportedWakeTimer !== undefined) {
@@ -569,6 +599,49 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  const publishLegacyActivity = Effect.fn("AgentAwarenessRelay.publishLegacyActivity")(function* (
+    relayConfig: NonNullable<Effect.Success<typeof readRelayConfig>>,
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ) {
+    if (cachedRelayClient === undefined) cachedRelayClient = yield* makeRelayClient(relayConfig);
+    const activity = activityDetails.get(threadId);
+    // Keep this allowlist aligned with the compatibility disclosure, not future private fields.
+    const state = activity
+      ? {
+          environmentId: activity.environmentId,
+          threadId: activity.threadId,
+          projectTitle: activity.projectTitle,
+          threadTitle: activity.threadTitle,
+          modelTitle: activity.modelTitle,
+          phase: activity.phase,
+          headline: activity.headline,
+          updatedAt: activity.updatedAt,
+          deepLink: activity.deepLink,
+        }
+      : null;
+    const proof = yield* makePublishProof({
+      relayIssuer: relayConfig.issuer,
+      environmentId,
+      threadId,
+      state,
+      jti: yield* random.uuidV4(),
+    }).pipe(Effect.provideService(EnvironmentSigningKey, signingKey));
+    const response = yield* cachedRelayClient.server
+      .publishAgentActivity({
+        params: { environmentId, threadId },
+        payload: { state, proof },
+      })
+      .pipe(Effect.timeout("10 seconds"));
+    unconfirmedWakes.delete(threadId);
+    yield* Effect.logInfo("agent activity compatibility publish completed", {
+      environmentId,
+      threadId,
+      ok: response.ok,
+      deliveries: deliveryStats(response.deliveries),
+    });
+  });
+
   const wakeEnvironment = Effect.fnUntraced(function* (
     relayConfig: NonNullable<Effect.Success<typeof readRelayConfig>>,
     environmentId: EnvironmentId,
@@ -593,6 +666,11 @@ export const make = Effect.gen(function* () {
       const status = unsupportedWakeStatus(result.failure);
       if (status === null) return yield* result.failure;
       yield* clearUnsupportedWake;
+      // Custom relays must never silently downgrade from encrypted wake delivery.
+      officialRelayCompatibility =
+        status === 404 &&
+        normalizeRelayIssuer(relayConfig.url) === "https://relay.t3.codes" &&
+        normalizeRelayIssuer(relayConfig.issuer) === "https://relay.t3.codes";
       unsupportedWakeBlockedUntilNanos =
         (yield* Clock.monotonicTimeNanos) +
         BigInt(RELAY_AGENT_ACTIVITY_UNSUPPORTED_COOLDOWN_MS) * 1_000_000n;
@@ -616,8 +694,11 @@ export const make = Effect.gen(function* () {
           threadId,
           status,
           cooldownMs: RELAY_AGENT_ACTIVITY_UNSUPPORTED_COOLDOWN_MS,
+          officialRelayCompatibility,
         },
       );
+      if (officialRelayCompatibility)
+        yield* publishLegacyActivity(relayConfig, environmentId, threadId);
       return;
     }
     const response = result.success;
@@ -667,6 +748,10 @@ export const make = Effect.gen(function* () {
         unsupportedWakeBlockedUntilNanos !== null &&
         nowNanos < unsupportedWakeBlockedUntilNanos
       ) {
+        if (officialRelayCompatibility) {
+          yield* publishLegacyActivity(relayConfig, environmentId, threadId);
+          return;
+        }
         yield* Effect.logDebug("agent activity wake skipped; endpoint in unsupported cooldown", {
           environmentId,
           threadId,
