@@ -81,7 +81,12 @@ fi
     assert.match(ubuntuSources, /URIs: mirror\+file:.*\/t3-ubuntu-mirrors\.txt/);
     assert.doesNotMatch(ubuntuSources, /\/apt-mirrors\.txt/);
     assert.match(directList, /deb mirror\+file:.*\/t3-ubuntu-mirrors\.txt noble-security main/);
-    assert.match(mirrors, /^https:\/\/archive\.ubuntu\.com\/ubuntu\tpriority:1$/m);
+    assert.equal(
+      mirrors,
+      "https://mirrors.edge.kernel.org/ubuntu\tpriority:1\n" +
+        "https://mirror.math.princeton.edu/pub/ubuntu\tpriority:2\n" +
+        "https://archive.ubuntu.com/ubuntu\tpriority:3\n",
+    );
     assert.match(timeouts, /Acquire::http::Timeout "15";/);
     assert.match(timeouts, /Acquire::https::Timeout "15";/);
   } finally {
