@@ -21,7 +21,7 @@ import { discovery as cliDiscovery, parseMCodeAuth } from "./MCodeCli.ts";
 const HOST = "git.sankuai.com";
 const MCODE_HOST = `http://${HOST}`;
 const LOGIN_FAILED =
-  "MOA sign-in failed. Check that MOA is signed in on the server, then try again.";
+  "Sign-in failed. MOA and browser SSO could not authenticate. Try again on the server.";
 const failure = (
   detail: string,
   reason: "failed" | "cancelled" | "not-started" | "unsupported" = "failed",
@@ -40,72 +40,87 @@ export const make = Effect.gen(function* () {
     | undefined;
   let state: NonNullable<SourceControlProviderDiscoveryItem["authorization"]> = { status: "idle" };
 
-  const begin = Effect.fn("MCodeAuthorization.begin")(function* () {
+  const begin = Effect.fn("MCodeAuthorization.begin")(function* (
+    requestedMethod?: "moa" | "browser",
+  ) {
     if (current && state.status === "pending") return current.prompt;
+    const settings = yield* host.settings.get.pipe(Effect.mapError(() => failure(LOGIN_FAILED)));
+    const clientId = settings.sourceControlHosts.meituan?.moaClientId;
+    const method =
+      requestedMethod ?? (typeof clientId === "string" && clientId.trim() ? "moa" : "browser");
+    const loginFailed =
+      method === "browser"
+        ? "Browser SSO sign-in failed. Complete sign-in in the server browser, then try again."
+        : LOGIN_FAILED;
     const done = yield* Deferred.make<{ readonly account: string }, SourceControlSignInError>();
     const prompt = {
-      delivery: "moa" as const,
-      expiresAt: (yield* Clock.currentTimeMillis) + 180_000,
+      // Legacy clients only understand the MOA delivery variant for server-owned sign-in.
+      delivery: requestedMethod ?? ("moa" as const),
+      expiresAt: (yield* Clock.currentTimeMillis) + 360_000,
     };
     state = { status: "pending" };
-    const login = host.process
-      .run({
-        operation: "MCodeAuthorization.login",
-        command: "code-cli",
-        args: ["auth", "login", "--moa"],
-        cwd: ".",
-        env: { MCODE_HOST },
-        allowNonZeroExit: true,
-        timeoutMs: 150_000,
-        maxOutputBytes: 16_000,
-      })
-      .pipe(
-        Effect.mapError(() => failure(LOGIN_FAILED)),
-        Effect.flatMap((output) =>
-          output.exitCode === 0
-            ? host.process
-                .run({
-                  operation: "MCodeAuthorization.verify",
-                  command: "code-cli",
-                  args: cliDiscovery.authArgs,
-                  cwd: ".",
-                  env: { MCODE_HOST, MCODE_SKIP_MOA: "1" },
-                  allowNonZeroExit: true,
-                  timeoutMs: 20_000,
-                  maxOutputBytes: 8_000,
-                })
-                .pipe(
-                  Effect.map(parseMCodeAuth),
-                  Effect.mapError(() => failure(LOGIN_FAILED)),
-                  Effect.flatMap((auth) =>
-                    auth.status === "authenticated" && Option.isSome(auth.account)
-                      ? Effect.succeed({ account: auth.account.value })
-                      : Effect.fail(failure(LOGIN_FAILED)),
-                  ),
-                )
-            : Effect.fail(failure(LOGIN_FAILED)),
-        ),
-        Effect.tap(() =>
-          Effect.sync(() => {
-            state = { status: "succeeded" };
-          }),
-        ),
-        Effect.tapError((error) =>
-          Effect.sync(() => {
-            state = { status: "failed", detail: error.detail };
-          }),
-        ),
-      );
+    const attempt = (loginMethod: "moa" | "browser") =>
+      host.process
+        .run({
+          operation: "MCodeAuthorization.login",
+          command: "code-cli",
+          args: ["auth", "login", loginMethod === "browser" ? "--browser" : "--moa"],
+          cwd: ".",
+          env: { MCODE_HOST },
+          allowNonZeroExit: true,
+          timeoutMs: 150_000,
+          maxOutputBytes: 16_000,
+        })
+        .pipe(
+          Effect.mapError(() => failure(loginFailed)),
+          Effect.flatMap((output) =>
+            output.exitCode === 0
+              ? host.process
+                  .run({
+                    operation: "MCodeAuthorization.verify",
+                    command: "code-cli",
+                    args: cliDiscovery.authArgs,
+                    cwd: ".",
+                    env: { MCODE_HOST, MCODE_SKIP_MOA: "1" },
+                    allowNonZeroExit: true,
+                    timeoutMs: 20_000,
+                    maxOutputBytes: 8_000,
+                  })
+                  .pipe(
+                    Effect.map(parseMCodeAuth),
+                    Effect.mapError(() => failure(loginFailed)),
+                    Effect.flatMap((auth) =>
+                      auth.status === "authenticated" && Option.isSome(auth.account)
+                        ? Effect.succeed({ account: auth.account.value })
+                        : Effect.fail(failure(loginFailed)),
+                    ),
+                  )
+              : Effect.fail(failure(loginFailed)),
+          ),
+        );
+    const login = attempt(method).pipe(
+      Effect.catch((error) => (method === "browser" ? Effect.fail(error) : attempt("browser"))),
+      Effect.tap(() =>
+        Effect.sync(() => {
+          state = { status: "succeeded" };
+        }),
+      ),
+      Effect.tapError((error) =>
+        Effect.sync(() => {
+          state = { status: "failed", detail: error.detail };
+        }),
+      ),
+    );
     const fiber = yield* login.pipe(Deferred.into(done), Effect.forkIn(scope));
     current = { prompt, done, fiber };
     return prompt;
   });
 
   const signIn: SourceControlSignIn = {
-    start: Effect.fn("MCodeAuthorization.start")(function* (hostname) {
+    start: Effect.fn("MCodeAuthorization.start")(function* (hostname, method) {
       if (hostname !== HOST)
         return yield* failure("Meituan Code only signs in to git.sankuai.com.", "unsupported");
-      return yield* lock.withPermits(1)(begin());
+      return yield* lock.withPermits(1)(begin(method));
     }),
     wait: Effect.fn("MCodeAuthorization.wait")(function* (hostname) {
       if (hostname !== HOST || !current)
