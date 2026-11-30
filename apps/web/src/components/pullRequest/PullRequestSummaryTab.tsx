@@ -1,3 +1,4 @@
+import { Toggle } from "../ui/toggle";
 import { pullRequestCommentPreview } from "./pullRequestMarkdown.logic";
 import { parsePullRequestAnchor } from "@t3tools/shared/pullRequestAnchor";
 import { holdLinkedNodeInView, holdScrollTop } from "./holdLinkedNodeInView";
@@ -1001,11 +1002,36 @@ export const PullRequestSummaryTab = memo(function PullRequestSummaryTab({
                         }
                         side="bottom"
                       >
-                        <PullRequestActorLabel
-                          actor={entry.actor}
-                          tooltip={false}
-                          variant="avatar"
-                        />
+                        {showReviewerLogins ? (
+                          <span className="inline-flex min-w-0 items-center">
+                            {detail.reviewers.some((actor) => actor.login === login) ? (
+                              <Toggle
+                                size="sm"
+                                variant="ghost"
+                                aria-label={t("Send PR link to {mis}", { mis: login })}
+                                pressed={selectedReviewers.includes(login)}
+                                onPressedChange={(checked) =>
+                                  setReviewSelection({
+                                    url: detail.url,
+                                    logins: checked
+                                      ? [...selectedReviewers, login]
+                                      : selectedReviewers.filter((value) => value !== login),
+                                  })
+                                }
+                              >
+                                {login}
+                              </Toggle>
+                            ) : (
+                              <span className="break-all font-medium text-foreground">{login}</span>
+                            )}
+                          </span>
+                        ) : (
+                          <PullRequestActorLabel
+                            actor={entry.actor}
+                            tooltip={false}
+                            variant="avatar"
+                          />
+                        )}
                         {entry.outcome ? (
                           <>
                             <PullRequestReviewOutcomeAvatarBadge
