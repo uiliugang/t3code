@@ -19,7 +19,7 @@ vi.mock(import("../../state/environments"), async (original) => ({
   usePrimaryEnvironmentId: () => EnvironmentId.make("gmac"),
 }));
 
-import { SettingsScopeSentence } from "./SettingsScopeSentence";
+import { SETTINGS_DEVICE_ONLY_PATHS, SettingsScopeSentence } from "./SettingsScopeSentence";
 
 const TestScopeContext = createContext<ReturnType<
   typeof import("./SettingsScopeContext").useSettingsScope
@@ -152,6 +152,39 @@ it("shows environment and project controls on scoped pages, environment-only on 
     await expect
       .element(screen.getByRole("button", { name: /^Environment scope:/ }))
       .not.toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("combobox", { name: /^Project scope:/ }))
+      .not.toBeInTheDocument();
+  }
+});
+
+it("treats /settings/agents as device-only, hides empty environment buttons, and falls back past stale project params", async () => {
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  expect(SETTINGS_DEVICE_ONLY_PATHS.has("/settings/agents")).toBe(true);
+
+  {
+    await using screen = await render(
+      <ScopeHarness pathname="/settings/agents" environments={[]} singleEnvironment />,
+      { router: "/settings/agents" },
+    );
+    await expect
+      .element(screen.getByRole("button", { name: /^Environment scope:/ }))
+      .not.toBeInTheDocument();
+  }
+
+  {
+    await using screen = await render(
+      <ScopeHarness
+        pathname="/settings/agents"
+        environments={sampleEnvironments}
+        initialSearch={{ project: "stale-project" }}
+        singleEnvironment
+      />,
+      { router: "/settings/agents" },
+    );
+    await expect
+      .element(screen.getByRole("button", { name: "Environment scope: Gmac" }))
+      .toBeVisible();
     await expect
       .element(screen.getByRole("combobox", { name: /^Project scope:/ }))
       .not.toBeInTheDocument();

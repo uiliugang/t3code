@@ -18,6 +18,7 @@ import {
   deriveProviderInstanceEntries,
   isProviderInstancePickerReady,
 } from "../../providerInstances";
+import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
@@ -52,6 +53,7 @@ import { Label } from "../ui/label";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
+import { isConnectedWithConfig } from "./scopedSettings";
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
   SettingsPageContainer,
@@ -62,8 +64,18 @@ import { useSettingsScope } from "./SettingsScopeContext";
 import { SubagentDisplaySettings } from "./SubagentDisplaySettings";
 
 export function DelegationProfilesSettings() {
-  const { environment } = useSettingsScope();
+  const { environment: scopedEnvironment, search } = useSettingsScope();
+  const { environments } = useEnvironments();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const gt = useGT();
+  const connectedEnvironments = environments.filter(isConnectedWithConfig);
+  const environment =
+    scopedEnvironment ??
+    (search?.machine !== undefined
+      ? (connectedEnvironments.find((entry) => entry.environmentId === search.machine) ?? null)
+      : (connectedEnvironments.find((entry) => entry.environmentId === primaryEnvironmentId) ??
+        connectedEnvironments[0] ??
+        null));
   const config = environment?.serverConfig;
   return (
     <SettingsPageContainer>
@@ -127,6 +139,11 @@ function DelegationProfilesEditor(props: {
   const selectedProvider = entries.find(
     (entry) => entry.instanceId === draft?.modelSelection?.instanceId,
   );
+  const pickerEntries = entries.filter(
+    (entry) =>
+      entry.snapshot.supportsReadOnly !== false ||
+      entry.instanceId === draft?.modelSelection?.instanceId,
+  );
   const model = selectedProvider?.models.find(
     (model) => model.slug === draft?.modelSelection?.model,
   );
@@ -136,10 +153,13 @@ function DelegationProfilesEditor(props: {
       modelOptions.set(selectedProvider.instanceId, [model, ...options]);
     }
   }
+  const readOnlySupported =
+    selectedProvider === undefined || selectedProvider.snapshot.supportsReadOnly !== false;
   const modelAvailable =
     selectedProvider !== undefined &&
     isProviderInstancePickerReady(selectedProvider) &&
-    model !== undefined;
+    model !== undefined &&
+    readOnlySupported;
   // Queued delegation only accepts non-mode select options, including on older hosts.
   const optionDescriptors =
     model?.capabilities?.optionDescriptors?.filter(
@@ -180,6 +200,7 @@ function DelegationProfilesEditor(props: {
   const effort = describeComposerEffort(traits, "label", "sm", messages);
   const first = entries.find(
     (entry) =>
+      entry.snapshot.supportsReadOnly !== false &&
       isProviderInstancePickerReady(entry) &&
       modelOptions.get(entry.instanceId)?.some((model) => !model.isUnavailable),
   );
@@ -323,17 +344,6 @@ function DelegationProfilesEditor(props: {
                 }}
               >
                 <div className="grid gap-2">
-                  <Label htmlFor={formId + "-prompt"}>{gt("Subagent prompt")}</Label>
-                  <Textarea
-                    id={formId + "-prompt"}
-                    value={draft.prompt ?? ""}
-                    maxLength={32000}
-                    rows={6}
-                    disabled={saving || !permitted}
-                    onChange={(event) => setDraft({ ...draft, prompt: event.target.value })}
-                  />
-                </div>
-                <div className="grid gap-2">
                   <Label htmlFor={formId + "-name"}>{gt("Agent profile name")}</Label>
                   <Input
                     ref={nameRef}
@@ -348,7 +358,7 @@ function DelegationProfilesEditor(props: {
                 <div className="grid gap-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Label render={<span />}>{gt("Provider and model")}</Label>
-                    {draft.modelSelection?.options?.length ? (
+                    {selectedOptions?.length ? (
                       <Button
                         size="xs"
                         variant="ghost-muted"
@@ -378,7 +388,7 @@ function DelegationProfilesEditor(props: {
                       triggerAriaLabel={gt("Provider and model")}
                       triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME + " w-full sm:max-w-none"}
                       lockedProvider={null}
-                      instanceEntries={entries}
+                      instanceEntries={pickerEntries}
                       modelOptionsByInstance={modelOptions}
                       isComposerOwned={false}
                       triggerSuffix={effort.suffix}
@@ -386,6 +396,12 @@ function DelegationProfilesEditor(props: {
                       effortColumn={<ComposerEffortColumn traits={traits} />}
                       footer={<ComposerPickerFooter traits={traits} />}
                       disabled={saving || !permitted}
+                      getModelDisabledReason={(instanceId) =>
+                        entries.find((entry) => entry.instanceId === instanceId)?.snapshot
+                          .supportsReadOnly === false
+                          ? gt("This provider does not support read-only delegation.")
+                          : null
+                      }
                       onInstanceModelChange={(instanceId, model) =>
                         setDraft({
                           ...draft,
@@ -400,7 +416,11 @@ function DelegationProfilesEditor(props: {
                   )}
                   {draft.modelSelection !== null && !modelAvailable ? (
                     <p role="alert" className="text-sm text-destructive">
-                      {gt("This model is unavailable. Choose another model.")}
+                      {selectedProvider !== undefined && !readOnlySupported
+                        ? gt(
+                            "This provider does not support read-only delegation. Choose another model.",
+                          )
+                        : gt("This model is unavailable. Choose another model.")}
                     </p>
                   ) : null}
                   {first === undefined ? (
@@ -412,6 +432,17 @@ function DelegationProfilesEditor(props: {
                       {gt("Manage providers")}
                     </Link>
                   ) : null}
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor={formId + "-prompt"}>{gt("Subagent prompt")}</Label>
+                  <Textarea
+                    id={formId + "-prompt"}
+                    value={draft.prompt ?? ""}
+                    maxLength={32000}
+                    rows={6}
+                    disabled={saving || !permitted}
+                    onChange={(event) => setDraft({ ...draft, prompt: event.target.value })}
+                  />
                 </div>
               </form>
             </DialogPanel>

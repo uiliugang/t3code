@@ -144,11 +144,10 @@ describe("searchSettings", () => {
     }
   });
 
-  it("finds agent profiles on their environment page below providers", () => {
+  it("finds agent profiles on the subagents page below providers", () => {
     expect(searchSettings("agent profiles")[0]).toMatchObject({
       id: "delegation-profiles",
       to: "/settings/agents",
-      scope: "environment",
     });
     const paths = settingsNavGroups(false).flatMap((group) => group.paths);
     expect(paths[paths.indexOf("/settings/providers") + 1]).toBe("/settings/agents");
@@ -360,8 +359,18 @@ describe("settings search targets", () => {
     for (const scope of ["all", "environment", "project"] as const) {
       expect(isSettingsSearchScopeAvailable("project-defaults", scope)).toBe(true);
     }
-    for (const id of ["tool-call-visibility", "boring-sidebar"]) {
-      expect(getSettingsSearchTargetScope(id)!.scope).toBeNull();
+    for (const id of [
+      "tool-call-visibility",
+      "boring-sidebar",
+      "side-thread-open-target",
+      "agent-status-colors",
+      "delegation-profiles",
+    ]) {
+      const target = getSettingsSearchTargetScope(id)!;
+      expect(target.scope).toBeNull();
+      for (const scope of ["all", "environment", "project", "checkout"] as const) {
+        expect(isSettingsSearchScopeAvailable(target.scope, scope)).toBe(true);
+      }
     }
   });
 });

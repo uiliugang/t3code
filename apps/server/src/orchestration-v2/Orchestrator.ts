@@ -214,6 +214,7 @@ import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import {
+  composeDelegatedTaskPrompt,
   endOrphanedNativeSubagent,
   endRunlessRootTurns,
   makeSubagentChildThread,
@@ -10809,6 +10810,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
         }
       }
+      const task = composeDelegatedTaskPrompt(profile?.prompt, message);
+      if (expandAssistantCitationsForProvider(task).length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
+        return yield* refuse(
+          `Message exceeds ${PROVIDER_SEND_TURN_MAX_INPUT_CHARS.toLocaleString("en-US")} characters after expanding quotes. Shorten it and try again.`,
+        );
+      }
       const now = yield* DateTime.now;
       yield* dispatchDelegatedTaskRequest(
         {
@@ -10819,9 +10826,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           parentThreadId: command.threadId,
           parentRunId: parentRun.id,
           parentNodeId: parentRun.rootNodeId,
-          task: profile?.prompt?.trim()
-            ? `${profile.prompt.trim()}\n\n${message.text}`
-            : message.text,
+          task,
           modelSelection,
           // Sharing an active parent's checkout cannot safely write concurrently or auto-steer back.
           runtimeMode: "approval-required",

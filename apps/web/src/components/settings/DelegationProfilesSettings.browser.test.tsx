@@ -330,3 +330,89 @@ it("confirms deletion and disables editing for read-only access", async () => {
   await expect.element(screen.getByRole("button", { name: "Add agent profile" })).toBeDisabled();
   await expect.element(actions).toBeDisabled();
 });
+
+it("orders profile name first with initial focus, hides Use model defaults when only unsupported options exist, and blocks non-read-only providers", async () => {
+  setup();
+  const unsupportedProvider: ServerProvider = {
+    instanceId: ProviderInstanceId.make("cursor"),
+    driver: ProviderDriverKind.make("cursor"),
+    displayName: "Cursor",
+    supportsReadOnly: false,
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-11-30T00:00:00.000Z",
+    models: [{ slug: "cursor-model", name: "Cursor model", isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+  };
+  state.providers = [{ ...state.providers[0]!, supportsReadOnly: true }, unsupportedProvider];
+  state.profiles = [
+    {
+      id: "legacy-options",
+      name: "Legacy options",
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("replay"),
+        model: "test-model",
+        options: [
+          { id: "sessionMode", value: "bypass" },
+          { id: "fastMode", value: true },
+        ],
+      },
+    },
+    {
+      id: "unsupported",
+      name: "Non read-only",
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("cursor"),
+        model: "cursor-model",
+      },
+    },
+  ];
+  await using screen = await render(<Editor />);
+
+  // Dialog field order: Agent profile name -> Provider and model -> Subagent prompt, and non-read-only providers are excluded on create.
+  await screen.getByRole("button", { name: "Add agent profile", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  const nameInput = dialog.getByRole("textbox", { name: "Agent profile name" });
+  const modelButton = dialog.getByRole("button", { name: /^Provider and model/ });
+  const promptInput = dialog.getByRole("textbox", { name: "Subagent prompt" });
+  await expect.element(nameInput).toHaveFocus();
+  const nameEl = nameInput.element();
+  const modelEl = modelButton.element();
+  const promptEl = promptInput.element();
+  expect(nameEl.compareDocumentPosition(modelEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(modelEl.compareDocumentPosition(promptEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  await modelButton.click();
+  await expect.element(page.getByText("Cursor model", { exact: true })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Cursor" })).not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
+
+  // "Use model defaults" is hidden when only unsupported saved options remain.
+  await screen.getByRole("button", { name: "Actions for Legacy options" }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Use model defaults", exact: true }))
+    .not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+
+  // Editing an existing profile whose provider lacks supportsReadOnly shows an alert and disables Save.
+  await screen.getByRole("button", { name: "Actions for Non read-only" }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  await expect
+    .element(
+      page
+        .getByRole("alert")
+        .getByText("This provider does not support read-only delegation. Choose another model."),
+    )
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Save changes", exact: true }))
+    .toBeDisabled();
+});

@@ -7997,6 +7997,8 @@
   "b404539547dae339": "Subagents",
   "7f586b41655a76ef": "Subagent prompt",
   "b3b5272a00a3e443": "New thread or project",
+  "1e7e555b00a5848b": "This provider does not support read-only delegation.",
+  "06e82ea8992da9d2": "This provider does not support read-only delegation. Choose another model.",
   "c79ee39675cd1f87": "The environment couldn't reach {providerName}",
   "866a1425650ba456": "Check the environment's network connection to {providerName}, then try again, or open {providerName} in your browser."
 }

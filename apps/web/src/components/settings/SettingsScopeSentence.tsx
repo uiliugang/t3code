@@ -76,6 +76,7 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/appearance",
   "/settings/chat",
   "/settings/diffs",
+  "/settings/agents",
   "/settings/connections",
   "/settings/access",
   "/settings/about",
@@ -220,7 +221,32 @@ export function SettingsScopeSentence({
     onChange: scope.selectScope,
   };
 
-  if (pathname === "/settings/skills" || pathname === "/settings/agents") {
+  if (pathname === "/settings/agents") {
+    if (environments.length === 0) return null;
+    const selected =
+      props.value.machine ??
+      environments.find(
+        (environment) =>
+          environment.environmentId === primaryEnvironmentId && isConnectedWithConfig(environment),
+      )?.environmentId ??
+      environments.find(isConnectedWithConfig)?.environmentId ??
+      environments.find((environment) => environment.environmentId === primaryEnvironmentId)
+        ?.environmentId ??
+      environments[0]?.environmentId;
+    return (
+      <div className={containerClassName}>
+        <EnvironmentScopeMenu
+          {...props}
+          groups={[]}
+          singleEnvironment
+          value={selected === undefined ? {} : { machine: selected }}
+          onChange={(next) => scope.selectScope({ machine: next.machine })}
+        />
+      </div>
+    );
+  }
+
+  if (pathname === "/settings/skills") {
     return (
       <div className={containerClassName}>
         <EnvironmentScopeMenu
