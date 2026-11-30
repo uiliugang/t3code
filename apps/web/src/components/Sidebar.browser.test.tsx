@@ -126,12 +126,13 @@ it("uses the header project picker when searching threads", async () => {
   await screen.getByRole("button", { name: "Search threads", exact: true }).click();
   const threadSearch = screen.getByRole("combobox", { name: "Search threads" });
   await expect.element(threadSearch).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
   await allProjects.click();
   await expect.element(page.getByRole("combobox", { name: "Search projects" })).toHaveFocus();
   await page.getByRole("option", { name: /^active$/i }).click();
   const selected = screen.getByRole("combobox", { name: /^Projects: active$/i });
   await expect.element(selected.getByText(/^active$/i)).toBeVisible();
-  await expect.element(threadSearch).toBeVisible();
+  await expect.element(threadSearch).not.toBeInTheDocument();
   await selected.click();
   await page.getByRole("option", { name: "All projects", exact: true }).click();
   await expect.element(allProjects).toBeVisible();
@@ -175,7 +176,8 @@ describe("sidebar header new thread", () => {
       </SidebarProvider>,
     );
 
-    const trigger = screen.getByRole("button", { name: "New thread", exact: true });
+    await screen.getByRole("button", { name: "New thread or project", exact: true }).click();
+    const trigger = screen.getByRole("menuitem", { name: /^New thread/ });
     if (scenario.shift) {
       await userEvent.click(trigger, { modifiers: ["Shift"] });
     } else {

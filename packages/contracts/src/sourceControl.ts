@@ -220,6 +220,7 @@ export class SourceControlProviderError extends Schema.TaggedError<
 export const SourceControlSignInInput = Schema.Struct({
   provider: SourceControlProviderKind,
   host: TrimmedNonEmptyString,
+  method: Schema.optional(Schema.Literals(["moa", "browser"])),
 });
 export type SourceControlSignInInput = typeof SourceControlSignInInput.Type;
 
@@ -235,7 +236,7 @@ export const SourceControlSignInPrompt = Schema.Union([
     expiresAt: Schema.Number,
   }),
   Schema.Struct({
-    delivery: Schema.Literal("moa"),
+    delivery: Schema.Literals(["moa", "browser"]),
     expiresAt: Schema.Number,
   }),
 ]);

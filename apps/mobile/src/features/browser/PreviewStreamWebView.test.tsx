@@ -20,13 +20,36 @@ vi.mock("../../components/ui/Sheet", () => ({ Sheet: () => null }));
 vi.mock("@t3tools/mobile-preview-stream", () => ({ default: "" }));
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
-  View: ({ children }: { children: ReactNode }) => children,
+  View: ({
+    children,
+    importantForAccessibility,
+  }: {
+    children: ReactNode;
+    importantForAccessibility?: string;
+  }) => <div data-accessibility={importantForAccessibility}>{children}</div>,
   TextInput: () => null,
   Pressable: () => null,
 }));
 vi.mock("react-native-webview", () => ({
   WebView: ({ onMessage }: { onMessage: (event: { nativeEvent: { data: string } }) => void }) => (
     <div>
+      <button
+        data-control
+        onClick={() =>
+          onMessage({
+            nativeEvent: {
+              data: JSON.stringify({
+                type: "control",
+                controller: "you",
+                canOperate: true,
+                dialog: null,
+              }),
+            },
+          })
+        }
+      >
+        control
+      </button>
       {["connecting", "streaming"].map((status) => (
         <button
           key={status}
@@ -94,3 +117,29 @@ it.each([false, true])(
     }
   },
 );
+
+it("keeps the takeover bar mounted when control changes so capture does not reconnect", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        <PreviewStreamWebView
+          environmentId={EnvironmentId.make("preview-test")}
+          threadId="thread"
+          tabId="tab"
+          interactive
+          background="black"
+        />,
+      ),
+    );
+    const bar = container.querySelector('[data-accessibility="auto"]');
+    expect(bar).not.toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-control]")!.click());
+    expect(container.querySelector('[data-accessibility="no-hide-descendants"]')).toBe(bar);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  meituanCodeSettingsPatch,
   meituanToolIdsForSection,
   mepSpaceSummary,
   shouldDiscoverMeituanProjectSources,
@@ -34,5 +35,23 @@ describe("Meituan settings sections", () => {
       "mcm",
       "mtskills",
     ]);
+  });
+});
+
+describe("Meituan authentication setting patches", () => {
+  it("does not overwrite another device's MOA configuration when only MIS changes", () => {
+    expect(meituanCodeSettingsPatch("zhangsan", null, null)).toEqual({ mis: "zhangsan" });
+  });
+  it("includes explicit changes and allows clearing the MOA configuration", () => {
+    expect(meituanCodeSettingsPatch("", " agent ", "replacement")).toEqual({
+      mis: "",
+      moaClientId: "agent",
+      moaClientSecret: "replacement",
+    });
+    expect(meituanCodeSettingsPatch("", "", "")).toEqual({
+      mis: "",
+      moaClientId: "",
+      moaClientSecret: "",
+    });
   });
 });

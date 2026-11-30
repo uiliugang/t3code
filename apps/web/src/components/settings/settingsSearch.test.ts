@@ -468,6 +468,9 @@ describe("source control host search items", () => {
 
 describe("movedSettingsPath", () => {
   it("sends old links to the page their row moved to", () => {
+    for (const anchor of ["side-thread-open-target", "agent-status-colors", "side-threads"]) {
+      expect(movedSettingsPath("/settings/chat", anchor)).toBe("/settings/agents");
+    }
     expect(movedSettingsPath("/settings/chat", "delegation-profiles")).toBe("/settings/agents");
     expect(movedSettingsPath("/settings/source-control", "issue-trackers")).toBe(
       "/settings/requirements",

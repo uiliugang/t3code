@@ -2098,7 +2098,6 @@
   "b2332fb96c0a55fb": "That snooze time has passed. Choose another time.",
   "d07ed4990bbb5323": "Thread action unavailable",
   "82e555245a78f961": "This connection cannot change one or more selected threads.",
-  "d2ccdb8cd3297212": "Add project",
   "e54720cac68f2adb": "All projects",
   "ac47f86df1c31a4a": "Failed to copy branch",
   "4e6305459e784fea": "Failed to copy thread ID",
@@ -3751,7 +3750,6 @@
   "f2160b630793c7b4": "Comment on lines {rangeLabel}",
   "8d12e0769f6d5eb8": "Comment",
   "40ef11933aa35e8e": "⌘/Ctrl Enter to send",
-  "ee90d50efb2fe9fb": "Loading diff…",
   "1601d7e39a52c48f": "Retry loading diff",
   "b7b137472adb6989": "Partial diff preview",
   "f0d79aa56f06663f": "This file is too large to show in full. Counts include all changes.",
@@ -7995,5 +7993,8 @@
   "c254b6ecdb52ea12": "Thinking intensity",
   "b76c98a0f1296a79": "Thinking intensity",
   "7fa15973d5039447": "Delegate · {name}",
-  "499265a603b9157d": "Delegate"
+  "499265a603b9157d": "Delegate",
+  "b404539547dae339": "Subagents",
+  "7f586b41655a76ef": "Subagent prompt",
+  "b3b5272a00a3e443": "New thread or project"
 }

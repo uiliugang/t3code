@@ -1451,7 +1451,14 @@ it.effect.each([true, false])(
       retainCatalog ? readyDelegationProvider : undefined,
       failedProbe,
     );
-    const profiles = [{ id: "review", name: "Reviewer", modelSelection }];
+    const profiles = [
+      {
+        id: "review",
+        name: "Reviewer",
+        modelSelection,
+        prompt: "Check correctness first. ".repeat(8),
+      },
+    ];
     const layerCatalog = Layer.mergeAll(
       layerDatabase,
       ProjectionStore.layer.pipe(
@@ -1480,6 +1487,15 @@ it.effect.each([true, false])(
       assert.equal(
         parent.runs.find((run) => run.id === command.runId)?.status,
         retainCatalog ? "cancelled" : "queued",
+      );
+      if (retainCatalog) {
+        assert.ok(parent.subagents[0]!.title?.includes("Review the pending changes"));
+        const child = yield* orchestrator.getThreadProjection(parent.subagents[0]!.childThreadId!);
+        assert.ok(child.thread.title.includes("Review the pending changes"));
+      }
+      assert.deepEqual(
+        parent.subagents.map((task) => task.prompt),
+        retainCatalog ? [`${profiles[0]!.prompt.trim()}\n\nReview the pending changes`] : [],
       );
       assert.deepEqual(
         parent.subagents.map((task) => task.delegationProfileName),
