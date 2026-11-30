@@ -182,48 +182,66 @@ it.each(["Read", ""])(
   },
 );
 
-it("does not revert the checkpoint when a skipped chip reappears during download", async () => {
-  const { store, target, input } = setup(true);
-  const first = input.message.attachments![0]!;
-  const attachments = [first, { ...first, id: ChatAttachmentId.make("other"), name: "other.txt" }];
-  const records = attachments.map((attachment, index) => ({
-    version: 1 as const,
-    kind: "file" as const,
-    contextId: ComposerContextId.make(`file_original-${index}`),
-    label: attachment.name,
-    attachmentId: attachment.id,
-    name: attachment.name,
-    mimeType: attachment.mimeType,
-    sizeBytes: attachment.sizeBytes,
-  }));
-  const revertThreadCheckpoint = vi.fn(async () => AsyncResult.success(undefined));
-  const rewind = {
-    ...input,
-    message: {
-      ...input.message,
-      attachments,
-      context: { version: 1 as const, records },
-      text: `Read ${records.map(formatInlineContextReference).join(" ")}`,
-    },
-    revertThreadCheckpoint,
-  };
-  preparation.unavailable = first.id;
-  try {
-    expect(await rewindToMessage(rewind)).toMatchObject({ error: "Attachment expired" });
-    const recalled = store.getComposerDraft(target)!.prompt;
-    store.setPrompt(target, recalled.replace(/\[report\.txt\]\([^)]+\)/, ""));
-    const gate = deferred();
-    preparation.wait = gate.promise;
-    const waiting = rewindToMessage(rewind);
-    store.setPrompt(target, recalled);
-    gate.resolve();
-    expect((await waiting).error).toContain("The draft changed");
-    expect(revertThreadCheckpoint).not.toHaveBeenCalled();
-  } finally {
-    preparation.wait = undefined;
-    preparation.unavailable = undefined;
-  }
-});
+it.each(["during download", "after checkpoint failure"] as const)(
+  "handles a skipped chip reappearing %s",
+  async (when) => {
+    const { store, target, input } = setup(true);
+    const first = input.message.attachments![0]!;
+    const attachments = [
+      first,
+      { ...first, id: ChatAttachmentId.make("other"), name: "other.txt" },
+    ];
+    const records = attachments.map((attachment, index) => ({
+      version: 1 as const,
+      kind: "file" as const,
+      contextId: ComposerContextId.make(`file_original-${index}`),
+      label: attachment.name,
+      attachmentId: attachment.id,
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+    }));
+    const revertThreadCheckpoint = vi.fn(async () => AsyncResult.success(undefined));
+    const rewind = {
+      ...input,
+      message: {
+        ...input.message,
+        attachments,
+        context: { version: 1 as const, records },
+        text: `Read ${records.map(formatInlineContextReference).join(" ")}`,
+      },
+      revertThreadCheckpoint,
+    };
+    preparation.unavailable = first.id;
+    try {
+      expect(await rewindToMessage(rewind)).toMatchObject({ error: "Attachment expired" });
+      const recalled = store.getComposerDraft(target)!.prompt;
+      store.setPrompt(target, recalled.replace(/\[report\.txt\]\([^)]+\)/, ""));
+      if (when === "after checkpoint failure") {
+        revertThreadCheckpoint.mockRejectedValueOnce(new Error("Checkpoint failed"));
+        expect(await rewindToMessage(rewind)).toMatchObject({ error: "Checkpoint failed" });
+        expect(store.getComposerDraft(target)?.files.map((file) => file.name)).toEqual([
+          "other.txt",
+        ]);
+        store.setPrompt(target, recalled);
+        revertThreadCheckpoint.mockClear();
+        expect(await rewindToMessage(rewind)).toMatchObject({ error: "Attachment expired" });
+        expect(revertThreadCheckpoint).not.toHaveBeenCalled();
+        return;
+      }
+      const gate = deferred();
+      preparation.wait = gate.promise;
+      const waiting = rewindToMessage(rewind);
+      store.setPrompt(target, recalled);
+      gate.resolve();
+      expect((await waiting).error).toContain("The draft changed");
+      expect(revertThreadCheckpoint).not.toHaveBeenCalled();
+    } finally {
+      preparation.wait = undefined;
+      preparation.unavailable = undefined;
+    }
+  },
+);
 
 function setup(withAttachment = false) {
   const environmentId = EnvironmentId.make("rewind-environment");
@@ -328,20 +346,44 @@ it("leaves the draft alone when attachments are still preparing", async () => {
   expect(store.getComposerDraft(target)?.prompt).toBe("Pending draft");
 });
 
-it("recalls the message again when the failed rewind's draft was cleared", async () => {
-  const { store, target, input } = setup();
-  await rewindToMessage({
-    ...input,
-    revertThreadCheckpoint: async () => {
-      throw new Error("Rollback failed");
-    },
-  });
-  store.clearComposerContent(target);
-  expect(
+it.each([false, true])(
+  "recalls a cleared failed rewind (attachment: %s)",
+  async (withAttachment) => {
+    const { store, target, input } = setup(withAttachment);
+    const attachment = input.message.attachments?.[0];
+    const record = attachment && {
+      version: 1 as const,
+      kind: "file" as const,
+      contextId: ComposerContextId.make("file_clear"),
+      label: attachment.name,
+      attachmentId: attachment.id,
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+    };
+    const message = record
+      ? {
+          ...input.message,
+          context: { version: 1 as const, records: [record] },
+          text: `Original prompt ${formatInlineContextReference(record)}`,
+        }
+      : input.message;
     await rewindToMessage({
       ...input,
-      revertThreadCheckpoint: async () => AsyncResult.success(undefined),
-    }),
-  ).toMatchObject({ error: null });
-  expect(store.getComposerDraft(target)?.prompt).toBe("Original prompt");
-});
+      message,
+      revertThreadCheckpoint: async () => {
+        throw new Error("Rollback failed");
+      },
+    });
+    store.clearComposerContent(target);
+    expect(
+      await rewindToMessage({
+        ...input,
+        message,
+        revertThreadCheckpoint: async () => AsyncResult.success(undefined),
+      }),
+    ).toMatchObject({ error: null });
+    expect(store.getComposerDraft(target)?.prompt).toMatch(/^Original prompt/);
+    expect(store.getComposerDraft(target)?.files.length ?? 0).toBe(withAttachment ? 1 : 0);
+  },
+);

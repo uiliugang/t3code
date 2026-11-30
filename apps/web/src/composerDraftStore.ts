@@ -468,6 +468,7 @@ export type ComposerContextInsertionHandler = (
   references: ReadonlyArray<ComposerContextReference>,
 ) => boolean;
 const contextInsertionHandlers = new Map<string, ComposerContextInsertionHandler>();
+const draftContentResetListeners = new Map<string, () => void>();
 
 export interface ComposerThreadDraftState {
   prompt: string;
@@ -4593,6 +4594,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           if (threadKey.length === 0) {
             return;
           }
+          draftContentResetListeners.get(threadKey)?.();
           set((state) => {
             const current = state.draftsByThreadKey[threadKey];
             if (!current) {
@@ -4616,6 +4618,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           if (threadKey.length === 0) {
             return;
           }
+          draftContentResetListeners.get(threadKey)?.();
           set((state) => {
             const current = state.draftsByThreadKey[threadKey];
             if (!current) {
@@ -4893,6 +4896,15 @@ export function useComposerThreadDraft(threadRef: ComposerThreadTarget): Compose
   return useComposerDraftStore((state) => {
     return getComposerDraftState(state, threadRef) ?? EMPTY_THREAD_DRAFT;
   });
+}
+
+export function onComposerDraftContentReset(threadRef: ComposerThreadTarget, onReset: () => void) {
+  const key = resolveComposerDraftKey(useComposerDraftStore.getState(), threadRef);
+  if (key === null) return () => {};
+  draftContentResetListeners.set(key, onReset);
+  return () => {
+    if (draftContentResetListeners.get(key) === onReset) draftContentResetListeners.delete(key);
+  };
 }
 
 export function useThreadHasUnsentDraft(threadRef: ScopedThreadRef): boolean {
