@@ -1,11 +1,11 @@
 import { EnvironmentId } from "@t3tools/contracts";
-import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import * as Option from "effect/Option";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
+import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { SourceControlAccountSettings } from "./SourceControlAccountSettings";
 import { DiscoveryItemRow } from "./SourceControlSettings";
@@ -14,7 +14,6 @@ it("announces the account only while its name is revealed", async () => {
   const definition = sourceControlClients.find("github");
   if (!definition?.credentials) throw new Error("GitHub credentials are required for this test");
   const account = "demo-user";
-  const label = "Toggle source control account visibility";
   await using screen = await render(
     <AppAtomRegistryProvider>
       <SourceControlAccountSettings
@@ -32,34 +31,39 @@ it("announces the account only while its name is revealed", async () => {
       />
     </AppAtomRegistryProvider>,
   );
-  const toggle = screen.getByRole("button", { name: label, exact: true });
-  await expect.element(toggle).toHaveAccessibleName(label);
-  await userEvent.click(toggle);
+  const reveal = screen.getByRole("button", { name: "Reveal GitHub accounts", exact: true });
+  const hide = screen.getByRole("button", { name: "Hide GitHub accounts", exact: true });
+  const login = screen.getByText(account, { exact: true });
+  await expect.element(reveal).toHaveAttribute("aria-pressed", "false");
+  await expect.element(login).not.toBeInTheDocument();
+  await userEvent.click(reveal);
 
-  const revealed = screen.getByRole("button", { pressed: true }).last();
-  await expect.element(revealed).toHaveAccessibleName(`${label}: ${account}`);
-  await userEvent.click(revealed);
+  await expect.element(hide).toHaveAttribute("aria-pressed", "true");
+  await expect.element(login).toBeVisible();
+  expect(login.element().closest('[aria-hidden="true"]')).toBeNull();
+  await userEvent.click(hide);
 
-  await expect.element(toggle).toHaveAccessibleName(label);
-  await expect.element(toggle).not.toHaveTextContent(account);
+  await expect.element(reveal).toHaveAttribute("aria-pressed", "false");
+  await expect.element(login).not.toBeInTheDocument();
 });
 
 it("names the Git availability switch in the UI language", async () => {
-  const translations = await getTranslationsSnapshot("zh");
+  const previous = getClientSettings();
+  using settings = new DisposableStack();
+  settings.defer(() => __setClientSettingsForTests(previous));
+  __setClientSettingsForTests({ ...previous, uiLanguage: "zh-CN" });
   await using screen = await render(
-    <GTProvider locale="zh" translations={translations}>
-      <DiscoveryItemRow
-        item={{
-          kind: "git",
-          implemented: true,
-          label: "Git",
-          status: "available",
-          version: Option.some("2.47.0"),
-          installHint: "Install Git",
-          detail: Option.none(),
-        }}
-      />
-    </GTProvider>,
+    <DiscoveryItemRow
+      item={{
+        kind: "git",
+        implemented: true,
+        label: "Git",
+        status: "available",
+        version: Option.some("2.47.0"),
+        installHint: "Install Git",
+        detail: Option.none(),
+      }}
+    />,
   );
   await expect.element(screen.getByRole("switch")).toHaveAccessibleName("Git 可用性");
 });

@@ -56,15 +56,15 @@ const detail = vi.hoisted(() => ({
 const state = vi.hoisted(() => ({
   openLink: vi.fn(async () => {}),
   comment: vi.fn(async (_value: unknown) => ({ _tag: "Success" })),
+  commentCommand: null as unknown,
 }));
 
 vi.mock(import("~/browser/useOpenLink"), () => ({ useOpenLink: () => state.openLink }));
 vi.mock(import("~/state/use-atom-command"), async (original) => {
   const actual = await original();
-  const { issueEnvironment } = await import("~/state/issues");
   return {
     useAtomCommand: ((command, options) =>
-      command.label === issueEnvironment.comment.label
+      command === state.commentCommand
         ? state.comment
         : actual.useAtomCommand(command, options)) as typeof actual.useAtomCommand,
   };
@@ -74,18 +74,14 @@ vi.mock(import("~/state/issues"), async (original) => {
   const { Atom } = await import("effect/reactivity");
   const actual = await original();
   const detailAtom = Atom.make(AsyncResult.success(detail));
-  const serviceDeskAtom = Atom.make(
+  const commentableIssueAtom = Atom.make(
     AsyncResult.success({
       ...detail,
-      tracker: "jira",
-      host: "example.atlassian.net",
-      scope: "SUP",
-      key: "SUP-12",
-      displayKey: "SUP-12",
-      url: "https://example.atlassian.net/browse/SUP-12",
+      key: "8",
+      displayKey: "#8",
+      url: "https://github.com/owner/repo/issues/8",
       capabilities: { ...detail.capabilities, comment: true },
       viewerPermissions: { ...detail.viewerPermissions, comment: true },
-      commentAudiences: true,
     }),
   );
   const candidatesAtom = Atom.make(
@@ -102,14 +98,16 @@ vi.mock(import("~/state/issues"), async (original) => {
     }),
   );
   const allowed = Atom.make(true);
+  const comment = { ...actual.issueEnvironment.comment, permissionAtom: () => allowed };
+  state.commentCommand = comment;
   return {
     ...actual,
     issueEnvironment: {
       ...actual.issueEnvironment,
       detail: (({ input }: { input: { key: string } }) =>
-        input.key === "SUP-12" ? serviceDeskAtom : detailAtom) as never,
+        input.key === "8" ? commentableIssueAtom : detailAtom) as never,
       candidates: (() => candidatesAtom) as never,
-      comment: { ...actual.issueEnvironment.comment, permissionAtom: () => allowed },
+      comment,
     },
   };
 });
@@ -226,30 +224,27 @@ describe("IssueDetailPanel", () => {
     await expect.element(page.getByRole("option", { name: "bob" })).not.toBeInTheDocument();
   });
 
-  it("goes back to an internal note after a reply to the customer is posted", async () => {
+  it("clears the comment after a successful post so another can be written", async () => {
     state.comment.mockClear();
+    const commentReference = { ...reference, key: "8" };
     await using _screen = await render(
-      <IssueDetailPanel
-        environmentId={"env-1" as never}
-        reference={{ ...reference, tracker: "jira" as never, scope: "SUP", key: "SUP-12" }}
-      />,
+      <IssueDetailPanel environmentId={"env-1" as never} reference={commentReference} />,
     );
     const field = page.getByRole("textbox", { name: "Add a comment" });
     const send = page.getByRole("button", { name: "Comment", exact: true });
 
-    await page.getByRole("button", { name: "Internal note" }).click();
-    await page.getByRole("menuitemradio", { name: "Reply to customer" }).click();
     await userEvent.fill(field, "We have shipped a fix.");
     await send.click();
-    await expect.element(page.getByRole("button", { name: "Internal note" })).toBeInTheDocument();
+    await expect.element(field).toHaveValue("");
     await userEvent.fill(field, "Customer confirmed on a call.");
     await send.click();
-    await vi.waitFor(() =>
-      expect(
-        state.comment.mock.calls.map(
-          ([value]) => (value as { input: { audience?: string } }).input.audience,
-        ),
-      ).toEqual(["public", "internal"]),
-    );
+    await expect.element(field).toHaveValue("");
+    expect(state.comment.mock.calls.map(([value]) => value)).toEqual([
+      { environmentId: "env-1", input: { ...commentReference, body: "We have shipped a fix." } },
+      {
+        environmentId: "env-1",
+        input: { ...commentReference, body: "Customer confirmed on a call." },
+      },
+    ]);
   });
 });
