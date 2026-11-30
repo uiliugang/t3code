@@ -9,6 +9,35 @@ import * as Path from "effect/Path";
 
 import { makeSkillInstallerNode } from "../skills/skillInstallerNode.ts";
 
+// Keep refresh inside the installed CLI runtime so its SDK and encrypted token store stay aligned.
+const oidcRefreshBootstrap = `
+const { createRequire } = require("node:module");
+const path = require("node:path");
+const cli = process.argv[1];
+const cliRequire = createRequire(cli);
+(async () => {
+  try {
+    const { TokenStorage } = cliRequire(path.join(path.dirname(cli), "sso/storage.js"));
+    const storage = new TokenStorage("f32a546874");
+    let saved = storage.loadFromMcode();
+    if (saved?.refresh_token) {
+      const { SSOCliClient, SSOAccessEnvType } = cliRequire("@mtfe/sso-web-oidc-cli");
+      const sdk = new SSOCliClient({
+        clientId: "f32a546874",
+        accessEnv: SSOAccessEnvType.product,
+        tokenStorage: {
+          get: async () => saved,
+          set: async (token) => { saved = { ...saved, ...token }; storage.save(saved); },
+        },
+      });
+      await sdk.refresh();
+    }
+  } catch {}
+  process.argv = [process.execPath, cli, ...process.argv.slice(2)];
+  await import(require("node:url").pathToFileURL(cli).href);
+})().catch(() => { process.exitCode = 1; });
+`;
+
 export const makeResolveMCodeCommand = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -39,7 +68,9 @@ export const makeResolveMCodeCommand = Effect.gen(function* () {
       return {
         ...input,
         command: node,
-        args: [script, ...input.args],
+        args: !(input.args[0] === "auth" && input.args[1] === "logout")
+          ? ["-e", oidcRefreshBootstrap, script, ...input.args]
+          : [script, ...input.args],
         env: { ...input.env, ELECTRON_RUN_AS_NODE: "1" },
       };
     },

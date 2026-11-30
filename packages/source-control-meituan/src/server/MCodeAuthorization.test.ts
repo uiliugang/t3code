@@ -17,7 +17,9 @@ const withMCodeCli = Effect.provideService(SpawnExecutableResolution, (executabl
 );
 const settings = (mis = "", attempted: readonly string[] = []) => ({
   ...DEFAULT_SERVER_SETTINGS,
-  sourceControlHosts: { meituan: { mis, authorizationAttemptedMis: attempted } },
+  sourceControlHosts: {
+    meituan: { mis, moaClientId: "test-agent", authorizationAttemptedMis: attempted },
+  },
 });
 
 const runProbe: SourceControlHost.SourceControlHost["Service"]["process"]["run"] = (input) =>
@@ -75,6 +77,33 @@ describe("Meituan authorization", () => {
       ),
   );
 
+  it.effect("uses OIDC without probing MOA when no client ID is configured", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const commands: ReadonlyArray<string>[] = [];
+        const auth = yield* make.pipe(
+          Effect.provide(
+            TestHost.layer({
+              settings: DEFAULT_SERVER_SETTINGS,
+              process: {
+                run: (input) => {
+                  commands.push(input.args);
+                  return Effect.succeed(
+                    TestHost.processOutput("Logged in to http://git.sankuai.com as zhangsan"),
+                  );
+                },
+              },
+            }),
+          ),
+        );
+        expect(yield* auth.signIn.start(host)).toMatchObject({ delivery: "browser" });
+        expect(yield* auth.signIn.wait(host)).toEqual({ account: "zhangsan" });
+        expect(commands[0]).toEqual(["auth", "login", "--browser"]);
+        expect(commands.some((args) => args.includes("--moa"))).toBe(false);
+      }),
+    ),
+  );
+
   it.effect("falls back to browser SSO after MOA fails", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -82,6 +111,7 @@ describe("Meituan authorization", () => {
         const auth = yield* make.pipe(
           Effect.provide(
             TestHost.layer({
+              settings: settings(),
               process: {
                 run: (input) => {
                   if (input.args.includes("login")) {

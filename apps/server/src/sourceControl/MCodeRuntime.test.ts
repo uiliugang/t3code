@@ -10,59 +10,90 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { makeResolveMCodeCommand } from "./MCodeRuntime.ts";
 
 it.effect.each([
-  { command: "code-cli", args: ["auth", "status"] },
-  { command: "code-cli", args: ["repo", "list"] },
-  { command: "ones2", args: ["workitem", "list"] },
-  { command: "mcm", args: ["user", "my"] },
-])("runs $command with fetch even when PATH has an old Node: $args", ({ command, args }) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const cwd = yield* fs.makeTempDirectoryScoped();
-    const windows = (yield* HostProcess.Platform) === "win32";
-    const bin = path.join(cwd, "bin");
-    yield* fs.makeDirectory(bin);
-    const oldNode = path.join(bin, windows ? "node.cmd" : "node");
-    yield* fs.writeFileString(
-      oldNode,
-      windows ? "@echo off\r\necho offline\r\n" : "#!/bin/sh\necho offline\n",
-    );
-    yield* fs.chmod(oldNode, 0o755);
-    const input = {
-      operation: "test.mcode",
-      command,
-      args,
-      cwd,
-      env: { PATH: bin, ...(windows ? { PATHEXT: ".EXE;.CMD" } : {}) },
-    };
-    const resolveMCodeCommand = yield* makeResolveMCodeCommand;
-    if (command !== "code-cli") expect(yield* resolveMCodeCommand(input)).toBe(input);
-    const entry = windows
-      ? path.join(bin, `node_modules/@ee/${command}/dist/main.js`)
-      : path.join(bin, command);
-    yield* fs.makeDirectory(path.dirname(entry), { recursive: true });
-    if (windows)
+  { command: "code-cli", args: ["auth", "status"], renewal: false },
+  { command: "code-cli", args: ["auth", "status"], renewal: true },
+  { command: "code-cli", args: ["auth", "login", "--browser"], renewal: true },
+  { command: "code-cli", args: ["auth", "status"], renewal: "failure" },
+  { command: "code-cli", args: ["repo", "list"], renewal: false },
+  { command: "ones2", args: ["workitem", "list"], renewal: false },
+  { command: "mcm", args: ["user", "my"], renewal: false },
+])(
+  "runs $command with fetch and renewal=$renewal even when PATH has an old Node: $args",
+  ({ command, args, renewal }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const windows = (yield* HostProcess.Platform) === "win32";
+      const bin = path.join(cwd, "bin");
+      yield* fs.makeDirectory(bin);
+      const oldNode = path.join(bin, windows ? "node.cmd" : "node");
       yield* fs.writeFileString(
-        path.join(bin, `${command}.cmd`),
-        `@echo off\r\n@node "%~dp0node_modules/@ee/${command}/dist/main.js" %*\r\n`,
+        oldNode,
+        windows ? "@echo off\r\necho offline\r\n" : "#!/bin/sh\necho offline\n",
       );
-    yield* fs.writeFileString(
-      entry,
-      '#!/usr/bin/env node\nconsole.log(typeof fetch === "function" ? "verified" : "offline");\n',
-    );
-    yield* fs.chmod(entry, 0o755);
-    const process = yield* VcsProcess.VcsProcess;
-    expect((yield* process.run(input)).stdout.trim()).toBe("offline");
-    const resolved = yield* resolveMCodeCommand(input).pipe(
-      Effect.provideService(HostProcess.IsExecutable, false),
-    );
-    expect((yield* process.run(resolved)).stdout.trim()).toBe("verified");
-  }).pipe(
-    Effect.scoped,
-    Effect.provide(
-      VcsProcess.layer.pipe(
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      yield* fs.chmod(oldNode, 0o755);
+      const input = {
+        operation: "test.mcode",
+        command,
+        args,
+        cwd,
+        env: {
+          PATH: bin,
+          ...(windows ? { PATHEXT: ".EXE;.CMD" } : {}),
+          ...(renewal ? { MCODE_SKIP_MOA: "1" } : {}),
+        },
+      };
+      const resolveMCodeCommand = yield* makeResolveMCodeCommand;
+      if (command !== "code-cli") expect(yield* resolveMCodeCommand(input)).toBe(input);
+      const entry = windows
+        ? path.join(bin, `node_modules/@ee/${command}/dist/main.js`)
+        : path.join(bin, command);
+      yield* fs.makeDirectory(path.dirname(entry), { recursive: true });
+      if (windows)
+        yield* fs.writeFileString(
+          path.join(bin, `${command}.cmd`),
+          `@echo off\r\n@node "%~dp0node_modules/@ee/${command}/dist/main.js" %*\r\n`,
+        );
+      yield* fs.writeFileString(
+        entry,
+        '#!/usr/bin/env node\nconsole.log(typeof fetch === "function" ? "verified" : "offline");\n',
+      );
+      if (renewal) {
+        const storage = path.join(path.dirname(entry), "sso/storage.js");
+        const sdk = path.join(path.dirname(entry), "node_modules/@mtfe/sso-web-oidc-cli/index.js");
+        yield* fs.makeDirectory(path.dirname(storage), { recursive: true });
+        yield* fs.makeDirectory(path.dirname(sdk), { recursive: true });
+        yield* fs.writeFileString(
+          storage,
+          `exports.TokenStorage = class {
+        loadFromMcode() { return { refresh_token: "test-refresh" }; }
+        save() {}
+      };`,
+        );
+        yield* fs.writeFileString(
+          sdk,
+          `exports.SSOAccessEnvType = { product: "product" };
+        exports.SSOCliClient = class {
+          async refresh() { if (${JSON.stringify(renewal)} === "failure") throw new Error("refresh rejected"); require("node:fs").writeFileSync(${JSON.stringify(path.join(cwd, "renewed"))}, "yes"); }
+          async login() { throw new Error("must not open browser"); }
+        };`,
+        );
+      }
+      yield* fs.chmod(entry, 0o755);
+      const process = yield* VcsProcess.VcsProcess;
+      expect((yield* process.run(input)).stdout.trim()).toBe("offline");
+      const resolved = yield* resolveMCodeCommand(input).pipe(
+        Effect.provideService(HostProcess.IsExecutable, false),
+      );
+      expect((yield* process.run(resolved)).stdout.trim()).toBe("verified");
+      if (renewal === true) expect(yield* fs.readFileString(path.join(cwd, "renewed"))).toBe("yes");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        VcsProcess.layer.pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
       ),
     ),
-  ),
 );

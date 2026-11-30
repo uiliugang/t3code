@@ -2963,6 +2963,13 @@ const zhCN: Readonly<Record<string, string>> = {
     "MOA 登录失败。服务器需要配置受支持的 MOA 换票环境，可尝试浏览器 SSO 登录。",
   "Sign-in failed. MOA and browser SSO could not authenticate. Try again on the server.":
     "登录失败。MOA 和浏览器 SSO 均未完成认证，请在服务器上重试。",
+  "Could not save authentication settings. Try again.": "无法保存认证设置，请重试。",
+  "Enter a new client secret to update it.": "输入新的 client_secret 以更新密钥。",
+  "MOA for servers and sandboxes": "服务器与沙箱 MOA 配置",
+  "MOA client ID": "MOA client_id",
+  "MOA client secret": "MOA client_secret",
+  "Leave the client ID empty to use OIDC with automatic renewal.":
+    "client_id 留空时使用 OIDC，并自动续期登录态。",
   "Sign in with browser SSO": "通过浏览器 SSO 登录",
   "Browser SSO opens on the server. Complete sign-in on that computer.":
     "浏览器 SSO 会在服务器上打开，请在该电脑上完成登录。",

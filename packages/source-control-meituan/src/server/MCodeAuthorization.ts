@@ -41,9 +41,13 @@ export const make = Effect.gen(function* () {
   let state: NonNullable<SourceControlProviderDiscoveryItem["authorization"]> = { status: "idle" };
 
   const begin = Effect.fn("MCodeAuthorization.begin")(function* (
-    method: "moa" | "browser" = "moa",
+    requestedMethod?: "moa" | "browser",
   ) {
     if (current && state.status === "pending") return current.prompt;
+    const settings = yield* host.settings.get.pipe(Effect.mapError(() => failure(LOGIN_FAILED)));
+    const clientId = settings.sourceControlHosts.meituan?.moaClientId;
+    const method =
+      requestedMethod ?? (typeof clientId === "string" && clientId.trim() ? "moa" : "browser");
     const loginFailed =
       method === "browser"
         ? "Browser SSO sign-in failed. Complete sign-in in the server browser, then try again."

@@ -8,6 +8,7 @@ import {
   VcsUnsupportedOperationError,
   VcsDriverKind,
   isMeituanServiceEnabled,
+  isSecretReference,
 } from "@t3tools/contracts";
 
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
@@ -15,6 +16,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import { resolveSourceControlHostSecrets } from "./sourceControlHostSecrets.ts";
 
 export const layer = Layer.effect(
@@ -70,6 +72,50 @@ export const layer = Layer.effect(
                 kind: VcsDriverKind.make("git"),
                 detail: "Meituan integration is disabled on this environment.",
               });
+          }
+          if (input.command === "code-cli") {
+            const settings = yield* serverSettings.getSettings.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new VcsProcessSpawnError({
+                    operation: input.operation,
+                    command: input.command,
+                    cwd: input.cwd,
+                    cause,
+                  }),
+              ),
+            );
+            const fields = settings.sourceControlHosts.meituan;
+            const clientId =
+              typeof fields?.moaClientId === "string" ? fields.moaClientId.trim() : "";
+            const value = fields?.moaClientSecret;
+            const clientSecret =
+              clientId && (typeof value === "string" || isSecretReference(value))
+                ? yield* requireSettingsSecret(secrets, value).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new VcsProcessSpawnError({
+                          operation: input.operation,
+                          command: input.command,
+                          cwd: input.cwd,
+                          cause,
+                        }),
+                    ),
+                  )
+                : "";
+            input = {
+              ...input,
+              env: {
+                ...input.env,
+                MCODE_SKIP_MOA: input.env?.MCODE_SKIP_MOA ?? (clientId ? undefined : "1"),
+                ...(clientId
+                  ? {
+                      AGENT_SSO_CLIENT_ID: clientId,
+                      AGENT_SSO_CLIENT_SECRET: clientSecret,
+                    }
+                  : {}),
+              },
+            };
           }
           return yield* resolveMCodeCommand(input).pipe(Effect.flatMap(process.run));
         }),
