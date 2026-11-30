@@ -31,7 +31,6 @@ import {
   type EnvironmentId,
   type EnvironmentMachineKind,
 } from "@t3tools/contracts";
-import { useCanHandoffThread } from "./thread-handoff-destinations";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
@@ -77,6 +76,8 @@ import { buildThreadTitleRegenerationMenuItems } from "./thread-title-regenerati
 import { canTurnThreadIntoProject, turnThreadIntoProject } from "./turnThreadIntoProject";
 import { threadCanArchive } from "../home/threadArchive";
 import { useCanShareWithGuest } from "./useCanShareWithGuest";
+import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
+import { useCanMoveThreads } from "../../state/threadHandoff";
 import {
   threadListV2ShowMoreAccessibilityLabel,
   resolveThreadListV2SnoozeGateExpiryMs,
@@ -962,7 +963,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     !useEnvironmentScopeDenied(thread.environmentId, AuthOrchestrationOperateScope) &&
     !canOperateThread;
   const canShareWithGuest = useCanShareWithGuest(thread.environmentId);
-  const canHandoff = useCanHandoffThread(thread.environmentId);
+  const canContinueElsewhere =
+    useCanMoveThreads(thread.environmentId) && threadCanStartHandoff(thread.handoff);
   const navigation = useNavigation();
   const handleRegenerateTitle = useCallback(
     () => onRegenerateThreadTitle(thread),
@@ -1141,19 +1143,21 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             },
           ]
         : []),
-      ...(canHandoff
-        ? [
-            {
-              id: "handoff-to-machine",
-              title: t("Continue on another machine"),
-              image: "arrow.left.arrow.right",
-            },
-          ]
-        : []),
       { id: "copy-thread", title: gt("Copy thread"), image: "text.bubble" },
       { id: "copy-thread-id", title: gt("Copy thread ID"), image: "doc.on.doc" },
       ...(canShareWithGuest
         ? [{ id: "share-guest", title: gt("Share with guest"), image: "person.badge.plus" }]
+        : []),
+      ...(canContinueElsewhere
+        ? [
+            {
+              id: "continue-elsewhere",
+              title: gt("Continue on another machine"),
+              image: "arrow.up.right",
+              // The server refuses a move while a turn runs.
+              attributes: { disabled: !threadCanArchive(thread.runtime) },
+            } satisfies MenuAction,
+          ]
         : []),
     ];
     if (snoozedRow) {
@@ -1234,8 +1238,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     );
   }, [
     autoSettleMenuItems,
-    canHandoff,
     canShareWithGuest,
+    canContinueElsewhere,
+    thread.runtime,
     canUnsettle,
     pinMenuItems,
     props.settlementSupported,
@@ -1244,7 +1249,6 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     snoozedRow,
     gt,
     m,
-    t,
     swipeActions.secondary,
     thread.branch,
     titleMenuItems,
@@ -1292,11 +1296,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           threadId: thread.id,
         });
       }
-      if (nativeEvent.event === "handoff-to-machine") {
+      if (nativeEvent.event === "continue-elsewhere") {
         navigation.navigate("ThreadHandoff", {
           environmentId: thread.environmentId,
           threadId: thread.id,
-          title: thread.title,
         });
       }
       if (nativeEvent.event === "delete") handleDelete();

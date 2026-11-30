@@ -8,7 +8,7 @@ import { useGT, useMessages } from "gt-react";
 import { use, useState } from "react";
 import { type ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
-import { ArrowLeftRightIcon, FolderGit2Icon, GitForkIcon, ReplyIcon } from "lucide-react";
+import { FolderGit2Icon, GitForkIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
@@ -17,11 +17,7 @@ import { Spinner } from "../ui/spinner";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
-import {
-  readResponseSubagents,
-  readThreadShell,
-  useAssistantMessageText,
-} from "../../state/entities";
+import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
@@ -31,7 +27,6 @@ import { readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
-import { openThreadHandoff, useCanOpenThreadHandoff } from "./ThreadHandoffDialog";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
@@ -297,7 +292,6 @@ function AssistantMessageMeta({
       {!message.streaming && projectedItem ? (
         <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
       ) : null}
-      {!message.streaming && ctx.threadRef ? <AssistantHandoffButton /> : null}
       {!message.streaming && (
         <SharedTooltipTrigger
           render={<p className="text-muted-foreground text-xs tabular-nums" />}
@@ -307,35 +301,6 @@ function AssistantMessageMeta({
         </SharedTooltipTrigger>
       )}
     </div>
-  );
-}
-
-function AssistantHandoffButton() {
-  const t = useUiTranslation();
-  const { threadRef } = use(TimelineRowCtx);
-  const canHandoff = useCanOpenThreadHandoff(threadRef?.environmentId ?? null);
-  if (!threadRef || !canHandoff) return null;
-  const label = t("Continue on another machine");
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost-muted"
-            aria-label={label}
-            onClick={() => {
-              const thread = readThreadShell(threadRef);
-              if (thread) openThreadHandoff(threadRef, thread.title);
-            }}
-          />
-        }
-      >
-        <ArrowLeftRightIcon className="size-3" />
-      </TooltipTrigger>
-      <TooltipPopup side="top">{label}</TooltipPopup>
-    </Tooltip>
   );
 }
 

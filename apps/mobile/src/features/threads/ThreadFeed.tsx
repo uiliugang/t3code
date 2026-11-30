@@ -1,6 +1,5 @@
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { WorkItemMessageAction } from "../work-items/WorkItemMessageAction";
-import { useCanHandoffThread } from "./thread-handoff-destinations";
 import { mobileResponseContext } from "../../lib/assistantCitations";
 import { requestThreadMessageJump } from "./threadMessageJump";
 import { threadForkFailure } from "./threadForkFailure";
@@ -43,12 +42,14 @@ import {
 } from "./thread-context-divider";
 import {
   ThreadHandoffDivider,
+  ThreadMovedDivider,
   ThreadHandoffRow,
   ThreadModelSwitchDivider,
 } from "./thread-handoff-row";
 import { GuestBubbleTint, GuestMessageName } from "./guestMessageStyle";
 import { ThreadGuestPendingMessage, useThreadGuestShare } from "./ThreadGuestShareBar";
 import { LinkRequestCard } from "./LinkRequestCard";
+import { HandoffRequestCard } from "./HandoffRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import {
@@ -81,6 +82,7 @@ import {
   type ChatFileAttachment,
   type ChatImageAttachment,
   type EnvironmentId,
+  isThreadMoveMessage,
   type MessageId,
   type ModelSelection,
   type OrchestrationV2ProjectedTurnItem,
@@ -263,6 +265,7 @@ import {
   isContextCompactionActivityGroup,
   isContextHandoffActivityGroup,
   isLinkRequestActivityGroup,
+  isHandoffRequestActivityGroup,
   isSecretRequestActivityGroup,
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
@@ -2350,6 +2353,16 @@ function renderFeedEntry(
     );
   }
 
+  if (entry.type === "activity-group" && isHandoffRequestActivityGroup(entry)) {
+    return (
+      <HandoffRequestCard
+        environmentId={props.environmentId}
+        projectedItem={entry.activities[0]!.projectedItem}
+        iconColor={iconSubtleColor}
+      />
+    );
+  }
+
   if (entry.type === "activity-group" && isLinkRequestActivityGroup(entry)) {
     return (
       <LinkRequestCard
@@ -2416,6 +2429,15 @@ function renderFeedEntry(
           environmentId={props.environmentId}
           threadId={props.threadId}
           opening={props.workflowOpening}
+        />
+      );
+    }
+    if (isUser && isThreadMoveMessage(message)) {
+      return (
+        <ThreadMovedDivider
+          fromEnvironmentId={message.linkedSender?.environmentId}
+          toEnvironmentId={props.environmentId}
+          iconColor={iconSubtleColor}
         />
       );
     }
@@ -2898,16 +2920,6 @@ function renderFeedEntry(
                 />
               </Pressable>
             ) : null}
-            {!message.streaming ? (
-              <AssistantHandoffButton
-                environmentId={props.environmentId}
-                threadId={props.threadId}
-                title={props.threadTitle}
-                buttonSize={props.replyActionSize.button}
-                iconSize={props.replyActionSize.icon}
-                tintColor={iconSubtleColor}
-              />
-            ) : null}
             <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
               {timestampLabel}
             </Text>
@@ -2950,39 +2962,6 @@ type UserMessageContentProps = {
   readonly linkHandlers: MarkdownLinkHandlers;
   readonly renderImage: MarkdownImageRenderer;
 };
-
-function AssistantHandoffButton({
-  environmentId,
-  threadId,
-  title,
-  buttonSize,
-  iconSize,
-  tintColor,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly title: string;
-  readonly buttonSize: number;
-  readonly iconSize: number;
-  readonly tintColor: ColorValue;
-}) {
-  const t = useUiTranslation();
-  const navigation = useNavigation();
-  const canHandoff = useCanHandoffThread(environmentId);
-  if (!canHandoff) return null;
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={t("Continue on another machine")}
-      hitSlop={8}
-      className="items-center justify-center"
-      style={{ width: buttonSize, height: buttonSize }}
-      onPress={() => navigation.navigate("ThreadHandoff", { environmentId, threadId, title })}
-    >
-      <SymbolView name="arrow.left.arrow.right" size={iconSize} tintColor={tintColor} />
-    </Pressable>
-  );
-}
 
 function UserMessageContent(props: UserMessageContentProps) {
   const gt = useGT();

@@ -14,7 +14,6 @@ import { type AnyRouter, useRouter } from "@tanstack/react-router";
 import {
   composerDraftHasUserContent,
   markPromotedDraftThreadByRef,
-  type ComposerFileAttachment,
   type DraftId,
   type DraftThreadEnvMode,
   type DraftThreadState,
@@ -127,7 +126,6 @@ export function createNewThreadHandler(router: AnyRouter) {
       replace?: boolean;
       /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
       prompt?: string;
-      handoff?: { readonly attachment?: ComposerFileAttachment };
     },
   ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {
     const projects = readProjects();
@@ -142,7 +140,6 @@ export function createNewThreadHandler(router: AnyRouter) {
       getDraftSession,
       getDraftThread,
       applyStickyState,
-      addFiles,
       setDraftThreadContext,
       setLogicalProjectDraftThreadId,
       setModelSelection,
@@ -175,15 +172,12 @@ export function createNewThreadHandler(router: AnyRouter) {
     const composerModelSelection = composerActiveProvider
       ? (carrySourceComposer?.modelSelectionByProvider[composerActiveProvider] ?? null)
       : null;
-    const carryModelSelection = options?.handoff
-      ? null
-      : (composerModelSelection ?? carrySourceShell?.modelSelection ?? null);
-    const carryInteractionMode = options?.handoff
-      ? null
-      : (carrySourceComposer?.interactionMode ??
-        carrySourceShell?.interactionMode ??
-        carrySourceDraft?.interactionMode ??
-        null);
+    const carryModelSelection = composerModelSelection ?? carrySourceShell?.modelSelection ?? null;
+    const carryInteractionMode =
+      carrySourceComposer?.interactionMode ??
+      carrySourceShell?.interactionMode ??
+      carrySourceDraft?.interactionMode ??
+      null;
     const project = projects.find(
       (candidate) =>
         candidate.id === projectRef.projectId &&
@@ -198,8 +192,7 @@ export function createNewThreadHandler(router: AnyRouter) {
     const fallbackResolution = resolveNewThreadModelSelection({
       defaultSelection:
         configuredDefaultModelSelection ??
-        (carryModelSelection ||
-        (!options?.handoff && useComposerDraftStore.getState().stickyActiveProvider !== null)
+        (carryModelSelection || useComposerDraftStore.getState().stickyActiveProvider !== null
           ? null
           : resolveProjectDefaultProviderModelSelection(
               environmentServerConfigs.get(projectRef.environmentId)?.providers ?? [],
@@ -213,9 +206,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       now: Date.now(),
     });
     const projectDefaultModelSelection =
-      fallbackResolution.fallback ||
-      options?.handoff ||
-      configuredDefaultModelSelection?.virtualModelId
+      fallbackResolution.fallback || configuredDefaultModelSelection?.virtualModelId
         ? fallbackResolution.selection
         : configuredDefaultModelSelection;
     const defaultRuntimeMode = projectSettings.settings.defaultRuntimeMode;
@@ -296,9 +287,7 @@ export function createNewThreadHandler(router: AnyRouter) {
     const hasStartFromOriginOption = options?.startFromOrigin !== undefined;
     const hasSelectedProjectIdsOption = options?.selectedProjectIds !== undefined;
     const hasGroupTitleOption = options?.groupTitle !== undefined;
-    const storedDraftThread = options?.handoff
-      ? null
-      : getDraftSessionByLogicalProjectKey(logicalProjectKey);
+    const storedDraftThread = getDraftSessionByLogicalProjectKey(logicalProjectKey);
     const storedDraftThreadRef = storedDraftThread
       ? scopeThreadRef(storedDraftThread.environmentId, storedDraftThread.threadId)
       : null;
@@ -404,7 +393,6 @@ export function createNewThreadHandler(router: AnyRouter) {
     }
 
     if (
-      !options?.handoff &&
       latestActiveDraftThread &&
       currentRouteTarget?.kind === "draft" &&
       latestActiveDraftThread.logicalProjectKey === logicalProjectKey &&
@@ -458,20 +446,14 @@ export function createNewThreadHandler(router: AnyRouter) {
           ? { workspaceExplicit: true }
           : {}),
         runtimeMode: defaultRuntimeMode,
-        ...(options?.handoff
-          ? { preserveProjectDraft: true, environmentSelection: "manual" as const }
-          : {}),
         ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
       });
-      if (!options?.handoff) applyStickyState(draftId);
+      applyStickyState(draftId);
       const modelSelectionOverride = resolveModelSelectionOverride(draftId);
       if (modelSelectionOverride) {
         setModelSelection(draftId, modelSelectionOverride, { replaceOptions: true });
       }
       seedPrompt(draftId);
-      if (options?.handoff?.attachment) {
-        addFiles(draftId, [options.handoff.attachment], { appendReference: true });
-      }
       defaultEnvMode?.applyProjectFile(draftId);
       await router.navigate({
         to: "/draft/$draftId",

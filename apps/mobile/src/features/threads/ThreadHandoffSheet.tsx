@@ -1,281 +1,172 @@
-import { useAtomValue } from "@effect/atom-react";
-import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
+import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type ThreadId,
-} from "@t3tools/contracts";
-import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
-import { useRef, useState } from "react";
-import { Pressable, View } from "react-native";
-import { SymbolView } from "../../components/ui/AppSymbol";
-import { AppText } from "../../components/ui/AppText";
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import * as Haptics from "expo-haptics";
+import { msg, T, useGT, useMessages } from "gt-react-native";
+import { useState } from "react";
+import { Platform, Pressable, ScrollView, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
 import { Button } from "../../components/ui/Button";
-import { FitSheet } from "../../components/ui/FitSheet";
+import { useHandoffProject } from "./useHandoffProject";
+import { AppBar } from "../../components/ui/AppBar";
+import { AppText as Text } from "../../components/ui/AppText";
+import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
-import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
-import {
-  removePersistedComposerAttachmentFile,
-  writeComposerFileAttachment,
-  type DraftComposerFileAttachment,
-} from "../../lib/composerImages";
-import { scopedProjectKey } from "../../lib/scopedEntities";
-import { useUiTranslation } from "../../lib/useUiTranslation";
-import { appAtomRegistry } from "../../state/atom-registry";
-import { useProjects, useServerConfigs } from "../../state/entities";
-import { useEnvironments } from "../../state/environments";
-import { orchestrationEnvironment } from "../../state/orchestration";
-import { connectedEnvironmentIdsAtom } from "../../state/presentation";
-import { environmentProjects } from "../../state/projects";
-import { environmentServerConfigsAtom } from "../../state/server";
-import { readEnvironmentScope } from "../../state/session";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { NativeStackScreenOptions } from "../../native/StackHeader";
+import { useEnvironmentQuery } from "../../state/query";
+import { threadHandoffEnvironment } from "../../state/threadHandoff";
 import { useAtomCommand } from "../../state/use-atom-command";
-import {
-  appendComposerDraftAttachments,
-  createNewTaskDraft,
-  setComposerDraftText,
-  waitForComposerDraftsLoaded,
-} from "../../state/use-composer-drafts";
+import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 
-import { handoffDestinationIdsAtom, isHandoffProject } from "./thread-handoff-destinations";
+const TITLE = msg("Continue on another machine");
 
-export function ThreadHandoffSheet({
-  route,
-}: StaticScreenProps<{
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly title: string;
-}>) {
-  const source = route.params;
-  const t = useUiTranslation();
+type HandoffTarget = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
+
+/**
+ * The linked machines a thread can move to. Picking one starts the move and closes the sheet;
+ * the thread's own notice shows how it goes.
+ */
+export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) {
+  const { environmentId, threadId } = route.params;
+  const gt = useGT();
+  const m = useMessages();
   const navigation = useNavigation();
-  const { environments } = useEnvironments();
-  const projects = useProjects();
-  const configs = useServerConfigs();
-  const destinationIds = useAtomValue(handoffDestinationIdsAtom);
-  const destinations = environments.flatMap((environment) => {
-    const { environmentId } = environment;
-    if (environmentId === source.environmentId || !destinationIds.includes(environmentId))
-      return [];
-    const choices = projects
-      .filter((project) => project.environmentId === environmentId && isHandoffProject(project))
-      .map((project) => ({ project, key: scopedProjectKey(environmentId, project.id) }));
-    return choices.length ? [{ environment, choices }] : [];
-  });
-  const choices = destinations.flatMap((destination) => destination.choices);
-  const [selection, setSelection] = useState<string | null>(null);
-  const [includeTranscript, setIncludeTranscript] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const preparing = useRef(false);
-  const target =
-    selection === null && choices.length === 1
-      ? choices[0]?.project
-      : choices.find((choice) => choice.key === selection)?.project;
-  const loadTranscript = useAtomCommand(orchestrationEnvironment.threadTranscript, {
-    reportFailure: false,
-  });
-  const attachmentLimit =
-    target &&
-    configs.get(target.environmentId)?.environment.capabilities.fileAttachments?.maxUploadBytes;
-  const attachmentUnavailable = t(
-    "The thread record cannot be attached on this machine. Open the draft without it to add a summary.",
+  const insets = useSafeAreaInsets();
+  const targets = useEnvironmentQuery(
+    threadHandoffEnvironment.options({ environmentId, input: { threadId } }),
   );
-  const sourceLabel = environments.find(
-    (environment) => environment.environmentId === source.environmentId,
-  )?.label;
+  const start = useAtomCommand(threadHandoffEnvironment.start, { reportFailure: false });
+  const [picked, setPicked] = useState<EnvironmentId>();
+  const [starting, setStarting] = useState<EnvironmentId | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // A message in the outbox exists only on this device, and a moved thread refuses it.
+  const outboxWaiting = useQueuedThreadKeys().has(scopedThreadKey(environmentId, threadId));
+  const close = () => navigation.goBack();
 
-  function prepareDraft() {
-    if (!target || preparing.current || (includeTranscript && attachmentLimit === undefined))
-      return;
-    preparing.current = true;
-    setBusy(true);
+  const choose = async (target: EnvironmentId, projectId?: ProjectId) => {
+    void Haptics.selectionAsync();
+    setStarting(target);
     setError(null);
-    let attachment: DraftComposerFileAttachment | undefined;
-    const openDraft = async () => {
-      if (includeTranscript) {
-        const result = await loadTranscript({
-          environmentId: source.environmentId,
-          input: { threadId: source.threadId },
-        });
-        if (!navigation.isFocused()) return;
-        if (result._tag !== "Success") {
-          setError(t("Could not load the thread record. Retry or open the draft without it."));
-          return;
-        }
-        const transcript = result.value;
-        const text =
-          threadTranscriptHeader(source.environmentId, transcript) +
-          transcript.items.map((item) => `${JSON.stringify(item)}\n`).join("");
-        const sizeBytes = new TextEncoder().encode(text).byteLength;
-        if (
-          attachmentLimit === undefined ||
-          sizeBytes > clampFileAttachmentUploadBytes(attachmentLimit)
-        ) {
-          setError(attachmentUnavailable);
-          return;
-        }
-        const title = transcript.title.replace(/[^\p{L}\p{N}._ -]/gu, "_").slice(0, 64) || "Thread";
-        attachment = await writeComposerFileAttachment({
-          text,
-          sizeBytes,
-          name: `${title}.jsonl`,
-          mimeType: "application/x-ndjson",
-        });
-      }
-      await waitForComposerDraftsLoaded();
-      if (!navigation.isFocused()) return;
-      const ref = scopeProjectRef(target.environmentId, target.id);
-      if (
-        !readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope) ||
-        !appAtomRegistry.get(connectedEnvironmentIdsAtom).includes(target.environmentId) ||
-        !isHandoffProject(appAtomRegistry.get(environmentProjects.projectAtom(ref)))
-      ) {
-        setError(t("The destination project is no longer available."));
-        return;
-      }
-      if (attachment) {
-        const liveLimit = appAtomRegistry
-          .get(environmentServerConfigsAtom)
-          .get(target.environmentId)?.environment.capabilities.fileAttachments?.maxUploadBytes;
-        if (
-          liveLimit === undefined ||
-          attachment.sizeBytes > clampFileAttachmentUploadBytes(liveLimit)
-        ) {
-          setError(attachmentUnavailable);
-          return;
-        }
-      }
-      const draftId = createNewTaskDraft(ref);
-      setComposerDraftText(
-        draftId,
-        attachment
-          ? t(
-              'Continue work from "{title}" using the attached thread record. Check the current workspace before making changes.',
-              { title: source.title },
-            )
-          : t('Continue work from "{title}".\n\nHandoff summary:\n', { title: source.title }),
-      );
-      if (attachment) {
-        appendComposerDraftAttachments(draftId, [{ ...attachment, uploadOnSend: true }], {
-          appendReference: true,
-        });
-        attachment = undefined;
-      }
-      navigation.dispatch(
-        StackActions.replace("Thread", { draft: { draftId, title: target.title } }),
-      );
-    };
-    void openDraft()
-      .catch(() => {
-        if (navigation.isFocused()) setError(t("Could not open draft."));
-      })
-      .finally(() => {
-        if (attachment) void removePersistedComposerAttachmentFile(attachment.fileUri);
-        preparing.current = false;
-        if (navigation.isFocused()) setBusy(false);
-      });
+    const result = await start({
+      environmentId,
+      input: { threadId, environmentId: target, ...(projectId === undefined ? {} : { projectId }) },
+    });
+    setStarting(null);
+    if (result._tag === "Success") {
+      // Dismissed meanwhile, a plain goBack would pop the screen underneath instead.
+      if (navigation.isFocused()) close();
+      return;
+    }
+    if (isAtomCommandInterrupted(result)) return;
+    const failure = squashAtomCommandFailure(result);
+    setError(failure instanceof Error ? failure.message : gt("Could not move the thread."));
+  };
+
+  const options = targets.data?.options ?? [];
+  const chosen = options.find((option) => option.environmentId === picked);
+  const needsProject = chosen?.projectSelectionRequired === true;
+  const project = useHandoffProject(
+    { environmentId, threadId },
+    picked,
+    needsProject,
+    starting !== null || outboxWaiting,
+    chosen?.projectChoices,
+  );
+  const content = (
+    <ScrollView
+      className="flex-1"
+      contentInsetAdjustmentBehavior={Platform.OS === "ios" ? "automatic" : "never"}
+      contentContainerClassName="px-5 pt-4"
+      contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
+    >
+      <Text className="pb-2 text-sm leading-normal text-foreground-secondary">
+        <T>
+          The thread moves with its conversation and its code, including commits you have not pushed
+          and uncommitted changes. This copy becomes read-only.
+        </T>
+      </Text>
+      {outboxWaiting ? (
+        <Text accessibilityRole="alert" className="pt-2 text-sm text-danger-foreground">
+          <T>A message is still waiting to send from this device. Send or discard it first.</T>
+        </Text>
+      ) : null}
+      {targets.data === null ? (
+        <Text className="pt-4 text-sm text-foreground-muted">
+          {targets.error ?? gt("Asking linked machines…")}
+        </Text>
+      ) : options.length === 0 ? (
+        <Text className="pt-4 text-sm text-foreground-muted">
+          <T>This machine has no linked machines. Link one in Settings on desktop or web.</T>
+        </Text>
+      ) : (
+        options.map((option) => {
+          const disabled =
+            (option.reason !== null && !option.projectSelectionRequired) ||
+            starting !== null ||
+            outboxWaiting;
+          return (
+            <Pressable
+              key={option.environmentId}
+              accessibilityRole="button"
+              accessibilityState={{ disabled, busy: starting === option.environmentId }}
+              disabled={disabled}
+              onPress={() => {
+                if (option.projectSelectionRequired) setPicked(option.environmentId);
+                else void choose(option.environmentId);
+              }}
+              className="border-b border-border py-3.5 active:opacity-70 disabled:opacity-50"
+            >
+              <Text className="text-base font-t3-bold text-foreground">
+                {starting === option.environmentId
+                  ? gt("Moving to {machine}…", { machine: option.label })
+                  : option.label}
+              </Text>
+              {option.reason === null ? null : (
+                <Text className="text-xs text-foreground-muted">{option.reason}</Text>
+              )}
+            </Pressable>
+          );
+        })
+      )}
+      {project.picker}
+      {needsProject && picked !== undefined && (project.clone || project.projectId) ? (
+        <Button
+          label={project.clone ? gt("Add project and move") : gt("Move")}
+          tone="primary"
+          disabled={starting !== null || outboxWaiting}
+          onPress={() => {
+            if (project.clone) project.clone();
+            else void choose(picked, project.projectId);
+          }}
+        />
+      ) : null}
+      {error === null ? null : (
+        <Text accessibilityRole="alert" className="pt-3 text-sm text-danger-foreground">
+          {error}
+        </Text>
+      )}
+    </ScrollView>
+  );
+
+  if (Platform.OS === "ios") {
+    return (
+      <View collapsable={false} className="flex-1 bg-sheet">
+        <SheetHeader presentation="native" title={m(TITLE)} onClose={close} />
+        {content}
+      </View>
+    );
   }
 
-  const recordLabel = t("Attach thread record, including tool output");
   return (
-    <FitSheet
-      header={
-        <SheetHeader title={t("Continue on another machine")} onClose={() => navigation.goBack()} />
-      }
-      footer={
-        <View className="gap-2">
-          <Button
-            label={busy ? t("Preparing draft…") : t("Open draft")}
-            tone="primary"
-            fullWidth
-            loading={busy}
-            disabled={!target || (includeTranscript && attachmentLimit === undefined)}
-            onPress={prepareDraft}
-          />
-          <AppText className="text-center text-xs text-muted-foreground">
-            {t("Open a new draft. Nothing is sent and the original thread stays on this machine.")}
-          </AppText>
-        </View>
-      }
-    >
-      <View className="gap-1">
-        <AppText className="text-xs text-muted-foreground">{t("Source thread")}</AppText>
-        <AppText className="font-medium" numberOfLines={2}>
-          {source.title}
-          {sourceLabel ? ` · ${sourceLabel}` : ""}
-        </AppText>
-      </View>
-      {choices.length === 0 ? (
-        <AppText className="text-sm text-muted-foreground">
-          {t("No projects are available on another connected machine.")}
-        </AppText>
-      ) : (
-        destinations.map(({ environment, choices }) => (
-          <View key={environment.environmentId} className="gap-1">
-            <AppText className="text-xs font-medium text-muted-foreground">
-              {environment.label}
-            </AppText>
-            {choices.map(({ project, key }) => {
-              const selected = project === target;
-              return (
-                <Pressable
-                  key={key}
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked: selected, disabled: busy }}
-                  disabled={busy}
-                  onPress={() => {
-                    setSelection(key);
-                    setError(null);
-                  }}
-                  className={
-                    selected
-                      ? "min-h-12 flex-row items-center gap-3 rounded-lg bg-secondary px-3 py-2"
-                      : "min-h-12 flex-row items-center gap-3 px-3 py-2"
-                  }
-                >
-                  <SymbolView name="folder" size={16} tintColorClassName="text-muted-foreground" />
-                  <View className="min-w-0 flex-1">
-                    <AppText className="font-medium" numberOfLines={1}>
-                      {project.title}
-                    </AppText>
-                    <AppText className="text-xs text-muted-foreground" numberOfLines={2}>
-                      {project.workspaceRoot}
-                    </AppText>
-                  </View>
-                  {selected ? (
-                    <SymbolView name="checkmark" size={16} tintColorClassName="text-foreground" />
-                  ) : null}
-                </Pressable>
-              );
-            })}
-          </View>
-        ))
-      )}
-      {choices.length > 0 ? (
-        <View className="min-h-12 flex-row items-center gap-3">
-          <AppText className="min-w-0 flex-1 text-sm">{recordLabel}</AppText>
-          <ThemedSwitch
-            accessibilityLabel={recordLabel}
-            value={includeTranscript}
-            disabled={busy}
-            onValueChange={(value) => {
-              setIncludeTranscript(value);
-              setError(null);
-            }}
-          />
-        </View>
-      ) : null}
-      {target && includeTranscript && attachmentLimit === undefined ? (
-        <AppText className="text-sm text-muted-foreground">{attachmentUnavailable}</AppText>
-      ) : null}
-      {error ? (
-        <AppText accessibilityRole="alert" className="text-sm text-danger-foreground">
-          {error}
-        </AppText>
-      ) : null}
-    </FitSheet>
+    <View collapsable={false} className="flex-1 bg-header">
+      <NativeStackScreenOptions options={{ sheetCornerRadius: 28 }} />
+      <AppBar sheet title={m(TITLE)} hideBottomBorder onBack={close} />
+      <ScreenContent>{content}</ScreenContent>
+    </View>
   );
 }

@@ -269,6 +269,23 @@ it.live(
         })).status,
       ).toBe(401);
       expect(yield* Effect.isFailure(transport.get(serviceB.url + "/api/auth/session"))).toBe(true);
+      const peer = yield* a.links.resolve(box.environmentId);
+      expect(
+        (yield* transport.post(serviceB.url + "/api/attachments/upload/invalid.signature", {
+          headers: { authorization: "Bearer " + peer.token },
+          body: HttpBody.text("test", "application/octet-stream"),
+        })).status,
+      ).toBe(404);
+      expect(
+        (yield* transport.post(serviceB.url + "/api/attachments/upload/invalid.signature", {
+          headers: { authorization: "Bearer " + normal.token },
+          body: HttpBody.text("test", "application/octet-stream"),
+        })).status,
+      ).toBe(401);
+      expect(
+        yield* Effect.isFailure(transport.post(serviceB.url + "/api/attachments/upload/one/two")),
+      ).toBe(true);
+
       const ordinaryRegistration = yield* transport.post(serviceB.url + "/oauth/mcp/register", {
         body: HttpBody.jsonUnsafe({
           client_name: "Ordinary app",

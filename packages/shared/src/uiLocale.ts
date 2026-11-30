@@ -1693,6 +1693,7 @@ const zhCN: Readonly<Record<string, string>> = {
   "Context handoff pending": "等待上下文移交",
   "Context handoff": "上下文移交",
   "Continue on another machine": "在另一台机器继续",
+  "Continue on another machine…": "在另一台机器继续…",
   "Open a new draft. Nothing is sent and the original thread stays on this machine.":
     "打开新草稿，不会发送消息，原线程保留在当前机器。",
   "Source thread": "来源线程",
