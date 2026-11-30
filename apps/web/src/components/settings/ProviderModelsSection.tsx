@@ -17,7 +17,7 @@ import {
   type ProviderInstanceId,
   type ServerProviderModel,
 } from "@t3tools/contracts";
-import { isReasoningControl } from "@t3tools/client-runtime/model-traits";
+import { getServiceTierSpeed, isReasoningControl } from "@t3tools/client-runtime/model-traits";
 import { type CustomModelDefinition, normalizeCustomModelSlug } from "@t3tools/shared/model";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -63,7 +63,7 @@ function describeModelCapabilities(
       descriptor.id === "fastMode" ||
       (descriptor.id === "serviceTier" &&
         descriptor.type === "select" &&
-        descriptor.options.some((option) => option.id === "fast" || option.label === "Fast")),
+        descriptor.options.some((option) => getServiceTierSpeed(option.id))),
   );
   if (hasFastMode) labels.push(resolve(msg("Fast mode")));
   if (

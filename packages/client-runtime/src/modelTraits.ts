@@ -79,6 +79,11 @@ export function selectableProviderOptionChoices(
   );
 }
 
+export function getServiceTierSpeed(id: string | boolean | undefined): "Fast" | "Ultrafast" | null {
+  if (id === "fast" || id === "priority") return "Fast";
+  return id === "ultrafast" ? "Ultrafast" : null;
+}
+
 export function getPromptControlledTraits(
   descriptors: ReadonlyArray<ProviderOptionDescriptor>,
   prompt: string,
@@ -129,17 +134,19 @@ export function buildTraitsTriggerDisplay(
 ): {
   label: string;
   /** "Fast" or "Ultrafast" when a speed option is on. */
-  speedLabel: string | null;
+  speedLabel: ReturnType<typeof getServiceTierSpeed>;
   ultracode: boolean;
 } {
   let fastModeFallbackLabel: string | null = null;
-  let speedLabel: string | null = null;
+  let speedLabel: ReturnType<typeof getServiceTierSpeed> = null;
+  let speedText: string | null = null;
   let reasoningLabelIndex = -1;
   let ultracodeLabelIndex = -1;
   const labels: Array<string> = [];
   for (const descriptor of input.descriptors) {
     if (descriptor.id === "fastMode" && descriptor.type === "boolean") {
       speedLabel = descriptor.currentValue === true ? "Fast" : null;
+      speedText = speedLabel;
       fastModeFallbackLabel =
         speedLabel ?? resolve(msg("Normal", { $context: "model speed tier" }));
       continue;
@@ -153,22 +160,16 @@ export function buildTraitsTriggerDisplay(
     }
     if (descriptor.id === "serviceTier" && descriptor.type === "select") {
       const currentValue = getProviderOptionCurrentValue(descriptor);
-      const fastTier = descriptor.options.find(({ label }) => label === "Fast");
-      const ultrafastTier = descriptor.options.find(({ label }) => label === "Ultrafast");
+      const currentOption = descriptor.options.find(({ id }) => id === currentValue);
+      const speed = getServiceTierSpeed(currentOption?.id);
       if (
-        ((fastTier || ultrafastTier) && currentValue === "default") ||
-        (fastTier && currentValue === fastTier.id) ||
-        (ultrafastTier && currentValue === ultrafastTier.id)
+        speed ||
+        (currentValue === "default" && descriptor.options.some(({ id }) => getServiceTierSpeed(id)))
       ) {
-        speedLabel =
-          ultrafastTier && currentValue === ultrafastTier.id
-            ? "Ultrafast"
-            : fastTier && currentValue === fastTier.id
-              ? "Fast"
-              : null;
+        speedLabel = speed;
+        speedText = speed ? (currentOption?.label ?? speed) : null;
         fastModeFallbackLabel =
-          descriptor.options.find(({ id }) => id === currentValue)?.label ??
-          resolve(msg("Normal", { $context: "model speed tier" }));
+          currentOption?.label ?? resolve(msg("Normal", { $context: "model speed tier" }));
         continue;
       }
     }
@@ -197,11 +198,11 @@ export function buildTraitsTriggerDisplay(
   if (labels.length === 0 && fastModeFallbackLabel !== null) {
     return { label: fastModeFallbackLabel, speedLabel, ultracode };
   }
-  if (speedLabel) {
+  if (speedText) {
     if (reasoningLabelIndex >= 0) {
-      labels[reasoningLabelIndex] = `${labels[reasoningLabelIndex]} ${speedLabel}`;
+      labels[reasoningLabelIndex] = `${labels[reasoningLabelIndex]} ${speedText}`;
     } else {
-      labels.push(speedLabel);
+      labels.push(speedText);
     }
   }
   return { label: labels.join(" · "), speedLabel, ultracode };
