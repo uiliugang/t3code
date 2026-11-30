@@ -285,12 +285,6 @@ export async function rewindToMessage(input: {
             createAssetUrl: input.createAssetUrl,
           });
     const currentDraft = store.getComposerDraft(draftTarget);
-    if (
-      (currentDraft?.images.length ?? 0) + (currentDraft?.files.length ?? 0) + files.length >
-      PROVIDER_SEND_TURN_MAX_ATTACHMENTS
-    ) {
-      throw new Error("Make room for this message's attachments in the composer before rewinding.");
-    }
     const images: ComposerImageAttachment[] = [];
     const restoredFiles: ComposerFileAttachment[] = [];
     const recall = recalledRewinds.get(rewindKey);
@@ -305,7 +299,7 @@ export async function rewindToMessage(input: {
           : [],
       ),
     );
-    files.forEach((file, index) => {
+    const retainedFiles = files.flatMap((file, index) => {
       const original = message.attachments?.[index];
       const reservedId = original && recall?.attachmentIds.get(original.id);
       if (
@@ -314,7 +308,18 @@ export async function rewindToMessage(input: {
         referencedAttachments.has(original.id) &&
         !presentContextIds.has(`${original.type}_${reservedId}`)
       )
-        return;
+        return [];
+      return [{ file, original, reservedId }];
+    });
+    if (
+      (currentDraft?.images.length ?? 0) +
+        (currentDraft?.files.length ?? 0) +
+        retainedFiles.length >
+      PROVIDER_SEND_TURN_MAX_ATTACHMENTS
+    ) {
+      throw new Error("Make room for this message's attachments in the composer before rewinding.");
+    }
+    for (const { file, original, reservedId } of retainedFiles) {
       const attachment = {
         id: reservedId ?? randomUUID(),
         name: file.name,
@@ -333,7 +338,7 @@ export async function rewindToMessage(input: {
         const restoredFile = { ...attachment, type: "file" as const };
         restoredFiles.push(restoredFile);
       }
-    });
+    }
     store.addImages(draftTarget, images, { allowDuplicates: true });
     store.addFiles(draftTarget, restoredFiles, { allowDuplicates: true });
     if (recall) recall.attachmentsRestored = true;

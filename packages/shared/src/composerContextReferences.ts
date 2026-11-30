@@ -428,6 +428,30 @@ function formatComposerContextProviderPayload(record: KnownComposerContextRecord
   }
 }
 
+export function describeDraftContext(
+  text: string,
+  records: readonly ComposerContextRecord[],
+): string {
+  const prose = replaceComposerContextReferences(text, (reference) => reference.label).trim();
+  const context = records.flatMap((record) => {
+    if ("payload" in record) return [`${record.label}\n${JSON.stringify(record.payload, null, 2)}`];
+    switch (record.kind) {
+      case "file":
+      case "image":
+        return [];
+      case "response":
+        return [`${record.label}\n${record.citation.text}`];
+      case "thread":
+        return [`${record.title}\n${record.environmentId} / ${record.threadId}`];
+      case "environment":
+        return [`${record.label}\n${record.environmentId}`];
+      default:
+        return [`${record.label}\n${formatComposerContextProviderPayload(record)}`];
+    }
+  });
+  return [prose, ...context].filter(Boolean).join("\n\n");
+}
+
 function formatEnvelopeEntry(
   kind: ComposerContextKind,
   contextId: ComposerContextId,

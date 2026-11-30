@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { threadAwaitsAdoption } from "@t3tools/client-runtime/state/peerLinks";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { describeDraftContext } from "@t3tools/shared/composerContextReferences";
 import * as Encoding from "effect/encoding/Base64";
 import * as Result from "effect/Result";
 import { useGT } from "gt-react-native";
@@ -30,7 +31,7 @@ import { threadHandoffEnvironment, useCanMoveThreads } from "../../state/threadH
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   composerDraftsAtom,
-  composerDraftsLoadedAtom,
+  handoffLocalWorkLoadedAtom,
   threadDraftEntries,
   useComposerDraft,
 } from "../../state/use-composer-drafts";
@@ -180,7 +181,7 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
     scopedThreadKey(thread.environmentId, thread.id),
   );
   const queued = useThreadOutboxMessages()[scopedThreadKey(thread.environmentId, thread.id)] ?? [];
-  const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
+  const localWorkLoaded = useAtomValue(handoffLocalWorkLoadedAtom);
   const moved = handoff?.state === "departed" ? handoff : null;
   const movedId = moved?.handoffId;
   const connectedThere =
@@ -193,17 +194,9 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
     title: thread.title,
   });
   const screenFocused = useIsFocused();
-  const follow = useEffectEvent((reachable: boolean, focused: boolean) => {
-    // Another screen the user opened on top is theirs to keep; coming back follows then.
-    if (
-      moved === null ||
-      !focused ||
-      moved.continuationPrompt !== undefined ||
-      !draftsLoaded ||
-      drafts.length > 0 ||
-      queued.length > 0
-    )
-      return;
+  const canFollow = screenFocused && localWorkLoaded && drafts.length === 0 && queued.length === 0;
+  const follow = useEffectEvent((reachable: boolean) => {
+    if (moved === null || moved.continuationPrompt !== undefined) return;
     if (reachable) {
       navigation.dispatch(
         StackActions.replace("Thread", {
@@ -219,8 +212,8 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a move the server reports takes the screen to the thread it continues as, pairing over the network first
   useEffect(() => {
-    if (movedId !== undefined) follow(connectedThere, screenFocused);
-  }, [movedId, connectedThere, screenFocused, draftsLoaded, drafts.length, queued.length]);
+    if (movedId !== undefined && canFollow) follow(connectedThere);
+  }, [movedId, connectedThere, canFollow]);
   if (handoff === null && threadAwaitsAdoption(thread)) {
     return <AdoptMovedThread thread={thread} canAdopt={canAdopt} />;
   }
@@ -303,12 +296,16 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
             {gt("Unsent drafts on this device were not moved. Copy them before continuing.")}
           </Text>
           {drafts.map(([key, draft]) => (
-            <HandoffDraftContent key={key} text={draft.text} attachments={draft.attachments} />
+            <HandoffDraftContent
+              key={key}
+              text={describeDraftContext(draft.text, draft.context?.records ?? [])}
+              attachments={draft.attachments}
+            />
           ))}
           {queued.map((message) => (
             <HandoffDraftContent
               key={message.messageId}
-              text={message.text}
+              text={describeDraftContext(message.text, message.context?.records ?? [])}
               attachments={message.attachments}
             />
           ))}

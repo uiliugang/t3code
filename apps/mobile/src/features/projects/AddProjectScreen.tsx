@@ -124,6 +124,7 @@ import {
   retargetSavedNewTaskDraft,
   setComposerDraftText,
   waitForComposerDraftsLoaded,
+  waitForHandoffLocalWork,
 } from "../../state/use-composer-drafts";
 
 interface EnvironmentOption {
@@ -1697,7 +1698,10 @@ export function AddProjectDestinationScreen(props: {
     const targetId = environment.environmentId;
     const move = async (projectId: ProjectId) => {
       if (!handoff || !navigation.isFocused()) return;
-      await waitForComposerDraftsLoaded();
+      if (!(await waitForHandoffLocalWork())) {
+        setError(gt("Some queued messages could not be loaded"));
+        return;
+      }
       if (threadHasQueuedMessages(scopedThreadKey(handoff.environmentId, handoff.threadId))) {
         setError(
           gt("A message is still waiting to send from this device. Send or discard it first."),

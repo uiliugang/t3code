@@ -41,7 +41,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { threadHasQueuedMessages, useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import {
   composerDraftsAtom,
-  composerDraftsLoadedAtom,
+  handoffLocalWorkLoadedAtom,
   threadDraftEntries,
   threadHasUnsentDraft,
   useComposerDraft,
@@ -111,7 +111,7 @@ function PendingHandoffRequest(props: {
   const draftKey = scopedThreadKey(props.environmentId, item.threadId);
   useComposerDraft(draftKey);
   const hasDraft = threadDraftEntries(useAtomValue(composerDraftsAtom), draftKey).length > 0;
-  const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
+  const localWorkLoaded = useAtomValue(handoffLocalWorkLoadedAtom);
   const options = targets.data?.options ?? [];
   // Machines this client is connected to that the thread's environment has no link to yet.
   // Linking is changed on this thread's machine too, which this session may not be allowed to.
@@ -205,7 +205,8 @@ function PendingHandoffRequest(props: {
       return;
     }
     // Linking took a while; a message queued here meanwhile would be stranded by the move.
-    if (threadHasQueuedMessages(draftKey) || threadHasUnsentDraft(draftKey)) return;
+    if (!localWorkLoaded || threadHasQueuedMessages(draftKey) || threadHasUnsentDraft(draftKey))
+      return;
     targets.refresh();
     if (project.clone) project.clone();
     else
@@ -328,14 +329,14 @@ function PendingHandoffRequest(props: {
           busy !== null ||
           outboxWaiting ||
           hasDraft ||
-          !draftsLoaded ||
+          !localWorkLoaded ||
           !canMove ||
           target === undefined ||
           (needsProject && !project.projectId && !project.clone)
         }
         onPress={() => {
           if (
-            !draftsLoaded ||
+            !localWorkLoaded ||
             threadHasQueuedMessages(draftKey) ||
             threadHasUnsentDraft(draftKey)
           ) {

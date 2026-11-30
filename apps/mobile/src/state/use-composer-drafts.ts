@@ -477,6 +477,15 @@ export function threadHasUnsentDraft(threadKey: string): boolean {
   return threadDraftEntries(appAtomRegistry.get(composerDraftsAtom), threadKey).length > 0;
 }
 
+export const handoffLocalWorkLoadedAtom = Atom.make(
+  (get) => get(composerDraftsLoadedAtom) && get(threadOutboxManager.loadedAtom),
+);
+
+export async function waitForHandoffLocalWork(): Promise<boolean> {
+  await Promise.all([waitForComposerDraftsLoaded(), threadOutboxManager.load()]);
+  return appAtomRegistry.get(handoffLocalWorkLoadedAtom);
+}
+
 export interface ComposerDraftProject {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;

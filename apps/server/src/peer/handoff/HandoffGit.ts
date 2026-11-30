@@ -214,7 +214,7 @@ const make = Effect.gen(function* () {
   ) {
     let hasSubmodule = false;
     let partial = "";
-    yield* git(cwd, ["ls-tree", "-r", "--format=%(objectmode)", tree], {
+    yield* git(cwd, ["ls-tree", "-r", "--full-tree", "--format=%(objectmode)", tree], {
       onStdoutChunk: (chunk) => {
         if (hasSubmodule) return;
         const modes = (partial + Buffer.from(chunk).toString("ascii")).split("\n");
@@ -243,6 +243,7 @@ const make = Effect.gen(function* () {
         "^size [0-9]+$",
         tree,
         "--",
+        ":/",
       ],
       { allowNonZeroExit: true },
     );

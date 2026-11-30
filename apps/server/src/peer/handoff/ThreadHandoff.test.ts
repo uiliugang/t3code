@@ -668,12 +668,12 @@ it.live("keeps the continuation prompt visible when the imported first run did n
 );
 
 it.live.each([
-  [0, false],
-  [2, false],
-  [0, true],
-] as const)(
-  "a thread moves with its conversation and work after %i lost import replies (subdirectory: %s)",
-  (lost, subdirectory) =>
+  { lost: 0, subdirectory: false },
+  { lost: 2, subdirectory: false },
+  { lost: 0, subdirectory: true },
+])(
+  "a thread moves with its conversation and work after $lost lost import replies (subdirectory: $subdirectory)",
+  ({ lost, subdirectory }) =>
     Effect.scoped(
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;

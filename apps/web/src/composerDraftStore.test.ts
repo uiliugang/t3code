@@ -235,7 +235,9 @@ describe("handoff draft lookup", () => {
     expect(threadHasUnsentDraft(useComposerDraftStore.getState(), ref)).toBe(true);
     expect(threadHasUnsentDraft(useComposerDraftStore.getState(), other)).toBe(false);
     expect(
-      threadDrafts(useComposerDraftStore.getState(), ref).map((draft) => draft.prompt),
+      Object.values(threadDrafts(useComposerDraftStore.getState(), ref)).map(
+        (draft) => draft.prompt,
+      ),
     ).toEqual(["pending edit"]);
   });
 });

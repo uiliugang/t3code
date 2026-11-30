@@ -14,6 +14,7 @@ import { msg, useGT } from "gt-react";
 import { ArrowUpRightIcon, DownloadIcon, MonitorUpIcon, TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { describeDraftContext } from "@t3tools/shared/composerContextReferences";
 
 import { m, type MessageResolver } from "~/i18n/messages";
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
@@ -35,6 +36,7 @@ import {
 } from "../../composerDraftStore";
 import { linkedThreadRouteParams } from "../../linkedThreadSurface";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { buildMessageContext } from "../../lib/composerContextRecords";
 import { Button } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
@@ -169,7 +171,9 @@ export function useThreadHandoffBannerItem(
   const dismissed = useAtomValue(dismissedThreadHandoffsAtom);
   const drafts = useComposerDraftStore(
     useShallow((state) =>
-      shell == null ? [] : threadDrafts(state, scopeThreadRef(shell.environmentId, shell.id)),
+      shell?.handoff?.state !== "departed"
+        ? {}
+        : threadDrafts(state, scopeThreadRef(shell.environmentId, shell.id)),
     ),
   );
   const canMove = useAtomValue(
@@ -268,6 +272,7 @@ export function useThreadHandoffBannerItem(
       return { id, variant: "info", icon, title: gt("Moving to {machine}…", { machine }) };
     case "departed": {
       const there = scopeThreadRef(handoff.environmentId, handoff.threadId);
+      const entries = Object.entries(drafts);
       return {
         id,
         variant: "info",
@@ -283,14 +288,16 @@ export function useThreadHandoffBannerItem(
                     { prompt: handoff.continuationPrompt },
                   )}
             </div>
-            {drafts.length > 0 ? (
+            {entries.length > 0 ? (
               <div>
                 {gt("Unsent drafts on this device were not moved. Copy them before continuing.")}
               </div>
             ) : null}
-            {drafts.map((draft, index) => (
-              <div key={index}>
-                <div>{draft.prompt}</div>
+            {entries.map(([key, draft]) => (
+              <div key={key}>
+                <div>
+                  {describeDraftContext(draft.prompt, buildMessageContext(draft)?.records ?? [])}
+                </div>
                 {[...draft.images, ...draft.files].map((item) => (
                   <HandoffDraftAttachment
                     key={item.id}
@@ -319,6 +326,16 @@ export function useThreadHandoffBannerItem(
                       dataUrl={item.dataUrl}
                     />
                   ))}
+                {draft.previewAnnotations.map((annotation) =>
+                  annotation.screenshot ? (
+                    <HandoffDraftAttachment
+                      key={annotation.id}
+                      name={`${annotation.id}.png`}
+                      mimeType="image/png"
+                      dataUrl={annotation.screenshot.dataUrl}
+                    />
+                  ) : null,
+                )}
               </div>
             ))}
           </div>

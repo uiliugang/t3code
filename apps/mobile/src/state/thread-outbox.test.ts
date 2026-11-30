@@ -174,6 +174,7 @@ describe("thread outbox", () => {
         warn: () => {},
       });
       await expect(manager.load()).resolves.toBe(false);
+      expect(registry.get(manager.loadedAtom)).toBe(false);
       const recovered = registry.get(manager.queuedMessagesByThreadKeyAtom)[
         "environment-1:thread-1"
       ]![0]!;
@@ -195,6 +196,7 @@ describe("thread outbox", () => {
 
       outboxFiles.set("message-2.json", JSON.stringify(encodeQueuedThreadMessage(second)));
       await expect(manager.load()).resolves.toBe(true);
+      expect(registry.get(manager.loadedAtom)).toBe(true);
       expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
         "environment-2:thread-1": [second],
       });

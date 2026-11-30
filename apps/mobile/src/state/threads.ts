@@ -29,7 +29,7 @@ import { threadOutboxManager } from "./thread-outbox";
 import { mobilePreferencesAtom } from "./preferences";
 import {
   composerDraftsAtom,
-  composerDraftsLoadedAtom,
+  handoffLocalWorkLoadedAtom,
   composerDraftHasUserContent,
 } from "./use-composer-drafts";
 import { queuedThreadKeysAtom } from "./use-thread-outbox";
@@ -45,7 +45,7 @@ const preserveMovedThreadKeysAtom = Atom.make((get) => {
   }
   return keys;
 });
-const preserveAllMovedThreadsAtom = Atom.make((get) => !get(composerDraftsLoadedAtom));
+const preserveAllMovedThreadsAtom = Atom.make((get) => !get(handoffLocalWorkLoadedAtom));
 
 export const threadFamilies = createThreadFamilyAtoms(
   connectionAtomRuntime,

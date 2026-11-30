@@ -137,11 +137,15 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
       }),
     ),
   );
-  it.effect("refuses to move a checkout containing Git submodules", () =>
+  it.effect("refuses a Git submodule outside the project subdirectory", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const handoff = yield* HandoffGit.HandoffGit;
         const { origin, laptop, outDir } = yield* repos;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = path.join(laptop, "project");
+        yield* fileSystem.makeDirectory(cwd);
         yield* sh(laptop, [
           "-c",
           "protocol.file.allow=always",
@@ -150,15 +154,13 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
           origin,
           "module",
         ]);
-        const added = yield* Effect.flip(
-          handoff.pack({ cwd: laptop, handoffId: "added-module", outDir }),
-        );
+        const added = yield* Effect.flip(handoff.pack({ cwd, handoffId: "added-module", outDir }));
         assert.match(added.message, /repositories with Git submodules/);
 
         yield* sh(laptop, ["commit", "--quiet", "-m", "Add submodule"]);
         yield* sh(laptop, ["submodule", "deinit", "--", "module"]);
         const inactive = yield* Effect.flip(
-          handoff.pack({ cwd: laptop, handoffId: "inactive-module", outDir }),
+          handoff.pack({ cwd, handoffId: "inactive-module", outDir }),
         );
         assert.match(inactive.message, /repositories with Git submodules/);
       }),
@@ -207,20 +209,20 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
-  it.effect("refuses an LFS pointer added to the workspace", () =>
+  it.effect("refuses an LFS pointer outside the project subdirectory", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const handoff = yield* HandoffGit.HandoffGit;
         const { laptop, outDir } = yield* repos;
+        const cwd = path.join(laptop, "project");
+        yield* fileSystem.makeDirectory(cwd);
         yield* fileSystem.writeFileString(
           path.join(laptop, "asset.bin"),
           `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 123\n`,
         );
-        const refused = yield* Effect.flip(
-          handoff.pack({ cwd: laptop, handoffId: "lfs-pointer", outDir }),
-        );
+        const refused = yield* Effect.flip(handoff.pack({ cwd, handoffId: "lfs-pointer", outDir }));
         assert.match(refused.message, /Git LFS files/);
       }),
     ),

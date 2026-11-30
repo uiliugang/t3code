@@ -25,7 +25,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { threadHasQueuedMessages, useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import {
   composerDraftsAtom,
-  composerDraftsLoadedAtom,
+  handoffLocalWorkLoadedAtom,
   threadDraftEntries,
   threadHasUnsentDraft,
   useComposerDraft,
@@ -57,11 +57,11 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
   const draftKey = scopedThreadKey(environmentId, threadId);
   useComposerDraft(draftKey);
   const hasDraft = threadDraftEntries(useAtomValue(composerDraftsAtom), draftKey).length > 0;
-  const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
+  const localWorkLoaded = useAtomValue(handoffLocalWorkLoadedAtom);
   const close = () => navigation.goBack();
 
   const choose = async (target: EnvironmentId, projectId?: ProjectId) => {
-    if (!draftsLoaded || threadHasQueuedMessages(draftKey) || threadHasUnsentDraft(draftKey)) {
+    if (!localWorkLoaded || threadHasQueuedMessages(draftKey) || threadHasUnsentDraft(draftKey)) {
       setError(gt("Send or discard the unsent draft before moving."));
       return;
     }
@@ -90,7 +90,7 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
     { environmentId, threadId },
     picked,
     needsProject,
-    starting !== null || outboxWaiting || hasDraft || !draftsLoaded,
+    starting !== null || outboxWaiting || hasDraft || !localWorkLoaded,
     chosen?.projectChoices,
   );
   const content = (
@@ -131,7 +131,7 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
             starting !== null ||
             outboxWaiting ||
             hasDraft ||
-            !draftsLoaded;
+            !localWorkLoaded;
           return (
             <Pressable
               key={option.environmentId}
@@ -161,7 +161,7 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
         <Button
           label={project.clone ? gt("Add project and move") : gt("Move")}
           tone="primary"
-          disabled={starting !== null || outboxWaiting || hasDraft || !draftsLoaded}
+          disabled={starting !== null || outboxWaiting || hasDraft || !localWorkLoaded}
           onPress={() => {
             if (project.clone) project.clone();
             else void choose(picked, project.projectId);

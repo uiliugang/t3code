@@ -12,6 +12,7 @@ import {
   ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
   collectComposerContextReferences,
   composerContextProviderTextForDisplay,
+  describeDraftContext,
   formatComposerContextHref,
   formatComposerContextReference,
   isImageReferencesOnly,
@@ -27,6 +28,23 @@ import {
 } from "./composerContextReferences.ts";
 
 const ctx = (value: string) => value as ComposerContextId;
+
+it("recovers the selected terminal text without requiring the original context reference", () => {
+  const terminal = {
+    version: 1,
+    kind: "terminal",
+    contextId: ctx("terminal_recover"),
+    label: "Build output",
+    terminalId: "term-1",
+    terminalLabel: "Build",
+    lineStart: 7,
+    lineEnd: 7,
+    text: "Compilation stopped.",
+  } satisfies ComposerContextRecord;
+  expect(
+    describeDraftContext(`Check ${formatComposerContextReference(terminal)}`, [terminal]),
+  ).toBe("Check Build output\n\nBuild output\nterminal: Build\n7 | Compilation stopped.");
+});
 
 describe("href codec", () => {
   it("round-trips kind and id", () => {
