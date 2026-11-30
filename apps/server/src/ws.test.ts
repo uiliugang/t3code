@@ -1148,6 +1148,107 @@ const layerSocketTestServices = Layer.mergeAll(
   FetchHttpClient.layer,
 );
 
+it.effect("project favicon RPC resolves shared roots by ID and retains legacy requests", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-favicon-project-id-" });
+    const projects = yield* ProjectStore.ProjectStoreV2.pipe(Effect.provide(ProjectStore.layer));
+    const createProject = (name: string, sequence: number) =>
+      projects.apply({
+        sequence,
+        eventId: EventId.make(`favicon-${name}`),
+        aggregateKind: "project",
+        aggregateId: ProjectId.make(name),
+        occurredAt: "2026-11-30T00:00:00.000Z",
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        type: "project.created",
+        payload: {
+          projectId: ProjectId.make(name),
+          title: name,
+          workspaceRoot: root,
+          faviconPath: `${name}.svg`,
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: "2026-11-30T00:00:00.000Z",
+          updatedAt: "2026-11-30T00:00:00.000Z",
+        },
+      });
+    for (const name of ["first", "second"]) {
+      yield* fs.writeFileString(path.join(root, `${name}.svg`), `<svg>${name}</svg>`);
+    }
+    yield* createProject("first", 1);
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      layerSocketTestServices,
+      Layer.succeed(ProjectStore.ProjectStoreV2, projects),
+      Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ get: () => Effect.succeed(null) }),
+      WorkspacePaths.layer,
+      Layer.mock(ProjectFaviconResolver.ProjectFaviconResolver)({
+        resolvePath: (cwd, selected) => Effect.succeed(path.join(cwd, selected ?? "first.svg")),
+      }),
+      Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    );
+    const client = yield* RpcTest.makeClient(WsRpcGroup).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("favicon-test"),
+            subject: "favicon-test",
+            method: "browser-session-cookie",
+            scopes: [AuthFilesystemReadScope, AuthOrchestrationReadScope],
+          },
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(
+          Layer.provide(services),
+          Layer.merge(
+            RpcAuthorization.layer([AuthFilesystemReadScope, AuthOrchestrationReadScope]),
+          ),
+        ),
+      ),
+    );
+    const legacy = yield* client[WS_METHODS.assetsCreateUrl]({
+      resource: { _tag: "project-favicon", cwd: root },
+    });
+    assert.equal(legacy.sourcePath, "first.svg");
+    yield* createProject("second", 2);
+    for (const name of ["first", "second"]) {
+      const icon = yield* client[WS_METHODS.assetsCreateUrl]({
+        resource: {
+          _tag: "project-favicon",
+          projectId: ProjectId.make(name),
+          cwd: "/untrusted-cache-hint",
+          path: "wrong.svg",
+        },
+      });
+      assert.equal(icon.sourcePath, `${name}.svg`);
+    }
+    const missing = yield* client[WS_METHODS.assetsCreateUrl]({
+      resource: { _tag: "project-favicon", cwd: root, projectId: ProjectId.make("missing") },
+    }).pipe(Effect.flip);
+    assert.equal(missing._tag, "AssetWorkspaceContextNotFoundError");
+    const ambiguous = yield* client[WS_METHODS.assetsCreateUrl]({
+      resource: { _tag: "project-favicon", cwd: root },
+    }).pipe(Effect.flip);
+    assert.equal(ambiguous._tag, "AssetWorkspaceContextResolutionError");
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+  ),
+);
+
 it.live.each([
   { subject: "desktop-bootstrap", extensions: "", framed: false },
   { subject: "desktop-bootstrap", extensions: "", framed: true },

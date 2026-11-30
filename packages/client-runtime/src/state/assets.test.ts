@@ -4,6 +4,7 @@ import {
   type AssetResource,
   AssetWorkspaceAssetNotFoundError,
   EnvironmentId,
+  ProjectId,
   ThreadId,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -34,6 +35,30 @@ import {
 } from "./assets.ts";
 
 describe("project favicon URL cache", () => {
+  it("keeps projects sharing a workspace in separate URL queries", () => {
+    const resources: Array<AssetResource> = [];
+    const favicon = createProjectFaviconUrlAtomFamily({
+      createUrl: ({ input }) => {
+        resources.push(input.resource);
+        return Atom.make(AsyncResult.success({ relativeUrl: "/icon.svg", expiresAt: 0 }));
+      },
+      preparedConnection: () => Atom.make(Option.some({ httpBaseUrl: "https://remote.test" })),
+    });
+    const registry = AtomRegistry.make();
+    const target = { environmentId: EnvironmentId.make("remote"), cwd: "/workspace" };
+    try {
+      for (const id of ["first", "second"]) {
+        registry.get(favicon({ ...target, projectId: ProjectId.make(id) }));
+      }
+      expect(resources).toEqual([
+        { _tag: "project-favicon", cwd: target.cwd, projectId: "first" },
+        { _tag: "project-favicon", cwd: target.cwd, projectId: "second" },
+      ]);
+    } finally {
+      registry.dispose();
+    }
+  });
+
   it("does not reuse another environment, workspace, or selected icon's cached URL", () => {
     const registry = AtomRegistry.make();
     const result = Atom.make<AsyncResult.AsyncResult<AssetCreateUrlResult, unknown>>(

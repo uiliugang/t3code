@@ -572,6 +572,7 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
           <View className="justify-center" style={{ height: titleLineHeight }}>
             <ProjectFavicon
               environmentId={pendingTask.environmentId}
+              projectId={props.project.id}
               faviconPath={props.project.faviconPath}
               projectIcon={props.project.projectIcon}
               size={projectIconSize}
@@ -1432,6 +1433,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           <View className="justify-center" style={{ height: titleLineHeight }}>
             <ProjectFavicon
               environmentId={thread.environmentId}
+              projectId={props.project.id}
               faviconPath={props.project.faviconPath}
               projectIcon={props.project.projectIcon}
               size={projectIconSize}
@@ -1744,6 +1746,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             <View className="opacity-40">
               <ProjectFavicon
                 environmentId={thread.environmentId}
+                projectId={props.project.id}
                 faviconPath={props.project.faviconPath}
                 projectIcon={props.project.projectIcon}
                 size={projectIconSize}

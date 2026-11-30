@@ -136,6 +136,7 @@ const threadProjectChipIconAtom = Atom.family((key: string) => {
           ? get(
               projectFaviconUrlAtom({
                 environmentId: ref.environmentId,
+                projectId: project.id,
                 cwd: project.workspaceRoot,
                 faviconPath: project.faviconPath,
               }),

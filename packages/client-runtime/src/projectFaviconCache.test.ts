@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 
 import {
   createProjectFaviconCache,
@@ -47,6 +47,22 @@ function fixture() {
 }
 
 describe("persistent project favicon cache", () => {
+  it("isolates projects sharing a workspace after rehydration", async () => {
+    const { cache, load, storage } = fixture();
+    const first = { ...target, projectId: ProjectId.make("first") };
+    const second = { ...target, projectId: ProjectId.make("second") };
+    await cache.resolve(first, url, signal());
+    expect(cache.peek(second)).toBeNull();
+    load.mockResolvedValueOnce(replacement);
+    await cache.resolve(second, url, signal());
+    await cache.flush();
+    const restored = createProjectFaviconCache({ storage, load });
+    await restored.hydrate();
+    expect(restored.peek(first)).toBe(image);
+    expect(restored.peek(second)).toBe(replacement);
+    expect(restored.peek(target)).toBeNull();
+  });
+
   it("isolates environments, workspaces, and icon selections", async () => {
     const { cache } = fixture();
     await cache.resolve(target, url, signal());
