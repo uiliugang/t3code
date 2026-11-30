@@ -20,6 +20,7 @@ import {
   followLinkedThread,
   keepLinkedThreadView,
   LINKED_THREAD_RETRY_MS,
+  linkedThreadFailure,
   type LinkedThreadView,
 } from "./linkedThread.ts";
 import { v2MessageRow, v2Now, v2Projection } from "./state/orchestrationV2TestFixtures.ts";
@@ -373,6 +374,17 @@ describe("connectLinkedEnvironment", () => {
       type: "manual",
       label: "VM",
       host: lan,
+    });
+  });
+});
+
+describe("linkedThreadFailure", () => {
+  it("points disabled linked-environment failures to Settings → Connections", () => {
+    expect(linkedThreadFailure(failure("disabled"), { via: "Desk", label: "VM" })).toEqual({
+      title: "Linked environments is off on Desk",
+      detail:
+        "Turn it on in Desk's Settings → Connections to read threads on the machines it links to.",
+      retryable: false,
     });
   });
 });

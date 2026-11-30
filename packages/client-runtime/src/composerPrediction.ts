@@ -23,6 +23,7 @@ export function resolveComposerPredictionSource(input: {
 
 export type ComposerPredictionTarget = ThreadPredictionInput & {
   readonly environmentId: EnvironmentId;
+  readonly preferenceSource?: PromptSuggestionPreference["source"] | undefined;
 };
 
 export function composerPredictionKey(target: ComposerPredictionTarget) {
@@ -31,6 +32,7 @@ export function composerPredictionKey(target: ComposerPredictionTarget) {
     target.threadId,
     target.sourceRunId,
     target.suggestionFallback?.legacyModelEnabled,
+    target.preferenceSource,
   ]);
 }
 

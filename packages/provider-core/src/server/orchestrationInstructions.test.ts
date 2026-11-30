@@ -104,4 +104,12 @@ describe("T3 device instructions", () => {
     assert.include(withProxy, "tool_call({ name, arguments })");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
   });
+
+  it("points unlinked environment guidance to Settings → Connections → Linked environments", () => {
+    assert.include(
+      T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+      "Settings → Connections → Linked environments",
+    );
+    assert.notInclude(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "Settings → Labs → Linked environments");
+  });
 });

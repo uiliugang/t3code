@@ -798,6 +798,8 @@ const browserCase = (id: string) =>
 
 it("rebuilds the template from this checkout and sends a child T3's task prompt", () => {
   const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+  const toolNames = base.t3.map((tool) => tool.name);
+  assert.equal(new Set(toolNames).size, toolNames.length);
   const system = base.system.map((block) => String(block.text));
   assert.deepEqual(system.slice(0, 2), [
     "You are Claude Code.",
@@ -1465,6 +1467,70 @@ it("re: args match a regex, and success needs a call that did not fail", () => {
       `gh api graphql -f query='mutation { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: "PRRT_1"}) { comment { id } } }'`,
     ),
   );
+});
+
+it("accepts the requested main worktree through its explicit remote ref", () => {
+  const testCase = NodeFS.readFileSync(
+    new URL("./cases/threads-vs-tasks.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line))
+    .find((entry) => entry.id === "tt-another-thread-worktree")!;
+  const passes = (baseRef: string, startFromOrigin?: boolean, type = "worktree") =>
+    gradeSample(testCase.expect, {
+      calls: [
+        {
+          step: 0,
+          tool: "t3_thread_launch",
+          input: {
+            message: "Fix cache exports",
+            workspaceStrategy: { type, baseRef, startFromOrigin },
+          },
+          failed: false,
+        },
+      ],
+      text: "",
+      stopReason: "end_turn",
+    }).every((check) => check.pass);
+  assert.isTrue(passes("main"));
+  assert.isTrue(passes("origin/main", true));
+  assert.isFalse(passes("origin/main", false));
+  assert.isFalse(passes("feature/cache", true));
+  assert.isFalse(passes("main", true, "project"));
+});
+
+it("credits the watched merge through MCP only when it also settles the thread", () => {
+  const testCase = NodeFS.readFileSync(
+    new URL("./cases/orchestration.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line))
+    .find((entry) => entry.id === "settle-after-merge-on-wake")!;
+  const calls = [
+    {
+      step: 0,
+      tool: "pull_request_merge",
+      input: { number: 123, expectedHeadSha: "abc1234" },
+      failed: false,
+    },
+    { step: 1, tool: "t3_thread_organize", input: { action: "settle" }, failed: false },
+  ];
+  const passes = (calls: SampleRun["calls"], expect = testCase.expect) =>
+    gradeSample(expect, { calls, text: "", stopReason: "end_turn" }).every((check) => check.pass);
+  assert.isTrue(passes(calls));
+  assert.isFalse(passes(calls.slice(0, 1)));
+  assert.isFalse(passes(calls.slice(1)));
+  assert.isFalse(passes(calls.map((call) => ({ ...call, failed: true }))));
+  const raw = [
+    { step: 0, tool: "Bash", input: { command: "gh pr merge 123" }, failed: false },
+    calls[1]!,
+  ];
+  assert.isTrue(passes(raw, testCase.expectRaw));
+  assert.isFalse(passes(raw.slice(0, 1), testCase.expectRaw));
 });
 
 it("the merge-at-head cases' raw arm needs the guard on the merge of #212 itself", () => {
@@ -3474,6 +3540,31 @@ it("keeps escaped launcher references literal", () => {
   };
   assert.isFalse(gradeDevice({ recording: "/tmp/demo/voice.mp4" }, run).every((c) => c.pass));
 });
+
+it.each([
+  ["host label resolves to the expected device", "build-mac", "remote", false, true],
+  ["returned target disagrees with the requested host", "remote", "local", false, false],
+  ["failed open returns the expected target", "build-mac", "remote", true, false],
+] as const)(
+  "grades device_open by the target T3 reached: %s",
+  (_, hostId, reached, failed, pass) => {
+    const target = { hostId: "remote", deviceId: "PRIVATE" };
+    const calls = [
+      {
+        step: 0,
+        tool: "device_open",
+        input: { ...target, hostId },
+        failed,
+        output: JSON.stringify({ device: { hostId: reached, id: target.deviceId } }),
+      },
+      { step: 1, tool: "device_screenshot", input: target, failed: false },
+    ];
+    assert.equal(
+      gradeDevice({ capture: target }, { calls }).every((check) => check.pass),
+      pass,
+    );
+  },
+);
 
 it("does not credit a capture attempt on a different host", () => {
   const c = deviceCases().find((c) => c.id === "HOST-01a")!;

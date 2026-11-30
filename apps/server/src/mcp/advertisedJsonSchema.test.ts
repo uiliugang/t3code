@@ -7,6 +7,7 @@ import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
+import { IssuesToolkit } from "./toolkits/issues/tools.ts";
 
 it("drops JSON noise, merges tagged unions, and keeps null where it is required", () => {
   const Every = Schema.Struct({ ms: Schema.Int });
@@ -81,6 +82,12 @@ const optionObjectMap = {
   type: "object",
   additionalProperties: { anyOf: [{ type: "string" }, { type: "boolean" }] },
 };
+
+it("preserves issue scope guidance through the trimming codec", () => {
+  expect(advertisedOptions(IssuesToolkit.tools.create_issue, ["scope"])).toMatchObject({
+    allOf: [{ description: expect.stringContaining("OPS") }],
+  });
+});
 
 it("advertises target.options and modelSelection.options as an object map, not an array-or-object union", () => {
   const delegate = advertisedOptions(OrchestratorToolkit.tools.delegate_task, [

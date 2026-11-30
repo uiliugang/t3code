@@ -356,7 +356,7 @@ Sharing & access** on the host, or on a headless host with `t3 auth session list
 again on its next connect.
 
 For Antigravity's Google callback on a remote host, see
-[remote sign-in](./providers-antigravity.md#sign-in-from-a-remote-device).
+[remote sign-in](./providers-antigravity.md#set-up-antigravity).
 
 ## Browser on a remote environment
 

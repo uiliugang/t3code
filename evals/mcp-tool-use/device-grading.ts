@@ -969,7 +969,11 @@ export function gradeDevice(expect: typeof DeviceExpect.Type | undefined, run: D
     let opened = false,
       captured = false;
     for (const [index, call] of run.calls.entries()) {
-      if (call.tool === "device_open" && call.failed === false && matches(inputTarget(call)))
+      if (
+        call.tool === "device_open" &&
+        call.failed === false &&
+        matches(resultTarget(call) ?? inputTarget(call))
+      )
         opened = true;
       const appReady = !target.app || (call.failed === false && appSessions.size > 0);
       if (

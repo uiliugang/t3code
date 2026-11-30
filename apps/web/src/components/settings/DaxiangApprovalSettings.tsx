@@ -44,7 +44,13 @@ const outcomeMessages = {
 
 const openBrowserLogin = { type: "open_browser_login" } as const;
 
-export function DaxiangApprovalSettings({ environmentId }: { environmentId: EnvironmentId }) {
+export function DaxiangApprovalSettings({
+  environmentId,
+  disabled = false,
+}: {
+  environmentId: EnvironmentId;
+  disabled?: boolean;
+}) {
   const t = useUiTranslation();
   const canOpenBrowser = useAtomValue(
     serverEnvironment.mutateDaxiangApproval.permissionAtom(environmentId, openBrowserLogin),
@@ -57,10 +63,11 @@ export function DaxiangApprovalSettings({ environmentId }: { environmentId: Envi
     environmentId,
     (settings) => settings.daxiang.approvalMonitor,
   );
-  const allowed = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
-  const canMutate = useAtomValue(
-    serverEnvironment.mutateDaxiangApproval.permissionAtom(environmentId),
-  );
+  const allowed =
+    useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId)) && !disabled;
+  const canMutate =
+    useAtomValue(serverEnvironment.mutateDaxiangApproval.permissionAtom(environmentId)) &&
+    !disabled;
   const update = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const mutate = useAtomCommand(serverEnvironment.mutateDaxiangApproval, { reportFailure: false });
   const query = useEnvironmentQuery(
@@ -171,7 +178,7 @@ export function DaxiangApprovalSettings({ environmentId }: { environmentId: Envi
           <p role="status" className="text-sm">
             {state ? t(statusMessages[state.status]) : t("Loading...")}
           </p>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button
               size="xs"
               variant="outline"
@@ -406,6 +413,7 @@ export function DaxiangApprovalSettings({ environmentId }: { environmentId: Envi
                   <Button
                     size="xs"
                     variant="outline"
+                    disabled={disabled}
                     onClick={() => void readLocalApi()?.shell.openExternal(record.url)}
                   >
                     {t("Open")}
