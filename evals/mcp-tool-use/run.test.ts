@@ -798,6 +798,8 @@ const browserCase = (id: string) =>
 
 it("rebuilds the template from this checkout and sends a child T3's task prompt", () => {
   const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+  const toolNames = base.t3.map((tool) => tool.name);
+  assert.equal(new Set(toolNames).size, toolNames.length);
   const system = base.system.map((block) => String(block.text));
   assert.deepEqual(system.slice(0, 2), [
     "You are Claude Code.",
@@ -3474,6 +3476,31 @@ it("keeps escaped launcher references literal", () => {
   };
   assert.isFalse(gradeDevice({ recording: "/tmp/demo/voice.mp4" }, run).every((c) => c.pass));
 });
+
+it.each([
+  ["host label resolves to the expected device", "build-mac", "remote", false, true],
+  ["returned target disagrees with the requested host", "remote", "local", false, false],
+  ["failed open returns the expected target", "build-mac", "remote", true, false],
+] as const)(
+  "grades device_open by the target T3 reached: %s",
+  (_, hostId, reached, failed, pass) => {
+    const target = { hostId: "remote", deviceId: "PRIVATE" };
+    const calls = [
+      {
+        step: 0,
+        tool: "device_open",
+        input: { ...target, hostId },
+        failed,
+        output: JSON.stringify({ device: { hostId: reached, id: target.deviceId } }),
+      },
+      { step: 1, tool: "device_screenshot", input: target, failed: false },
+    ];
+    assert.equal(
+      gradeDevice({ capture: target }, { calls }).every((check) => check.pass),
+      pass,
+    );
+  },
+);
 
 it("does not credit a capture attempt on a different host", () => {
   const c = deviceCases().find((c) => c.id === "HOST-01a")!;
