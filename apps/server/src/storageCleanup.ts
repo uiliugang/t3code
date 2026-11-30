@@ -3192,9 +3192,11 @@ const make = Effect.gen(function* () {
     }: {
       completion?: Deferred.Deferred<StorageCleanupReport, ServerSettingsError>;
       merge?: MergedBase;
-    }) =>
-      (completion === undefined ? Ref.set(automaticSweepQueued, false) : Effect.void).pipe(
-        Effect.andThen(merge === undefined ? Effect.void : synchronizeMergedBase(merge)),
+    }) => {
+      if (merge !== undefined) {
+        return synchronizeMergedBase(merge).pipe(Effect.andThen(requestSweep));
+      }
+      return (completion === undefined ? Ref.set(automaticSweepQueued, false) : Effect.void).pipe(
         Effect.andThen(sweep(completion === undefined ? "automatic" : "manual")),
         Effect.exit,
         Effect.flatMap((exit) =>
@@ -3207,9 +3209,10 @@ const make = Effect.gen(function* () {
               )
             : Deferred.done(completion, exit).pipe(Effect.asVoid),
         ),
-      ),
+      );
+    },
   );
-  const requestSweep = Ref.getAndSet(automaticSweepQueued, true).pipe(
+  const requestSweep: Effect.Effect<void> = Ref.getAndSet(automaticSweepQueued, true).pipe(
     Effect.flatMap((queued) => (queued ? Effect.void : worker.enqueue({}))),
   );
   const runNow = Effect.gen(function* () {

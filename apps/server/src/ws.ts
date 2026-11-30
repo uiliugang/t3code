@@ -173,6 +173,7 @@ import {
 } from "./orchestration-v2/ShellStream.ts";
 import {
   ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
+  ProjectionStoreThreadNotFoundError,
   ProjectionStoreV2,
 } from "./orchestration-v2/ProjectionStore.ts";
 import {
@@ -342,6 +343,7 @@ import { requestUrl } from "./requestUrl.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
 const isProviderUploadFeedbackError = Schema.is(ProviderUploadFeedbackError);
+const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
 
 const resolveDiscoveryForConfig = <A, E, R>(
   discovery: Effect.Effect<A, E, R>,
@@ -3427,12 +3429,14 @@ export const layerWsRpc = (
             const thread = yield* threadManagement
               .getThreadRecords(input.resource.threadId, [])
               .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new AssetWorkspaceContextResolutionError({
-                      resource: input.resource,
-                      cause,
-                    }),
+                Effect.mapError((cause) =>
+                  cause._tag === "OrchestratorProjectionError" &&
+                  isProjectionStoreThreadNotFoundError(cause.cause)
+                    ? new AssetWorkspaceContextNotFoundError({ resource: input.resource })
+                    : new AssetWorkspaceContextResolutionError({
+                        resource: input.resource,
+                        cause,
+                      }),
                 ),
               );
             const project = yield* projectService.getById(thread.thread.projectId).pipe(

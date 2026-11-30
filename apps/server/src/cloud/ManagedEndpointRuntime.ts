@@ -142,6 +142,7 @@ const ConnectorConfigBody = Schema.Struct({
 // immediately. Keep that evidence across registrations and connector restarts.
 const QUIC_STALLS_BEFORE_HTTP2 = 30;
 const QUIC_STALL_WINDOW_MS = 5 * 60_000;
+const QUIC_WARNING_INTERVAL_MS = 30_000;
 // Retry QUIC on a later startup after transient failures or network changes; reuse never renews this hint.
 const HTTP2_FALLBACK_TTL_MS = 24 * 60 * 60_000;
 const HTTP2_FALLBACK_STATE = "cloud-endpoint-http2-fallback";
@@ -642,6 +643,19 @@ export const make = Effect.gen(function* () {
 
   const observeConnectorOutput = (connector: ActiveConnector) => {
     let rejectedRegistrations = 0;
+    let lastQuicWarningAt: number | undefined;
+    let repeatedQuicTimeouts = 0;
+    const flushQuicWarnings = Effect.suspend(() => {
+      if (repeatedQuicTimeouts === 0) return Effect.void;
+      const occurrences = repeatedQuicTimeouts;
+      repeatedQuicTimeouts = 0;
+      return Effect.logWarning("Relay client repeated QUIC timeouts", {
+        pid: Number(connector.child.pid),
+        tunnelId: connector.config.tunnelId,
+        tunnelName: connector.config.tunnelName,
+        occurrences,
+      });
+    });
 
     return connector.child.all.pipe(
       Stream.decodeText(),
@@ -691,11 +705,21 @@ export const make = Effect.gen(function* () {
             return Effect.logInfo("Relay client tunnel connection unregistered", attributes);
           case "warning":
             if (/\btimeout: no recent network activity\b/u.test(line)) {
-              return noteQuicStall(connector).pipe(
-                Effect.andThen(
-                  Effect.logWarning("Relay client reported a transport warning", attributes),
-                ),
-              );
+              return Effect.gen(function* () {
+                const now = Number(yield* Clock.monotonicTimeNanos) / 1_000_000;
+                if (lastQuicWarningAt === undefined) {
+                  lastQuicWarningAt = now;
+                  yield* Effect.logWarning("Relay client reported a transport warning", attributes);
+                } else {
+                  repeatedQuicTimeouts++;
+                  if (now - lastQuicWarningAt >= QUIC_WARNING_INTERVAL_MS) {
+                    lastQuicWarningAt = now;
+                    yield* flushQuicWarnings;
+                  }
+                }
+                // Every timeout still counts toward transport recovery, including suppressed logs.
+                yield* noteQuicStall(connector);
+              });
             }
             if (isRejectedRelayClientTunnelOutput(line)) {
               rejectedRegistrations += 1;
@@ -729,6 +753,7 @@ export const make = Effect.gen(function* () {
           tunnelName: connector.config.tunnelName,
         }),
       ),
+      Effect.ensuring(flushQuicWarnings),
     );
   };
 

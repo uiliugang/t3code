@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Deferred from "effect/Deferred";
@@ -35,6 +36,9 @@ const cacheCodec = Schema.fromJsonString(
 );
 const encodeCache = Schema.encodeSync(cacheCodec);
 const decodeCache = Schema.decodeUnknownEffect(cacheCodec);
+const isCommandTimeout = Schema.is(
+  DesktopShellEnvironment.DesktopShellEnvironmentCommandTimeoutError,
+);
 
 function envOutput(values: Readonly<Record<string, string>>): string {
   return Object.entries(values)
@@ -956,50 +960,77 @@ describe("DesktopShellEnvironment", () => {
     }),
   );
 
-  it.effect("recovers the login-shell PATH when the first probe outlasts the timeout", () =>
-    Effect.gen(function* () {
-      const env: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: "/usr/bin:/bin:/usr/sbin:/sbin" };
-      const output = envOutput({ PATH: "/opt/homebrew/bin:/usr/bin" });
-      let shellProbes = 0;
-      yield* runShellEnvironment({
-        env,
-        platform: "darwin",
-        handler: () => "",
-        processSpawner: ChildProcessSpawner.make((command) => {
-          if (command._tag !== "StandardCommand" || command.command !== "/bin/zsh") {
-            return Effect.succeed(makeProcess(""));
-          }
-          shellProbes += 1;
-          if (shellProbes > 1) return Effect.succeed(makeProcess(output));
-          // A cold start: the first login shell answers, but only after 7s.
-          const slow = Effect.sleep("7 seconds");
-          const stdout = Stream.fromEffect(slow.pipe(Effect.as(textEncoder.encode(output))));
-          return Effect.succeed(
-            ChildProcessSpawner.makeHandle({
-              pid: ChildProcessSpawner.ProcessId(125),
-              stdout,
-              stderr: Stream.empty,
-              all: stdout,
-              exitCode: slow.pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
-              isRunning: Effect.succeed(true),
-              kill: () => Effect.void,
-              stdin: Sink.drain,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-              unref: Effect.succeed(Effect.void),
-            }),
-          );
-        }),
-        use: (service) =>
-          Effect.gen(function* () {
-            yield* service.installIntoProcess;
-            yield* TestClock.adjust("10 minutes");
-            return true;
+  it.effect.each([1, 8])(
+    "recovers the login-shell PATH with a delayed timeout observation (x%s)",
+    (elapsedScale) =>
+      Effect.gen(function* () {
+        const clock = yield* Clock.Clock;
+        const env: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: "/usr/bin:/bin:/usr/sbin:/sbin" };
+        const output = envOutput({ PATH: "/opt/homebrew/bin:/usr/bin" });
+        let shellProbes = 0;
+        const timeouts: DesktopShellEnvironment.DesktopShellEnvironmentCommandTimeoutError[] = [];
+        yield* runShellEnvironment({
+          env,
+          platform: "darwin",
+          handler: () => "",
+          processSpawner: ChildProcessSpawner.make((command) => {
+            if (command._tag !== "StandardCommand" || command.command !== "/bin/zsh") {
+              return Effect.succeed(makeProcess(""));
+            }
+            shellProbes += 1;
+            if (shellProbes > 1) return Effect.succeed(makeProcess(output));
+            // A cold start: the first login shell answers, but only after 7s.
+            const slow = Effect.sleep("7 seconds");
+            const stdout = Stream.fromEffect(slow.pipe(Effect.as(textEncoder.encode(output))));
+            return Effect.succeed(
+              ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(125),
+                stdout,
+                stderr: Stream.empty,
+                all: stdout,
+                exitCode: slow.pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+                isRunning: Effect.succeed(true),
+                kill: () => Effect.void,
+                stdin: Sink.drain,
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+                unref: Effect.succeed(Effect.void),
+              }),
+            );
           }),
-      }).pipe(Effect.provide(Logger.layer([])));
+          use: (service) =>
+            Effect.gen(function* () {
+              yield* service.installIntoProcess;
+              yield* TestClock.adjust("10 minutes");
+              return true;
+            }),
+        }).pipe(
+          Effect.provideService(Clock.Clock, {
+            ...clock,
+            // Model a delayed timeout callback without blocking the test's scheduler.
+            monotonicTimeNanos: clock.monotonicTimeNanos.pipe(
+              Effect.map((now) => now * BigInt(elapsedScale)),
+            ),
+          }),
+          Effect.provide(
+            Logger.layer([
+              Logger.make(({ message }) => {
+                if (!Array.isArray(message)) return;
+                for (const entry of message) {
+                  if (isCommandTimeout(entry)) {
+                    timeouts.push(entry);
+                  }
+                }
+              }),
+            ]),
+          ),
+        );
 
-      assert.equal(env.PATH, "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin");
-    }),
+        assert.equal(env.PATH, "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+        assert.lengthOf(timeouts, 1);
+        assert.equal(timeouts[0]!.timeoutMs, 5_000);
+        assert.equal(timeouts[0]!.elapsedMs, 5_000 * elapsedScale);
+      }),
   );
 
   it.effect("prefers login-shell desktop session hints over inherited values on linux", () =>
