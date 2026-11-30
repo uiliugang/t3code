@@ -16,7 +16,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 
 import { expandAssistantCitationsForProvider } from "./assistantCitations.ts";
-import { replaceThreadLinks, threadLinkCandidates } from "./threadLinks.ts";
+import { formatThreadLink, replaceThreadLinks, threadLinkCandidates } from "./threadLinks.ts";
 
 const CONTEXT_PROTOCOL = "t3-context:";
 const COMPOSER_CONTEXT_HREF_PREFIX = `${CONTEXT_PROTOCOL}//v1/`;
@@ -439,8 +439,21 @@ export function describeDraftContext(
       case "file":
       case "image":
         return [];
-      case "response":
-        return [`${record.label}\n${record.citation.text}`];
+      case "response": {
+        const { environmentId, threadId, text } = record.citation;
+        const target = { environmentId, threadId, itemId: record.itemId };
+        const subagents = (record.subagents ?? []).map((agent) =>
+          formatThreadLink(
+            { threadId: agent.threadId, environmentId: agent.environmentId ?? environmentId },
+            agent.title,
+          ),
+        );
+        return [
+          [record.label, text, `t3_thread_read(${JSON.stringify(target)})`, ...subagents].join(
+            "\n",
+          ),
+        ];
+      }
       case "thread":
         return [`${record.title}\n${record.environmentId} / ${record.threadId}`];
       case "environment":

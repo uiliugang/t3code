@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   MessageId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -44,6 +45,40 @@ it("recovers the selected terminal text without requiring the original context r
   expect(
     describeDraftContext(`Check ${formatComposerContextReference(terminal)}`, [terminal]),
   ).toBe("Check Build output\n\nBuild output\nterminal: Build\n7 | Compilation stopped.");
+});
+
+it("keeps the original response location and subagents in a recovered draft", () => {
+  const response = {
+    version: 1,
+    kind: "response",
+    contextId: ctx("response_recover"),
+    label: "Earlier answer",
+    itemId: TurnItemId.make("item-source"),
+    citation: {
+      version: 1,
+      environmentId: EnvironmentId.make("laptop"),
+      threadId: ThreadId.make("thread-source"),
+      messageId: MessageId.make("message-source"),
+      text: "Opening excerpt",
+      start: 0,
+      end: 15,
+      prefix: "",
+      suffix: "",
+    },
+    subagents: [
+      {
+        title: "Review child",
+        threadId: ThreadId.make("thread-review"),
+        environmentId: EnvironmentId.make("review-box"),
+      },
+    ],
+  } satisfies ComposerContextRecord;
+  const recovered = describeDraftContext(formatComposerContextReference(response), [response]);
+  expect(recovered).toContain(
+    't3_thread_read({"environmentId":"laptop","threadId":"thread-source","itemId":"item-source"})',
+  );
+  expect(recovered).toContain("[Review child]");
+  expect(recovered).toContain("review-box/thread-review");
 });
 
 describe("href codec", () => {

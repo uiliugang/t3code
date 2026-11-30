@@ -327,7 +327,7 @@ export function useThreadHandoffBannerItem(
                     />
                   ))}
                 {draft.previewAnnotations.map((annotation) =>
-                  annotation.screenshot ? (
+                  annotation.screenshot?.dataUrl ? (
                     <HandoffDraftAttachment
                       key={annotation.id}
                       name={`${annotation.id}.png`}

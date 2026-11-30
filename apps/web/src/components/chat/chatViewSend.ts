@@ -223,10 +223,11 @@ export async function rewindToMessage(input: {
     const draft = store.getComposerDraft(draftTarget);
     const isRetry = recalled?.messageId === message.id && composerDraftHasUserContent(draft);
     if (
+      !isRetry &&
       (draft?.images.length ?? 0) +
         (draft?.files.length ?? 0) +
-        (isRetry && recalled.attachmentsRestored ? 0 : (message.attachments?.length ?? 0)) >
-      PROVIDER_SEND_TURN_MAX_ATTACHMENTS
+        (message.attachments?.length ?? 0) >
+        PROVIDER_SEND_TURN_MAX_ATTACHMENTS
     ) {
       throw new Error(
         m(msg("Make room for this message's attachments in the composer before rewinding.")),
