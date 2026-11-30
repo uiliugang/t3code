@@ -24,6 +24,7 @@ export function materializeReplayTranscriptRuntimeInstructions(
   const instructions = buildRuntimeInstructions({ harness, model: runtime.model });
   // The notes name the model, so each prompt expects the ones for its session's current model.
   const sessionModels = new Map<unknown, string>();
+  const pendingMuseModels = new Map<unknown, { sessionId: unknown; model: string }>();
   const notesFor = (sessionId: unknown) => {
     const model = sessionModels.get(sessionId) ?? runtime.model;
     return model === runtime.model ? instructions : buildRuntimeInstructions({ harness, model });
@@ -79,6 +80,19 @@ export function materializeReplayTranscriptRuntimeInstructions(
     entries: transcript.entries.map((entry) => {
       if (entry.type === "emit_inbound") {
         const frame = asFrame(entry.frame);
+        if (runtime.driver === "muse") {
+          if (frame?.result === undefined && frame?.error === undefined) return entry;
+          const pending = pendingMuseModels.get(frame?.id);
+          pendingMuseModels.delete(frame?.id);
+          if (frame?.error === undefined) {
+            if (pending !== undefined) sessionModels.set(pending.sessionId, pending.model);
+            const session = isRecord(frame?.result) ? frame.result.session : undefined;
+            if (isRecord(session) && typeof session.modelId === "string") {
+              sessionModels.set(session.sessionId, session.modelId);
+            }
+          }
+          return entry;
+        }
         if (runtime.driver === "cursor") {
           if (
             (frame?.type === "agent.opened" || frame?.type === "run.started") &&
@@ -250,10 +264,23 @@ export function materializeReplayTranscriptRuntimeInstructions(
         openCompactions.clear();
         pendingPrompt = undefined;
         pendingKiroCompact = undefined;
+        pendingMuseModels.clear();
         return entry;
       }
       const params = "params" in frame && isRecord(frame.params) ? frame.params : undefined;
       if (runtime.driver === "muse") {
+        if (
+          "method" in frame &&
+          frame.method === "session/setModel" &&
+          "id" in frame &&
+          isRecord(params?.model) &&
+          typeof params.model.modelId === "string"
+        ) {
+          pendingMuseModels.set(frame.id, {
+            sessionId: params.sessionId,
+            model: params.model.modelId,
+          });
+        }
         if (
           "method" in frame &&
           frame.method === "session/start" &&
@@ -382,6 +409,7 @@ function promptPartText(part: unknown): string | undefined {
 }
 
 type ReplayFrame = {
+  readonly id?: unknown;
   readonly kind?: unknown;
   readonly type?: unknown;
   readonly agentId?: unknown;

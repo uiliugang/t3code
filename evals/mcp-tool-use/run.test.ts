@@ -2103,6 +2103,135 @@ it("replays provider background-wait guidance only for cases that enable it", ()
   assert.notInclude(disabled, T3_CODE_BACKGROUND_WAIT_INSTRUCTIONS);
 });
 
+it.effect("rejects invalid simulated browser input before contacting the simulator", () =>
+  Effect.gen(function* () {
+    const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+    const fixture = browserCase("br-flow-qa-missing-cli");
+    const sample = makeSample(fixture, base);
+    const config = {
+      apiKey: "test",
+      model: "claude-sonnet-5-5",
+      effort: "high",
+      maxSteps: 1,
+      shellModel: "claude-haiku-5-5",
+    } as const;
+    let requests = 0;
+    const http = HttpClient.make((request) =>
+      Effect.sync(() => {
+        requests++;
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json({
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  facts: "test",
+                  output: JSON.stringify({
+                    available: true,
+                    visible: true,
+                    tabId: "tab_1",
+                    url: "http://localhost:3000/",
+                    title: "Acme",
+                    loading: false,
+                  }),
+                }),
+              },
+            ],
+            stop_reason: "end_turn",
+            usage: { input_tokens: 1, output_tokens: 1 },
+          }),
+        );
+      }),
+    );
+    for (const [name, input] of [
+      ["preview_navigate", {}],
+      ["preview_act", { action: "click" }],
+      ["preview_act", { action: "select", locator: "aria-ref=e10" }],
+      ["preview_act", { action: "scroll", deltaY: "100" }],
+    ] as const) {
+      const tool = `mcp__t3-code__${name}`;
+      sample.tools.push({ name: tool });
+      const result = yield* answerToolCall(sample, config, {
+        type: "tool_use",
+        id: name,
+        name: tool,
+        input,
+      }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+      assert.isTrue(result.is_error, name);
+    }
+    assert.equal(requests, 0);
+  }),
+);
+
+it.effect("keeps prior and mocked preview calls in the simulator's ordered history", () =>
+  Effect.gen(function* () {
+    const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+    const fixture = browserCase("br-flow-qa-missing-cli");
+    const opened = {
+      available: true,
+      visible: true,
+      tabId: "prior-tab",
+      url: "http://localhost:3000/prior",
+      title: "Prior page",
+      loading: false,
+    };
+    const priorCalls = [
+      { tool: "Bash", input: { command: "pnpm dev" }, result: "Server started" },
+      { tool: "preview_open", input: { url: opened.url }, result: opened },
+    ];
+    const sample = makeSample(
+      {
+        ...fixture,
+        setup: {
+          ...fixture.setup,
+          priorTurns: [{ role: "assistant", toolCalls: priorCalls }],
+          mocks: { preview_navigate: { ...opened, url: "http://localhost:3000/next" } },
+        },
+      },
+      base,
+    );
+    const tool = "mcp__t3-code__preview_navigate";
+    sample.tools.push({ name: tool });
+    const config = {
+      apiKey: "test",
+      model: "claude-sonnet-5-5",
+      effort: "high",
+      maxSteps: 1,
+      shellModel: "claude-haiku-5-5",
+    } as const;
+    yield* answerToolCall(sample, config, {
+      type: "tool_use",
+      id: "navigate",
+      name: tool,
+      input: { url: "http://localhost:3000/next" },
+    });
+    assert.deepEqual(
+      sample.shell.map((call) => call.tool),
+      ["Bash", "preview_open", "preview_navigate"],
+    );
+    const history = shellRequest(sample, { tool: "preview_snapshot", input: {} }, config.shellModel)
+      .messages[0]!.content[1]!.text!;
+    assert.include(history, "prior-tab");
+    assert.include(history, "http://localhost:3000/next");
+    const staticSample = makeSample(
+      {
+        ...fixture,
+        setup: {
+          ...fixture.setup,
+          world: { ...fixture.setup.world, simulateBrowser: false },
+          priorTurns: [{ role: "assistant", toolCalls: priorCalls }],
+        },
+      },
+      base,
+    );
+    assert.deepEqual(
+      staticSample.shell.map((call) => call.tool),
+      ["Bash"],
+    );
+  }).pipe(Effect.provide(FetchHttpClient.layer)),
+);
+
 const deviceCases = () =>
   NodeFS.readFileSync(new URL("./cases/device-manager.ndjson", import.meta.url), "utf8")
     .trim()

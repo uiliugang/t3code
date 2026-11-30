@@ -30,6 +30,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Record from "effect/Record";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -537,13 +538,26 @@ const PREVIEW_TOOLS = new Set(
     Object.values(toolkit.tools).map((tool: Tool.Any) => tool.name),
   ),
 );
-const previewResultSchemas = new Map(
+const previewSchemas = new Map(
   t3SourceTools
     .filter((tool) => PREVIEW_TOOLS.has(tool.name))
-    .map((tool) => [
-      tool.name,
-      Schema.toCodecJson(tool.successSchema as Schema.Codec<unknown, unknown>),
-    ]),
+    .map((tool) => {
+      const result = Schema.toCodecJson(tool.successSchema as Schema.Codec<unknown, unknown>);
+      return [
+        tool.name,
+        {
+          decodeInput: Schema.decodeUnknownEffect(
+            tool.parametersSchema as Schema.Codec<unknown, unknown>,
+          ),
+          result,
+          decodeResult: Schema.decodeUnknownEffect(result),
+        },
+      ] as const;
+    }),
+);
+const decodePreviewAct = Schema.decodeUnknownEffect(Contracts.PreviewAutomationActInput);
+const decodePreviewActInput = Record.map(Contracts.PreviewAutomationActInputs, (schema) =>
+  Schema.decodeUnknownEffect(schema),
 );
 const decodePreviewError = Schema.decodeUnknownOption(PreviewAutomationError);
 const decodePreviewJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -1045,7 +1059,11 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     Number(match[1]),
   );
   const shell = priorCalls
-    .filter((call) => SHELL_TOOLS.has(call.tool))
+    .filter(
+      (call) =>
+        SHELL_TOOLS.has(call.tool) ||
+        (testCase.setup.world?.simulateBrowser && PREVIEW_TOOLS.has(call.tool)),
+    )
     .map(({ tool, input, result }) => ({ tool, input, output: valueText(result) }));
   return {
     testCase,
@@ -1972,7 +1990,7 @@ export const shellRequest = (sample: Sample, call: Omit<ShellEntry, "output">, m
   const { cwd, platform, date } = base.environment;
   const command = call.tool === "Bash" && isRecord(call.input) ? call.input.command : undefined;
   const mocks = shellMocksFor(sample, typeof command === "string" ? command : undefined);
-  const browserResult = world?.simulateBrowser ? previewResultSchemas.get(call.tool) : undefined;
+  const browserResult = world?.simulateBrowser ? previewSchemas.get(call.tool)?.result : undefined;
   const browserDefinition = t3Tools.find((tool) => tool.name === `${T3_PREFIX}${call.tool}`);
   const machine = [
     `Working directory: ${cwd} on ${platform}, a git checkout of ${world?.remote ?? `github.com/${repo}`}.${date ? ` Today is ${date}.` : ""}`,
@@ -2284,12 +2302,25 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
           environmentId: EVAL_ENVIRONMENT_ID,
         }).message,
       );
+    const schemas = previewSchemas.get(name);
+    if (testCase.setup.world?.simulateBrowser && schemas !== undefined) {
+      const invalid = yield* Effect.gen(function* () {
+        yield* schemas.decodeInput(input);
+        if (name === "preview_act") {
+          const { action } = yield* decodePreviewAct(input);
+          yield* decodePreviewActInput[action](input);
+        }
+      }).pipe(Effect.match({ onSuccess: () => undefined, onFailure: (error) => error.message }));
+      if (invalid !== undefined) return failed(invalid);
+      if (mock !== undefined && mock !== "default") {
+        sample.shell.push({ tool: name, input, output: valueText(mock) });
+      }
+    }
     const previewError = previewFailure(mock);
     if (previewError !== undefined) return failed(previewError.message);
-    const resultSchema = previewResultSchemas.get(name);
     if (
       testCase.setup.world?.simulateBrowser &&
-      resultSchema !== undefined &&
+      schemas !== undefined &&
       (mock === undefined || mock === "default")
     ) {
       const output = yield* simulate(sample, config, { tool: name, input });
@@ -2297,7 +2328,7 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
       if (isRecord(value) && typeof value.$error === "string") return failed(value.$error);
       const error = previewFailure(value);
       if (error !== undefined) return failed(error.message);
-      const result = yield* Schema.decodeUnknownEffect(resultSchema)(value);
+      const result = yield* schemas.decodeResult(value);
       return toolResult(call.id, result);
     }
   }

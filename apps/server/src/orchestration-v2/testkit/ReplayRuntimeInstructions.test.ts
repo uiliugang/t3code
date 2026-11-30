@@ -135,4 +135,86 @@ describe("materializeReplayTranscriptRuntimeInstructions", () => {
       expect(materializeReplayTranscriptRuntimeInstructions(result, runtime)).toEqual(result);
     },
   );
+
+  it.each([
+    { method: "session/setModel", failed: false, expectedModel: "model-b" },
+    { method: "session/setModel", failed: true, expectedModel: "model-a" },
+    { method: "session/resume", failed: false, expectedModel: "model-b" },
+    { method: "session/start", failed: false, expectedModel: "model-b" },
+  ])(
+    "uses Muse's accepted model after $method (failed: $failed)",
+    ({ method, failed, expectedModel }) => {
+      const prompt = {
+        type: "expect_outbound" as const,
+        frame: {
+          method: "turn/start",
+          params: {
+            sessionId: "session-1",
+            input: [{ type: "text", text: "<runtime_info>Recorded notes.</runtime_info>" }],
+          },
+        },
+      };
+      const transcript: ProviderReplayTranscript = {
+        provider: "muse",
+        protocol: "muse.msp-jsonl",
+        version: "1",
+        scenario: "model-lifecycle",
+        entries: [
+          {
+            type: "expect_outbound",
+            frame: {
+              method: "session/start",
+              params: { sessionId: "session-1", modelId: "model-a" },
+            },
+          },
+          {
+            type: "expect_outbound",
+            frame: {
+              id: 2,
+              method,
+              params: { sessionId: "session-1", model: { modelId: "model-b" } },
+            },
+          },
+          {
+            type: "emit_inbound",
+            frame: { id: 2, method: "approval/request", params: {} },
+          },
+          {
+            type: "emit_inbound",
+            frame: {
+              id: 2,
+              ...(failed
+                ? { error: { code: -1, message: "Rejected" } }
+                : {
+                    result:
+                      method === "session/setModel"
+                        ? {}
+                        : { session: { sessionId: "session-1", modelId: "model-b" } },
+                  }),
+            },
+          },
+          prompt,
+        ],
+      };
+      const result = materializeReplayTranscriptRuntimeInstructions(transcript, {
+        driver: ProviderDriverKind.make("muse"),
+        model: "model-a",
+      });
+      expect(result.entries.at(-1)).toEqual({
+        ...prompt,
+        frame: {
+          ...prompt.frame,
+          params: {
+            ...prompt.frame.params,
+            input: [
+              {
+                type: "text",
+                text: buildRuntimeInstructions({ harness: "Muse Code", model: expectedModel }),
+              },
+            ],
+          },
+        },
+      });
+    },
+  );
 });
