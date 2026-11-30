@@ -69,33 +69,36 @@ function HandoffDraftAttachment({
   );
   if (!file && !dataUrl && !upload) return <div>{name}</div>;
   const download = async () => {
-    let local: string | undefined;
-    try {
-      let contents: Blob | null | undefined = file;
-      if (!contents && !dataUrl) {
-        const remote = await resolve();
-        if (remote) {
-          const response = await fetch(remote);
-          if (response.ok) contents = await response.blob();
-        }
+    let contents: Blob | null | undefined = file;
+    if (!contents && !dataUrl) {
+      const remote = await resolve();
+      if (remote) {
+        const response = await fetch(remote);
+        if (response.ok) contents = await response.blob();
       }
-      if (contents) local = URL.createObjectURL(contents);
-      const url = local ?? dataUrl ?? null;
-      if (url === null)
-        throw new Error(gt("This attachment is no longer available. Attach the file again."));
-      await savePreviewDownload(url, name);
-    } catch (error) {
-      toastManager.add({
-        type: "error",
-        title: error instanceof Error ? error.message : gt("An error occurred."),
-      });
-    } finally {
-      const released = local;
-      if (released) setTimeout(() => URL.revokeObjectURL(released), 1_000);
     }
+    const local = contents ? URL.createObjectURL(contents) : null;
+    const url = local ?? dataUrl ?? null;
+    if (url === null)
+      throw new Error(gt("This attachment is no longer available. Attach the file again."));
+    await savePreviewDownload(url, name).finally(() => {
+      if (local !== null) setTimeout(() => URL.revokeObjectURL(local), 1_000);
+    });
   };
   return (
-    <Button variant="ghost" size="xs" title={name} onClick={() => void download()}>
+    <Button
+      variant="ghost"
+      size="xs"
+      title={name}
+      onClick={() => {
+        void download().catch((error: unknown) => {
+          toastManager.add({
+            type: "error",
+            title: error instanceof Error ? error.message : gt("An error occurred."),
+          });
+        });
+      }}
+    >
       <DownloadIcon />
       <span className="truncate">{name}</span>
     </Button>

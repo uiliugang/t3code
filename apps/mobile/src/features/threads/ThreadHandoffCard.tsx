@@ -51,37 +51,24 @@ function HandoffDraftContent({
   const gt = useGT();
   const [sharing, setSharing] = useState<string | null>(null);
   const share = async (attachment: DraftComposerAttachment) => {
-    setSharing(attachment.id);
-    try {
-      const signal = new AbortController().signal;
-      if (isFileBackedComposerAttachment(attachment)) {
-        const file = await loadLocalAttachmentPreview(attachment, signal);
-        try {
-          if (file) await file.share(signal);
-        } finally {
-          file?.dispose();
-        }
-      } else {
-        const inline = composerAttachmentInlineUri(attachment);
-        const encoded = inline?.split(",", 2)[1];
-        if (
-          !encoded ||
-          !(await shareGeneratedAttachment({
-            bytes: Result.getOrThrow(Encoding.decode(encoded)),
-            attachment,
-            signal,
-          }))
-        ) {
-          throw new Error(gt("This attachment is no longer available. Attach the file again."));
-        }
-      }
-    } catch (error) {
-      Dialog.alert(
-        gt("An error occurred."),
-        error instanceof Error ? error.message : gt("Try again."),
-      );
-    } finally {
-      setSharing(null);
+    const signal = new AbortController().signal;
+    if (isFileBackedComposerAttachment(attachment)) {
+      const file = await loadLocalAttachmentPreview(attachment, signal);
+      if (file) await file.share(signal).finally(() => file.dispose());
+      return;
+    }
+
+    const inline = composerAttachmentInlineUri(attachment);
+    const encoded = inline?.split(",", 2)[1];
+    if (
+      !encoded ||
+      !(await shareGeneratedAttachment({
+        bytes: Result.getOrThrow(Encoding.decode(encoded)),
+        attachment,
+        signal,
+      }))
+    ) {
+      throw new Error(gt("This attachment is no longer available. Attach the file again."));
     }
   };
   return (
@@ -99,7 +86,17 @@ function HandoffDraftContent({
           icon="square.and.arrow.up"
           loading={sharing === attachment.id}
           disabled={sharing !== null}
-          onPress={() => void share(attachment)}
+          onPress={() => {
+            setSharing(attachment.id);
+            void share(attachment)
+              .catch((error: unknown) => {
+                Dialog.alert(
+                  gt("An error occurred."),
+                  error instanceof Error ? error.message : gt("Try again."),
+                );
+              })
+              .finally(() => setSharing(null));
+          }}
         />
       ))}
     </View>
