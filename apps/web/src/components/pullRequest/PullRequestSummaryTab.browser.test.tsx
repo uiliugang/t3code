@@ -368,6 +368,33 @@ it("switches the summary language without translating MIS or discarding an edite
   await expect.element(screen.getByText(value.body, { exact: true })).toBeVisible();
 });
 
+it.each(["meituan", "github", "gitlab"])(
+  "renders reviewer MIS only for Meituan and avatars for other providers: %s",
+  async (provider) => {
+    using _settings = setup();
+    await using screen = await render({
+      ...detail,
+      provider: SourceControlProviderKind.make(provider),
+      reviewers: [{ login: "reviewer-mis", name: "Reviewer", avatarUrl: null }],
+    });
+    const login = screen.getByText("reviewer-mis", { exact: true });
+    if (provider === "meituan") {
+      await expect
+        .element(screen.getByRole("button", { name: "Send PR link to reviewer-mis" }))
+        .toBeVisible();
+      await expect.element(login).not.toHaveClass("sr-only");
+    } else {
+      await expect.element(login).toHaveClass("sr-only");
+      await expect
+        .element(screen.getByRole("button", { name: "Send PR link to reviewer-mis" }))
+        .not.toBeInTheDocument();
+      const avatar = screen.container.querySelector("[aria-hidden].rounded-full");
+      expect(avatar).not.toBeNull();
+      expect(avatar?.textContent).toBe("R");
+    }
+  },
+);
+
 it("selects reviewer MIS to send the PR link and clears the selection after delivery", async () => {
   using _settings = setup();
   state.update.mockResolvedValue({
