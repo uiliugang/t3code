@@ -3486,6 +3486,7 @@
   "7031b06fd2df3b6c": "The previous request may already be running. Check its thread first. Allow another send that could create a duplicate thread?",
   "d226ee7c6afacac0": "Wait for attachments to finish preparing before rewinding.",
   "164ccef2f6f8f0e0": "Make room for this message's attachments in the composer before rewinding.",
+  "38fcc5a264b8943b": "The draft changed while restoring attachments. Try rewinding again.",
   "a1a6c1ef08a738c3": "Some repositories were not rewound",
   "a2bc145cd8bf6c29": "{count, plural, one {{repositories} had no snapshot from before these turns, so it keeps the changes. Check the uncommitted changes there.} other {{repositories} had no snapshot from before these turns, so they keep the changes. Check the uncommitted changes there.}}",
   "52d1d17102318779": "Failed to revert thread state.",
@@ -5328,6 +5329,7 @@
   "3ba4cf953dd20f22": "failed",
   "7cbc2b7e149feb13": "Could not apply the dumbo-web card enhancement. Listening with the original CLI.",
   "7e404b0b69255767": "Enhanced dumbo-web card support",
+  "1b150bc25fe1cc12": "MCM approval delay (seconds)",
   "7c69632586fc531f": "Connect an environment to manage agent profiles.",
   "7953ecc4a1262001": "Update {environment} to manage agent profiles.",
   "d309997d9c032db2": "Agent profiles",
@@ -8195,6 +8197,5 @@
   "27d76249d09eb69f": "Review guide ready",
   "faa3bb26abb39c93": "Review guide failed",
   "b7df38b7d8792d78": "Open guide",
-  "9e91e9a77b664e4e": "Could not start a review guide",
-  "1b150bc25fe1cc12": "MCM approval delay (seconds)"
+  "9e91e9a77b664e4e": "Could not start a review guide"
 }

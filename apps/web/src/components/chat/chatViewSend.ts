@@ -1,5 +1,6 @@
 import {
   CommandId,
+  ComposerContextId,
   type MessageId,
   type EnvironmentId,
   type ModelSelection,
@@ -181,6 +182,7 @@ const recalledRewinds = new Map<
     messageId: MessageId;
     attachmentsRestored: boolean;
     attachmentIds: ReadonlyMap<string, string>;
+    hasAttachmentChips: boolean;
   }
 >();
 
@@ -221,7 +223,9 @@ export async function rewindToMessage(input: {
     const rewindKey = typeof draftTarget === "string" ? draftTarget : scopedThreadKey(draftTarget);
     const recalled = recalledRewinds.get(rewindKey);
     const draft = store.getComposerDraft(draftTarget);
-    const isRetry = recalled?.messageId === message.id && composerDraftHasUserContent(draft);
+    const isRetry =
+      recalled?.messageId === message.id &&
+      (recalled.hasAttachmentChips || composerDraftHasUserContent(draft));
     if (
       !isRetry &&
       (draft?.images.length ?? 0) +
@@ -273,6 +277,9 @@ export async function rewindToMessage(input: {
         messageId: message.id,
         attachmentsRestored: false,
         attachmentIds,
+        hasAttachmentChips: collectInlineContextIds(message.text).some((id) =>
+          attachmentChips.has(ComposerContextId.make(id)),
+        ),
       });
       input.onPromptRestored?.(nextPrompt);
     }
@@ -298,10 +305,11 @@ export async function rewindToMessage(input: {
         );
       });
     };
-    const requested =
-      isRetry && recalled.attachmentsRestored
-        ? []
-        : retainedAt(store.getComposerDraft(draftTarget)?.prompt ?? "", message.attachments ?? []);
+    const restored = isRetry && recalled.attachmentsRestored;
+    const originalAttachments = message.attachments ?? [];
+    const requested = restored
+      ? []
+      : retainedAt(store.getComposerDraft(draftTarget)?.prompt ?? "", originalAttachments);
     const files =
       requested.length === 0
         ? []
@@ -312,7 +320,15 @@ export async function rewindToMessage(input: {
             createAssetUrl: input.createAssetUrl,
           });
     const currentDraft = store.getComposerDraft(draftTarget);
-    const retained = new Set(retainedAt(currentDraft?.prompt ?? "", requested));
+    const retained = new Set(
+      restored ? [] : retainedAt(currentDraft?.prompt ?? "", originalAttachments),
+    );
+    const requestedAttachments = new Set(requested);
+    if ([...retained].some((attachment) => !requestedAttachments.has(attachment))) {
+      throw new Error(
+        m(msg("The draft changed while restoring attachments. Try rewinding again.")),
+      );
+    }
     const retainedFiles = requested.flatMap((original, index) =>
       retained.has(original) ? [{ original, file: files[index]! }] : [],
     );
