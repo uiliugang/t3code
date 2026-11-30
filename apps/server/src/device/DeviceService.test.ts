@@ -1717,7 +1717,95 @@ describe("local simulator lifecycle", () => {
         const state = yield* service.state;
         expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(1);
         expect(state.sessions).toEqual([]);
-        expect(state.devices.find((device) => device.id === session.deviceId)?.booted).toBe(false);
+        expect(state.devices.find((device) => device.id === session.deviceId)).toBeUndefined();
+        expect(state.devices.find((device) => device.id === "Pixel_API_35")?.booted).toBe(false);
+      }),
+  );
+
+  it.effect(
+    "refreshes idle timers on local device interactions and clears them while idle shutdown is disabled",
+    () =>
+      Effect.gen(function* () {
+        const { service, settings, requests } = yield* fixture();
+        yield* service.configure({ enabled: true });
+        const threadId = ThreadId.make("idle-activity");
+        const session = yield* service.open({
+          threadId,
+          deviceId: "Pixel_API_35",
+          platform: "android",
+        });
+        const sweep = service.cleanupIdleLocalDevices(() => Effect.succeed(false));
+
+        // Active interaction resets the idle clock even when it completes between 1-minute sweeps.
+        yield* TestClock.adjust("8 minutes");
+        yield* service.screenshot({ hostId: session.hostId, deviceId: session.deviceId });
+        yield* TestClock.adjust("8 minutes");
+        yield* sweep;
+        expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(0);
+
+        // Disabling idle shutdown clears the stored timestamp so re-enabling starts a fresh window.
+        yield* Ref.update(settings, (current) => ({ ...current, localDeviceIdleMinutes: 0 }));
+        yield* sweep;
+        yield* TestClock.adjust("30 minutes");
+        yield* sweep;
+        yield* Ref.update(settings, (current) => ({ ...current, localDeviceIdleMinutes: 10 }));
+        yield* sweep;
+        expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(0);
+
+        yield* TestClock.adjust("9 minutes");
+        yield* sweep;
+        expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(0);
+
+        yield* TestClock.adjust("1 minute");
+        yield* sweep;
+        expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(1);
+        const state = yield* service.state;
+        expect(state.devices.find((device) => device.id === session.deviceId)).toBeUndefined();
+        expect(state.devices.find((device) => device.id === "Pixel_API_35")?.booted).toBe(false);
+      }),
+  );
+
+  it.effect(
+    "rechecks running threads before releasing each agent-device session during idle cleanup",
+    () =>
+      Effect.gen(function* () {
+        let peerRunning = false;
+        const { service, requests, closedSessions } = yield* fixture(
+          Effect.void,
+          undefined,
+          false,
+          undefined,
+          false,
+          undefined,
+          {
+            onClose: Effect.sync(() => {
+              peerRunning = true;
+              return "ok" as const;
+            }),
+          },
+        );
+        yield* service.configure({ enabled: true, agentAccessEnabled: true });
+        const first = yield* service.open({
+          threadId: ThreadId.make("idle-agent-1"),
+          deviceId: "Pixel_API_35",
+          platform: "android",
+        });
+        const second = yield* service.open({
+          threadId: ThreadId.make("idle-agent-2"),
+          deviceId: first.deviceId,
+          platform: "android",
+        });
+
+        yield* TestClock.adjust("10 minutes");
+        yield* service.cleanupIdleLocalDevices((id) =>
+          Effect.succeed(peerRunning && id === second.threadId),
+        );
+
+        expect(closedSessions).toHaveLength(1);
+        expect(requests.filter((url) => url.endsWith("/shutdown"))).toHaveLength(0);
+        const state = yield* service.state;
+        expect(state.sessions).toHaveLength(2);
+        expect(state.devices.find((device) => device.id === first.deviceId)?.booted).toBe(true);
       }),
   );
 });

@@ -2574,6 +2574,113 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
+  it.effect(
+    "clears cached authentication failure on explicit refresh and invalidateStatus without waiting 5 minutes",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        yield* runGit(repoDir, ["checkout", "-b", "feature/auth-recover-a"]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "feature/auth-recover-a"]);
+        yield* runGit(repoDir, ["checkout", "main"]);
+        yield* runGit(repoDir, ["checkout", "-b", "feature/auth-recover-b"]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "feature/auth-recover-b"]);
+        yield* runGit(repoDir, ["checkout", "main"]);
+        yield* runGit(repoDir, ["checkout", "-b", "feature/auth-recover-c"]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "feature/auth-recover-c"]);
+        yield* runGit(repoDir, ["checkout", "main"]);
+
+        const authFailureMessage =
+          "Meituan Code is not authenticated. Run code-cli auth login on the server.";
+        const providerScenario: {
+          failWith?: string;
+          prListByHeadSelector: Record<string, ReadonlyArray<FakeChangeRequest>>;
+        } = {
+          failWith: authFailureMessage,
+          prListByHeadSelector: {
+            "feature/auth-recover-a": [
+              {
+                number: 701,
+                title: "Recovered A",
+                url: "https://github.com/pingdotgg/codething-mvp/pull/701",
+                baseRefName: "main",
+                headRefName: "feature/auth-recover-a",
+                state: "open",
+              },
+            ],
+            "feature/auth-recover-b": [
+              {
+                number: 702,
+                title: "Recovered B",
+                url: "https://github.com/pingdotgg/codething-mvp/pull/702",
+                baseRefName: "main",
+                headRefName: "feature/auth-recover-b",
+                state: "open",
+              },
+            ],
+            "feature/auth-recover-c": [
+              {
+                number: 703,
+                title: "Recovered C",
+                url: "https://github.com/pingdotgg/codething-mvp/pull/703",
+                baseRefName: "main",
+                headRefName: "feature/auth-recover-c",
+                state: "open",
+              },
+            ],
+          },
+        };
+        const { manager, providerCalls } = yield* makeManager({ providerScenario });
+
+        // First call caches the 5-minute auth failure; another branch hits cooldown without refresh.
+        yield* manager
+          .branchPullRequest({ cwd: repoDir, branch: "feature/auth-recover-a" })
+          .pipe(Effect.flip);
+        yield* manager
+          .branchPullRequest({ cwd: repoDir, branch: "feature/auth-recover-b" })
+          .pipe(Effect.flip);
+        expect(listed(providerCalls)).toHaveLength(1);
+
+        // After re-authenticating, an explicit refresh clears the 5-minute auth cooldown immediately.
+        delete providerScenario.failWith;
+        const refreshedC = yield* manager.branchPullRequest(
+          { cwd: repoDir, branch: "feature/auth-recover-c" },
+          { refresh: true },
+        );
+        expect(refreshedC?.number).toBe(703);
+        expect(listed(providerCalls)).toHaveLength(2);
+
+        // Trigger a fresh auth failure on branch A (after its 20s per-branch backoff expires),
+        // then recover immediately at t=0 via invalidateStatus without waiting 20s or 5 minutes.
+        providerScenario.failWith = authFailureMessage;
+        yield* TestClock.adjust("20 seconds");
+        yield* manager
+          .branchPullRequest({ cwd: repoDir, branch: "feature/auth-recover-a" })
+          .pipe(Effect.flip);
+        expect(listed(providerCalls)).toHaveLength(3);
+
+        delete providerScenario.failWith;
+        yield* manager.invalidateStatus(repoDir);
+        const recoveredA = yield* manager.branchPullRequest({
+          cwd: repoDir,
+          branch: "feature/auth-recover-a",
+        });
+        expect(recoveredA?.number).toBe(701);
+        expect(listed(providerCalls)).toHaveLength(4);
+
+        // Once the per-branch failure backoff expires, branch B also succeeds immediately (no 5m wait).
+        const recoveredB = yield* manager.branchPullRequest({
+          cwd: repoDir,
+          branch: "feature/auth-recover-b",
+        });
+        expect(recoveredB?.number).toBe(702);
+        expect(listed(providerCalls)).toHaveLength(5);
+      }),
+  );
+
   it.effect("status finds a merged PR after its remote branch was deleted", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");

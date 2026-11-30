@@ -1838,6 +1838,103 @@ it.effect("a capture through a kept index skips the index rebuild and its scan",
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect(
+  "multi-turn dirty captures never run both full status and full add and resume clean-head fast path",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const liveProcess = yield* VcsProcess.VcsProcess;
+      type RecordedCall = { readonly subcommand: string; readonly targeted: boolean };
+      let calls: RecordedCall[] = [];
+      const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+        Effect.provideService(VcsProcess.VcsProcess, {
+          run: (input) => {
+            if (input.operation === VcsProcess.CHECKPOINT_CAPTURE_OPERATION) {
+              let index = 0;
+              while (index < input.args.length) {
+                const arg = input.args[index]!;
+                if (arg === "-c" || arg === "-C") {
+                  index += 2;
+                  continue;
+                }
+                if (arg.startsWith("-")) {
+                  index += 1;
+                  continue;
+                }
+                break;
+              }
+              const subcommand = input.args[index]!;
+              calls.push({
+                subcommand,
+                targeted: input.args.includes("--pathspec-from-file=-"),
+              });
+            }
+            return liveProcess.run(input);
+          },
+        }),
+      );
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-capture-multi-turn-dirty-" });
+      const { git, checkpointRef } = yield* makeCleanCheckpointFixture(driver, cwd);
+      const verifyTreeMatchesFresh = Effect.gen(function* () {
+        const freshRef = CheckpointRef.make("refs/t3/fresh/check");
+        yield* (yield* GitVcsDriver.makeVcsDriverShape()).checkpoints.captureCheckpoint({
+          cwd,
+          checkpointRef: freshRef,
+        });
+        assert.strictEqual(
+          (yield* git(["rev-parse", `${checkpointRef}^{tree}`])).stdout,
+          (yield* git(["rev-parse", `${freshRef}^{tree}`])).stdout,
+        );
+      });
+
+      // Turn 1 (first dirty capture): status probe + O(dirty) targeted add, no full add.
+      yield* fs.writeFileString(path.join(cwd, "in/file.txt"), "turn-1\n");
+      calls = [];
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+      assert.isTrue(calls.some((call) => call.subcommand === "status"));
+      assert.isTrue(calls.some((call) => call.subcommand === "add" && call.targeted));
+      assert.isFalse(calls.some((call) => call.subcommand === "add" && !call.targeted));
+      yield* verifyTreeMatchesFresh;
+
+      // Turn 2 (dirty with kept index): single full add through kept index, zero status scan.
+      yield* fs.writeFileString(path.join(cwd, "in/file.txt"), "turn-2\n");
+      yield* fs.writeFileString(path.join(cwd, "untracked.txt"), "new-file\n");
+      calls = [];
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+      assert.isFalse(calls.some((call) => call.subcommand === "status"));
+      assert.isFalse(calls.some((call) => call.subcommand === "read-tree"));
+      assert.strictEqual(calls.filter((call) => call.subcommand === "add").length, 1);
+      yield* verifyTreeMatchesFresh;
+
+      // Turn 3 (staged + unstaged edits with kept index): still single add, zero status scan.
+      yield* git(["add", "in/file.txt"]);
+      yield* fs.writeFileString(path.join(cwd, "in/file.txt"), "turn-3\n");
+      calls = [];
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+      assert.isFalse(calls.some((call) => call.subcommand === "status"));
+      assert.isFalse(calls.some((call) => call.subcommand === "read-tree"));
+      assert.strictEqual(calls.filter((call) => call.subcommand === "add").length, 1);
+      yield* verifyTreeMatchesFresh;
+
+      // Commit everything so the workspace becomes clean; after the clean capture drops the kept
+      // index, subsequent clean captures resume the HEAD-tree fast path without staging.
+      yield* git(["add", "-A"]);
+      yield* git(["commit", "-m", "clean up"]);
+      calls = [];
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+      assert.isFalse(calls.some((call) => call.subcommand === "status"));
+      yield* verifyTreeMatchesFresh;
+
+      calls = [];
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+      assert.isTrue(calls.some((call) => call.subcommand === "status"));
+      assert.isFalse(calls.some((call) => call.subcommand === "add"));
+      assert.isFalse(calls.some((call) => call.subcommand === "read-tree"));
+      yield* verifyTreeMatchesFresh;
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect.each([
   { name: "a linked worktree", args: ["worktree", "add", "--detach"] },
   { name: "a clone", args: ["clone", "."] },

@@ -36,14 +36,19 @@ const MAX_STORED_BODY_BYTES = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 4;
 const TRUNCATION_MARKER = "\n… output truncated for transport";
 const TRUNCATION_MARKER_BYTES = Buffer.byteLength(TRUNCATION_MARKER, "utf8");
 
+function fitsUtf8ByteLimit(value: string, maxBytes: number): boolean {
+  // Each UTF-16 code unit encodes to 1-3 UTF-8 bytes (a valid surrogate pair is 2 units -> 4 bytes <= 6).
+  return (
+    value.length * 3 <= maxBytes ||
+    (value.length <= maxBytes && Buffer.byteLength(value, "utf8") <= maxBytes)
+  );
+}
+
 function truncateDetail(
   value: string | undefined,
   maxBytes = MAX_DETAIL_STRING_BYTES,
 ): string | undefined {
-  if (
-    value === undefined ||
-    (value.length <= maxBytes && Buffer.byteLength(value, "utf8") <= maxBytes)
-  ) {
+  if (value === undefined || fitsUtf8ByteLimit(value, maxBytes)) {
     return value;
   }
   // The marker counts toward the cap, so projecting truncated text again leaves it unchanged.
@@ -276,7 +281,7 @@ function boundDynamicValue(value: unknown, maxBytes = MAX_ON_DEMAND_BYTES): unkn
   } catch {
     return "Unserializable tool value";
   }
-  return Buffer.byteLength(json, "utf8") <= maxBytes ? value : truncateDetail(json, maxBytes);
+  return fitsUtf8ByteLimit(json, maxBytes) ? value : truncateDetail(json, maxBytes);
 }
 
 /** Preserve ordered image markers in truncated output so clients can load images by index. */

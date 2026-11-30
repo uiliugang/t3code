@@ -41,25 +41,36 @@ NodeFS.copyFileSync(FIXTURE_DB, NodePath.join(t3Home, "userdata/statev2.sqlite")
 // (which attaches through `--inspect`) never connects. Chromium's DevTools port still works.
 const waitForDevToolsEndpoint = (child: NodeChildProcess.ChildProcess) =>
   new Promise<string>((resolve, reject) => {
+    let settled = false;
     let output = "";
-    const onData = (chunk: Buffer) => {
+    const forward = (chunk: Buffer) => {
       process.stderr.write(chunk);
+    };
+    const cleanup = () => {
+      settled = true;
+      output = "";
+      clearTimeout(timer);
+      child.stderr?.off("data", onData);
+      child.off("exit", onExit);
+    };
+    const onData = (chunk: Buffer) => {
+      if (settled) return;
       output += chunk.toString();
       const match = /DevTools listening on (ws:\/\/\S+)/.exec(output);
       if (match?.[1]) {
-        clearTimeout(timer);
-        child.off("exit", onExit);
+        cleanup();
         resolve(match[1]);
       }
     };
     const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
-      clearTimeout(timer);
+      cleanup();
       reject(new Error(`The app exited (code ${code}, signal ${signal}) before DevTools opened.`));
     };
     const timer = setTimeout(() => {
-      child.off("exit", onExit);
+      cleanup();
       reject(new Error(`DevTools did not open within ${STEP_TIMEOUT_MS}ms.`));
     }, STEP_TIMEOUT_MS);
+    child.stderr?.on("data", forward);
     child.stderr?.on("data", onData);
     child.once("exit", onExit);
   });

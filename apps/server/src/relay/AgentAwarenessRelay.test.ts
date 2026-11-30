@@ -16,8 +16,10 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -1136,6 +1138,59 @@ describe("AgentAwarenessRelay", () => {
         assert.equal(publications.length, 2);
         yield* relay.publishThread(THREAD_ID);
         assert.equal(publications.length, 2);
+      }),
+  );
+
+  it.effect(
+    "reprobes after unsupported wake cooldown even if wall clock rolls back or timer wakes early",
+    () =>
+      Effect.gen(function* () {
+        const baseClock = yield* Clock.Clock;
+        let wallOffsetMs = 0;
+        let wakeEarlyByMs = 0;
+        const wrappedClock: Clock.Clock = {
+          currentTimeMillisUnsafe: () => baseClock.currentTimeMillisUnsafe() + wallOffsetMs,
+          currentTimeMillis: Effect.sync(() => baseClock.currentTimeMillisUnsafe() + wallOffsetMs),
+          currentTimeNanosUnsafe: () =>
+            baseClock.currentTimeNanosUnsafe() + BigInt(wallOffsetMs) * 1_000_000n,
+          currentTimeNanos: Effect.sync(
+            () => baseClock.currentTimeNanosUnsafe() + BigInt(wallOffsetMs) * 1_000_000n,
+          ),
+          monotonicTimeNanosUnsafe: () => baseClock.monotonicTimeNanosUnsafe(),
+          monotonicTimeNanos: baseClock.monotonicTimeNanos,
+          sleep: (duration) => {
+            const ms = Duration.toMillis(duration);
+            const adjusted =
+              wakeEarlyByMs > 0 && ms >= 60 * 60_000
+                ? Duration.millis(Math.max(1, ms - wakeEarlyByMs))
+                : duration;
+            return baseClock.sleep(adjusted);
+          },
+        };
+
+        let status = 404;
+        const { relay, publications } = yield* makeTestRelay({
+          respond: () =>
+            status === 200
+              ? Response.json({ ok: true, deliveries: [] })
+              : new Response("Not Found", { status }),
+        }).pipe(Effect.provideService(Clock.Clock, wrappedClock));
+
+        // 1. Wall clock jumps backward by 2 hours during cooldown; monotonic clock + timer still probe.
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications.length, 1);
+        wallOffsetMs = -2 * 60 * 60_000;
+        wakeEarlyByMs = 1;
+        yield* TestClock.adjust("60 minutes");
+        yield* relay.drain;
+        assert.equal(publications.length, 2);
+
+        // 2. Second 404 scheduled a cooldown timer that wakes 1ms early; probe must not be swallowed.
+        wallOffsetMs = 0;
+        status = 200;
+        yield* TestClock.adjust(Duration.millis(60 * 60_000 - 1));
+        yield* relay.drain;
+        assert.equal(publications.length, 3);
       }),
   );
 

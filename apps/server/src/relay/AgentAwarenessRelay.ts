@@ -23,6 +23,7 @@ import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestratio
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import { normalizeRelayIssuer, RELAY_ACTIVITY_WAKE_TYP } from "@t3tools/shared/relayJwt";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -508,12 +509,17 @@ export const make = Effect.gen(function* () {
 
   let cachedRelayClient: Effect.Success<ReturnType<typeof makeRelayClient>> | undefined;
   let publishedRelayConfig: NonNullable<Effect.Success<typeof readRelayConfig>> | undefined;
-  let unsupportedWakeBlockedUntilMs: number | null = null;
+  let unsupportedWakeBlockedUntilNanos: bigint | null = null;
+  let unsupportedWakeProbePending = false;
   let unsupportedWakeTimer: Fiber.Fiber<void> | undefined;
   const clearUnsupportedWake = Effect.gen(function* () {
-    unsupportedWakeBlockedUntilMs = null;
-    if (unsupportedWakeTimer !== undefined) yield* Fiber.interrupt(unsupportedWakeTimer);
-    unsupportedWakeTimer = undefined;
+    unsupportedWakeBlockedUntilNanos = null;
+    unsupportedWakeProbePending = false;
+    if (unsupportedWakeTimer !== undefined) {
+      const timer = unsupportedWakeTimer;
+      unsupportedWakeTimer = undefined;
+      yield* Fiber.interrupt(timer);
+    }
   });
 
   // Confirm through the same worker so tombstones cannot race live updates; recovery clears the deadline.
@@ -587,10 +593,19 @@ export const make = Effect.gen(function* () {
       const status = unsupportedWakeStatus(result.failure);
       if (status === null) return yield* result.failure;
       yield* clearUnsupportedWake;
-      unsupportedWakeBlockedUntilMs =
-        (yield* DateTime.now).epochMilliseconds + RELAY_AGENT_ACTIVITY_UNSUPPORTED_COOLDOWN_MS;
+      unsupportedWakeBlockedUntilNanos =
+        (yield* Clock.monotonicTimeNanos) +
+        BigInt(RELAY_AGENT_ACTIVITY_UNSUPPORTED_COOLDOWN_MS) * 1_000_000n;
       unsupportedWakeTimer = yield* Effect.sleep(RELAY_AGENT_ACTIVITY_UNSUPPORTED_COOLDOWN_MS).pipe(
-        Effect.andThen(Effect.suspend(() => enqueueTopLevelPublish(threadId))),
+        Effect.andThen(
+          Effect.suspend(() => {
+            if (connection !== publishedRelayConfig) return Effect.void;
+            unsupportedWakeBlockedUntilNanos = null;
+            unsupportedWakeTimer = undefined;
+            unsupportedWakeProbePending = true;
+            return enqueueTopLevelPublish(threadId);
+          }),
+        ),
         Effect.forkIn(scope),
       );
       unconfirmedWakes.clear();
@@ -647,12 +662,15 @@ export const make = Effect.gen(function* () {
       if (input.state === null && activityInitialized) activityDetails.delete(threadId);
       else activityDetails.set(threadId, input.state);
 
-      const nowMs = (yield* DateTime.now).epochMilliseconds;
-      if (unsupportedWakeBlockedUntilMs !== null && nowMs < unsupportedWakeBlockedUntilMs) {
+      const nowNanos = yield* Clock.monotonicTimeNanos;
+      if (
+        unsupportedWakeBlockedUntilNanos !== null &&
+        nowNanos < unsupportedWakeBlockedUntilNanos
+      ) {
         yield* Effect.logDebug("agent activity wake skipped; endpoint in unsupported cooldown", {
           environmentId,
           threadId,
-          blockedUntilMs: unsupportedWakeBlockedUntilMs,
+          remainingMs: Number((unsupportedWakeBlockedUntilNanos - nowNanos) / 1_000_000n),
         });
         return;
       }
@@ -898,9 +916,10 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           // The wake covers the entire environment, even when the last thread has since settled.
           if (
-            unsupportedWakeBlockedUntilMs !== null &&
             publishedRelayConfig !== undefined &&
-            (yield* DateTime.now).epochMilliseconds >= unsupportedWakeBlockedUntilMs
+            (unsupportedWakeProbePending ||
+              (unsupportedWakeBlockedUntilNanos !== null &&
+                (yield* Clock.monotonicTimeNanos) >= unsupportedWakeBlockedUntilNanos))
           ) {
             yield* wakeEnvironment(
               publishedRelayConfig,
