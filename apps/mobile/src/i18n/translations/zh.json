@@ -4132,5 +4132,9 @@
   "d487bb91330d41b0": "执行智能体",
   "e9414ab5a3a83778": "跟随当前会话",
   "a4b92e7ecc1f1fa0": "智能体不可用",
-  "c254b6ecdb52ea12": "思考强度"
+  "c254b6ecdb52ea12": "思考强度",
+  "3b443f0674aed1fb": "{providerName} 请求频率已达上限",
+  "6c9fa9cabd79bf13": "{providerName} 暂时限制了请求，无法加载差异。请稍后重试，或在 {providerName} 查看更改。",
+  "c79ee39675cd1f87": "当前环境无法连接 {providerName}",
+  "866a1425650ba456": "请检查当前环境到 {providerName} 的网络连接，然后重试，或在浏览器中打开 {providerName}。"
 }

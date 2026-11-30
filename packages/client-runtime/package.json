@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./pull-request-errors": {
+      "types": "./src/pullRequestErrors.ts",
+      "default": "./src/pullRequestErrors.ts"
+    },
     "./settings-transfer": {
       "types": "./src/settingsTransfer.ts",
       "default": "./src/settingsTransfer.ts"

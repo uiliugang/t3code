@@ -2013,6 +2013,7 @@ const zhCN: Readonly<Record<string, string>> = {
     "请在此环境的“美团集成”中配置大象凭据。",
   Communication: "通讯",
   DaXiang: "大象",
+  "DaXiang bot": "大象机器人",
   "Send PR link": "发送 PR 链接",
   "Send PR link to {mis}": "向 {mis} 发送 PR 链接",
   "PR link sent": "PR 链接已发送",
@@ -2959,6 +2960,22 @@ const zhCN: Readonly<Record<string, string>> = {
     "MIS 号用于接收大象审批提醒，不用于登录。",
   "Use letters, numbers, dots, underscores or hyphens, starting with a letter.":
     "请以字母开头，仅使用字母、数字、点、下划线或连字符。",
+  "MOA sign-in failed. The server needs a supported MOA token-exchange setup. Try browser SSO.":
+    "MOA 登录失败。服务器需要配置受支持的 MOA 换票环境，可尝试浏览器 SSO 登录。",
+  "Sign-in failed. MOA and browser SSO could not authenticate. Try again on the server.":
+    "登录失败。MOA 和浏览器 SSO 均未完成认证，请在服务器上重试。",
+  "Could not save authentication settings. Try again.": "无法保存认证设置，请重试。",
+  "Enter a new client secret to update it.": "输入新的 client_secret 以更新密钥。",
+  "MOA for servers and sandboxes": "服务器与沙箱 MOA 配置",
+  "MOA client ID": "MOA client_id",
+  "MOA client secret": "MOA client_secret",
+  "Leave the client ID empty to use OIDC with automatic renewal.":
+    "client_id 留空时使用 OIDC，并自动续期登录态。",
+  "Sign in with browser SSO": "通过浏览器 SSO 登录",
+  "Browser SSO opens on the server. Complete sign-in on that computer.":
+    "浏览器 SSO 会在服务器上打开，请在该电脑上完成登录。",
+  "Browser SSO sign-in failed. Complete sign-in in the server browser, then try again.":
+    "浏览器 SSO 登录失败。请在服务器浏览器中完成登录后重试。",
   "Sign in with MOA": "通过 MOA 登录",
   "Signing in with MOA…": "正在通过 MOA 登录…",
   "MOA sign-in failed. Check that MOA is signed in on the server, then try again.":

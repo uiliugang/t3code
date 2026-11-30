@@ -36,6 +36,7 @@ export interface SourceControlSignIn {
   /** Starts or resumes a sign-in for `host`; the driver finishes it on its own. */
   readonly start: (
     host: string,
+    method?: "moa" | "browser",
   ) => Effect.Effect<SourceControlSignInPrompt, SourceControlSignInError>;
   /** The outcome of the latest sign-in `start` began for `host`, waiting for it if pending. */
   readonly wait: (

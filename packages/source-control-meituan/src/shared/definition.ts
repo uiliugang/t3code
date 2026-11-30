@@ -4,6 +4,7 @@ import {
   makeProviderSettingsSchema,
   parseBranchIssueUrl,
   SourceControlProviderKind,
+  SettingsSecretValue,
 } from "@t3tools/contracts";
 import {
   defineSourceControl,
@@ -63,6 +64,8 @@ export function parsePullRequestUrl(value: string) {
 
 export const settings = makeProviderSettingsSchema({
   mis: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  moaClientId: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  moaClientSecret: SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
 });
 
 export function readMis(fields: Readonly<Record<string, unknown>> | undefined): string {

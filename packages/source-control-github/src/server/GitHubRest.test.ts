@@ -18,7 +18,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import { ChildProcessSpawner } from "effect/process";
 import { VcsProcessTimeoutError } from "@t3tools/contracts";
-import { HttpClient, HttpClientResponse, HttpClientRequest } from "effect/http";
+import { HttpClient, HttpClientError, HttpClientResponse, HttpClientRequest } from "effect/http";
 import { GraphQLClient } from "effect/graphql";
 
 import * as GitHubRest from "./GitHubRest.ts";
@@ -42,7 +42,11 @@ const appSignedOut = Layer.mock(GitHubAppSignIn.GitHubAppSignIn)({
 
 const NOW = Date.parse("2026-10-05T12:00:00.000Z");
 
-function harness(respond: (request: HttpClientRequest.HttpClientRequest) => Response) {
+function harness(
+  respond: (
+    request: HttpClientRequest.HttpClientRequest,
+  ) => Response | HttpClientError.HttpClientError,
+) {
   const requests: Array<HttpClientRequest.HttpClientRequest> = [];
   let tokens = ["first", "second"];
   let invalidations = 0;
@@ -73,7 +77,10 @@ function harness(respond: (request: HttpClientRequest.HttpClientRequest) => Resp
     HttpClient.HttpClient,
     HttpClient.make((request) => {
       requests.push(request);
-      return Effect.succeed(HttpClientResponse.fromWeb(request, respond(request)));
+      const response = respond(request);
+      return HttpClientError.isHttpClientError(response)
+        ? Effect.fail(response)
+        : Effect.succeed(HttpClientResponse.fromWeb(request, response));
     }),
   );
   const layer = GitHubRest.layer.pipe(
@@ -114,6 +121,44 @@ describe("environmentToken", () => {
 });
 
 describe("GitHubRest", () => {
+  it.effect.each([
+    { method: "GET", recover: true, attempts: 2, succeeds: true },
+    { method: "GET", recover: false, attempts: 2, succeeds: false },
+    { method: "POST", recover: true, attempts: 1, succeeds: false },
+    { method: "PATCH", recover: true, attempts: 1, succeeds: false },
+    { method: "DELETE", recover: true, attempts: 1, succeeds: false },
+  ] as const)(
+    "bounds $method transport recovery without replaying writes (recover: $recover)",
+    ({ method, recover, attempts, succeeds }) => {
+      const { layer, requests, invalidations } = harness((request) =>
+        requests.length === 1 || !recover
+          ? new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({
+                request,
+                cause: new Error(
+                  "Client network socket disconnected before secure TLS connection was established",
+                ),
+              }),
+            })
+          : json({ patch: "diff" }),
+      );
+      return Effect.gen(function* () {
+        const api = yield* GitHubRest.GitHubRest;
+        const result = yield* api
+          .rest({
+            host: "github.com",
+            operation: "getPullRequestDiff",
+            method,
+            path: "repos/acme/web/pulls/7",
+          })
+          .pipe(Effect.result);
+        expect(result._tag).toBe(succeeds ? "Success" : "Failure");
+        expect(requests).toHaveLength(attempts);
+        expect(invalidations()).toBe(0);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
   it.effect("acknowledges workflow approval without waiting for an unused body", () => {
     const { layer } = harness(
       () =>

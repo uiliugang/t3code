@@ -1,3 +1,4 @@
+import { meituanCodeSettingsPatch } from "@t3tools/client-runtime/meituanSettings";
 import { useAtomValue } from "@effect/atom-react";
 import {
   SourceControlProviderKind,
@@ -37,6 +38,10 @@ export function MeituanCodeSettingsSection(props: {
   const savedMis = readMis(saved);
   const [expanded, setExpanded] = useState(props.initialExpanded ?? false);
   const [draft, setDraft] = useState<string | null>(null);
+  const [clientDraft, setClientDraft] = useState<string | null>(null);
+  const [secretDraft, setSecretDraft] = useState<string | null>(null);
+  const savedClientId = typeof saved?.moaClientId === "string" ? saved.moaClientId : "";
+  const clientId = clientDraft ?? savedClientId;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const canSignIn = useAtomValue(
@@ -63,20 +68,29 @@ export function MeituanCodeSettingsSection(props: {
   }, [environmentId, pending, canSignIn]);
   const value = draft ?? savedMis;
   const mis = readMis({ mis: value });
-  const dirty = value.trim() !== savedMis;
+  const dirty =
+    value.trim() !== savedMis || clientId.trim() !== savedClientId || secretDraft !== null;
   const errorMessage = error ?? (authenticated ? null : item?.authorization?.detail);
   const save = async () => {
     setBusy(true);
     setError(null);
     const result = await update({
       environmentId,
-      input: { patch: { sourceControlHosts: { meituan: { mis } } } },
+      input: {
+        patch: {
+          sourceControlHosts: {
+            meituan: meituanCodeSettingsPatch(mis, clientDraft, secretDraft),
+          },
+        },
+      },
     });
     setBusy(false);
     if (result._tag === "Success") {
       setDraft(null);
+      setClientDraft(null);
+      setSecretDraft(null);
       discovery.refresh();
-    } else setError(t("Could not save the MIS ID. Try again."));
+    } else setError(t("Could not save authentication settings. Try again."));
   };
   const request = async () => {
     setBusy(true);
@@ -100,7 +114,7 @@ export function MeituanCodeSettingsSection(props: {
         label={t("Meituan Code")}
         value={t(
           pending
-            ? "Signing in with MOA…"
+            ? "Signing in…"
             : authenticated
               ? "Authenticated"
               : item?.auth.status === "unauthenticated"
@@ -131,6 +145,31 @@ export function MeituanCodeSettingsSection(props: {
                   : "MIS ID for DaXiang approval reminders. Not used for sign-in.",
               )}
             </Text>
+            <Text className="text-sm text-foreground">{t("MOA client ID")}</Text>
+            <AppTextInput
+              accessibilityLabel={t("MOA client ID")}
+              value={clientId}
+              onChangeText={setClientDraft}
+              autoCapitalize="none"
+              autoCorrect={false}
+              editable={!props.disabled && !busy && !pending}
+              className="min-h-11 rounded-xl border border-border px-3 py-2 text-base text-foreground"
+            />
+            <Text className="text-sm text-foreground">{t("MOA client secret")}</Text>
+            <AppTextInput
+              accessibilityLabel={t("MOA client secret")}
+              value={secretDraft ?? ""}
+              placeholder={t("Enter a new client secret to update it.")}
+              onChangeText={setSecretDraft}
+              secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+              editable={!props.disabled && !busy && !pending}
+              className="min-h-11 rounded-xl border border-border px-3 py-2 text-base text-foreground"
+            />
+            <Text className="text-sm text-foreground-muted">
+              {t("Leave the client ID empty to use OIDC with automatic renewal.")}
+            </Text>
             {errorMessage ? (
               <Text accessibilityRole="alert" className="text-sm text-destructive">
                 {t(errorMessage)}
@@ -146,11 +185,16 @@ export function MeituanCodeSettingsSection(props: {
           {!authenticated || pending ? (
             <SettingsRow
               icon="person.crop.circle"
-              label={t(pending ? "Cancel sign-in" : "Sign in with MOA")}
+              label={t(pending ? "Cancel sign-in" : "Sign in")}
               disabled={!canSignIn || busy || (!pending && item?.status !== "available")}
               onPress={() => void request()}
             />
           ) : null}
+          <View className="px-4 py-3">
+            <Text className="text-sm text-foreground-muted">
+              {t("Browser SSO opens on the server. Complete sign-in on that computer.")}
+            </Text>
+          </View>
         </>
       ) : null}
     </SettingsSection>

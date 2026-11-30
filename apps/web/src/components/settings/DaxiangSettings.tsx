@@ -51,7 +51,7 @@ export function DaxiangSettings({
         }}
       >
         <h3 className="text-sm font-medium">
-          {t("DaXiang")} · {label}
+          {t("DaXiang bot")} · {label}
         </h3>
         <div className="grid gap-3 sm:max-w-sm">
           <div className="grid gap-1.5">

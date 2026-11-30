@@ -4153,5 +4153,9 @@
   "d487bb91330d41b0": "Delegation agent",
   "e9414ab5a3a83778": "Follow current thread",
   "a4b92e7ecc1f1fa0": "Unavailable agent",
-  "c254b6ecdb52ea12": "Thinking intensity"
+  "c254b6ecdb52ea12": "Thinking intensity",
+  "3b443f0674aed1fb": "{providerName} rate limit reached",
+  "6c9fa9cabd79bf13": "{providerName} is temporarily limiting requests, so this diff couldn't be loaded. Try again after the limit resets, or view the changes on {providerName}.",
+  "c79ee39675cd1f87": "The environment couldn't reach {providerName}",
+  "866a1425650ba456": "Check the environment's network connection to {providerName}, then try again, or open {providerName} in your browser."
 }

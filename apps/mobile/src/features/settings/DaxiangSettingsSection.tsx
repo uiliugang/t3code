@@ -32,9 +32,9 @@ export function DaxiangSettingsSection({
   if (!value) return null;
   return (
     <>
-      <SettingsSection title="DaXiang">
+      <SettingsSection title={t("DaXiang bot")}>
         <View className="gap-3 p-4">
-          <Text className="text-sm font-t3-medium">{t("DaXiang")}</Text>
+          <Text className="text-sm font-t3-medium">{t("DaXiang bot")}</Text>
           <ConnectionFormField
             label={t("Client ID")}
             value={value.clientId}

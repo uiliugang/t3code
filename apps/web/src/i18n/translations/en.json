@@ -3750,7 +3750,6 @@
   "f2160b630793c7b4": "Comment on lines {rangeLabel}",
   "8d12e0769f6d5eb8": "Comment",
   "40ef11933aa35e8e": "⌘/Ctrl Enter to send",
-  "ee90d50efb2fe9fb": "Loading diff…",
   "1601d7e39a52c48f": "Retry loading diff",
   "b7b137472adb6989": "Partial diff preview",
   "f0d79aa56f06663f": "This file is too large to show in full. Counts include all changes.",
@@ -7999,5 +7998,7 @@
   "7f586b41655a76ef": "Subagent prompt",
   "b3b5272a00a3e443": "New thread or project",
   "1e7e555b00a5848b": "This provider does not support read-only delegation.",
-  "06e82ea8992da9d2": "This provider does not support read-only delegation. Choose another model."
+  "06e82ea8992da9d2": "This provider does not support read-only delegation. Choose another model.",
+  "c79ee39675cd1f87": "The environment couldn't reach {providerName}",
+  "866a1425650ba456": "Check the environment's network connection to {providerName}, then try again, or open {providerName} in your browser."
 }

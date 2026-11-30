@@ -75,6 +75,7 @@ export function SidebarArchivedThreads({
   return (
     <section aria-label={t("Archived")} className="mx-0.5">
       <CollapsibleSectionHeader
+        showRule={false}
         expanded={expanded}
         onClick={() => setExpanded((value) => !value)}
         accessory={

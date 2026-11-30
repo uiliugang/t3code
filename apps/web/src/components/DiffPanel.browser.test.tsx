@@ -151,6 +151,7 @@ vi.mock(import("~/assets/assetUrls"), async (original) => ({
 vi.mock("./DiffFilePathCopyButton", () => ({ DiffFilePathCopyButton: () => null }));
 
 import DiffPanel from "./DiffPanel";
+import { createCodeViewScrollRestore } from "./diffs/useCodeViewScrollRestore";
 import { useDiffPanelSessionStore, useDiffPanelStore } from "~/diffPanelStore";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 
@@ -592,6 +593,114 @@ it.each([
   await expect
     .element(screen.getByRole("button", { name: `Collapse ${name}`, exact: true }))
     .toHaveAttribute("aria-expanded", "true");
+});
+
+it("restores a saved scroll position with many cached file patches without nested updates", async () => {
+  using context = setup(null);
+  const paths = Array.from({ length: 256 }, (_, index) => `file-${index}.ts`);
+  const result = preview();
+  const source = {
+    ...result.sources[0]!,
+    files: paths.map((path) => ({ path, previousPath: null, additions: 1, deletions: 1 })),
+  };
+  state.previews.set(null, Atom.make(AsyncResult.success({ ...result, sources: [source] })));
+  for (const path of paths) {
+    state.filePatches.set(
+      path,
+      Atom.make(
+        AsyncResult.success({
+          ...source,
+          diff: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+new\n`,
+        }),
+      ),
+    );
+  }
+  const saved = createCodeViewScrollRestore();
+  saved.update("environment:thread:legacy:root:branch", true);
+  const instance = { getHeight: () => 500, getScrollHeight: () => 10_000 };
+  saved.attach({ getInstance: () => instance, scrollTo: () => {} });
+  using _savedPosition = { [Symbol.dispose]: () => saved.discard() };
+  const view = (key: string) => (
+    <RegistryContext.Provider value={context.registry}>
+      <div className="flex h-[600px] flex-col">
+        <DiffPanel
+          key={key}
+          composerDraftTarget={context.threadRef}
+          workspaceMutationId={null}
+          visible
+        />
+      </div>
+    </RegistryContext.Provider>
+  );
+  await using screen = await render(view("first"));
+  await expect
+    .element(screen.getByRole("button", { name: "Collapse file-0.ts", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(screen.getByRole("status", { name: "Loading diff…", exact: true }))
+    .not.toBeInTheDocument();
+  saved.onScroll(4_000, instance);
+  using errors = vi.spyOn(console, "error");
+  await screen.rerender(view("again"));
+  await userEvent.click(screen.getByRole("button", { name: "file-255.ts", exact: true }));
+  await expect
+    .element(screen.getByRole("button", { name: "Collapse file-255.ts", exact: true }))
+    .toBeVisible();
+  expect(errors.mock.calls.flat().join("\n")).not.toContain("Maximum update depth exceeded");
+});
+
+it("restores the filtered preview beyond the initial patch batch after remounting", async () => {
+  using context = setup(null);
+  localStorage.setItem("t3code.diffHideTestFiles", "true");
+  const paths = ["a0.test.ts", "a1.test.ts", "a2.test.ts", "a3.test.ts", "visible.ts"];
+  const result = preview();
+  const source = {
+    ...result.sources[0]!,
+    files: paths.map((path) => ({ path, previousPath: null, additions: 400, deletions: 0 })),
+  };
+  state.previews.set(null, Atom.make(AsyncResult.success({ ...result, sources: [source] })));
+  for (const path of paths) {
+    state.filePatches.set(
+      path,
+      Atom.make(
+        AsyncResult.success({
+          ...source,
+          diff: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -0,0 +1,400 @@\n${Array.from({ length: 400 }, (_, index) => `+const line${index} = ${index};\n`).join("")}`,
+        }),
+      ),
+    );
+  }
+  const saved = createCodeViewScrollRestore();
+  saved.update("environment:thread:legacy:root:branch", true);
+  const instance = { getHeight: () => 500, getScrollHeight: () => 10_000 };
+  saved.attach({ getInstance: () => instance, scrollTo: () => {} });
+  using _savedPosition = { [Symbol.dispose]: () => saved.discard() };
+  const view = (key: string) => (
+    <RegistryContext.Provider value={context.registry}>
+      <div className="flex h-[600px] w-[1000px] flex-col">
+        <DiffPanel
+          key={key}
+          mode="embedded"
+          composerDraftTarget={context.threadRef}
+          workspaceMutationId={null}
+          visible
+        />
+      </div>
+    </RegistryContext.Provider>
+  );
+  await using screen = await render(view("first"));
+  await expect
+    .element(screen.getByRole("button", { name: "Collapse visible.ts", exact: true }))
+    .toBeVisible();
+  saved.onScroll(2_000, instance);
+  await screen.rerender(view("again"));
+  await expect
+    .element(screen.getByRole("button", { name: "Collapse visible.ts", exact: true }))
+    .toBeVisible();
+  await vi.waitFor(() => {
+    const scroller = screen.container.querySelector<HTMLElement>(".diff-render-surface");
+    expect(scroller?.scrollTop).toBeCloseTo(2_000, 0);
+  });
 });
 
 it("previews the first file, switches from the tree, and falls back when the file disappears", async () => {

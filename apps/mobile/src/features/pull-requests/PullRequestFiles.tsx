@@ -46,11 +46,10 @@ const BREAKDOWN_LABELS = {
 
 function useChangedFiles(params: PullRequestDiffParams) {
   const detail = useEnvironmentQuery(composerPullRequests.detail(pullRequestTarget(params)));
+  const summary = detail.data ?? params.initialSummary;
   // A commit's diff is part of the pull request, so the PR's file counts and viewed state don't apply.
   const pr = params.commit ? null : detail.data;
-  const terminology = sourceControlClients.get(
-    (detail.data ?? params.initialSummary)?.provider,
-  ).changeRequest;
+  const terminology = sourceControlClients.get(summary?.provider).changeRequest;
   const diff = usePullRequestDiff(params, terminology);
   const viewed = usePullRequestFilesViewed(params, pr);
   const filter = usePullRequestFileFilter(diff.parsed);
@@ -60,6 +59,7 @@ function useChangedFiles(params: PullRequestDiffParams) {
     filter,
     viewed,
     pr,
+    summary,
     terminology,
     parsed,
     loading: diff.isPending && parsed.kind === "empty" && !diff.error,
@@ -296,13 +296,20 @@ export function usePullRequestFilesSection(params: PullRequestParams) {
   const breakdown = useEnvironmentQuery(
     composerPullRequests.changeBreakdown(pullRequestTarget(params)),
   ).data;
-  const expected = pr ?? params.initialSummary;
+  const expected = files.summary;
   const openFile = (path: string) => navigation.navigate("PullRequestFile", { ...params, path });
   return {
     refresh: diff.refresh,
     header: (
       <>
-        <PullRequestReadStatus pending={false} error={diff.error} terminology={files.terminology} />
+        <PullRequestReadStatus
+          pending={false}
+          error={diff.error}
+          terminology={files.terminology}
+          provider={expected?.provider}
+          sourceUrl={expected?.url ?? params.navigationUrl}
+          onRetry={diff.retry}
+        />
         {loading ? (
           <View
             accessibilityLabel={t("Loading changed files")}
@@ -487,6 +494,9 @@ export function PullRequestFilesSheet({ route }: StaticScreenProps<PullRequestDi
                 pending={false}
                 error={diff.error}
                 terminology={files.terminology}
+                provider={files.summary?.provider}
+                sourceUrl={files.summary?.url ?? params.navigationUrl}
+                onRetry={diff.retry}
               />
               {parsed.kind === "files" ? (
                 <View className="flex-row items-center gap-2 py-2">
