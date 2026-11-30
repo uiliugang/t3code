@@ -37,6 +37,18 @@ describe("describePullRequestDiffError", () => {
     expect(result.description).not.toContain("limit");
   });
 
+  it("identifies a host's upstream network failure inside an encrypted response", () => {
+    const result = describePullRequestDiffError(
+      "Failed to fetch remote environment endpoint https://noise.invalid/api/pull-requests/diff (PullRequestOperationError: Pull request operation diff failed: Could not reach GitHub at github.com.).",
+      "GitHub",
+      "pr",
+    );
+    expect(result.title).toBe("The environment couldn't reach GitHub");
+    expect(result.description).toContain("environment's network connection");
+    expect(result.description).not.toContain("noise.invalid");
+    expect(result.description).not.toContain("encryption");
+  });
+
   it("localizes the explanation and preserves the host name", async () => {
     initializeGT({
       defaultLocale: "en",
@@ -54,6 +66,12 @@ describe("describePullRequestDiffError", () => {
       expect(describePullRequestDiffError("Connection failed", "GitHub", "pr", m)).toEqual({
         title: "无法加载更改",
         description: "当前环境无法加载此合并请求的差异。请重试，或在 GitHub 查看更改。",
+      });
+      expect(
+        describePullRequestDiffError("Could not reach GitHub at github.com.", "GitHub", "pr", m),
+      ).toEqual({
+        title: "当前环境无法连接 GitHub",
+        description: "请检查当前环境到 GitHub 的网络连接，然后重试，或在浏览器中打开 GitHub。",
       });
     } finally {
       setActiveLocale("en");

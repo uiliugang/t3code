@@ -302,7 +302,14 @@ export function usePullRequestFilesSection(params: PullRequestParams) {
     refresh: diff.refresh,
     header: (
       <>
-        <PullRequestReadStatus pending={false} error={diff.error} terminology={files.terminology} />
+        <PullRequestReadStatus
+          pending={false}
+          error={diff.error}
+          terminology={files.terminology}
+          provider={expected?.provider}
+          sourceUrl={expected?.url ?? params.navigationUrl}
+          onRetry={diff.retry}
+        />
         {loading ? (
           <View
             accessibilityLabel={t("Loading changed files")}
@@ -487,6 +494,9 @@ export function PullRequestFilesSheet({ route }: StaticScreenProps<PullRequestDi
                 pending={false}
                 error={diff.error}
                 terminology={files.terminology}
+                provider={(files.pr ?? params.initialSummary)?.provider}
+                sourceUrl={files.pr?.url ?? params.navigationUrl}
+                onRetry={diff.retry}
               />
               {parsed.kind === "files" ? (
                 <View className="flex-row items-center gap-2 py-2">

@@ -1,9 +1,13 @@
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
-import type { ChangeRequestTerminology } from "@t3tools/client-runtime/source-control-clients";
-import type { PullRequestActor } from "@t3tools/contracts";
+import {
+  sourceControlClients,
+  type ChangeRequestTerminology,
+} from "@t3tools/client-runtime/source-control-clients";
+import { describePullRequestReadFailure } from "@t3tools/client-runtime/pull-request-errors";
+import type { PullRequestActor, SourceControlProviderKind } from "@t3tools/contracts";
 import IconAlertTriangle from "@tabler/icons-react-native/IconAlertTriangle";
 import { Image } from "expo-image";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { View } from "react-native";
 import { useResolveClassNames } from "uniwind";
 
@@ -11,6 +15,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { Button } from "../../components/ui/Button";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { parseUrl } from "@t3tools/shared/url";
@@ -19,30 +24,53 @@ export function PullRequestReadStatus(props: {
   readonly pending: boolean;
   readonly error: string | null;
   readonly terminology: ChangeRequestTerminology;
+  readonly provider?: SourceControlProviderKind | undefined;
   readonly sourceUrl?: string | undefined;
+  readonly onRetry?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const t = useUiTranslation();
   const url = props.sourceUrl;
   const protocol = url ? parseUrl(url)?.protocol : undefined;
+  const providerName = sourceControlClients.get(props.provider).label;
+  const failure = props.error
+    ? describePullRequestReadFailure(props.error, providerName, messages)
+    : null;
   return props.pending ? (
     <AppActivityIndicator className="my-12" colorClassName="accent-icon" />
   ) : props.error ? (
     <EmptyState
-      title={gt(
-        "Couldn't load this {term, select, mr {merge request} cr {change request} other {pull request}}",
-        {
-          term: changeRequestTermKind(props.terminology),
-        },
-      )}
-      detail={props.error}
+      title={
+        failure?.title ??
+        gt(
+          "Couldn't load this {term, select, mr {merge request} cr {change request} other {pull request}}",
+          {
+            term: changeRequestTermKind(props.terminology),
+          },
+        )
+      }
+      detail={
+        failure?.description ??
+        gt(
+          "The environment couldn't load this {term, select, mr {merge request} cr {change request} other {pull request}}. Try again, or view it on {providerName}.",
+          { term: changeRequestTermKind(props.terminology), providerName },
+        )
+      }
       variant="plain"
-      {...(url && (protocol === "https:" || protocol === "http:")
-        ? {
-            actionLabel: t("Open browser"),
-            onAction: () => void tryOpenWebLink(url, "pull-request"),
-          }
-        : {})}
+      action={
+        <View className="flex-row flex-wrap justify-center gap-3">
+          {props.onRetry ? (
+            <Button label={t("Try again")} icon="arrow.clockwise" onPress={props.onRetry} />
+          ) : null}
+          {url && (protocol === "https:" || protocol === "http:") ? (
+            <Button
+              label={t("Open browser")}
+              onPress={() => void tryOpenWebLink(url, "pull-request")}
+            />
+          ) : null}
+        </View>
+      }
     />
   ) : null;
 }

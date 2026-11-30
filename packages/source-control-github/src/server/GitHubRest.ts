@@ -153,6 +153,11 @@ export const make = Effect.gen(function* () {
             .pipe(
               // Client spans expose SHAs and branches through url.full/url.query.
               Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+              Effect.retry({
+                times: 1,
+                while: (error) =>
+                  input.request.method === "GET" && error.reason._tag === "TransportError",
+              }),
             );
           const { status, headers: responseHeaders } = response;
           const emptyBody = { text: "", truncated: false, invalidUtf8: false };

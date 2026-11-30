@@ -5,6 +5,7 @@ import {
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
   ProjectId,
+  PullRequestOperationError,
   ThreadId,
   WS_METHODS,
   type NoiseHttpRequest,
@@ -51,6 +52,7 @@ import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 
 const encodeBoundedSnapshot = Schema.encodeSync(OrchestrationV2ThreadBoundedSnapshot);
 const encodeThreadTranscript = Schema.encodeSync(OrchestrationV2ThreadTranscript);
+const encodePullRequestOperationError = Schema.encodeSync(PullRequestOperationError);
 
 const TARGET = new RelayConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -288,10 +290,28 @@ describe("authenticated environment HTTP requests", () => {
           throw new Error("Unexpected cleartext request");
         });
         const requests: Array<typeof NoiseHttpRequest.Type> = [];
+        let refused = false;
         const noiseHttpClient = makeNoiseHttpClient({
           [WS_METHODS.serverNoiseHttpUpload]: () => Effect.die("Unexpected upload"),
           [WS_METHODS.serverNoiseHttp]: (request) => {
             requests.push(request);
+            if (refused) {
+              return Stream.make(
+                { status: 503, contentType: "application/json" },
+                {
+                  data: new TextEncoder().encode(
+                    JSON.stringify(
+                      encodePullRequestOperationError(
+                        new PullRequestOperationError({
+                          operation: "diff",
+                          detail: "Could not reach GitHub at github.com.",
+                        }),
+                      ),
+                    ),
+                  ),
+                },
+              );
+            }
             const reply =
               request.method === "POST" ? DIFF_RESULT : encodeThreadTranscript(TRANSCRIPT);
             const data = new TextEncoder().encode(JSON.stringify(reply));
@@ -324,6 +344,14 @@ describe("authenticated environment HTTP requests", () => {
           `/api/orchestration/threads/${TRANSCRIPT.threadId}/transcript`,
         ]);
         expect(requests[1]?.protocol).toBe(ORCHESTRATION_PROTOCOL_VERSION_TEXT);
+        refused = true;
+        const failure = yield* PullRequestDiffLoader.fetchEnvironmentPullRequestDiff({
+          ...input,
+          diff,
+        }).pipe(Effect.provide(direct.httpLayer), Effect.flip);
+        expect(failure._tag).toBe("RemoteEnvironmentAuthFetchError");
+        expect(failure.message).toContain("Could not reach GitHub at github.com.");
+        expect(requests).toHaveLength(3);
         expect(direct.calls).toEqual([]);
         expect(direct.authorizations).toEqual([]);
         expect(direct.proofs).toEqual([]);

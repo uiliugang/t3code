@@ -212,6 +212,7 @@ function usePullRequestActivityRows(params: PullRequestParams, filter: ActivityF
     hiddenCount: filtered?.hiddenCount ?? 0,
     pending: result.isPending && !result.data,
     error: result.error,
+    refresh: result.refresh,
   };
 }
 
@@ -810,6 +811,9 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
         pending={tabContent.pending}
         error={tabContent.error}
         terminology={terminology}
+        provider={identity?.provider}
+        sourceUrl={identity?.url ?? params.navigationUrl}
+        onRetry={tabContent.refresh}
       />
     </View>
   );
@@ -953,7 +957,9 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
                         pending={result.isPending && !identity}
                         error={result.error}
                         terminology={terminology}
-                        sourceUrl={params.navigationUrl}
+                        provider={identity?.provider}
+                        sourceUrl={identity?.url ?? params.navigationUrl}
+                        onRetry={refreshDetail}
                       />
                       {identity ? (
                         <View
@@ -1405,6 +1411,9 @@ function PullRequestFileRouteContent({ route }: PullRequestFileRouteProps) {
                 pending={loadingDiff}
                 error={result.error}
                 terminology={terminology}
+                provider={(detail.data ?? route.params.initialSummary)?.provider}
+                sourceUrl={detail.data?.url ?? route.params.navigationUrl}
+                onRetry={result.retry}
               />
             </View>
           ) : null}
