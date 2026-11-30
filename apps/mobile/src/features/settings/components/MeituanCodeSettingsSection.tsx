@@ -146,17 +146,9 @@ export function MeituanCodeSettingsSection(props: {
           {!authenticated || pending ? (
             <SettingsRow
               icon="person.crop.circle"
-              label={t(pending ? "Cancel sign-in" : "Sign in with MOA")}
+              label={t(pending ? "Cancel sign-in" : "Sign in")}
               disabled={!canSignIn || busy || (!pending && item?.status !== "available")}
               onPress={() => void request()}
-            />
-          ) : null}
-          {!pending ? (
-            <SettingsRow
-              icon="person.crop.circle"
-              label={t("Sign in with browser SSO")}
-              disabled={!canSignIn || busy || item?.status !== "available"}
-              onPress={() => void request("browser")}
             />
           ) : null}
           <View className="px-4 py-3">

@@ -2961,6 +2961,8 @@ const zhCN: Readonly<Record<string, string>> = {
     "请以字母开头，仅使用字母、数字、点、下划线或连字符。",
   "MOA sign-in failed. The server needs a supported MOA token-exchange setup. Try browser SSO.":
     "MOA 登录失败。服务器需要配置受支持的 MOA 换票环境，可尝试浏览器 SSO 登录。",
+  "Sign-in failed. MOA and browser SSO could not authenticate. Try again on the server.":
+    "登录失败。MOA 和浏览器 SSO 均未完成认证，请在服务器上重试。",
   "Sign in with browser SSO": "通过浏览器 SSO 登录",
   "Browser SSO opens on the server. Complete sign-in on that computer.":
     "浏览器 SSO 会在服务器上打开，请在该电脑上完成登录。",

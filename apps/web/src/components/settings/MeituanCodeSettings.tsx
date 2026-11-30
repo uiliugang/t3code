@@ -156,18 +156,7 @@ export function MeituanCodeSettings(props: {
               onClick={() => void request()}
             >
               {busy ? <Spinner /> : null}
-              {t(pending ? "Cancel sign-in" : "Sign in with MOA")}
-            </Button>
-          ) : null}
-          {!pending ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={!canSignIn || busy || props.item?.status !== "available"}
-              onClick={() => void request("browser")}
-            >
-              {t("Sign in with browser SSO")}
+              {t(pending ? "Cancel sign-in" : "Sign in")}
             </Button>
           ) : null}
           <Button

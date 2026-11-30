@@ -75,6 +75,39 @@ describe("Meituan authorization", () => {
       ),
   );
 
+  it.effect("falls back to browser SSO after MOA fails", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const attempts: string[] = [];
+        const auth = yield* make.pipe(
+          Effect.provide(
+            TestHost.layer({
+              process: {
+                run: (input) => {
+                  if (input.args.includes("login")) {
+                    const method = input.args[2]!;
+                    attempts.push(method);
+                    return Effect.succeed(
+                      TestHost.processOutput("", {
+                        exitCode: ChildProcessSpawner.ExitCode(method === "--moa" ? 1 : 0),
+                      }),
+                    );
+                  }
+                  return Effect.succeed(
+                    TestHost.processOutput("Logged in to http://git.sankuai.com as zhangsan"),
+                  );
+                },
+              },
+            }),
+          ),
+        );
+        yield* auth.signIn.start(host);
+        expect(yield* auth.signIn.wait(host)).toEqual({ account: "zhangsan" });
+        expect(attempts).toEqual(["--moa", "--browser"]);
+      }),
+    ),
+  );
+
   it.effect.each([
     {
       name: "MOA",
@@ -195,8 +228,8 @@ describe("Meituan authorization", () => {
           expect(Result.isFailure(result)).toBe(true);
           const discovered = yield* auth.discovery.probe("/repo").pipe(withMCodeCli);
           expect(discovered.authorization?.status).toBe("failed");
-          expect(discovered.authorization?.detail).toContain("MOA sign-in failed");
-          expect(logins).toBe(1);
+          expect(discovered.authorization?.detail).toContain("Sign-in failed");
+          expect(logins).toBe(2);
         }),
       ),
   );
