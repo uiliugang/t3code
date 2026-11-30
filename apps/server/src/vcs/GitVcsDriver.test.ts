@@ -1844,6 +1844,7 @@ it.effect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-capture-multi-turn-dirty-" });
       const liveProcess = yield* VcsProcess.VcsProcess;
       type RecordedCall = { readonly subcommand: string; readonly targeted: boolean };
       let calls: RecordedCall[] = [];
@@ -1870,11 +1871,17 @@ it.effect(
                 targeted: input.args.includes("--pathspec-from-file=-"),
               });
             }
-            return liveProcess.run(input);
+            return liveProcess.run({
+              ...input,
+              env: {
+                ...input.env,
+                GIT_CONFIG_GLOBAL: path.join(cwd, ".git", "empty-global-config"),
+                GIT_CONFIG_NOSYSTEM: "1",
+              },
+            });
           },
         }),
       );
-      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-capture-multi-turn-dirty-" });
       const { git, checkpointRef } = yield* makeCleanCheckpointFixture(driver, cwd);
       const verifyTreeMatchesFresh = Effect.gen(function* () {
         const freshRef = CheckpointRef.make("refs/t3/fresh/check");
