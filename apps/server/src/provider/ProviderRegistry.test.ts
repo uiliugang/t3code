@@ -4532,6 +4532,7 @@ it.layer(
             currentCodex?.status === "error" ? currentCodex : (yield* firstError)[0];
           assert.strictEqual(initialCodex?.status, "error");
           assert.strictEqual(initialCodex?.installed, false);
+          assert.strictEqual(initialCodex?.supportsReadOnly, true);
           assert.deepStrictEqual(spawnedCommands, [firstMissing]);
 
           const pendingRebuild = yield* Stream.toPull(

@@ -1669,7 +1669,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/diffs": null,
   "/settings/keybindings": null,
   "/settings/providers": null,
-  "/settings/agents": "environment",
+  "/settings/agents": null,
   "/settings/skills": "environment",
   "/settings/threads": null,
   "/settings/browser": null,

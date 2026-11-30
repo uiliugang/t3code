@@ -31,7 +31,7 @@ function subagent(
     driver: ProviderDriverKind.make("codex"),
     providerInstanceId: ProviderInstanceId.make("codex"),
     providerThreadId: null,
-    childThreadId: ThreadId.make("thread-child"),
+    childThreadId: ThreadId.make(`thread-${id}`),
     nativeTaskRef: null,
     prompt: "Do the thing",
     title: "Worker",
@@ -392,5 +392,86 @@ describe("deriveThreadAgentTabs", () => {
         subagents: [settled, failed],
       }),
     ).toBeNull();
+  });
+
+  it("deduplicates follow-up records for the same childThreadId and keeps the latest status in original slot order", () => {
+    const sharedChild = ThreadId.make("thread-shared-child");
+    const otherChild = ThreadId.make("thread-other-child");
+    const tabs = deriveThreadAgentTabs({
+      runs: [finishedRun],
+      subagents: [
+        subagent({
+          id: "first-run",
+          createdBy: "user",
+          childThreadId: sharedChild,
+          title: "Review auth",
+          status: "completed",
+          startedAt: at("2026-06-20T00:00:01.000Z"),
+          updatedAt: at("2026-06-20T00:00:02.000Z"),
+        }),
+        subagent({
+          id: "other-agent",
+          createdBy: "user",
+          childThreadId: otherChild,
+          title: "Check tests",
+          status: "completed",
+          startedAt: at("2026-06-20T00:00:03.000Z"),
+          updatedAt: at("2026-06-20T00:00:04.000Z"),
+        }),
+        subagent({
+          id: "followup-run",
+          createdBy: "user",
+          childThreadId: sharedChild,
+          title: "Review auth",
+          status: "running",
+          startedAt: at("2026-06-20T00:00:05.000Z"),
+          updatedAt: at("2026-06-20T00:00:05.000Z"),
+        }),
+      ],
+    });
+
+    expect(tabs?.subagents.map((entry) => ({ id: entry.id, status: entry.status }))).toEqual([
+      { id: "followup-run", status: "running" },
+      { id: "other-agent", status: "completed" },
+    ]);
+    expect(tabs?.liveCount).toBe(1);
+    expect(tabs?.settledCount).toBe(1);
+  });
+
+  it("deduplicates follow-up records for the same remote child thread", () => {
+    const remoteChild = {
+      environmentId: "remote-env" as never,
+      label: "Remote",
+      threadId: ThreadId.make("remote-thread-1"),
+    };
+    const tabs = deriveThreadAgentTabs({
+      runs: [activeRun],
+      subagents: [
+        subagent({
+          id: "remote-initial",
+          createdBy: "user",
+          childThreadId: null,
+          remoteChild,
+          status: "completed",
+          startedAt: at("2026-06-20T00:00:01.000Z"),
+          updatedAt: at("2026-06-20T00:00:02.000Z"),
+        }),
+        subagent({
+          id: "remote-followup",
+          createdBy: "user",
+          childThreadId: null,
+          remoteChild,
+          status: "running",
+          startedAt: at("2026-06-20T00:00:03.000Z"),
+          updatedAt: at("2026-06-20T00:00:03.000Z"),
+        }),
+      ],
+    });
+
+    expect(tabs?.subagents.map((entry) => ({ id: entry.id, status: entry.status }))).toEqual([
+      { id: "remote-followup", status: "running" },
+    ]);
+    expect(tabs?.liveCount).toBe(1);
+    expect(tabs?.settledCount).toBe(0);
   });
 });

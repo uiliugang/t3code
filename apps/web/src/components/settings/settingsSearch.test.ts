@@ -360,9 +360,19 @@ describe("settings search targets", () => {
     for (const scope of ["all", "environment", "project"] as const) {
       expect(isSettingsSearchScopeAvailable("project-defaults", scope)).toBe(true);
     }
-    for (const id of ["tool-call-visibility", "boring-sidebar"]) {
-      expect(getSettingsSearchTargetScope(id)!.scope).toBeNull();
+    for (const id of [
+      "tool-call-visibility",
+      "boring-sidebar",
+      "side-thread-open-target",
+      "agent-status-colors",
+    ]) {
+      const target = getSettingsSearchTargetScope(id)!;
+      expect(target.scope).toBeNull();
+      for (const scope of ["all", "environment", "project", "checkout"] as const) {
+        expect(isSettingsSearchScopeAvailable(target.scope, scope)).toBe(true);
+      }
     }
+    expect(getSettingsSearchTargetScope("delegation-profiles")?.scope).toBe("environment");
   });
 });
 

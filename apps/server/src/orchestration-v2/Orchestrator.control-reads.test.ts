@@ -13,6 +13,7 @@ import {
   type OrchestrationV2RunAttempt,
   PlanId,
   ProjectId,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -55,6 +56,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 import { workspaceFixture } from "./testkit/workspaceFixtures.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -1858,6 +1860,236 @@ it.effect("records queued delegation results without waking or steering the pare
     );
     assert.equal(stoppedFollowupTask?.status, "interrupted");
   }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
+);
+
+it.effect(
+  "composes profile prompts safely for attachment-only, Ultrathink, and slash skill queued messages without leaking placeholders",
+  () => {
+    const profiles = [
+      {
+        id: "review",
+        name: "Reviewer",
+        modelSelection,
+        prompt: "Inspect carefully for bugs.",
+      },
+    ];
+    const layerProfiles = Layer.mergeAll(
+      layerDatabase,
+      ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(layerDatabase),
+      ),
+      ProviderReplayHarness.layerWithRegistry(
+        { name: "queued-delegation-prompt-edge-cases" },
+        ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        {
+          databaseLayer: layerDatabase,
+          runEffectWorker: false,
+          providers: [readyDelegationProvider],
+          delegationProfiles: profiles,
+        },
+      ),
+    );
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:delegate-prompt-cases");
+      const provenance = { threadId, createdBy: "user", creationSource: "web" } as const;
+      yield* orchestrator.dispatch({
+        ...provenance,
+        type: "thread.create",
+        commandId: CommandId.make("create-prompt-cases-parent"),
+        projectId: ProjectId.make("project:prompt-cases"),
+        title: "Prompt Cases",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      yield* orchestrator.dispatch({
+        ...provenance,
+        type: "message.dispatch",
+        commandId: CommandId.make("start-prompt-cases-parent"),
+        messageId: MessageId.make("message:prompt-cases-parent"),
+        text: "Keep running",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+
+      const attachment = {
+        type: "file" as const,
+        id: "att_prompt_case",
+        name: "spec.txt",
+        mimeType: "text/plain",
+        sizeBytes: 32,
+      };
+      const cases = [
+        {
+          id: "attach-only",
+          text: ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+          attachments: [attachment],
+          context: undefined,
+          expectedPrompt: "Inspect carefully for bugs.",
+          expectedTitle: "Prompt Cases subagent 1",
+        },
+        {
+          id: "attach-ultrathink",
+          text: `Ultrathink:\n${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT}`,
+          attachments: [{ ...attachment, id: "att_prompt_case_2" }],
+          context: undefined,
+          expectedPrompt: "Ultrathink:\nInspect carefully for bugs.",
+          expectedTitle: "Prompt Cases subagent 2",
+        },
+        {
+          id: "slash-skill",
+          text: "/review check auth.ts",
+          attachments: [],
+          context: {
+            version: 1 as const,
+            records: [
+              {
+                version: 1 as const,
+                kind: "skill" as const,
+                contextId: ComposerContextId.make("skill_review"),
+                label: "/review",
+                name: "review",
+              },
+            ],
+          },
+          expectedPrompt: "/review check auth.ts\n\nInspect carefully for bugs.",
+          expectedTitle: "/review check auth.ts",
+        },
+      ] as const;
+
+      for (const testCase of cases) {
+        yield* orchestrator.dispatch({
+          ...provenance,
+          type: "message.dispatch",
+          commandId: CommandId.make(`queue-${testCase.id}`),
+          messageId: MessageId.make(`message:${testCase.id}`),
+          text: testCase.text,
+          attachments: testCase.attachments,
+          ...(testCase.context === undefined ? {} : { context: testCase.context }),
+          dispatchMode: { type: "queue_after_active" },
+        });
+        const before = yield* orchestrator.getThreadProjection(threadId);
+        const queued = before.runs.findLast((run) => run.status === "queued")!;
+        yield* orchestrator.dispatch({
+          ...provenance,
+          type: "queued-run.delegate",
+          commandId: CommandId.make(`delegate-${testCase.id}`),
+          runId: queued.id,
+          profileId: "review",
+        });
+        const parent = yield* orchestrator.getThreadProjection(threadId);
+        const task = parent.subagents.at(-1)!;
+        const child = yield* orchestrator.getThreadProjection(task.childThreadId!);
+        assert.equal(task.prompt, testCase.expectedPrompt);
+        assert.equal(task.title, testCase.expectedTitle);
+        assert.equal(child.thread.title, testCase.expectedTitle);
+        assert.equal(child.messages[0]?.text, testCase.expectedPrompt);
+        assert.notInclude(child.messages[0]?.text ?? "", ATTACHMENT_ONLY_BOOTSTRAP_PROMPT);
+        assert.deepEqual(child.messages[0]?.attachments, testCase.attachments);
+      }
+    }).pipe(Effect.provide(layerProfiles));
+  },
+);
+
+it.effect(
+  "refuses queued delegation when the composed prompt exceeds the 120,000-character limit and preserves the queued message and attachments",
+  () => {
+    const profiles = [
+      {
+        id: "long-profile",
+        name: "Verbose",
+        modelSelection,
+        prompt: "p".repeat(100),
+      },
+    ];
+    const layerLimit = Layer.mergeAll(
+      layerDatabase,
+      ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provide(layerDatabase),
+      ),
+      ProviderReplayHarness.layerWithRegistry(
+        { name: "queued-delegation-length-limit" },
+        ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        {
+          databaseLayer: layerDatabase,
+          runEffectWorker: false,
+          providers: [readyDelegationProvider],
+          delegationProfiles: profiles,
+        },
+      ),
+    );
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:delegate-length-limit");
+      const provenance = { threadId, createdBy: "user", creationSource: "web" } as const;
+      const attachments = [
+        {
+          type: "file" as const,
+          id: "att_preserved",
+          name: "evidence.log",
+          mimeType: "text/plain",
+          sizeBytes: 64,
+        },
+      ] as const;
+      yield* orchestrator.dispatch({
+        ...provenance,
+        type: "thread.create",
+        commandId: CommandId.make("create-limit-parent"),
+        projectId: ProjectId.make("project:limit"),
+        title: "Limit parent",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      yield* orchestrator.dispatch({
+        ...provenance,
+        type: "message.dispatch",
+        commandId: CommandId.make("start-limit-parent"),
+        messageId: MessageId.make("message:limit-parent"),
+        text: "Working",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* orchestrator.dispatch({
+        ...provenance,
+        type: "message.dispatch",
+        commandId: CommandId.make("queue-near-limit"),
+        messageId: MessageId.make("message:near-limit"),
+        text: "x".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS - 10),
+        attachments,
+        dispatchMode: { type: "queue_after_active" },
+      });
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      const queued = before.runs.find((run) => run.status === "queued")!;
+      const rejected = yield* orchestrator
+        .dispatch({
+          ...provenance,
+          type: "queued-run.delegate",
+          commandId: CommandId.make("delegate-over-limit"),
+          runId: queued.id,
+          profileId: "long-profile",
+        })
+        .pipe(Effect.flip);
+      assert.equal(rejected._tag, "OrchestratorDispatchError");
+      if (rejected._tag === "OrchestratorDispatchError") {
+        assert.include(String(rejected.cause), "120,000");
+      }
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(after.runs.find((run) => run.id === queued.id)?.status, "queued");
+      assert.isEmpty(after.subagents);
+      assert.deepEqual(
+        after.messages.find((message) => message.id === "message:near-limit")?.attachments,
+        attachments,
+      );
+    }).pipe(Effect.provide(layerLimit));
+  },
 );
 
 it.effect("keeps delegated child pull-request links independent of the parent", () =>

@@ -250,14 +250,19 @@ const VerticalModelPickerSidebar = memo(function VerticalModelPickerSidebar(prop
   const [hoveredInstanceId, setHoveredInstanceId] = useState<ProviderInstanceId | null>(null);
   const sidebarContentRef = useRef<HTMLDivElement>(null);
   const [selectedIndicatorTop, setSelectedIndicatorTop] = useState<number | null>(null);
+  const selectedEntryIndex =
+    props.selectedInstanceId === "favorites"
+      ? -1
+      : props.instanceEntries.findIndex((entry) => entry.instanceId === props.selectedInstanceId);
   // The selected tab's row: favorites first, then the entries in order. -1 when it is not shown.
   const selectedRow =
     props.selectedInstanceId === "favorites"
       ? showFavorites
         ? 0
         : -1
-      : props.instanceEntries.findIndex((entry) => entry.instanceId === props.selectedInstanceId) +
-        (showFavorites ? 1 : 0);
+      : selectedEntryIndex < 0
+        ? -1
+        : selectedEntryIndex + (showFavorites ? 1 : 0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the selected provider item's DOM offset to position the selection indicator
   useLayoutEffect(() => {
     // Adding, removing or reordering providers moves the selected row, so the indicator re-measures.

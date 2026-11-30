@@ -188,6 +188,9 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
 
   const delegateMessage = async (runId: RunId, profileId: string | undefined) => {
     if (busyRef.current) return;
+    if (profileId !== undefined && !profileOptions.some((profile) => profile.id === profileId)) {
+      return;
+    }
     busyRef.current = true;
     setBusyRunId(runId);
     const result = await delegate({
@@ -358,6 +361,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           (attachments.length > 0 ? gt("Attachments") : gt("Queued message"));
         const profileId = profileIds.get(run.id);
         const selectedProfile = profileOptions.find((profile) => profile.id === profileId);
+        const unavailableProfile = profileId !== undefined && selectedProfile === undefined;
         const showDelegation =
           canDelegate &&
           config?.environment.capabilities.queuedRunDelegation === true &&
@@ -479,7 +483,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
               <View className="flex-row flex-wrap items-center gap-2 pb-2">
                 <Button
                   label={gt("Delegate to new agent")}
-                  disabled={busyRunId !== null}
+                  disabled={busyRunId !== null || unavailableProfile}
                   onPress={() => void delegateMessage(run.id, profileId)}
                 />
                 <Menu

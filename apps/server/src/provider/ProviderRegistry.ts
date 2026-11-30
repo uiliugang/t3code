@@ -440,6 +440,18 @@ const haveProvidersChanged = (
   nextProviders: ReadonlyArray<ServerProvider>,
 ): boolean => !Equal.equals(previousProviders, nextProviders);
 
+const readSupportsReadOnly = (instance: ProviderInstance): Effect.Effect<boolean | undefined> =>
+  Effect.suspend(() => {
+    const adapter = instance.orchestrationAdapter;
+    if (typeof adapter?.getCapabilities !== "function") {
+      return Effect.undefined;
+    }
+    return adapter.getCapabilities().pipe(
+      Effect.map((capabilities) => capabilities.runtimePolicy.supportsReadOnly === true),
+      Effect.orElseSucceed(() => undefined),
+    );
+  });
+
 const correlateSnapshotWithSource = (
   source: ProviderSnapshotSource,
   snapshot: ServerProvider,
@@ -458,7 +470,14 @@ const correlateSnapshotWithSource = (
       ),
     );
   }
-  return Effect.succeed(snapshot);
+  if (snapshot.supportsReadOnly !== undefined || source.supportsReadOnly === undefined) {
+    return Effect.succeed(snapshot);
+  }
+  return source.supportsReadOnly.pipe(
+    Effect.map((supportsReadOnly) =>
+      supportsReadOnly === undefined ? snapshot : { ...snapshot, supportsReadOnly },
+    ),
+  );
 };
 
 const snapshotInstanceKey = (provider: ServerProvider): ProviderInstanceId => {
@@ -472,6 +491,7 @@ const buildSnapshotSource = (instance: ProviderInstance): ProviderSnapshotSource
   getSnapshot: instance.snapshot.getSnapshot,
   refresh: instance.snapshot.refresh,
   streamChanges: instance.snapshot.streamChanges,
+  supportsReadOnly: readSupportsReadOnly(instance),
 });
 
 export const layer = Layer.effect(

@@ -18,6 +18,8 @@ import type {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
+import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
@@ -25,9 +27,35 @@ import * as Effect from "effect/Effect";
 import { derive } from "./IdAllocator.ts";
 import { isOrchestrationV2WorkActive, latestProviderTurnForAttempt } from "@t3tools/contracts";
 
+const ULTRATHINK_PREFIX = /^Ultrathink:\s*/i;
+
 function trimmed(value: string | null | undefined): string | undefined {
   const result = value?.trim();
   return result && result.length > 0 ? result : undefined;
+}
+
+export function composeDelegatedTaskPrompt(
+  profilePrompt: string | undefined,
+  message: Pick<OrchestrationV2ConversationMessage, "text" | "attachments">,
+): string {
+  const rawPrompt = profilePrompt?.trim() ?? "";
+  if (rawPrompt.length === 0) {
+    return message.text;
+  }
+  const hasUltrathinkPrefix = ULTRATHINK_PREFIX.test(message.text);
+  const prompt = hasUltrathinkPrefix ? rawPrompt.replace(ULTRATHINK_PREFIX, "").trim() : rawPrompt;
+  if (prompt.length === 0) {
+    return message.text;
+  }
+  const body = hasUltrathinkPrefix ? message.text.replace(ULTRATHINK_PREFIX, "") : message.text;
+  if (body.trim().length === 0 || isAttachmentOnlyBootstrapPrompt(message.text)) {
+    return hasUltrathinkPrefix ? `Ultrathink:\n${prompt}` : prompt;
+  }
+  // Native slash skills only trigger when `/skill` opens the prompt; place profile instructions after.
+  const combined = isSlashCommand({ text: body, attachments: message.attachments })
+    ? `${body.trimEnd()}\n\n${prompt}`
+    : `${prompt}\n\n${body}`;
+  return hasUltrathinkPrefix ? `Ultrathink:\n${combined}` : combined;
 }
 
 export function subagentThreadTitle(input: {
@@ -36,7 +64,8 @@ export function subagentThreadTitle(input: {
   readonly prompt: string;
   readonly ordinal: number;
 }): string {
-  const detail = trimmed(input.title) ?? trimmed(input.prompt);
+  const prompt = isAttachmentOnlyBootstrapPrompt(input.prompt) ? undefined : trimmed(input.prompt);
+  const detail = trimmed(input.title) ?? prompt;
   if (detail === undefined) {
     return `${input.parentTitle} subagent ${input.ordinal}`;
   }

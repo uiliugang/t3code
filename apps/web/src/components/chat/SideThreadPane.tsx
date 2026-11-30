@@ -6,7 +6,11 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import { T, useGT } from "gt-react";
 import { GitForkIcon, LockKeyholeIcon, Trash2Icon, XIcon } from "lucide-react";
@@ -59,6 +63,8 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 export default function SideThreadPane(props: {
   /** The thread whose panel shows the tab. */
   readonly parentRef: ScopedThreadRef;
+  /** The environment hosting `surface.threadId` when it lives on a different machine than `parentRef`. */
+  readonly threadEnvironmentId?: EnvironmentId;
   readonly surface: ThreadSurface;
   readonly parentPanel: SideChatParentPanel;
   readonly onClose: () => void;
@@ -66,12 +72,13 @@ export default function SideThreadPane(props: {
 }) {
   const { parentRef, surface } = props;
   const { threadId } = surface;
+  const threadEnvironmentId = props.threadEnvironmentId ?? parentRef.environmentId;
   const gt = useGT();
   const t = useUiTranslation();
-  const threadRef = scopeThreadRef(parentRef.environmentId, threadId);
+  const threadRef = scopeThreadRef(threadEnvironmentId, threadId);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the parent panel as host in the panel store, and closes this side chat's find with its pane
   useEffect(() => {
-    const ref = scopeThreadRef(parentRef.environmentId, threadId);
+    const ref = scopeThreadRef(threadEnvironmentId, threadId);
     const unhost = props.inlineAgent ? () => {} : hostRightPanel(ref, parentRef);
     return () => {
       unhost();
@@ -80,15 +87,15 @@ export default function SideThreadPane(props: {
         if (rightPanelHostRef(ref) === ref) closeThreadFindIn(scopedThreadKey(ref));
       });
     };
-  }, [parentRef, props.inlineAgent, threadId]);
+  }, [parentRef, props.inlineAgent, threadEnvironmentId, threadId]);
   const shell = useQuietThreadShell(threadRef);
   const parent = useQuietThreadShell(parentRef);
   const bootstrapComplete = isThreadRouteSnapshotAuthoritative(
-    useEnvironmentShellStatus(parentRef.environmentId),
+    useEnvironmentShellStatus(threadEnvironmentId),
   );
   // The shell can leave an idle subagent out, so its own detail says whether it still exists.
   const unlistedDetail = useEnvironmentThread(
-    shell === null ? parentRef.environmentId : null,
+    shell === null ? threadEnvironmentId : null,
     shell === null ? threadId : null,
   );
   useOpenThreadFamily(threadRef, bootstrapComplete && shell === null);
@@ -104,7 +111,7 @@ export default function SideThreadPane(props: {
   // A tab opens for side chats and subagents only, so an unloaded one is still one of them.
   const kind = sideThreadKindOf(thread) ?? "subagent";
   const isSideChat = !props.inlineAgent && kind === "side-chat";
-  const canOperate = useEnvironmentScope(parentRef.environmentId, AuthOrchestrationOperateScope);
+  const canOperate = useEnvironmentScope(threadEnvironmentId, AuthOrchestrationOperateScope);
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
   const [deleting, setDeleting] = useState(false);
@@ -343,7 +350,7 @@ export default function SideThreadPane(props: {
         <BackgroundThreadContext value>
           <ComposerHandleContext value={null}>
             <ChatView
-              environmentId={parentRef.environmentId}
+              environmentId={threadEnvironmentId}
               threadId={threadId}
               routeKind="server"
               embedded={

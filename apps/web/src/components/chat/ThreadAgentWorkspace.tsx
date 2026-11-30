@@ -1,10 +1,11 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import { deriveThreadAgentTabs } from "@t3tools/client-runtime/state/thread-subagents";
-import type {
-  OrchestrationV2Subagent,
-  OrchestrationV2ThreadProjection,
-  ScopedThreadRef,
+import {
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadProjection,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { useId, useRef, useState, type ReactNode } from "react";
@@ -28,6 +29,14 @@ import {
 import type { AgentStatus } from "./agentStatusColors";
 import { useQuietThreadShell } from "../../state/entities";
 
+function agentTabKey(agent: OrchestrationV2Subagent): string {
+  if (agent.childThreadId) return `child:${agent.childThreadId}`;
+  if (agent.remoteChild) {
+    return `remote:${agent.remoteChild.environmentId}:${agent.remoteChild.threadId}`;
+  }
+  return agent.id;
+}
+
 export function ThreadAgentWorkspace(props: {
   readonly parent: SideChatParentPanel;
   readonly projection: Pick<OrchestrationV2ThreadProjection, "runs" | "subagents"> | null;
@@ -41,7 +50,7 @@ export function ThreadAgentWorkspace(props: {
   const panelId = useId();
   const root = useRef<HTMLDivElement>(null);
   const turn = props.projection ? deriveThreadAgentTabs(props.projection) : null;
-  const members = new Map(turn?.subagents.map((agent) => [agent.id as string, agent]));
+  const members = new Map(turn?.subagents.map((agent) => [agentTabKey(agent), agent]));
   const retained = order.filter((id) => members.has(id));
   const retainedIds = new Set(retained);
   const nextOrder = [
@@ -77,7 +86,7 @@ export function ThreadAgentWorkspace(props: {
       ...nextOrder
         .map((id) => members.get(id)!)
         .map((agent) => ({
-          id: agent.id,
+          id: agentTabKey(agent),
           name: formatSubagentDisplayTitle(agent.title ?? "").trim() || gt("Subagent"),
           status: agent.status,
           threadRef: agent.childThreadId
@@ -88,9 +97,20 @@ export function ThreadAgentWorkspace(props: {
         })),
     ],
     visibleAgentIds: new Set([MAIN_AGENT_TAB, ...visibleChildIds]),
-    members: new Set(turn.subagents.filter((agent) => !agent.workflow).map((agent) => agent.id)),
+    members: new Set(
+      (props.projection?.subagents ?? [])
+        .filter(
+          (agent) =>
+            agent.origin === "app_owned" &&
+            agent.createdBy === "user" &&
+            !agent.workflow &&
+            members.has(agentTabKey(agent)) &&
+            (agent.runId === turn.runId || isOrchestrationV2WorkActive(agent.status)),
+        )
+        .map((agent) => agent.id),
+    ),
     runId: turn.runId,
-    selected: selected?.id ?? MAIN_AGENT_TAB,
+    selected: selected ? agentTabKey(selected) : MAIN_AGENT_TAB,
     select,
     panelId,
     detail: selected ? (
@@ -102,7 +122,7 @@ export function ThreadAgentWorkspace(props: {
       >
         <ThreadAgentTabsContext value={null}>
           <AgentWorkspaceDetail
-            key={selected.id}
+            key={agentTabKey(selected)}
             agent={selected}
             parent={props.parent}
             returnToMain={() => select(MAIN_AGENT_TAB)}
@@ -140,8 +160,12 @@ function AgentWorkspaceDetail({
   const environment = useEnvironment(remote?.environmentId ?? null);
   const remoteThread = remote && environment?.connection.phase === "connected" ? remote : null;
   const localThreadId = agent.childThreadId;
-  const local = useQuietThreadShell(
-    localThreadId ? scopeThreadRef(parent.hostRef.environmentId, localThreadId) : null,
+  const threadEnvironmentId = localThreadId
+    ? parent.hostRef.environmentId
+    : (remoteThread?.environmentId ?? null);
+  const threadId = localThreadId ?? remoteThread?.threadId ?? null;
+  const threadShell = useQuietThreadShell(
+    threadEnvironmentId && threadId ? scopeThreadRef(threadEnvironmentId, threadId) : null,
   );
   if (remote && !remoteThread && !localThreadId && agent.status !== "pending") {
     return (
@@ -159,19 +183,16 @@ function AgentWorkspaceDetail({
     );
   }
   if (
-    (localThreadId || remoteThread) &&
+    threadEnvironmentId &&
+    threadId &&
     agent.status !== "pending" &&
-    local?.source.status !== "queued"
+    threadShell?.source.status !== "queued"
   ) {
-    const threadId = localThreadId ?? remoteThread!.threadId;
-    const ref = scopeThreadRef(
-      localThreadId ? parent.hostRef.environmentId : remoteThread!.environmentId,
-      parent.hostRef.threadId,
-    );
     return (
       <div className="h-[min(28rem,55dvh)] min-h-64">
         <SideThreadPane
-          parentRef={ref}
+          parentRef={parent.hostRef}
+          threadEnvironmentId={threadEnvironmentId}
           surface={{ id: `thread:${threadId}`, kind: "thread", threadId }}
           parentPanel={parent}
           inlineAgent
@@ -185,7 +206,7 @@ function AgentWorkspaceDetail({
     <AgentWorkspaceSummary
       agent={agent}
       parent={parent.hostRef}
-      queued={local?.source.status === "queued"}
+      queued={threadShell?.source.status === "queued"}
     />
   );
 }
