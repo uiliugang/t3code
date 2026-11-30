@@ -43,7 +43,11 @@ export class OrchestrationEffectExecutionError extends Schema.TaggedError<
   effectId: Schema.String,
   effectType: Schema.String,
   cause: Schema.optional(Schema.Defect()),
-}) {}
+}) {
+  override get message(): string {
+    return `Failed to execute ${this.effectType} (${this.effectId}).`;
+  }
+}
 
 const isOrchestrationEffectExecutionError = Schema.is(OrchestrationEffectExecutionError);
 

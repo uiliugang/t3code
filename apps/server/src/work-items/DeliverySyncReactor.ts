@@ -7,6 +7,7 @@ import {
   WorkItemError,
   WorkItemDelivery,
   WorkItemId,
+  RequirementIssueError,
   type WorkItemMutationResult,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -39,6 +40,18 @@ const decodeItem = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkItem));
 const encodeScope = Schema.encodeEffect(Schema.fromJsonString(DeliveryScope));
 const isWorkItemError = Schema.is(WorkItemError);
 const sameDelivery = Schema.toEquivalence(WorkItemDelivery);
+const isIssueError = Schema.is(RequirementIssueError);
+const isMcmError = Schema.is(Mcm.McmReleaseError);
+
+const syncErrorMessage = (error: unknown): string => {
+  if (isIssueError(error)) {
+    const operation = error.operation === "setState" ? "setState" : "read";
+    return `Could not synchronize delivery: issue ${operation} (${error.reason}). ${error.message}`;
+  }
+  if (isMcmError(error)) return `Could not synchronize delivery: ${error.message}`;
+  if (isWorkItemError(error)) return `Could not synchronize delivery: work item ${error.code}.`;
+  return "Could not synchronize delivery. Check access to PRs, MCM and the issue platform.";
+};
 
 export const layer = Layer.effect(
   DeliverySyncReactor,
@@ -265,16 +278,15 @@ export const layer = Layer.effect(
                     Effect.catch((cause) =>
                       Effect.gen(function* () {
                         yield* Effect.logWarning("delivery.sync-failed", { id: item.id, cause });
+                        const syncError = syncErrorMessage(cause);
                         let current = yield* items.get(WorkItemId.make(item.id));
                         if (
                           current.delivery !== undefined &&
-                          current.delivery.syncError !==
-                            "Could not synchronize delivery. Check access to PRs, MCM and the issue platform."
+                          current.delivery.syncError !== syncError
                         ) {
                           current = yield* items.recordDelivery(current.id, current.version, {
                             ...current.delivery,
-                            syncError:
-                              "Could not synchronize delivery. Check access to PRs, MCM and the issue platform.",
+                            syncError,
                           });
                         }
                         const attempts =

@@ -479,6 +479,10 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`environment-thread-shell:${key}`));
   });
 
+  const threadExistsAtomFamily = Atom.family((key: string) =>
+    Atom.map(threadShellAtomFamily(key), (thread) => thread !== null && thread.deletedAt === null),
+  );
+
   // Keeps the previous shell while only streaming ticks changed. During a run,
   // its timestamps, item counts and latest message are as of the last kept
   // change; anything that needs them current reads threadShellAtom.
@@ -844,6 +848,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     threadShellsForProjectRefsAtom: (refs: ReadonlyArray<ScopedProjectRef>) =>
       threadShellsForProjectRefsAtomFamily(projectRefCollectionKey(refs)),
     threadShellAtom: (ref: ScopedThreadRef) => threadShellAtomFamily(threadKey(ref)),
+    threadExistsAtom: (ref: ScopedThreadRef) => threadExistsAtomFamily(threadKey(ref)),
     quietThreadShellAtom: (ref: ScopedThreadRef) => quietThreadShellAtomFamily(threadKey(ref)),
     childThreadInputsAtom: (ref: ScopedThreadRef) => childThreadInputsAtomFamily(threadKey(ref)),
     sideChatsAtom: (ref: ScopedThreadRef) => sideChatsAtomFamily(threadKey(ref)),

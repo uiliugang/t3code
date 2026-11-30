@@ -1139,6 +1139,15 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
                 wcDebugger.sendCommand("Emulation.setDefaultBackgroundColorOverride", {
                   color: { r: 255, g: 255, b: 255, a: 1 },
                 }),
+            ).pipe(
+              Effect.catchTags({
+                PreviewOperationError: (error) =>
+                  wc.isDestroyed() || !wcDebugger.isAttached()
+                    ? Effect.fail(error)
+                    : Effect.logWarning("Preview background override unavailable", {
+                        webContentsId: wc.id,
+                      }),
+              }),
             );
             return [
               control,

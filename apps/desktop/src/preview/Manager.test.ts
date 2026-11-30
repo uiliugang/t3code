@@ -1777,6 +1777,26 @@ describe("PreviewManager", () => {
     };
   };
 
+  effectIt.effect(
+    "keeps a control session attached when its optional background override fails",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          const guest = makeAttachingGuest(48);
+          guest.sendCommand.mockImplementation(async (method) => {
+            if (method === "Emulation.setDefaultBackgroundColorOverride") {
+              throw new Error("Unsupported background override");
+            }
+          });
+          yield* manager.prepareWebview(guest.wc);
+          yield* manager.prepareWebview(guest.wc);
+          expect(guest.attach).toHaveBeenCalledTimes(1);
+          expect(guest.detach).not.toHaveBeenCalled();
+          expect(guest.wc.debugger.isAttached()).toBe(true);
+        }),
+      ),
+  );
+
   effectIt.effect("reattaches a debugger that Chromium dropped on its own", () =>
     withManager((manager) =>
       Effect.gen(function* () {
@@ -1793,6 +1813,22 @@ describe("PreviewManager", () => {
         expect(guest.attach).toHaveBeenCalledTimes(2);
       }),
     ),
+  );
+
+  effectIt.effect(
+    "does not retain a control session destroyed during background initialization",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          const guest = makeAttachingGuest(48);
+          guest.sendCommand.mockImplementation(async () => {
+            guest.destroy();
+            throw new Error("Object has been destroyed");
+          });
+          yield* manager.prepareWebview(guest.wc);
+          expect(guest.detach).toHaveBeenCalledTimes(1);
+        }),
+      ),
   );
 
   effectIt.effect(

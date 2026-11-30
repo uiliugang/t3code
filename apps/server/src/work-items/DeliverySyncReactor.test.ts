@@ -267,7 +267,9 @@ it.effect("retains a repeated external write failure without duplicate history",
     test.failWrite();
     yield* sync.drain();
     const version = test.item().version;
-    expect(test.item().delivery?.syncError).toContain("Could not synchronize");
+    expect(test.item().delivery?.syncError).toBe(
+      "Could not synchronize delivery: issue setState (unavailable). Could not access issues on this environment. Check the connection or try again.",
+    );
     yield* sync.drain();
     expect(test.item().version).toBe(version);
     expect(test.closed()).toBe(0);

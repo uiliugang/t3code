@@ -162,3 +162,31 @@ it.live("rejects nested independent repositories before preparing worktrees", ()
       assert.equal(error.reason, "overlapping-checkouts");
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
+
+it.live("inspects an ordinary checkout with one Git process and preserves newline paths", () =>
+  Effect.gen(function* () {
+    const { cwd, temp, fs, path, run } = yield* fixture;
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    let inspections = 0;
+    const resolver = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver.pipe(
+      Effect.provide(Layer.fresh(WorkspaceRepositoryResolver.layer)),
+      Effect.provideService(GitVcsDriver.GitVcsDriver, {
+        ...git,
+        execute: (input) => {
+          if (input.operation === "WorkspaceRepositoryResolver.inspect") inspections++;
+          return git.execute(input);
+        },
+      }),
+    );
+    const identity = yield* resolver.inspect(path.join(cwd, "src"));
+    assert.equal(identity.checkoutRoot, yield* fs.realPath(cwd));
+    assert.equal(inspections, 1);
+    const worktree = path.join(temp, "worktree\nwith newline");
+    yield* run(cwd, ["worktree", "add", "--detach", worktree, "HEAD"]);
+    const linked = yield* resolver.inspect(worktree);
+    assert.equal(linked.checkoutRoot, yield* fs.realPath(worktree));
+    assert.equal(linked.commonDir, identity.commonDir);
+    assert.notEqual(linked.gitDir, identity.gitDir);
+    yield* resolver.verify(linked);
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
+);

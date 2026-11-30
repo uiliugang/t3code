@@ -68,23 +68,41 @@ export class ElectronSafeStorage extends Context.Service<
 /** @public */
 export const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
+  // Linux's async encryptor permits a fixed-key fallback unsuitable for credentials.
+  const useAsync = platform === "darwin";
 
   return ElectronSafeStorage.of({
-    isEncryptionAvailable: Effect.try({
-      try: () => Electron.safeStorage.isEncryptionAvailable(),
-      catch: (cause) => new ElectronSafeStorageAvailabilityError({ cause }),
-    }),
+    isEncryptionAvailable: (useAsync
+      ? Effect.tryPromise({
+          try: () => Electron.safeStorage.isAsyncEncryptionAvailable(),
+          catch: (cause) => new ElectronSafeStorageAvailabilityError({ cause }),
+        })
+      : Effect.try({
+          try: () => Electron.safeStorage.isEncryptionAvailable(),
+          catch: (cause) => new ElectronSafeStorageAvailabilityError({ cause }),
+        })
+    ).pipe(Effect.withSpan("ElectronSafeStorage.isEncryptionAvailable")),
     encryptString: Effect.fn("ElectronSafeStorage.encryptString")(function (value) {
-      return Effect.try({
-        try: () => Electron.safeStorage.encryptString(value),
+      if (!useAsync)
+        return Effect.try({
+          try: () => Electron.safeStorage.encryptString(value),
+          catch: (cause) => new ElectronSafeStorageEncryptError({ cause }),
+        });
+      return Effect.tryPromise({
+        try: () => Electron.safeStorage.encryptStringAsync(value),
         catch: (cause) => new ElectronSafeStorageEncryptError({ cause }),
       });
     }),
     decryptString: Effect.fn("ElectronSafeStorage.decryptString")(function (value) {
-      return Effect.try({
-        try: () => Electron.safeStorage.decryptString(Buffer.from(value)),
+      if (!useAsync)
+        return Effect.try({
+          try: () => Electron.safeStorage.decryptString(Buffer.from(value)),
+          catch: (cause) => new ElectronSafeStorageDecryptError({ cause }),
+        });
+      return Effect.tryPromise({
+        try: () => Electron.safeStorage.decryptStringAsync(Buffer.from(value)),
         catch: (cause) => new ElectronSafeStorageDecryptError({ cause }),
-      });
+      }).pipe(Effect.map(({ result }) => result));
     }),
     selectedStorageBackend: Effect.sync(() => {
       if (platform !== "linux") {

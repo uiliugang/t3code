@@ -9,6 +9,7 @@ import {
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
   type ThreadId as ThreadIdType,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -50,6 +51,7 @@ import { parseThreadKey, threadKey } from "./entities.ts";
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
 import { THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
+import type { RpcSession } from "../rpc/session.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
 import {
@@ -1096,8 +1098,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   });
 
   yield* markSynchronizing;
-  // A 404 can arrive before the thread exists, so a miss asks HTTP again while mounted.
+  // Allow a short creation race, but permanent misses must not poll for the lifetime of a tab.
+  const maxHttpMisses = 3;
   let httpMisses = 0;
+  let httpSession: RpcSession | undefined;
   let defectRetries = 0;
   const backOffAfterDefect = Effect.suspend(() => {
     const retryDelay = subscriptionRetryDelay(THREAD_SUBSCRIPTION_RETRY_DELAY, defectRetries);
@@ -1116,6 +1120,12 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         let current = yield* SubscriptionRef.get(state);
         // A delete event already cleared this thread. Park without opening the socket.
         if (current.status === "deleted" && httpMisses === 0) {
+          return yield* Effect.never;
+        }
+        if (httpSession !== session) {
+          httpSession = session;
+          httpMisses = 0;
+        } else if (httpMisses >= maxHttpMisses) {
           return yield* Effect.never;
         }
 
@@ -1189,8 +1199,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               if (current.status !== "deleted") yield* setDeleted();
               // A 404 also means "not created yet". Only a delete event may outlive this mount.
               if (resumeCache?.owner === owner) resumeCache.snapshot = undefined;
+              httpMisses += 1;
+              if (httpMisses >= maxHttpMisses) return yield* Effect.never;
               yield* Effect.sleep(
-                subscriptionRetryDelay(THREAD_SUBSCRIPTION_RETRY_DELAY, httpMisses++),
+                subscriptionRetryDelay(THREAD_SUBSCRIPTION_RETRY_DELAY, httpMisses - 1),
               );
               yield* Queue.offer(resubscribes, undefined);
               return yield* Effect.never;
@@ -1299,6 +1311,7 @@ export function createEnvironmentThreadStateAtoms<R, E>(
     | R,
     E
   >,
+  threadExistsAtom: (ref: ScopedThreadRef) => Atom.Atom<boolean>,
 ) {
   // Cache definitions must outlive collectible live-atom definitions. The
   // registry retains these nodes without retaining environment or RPC scopes.
@@ -1314,9 +1327,12 @@ export function createEnvironmentThreadStateAtoms<R, E>(
   const family = Atom.family((key: string) => {
     const { environmentId, threadId } = parseThreadKey(key);
     const resumeAtom = resumeFamily(key);
+    const existsAtom = threadExistsAtom({ environmentId, threadId });
     return runtime
       .atom(
         (get) => {
+          // A draft can be created long after its bounded 404 retries have stopped.
+          get(existsAtom);
           get.mount(resumeAtom);
           const resume = get.once(resumeAtom);
           const live = threadStateChanges(environmentId, threadId, resume);

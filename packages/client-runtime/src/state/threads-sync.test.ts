@@ -821,7 +821,7 @@ describe("EnvironmentThreads", () => {
     }),
   );
 
-  it.effect("keeps asking a mounted thread over HTTP after a miss until it exists", () =>
+  it.effect("recovers a thread created during the bounded HTTP retry window", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({
         httpSnapshots: [
@@ -839,6 +839,46 @@ describe("EnvironmentThreads", () => {
       const state = yield* awaitThreadState(harness.observed, (value) => value.status === "live");
       expect(Option.getOrThrow(state.data)).toEqual(BASE_PROJECTION);
       expect(yield* Ref.get(harness.loaderCalls)).toBe(3);
+    }),
+  );
+
+  it.effect(
+    "parks repeated HTTP misses on the same connection, including after foreground wakeups",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({ httpSnapshot: { _tag: "missing" } });
+        yield* awaitThreadState(harness.observed, (value) => value.status === "deleted");
+        yield* TestClock.adjust("250 millis");
+        yield* TestClock.adjust("500 millis");
+        expect(yield* Ref.get(harness.loaderCalls)).toBe(3);
+        yield* TestClock.adjust("2 minutes");
+        yield* Queue.offer(harness.wakeups, "application-active");
+        yield* TestClock.adjust("2 minutes");
+        expect(yield* Ref.get(harness.loaderCalls)).toBe(3);
+        expect((yield* Ref.get(harness.latest)).status).toBe("deleted");
+      }),
+  );
+
+  it.effect("retries exhausted HTTP misses when the connection is replaced", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        httpSnapshots: [
+          { _tag: "missing" },
+          { _tag: "missing" },
+          { _tag: "missing" },
+          {
+            _tag: "present",
+            snapshot: { snapshotSequence: CACHED_SNAPSHOT_SEQUENCE, projection: BASE_PROJECTION },
+          },
+        ],
+      });
+      yield* awaitThreadState(harness.observed, (value) => value.status === "deleted");
+      yield* TestClock.adjust("2 minutes");
+      expect(yield* Ref.get(harness.loaderCalls)).toBe(3);
+      yield* harness.replaceSession;
+      const state = yield* awaitThreadState(harness.observed, (value) => value.status === "live");
+      expect(Option.getOrThrow(state.data)).toEqual(BASE_PROJECTION);
+      expect(yield* Ref.get(harness.loaderCalls)).toBe(4);
     }),
   );
 

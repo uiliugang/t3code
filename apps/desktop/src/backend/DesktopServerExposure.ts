@@ -70,6 +70,8 @@ const normalizeOptionalHost = (value: string | undefined): string | undefined =>
 const isUsableLanIpv4Address = (address: string): boolean =>
   !address.startsWith("127.") &&
   !address.startsWith("169.254.") &&
+  !address.startsWith("198.18.") &&
+  !address.startsWith("198.19.") &&
   !isTailscaleIpv4Address(address);
 
 // Private bridges and VM adapters are fallbacks; host bridges can carry the real LAN address.

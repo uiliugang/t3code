@@ -72,6 +72,32 @@ function makeHarness(
 }
 
 describe("v2 thread shell lists", () => {
+  it("changes thread existence only when the shell adds or removes the thread", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    const ref = { environmentId, threadId: v2ThreadShell.id };
+    registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [] });
+    const values: boolean[] = [];
+    const dispose = registry.subscribe(
+      threads.threadExistsAtom(ref),
+      (value) => values.push(value),
+      {
+        immediate: true,
+      },
+    );
+    registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [v2ThreadShell] });
+    expect(registry.get(threads.threadExistsAtom(ref))).toBe(true);
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [{ ...v2ThreadShell, title: "Updated title" }],
+    });
+    expect(registry.get(threads.threadExistsAtom(ref))).toBe(true);
+    registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [] });
+    expect(registry.get(threads.threadExistsAtom(ref))).toBe(false);
+    expect(values).toEqual([false, true, false]);
+    dispose();
+    registry.dispose();
+  });
+
   it("updates cached point and list reads on connection loss and recovery without changing runtime", () => {
     const { registry, threads, snapshotAtom, connectionPhaseAtom } = makeHarness([
       environmentId,

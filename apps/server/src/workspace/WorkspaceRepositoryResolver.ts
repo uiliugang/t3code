@@ -116,17 +116,34 @@ const make = Effect.gen(function* () {
   const inspect = Effect.fn("WorkspaceRepositoryResolver.inspect")(
     function* (cwd: string) {
       const realCwd = yield* fs.realPath(cwd);
-      const values = yield* Effect.forEach(
-        [
-          ["rev-parse", "--show-toplevel"],
-          ["rev-parse", "--absolute-git-dir"],
-          ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+      const combined = yield* git.execute({
+        operation: "WorkspaceRepositoryResolver.inspect",
+        cwd: realCwd,
+        args: [
+          "rev-parse",
+          "--path-format=absolute",
+          "--show-toplevel",
+          "--absolute-git-dir",
+          "--git-common-dir",
         ],
-        (args) =>
-          git
-            .execute({ operation: "WorkspaceRepositoryResolver.inspect", cwd: realCwd, args })
-            .pipe(Effect.flatMap((result) => fs.realPath(result.stdout.replace(/\r?\n$/, "")))),
-      );
+      });
+      const combinedPaths = combined.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+      // Git has no NUL-delimited multi-path rev-parse; query separately for paths containing newlines.
+      const paths =
+        combinedPaths.length === 3 && !combined.stdoutTruncated
+          ? combinedPaths
+          : yield* Effect.forEach(
+              [
+                ["rev-parse", "--show-toplevel"],
+                ["rev-parse", "--absolute-git-dir"],
+                ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+              ],
+              (args) =>
+                git
+                  .execute({ operation: "WorkspaceRepositoryResolver.inspect", cwd: realCwd, args })
+                  .pipe(Effect.map((result) => result.stdout.replace(/\r?\n$/, ""))),
+            );
+      const values = yield* Effect.forEach(paths, (value) => fs.realPath(value));
       const [checkoutRoot, gitDir, commonDir] = values;
       if (!checkoutRoot || !gitDir || !commonDir) {
         return yield* new WorkspaceRepositoryError({

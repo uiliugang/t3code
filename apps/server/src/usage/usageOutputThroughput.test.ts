@@ -2,8 +2,40 @@ import { UsageDay } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
+import type * as Tracer from "effect/Tracer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { readUsageOutputThroughput } from "./usageOutputThroughput.ts";
+
+it.effect("runs throughput aggregation on a reader connection", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-throughput-reader-" });
+    const spans: Tracer.Span[] = [];
+    const observe: Statement.Transformer = (statement, _sql, _fiber, span) =>
+      Effect.sync(() => {
+        spans.push(span);
+        return statement;
+      });
+    const day = UsageDay.make("2026-11-01");
+    yield* readUsageOutputThroughput(
+      { sinceDay: day, untilDay: day, timeZone: "UTC" },
+      new Map(),
+    ).pipe(
+      Effect.provideService(Statement.CurrentTransformer, observe),
+      Effect.provideService(Statement.SpanPropagationEnabled, true),
+      Effect.provide(Sqlite.layerFromPath(path.join(directory, "test.sqlite"))),
+    );
+    assert.deepStrictEqual(
+      spans.map((span) => span.attributes.get("db.connection")),
+      ["reader"],
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 it.effect("aggregates only measured root turns in the selected window and models", () =>
   Effect.gen(function* () {
