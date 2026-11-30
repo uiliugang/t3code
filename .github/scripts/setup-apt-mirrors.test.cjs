@@ -15,34 +15,70 @@ function extractActionScript() {
   return match[1].replace(/^        /gm, "");
 }
 
-test("setup-apt-mirrors rewrites both direct Ubuntu URLs and GitHub-hosted mirror+file sources", () => {
-  const tempRoot = mkdtempSync(join(tmpdir(), "t3-apt-mirrors-test-"));
-  const etcApt = join(tempRoot, "etc/apt");
-  mkdirSync(join(etcApt, "sources.list.d"), { recursive: true });
-  mkdirSync(join(etcApt, "apt.conf.d"), { recursive: true });
+const mirrorCases = [
+  {
+    name: "rewrites direct and mirror+file sources with healthy mirrors",
+    unreachable: "none",
+    expectedMirrors:
+      "https://mirrors.edge.kernel.org/ubuntu\tpriority:1\n" +
+      "https://mirror.math.princeton.edu/pub/ubuntu\tpriority:2\n" +
+      "https://archive.ubuntu.com/ubuntu\tpriority:3\n",
+  },
+  {
+    name: "excludes an unreachable primary mirror from every package download",
+    unreachable: "https://mirrors.edge.kernel.org/ubuntu",
+    expectedMirrors:
+      "https://mirror.math.princeton.edu/pub/ubuntu\tpriority:2\n" +
+      "https://archive.ubuntu.com/ubuntu\tpriority:3\n",
+  },
+  {
+    name: "fails when no mirror is reachable",
+    unreachable: "all",
+    expectedMirrors: "",
+  },
+];
 
-  //GitHub-hosted ubuntu-24.04 runner layout: ubuntu.sources points at <etcApt>/apt-mirrors.txt.
-  writeFileSync(
-    join(etcApt, "apt-mirrors.txt"),
-    "http://us-east-1.ec2.archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://archive.ubuntu.com/ubuntu/\tpriority:2\n",
-  );
-  writeFileSync(
-    join(etcApt, "sources.list.d/ubuntu.sources"),
-    `Types: deb\nURIs: mirror+file:${etcApt}/apt-mirrors.txt\nSuites: noble noble-updates noble-security\n`,
-  );
-  writeFileSync(
-    join(etcApt, "sources.list.d/direct.list"),
-    "deb http://security.ubuntu.com/ubuntu/ noble-security main\n",
-  );
+for (const scenario of mirrorCases) {
+  test(`setup-apt-mirrors ${scenario.name}`, () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "t3-apt-mirrors-test-"));
+    const etcApt = join(tempRoot, "etc/apt");
+    mkdirSync(join(etcApt, "sources.list.d"), { recursive: true });
+    mkdirSync(join(etcApt, "apt.conf.d"), { recursive: true });
+    writeFileSync(join(tempRoot, "os-release"), "VERSION_CODENAME=noble\n");
 
-  // Redirect `/etc/apt` in the action script to our temporary directory and provide a PATH shim
-  // for `sudo` and GNU-compatible `sed -i` so `find -exec` invokes it on both Linux and macOS.
-  const binDir = join(tempRoot, "bin");
-  mkdirSync(binDir, { recursive: true });
-  writeFileSync(join(binDir, "sudo"), '#!/usr/bin/env bash\nexec "$@"\n', { mode: 0o755 });
-  writeFileSync(
-    join(binDir, "sed"),
-    `#!/usr/bin/env bash
+    //GitHub-hosted ubuntu-24.04 runner layout: ubuntu.sources points at <etcApt>/apt-mirrors.txt.
+    writeFileSync(
+      join(etcApt, "apt-mirrors.txt"),
+      "http://us-east-1.ec2.archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://archive.ubuntu.com/ubuntu/\tpriority:2\n",
+    );
+    writeFileSync(
+      join(etcApt, "sources.list.d/ubuntu.sources"),
+      `Types: deb\nURIs: mirror+file:${etcApt}/apt-mirrors.txt\nSuites: noble noble-updates noble-security\n`,
+    );
+    writeFileSync(
+      join(etcApt, "sources.list.d/direct.list"),
+      "deb http://security.ubuntu.com/ubuntu/ noble-security main\n",
+    );
+
+    // Redirect `/etc/apt` in the action script to our temporary directory and provide a PATH shim
+    // for `sudo` and GNU-compatible `sed -i` so `find -exec` invokes it on both Linux and macOS.
+    const binDir = join(tempRoot, "bin");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, "sudo"), '#!/usr/bin/env bash\nexec "$@"\n', { mode: 0o755 });
+    writeFileSync(
+      join(binDir, "curl"),
+      `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$T3_TEST_CURL_LOG"
+if [ "$T3_TEST_UNREACHABLE_MIRROR" = all ]; then exit 22; fi
+case "\${!#}" in
+  "$T3_TEST_UNREACHABLE_MIRROR"/*) exit 22 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(binDir, "sed"),
+      `#!/usr/bin/env bash
 set -eu
 if [ "\${1:-}" = "-i" ]; then
   shift
@@ -62,37 +98,51 @@ else
   exec /usr/bin/sed "$@"
 fi
 `,
-    { mode: 0o755 },
-  );
-  const rawScript = extractActionScript().replaceAll("/etc/apt", etcApt);
-
-  try {
-    const result = spawnSync("bash", ["-e", "-o", "pipefail", "-c", rawScript], {
-      encoding: "utf8",
-      env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
-    });
-    assert.equal(result.status, 0, result.stderr);
-
-    const ubuntuSources = readFileSync(join(etcApt, "sources.list.d/ubuntu.sources"), "utf8");
-    const directList = readFileSync(join(etcApt, "sources.list.d/direct.list"), "utf8");
-    const mirrors = readFileSync(join(etcApt, "t3-ubuntu-mirrors.txt"), "utf8");
-    const timeouts = readFileSync(join(etcApt, "apt.conf.d/80-mirror-timeouts"), "utf8");
-
-    assert.match(ubuntuSources, /URIs: mirror\+file:.*\/t3-ubuntu-mirrors\.txt/);
-    assert.doesNotMatch(ubuntuSources, /\/apt-mirrors\.txt/);
-    assert.match(directList, /deb mirror\+file:.*\/t3-ubuntu-mirrors\.txt noble-security main/);
-    assert.equal(
-      mirrors,
-      "https://mirrors.edge.kernel.org/ubuntu\tpriority:1\n" +
-        "https://mirror.math.princeton.edu/pub/ubuntu\tpriority:2\n" +
-        "https://archive.ubuntu.com/ubuntu\tpriority:3\n",
+      { mode: 0o755 },
     );
-    assert.match(timeouts, /Acquire::http::Timeout "15";/);
-    assert.match(timeouts, /Acquire::https::Timeout "15";/);
-  } finally {
-    rmSync(tempRoot, { recursive: true, force: true });
-  }
-});
+    const rawScript = extractActionScript()
+      .replaceAll("/etc/apt", etcApt)
+      .replaceAll("/etc/os-release", join(tempRoot, "os-release"));
+
+    try {
+      const result = spawnSync("bash", ["-e", "-o", "pipefail", "-c", rawScript], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          T3_TEST_UNREACHABLE_MIRROR: scenario.unreachable,
+          T3_TEST_CURL_LOG: join(tempRoot, "curl.log"),
+        },
+      });
+      const mirrors = readFileSync(join(etcApt, "t3-ubuntu-mirrors.txt"), "utf8");
+      assert.equal(mirrors, scenario.expectedMirrors);
+      const probes = readFileSync(join(tempRoot, "curl.log"), "utf8").trim().split("\n");
+      assert.equal(probes.length, 3);
+      for (const probe of probes) {
+        assert.match(probe, /--connect-timeout 3 --max-time 5/);
+        assert.match(probe, /\/dists\/noble\/InRelease$/);
+      }
+      if (scenario.unreachable === "all") {
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stderr, /No reachable Ubuntu package mirror/);
+        return;
+      }
+      assert.equal(result.status, 0, result.stderr);
+
+      const ubuntuSources = readFileSync(join(etcApt, "sources.list.d/ubuntu.sources"), "utf8");
+      const directList = readFileSync(join(etcApt, "sources.list.d/direct.list"), "utf8");
+      const timeouts = readFileSync(join(etcApt, "apt.conf.d/80-mirror-timeouts"), "utf8");
+
+      assert.match(ubuntuSources, /URIs: mirror\+file:.*\/t3-ubuntu-mirrors\.txt/);
+      assert.doesNotMatch(ubuntuSources, /\/apt-mirrors\.txt/);
+      assert.match(directList, /deb mirror\+file:.*\/t3-ubuntu-mirrors\.txt noble-security main/);
+      assert.match(timeouts, /Acquire::http::Timeout "15";/);
+      assert.match(timeouts, /Acquire::https::Timeout "15";/);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+}
 
 test("ci.yml Finish installing browser secret helper steps dump partial apt.log when timed out", () => {
   const ci = readFileSync(ciWorkflowPath, "utf8");

@@ -5,13 +5,26 @@ runs:
   steps:
     - shell: bash
       run: |
-        # Replace the existing GitHub Actions mirror list as well as direct sources.
-        # An unreachable first mirror delays every package index before failover.
-        printf '%s\tpriority:%s\n' \
+        source /etc/os-release
+        # APT retries an unreachable mirror for every index, so exclude it for this job.
+        printf '%s %s\n' \
           https://mirrors.edge.kernel.org/ubuntu 1 \
           https://mirror.math.princeton.edu/pub/ubuntu 2 \
           https://archive.ubuntu.com/ubuntu 3 \
+          | while read -r mirror priority; do
+              if curl --fail --silent --show-error --location --connect-timeout 3 --max-time 5 \
+                --output /dev/null "${mirror}/dists/${VERSION_CODENAME}/InRelease"; then
+                printf '%s\tpriority:%s\n' "$mirror" "$priority"
+              else
+                echo "::warning::Skipping unreachable APT mirror $mirror" >&2
+              fi
+            done \
           | sudo tee /etc/apt/t3-ubuntu-mirrors.txt > /dev/null
+
+        if ! test -s /etc/apt/t3-ubuntu-mirrors.txt; then
+          echo "::error::No reachable Ubuntu package mirror" >&2
+          exit 1
+        fi
 
         # APT's mirror transport retries each file against the next server.
         # GitHub-hosted Ubuntu 24.04 uses `mirror+file:/etc/apt/apt-mirrors.txt` in ubuntu.sources.
