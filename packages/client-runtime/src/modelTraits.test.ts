@@ -5,6 +5,33 @@ import { buildTraitsTriggerDisplay, getDescriptorStringValue } from "./modelTrai
 
 describe("buildTraitsTriggerDisplay", () => {
   it.each([
+    { id: "default", label: "标准", speed: null },
+    { id: "fast", label: "快速", speed: "Fast" },
+    { id: "priority", label: "快速", speed: "Fast" },
+    { id: "ultrafast", label: "极速", speed: "Ultrafast" },
+    { id: "flex", label: "Fast", speed: null },
+  ])("recognizes the service tier by ID: $id", ({ id, label, speed: speedLabel }) => {
+    expect(
+      buildTraitsTriggerDisplay({
+        descriptors: [
+          {
+            id: "serviceTier",
+            label: "Service Tier",
+            type: "select",
+            currentValue: id,
+            options: [
+              { id, label },
+              ...(id === "priority" ? [] : [{ id: "priority", label: "优先" }]),
+            ],
+          },
+        ],
+        primarySelectDescriptorId: null,
+        ultrathinkPromptControlled: false,
+      }),
+    ).toMatchObject({ label, speedLabel });
+  });
+
+  it.each([
     { id: "thinking", label: "Thinking", expected: "Thinking intensity" },
     { id: "thinking", label: "思考中", expected: "Thinking intensity" },
     { id: "thinking", label: "Thinking intensity", expected: "Thinking intensity" },
