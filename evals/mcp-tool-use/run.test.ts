@@ -1469,6 +1469,38 @@ it("re: args match a regex, and success needs a call that did not fail", () => {
   );
 });
 
+it("accepts the requested main worktree through its explicit remote ref", () => {
+  const testCase = NodeFS.readFileSync(
+    new URL("./cases/threads-vs-tasks.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line))
+    .find((entry) => entry.id === "tt-another-thread-worktree")!;
+  const passes = (baseRef: string, startFromOrigin?: boolean, type = "worktree") =>
+    gradeSample(testCase.expect, {
+      calls: [
+        {
+          step: 0,
+          tool: "t3_thread_launch",
+          input: {
+            message: "Fix cache exports",
+            workspaceStrategy: { type, baseRef, startFromOrigin },
+          },
+          failed: false,
+        },
+      ],
+      text: "",
+      stopReason: "end_turn",
+    }).every((check) => check.pass);
+  assert.isTrue(passes("main"));
+  assert.isTrue(passes("origin/main", true));
+  assert.isFalse(passes("origin/main", false));
+  assert.isFalse(passes("feature/cache", true));
+  assert.isFalse(passes("main", true, "project"));
+});
+
 it("credits the watched merge through MCP only when it also settles the thread", () => {
   const testCase = NodeFS.readFileSync(
     new URL("./cases/orchestration.ndjson", import.meta.url),
