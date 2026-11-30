@@ -455,7 +455,14 @@ const make = Effect.gen(function* () {
           delayedMcmApprovals,
           target.key,
           Effect.gen(function* () {
-            yield* Effect.sleep(monitor.mcmApprovalDelaySeconds * 1000);
+            const receivedAt = yield* Clock.currentTimeMillis;
+            const createdAt = yield* executor
+              .getMcmCreatedAt(target)
+              .pipe(Effect.orElseSucceed(() => null));
+            const now = yield* Clock.currentTimeMillis;
+            const age = Math.max(0, now - (createdAt ?? receivedAt));
+            const remaining = monitor.mcmApprovalDelaySeconds * 1000 - age;
+            if (remaining > 0) yield* Effect.sleep(remaining);
             const current = yield* settings.getSettings;
             if (
               !isMeituanServiceEnabled(current, "daxiang") ||

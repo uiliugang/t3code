@@ -79,6 +79,34 @@ const prUrl = "https://dev.sankuai.com/code/repo-detail/group/repo/pr/123/diff";
 const planUrl = "https://mcm.mws.sankuai.com/#/mine/plan/detail/456";
 const eventUrl = "https://mcm.mws.sankuai.com/#/process-center/detail/789/info";
 
+it.effect.each([planUrl, eventUrl])("reads MCM creation time from %s", (url) =>
+  Effect.gen(function* () {
+    const calls: string[] = [];
+    const expected = Date.parse("2026-11-30T12:00:00Z");
+    let createTime: string | number | null | undefined = "2026-11-30T20:00:00+08:00";
+    const layer = testLayer(calls, () =>
+      JSON.stringify(url === planUrl ? { createTime } : { changeDetail: { createTime } }),
+    );
+    const service = yield* Executor.DaxiangApprovalExecutor.pipe(Effect.provide(layer));
+    for (const value of [createTime, expected, null, undefined]) {
+      createTime = value;
+      assert.strictEqual(
+        yield* service.getMcmCreatedAt(target(url)),
+        value == null ? null : expected,
+      );
+    }
+    createTime = "invalid time";
+    assert.strictEqual(
+      (yield* Effect.flip(service.getMcmCreatedAt(target(url)))).reason,
+      "process_failed",
+    );
+    assert.deepStrictEqual(
+      calls,
+      Array(5).fill(url === planUrl ? "mcm plan detail 456 -f json" : "mcm event get 789 -f json"),
+    );
+  }).pipe(Effect.scoped),
+);
+
 it.effect("adds the reviewer, posts LGTM once, then approves the PR at its current commit", () =>
   Effect.gen(function* () {
     const calls: string[] = [];

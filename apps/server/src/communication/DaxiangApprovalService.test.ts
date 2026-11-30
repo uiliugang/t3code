@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  DaxiangApprovalError,
   EnvironmentId,
   type ServerConfig as ClientConfig,
   type ServerSettings as SettingsSnapshot,
@@ -84,12 +85,23 @@ const approvalClients = Effect.fn("TestApproval.clients")(function* (
 });
 
 it.effect.each([
-  { delay: 0, cancel: false },
-  { delay: 30, cancel: false },
-  { delay: 30, cancel: true },
-])("handles MCM approval delay $delay with cancellation $cancel", ({ delay, cancel }) =>
+  { delay: 0, age: 0, readDelay: 0, wait: 0, cancel: false, readFails: false },
+  { delay: 30, age: 0, readDelay: 0, wait: 30, cancel: false, readFails: false },
+  { delay: 30, age: 10, readDelay: 0, wait: 20, cancel: false, readFails: false },
+  { delay: 30, age: 10, readDelay: 5, wait: 15, cancel: false, readFails: false },
+  { delay: 30, age: 30, readDelay: 0, wait: 0, cancel: false, readFails: false },
+  { delay: 30, age: 60, readDelay: 0, wait: 0, cancel: false, readFails: false },
+  { delay: 30, age: -10, readDelay: 0, wait: 30, cancel: false, readFails: false },
+  { delay: 30, age: null, readDelay: 0, wait: 30, cancel: false, readFails: false },
+  { delay: 30, age: null, readDelay: 0, wait: 30, cancel: false, readFails: true },
+  { delay: 30, age: null, readDelay: 5, wait: 25, cancel: false, readFails: true },
+  { delay: 30, age: 10, readDelay: 0, wait: 20, cancel: true, readFails: false },
+])("MCM delay $delay, age $age, query $readDelay/$readFails, cancel $cancel", (scenario) =>
   Effect.scoped(
     Effect.gen(function* () {
+      const { delay, age, readDelay, wait, cancel, readFails } = scenario;
+      const now = Date.parse("2026-11-30T12:00:00Z");
+      yield* TestClock.setTime(now);
       const fs = yield* FileSystem.FileSystem;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "daxiang-approval-delay-" });
       yield* fs.writeFileString(`${baseDir}/dumbo-web`, "#!/bin/sh\n", { mode: 0o755 });
@@ -110,6 +122,7 @@ it.effect.each([
       const changes = yield* PubSub.unbounded<SettingsSnapshot>();
       const approved: string[] = [];
       const comments: string[] = [];
+      const creationReads: string[] = [];
       const envelope = {
         event: "message",
         sessionType: "chat",
@@ -117,8 +130,16 @@ it.effect.each([
         fromUid: "sender",
       };
       const cards = [
-        { ...envelope, msgId: "plan", text: "https://mcm.mws.sankuai.com/#/mine/plan/detail/456" },
-        { ...envelope, msgId: "plan", text: "https://mcm.mws.sankuai.com/#/mine/plan/detail/456" },
+        {
+          ...envelope,
+          msgId: "plan",
+          text: "https://mcm.mws.sankuai.com/#/mine/plan/detail/456",
+        },
+        {
+          ...envelope,
+          msgId: "plan-repeat",
+          text: "https://mcm.mws.sankuai.com/#/mine/plan/detail/456",
+        },
         {
           ...envelope,
           msgId: "event",
@@ -138,6 +159,22 @@ it.effect.each([
           ),
         }),
         Effect.provideService(Executor.DaxiangApprovalExecutor, {
+          getMcmCreatedAt: (target) =>
+            Effect.sync(() => {
+              creationReads.push(target.key);
+            }).pipe(
+              Effect.andThen(Effect.sleep(readDelay * 1000)),
+              Effect.andThen(
+                readFails
+                  ? Effect.fail(
+                      new DaxiangApprovalError({
+                        reason: "process_failed",
+                        detail: "Read failed",
+                      }),
+                    )
+                  : Effect.succeed(age === null ? null : now - age * 1000),
+              ),
+            ),
           execute: (target, behavior) =>
             Effect.sync(() => {
               approved.push(target.key);
@@ -196,11 +233,14 @@ it.effect.each([
         Stream.runHead,
       );
       const mcmKeys = ["mcm-plan:mcm.mws.sankuai.com:456", "mcm-event:mcm.mws.sankuai.com:789"];
-      if (delay === 0) {
-        assert.deepStrictEqual(approved, [...mcmKeys, "pr:group/repo#1"]);
+      yield* TestClock.adjust(readDelay * 1000);
+      assert.sameMembers([...new Set(creationReads)], delay === 0 ? [] : mcmKeys);
+      if (wait === 0) {
+        assert.sameMembers(approved, [...mcmKeys, "pr:group/repo#1"]);
         return;
       }
-      yield* TestClock.adjust("29 seconds");
+      assert.deepStrictEqual(creationReads, mcmKeys);
+      yield* TestClock.adjust((wait - 1) * 1000);
       assert.deepStrictEqual(approved, ["pr:group/repo#1"]);
       const saved = yield* settings.updateSettings({
         daxiang: {
@@ -311,6 +351,7 @@ it.effect.each(["unsupported launcher", "broken patched copy"])(
             ),
           }),
           Effect.provideService(Executor.DaxiangApprovalExecutor, {
+            getMcmCreatedAt: () => Effect.succeed(null),
             execute: (target) =>
               Effect.gen(function* () {
                 approved.push(target.key);

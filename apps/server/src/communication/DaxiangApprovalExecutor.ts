@@ -29,6 +29,9 @@ export interface ApprovalMonitorBehavior {
 export class DaxiangApprovalExecutor extends Context.Service<
   DaxiangApprovalExecutor,
   {
+    readonly getMcmCreatedAt: (
+      target: ParsedApprovalTarget,
+    ) => Effect.Effect<number | null, DaxiangApprovalError>;
     readonly execute: (
       target: ParsedApprovalTarget,
       behavior: ApprovalMonitorBehavior,
@@ -64,6 +67,12 @@ const McmPlan = Schema.Struct({
 const McmEvent = Schema.Struct({
   changeDetail: Schema.Struct({ status: Schema.String }),
 });
+const McmCreationTime = Schema.Struct({
+  createTime: Schema.optionalKey(
+    Schema.NullOr(Schema.Union([Schema.DateTimeUtcFromString, Schema.DateTimeUtcFromMillis])),
+  ),
+});
+const McmEventCreationTime = Schema.Struct({ changeDetail: McmCreationTime });
 const McmEventList = Schema.Struct({
   items: Schema.Array(Schema.Struct({ id: Schema.Number })),
 });
@@ -222,6 +231,23 @@ const make = Effect.gen(function* () {
   const mcmViewer = Effect.fn("DaxiangApprovalExecutor.mcmViewer")(function* () {
     const output = yield* run("mcm", ["user", "my", "-f", "json"]);
     return (yield* decodeJson(McmUser, output)).mis;
+  });
+
+  const getMcmCreatedAt = Effect.fn("DaxiangApprovalExecutor.getMcmCreatedAt")(function* (
+    target: ParsedApprovalTarget,
+  ) {
+    if (target.kind !== "mcm-plan" && target.kind !== "mcm-event") return null;
+    const output = yield* run(
+      "mcm",
+      target.kind === "mcm-plan"
+        ? ["plan", "detail", target.planId, "-f", "json"]
+        : ["event", "get", target.changeId, "-f", "json"],
+    );
+    const detail =
+      target.kind === "mcm-plan"
+        ? yield* decodeJson(McmCreationTime, output)
+        : (yield* decodeJson(McmEventCreationTime, output)).changeDetail;
+    return detail.createTime?.epochMilliseconds ?? null;
   });
 
   const readPullRequest = Effect.fn("DaxiangApprovalExecutor.readPullRequest")(function* (
@@ -588,7 +614,7 @@ const make = Effect.gen(function* () {
     );
   }, executionLock.withPermit);
 
-  return DaxiangApprovalExecutor.of({ execute });
+  return DaxiangApprovalExecutor.of({ getMcmCreatedAt, execute });
 });
 
 export const layer = Layer.effect(DaxiangApprovalExecutor, make);
