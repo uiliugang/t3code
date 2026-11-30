@@ -7996,5 +7996,7 @@
   "499265a603b9157d": "Delegate",
   "b404539547dae339": "Subagents",
   "7f586b41655a76ef": "Subagent prompt",
-  "b3b5272a00a3e443": "New thread or project"
+  "b3b5272a00a3e443": "New thread or project",
+  "c79ee39675cd1f87": "The environment couldn't reach {providerName}",
+  "866a1425650ba456": "Check the environment's network connection to {providerName}, then try again, or open {providerName} in your browser."
 }
