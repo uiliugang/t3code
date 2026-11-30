@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { Tool } from "effect/ai";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 import { assert, expect, it } from "@effect/vitest";
 import {
@@ -46,6 +47,8 @@ import {
 import { briefRoute, gradeDevice, shellInvocations } from "./device-grading.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import { T3_CODE_BACKGROUND_WAIT_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
+import { PreviewToolkit } from "../../apps/server/src/mcp/toolkits/preview/tools.ts";
 
 it("grades Codex shell and subagent calls with the shared rules", () => {
   const calls = [
@@ -1993,6 +1996,16 @@ it.effect("simulates browser calls with shared history and rejects malformed obs
       maxSteps: 6,
       shellModel: "claude-haiku-5-5",
     } as const;
+    const typeRequest = shellRequest(
+      sample,
+      { tool: "preview_act", input: { action: "type", locator: "aria-ref=e21", text: "4242" } },
+      config.shellModel,
+    ).messages[0]!.content[0]!.text!;
+    assert.include(
+      typeRequest,
+      JSON.stringify(advertisedJsonSchema(PreviewToolkit.tools.preview_act)),
+    );
+    assert.include(typeRequest, Tool.getDescription(PreviewToolkit.tools.preview_act)!);
     const opened = {
       available: true,
       visible: true,

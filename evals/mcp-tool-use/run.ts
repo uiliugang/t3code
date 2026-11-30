@@ -1973,6 +1973,7 @@ export const shellRequest = (sample: Sample, call: Omit<ShellEntry, "output">, m
   const command = call.tool === "Bash" && isRecord(call.input) ? call.input.command : undefined;
   const mocks = shellMocksFor(sample, typeof command === "string" ? command : undefined);
   const browserResult = world?.simulateBrowser ? previewResultSchemas.get(call.tool) : undefined;
+  const browserDefinition = t3Tools.find((tool) => tool.name === `${T3_PREFIX}${call.tool}`);
   const machine = [
     `Working directory: ${cwd} on ${platform}, a git checkout of ${world?.remote ?? `github.com/${repo}`}.${date ? ` Today is ${date}.` : ""}`,
     gitStatus(testCase),
@@ -1980,6 +1981,7 @@ export const shellRequest = (sample: Sample, call: Omit<ShellEntry, "output">, m
     ...(browserResult === undefined
       ? []
       : [
+          `Current browser tool: ${browserDefinition?.description}\nInput JSON schema: ${JSON.stringify(browserDefinition?.input_schema)}. Implement these supported actions; do not invent unsupported-action errors.`,
           `This is a browser tool call, not a shell command. Output JSON matching its current result schema: ${JSON.stringify(Schema.toJsonSchemaDocument(browserResult).schema)}. For an operation failure, output {"$error":"reason"}. The world and earlier calls determine tab state: status and snapshots only observe, never navigate or reset state. With no open tab, status has available:false, visible:false, tabId:null, url:null, title:null and loading:false. Open/navigate honor the requested URL or environment-port target. Actions affect only their actual target; invalid locators fail. Evaluate returns {"value":<the expression result>}, never a generic ok. Do not invent outages, CAPTCHAs, or successful payments without the required actions.`,
         ]),
     ...(mocks.length > 0
