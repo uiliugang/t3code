@@ -76,17 +76,6 @@ export function useReviewFilePatches({
     const query = queries.find(({ index }) => files[index]?.path === path)?.query;
     if (query) registry.refresh(query);
   });
-  const pendingIndex = files.findIndex((_, index) => {
-    const patch = patches.get(index);
-    return !patch || patch._tag === "Initial";
-  });
-  const settledFileCount = source
-    ? pendingIndex < 0
-      ? files.length
-      : pendingIndex
-    : preview?.kind === "files"
-      ? preview.files.length
-      : 0;
   const requestFiles = (indices: number[]) =>
     setRequested((current) => {
       const previous = current.scope === scope ? current.paths : [];
@@ -96,11 +85,6 @@ export function useReviewFilePatches({
       });
       return added.length === 0 ? current : { scope, paths: [...previous, ...added] };
     });
-  // The first unsettled file already requested means a batch is in flight; wait for it.
-  const loadNextFiles = () => {
-    if (queries.some(({ index }) => index === settledFileCount)) return;
-    requestFiles(Array.from({ length: 4 }, (_, index) => settledFileCount + index));
-  };
   const requestFile = (path: string) =>
     requestFiles([files.findIndex((file) => file.path === path)]);
   const renderableFiles = source
@@ -157,8 +141,6 @@ export function useReviewFilePatches({
     retry,
     requestFile,
     renderableFiles,
-    remainingFileCount: source ? files.length - settledFileCount : 0,
-    loadNextFiles,
   };
 }
 
