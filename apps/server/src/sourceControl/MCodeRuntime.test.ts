@@ -7,7 +7,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import { makeResolveMCodeCommand } from "./MCodeRuntime.ts";
+import { makeResolveMCodeCommand, mcodeCommandNeedsMoa } from "./MCodeRuntime.ts";
 
 it.effect.each([
   { command: "code-cli", args: ["auth", "status"], renewal: false },
@@ -97,3 +97,15 @@ it.effect.each([
       ),
     ),
 );
+
+it.each([
+  { args: ["auth", "login", "--browser"], expected: false },
+  { args: ["--version"], expected: false },
+  { args: ["auth", "logout"], expected: false },
+  { args: ["auth", "login", "--moa"], expected: true },
+  { args: ["repo", "list"], expected: true },
+])("only resolves MOA credentials for commands that use them: $args", ({ args, expected }) => {
+  const input = { operation: "test", command: "code-cli", cwd: ".", args };
+  expect(mcodeCommandNeedsMoa(input)).toBe(expected);
+  expect(mcodeCommandNeedsMoa({ ...input, env: { MCODE_SKIP_MOA: "1" } })).toBe(false);
+});

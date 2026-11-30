@@ -1,3 +1,4 @@
+import { meituanCodeSettingsPatch } from "@t3tools/client-runtime/meituanSettings";
 import { useAtomValue } from "@effect/atom-react";
 import {
   SourceControlProviderKind,
@@ -78,11 +79,7 @@ export function MeituanCodeSettingsSection(props: {
       input: {
         patch: {
           sourceControlHosts: {
-            meituan: {
-              mis,
-              moaClientId: clientId.trim(),
-              ...(secretDraft !== null ? { moaClientSecret: secretDraft } : {}),
-            },
+            meituan: meituanCodeSettingsPatch(mis, clientDraft, secretDraft),
           },
         },
       },

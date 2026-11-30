@@ -54,7 +54,8 @@ export const make = Effect.gen(function* () {
         : LOGIN_FAILED;
     const done = yield* Deferred.make<{ readonly account: string }, SourceControlSignInError>();
     const prompt = {
-      delivery: method,
+      // Legacy clients only understand the MOA delivery variant for server-owned sign-in.
+      delivery: requestedMethod ?? ("moa" as const),
       expiresAt: (yield* Clock.currentTimeMillis) + 360_000,
     };
     state = { status: "pending" };

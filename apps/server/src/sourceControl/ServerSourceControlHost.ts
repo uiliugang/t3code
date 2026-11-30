@@ -2,7 +2,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { makeResolveMCodeCommand } from "./MCodeRuntime.ts";
+import { makeResolveMCodeCommand, mcodeCommandNeedsMoa } from "./MCodeRuntime.ts";
 import {
   VcsProcessSpawnError,
   VcsUnsupportedOperationError,
@@ -88,9 +88,10 @@ export const layer = Layer.effect(
             const fields = settings.sourceControlHosts.meituan;
             const clientId =
               typeof fields?.moaClientId === "string" ? fields.moaClientId.trim() : "";
+            const useMoa = Boolean(clientId) && mcodeCommandNeedsMoa(input);
             const value = fields?.moaClientSecret;
             const clientSecret =
-              clientId && (typeof value === "string" || isSecretReference(value))
+              useMoa && (typeof value === "string" || isSecretReference(value))
                 ? yield* requireSettingsSecret(secrets, value).pipe(
                     Effect.mapError(
                       (cause) =>
@@ -107,8 +108,8 @@ export const layer = Layer.effect(
               ...input,
               env: {
                 ...input.env,
-                MCODE_SKIP_MOA: input.env?.MCODE_SKIP_MOA ?? (clientId ? undefined : "1"),
-                ...(clientId
+                MCODE_SKIP_MOA: useMoa ? undefined : "1",
+                ...(useMoa
                   ? {
                       AGENT_SSO_CLIENT_ID: clientId,
                       AGENT_SSO_CLIENT_SECRET: clientSecret,

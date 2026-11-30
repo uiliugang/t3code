@@ -96,7 +96,7 @@ describe("Meituan authorization", () => {
             }),
           ),
         );
-        expect(yield* auth.signIn.start(host)).toMatchObject({ delivery: "browser" });
+        expect(yield* auth.signIn.start(host)).toMatchObject({ delivery: "moa" });
         expect(yield* auth.signIn.wait(host)).toEqual({ account: "zhangsan" });
         expect(commands[0]).toEqual(["auth", "login", "--browser"]);
         expect(commands.some((args) => args.includes("--moa"))).toBe(false);

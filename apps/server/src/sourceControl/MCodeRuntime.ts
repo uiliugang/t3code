@@ -38,6 +38,15 @@ const cliRequire = createRequire(cli);
 })().catch(() => { process.exitCode = 1; });
 `;
 
+export function mcodeCommandNeedsMoa(input: SourceControlProcessInput) {
+  return (
+    input.env?.MCODE_SKIP_MOA !== "1" &&
+    !input.args.includes("--browser") &&
+    input.args[0] !== "--version" &&
+    !(input.args[0] === "auth" && input.args[1] === "logout")
+  );
+}
+
 export const makeResolveMCodeCommand = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
