@@ -1,4 +1,5 @@
-import { EnvironmentId, type VcsRef } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS, EnvironmentId, type VcsRef } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -8,6 +9,15 @@ vi.mock(import("../hooks/useUiTranslation"), async () => {
 });
 
 const mocks = vi.hoisted(() => ({ resolvedQueries: new Set<string>() }));
+
+vi.mock(import("../state/server"), async (original) => {
+  const actual = await original();
+  const settings = Atom.make({ ...DEFAULT_SERVER_SETTINGS, newWorktreesMainBranchOnly: false });
+  return {
+    ...actual,
+    serverEnvironment: { ...actual.serverEnvironment, settingsValueAtom: () => settings },
+  };
+});
 
 const REFS: VcsRef[] = ["develop", "main", "origin/main", "origin/feature/main-nav"].map(
   (name) => ({

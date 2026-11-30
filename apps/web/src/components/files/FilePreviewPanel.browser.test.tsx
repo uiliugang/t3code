@@ -1182,15 +1182,18 @@ describe("workspace large file preview refresh", () => {
 });
 
 describe("save file", () => {
-  it("offers one Save file, whether the toolbar or the preview provides it", async () => {
+  it("offers one download, whether the toolbar or the preview provides it", async () => {
     using _settings = setup();
     state.file = { relativePath: "notes.txt", contents: "notes", byteLength: 5, truncated: false };
     await using screen = await render(filePreview("notes.txt"));
-    await expect.element(screen.getByRole("button", { name: "Save file" })).toBeVisible();
+    const downloads = screen.getByRole("button", { name: /^(Download saved file|Save file)$/ });
+    await expect.element(screen.getByRole("button", { name: "Download saved file" })).toBeVisible();
+    expect(downloads.elements()).toHaveLength(1);
 
     await screen.rerender(documentPreview("mutation-1", "revision-1"));
     await expect.element(screen.getByTestId("office-preview")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Save file" }).elements()).toHaveLength(1);
+    await expect.element(screen.getByRole("button", { name: "Save file" })).toBeVisible();
+    expect(downloads.elements()).toHaveLength(1);
   });
 });
 
@@ -2275,6 +2278,8 @@ it("groups a truncated preview's byte count in the app language, not the browser
     });
   };
   try {
+    await cdp().send("Emulation.setLocaleOverride", { locale: "de-DE" });
+    expect(new Intl.NumberFormat().format(1234)).toBe("1.234");
     startI18n();
     await setLanguage("zh-CN");
     state.file = {
@@ -2288,6 +2293,7 @@ it("groups a truncated preview's byte count in the app language, not the browser
       /预览仅限此 (\S+) 字节文件/.exec(screen.container.textContent ?? "")?.[1];
     await vi.waitFor(() => expect(byteCount()).toBe("2,345,678"));
   } finally {
+    await cdp().send("Emulation.setLocaleOverride", {});
     await setLanguage("en");
     __resetClientSettingsPersistenceForTests();
     // Restore the GT fallback locale for tests that render without an I18nProvider.

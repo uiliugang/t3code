@@ -127,7 +127,10 @@ it("waits on thread navigation shortcuts while a confirmation dialog is open", a
 
   const dialog = document.createElement("div");
   dialog.setAttribute("role", "alertdialog");
-  dialog.innerHTML = '<button type="button">Cancel</button>';
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.textContent = "Cancel";
+  dialog.append(cancel);
   document.body.append(dialog);
   using _dialog = { [Symbol.dispose]: () => dialog.remove() };
 
@@ -140,7 +143,7 @@ it("waits on thread navigation shortcuts while a confirmation dialog is open", a
   window.addEventListener("keydown", onKeyDown);
   using _listener = { [Symbol.dispose]: () => window.removeEventListener("keydown", onKeyDown) };
 
-  await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+  cancel.focus();
   await userEvent.keyboard("{Control>}{Shift>}]{/Shift}{/Control}");
   expect(router.history.location.pathname).toBe(firstPath);
   expect(events.at(-1)?.defaultPrevented).toBe(true);
@@ -150,7 +153,7 @@ it("waits on thread navigation shortcuts while a confirmation dialog is open", a
   await vi.waitFor(() => expect(router.history.location.pathname).toBe(secondPath));
 
   document.body.append(dialog);
-  await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+  cancel.focus();
   await userEvent.keyboard("{Control>}1{/Control}");
   expect(router.history.location.pathname).toBe(secondPath);
   expect(events.at(-1)?.defaultPrevented).toBe(true);

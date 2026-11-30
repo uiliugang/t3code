@@ -55,7 +55,6 @@ import { Button, InlineButton } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { m } from "../../i18n/messages";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { AssistantCitationChip } from "./AssistantCitationChip";
 import { GuestMessageName } from "./guestMessageStyle";
@@ -566,42 +565,40 @@ export function QueuedRunsControl({
                 ) : (
                   <>
                     <span className="flex shrink-0 items-center opacity-0 focus-within:opacity-100 group-focus-within/queued:opacity-100 group-hover/queued:opacity-100 pointer-coarse:opacity-100">
-                      <Tooltip>
-                        {/* The span keeps the tooltip, and its reason, on a disabled button. */}
-                        <TooltipTrigger
-                          render={
-                            <span className="flex shrink-0 items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11" />
+                      {/* The span keeps the tooltip available when editing is disabled. */}
+                      <SharedTooltipTrigger
+                        render={
+                          <span className="flex shrink-0 items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11" />
+                        }
+                        label={
+                          props.editBlockedReason ??
+                          `${t("Edit in the composer")}${item.serverIndex === queued.length - 1 && props.editShortcutLabel ? ` (${props.editShortcutLabel})` : ""}`
+                        }
+                      >
+                        <Button
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          aria-label={t("Edit queued message")}
+                          disabled={
+                            item.runId === null ||
+                            !item.editable ||
+                            busyRunId !== null ||
+                            props.editBlockedReason !== null
                           }
-                        >
-                          <Button
-                            size="icon-xs"
-                            variant="ghost-muted"
-                            aria-label={t("Edit queued message")}
-                            disabled={
-                              item.runId === null ||
-                              !item.editable ||
-                              busyRunId !== null ||
-                              props.editBlockedReason !== null
+                          onClick={() => {
+                            if (item.runId !== null && item.messageId !== null) {
+                              props.onEditQueuedRun({
+                                runId: item.runId,
+                                messageId: item.messageId,
+                                text: item.text,
+                                attachments: item.attachments,
+                              });
                             }
-                            onClick={() => {
-                              if (item.runId !== null && item.messageId !== null) {
-                                props.onEditQueuedRun({
-                                  runId: item.runId,
-                                  messageId: item.messageId,
-                                  text: item.text,
-                                  attachments: item.attachments,
-                                });
-                              }
-                            }}
-                          >
-                            <PencilIcon />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipPopup>
-                          {props.editBlockedReason ??
-                            `${t("Edit in the composer")}${item.serverIndex === queued.length - 1 && props.editShortcutLabel ? ` (${props.editShortcutLabel})` : ""}`}
-                        </TooltipPopup>
-                      </Tooltip>
+                          }}
+                        >
+                          <PencilIcon />
+                        </Button>
+                      </SharedTooltipTrigger>
                       <span className="flex shrink-0 items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11">
                         <SharedTooltipTrigger
                           render={

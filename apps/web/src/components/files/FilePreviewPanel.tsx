@@ -1760,7 +1760,7 @@ function FilePreviewPanelContent({
             </FileSurfaceAction>
           ) : null}
           {handleSave ? (
-            <FileSurfaceAction label={gt("Save file")} onPress={handleSave}>
+            <FileSurfaceAction label={gt("Download saved file")} onPress={handleSave}>
               <DownloadIcon className="size-3.5" />
             </FileSurfaceAction>
           ) : null}

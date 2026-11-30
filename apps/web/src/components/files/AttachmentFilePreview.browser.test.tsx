@@ -2,7 +2,7 @@ import DocumentPages, { sanitizeDocumentHtml } from "./DocumentPages";
 import { act, fakeTimers, render, stubGlobal, type Screen } from "../../../test/render";
 import { EnvironmentId, ThreadId, type ClientSettings } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 // Prepare the real worker before tests; Vite's worker transform adds a large inline source map.
@@ -719,6 +719,8 @@ describe("bounded binary previews", () => {
     const sqliteSrc = URL.createObjectURL(new Blob([new Uint8Array(database.export())]));
     database.close();
     try {
+      await cdp().send("Emulation.setLocaleOverride", { locale: "de-DE" });
+      expect(new Intl.NumberFormat().format(1234)).toBe("1.234");
       startI18n();
       await setLanguage("zh-CN");
       {
@@ -754,6 +756,7 @@ describe("bounded binary previews", () => {
     } finally {
       URL.revokeObjectURL(archiveSrc);
       URL.revokeObjectURL(sqliteSrc);
+      await cdp().send("Emulation.setLocaleOverride", {});
       await setLanguage("en");
       __resetClientSettingsPersistenceForTests();
       // Restore the GT fallback locale for tests that render without an I18nProvider.
@@ -1353,6 +1356,8 @@ describe("large text preview recovery", () => {
       });
     };
     try {
+      await cdp().send("Emulation.setLocaleOverride", { locale: "de-DE" });
+      expect(new Intl.NumberFormat().format(1234)).toBe("1.234");
       startI18n();
       await setLanguage("zh-CN");
       await using screen = await render(
@@ -1363,6 +1368,7 @@ describe("large text preview recovery", () => {
       const status = () => screen.container.querySelector('[role="status"]')?.textContent ?? "";
       await vi.waitFor(() => expect(status()).toMatch(/^1,234 行/), 10_000);
     } finally {
+      await cdp().send("Emulation.setLocaleOverride", {});
       await setLanguage("en");
       __resetClientSettingsPersistenceForTests();
       // Restore the GT fallback locale for tests that render without an I18nProvider.
@@ -1695,6 +1701,8 @@ it("groups a truncated attachment's byte count in the app language, not the brow
     });
   };
   try {
+    await cdp().send("Emulation.setLocaleOverride", { locale: "de-DE" });
+    expect(new Intl.NumberFormat().format(1234)).toBe("1.234");
     startI18n();
     await setLanguage("zh-CN");
     const file = new Blob(["a".repeat(2_345_678)], { type: "text/markdown" });
@@ -1711,6 +1719,7 @@ it("groups a truncated attachment's byte count in the app language, not the brow
     const byteCount = () => /文件共 (\S+) 字节/.exec(screen.container.textContent ?? "")?.[1];
     await vi.waitFor(() => expect(byteCount()).toBe("2,345,678"), 10_000);
   } finally {
+    await cdp().send("Emulation.setLocaleOverride", {});
     await setLanguage("en");
     __resetClientSettingsPersistenceForTests();
     // Restore the GT fallback locale for tests that render without an I18nProvider.

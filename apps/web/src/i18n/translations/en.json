@@ -3981,6 +3981,7 @@
   "122b9cea7561b102": "The file could not be loaded. Try again.",
   "dcc71c1354be55b3": "Unable to open file in browser",
   "be81d23df7815697": "Copy contents",
+  "e252d60c8e08ae8f": "Download saved file",
   "fe8fa0a7343cb0fa": "{count, plural, one {Preview limited to the first 1 MB of a {formatted} byte file.} other {Preview limited to the first 1 MB of a {formatted} byte file.}}",
   "87ac593c75d6f1f5": "Could not read file",
   "ef2c08da078e1973": "Unable to load file preview.",

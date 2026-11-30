@@ -104,6 +104,7 @@ it("opens a remote server in the system browser through the forward a modified c
 
 it("shares the hover delay between adjacent server rows", async () => {
   await using screen = await render(panel("hover"));
+  await screen.getByRole("button", { name: "Servers 10" }).click();
   const first = screen.getByRole("button", { name: /^localhost:3000/ });
   const second = screen.getByRole("button", { name: /^localhost:3001/ });
   await expect.element(second).toBeVisible();

@@ -859,7 +859,11 @@ it("opens a tool call diff expanded and uses the path its agent recorded", async
   await expect
     .element(screen.getByRole("button", { name: "Collapse src/a.ts", exact: true }))
     .toHaveAttribute("aria-expanded", "true");
-  await userEvent.click(screen.getByText("src/a.ts", { exact: true }));
+  const title = screen.container
+    .querySelector("diffs-container")
+    ?.shadowRoot?.querySelector("[data-title] bdi");
+  expect(title?.textContent).toBe("src/a.ts");
+  await userEvent.click(title!);
   await vi.waitFor(() =>
     expect(
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, context.threadRef),
