@@ -513,7 +513,7 @@ export function AttachmentFilePreview(props: {
       {content?.truncated ? (
         <FileSurfaceNotice>
           {props.sizeBytes > 0
-            ? t(
+            ? gt(
                 "Preview limited to the first 1 MB of a {size} byte file. Save the file to read it in full.",
                 { size: sizeFormat.format(props.sizeBytes) },
               )

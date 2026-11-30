@@ -6,7 +6,7 @@ import { m } from "~/i18n/messages";
 import { Spinner } from "~/components/ui/spinner";
 import { parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
-import type { UiTranslator } from "@t3tools/shared/uiLocale";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { FileSurfaceFailure, FileSurfaceLoading, FileSurfaceNotice } from "./fileSurfaceChrome";
@@ -19,10 +19,6 @@ import { previewFailureText } from "./previewFailureMessages";
 import VirtualTablePreview from "./VirtualTablePreview";
 
 const FIRST_SCREEN_BYTES = 16 * 1024;
-
-function countLabel(t: UiTranslator, count: number, one: string, many: string) {
-  return t(count === 1 ? one : many, { count: count.toLocaleString() });
-}
 
 function firstScreen(text: string, delimiter: "," | "\t" | null, complete: boolean) {
   if (!text || text.includes("\0")) return [];
@@ -91,6 +87,7 @@ export default function LargeTextViewer(props: {
 }) {
   const t = useUiTranslation();
   const gt = useGT();
+  const countFormat = new Intl.NumberFormat(useFormattingLocale());
   const messages = useMessages();
   const [initial] = useState(() => {
     const cached = props.src === undefined ? undefined : recentFirstScreens.get(props.src);
@@ -331,8 +328,17 @@ export default function LargeTextViewer(props: {
         {!meta.complete
           ? null
           : props.delimiter
-            ? `${countLabel(t, rowCount, "{count} row", "{count} rows")} · ${countLabel(t, columnCount, "{count} column", "{count} columns")}`
-            : countLabel(t, meta.count, "{count} line", "{count} lines")}
+            ? `${gt("{count, plural, one {{formatted} row} other {{formatted} rows}}", {
+                count: rowCount,
+                formatted: countFormat.format(rowCount),
+              })} · ${gt("{count, plural, one {{formatted} column} other {{formatted} columns}}", {
+                count: columnCount,
+                formatted: countFormat.format(columnCount),
+              })}`
+            : gt("{count, plural, one {{formatted} line} other {{formatted} lines}}", {
+                count: meta.count,
+                formatted: countFormat.format(meta.count),
+              })}
         {meta.complete && meta.sizeBytes !== undefined
           ? ` · ${meta.sizeBytes === 0 ? t("0 bytes") : formatAttachmentSize(meta.sizeBytes, messages)}`
           : null}

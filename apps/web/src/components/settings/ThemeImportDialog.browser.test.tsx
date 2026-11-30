@@ -133,9 +133,9 @@ describe("ThemeImportDialog", () => {
         savedSettings = settings;
       });
     __resetClientSettingsPersistenceForTests();
-    const setLanguage = async (language: string) => {
+    const setLanguage = async (uiLanguage: ClientSettings["uiLanguage"]) => {
       await act(async () => {
-        await updateClientSettings({ language });
+        await updateClientSettings({ uiLanguage });
         await whenLocaleReady();
       });
     };
@@ -156,8 +156,8 @@ describe("ThemeImportDialog", () => {
       await userEvent.fill(page.getByRole("searchbox"), "night");
       await expect.element(page.getByText("acme · 1.2M downloads", { exact: true })).toBeVisible();
 
-      await setLanguage("ru");
-      await expect.element(page.getByText(/^acme · Скачиваний: 1,2\s+млн$/)).toBeVisible();
+      await setLanguage("zh-CN");
+      await expect.element(page.getByText("acme · 120万 次下载", { exact: true })).toBeVisible();
     } finally {
       await setLanguage("en");
       __resetClientSettingsPersistenceForTests();
@@ -452,7 +452,7 @@ it("names an oversized file in a batch import in the UI language", async () => {
 });
 
 it("names a duplicated theme in the UI language", async () => {
-  const translations = await getTranslationsSnapshot("de");
+  const translations = await getTranslationsSnapshot("zh");
   using _locale = {
     [Symbol.dispose]() {
       useThemeEditorStore.getState().closeThemeEditor();
@@ -461,7 +461,7 @@ it("names a duplicated theme in the UI language", async () => {
     },
   };
   await using _screen = await render(
-    <GTProvider locale="de" translations={translations}>
+    <GTProvider locale="zh" translations={translations}>
       <SharedTooltipProvider>
         <ThemeLibrary
           appearanceMode="dark"
@@ -480,9 +480,9 @@ it("names a duplicated theme in the UI language", async () => {
     </GTProvider>,
   );
 
-  await page.getByRole("button", { name: "T3 Code duplizieren" }).click();
+  await page.getByRole("button", { name: "复制 T3 Code" }).click();
 
-  expect(useThemeEditorStore.getState().session?.seedName).toBe("T3 Code Kopie");
+  expect(useThemeEditorStore.getState().session?.seedName).toBe("T3 Code 副本");
 });
 
 it.each(["failed read", "batch install"])(

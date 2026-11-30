@@ -693,9 +693,9 @@ describe("bounded binary previews", () => {
         savedSettings = settings;
       });
     __resetClientSettingsPersistenceForTests();
-    const setLanguage = async (language: string) => {
+    const setLanguage = async (uiLanguage: ClientSettings["uiLanguage"]) => {
       await act(async () => {
-        await updateClientSettings({ language });
+        await updateClientSettings({ uiLanguage });
         await whenLocaleReady();
       });
     };
@@ -720,7 +720,7 @@ describe("bounded binary previews", () => {
     database.close();
     try {
       startI18n();
-      await setLanguage("de");
+      await setLanguage("zh-CN");
       {
         await using screen = await render(
           <I18nProvider>
@@ -728,12 +728,15 @@ describe("bounded binary previews", () => {
           </I18nProvider>,
         );
         await vi.waitFor(() => {
-          expect(screen.container.textContent).toContain("1.000 Einträge");
+          expect(screen.container.textContent).toContain("1,000 个条目");
+        }, 10_000);
+        await userEvent.click(screen.getByRole("button", { name: "items", exact: true }));
+        await vi.waitFor(() => {
           expect(
             [...screen.container.querySelectorAll("tbody td")].map((cell) =>
               cell.textContent?.trim(),
             ),
-          ).toContain("25.11.2026");
+          ).toContain("2026/11/25");
         }, 10_000);
       }
       {
@@ -743,9 +746,9 @@ describe("bounded binary previews", () => {
           </I18nProvider>,
         );
         await vi.waitFor(() => {
-          expect(screen.container.textContent).toContain("items (1.050 Zeilen)");
-          expect(screen.container.textContent).toContain("1–50 von 1.050");
-          expect(screen.container.textContent).toContain("1.050 Zeilen · 1 Spalte");
+          expect(screen.container.textContent).toContain("items (1,050 行)");
+          expect(screen.container.textContent).toContain("1–50，共 1,050");
+          expect(screen.container.textContent).toContain("1,050 行 · 1 列");
         }, 10_000);
       }
     } finally {
@@ -1343,22 +1346,22 @@ describe("large text preview recovery", () => {
         savedSettings = settings;
       });
     __resetClientSettingsPersistenceForTests();
-    const setLanguage = async (language: string) => {
+    const setLanguage = async (uiLanguage: ClientSettings["uiLanguage"]) => {
       await act(async () => {
-        await updateClientSettings({ language });
+        await updateClientSettings({ uiLanguage });
         await whenLocaleReady();
       });
     };
     try {
       startI18n();
-      await setLanguage("de");
+      await setLanguage("zh-CN");
       await using screen = await render(
         <I18nProvider>
           <LargeTextViewer name="log.txt" text={"line\n".repeat(1234)} delimiter={null} />
         </I18nProvider>,
       );
       const status = () => screen.container.querySelector('[role="status"]')?.textContent ?? "";
-      await vi.waitFor(() => expect(status()).toMatch(/^1\.234 Zeilen/), 10_000);
+      await vi.waitFor(() => expect(status()).toMatch(/^1,234 行/), 10_000);
     } finally {
       await setLanguage("en");
       __resetClientSettingsPersistenceForTests();
@@ -1685,15 +1688,15 @@ it("groups a truncated attachment's byte count in the app language, not the brow
       savedSettings = settings;
     });
   __resetClientSettingsPersistenceForTests();
-  const setLanguage = async (language: string) => {
+  const setLanguage = async (uiLanguage: ClientSettings["uiLanguage"]) => {
     await act(async () => {
-      await updateClientSettings({ language });
+      await updateClientSettings({ uiLanguage });
       await whenLocaleReady();
     });
   };
   try {
     startI18n();
-    await setLanguage("de");
+    await setLanguage("zh-CN");
     const file = new Blob(["a".repeat(2_345_678)], { type: "text/markdown" });
     await using screen = await render(
       <I18nProvider>
@@ -1705,8 +1708,8 @@ it("groups a truncated attachment's byte count in the app language, not the brow
         />
       </I18nProvider>,
     );
-    const byteCount = () => /Datei mit (\S+) Byte/.exec(screen.container.textContent ?? "")?.[1];
-    await vi.waitFor(() => expect(byteCount()).toBe("2.345.678"), 10_000);
+    const byteCount = () => /文件共 (\S+) 字节/.exec(screen.container.textContent ?? "")?.[1];
+    await vi.waitFor(() => expect(byteCount()).toBe("2,345,678"), 10_000);
   } finally {
     await setLanguage("en");
     __resetClientSettingsPersistenceForTests();
@@ -2903,7 +2906,11 @@ it("highlights EPUB narration cues during playback and pauses on chapter change"
     screen.container
       .querySelector("iframe")
       ?.contentDocument?.querySelector(".t3-epub-narration-active")?.id;
+  const playing = new Promise<void>((resolve) => {
+    player.addEventListener("playing", () => resolve(), { once: true });
+  });
   await read.click();
+  await playing;
   await vi.waitFor(() => expect(activePhrase()).toBe("first"));
   player.currentTime = 4.1;
   await vi.waitFor(() => expect(activePhrase()).toBe("second"));

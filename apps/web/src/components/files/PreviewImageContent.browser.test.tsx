@@ -1,5 +1,6 @@
 import type { ClientSettings } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
+import { cdp } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 import "~/index.css";
@@ -76,15 +77,17 @@ it("groups the image size in the app language, not the browser's", async () => {
       savedSettings = settings;
     });
   __resetClientSettingsPersistenceForTests();
-  const setLanguage = async (language: string) => {
+  const setLanguage = async (uiLanguage: ClientSettings["uiLanguage"]) => {
     await act(async () => {
-      await updateClientSettings({ language });
+      await updateClientSettings({ uiLanguage });
       await whenLocaleReady();
     });
   };
   try {
+    await cdp().send("Emulation.setLocaleOverride", { locale: "de-DE" });
+    expect(new Intl.NumberFormat().format(1234)).toBe("1.234");
     startI18n();
-    await setLanguage("de");
+    await setLanguage("zh-CN");
     const host = document.createElement("div");
     host.style.cssText = "display:flex;flex-direction:column;width:500px;height:600px";
     await using _screen = await render(
@@ -93,8 +96,9 @@ it("groups the image size in the app language, not the browser's", async () => {
       </I18nProvider>,
       { container: host },
     );
-    await vi.waitFor(() => expect(host.textContent).toContain("1.600 × 900"));
+    await vi.waitFor(() => expect(host.textContent).toContain("1,600 × 900"));
   } finally {
+    await cdp().send("Emulation.setLocaleOverride", {});
     await setLanguage("en");
     __resetClientSettingsPersistenceForTests();
     // Restore the GT fallback locale for tests that render without an I18nProvider.

@@ -1,5 +1,6 @@
 import type { ClientSettings } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
+import { cdp } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 import {
@@ -24,18 +25,17 @@ it("groups the commits-behind count in the app language, not the browser's", asy
       savedSettings = settings;
     });
   __resetClientSettingsPersistenceForTests();
-  const setLanguage = async (language: string) => {
+  const setLanguage = async (uiLanguage: ClientSettings["uiLanguage"]) => {
     await act(async () => {
-      await updateClientSettings({ language });
+      await updateClientSettings({ uiLanguage });
       await whenLocaleReady();
     });
   };
-  // Pick an app language whose grouping differs from the browser's, so the browser locale cannot pass.
-  const [language, expected] =
-    new Intl.NumberFormat().format(1234) === "1.234" ? ["en", "1,234"] : ["de", "1.234"];
   try {
+    await cdp().send("Emulation.setLocaleOverride", { locale: "de-DE" });
+    expect(new Intl.NumberFormat().format(1234)).toBe("1.234");
     startI18n();
-    await setLanguage(language);
+    await setLanguage("zh-CN");
     await using screen = await render(
       <I18nProvider>
         <PullRequestBaseBranch
@@ -48,11 +48,12 @@ it("groups the commits-behind count in the app language, not the browser's", asy
       </I18nProvider>,
     );
     await vi.waitFor(() =>
-      expect(screen.container.querySelector("button")?.getAttribute("aria-label")).toContain(
-        expected,
+      expect(screen.container.querySelector("button")?.getAttribute("aria-label")).toBe(
+        "此分支落后于 main，相差 1,234 次提交。",
       ),
     );
   } finally {
+    await cdp().send("Emulation.setLocaleOverride", {});
     await setLanguage("en");
     __resetClientSettingsPersistenceForTests();
     // Restore the GT fallback locale for tests that render without an I18nProvider.

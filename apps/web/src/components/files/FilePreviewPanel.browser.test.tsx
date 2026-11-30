@@ -2268,15 +2268,15 @@ it("groups a truncated preview's byte count in the app language, not the browser
       savedSettings = settings;
     });
   __resetClientSettingsPersistenceForTests();
-  const setLanguage = async (language: string) => {
+  const setLanguage = async (uiLanguage: ClientSettings["uiLanguage"]) => {
     await act(async () => {
-      await updateClientSettings({ language });
+      await updateClientSettings({ uiLanguage });
       await whenLocaleReady();
     });
   };
   try {
     startI18n();
-    await setLanguage("de");
+    await setLanguage("zh-CN");
     state.file = {
       relativePath: "flow.mmd",
       contents: "graph TD\n  A --> B\n",
@@ -2284,8 +2284,9 @@ it("groups a truncated preview's byte count in the app language, not the browser
       truncated: true,
     };
     await using screen = await render(<I18nProvider>{filePreview("flow.mmd")}</I18nProvider>);
-    const byteCount = () => /einer (\S+) Byte/.exec(screen.container.textContent ?? "")?.[1];
-    await vi.waitFor(() => expect(byteCount()).toBe("2.345.678"));
+    const byteCount = () =>
+      /预览仅限此 (\S+) 字节文件/.exec(screen.container.textContent ?? "")?.[1];
+    await vi.waitFor(() => expect(byteCount()).toBe("2,345,678"));
   } finally {
     await setLanguage("en");
     __resetClientSettingsPersistenceForTests();
