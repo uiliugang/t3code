@@ -206,6 +206,7 @@ import {
   clearComposerDraftsEnvironment,
   ComposerDraftPersistenceError,
   composerDraftsAtom,
+  composerDraftHasUserContent,
   composerCloudDraftsAtom,
   createNewTaskDraft,
   createComposerDraftContextHistory,
@@ -445,6 +446,25 @@ function modelReconciliationHarness(
 }
 
 describe("mobile composer drafts", () => {
+  it("recognizes text and attachments that would be stranded by a move", () => {
+    expect(composerDraftHasUserContent({ text: "  ", attachments: [] })).toBe(false);
+    expect(composerDraftHasUserContent({ text: "draft", attachments: [] })).toBe(true);
+    expect(
+      composerDraftHasUserContent({
+        text: "",
+        attachments: [
+          {
+            type: "file",
+            id: "file",
+            name: "notes.txt",
+            mimeType: "text/plain",
+            sizeBytes: 10,
+            fileUri: "file:///notes.txt",
+          },
+        ],
+      }),
+    ).toBe(true);
+  });
   it.each([false, true])(
     "restores visible file chips from legacy drafts (archived: %s)",
     async (archived) => {

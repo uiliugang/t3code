@@ -22,6 +22,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as HttpBody from "effect/http/HttpBody";
@@ -40,6 +42,7 @@ import { forkParked } from "../../serverActivation.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
 import * as HandoffGit from "./HandoffGit.ts";
+import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
 
 /** What the thread there starts with, unless the move names its own. */
 const DEFAULT_CONTINUATION =
@@ -111,6 +114,10 @@ const STILL_FENCED =
 const SUBAGENTS_STILL_WORK =
   "Background subagents are still working in this thread. Move it once they finish, or stop them.";
 
+const importedMessageBytes = (message: OrchestratorMcpImportedMessage) =>
+  Buffer.byteLength(JSON.stringify(message)) + 1;
+const isThreadHandoffError = Schema.is(ThreadHandoffError);
+
 const fromRemote = (cause: OrchestratorMcpFailure) =>
   new ThreadHandoffError({ reason: "failed", message: cause.message, cause });
 
@@ -124,10 +131,50 @@ const make = Effect.gen(function* () {
   const git = yield* HandoffGit.HandoffGit;
   const httpClient = yield* PeerLinks.peerHttpClient;
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
+
+  const requireSingleWorkspace = Effect.fn("ThreadHandoff.requireSingleWorkspace")(function* (
+    thread: OrchestrationV2AppThread,
+  ) {
+    if ((thread.workspace?.resources.length ?? 0) > 1) {
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: "Moving threads with multiple repositories is not supported.",
+      });
+    }
+    const project = yield* projects.getById(thread.projectId).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.mapError(
+        () =>
+          new ThreadHandoffError({ reason: "failed", message: "The project could not be read." }),
+      ),
+    );
+    if (project === undefined) {
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: "The project no longer exists.",
+      });
+    }
+    const folders = yield* projectFolders({
+      workspaceRoot: project.workspaceRoot,
+      trackedFolders: project.trackedFolders ?? [],
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+    if (folders.length > 0) {
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message:
+          "Moving threads with multiple repositories or additional project folders is not supported.",
+      });
+    }
+    return project;
+  });
 
   /** The thread's agent, acting on its own behalf there through the link. */
   const scopeFor = (thread: {
@@ -262,37 +309,64 @@ const make = Effect.gen(function* () {
     threads
       .getThreadRecords(threadId, ["messages"], {
         messageRoles: ["user", "assistant"],
-        recentMessageLimit: 2_000,
+        recentMessageLimit: 2_001,
       })
       .pipe(
-        Effect.map((records) => {
-          const messages: Array<OrchestratorMcpImportedMessage> = [];
-          let bytes = 0;
-          for (const message of records.messages.toReversed()) {
-            if (
-              message.streaming ||
-              message.notification !== undefined ||
-              message.delegatedCompletion !== undefined ||
-              message.text.trim() === ""
-            )
-              continue;
-            const imported = {
-              role: message.role === "user" ? ("user" as const) : ("assistant" as const),
-              text: message.text.slice(0, 200_000),
-              createdAt: DateTime.formatIso(message.createdAt),
-            };
-            bytes += Buffer.byteLength(JSON.stringify(imported)) + 1;
-            if (bytes > 4 * 1024 * 1024) break;
-            messages.push(imported);
-          }
-          return messages.reverse();
-        }),
-        Effect.mapError(
-          () =>
-            new ThreadHandoffError({
-              reason: "failed",
-              message: "The conversation could not be read.",
-            }),
+        Effect.flatMap((records) =>
+          Effect.gen(function* () {
+            if (records.messages.length > 2_000) {
+              return yield* new ThreadHandoffError({
+                reason: "refused",
+                message: "This conversation is too long to move without losing history.",
+              });
+            }
+            const messages: Array<OrchestratorMcpImportedMessage> = [];
+            let bytes = 0;
+            for (const message of records.messages.toReversed()) {
+              if (message.attachments.length > 0 || (message.context?.records.length ?? 0) > 0) {
+                return yield* new ThreadHandoffError({
+                  reason: "refused",
+                  message:
+                    "This conversation contains attachments or context that cannot be moved yet.",
+                });
+              }
+              if (
+                message.streaming ||
+                message.notification !== undefined ||
+                message.delegatedCompletion !== undefined ||
+                message.text.trim() === ""
+              )
+                continue;
+              if (message.text.length > 200_000) {
+                return yield* new ThreadHandoffError({
+                  reason: "refused",
+                  message: "A message is too long to move without losing history.",
+                });
+              }
+              const imported = {
+                role: message.role === "user" ? ("user" as const) : ("assistant" as const),
+                text: message.text,
+                createdAt: DateTime.formatIso(message.createdAt),
+              };
+              bytes += importedMessageBytes(imported);
+              if (bytes > 4 * 1024 * 1024) {
+                return yield* new ThreadHandoffError({
+                  reason: "refused",
+                  message: "This conversation is too large to move without losing history.",
+                });
+              }
+              messages.push(imported);
+            }
+            return messages.reverse();
+          }),
+        ),
+        Effect.mapError((error) =>
+          isThreadHandoffError(error)
+            ? error
+            : new ThreadHandoffError({
+                reason: "failed",
+                message: "The conversation could not be read.",
+              }),
         ),
       );
 
@@ -371,26 +445,18 @@ const make = Effect.gen(function* () {
     if (uncertain) recovering.set(threadId, handoff.handoffId);
     const scope = scopeFor(thread);
     const result = yield* Effect.gen(function* () {
-      if ((thread.workspace?.resources.length ?? 0) > 1) {
-        return yield* new ThreadHandoffError({
-          reason: "refused",
-          message: "Moving threads with multiple repositories is not supported.",
-        });
-      }
+      const project = yield* requireSingleWorkspace(thread);
       const projectId = yield* remoteProject(
         scope,
         handoff.environmentId,
         thread.projectId,
         handoff.projectId,
       );
-      const project = yield* projects.getById(thread.projectId).pipe(
-        Effect.map(Option.getOrUndefined),
-        Effect.orElseSucceed(() => undefined),
-      );
       const cwd =
         thread.workspace?.resources[0]?.checkoutRoot ??
         thread.worktreePath ??
-        project?.workspaceRoot;
+        project.workspaceRoot;
+      const messages = yield* conversation(threadId);
       const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-handoff-" }).pipe(
         Effect.mapError(
           () =>
@@ -400,20 +466,19 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-      const packed =
-        cwd === undefined
-          ? undefined
-          : yield* git.pack({ cwd, handoffId: handoff.handoffId, outDir: tempDir }).pipe(
-              Effect.catchTags({
-                // A thread outside git moves with its conversation only.
-                HandoffNotARepositoryError: () => Effect.undefined,
-              }),
-              Effect.mapError(
-                (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
-              ),
-            );
-      const attachmentId =
-        packed === undefined ? undefined : yield* upload(scope, handoff.environmentId, packed);
+      const packed = yield* git.pack({ cwd, handoffId: handoff.handoffId, outDir: tempDir }).pipe(
+        Effect.mapError(
+          (error) =>
+            new ThreadHandoffError({
+              reason: "refused",
+              message:
+                error._tag === "HandoffNotARepositoryError"
+                  ? "Moving a folder that is not a Git repository is not supported. Its files would stay behind."
+                  : error.message,
+            }),
+        ),
+      );
+      const attachmentId = yield* upload(scope, handoff.environmentId, packed);
       const importThere = forwarding.call(
         scope,
         ProjectToolkit.tools.t3_thread_import,
@@ -429,22 +494,14 @@ const make = Effect.gen(function* () {
           modelSelection: thread.modelSelection,
           runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
           interactionMode: thread.interactionMode,
-          messages: yield* conversation(threadId),
-          continuationPrompt:
-            handoff.continuationPrompt ??
-            (packed === undefined
-              ? "This thread was moved here with its conversation. Continue where it left off."
-              : DEFAULT_CONTINUATION),
-          ...(packed === undefined || attachmentId === undefined
-            ? {}
-            : {
-                bundle: {
-                  attachmentId,
-                  branch: packed.branch,
-                  tip: packed.tip,
-                  snapshot: packed.snapshot,
-                },
-              }),
+          messages,
+          continuationPrompt: handoff.continuationPrompt ?? DEFAULT_CONTINUATION,
+          bundle: {
+            attachmentId,
+            branch: packed.branch,
+            tip: packed.tip,
+            snapshot: packed.snapshot,
+          },
         },
       );
       // Persist the fence before sending an import whose reply may be lost.
@@ -488,6 +545,9 @@ const make = Effect.gen(function* () {
       environmentId: handoff.environmentId,
       label: handoff.label,
       threadId: result.success.threadId,
+      ...(result.success.runId === null
+        ? { continuationPrompt: handoff.continuationPrompt ?? DEFAULT_CONTINUATION }
+        : {}),
     };
     yield* setHandoff(threadId, "departing", departed, "departed");
     stopRecovering();
@@ -651,12 +711,7 @@ const make = Effect.gen(function* () {
         .getThreadRecords(threadId, ["runs"], { messageRoles: [] })
         .pipe(Effect.mapError(notFound));
       const thread = records.thread;
-      if ((thread.workspace?.resources.length ?? 0) > 1) {
-        return yield* new ThreadHandoffError({
-          reason: "refused",
-          message: "Moving threads with multiple repositories is not supported.",
-        });
-      }
+      yield* requireSingleWorkspace(thread);
       if (thread.archivedAt !== null) {
         return yield* new ThreadHandoffError({
           reason: "refused",
@@ -725,12 +780,7 @@ const make = Effect.gen(function* () {
         .getThreadRecords(input.threadId, ["runs"])
         .pipe(Effect.mapError(notFound));
       const thread = records.thread;
-      if ((thread.workspace?.resources.length ?? 0) > 1) {
-        return yield* new ThreadHandoffError({
-          reason: "refused",
-          message: "Moving threads with multiple repositories is not supported.",
-        });
-      }
+      yield* requireSingleWorkspace(thread);
       if (thread.archivedAt !== null) {
         return yield* new ThreadHandoffError({
           reason: "refused",

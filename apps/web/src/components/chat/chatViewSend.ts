@@ -55,7 +55,6 @@ import {
 } from "../ChatView.logic";
 import { readPreparedConnection } from "../../state/session";
 import { recallComposerMessage } from "./composerPromptHistory";
-import { fileContextReference, imageContextReference } from "../../lib/composerContextRecords";
 import { formatInlineContextReference } from "../../lib/composerContextReferences";
 
 // Kept per route so a send in flight, and the multiple-model selections, survive
@@ -178,8 +177,7 @@ const recalledRewinds = new Map<
   {
     messageId: MessageId;
     attachmentsRestored: boolean;
-    restoredPrompt: string;
-    promptOffset: number;
+    attachmentIds: ReadonlyMap<string, string>;
   }
 >();
 
@@ -233,7 +231,29 @@ export async function rewindToMessage(input: {
     }
     if (!isRetry) {
       const currentPrompt = draft?.prompt ?? "";
-      const { prompt: restoredPrompt, mentions } = recallComposerMessage(message);
+      const attachmentIds = new Map<string, string>(
+        (message.attachments ?? []).map((attachment) => [attachment.id, randomUUID()] as const),
+      );
+      const attachmentChips = new Map(
+        (message.context?.records ?? []).flatMap((record) => {
+          if ((record.kind !== "image" && record.kind !== "file") || !("attachmentId" in record))
+            return [];
+          const id = attachmentIds.get(record.attachmentId);
+          return id === undefined
+            ? []
+            : [
+                [
+                  record.contextId,
+                  formatInlineContextReference({
+                    kind: record.kind,
+                    contextId: `${record.kind}_${id}`,
+                    label: record.label,
+                  }),
+                ] as const,
+              ];
+        }),
+      );
+      const { prompt: restoredPrompt, mentions } = recallComposerMessage(message, attachmentChips);
       const nextPrompt =
         restoredPrompt.length === 0
           ? currentPrompt
@@ -248,11 +268,7 @@ export async function rewindToMessage(input: {
       recalledRewinds.set(rewindKey, {
         messageId: message.id,
         attachmentsRestored: false,
-        restoredPrompt,
-        promptOffset:
-          currentPrompt.length > 0 && restoredPrompt.length > 0
-            ? currentPrompt.length + 2
-            : currentPrompt.length,
+        attachmentIds,
       });
       input.onPromptRestored?.(nextPrompt);
     }
@@ -274,17 +290,16 @@ export async function rewindToMessage(input: {
     }
     const images: ComposerImageAttachment[] = [];
     const restoredFiles: ComposerFileAttachment[] = [];
-    const chipsByAttachmentId = new Map<string, string>();
+    const recall = recalledRewinds.get(rewindKey);
     files.forEach((file, index) => {
+      const original = message.attachments?.[index];
       const attachment = {
-        id: randomUUID(),
+        id: (original && recall?.attachmentIds.get(original.id)) ?? randomUUID(),
         name: file.name,
         mimeType: file.type,
         sizeBytes: file.size,
         file,
       };
-      const original = message.attachments?.[index];
-      let reference;
       if (original?.type === "image") {
         const image = {
           ...attachment,
@@ -292,37 +307,11 @@ export async function rewindToMessage(input: {
           previewUrl: URL.createObjectURL(file),
         };
         images.push(image);
-        reference = imageContextReference(image);
       } else {
         const restoredFile = { ...attachment, type: "file" as const };
         restoredFiles.push(restoredFile);
-        reference = fileContextReference(restoredFile);
       }
-      if (original) chipsByAttachmentId.set(original.id, formatInlineContextReference(reference));
     });
-    // The sent text names attachments by their old chip ids; point those chips at the copies.
-    const attachmentChips = new Map(
-      (message.context?.records ?? []).flatMap((record) => {
-        const chip =
-          (record.kind === "image" || record.kind === "file") && "attachmentId" in record
-            ? chipsByAttachmentId.get(record.attachmentId)
-            : undefined;
-        return chip === undefined ? [] : [[record.contextId, chip] as const];
-      }),
-    );
-    const recall = recalledRewinds.get(rewindKey);
-    if (recall && attachmentChips.size > 0 && recall.restoredPrompt.length > 0) {
-      const currentPrompt = store.getComposerDraft(draftTarget)?.prompt ?? "";
-      const end = recall.promptOffset + recall.restoredPrompt.length;
-      if (currentPrompt.slice(recall.promptOffset, end) === recall.restoredPrompt) {
-        const updated = recallComposerMessage(message, attachmentChips).prompt;
-        const nextPrompt =
-          currentPrompt.slice(0, recall.promptOffset) + updated + currentPrompt.slice(end);
-        store.setPrompt(draftTarget, nextPrompt);
-        recall.restoredPrompt = updated;
-        input.onPromptRestored?.(nextPrompt);
-      }
-    }
     store.addImages(draftTarget, images, { allowDuplicates: true });
     store.addFiles(draftTarget, restoredFiles, { allowDuplicates: true });
     if (recall) recall.attachmentsRestored = true;

@@ -58,7 +58,8 @@ export function ThreadHandoffFollower({
 }) {
   const connected = useConnectedEnvironmentIds();
   const handoff = shell?.handoff;
-  if (shell == null || handoff?.state !== "departed") return null;
+  if (shell == null || handoff?.state !== "departed" || handoff.continuationPrompt !== undefined)
+    return null;
   const there = scopeThreadRef(handoff.environmentId, handoff.threadId);
   return connected.includes(handoff.environmentId) ? (
     <Navigate to="/$environmentId/$threadId" params={buildThreadRouteParams(there)} replace />
@@ -188,7 +189,13 @@ export function useThreadHandoffBannerItem(
         variant: "info",
         icon,
         title: gt("This thread continues on {machine}", { machine }),
-        description: gt("This copy is read-only."),
+        description:
+          handoff.continuationPrompt === undefined
+            ? gt("This copy is read-only.")
+            : gt(
+                "The thread moved, but automatic continuation did not start. Open it on the other machine and send this prompt:\n\n{prompt}",
+                { prompt: handoff.continuationPrompt },
+              ),
         actions: (
           <Button
             size="xs"

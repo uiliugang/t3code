@@ -39,6 +39,12 @@ import { useEnvironmentScope } from "../../state/session";
 import { threadHandoffEnvironment, useCanMoveThreads } from "../../state/threadHandoff";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { threadHasQueuedMessages, useQueuedThreadKeys } from "../../state/use-thread-outbox";
+import {
+  composerDraftHasUserContent,
+  composerDraftsLoadedAtom,
+  getComposerDraftSnapshot,
+  useComposerDraft,
+} from "../../state/use-composer-drafts";
 import { useHandoffProject } from "./useHandoffProject";
 import { LINK_ACCESS_CHOICES } from "./LinkRequestCard";
 
@@ -101,6 +107,9 @@ function PendingHandoffRequest(props: {
   const outboxWaiting = useQueuedThreadKeys().has(
     scopedThreadKey(props.environmentId, item.threadId),
   );
+  const draftKey = scopedThreadKey(props.environmentId, item.threadId);
+  const hasDraft = composerDraftHasUserContent(useComposerDraft(draftKey));
+  const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
   const options = targets.data?.options ?? [];
   // Machines this client is connected to that the thread's environment has no link to yet.
   // Linking is changed on this thread's machine too, which this session may not be allowed to.
@@ -194,7 +203,11 @@ function PendingHandoffRequest(props: {
       return;
     }
     // Linking took a while; a message queued here meanwhile would be stranded by the move.
-    if (threadHasQueuedMessages(scopedThreadKey(props.environmentId, item.threadId))) return;
+    if (
+      threadHasQueuedMessages(draftKey) ||
+      composerDraftHasUserContent(getComposerDraftSnapshot(draftKey))
+    )
+      return;
     targets.refresh();
     if (project.clone) project.clone();
     else
@@ -212,13 +225,15 @@ function PendingHandoffRequest(props: {
         <Text className="font-sans text-xs text-foreground-muted">
           {outboxWaiting
             ? gt("A message is still waiting to send from this device. Send or discard it first.")
-            : targets.data === null
-              ? (targets.error ?? gt("Asking linked machines…"))
-              : options.length === 0 && linkable.length === 0
-                ? gt("This machine has no linked machines.")
-                : gt(
-                    "It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only.",
-                  )}
+            : hasDraft
+              ? gt("Send or discard the unsent draft before moving.")
+              : targets.data === null
+                ? (targets.error ?? gt("Asking linked machines…"))
+                : options.length === 0 && linkable.length === 0
+                  ? gt("This machine has no linked machines.")
+                  : gt(
+                      "It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only.",
+                    )}
         </Text>
       </View>
       {error !== null ? (
@@ -314,11 +329,21 @@ function PendingHandoffRequest(props: {
         disabled={
           busy !== null ||
           outboxWaiting ||
+          hasDraft ||
+          !draftsLoaded ||
           !canMove ||
           target === undefined ||
           (needsProject && !project.projectId && !project.clone)
         }
         onPress={() => {
+          if (
+            !draftsLoaded ||
+            threadHasQueuedMessages(draftKey) ||
+            composerDraftHasUserContent(getComposerDraftSnapshot(draftKey))
+          ) {
+            setError(gt("Send or discard the unsent draft before moving."));
+            return;
+          }
           if (toLink !== undefined) void linkAndMove(toLink);
           else if (project.clone) project.clone();
           else if (chosen !== undefined)

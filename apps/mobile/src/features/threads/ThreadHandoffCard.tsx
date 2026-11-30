@@ -106,7 +106,7 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
   const screenFocused = useIsFocused();
   const follow = useEffectEvent((reachable: boolean, focused: boolean) => {
     // Another screen the user opened on top is theirs to keep; coming back follows then.
-    if (moved === null || !focused) return;
+    if (moved === null || !focused || moved.continuationPrompt !== undefined) return;
     if (reachable) {
       navigation.dispatch(
         StackActions.replace("Thread", {
@@ -175,7 +175,12 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
     handoff.state === "pending"
       ? gt("Sending a message keeps it here instead.")
       : handoff.state === "departed"
-        ? gt("This copy is read-only.")
+        ? handoff.continuationPrompt === undefined
+          ? gt("This copy is read-only.")
+          : gt(
+              "The thread moved, but automatic continuation did not start. Open it on the other machine and send this prompt:\n\n{prompt}",
+              { prompt: handoff.continuationPrompt },
+            )
         : handoff.state === "failed"
           ? handoff.lastError
           : null;
@@ -190,7 +195,11 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
       >
         {title}
       </Text>
-      {detail === null ? null : <Text className="text-sm text-foreground-secondary">{detail}</Text>}
+      {detail === null ? null : (
+        <Text selectable className="text-sm text-foreground-secondary">
+          {detail}
+        </Text>
+      )}
       {handoff.state === "pending" ? (
         <Button
           label={gt("Keep it here")}

@@ -28,6 +28,11 @@ import {
 import { Radio, RadioGroup } from "../ui/radio-group";
 import { Spinner } from "../ui/spinner";
 import { useHandoffProject } from "./useHandoffProject";
+import {
+  composerDraftHasUserContent,
+  useComposerDraftStore,
+  useThreadHasUnsentDraft,
+} from "../../composerDraftStore";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
 export function ThreadHandoffDialogHost() {
@@ -58,6 +63,7 @@ function ThreadHandoffDialog({
     }),
   );
   const start = useAtomCommand(threadHandoffEnvironment.start, { reportFailure: false });
+  const hasDraft = useThreadHasUnsentDraft(threadRef);
   const [picked, setPicked] = useState<EnvironmentId | null>(null);
   const options = targets.data?.options ?? [];
   const chosen = defaultHandoffTarget(options, picked);
@@ -73,6 +79,15 @@ function ThreadHandoffDialog({
   // The move outlasts the dialog: the thread's own notice shows how it goes.
   const move = (projectId?: ProjectId) => {
     if (chosen === undefined) return;
+    if (composerDraftHasUserContent(useComposerDraftStore.getState().getComposerDraft(threadRef))) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Send or discard the unsent draft before moving."),
+        }),
+      );
+      return;
+    }
     onClose();
     void start({
       environmentId: threadRef.environmentId,
@@ -114,6 +129,11 @@ function ThreadHandoffDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
+          {hasDraft ? (
+            <p role="alert" className="text-destructive text-sm">
+              {gt("Send or discard the unsent draft before moving.")}
+            </p>
+          ) : null}
           {targets.data === null && targets.error === null ? (
             <p className="flex items-center gap-2 text-muted-foreground text-sm">
               <Spinner size="sm" />
@@ -177,7 +197,9 @@ function ThreadHandoffDialog({
               else move(project.projectId);
             }}
             disabled={
-              chosen === undefined || (needsProject && !project.projectId && !project.clone)
+              hasDraft ||
+              chosen === undefined ||
+              (needsProject && !project.projectId && !project.clone)
             }
           >
             {project.clone

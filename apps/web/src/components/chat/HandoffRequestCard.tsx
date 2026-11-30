@@ -34,6 +34,11 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { LinkAccessPicker } from "../settings/LinkAccessPicker";
 import { useHandoffProject } from "./useHandoffProject";
 import { WorkLogRow } from "./WorkLog";
+import {
+  composerDraftHasUserContent,
+  useComposerDraftStore,
+  useThreadHasUnsentDraft,
+} from "../../composerDraftStore";
 
 const TITLE = msg("Move this thread");
 
@@ -70,6 +75,8 @@ function PendingHandoffRequest(props: {
   const gt = useGT();
   const m = useMessages();
   const { item } = props;
+  const threadRef = { environmentId: props.environmentId, threadId: item.threadId };
+  const hasDraft = useThreadHasUnsentDraft(threadRef);
   const canMove = useAtomValue(canMoveThreadsAtom(props.environmentId));
   const targets = useEnvironmentQuery(
     threadHandoffEnvironment.options({
@@ -181,10 +188,18 @@ function PendingHandoffRequest(props: {
       return;
     }
     targets.refresh();
+    if (composerDraftHasUserContent(useComposerDraftStore.getState().getComposerDraft(threadRef))) {
+      setError(gt("Send or discard the unsent draft before moving."));
+      return;
+    }
     await answer(() => move(machine.environmentId, projectId));
   };
 
   const moveToTarget = (projectId?: ProjectId) => {
+    if (composerDraftHasUserContent(useComposerDraftStore.getState().getComposerDraft(threadRef))) {
+      setError(gt("Send or discard the unsent draft before moving."));
+      return;
+    }
     if (toLink !== undefined) void linkAndMove(toLink, projectId);
     else if (chosen !== undefined) void answer(() => move(chosen.environmentId, projectId));
   };
@@ -253,6 +268,11 @@ function PendingHandoffRequest(props: {
         </div>
       ) : null}
       {project.picker}
+      {hasDraft ? (
+        <p role="alert" className="text-xs text-destructive">
+          {gt("Send or discard the unsent draft before moving.")}
+        </p>
+      ) : null}
       {needsProject && project.picker === null && project.clone === undefined ? (
         <p className="text-xs text-muted-foreground">
           {chosen?.reason ?? gt("No project is available on this machine.")}
@@ -289,6 +309,7 @@ function PendingHandoffRequest(props: {
           size="sm"
           disabled={
             disabled ||
+            hasDraft ||
             target === undefined ||
             (needsProject && !project.projectId && !project.clone)
           }

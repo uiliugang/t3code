@@ -454,6 +454,14 @@ export interface ComposerDraft {
   readonly project?: ComposerDraftProject;
 }
 
+export function composerDraftHasUserContent(draft: ComposerDraft): boolean {
+  return (
+    draft.text.trim().length > 0 ||
+    draft.attachments.length > 0 ||
+    (draft.context?.records.length ?? 0) > 0
+  );
+}
+
 export interface ComposerDraftProject {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;

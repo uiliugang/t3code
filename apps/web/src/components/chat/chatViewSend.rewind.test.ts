@@ -1,4 +1,10 @@
-import { ChatAttachmentId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import {
+  ChatAttachmentId,
+  ComposerContextId,
+  EnvironmentId,
+  MessageId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
@@ -6,6 +12,9 @@ import { useComposerDraftStore } from "../../composerDraftStore";
 import { randomUUID } from "../../lib/utils";
 import type { ChatMessage } from "../../types";
 import { rewindToMessage } from "./chatViewSend";
+import { formatInlineContextReference } from "../../lib/composerContextReferences";
+
+const preparation = vi.hoisted(() => ({ wait: undefined as Promise<void> | undefined }));
 
 vi.mock("../../state/session", async (original) => ({
   ...(await original<typeof import("../../state/session")>()),
@@ -13,10 +22,12 @@ vi.mock("../../state/session", async (original) => ({
 }));
 
 vi.mock("../ChatView.logic", () => ({
-  prepareRevertedMessageAttachments: async ({ message }: { message: ChatMessage }) =>
-    (message.attachments ?? []).map(
+  prepareRevertedMessageAttachments: async ({ message }: { message: ChatMessage }) => {
+    await preparation.wait;
+    return (message.attachments ?? []).map(
       (attachment) => new File(["attachment"], attachment.name, { type: attachment.mimeType }),
-    ),
+    );
+  },
   waitForRevertedMessage: async (
     _ref: unknown,
     _count: unknown,
@@ -35,6 +46,64 @@ function deferred() {
   });
   return { promise, resolve };
 }
+
+it("keeps attachment positions when the user edits while files are restored", async () => {
+  const { store, target, input } = setup(true);
+  const secondId = ChatAttachmentId.make("second-file");
+  const attachments = [
+    ...input.message.attachments!,
+    { id: secondId, type: "file", name: "other.txt", mimeType: "text/plain", sizeBytes: 10 },
+  ];
+  const records = attachments.map((attachment, index) => ({
+    version: 1 as const,
+    kind: "file" as const,
+    contextId: ComposerContextId.make(`file_old-${index}`),
+    label: attachment.name,
+    attachmentId: attachment.id,
+    name: attachment.name,
+    mimeType: attachment.mimeType,
+    sizeBytes: attachment.sizeBytes,
+  }));
+  const message = {
+    ...input.message,
+    attachments,
+    context: { version: 1 as const, records },
+    text: `Compare ${formatInlineContextReference(records[0]!)} with ${formatInlineContextReference(records[1]!)}`,
+  };
+  const gate = deferred();
+  preparation.wait = gate.promise;
+  try {
+    const waiting = rewindToMessage({
+      ...input,
+      message,
+      revertThreadCheckpoint: async () => AsyncResult.success(undefined),
+    });
+    const recalled = store.getComposerDraft(target)!.prompt;
+    store.setPrompt(target, `${recalled.replace("Compare", "Inspect")} and explain why`);
+    gate.resolve();
+    expect(await waiting).toMatchObject({ error: null });
+    const draft = store.getComposerDraft(target)!;
+    const [first, second] = draft.files;
+    expect(draft.prompt).toContain(
+      formatInlineContextReference({
+        kind: "file",
+        contextId: `file_${first!.id}`,
+        label: first!.name,
+      }),
+    );
+    expect(draft.prompt).toContain(
+      formatInlineContextReference({
+        kind: "file",
+        contextId: `file_${second!.id}`,
+        label: second!.name,
+      }),
+    );
+    expect(draft.prompt).toContain("and explain why");
+    expect(draft.prompt).toContain("Inspect");
+  } finally {
+    preparation.wait = undefined;
+  }
+});
 
 function setup(withAttachment = false) {
   const environmentId = EnvironmentId.make("rewind-environment");

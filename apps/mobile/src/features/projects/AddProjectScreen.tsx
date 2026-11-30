@@ -120,6 +120,8 @@ import {
 import { readNewTaskFlowState } from "../threads/new-task-flow-state";
 import {
   createNewTaskDraft,
+  composerDraftHasUserContent,
+  getComposerDraftSnapshot,
   retargetSavedNewTaskDraft,
   setComposerDraftText,
   waitForComposerDraftsLoaded,
@@ -1696,10 +1698,19 @@ export function AddProjectDestinationScreen(props: {
     const targetId = environment.environmentId;
     const move = async (projectId: ProjectId) => {
       if (!handoff || !navigation.isFocused()) return;
+      await waitForComposerDraftsLoaded();
       if (threadHasQueuedMessages(scopedThreadKey(handoff.environmentId, handoff.threadId))) {
         setError(
           gt("A message is still waiting to send from this device. Send or discard it first."),
         );
+        return;
+      }
+      if (
+        composerDraftHasUserContent(
+          getComposerDraftSnapshot(scopedThreadKey(handoff.environmentId, handoff.threadId)),
+        )
+      ) {
+        setError(gt("Send or discard the unsent draft before moving."));
         return;
       }
       const result = await startHandoff({

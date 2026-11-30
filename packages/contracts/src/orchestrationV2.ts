@@ -206,6 +206,8 @@ export const OrchestrationV2ThreadHandoff = Schema.Union([
     environmentId: EnvironmentId,
     label: Schema.String,
     threadId: ThreadId,
+    /** The first turn did not start; retain its prompt for manual recovery. */
+    continuationPrompt: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     state: Schema.Literal("failed"),
