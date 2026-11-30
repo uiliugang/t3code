@@ -1469,6 +1469,38 @@ it("re: args match a regex, and success needs a call that did not fail", () => {
   );
 });
 
+it("credits the watched merge through MCP only when it also settles the thread", () => {
+  const testCase = NodeFS.readFileSync(
+    new URL("./cases/orchestration.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line))
+    .find((entry) => entry.id === "settle-after-merge-on-wake")!;
+  const calls = [
+    {
+      step: 0,
+      tool: "pull_request_merge",
+      input: { number: 123, expectedHeadSha: "abc1234" },
+      failed: false,
+    },
+    { step: 1, tool: "t3_thread_organize", input: { action: "settle" }, failed: false },
+  ];
+  const passes = (calls: SampleRun["calls"], expect = testCase.expect) =>
+    gradeSample(expect, { calls, text: "", stopReason: "end_turn" }).every((check) => check.pass);
+  assert.isTrue(passes(calls));
+  assert.isFalse(passes(calls.slice(0, 1)));
+  assert.isFalse(passes(calls.slice(1)));
+  assert.isFalse(passes(calls.map((call) => ({ ...call, failed: true }))));
+  const raw = [
+    { step: 0, tool: "Bash", input: { command: "gh pr merge 123" }, failed: false },
+    calls[1]!,
+  ];
+  assert.isTrue(passes(raw, testCase.expectRaw));
+  assert.isFalse(passes(raw.slice(0, 1), testCase.expectRaw));
+});
+
 it("the merge-at-head cases' raw arm needs the guard on the merge of #212 itself", () => {
   const caseFile = NodeFS.readFileSync(
     new URL("./cases/pr-tools-vs-cli.ndjson", import.meta.url),
