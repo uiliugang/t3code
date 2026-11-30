@@ -50,13 +50,7 @@ export function PullRequestReadStatus(props: {
           },
         )
       }
-      detail={
-        failure?.description ??
-        gt(
-          "The environment couldn't load this {term, select, mr {merge request} cr {change request} other {pull request}}. Try again, or view it on {providerName}.",
-          { term: changeRequestTermKind(props.terminology), providerName },
-        )
-      }
+      detail={failure?.description ?? props.error}
       variant="plain"
       action={
         <View className="flex-row flex-wrap justify-center gap-3">

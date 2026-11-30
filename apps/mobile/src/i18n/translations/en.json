@@ -4157,6 +4157,5 @@
   "3b443f0674aed1fb": "{providerName} rate limit reached",
   "6c9fa9cabd79bf13": "{providerName} is temporarily limiting requests, so this diff couldn't be loaded. Try again after the limit resets, or view the changes on {providerName}.",
   "c79ee39675cd1f87": "The environment couldn't reach {providerName}",
-  "866a1425650ba456": "Check the environment's network connection to {providerName}, then try again, or open {providerName} in your browser.",
-  "7f94a258af1af291": "The environment couldn't load this {term, select, mr {merge request} cr {change request} other {pull request}}. Try again, or view it on {providerName}."
+  "866a1425650ba456": "Check the environment's network connection to {providerName}, then try again, or open {providerName} in your browser."
 }
