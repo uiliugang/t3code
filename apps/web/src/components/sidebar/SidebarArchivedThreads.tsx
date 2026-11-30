@@ -93,7 +93,7 @@ export function SidebarArchivedThreads({
               {t("Could not load archived threads")}. {t("Retry")}
             </Button>
           ) : null}
-          {threads.length === 0 ? (
+          {threads.length === 0 && (isLoading || !error) ? (
             <p role="status" className="px-2 py-3 text-xs text-sidebar-muted-foreground">
               {isLoading ? t("Loading archived threads") : t("No archived threads")}
             </p>

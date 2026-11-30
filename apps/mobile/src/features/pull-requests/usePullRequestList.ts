@@ -35,6 +35,7 @@ import {
   pullRequestListPagesKey,
   pullRequestListStatsFamily,
 } from "../../state/pull-requests";
+import { sourceControlEnvironment } from "../../state/sourceControl";
 import {
   appendPullRequestListPage,
   mergeEnvironmentPullRequestPages,
@@ -55,7 +56,7 @@ type Read = <A>(atom: Atom.Atom<A>) => A;
 const pageSignInFor = Atom.family((_key: string) =>
   Atom.make<{
     readonly issue: MeituanCodeSignInIssue;
-    readonly head: PullRequestListResult;
+    readonly head: PullRequestListResult | null;
   } | null>(null).pipe(Atom.setIdleTTL(5 * 60_000)),
 );
 
@@ -83,7 +84,10 @@ const sourcesFamily = Atom.family((key: string) => {
       return {
         target,
         result: get(composerPullRequests.list(target)),
-        pageSignIn: pageSignIn?.head === pages?.head ? pageSignIn?.issue : undefined,
+        pageSignIn:
+          pageSignIn !== null && pageSignIn.head === (pages?.head ?? null)
+            ? pageSignIn.issue
+            : undefined,
         pages:
           pages === null
             ? null
@@ -191,6 +195,9 @@ async function refreshHeads(
         pullRequestListPagesFamily(pullRequestListPagesKey(target)),
         pullRequestListHead(null, response.value),
       );
+      if (meituanCodeListSignInIssue(response.value.errors) === undefined) {
+        sourceControlEnvironment.clearMeituanRefreshFailure(registry, target.environmentId);
+      }
     }),
   );
   return requestErrors(responses);
@@ -246,6 +253,18 @@ export function usePullRequestList(targets: readonly ListTarget[]) {
     else if (settledError(pageResult) !== null && !refreshResult.waiting)
       registry.set(pageAtom, true);
   });
+  useAtomSubscribe(sourcesFamily(scopeKey), (nextSources) => {
+    for (const { target, result, pageSignIn } of nextSources) {
+      if (
+        result._tag === "Success" &&
+        !result.waiting &&
+        pageSignIn === undefined &&
+        meituanCodeListSignInIssue(result.value.errors) === undefined
+      ) {
+        sourceControlEnvironment.clearMeituanRefreshFailure(registry, target.environmentId);
+      }
+    }
+  });
 
   // Read from the registry, not the render: a second onEndReached before React re-renders must
   // see the load the first one started.
@@ -264,24 +283,6 @@ export function usePullRequestList(targets: readonly ListTarget[]) {
     registry.set(pageAtom, Atom.Reset);
     registry.set(refreshAtom, undefined);
   };
-  const reloadAfterMeituanSignIn = useStableCallback(async (environmentId: EnvironmentId) => {
-    const target = targets.find((candidate) => candidate.environmentId === environmentId);
-    if (!target) return true;
-    const response = await executeAtomQuery(
-      registry,
-      pullRequestHostAnswer(composerPullRequests.list(target)),
-      { refresh: true, reportFailure: false },
-    );
-    if (response._tag === "Success") {
-      registry.set(pageSignInFor(pullRequestListPagesKey(target)), null);
-      registry.set(
-        pullRequestListPagesFamily(pullRequestListPagesKey(target)),
-        pullRequestListHead(null, response.value),
-      );
-      return true;
-    }
-    return meituanCodeListSignInIssue([], squashAtomCommandFailure(response)) !== undefined;
-  });
 
   const data = useMemo(
     () =>
@@ -426,6 +427,34 @@ export function usePullRequestList(targets: readonly ListTarget[]) {
     return (
       partial?.errors.map((error) => ({ ...error, environmentId: target.environmentId })) ?? []
     );
+  });
+  const reloadAfterMeituanSignIn = useStableCallback(async (environmentId: EnvironmentId) => {
+    const target = targets.find((candidate) => candidate.environmentId === environmentId);
+    if (!target) return true;
+    const pagesKey = pullRequestListPagesKey(target);
+    const previousIssue = meituanSignIns.get(environmentId);
+    const response = await executeAtomQuery(
+      registry,
+      pullRequestHostAnswer(composerPullRequests.list(target)),
+      { refresh: true, reportFailure: false },
+    );
+    if (response._tag === "Success") {
+      registry.set(pageSignInFor(pagesKey), null);
+      registry.set(pullRequestListPagesFamily(pagesKey), pullRequestListHead(null, response.value));
+      return true;
+    }
+    const signIn = meituanCodeListSignInIssue([], squashAtomCommandFailure(response));
+    if (signIn !== undefined) {
+      registry.set(pageSignInFor(pagesKey), null);
+      return true;
+    }
+    if (previousIssue !== undefined) {
+      registry.set(pageSignInFor(pagesKey), {
+        issue: previousIssue,
+        head: currentPages((atom) => registry.get(atom), target)?.head ?? null,
+      });
+    }
+    return false;
   });
   const listing = {
     ...data,

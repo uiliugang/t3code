@@ -7,7 +7,6 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import {
-  ADD_PROJECT_SCOPE_ITEM_VALUE,
   filterSidebarProjectScopeItems,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
@@ -1882,9 +1881,8 @@ describe("resolveScopedNewThreadProjectRef", () => {
 });
 
 describe("filterSidebarProjectScopeItems", () => {
-  it("hides Add project and All projects while searching", () => {
+  it("hides All projects while searching", () => {
     const items = [
-      { value: ADD_PROJECT_SCOPE_ITEM_VALUE, label: "Add project" },
       { value: "all", label: "All projects" },
       { value: "p1", label: "project" },
     ];
@@ -1895,7 +1893,7 @@ describe("filterSidebarProjectScopeItems", () => {
         matches: (item, q) => item.label.includes(q),
       }).map((item) => item.value);
 
-    expect(filter("")).toEqual([ADD_PROJECT_SCOPE_ITEM_VALUE, "all", "p1"]);
+    expect(filter("")).toEqual(["all", "p1"]);
     expect(filter("project")).toEqual(["p1"]);
   });
 });

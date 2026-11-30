@@ -1571,6 +1571,27 @@ function runningSubagentsAtRunTail(entries: ReadonlyArray<TimelineEntry>, runId:
   return running;
 }
 
+function blankInterimEntryRunId(entry: TimelineEntry): RunId | null {
+  return entry.kind === "event"
+    ? (entry.projectedItem.item.runId ?? null)
+    : timelineEntryRunId(entry);
+}
+
+function isFollowingAssistantOutput(entry: TimelineEntry): boolean {
+  switch (entry.kind) {
+    case "proposed-plan":
+    case "html-render":
+    case "mcp-app":
+    case "sent-message":
+    case "event":
+      return true;
+    case "work":
+      return entry.entry.tone !== "error" && workLogEntryIsToolLike(entry.entry);
+    case "message":
+      return false;
+  }
+}
+
 function withoutBlankInterimAssistantMessages(entries: ReadonlyArray<TimelineEntry>) {
   const skipped = new Set<TimelineEntry>();
   let followingOutput: TimelineEntry | undefined;
@@ -1587,7 +1608,7 @@ function withoutBlankInterimAssistantMessages(entries: ReadonlyArray<TimelineEnt
       // A provider may omit the phase on its final reply.
       if (
         followingOutput !== undefined &&
-        timelineEntryRunId(entry) === timelineEntryRunId(followingOutput) &&
+        blankInterimEntryRunId(entry) === blankInterimEntryRunId(followingOutput) &&
         entry.attempt?.id === followingOutput.attempt?.id &&
         item?.type === "assistant_message" &&
         item.status === "completed" &&
@@ -1601,11 +1622,7 @@ function withoutBlankInterimAssistantMessages(entries: ReadonlyArray<TimelineEnt
       } else {
         followingOutput = entry;
       }
-    } else if (
-      entry.kind === "work" &&
-      entry.entry.tone !== "error" &&
-      workLogEntryIsToolLike(entry.entry)
-    ) {
+    } else if (isFollowingAssistantOutput(entry)) {
       followingOutput = entry;
     }
   }

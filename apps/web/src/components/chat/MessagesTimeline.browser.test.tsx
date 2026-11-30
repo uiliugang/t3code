@@ -7,6 +7,7 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   ProviderDriverKind,
   ProviderInstanceId,
   RunAttemptId,
@@ -3339,4 +3340,114 @@ it("offers current-worktree and new-worktree destinations when forking in a git 
   expect(busy?.closest(".has-data-fork-busy\\:opacity-100")).not.toBeNull();
   completeFork();
   await vi.waitFor(() => expect(screen.container.querySelector("[data-fork-busy]")).toBeNull());
+});
+
+it("shows a single workspace preparation Retry button only when operable and retryable", async () => {
+  setup();
+  const runId = RunId.make("prep-run-1");
+  const onRetry = vi.fn();
+  const failedSetup = {
+    threadId: ThreadId.make("thread-1"),
+    phase: "failed" as const,
+    startedAt: CREATED_AT,
+    endedAt: CREATED_AT,
+    branch: "t3/feature",
+    baseRef: "main",
+    worktreePath: "/repo/.t3/worktrees/feature",
+    setupScript: null,
+    stages: [
+      {
+        id: "checkout" as const,
+        status: "failed" as const,
+        startedAt: CREATED_AT,
+        endedAt: CREATED_AT,
+        percent: null,
+        detail: null,
+        tail: [],
+      },
+    ],
+    error: "Checkout failed",
+    sequence: 2,
+  };
+  const errorEntry = work("prep-error-1", {
+    label: "Workspace preparation failed",
+    tone: "error",
+    itemType: "error",
+    runId,
+    projectedItem: v2Item("error", {
+      id: "prep-error-1",
+      runId,
+      status: "failed",
+      title: "Workspace preparation failed",
+      failure: {
+        class: "validation_error",
+        message: "Checkout failed",
+        code: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+        retryable: false,
+      },
+    }),
+  });
+  const latestRun = {
+    runId,
+    status: "failed" as const,
+    startedAt: CREATED_AT,
+    completedAt: CREATED_AT,
+  };
+
+  // Both failed WorktreeSetupCard and failed error turn item -> exactly ONE Retry button.
+  await using screen = await renderTimeline([message("Start"), errorEntry], {
+    canOperateThread: true,
+    worktreeSetup: failedSetup,
+    latestRun,
+    retryableWorkspacePreparationRunIds: new Set([runId]),
+    onRetryWorkspacePreparation: onRetry,
+  });
+  await vi.waitFor(() => expect(screen.buttons("Retry")).toHaveLength(1));
+  await click(screen.button("Retry"));
+  expect(onRetry).toHaveBeenCalledExactlyOnceWith(runId);
+
+  // Read-only viewer -> ZERO Retry buttons.
+  onRetry.mockClear();
+  await screen.rerender(
+    <MessagesTimeline
+      {...baseProps()}
+      timelineEntries={[message("Start"), errorEntry]}
+      canOperateThread={false}
+      worktreeSetup={failedSetup}
+      latestRun={latestRun}
+      retryableWorkspacePreparationRunIds={new Set([runId])}
+      onRetryWorkspacePreparation={onRetry}
+    />,
+  );
+  await vi.waitFor(() => expect(screen.buttons("Retry")).toHaveLength(0));
+
+  // Bootstrap failure without a retryable server run -> ZERO Retry buttons (no disabled Retry).
+  await screen.rerender(
+    <MessagesTimeline
+      {...baseProps()}
+      timelineEntries={[message("Start")]}
+      canOperateThread
+      worktreeSetup={failedSetup}
+      latestRun={null}
+      retryableWorkspacePreparationRunIds={new Set()}
+      onRetryWorkspacePreparation={onRetry}
+    />,
+  );
+  await vi.waitFor(() => expect(screen.buttons("Retry")).toHaveLength(0));
+
+  // Persisted error item without WorktreeSetupCard -> exactly ONE Retry button on the work entry.
+  await screen.rerender(
+    <MessagesTimeline
+      {...baseProps()}
+      timelineEntries={[message("Start"), errorEntry]}
+      canOperateThread
+      worktreeSetup={null}
+      latestRun={latestRun}
+      retryableWorkspacePreparationRunIds={new Set([runId])}
+      onRetryWorkspacePreparation={onRetry}
+    />,
+  );
+  await vi.waitFor(() => expect(screen.buttons("Retry")).toHaveLength(1));
+  await click(screen.button("Retry"));
+  expect(onRetry).toHaveBeenCalledExactlyOnceWith(runId);
 });

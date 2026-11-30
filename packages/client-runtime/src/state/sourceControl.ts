@@ -286,8 +286,18 @@ export function createSourceControlEnvironmentAtoms<R, E>(
       registry.set(state, "cancel-failed");
     }
   };
+  const clearMeituanRefreshFailure = (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+  ) => {
+    const state = meituanSignInState(environmentId);
+    if (registry.get(state) === "refresh-failed") {
+      registry.set(state, "idle");
+    }
+  };
   return {
     meituanSignInState,
+    clearMeituanRefreshFailure,
     reconnectMeituanCode,
     retryMeituanList,
     cancelMeituanCodeSignIn,

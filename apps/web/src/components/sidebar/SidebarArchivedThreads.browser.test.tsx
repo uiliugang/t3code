@@ -44,7 +44,7 @@ function archived(id: string, project = projectId): OrchestrationV2ThreadShell {
   };
 }
 
-it("scopes archived threads to the Space and search, restores only the selected thread", async () => {
+it("scopes archived threads to the selected projects and search, restores only the selected thread", async () => {
   using preferences = new DisposableStack();
   const storageKey = "t3code:sidebar:archived-expanded";
   removeLocalStorageItem(storageKey);
@@ -89,4 +89,25 @@ it("scopes archived threads to the Space and search, restores only the selected 
   await screen.getByRole("button", { name: "Unarchive Release notes" }).click();
   expect(unarchiveThread).toHaveBeenCalledExactlyOnceWith(target);
   await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+});
+
+it("does not show the empty state when loading archived threads fails", async () => {
+  using preferences = new DisposableStack();
+  const storageKey = "t3code:sidebar:archived-expanded";
+  removeLocalStorageItem(storageKey);
+  preferences.defer(() => removeLocalStorageItem(storageKey));
+  vi.mocked(useEnvironmentScope).mockReturnValue(true);
+  vi.mocked(useArchivedThreadSnapshots).mockReturnValue({
+    snapshots: [],
+    error: "Failed to load",
+    isLoading: false,
+    refresh: vi.fn(),
+  });
+  await using screen = await render(
+    <SidebarArchivedThreads projectKeys={null} query="" defaultExpanded />,
+  );
+  await expect
+    .element(screen.getByRole("button", { name: /Could not load archived threads/ }))
+    .toBeVisible();
+  await expect.element(screen.getByText("No archived threads")).not.toBeInTheDocument();
 });

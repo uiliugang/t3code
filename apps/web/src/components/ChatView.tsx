@@ -3616,7 +3616,7 @@ export default function ChatView(props: ChatViewProps) {
       {
         label: gt("Device"),
         icon: <Smartphone className="size-4" />,
-        available: activeThreadRef !== null,
+        available: activeProject !== null && activeThreadRef !== null,
         onClick: addDeviceSurfaceStable,
       },
       ...(sideChatsOffered
@@ -3648,11 +3648,13 @@ export default function ChatView(props: ChatViewProps) {
   const panelToggleControls = (
     <PanelLayoutControls
       {...panelToggleControlProps}
-      shortcuts={inlineRightPanelOwnsTitleBar ? undefined : panelToggleControlProps.shortcuts}
+      shortcuts={rightPanelOpen ? undefined : panelToggleControlProps.shortcuts}
       showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
     />
   );
-  const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
+  const threadPanelHeaderControl = (
+    <ThreadPanelHeaderControl {...panelToggleControlProps} shortcuts={undefined} />
+  );
   const panelLayoutControls = (
     <WorkspaceTitlebarControls
       showMaximizeControl={!shouldUsePlanSidebarSheet}
@@ -3844,7 +3846,9 @@ export default function ChatView(props: ChatViewProps) {
                   worktreeSetup={worktreeSetup}
                   onCancelWorktreeSetup={onCancelWorktreeSetupStable}
                   retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
-                  onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}
+                  {...(canOperateThread
+                    ? { onRetryWorkspacePreparation: onRetryWorkspacePreparationStable }
+                    : {})}
                   {...(draftId
                     ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
                     : {})}

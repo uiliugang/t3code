@@ -1,6 +1,13 @@
 import { useGT } from "gt-react";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { SearchIcon, PlusIcon, SquarePenIcon, FolderPlusIcon, XIcon } from "lucide-react";
+import {
+  SearchIcon,
+  PlusIcon,
+  SquarePenIcon,
+  FolderIcon,
+  FolderPlusIcon,
+  XIcon,
+} from "lucide-react";
 import {
   useState,
   useEffect,
@@ -20,6 +27,8 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export interface SidebarThreadHeaderProps {
   projectScope: ReactNode;
+  activeProjectScopeLabel?: string | null | undefined;
+  onClearProjectScope?: (() => void) | undefined;
   onNewThread: (event: ReactMouseEvent) => void;
   newThreadDisabled: boolean;
   newThreadShortcutLabel: string | null | undefined;
@@ -36,6 +45,8 @@ export interface SidebarThreadHeaderProps {
 
 export function SidebarThreadHeader({
   projectScope,
+  activeProjectScopeLabel,
+  onClearProjectScope,
   onNewThread,
   newThreadDisabled,
   newThreadShortcutLabel,
@@ -168,6 +179,35 @@ export function SidebarThreadHeader({
           </MenuPopup>
         </Menu>
       </div>
+      {expanded && activeProjectScopeLabel ? (
+        <div className="flex min-w-0 items-center gap-1.5 px-1.5 text-2xs text-sidebar-muted-foreground">
+          <FolderIcon className="size-3 shrink-0 text-(--sidebar-icon-color)" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">
+            {t("Searching in {projects}", { projects: activeProjectScopeLabel })}
+          </span>
+          {onClearProjectScope ? (
+            <SharedTooltipTrigger
+              label={t("Show all projects")}
+              render={
+                <Button
+                  type="button"
+                  size="icon-micro"
+                  variant="ghost-muted"
+                  className="shrink-0"
+                  aria-label={t("Show all projects")}
+                  onClick={() => {
+                    onClearProjectScope();
+                    searchInputRef.current?.focus();
+                  }}
+                />
+              }
+              side="bottom"
+            >
+              <XIcon className="size-3" />
+            </SharedTooltipTrigger>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -14,6 +14,7 @@ import { cn } from "~/lib/utils";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
+import { Button } from "../ui/button";
 import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
 import { useMobileSidebarSheetMounted } from "../ui/sidebar";
 import { Toggle } from "../ui/toggle";
@@ -67,6 +68,10 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
 }: PanelLayoutControlsProps) {
   const t = useUiTranslation();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const hasShortcuts = shortcuts !== undefined && shortcuts.length > 0;
+  if (!hasShortcuts && shortcutsOpen) {
+    setShortcutsOpen(false);
+  }
   const rightPanelUnavailable = rightPanelUnavailableLabel ?? t("Right panel is unavailable");
   const threadPanelToggle = (
     <Toggle
@@ -103,48 +108,57 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       className="flex h-full shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
       data-panel-layout-controls
     >
-      {shortcuts ? (
+      {hasShortcuts ? (
         <>
           {shortcutsOpen ? (
             <div
-              className="flex max-w-[min(16rem,40vw)] items-center gap-1 overflow-x-auto"
+              className="flex max-w-[min(16rem,40vw)] items-center gap-0.5 overflow-x-auto rounded-lg border border-border/80 bg-background/95 p-0.5 shadow-xs backdrop-blur-xs"
               role="group"
-              aria-label={t("Add panel surface")}
+              aria-label={t("Panel shortcuts")}
             >
               {shortcuts.map((action) => (
                 <SharedTooltipTrigger
                   key={action.label}
                   label={action.label}
                   render={<span className="flex shrink-0" />}
+                  side="bottom"
                 >
-                  <Toggle
-                    size="sm"
+                  <Button
+                    type="button"
+                    size="icon-sm"
                     variant="ghost"
-                    pressed={false}
+                    className="shrink-0 [-webkit-app-region:no-drag]"
                     disabled={!action.available}
                     aria-label={action.label}
-                    onPressedChange={action.onClick}
+                    onClick={action.onClick}
                   >
                     {action.icon}
-                  </Toggle>
+                  </Button>
                 </SharedTooltipTrigger>
               ))}
             </div>
           ) : null}
-          <Toggle
-            size="sm"
-            variant="ghost"
-            pressed={shortcutsOpen}
-            aria-expanded={shortcutsOpen}
-            aria-label={t("Add panel surface")}
-            onPressedChange={setShortcutsOpen}
+          <SharedTooltipTrigger
+            render={<span className="flex shrink-0" />}
+            label={shortcutsOpen ? t("Hide panel shortcuts") : t("Show panel shortcuts")}
+            side="bottom"
           >
-            {shortcutsOpen ? (
-              <ChevronRightIcon className="size-4" />
-            ) : (
-              <ChevronLeftIcon className="size-4" />
-            )}
-          </Toggle>
+            <Toggle
+              className="shrink-0 [-webkit-app-region:no-drag]"
+              size="sm"
+              variant="ghost"
+              pressed={shortcutsOpen}
+              aria-expanded={shortcutsOpen}
+              aria-label={t("Toggle panel shortcuts")}
+              onPressedChange={setShortcutsOpen}
+            >
+              {shortcutsOpen ? (
+                <ChevronRightIcon className="size-4" />
+              ) : (
+                <ChevronLeftIcon className="size-4" />
+              )}
+            </Toggle>
+          </SharedTooltipTrigger>
         </>
       ) : null}
       {showThreadPanelControl ? threadPanelControl : null}
@@ -243,7 +257,12 @@ export function ThreadPanelHeaderControl(props: PanelLayoutControlsProps) {
       )}
       data-workspace-titlebar-controls
     >
-      <PanelLayoutControls {...props} showTerminalControl={false} showRightPanelControl={false} />
+      <PanelLayoutControls
+        {...props}
+        shortcuts={undefined}
+        showTerminalControl={false}
+        showRightPanelControl={false}
+      />
     </div>
   );
 }

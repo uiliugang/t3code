@@ -125,7 +125,7 @@ describe("SidebarUpdatePill visibility", () => {
     expect(button.element().closest("li")).toBeNull();
   });
 
-  it("expands the active update capsule in the footer while hiding the header icon", async () => {
+  it("expands the active update capsule in the footer", async () => {
     setup({ ...nightlyUpdate([]), status: "downloading", downloadPercent: 42 });
     setUpdateEverythingRun(() => ({
       phase: "countdown",
@@ -138,20 +138,11 @@ describe("SidebarUpdatePill visibility", () => {
     try {
       await using screen = await render(
         <AppAtomRegistryProvider>
-          <div>
-            <div data-testid="header" className="flex w-64 items-center gap-1">
-              <span>Workspace</span>
-              <SidebarUpdatePill placement="header" />
-              <span data-testid="after-pill">Staging</span>
-            </div>
-            <div data-testid="footer" className="flex w-64 items-center">
-              <SidebarUpdatePill placement="footer" />
-            </div>
+          <div data-testid="footer" className="flex w-64 items-center">
+            <SidebarUpdatePill placement="footer" />
           </div>
         </AppAtomRegistryProvider>,
       );
-      const header = screen.getByTestId("header").element();
-      expect(header.querySelector("button")).toBeNull();
       const laterButton = screen.getByRole("button", { name: "Later" });
       await expect.element(laterButton).toBeVisible();
     } finally {

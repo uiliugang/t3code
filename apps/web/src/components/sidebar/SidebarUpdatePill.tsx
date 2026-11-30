@@ -199,13 +199,13 @@ export async function installLocalUpdate(
 export function SidebarUpdatePill({
   placement = "both",
 }: {
-  /** `header`: icon only; `footer`: bottom toolbar icon or active-run capsule; `both`: standalone default. */
-  readonly placement?: "header" | "footer" | "both";
+  /** `footer`: bottom toolbar icon or active-run capsule; `both`: standalone default. */
+  readonly placement?: "footer" | "both";
 } = {}) {
   return <SidebarUpdateControl placement={placement} />;
 }
 
-function SidebarUpdateControl({ placement }: { readonly placement: "header" | "footer" | "both" }) {
+function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "both" }) {
   const state = useDesktopUpdateState();
   const gt = useGT();
   const messages = useMessages();
@@ -439,7 +439,6 @@ function SidebarUpdateControl({ placement }: { readonly placement: "header" | "f
   );
 
   if (run !== null) {
-    if (placement === "header") return null;
     const local: UpdateRunLocalState =
       run.localVersion === null
         ? null

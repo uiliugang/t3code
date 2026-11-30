@@ -85,11 +85,13 @@ it("stops a stage interrupted by the setup ending at the setup's end", async () 
   expect(section.element().textContent).toContain("Check out files2s");
 });
 
-it("shows retry immediately on failure and enables it when preparation can retry", async () => {
+it("renders retry on failure only when a retry handler is available", async () => {
   const failed = snapshot({ phase: "failed" });
   const onRetry = vi.fn();
   await using screen = await render(card(failed));
-  await expect.element(screen.getByRole("button", { name: "Retry", exact: true })).toBeDisabled();
+  await expect
+    .element(screen.getByRole("button", { name: "Retry", exact: true }))
+    .not.toBeInTheDocument();
   await screen.rerender(
     <WorktreeSetupCard
       snapshot={failed}
