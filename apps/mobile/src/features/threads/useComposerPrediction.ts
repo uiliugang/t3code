@@ -31,6 +31,9 @@ export function useComposerPrediction(
     AsyncResult.isSuccess(preferences) && preferences.value.showPredictedMessages === true;
   const useFallback =
     canPredict && config?.threadPredictions === true && config.promptSuggestionFallback === true;
+  const fallbackPreference = useFallback
+    ? resolvePromptSuggestionPreference(config.settings, legacyModelEnabled)
+    : null;
   const source = resolveComposerPredictionSource({
     driver: config?.providers.find(
       (provider) => provider.instanceId === thread.modelSelection.instanceId,
@@ -42,21 +45,30 @@ export function useComposerPrediction(
   const useNative = !useFallback && source === "native";
   const enabled =
     available &&
-    (useFallback
-      ? resolvePromptSuggestionPreference(config.settings, legacyModelEnabled).enabled
+    (fallbackPreference
+      ? fallbackPreference.enabled
       : useNative ||
         (source === "text-generation" && canPredict && config?.threadPredictions === true));
   const [controller] = useState(() =>
-    createComposerPredictionController(async ({ environmentId, ...request }) => {
-      const result = await runAtomCommand(
-        registry,
-        orchestrationEnvironment.predictMessage,
-        { environmentId, input: request },
-        { reportFailure: false, reportDefect: false },
-      );
-      if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-      return result.value.text;
-    }),
+    createComposerPredictionController(
+      async ({ environmentId, threadId, sourceRunId, suggestionFallback }) => {
+        const result = await runAtomCommand(
+          registry,
+          orchestrationEnvironment.predictMessage,
+          {
+            environmentId,
+            input: {
+              threadId,
+              sourceRunId,
+              ...(suggestionFallback ? { suggestionFallback } : {}),
+            },
+          },
+          { reportFailure: false, reportDefect: false },
+        );
+        if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+        return result.value.text;
+      },
+    ),
   );
   const sourceRunId = threadPredictionSourceRun(thread.source);
   const { environmentId, id: threadId } = thread;
@@ -64,7 +76,12 @@ export function useComposerPrediction(
     environmentId,
     threadId,
     sourceRunId,
-    ...(useFallback ? { suggestionFallback: { legacyModelEnabled } } : {}),
+    ...(fallbackPreference
+      ? {
+          suggestionFallback: { legacyModelEnabled },
+          preferenceSource: fallbackPreference.source,
+        }
+      : {}),
   };
   const [dismissedNativeKeys, setDismissedNativeKeys] = useState<ReadonlySet<string>>(
     () => new Set(),

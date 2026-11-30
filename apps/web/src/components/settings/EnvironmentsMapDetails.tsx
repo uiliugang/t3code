@@ -587,7 +587,7 @@ function linksNote(node: FleetEnvironmentNode, gt: GT): string | null {
   }
   switch (node.outgoing) {
     case "off":
-      return gt("To link from {label}, enable linking for it below.", {
+      return gt("To link from {label}, enable linking for it above.", {
         label: node.label,
       });
     case "unknown":

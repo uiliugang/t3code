@@ -588,6 +588,7 @@ function EnvironmentMeituanSettings({
             <DaxiangSettings
               environmentId={environmentId}
               label={label}
+              disabled={!activeEnabled || !allowed}
               approvalMonitorSupported={capabilities.daxiangApprovalMonitor === true}
             />
           ) : (

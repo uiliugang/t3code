@@ -273,4 +273,44 @@ describe("EnvironmentsMap", () => {
     await userEvent.keyboard("{Escape}");
     await expect.element(settings).not.toBeInTheDocument();
   });
+
+  it("points above the map when linked environments is disabled on a selected machine", async () => {
+    const graph = buildFleetGraph({
+      clientLabel: "This browser",
+      environments: [
+        {
+          ...hub,
+          offersLinks: false,
+          outgoing: { state: "off" },
+        },
+      ],
+      connectMachines: [],
+      now: linkedAt,
+    });
+    const node = graph.nodes.find(
+      (entry) => entry.kind === "environment" && entry.environmentId === hub.environmentId,
+    )!;
+    await using screen = await render(
+      <FleetDetails
+        graph={graph}
+        stacks={[]}
+        environments={[]}
+        connectProblem={null}
+        selection={{ kind: "node", id: node.id }}
+        found={null}
+        onSelect={() => {}}
+        onLinkFrom={() => {}}
+        onLinkBack={() => {}}
+        onToggleStack={() => {}}
+        renderSavedEnvironment={() => null}
+        renderConnectMachine={() => null}
+        onAddEnvironment={() => {}}
+      />,
+      { router: "/settings/connections" },
+    );
+
+    await expect
+      .element(screen.getByText("To link from hub, enable linking for it above."))
+      .toBeVisible();
+  });
 });

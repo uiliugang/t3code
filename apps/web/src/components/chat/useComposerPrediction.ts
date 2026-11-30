@@ -29,37 +29,49 @@ export function useComposerPrediction(input: {
   );
   const config = useAtomValue(serverEnvironment.configValueAtom(input.environmentId));
   const [controller] = useState(() =>
-    createComposerPredictionController(async ({ environmentId, ...request }) => {
-      const result = await runAtomCommand(
-        registry,
-        orchestrationEnvironment.predictMessage,
-        { environmentId, input: request },
-        { reportFailure: false, reportDefect: false },
-      );
-      if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-      return result.value.text;
-    }),
+    createComposerPredictionController(
+      async ({ environmentId, threadId, sourceRunId, suggestionFallback }) => {
+        const result = await runAtomCommand(
+          registry,
+          orchestrationEnvironment.predictMessage,
+          {
+            environmentId,
+            input: {
+              threadId,
+              sourceRunId,
+              ...(suggestionFallback ? { suggestionFallback } : {}),
+            },
+          },
+          { reportFailure: false, reportDefect: false },
+        );
+        if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+        return result.value.text;
+      },
+    ),
   );
   const sourceRunId = threadPredictionSourceRun(input.thread?.source);
   const useFallback =
-    canPredict &&
-    sourceRunId !== null &&
-    config?.threadPredictions === true &&
-    config.promptSuggestionFallback === true;
+    canPredict && config?.threadPredictions === true && config.promptSuggestionFallback === true;
   const { legacyModelEnabled } = input;
+  const fallbackPreference = useFallback
+    ? resolvePromptSuggestionPreference(config.settings, legacyModelEnabled)
+    : null;
   const enabled =
     input.allowed &&
     canPredict &&
     config?.threadPredictions === true &&
-    (useFallback
-      ? resolvePromptSuggestionPreference(config.settings, legacyModelEnabled).enabled
-      : input.legacyModelSelected);
+    (fallbackPreference ? fallbackPreference.enabled : input.legacyModelSelected);
   const { environmentId, threadId } = input;
   const target = sourceRunId && {
     environmentId,
     threadId,
     sourceRunId,
-    ...(useFallback ? { suggestionFallback: { legacyModelEnabled } } : {}),
+    ...(fallbackPreference
+      ? {
+          suggestionFallback: { legacyModelEnabled },
+          preferenceSource: fallbackPreference.source,
+        }
+      : {}),
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes the prediction request lifecycle with the active composer and server capability
   useEffect(() => {

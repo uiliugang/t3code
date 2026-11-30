@@ -13,10 +13,12 @@ import { DaxiangApprovalSettings } from "./DaxiangApprovalSettings";
 export function DaxiangSettings({
   environmentId,
   label,
+  disabled = false,
   approvalMonitorSupported,
 }: {
   environmentId: EnvironmentId;
   label: string;
+  disabled?: boolean;
   approvalMonitorSupported: boolean;
 }) {
   const t = useUiTranslation();
@@ -24,7 +26,8 @@ export function DaxiangSettings({
   const [draft, setDraft] = useState<typeof saved | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  const canSave = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
+  const canSave =
+    useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId)) && !disabled;
   const update = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const value = draft ?? saved;
   return (
@@ -87,7 +90,9 @@ export function DaxiangSettings({
           </Button>
         </div>
       </form>
-      {approvalMonitorSupported ? <DaxiangApprovalSettings environmentId={environmentId} /> : null}
+      {approvalMonitorSupported ? (
+        <DaxiangApprovalSettings environmentId={environmentId} disabled={disabled} />
+      ) : null}
     </>
   );
 }

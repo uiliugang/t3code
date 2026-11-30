@@ -149,4 +149,39 @@ describe("composer predictions", () => {
     controller.update(target);
     expect(request).toHaveBeenCalledTimes(2);
   });
+
+  it("refreshes the prediction for the current run when preferenceSource changes", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce("From text generation model");
+    const controller = createComposerPredictionController(request);
+    const nativeTarget = {
+      ...target,
+      suggestionFallback: { legacyModelEnabled: false },
+      preferenceSource: "native" as const,
+    };
+    const modelTarget = {
+      ...target,
+      suggestionFallback: { legacyModelEnabled: false },
+      preferenceSource: "text-generation" as const,
+    };
+
+    expect(composerPredictionKey(nativeTarget)).not.toBe(composerPredictionKey(modelTarget));
+
+    controller.update(nativeTarget);
+    await Promise.resolve();
+    expect(controller.getSnapshot()).toEqual({
+      key: composerPredictionKey(nativeTarget),
+      text: null,
+    });
+
+    controller.update(modelTarget);
+    await Promise.resolve();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(controller.getSnapshot()).toEqual({
+      key: composerPredictionKey(modelTarget),
+      text: "From text generation model",
+    });
+  });
 });
