@@ -81,6 +81,7 @@ import {
 } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import { msg } from "gt-react-native";
+import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
 import { m, type MessageResolver } from "../i18n/messages";
 import {
   IDLE_COMPACTION_TITLES,
@@ -315,7 +316,8 @@ export function workEntryRowLabel(
   if (commandless) return commandless;
   const action = toolGroupAction(entry);
   const isToolRead = action === "read" && entry.itemType === "dynamic_tool";
-  if (action === "code-search" || action === "search") {
+  const isSearch = action === "file-search" || action === "code-search" || action === "search";
+  if (isSearch) {
     const toolData =
       entry.toolData !== null &&
       typeof entry.toolData === "object" &&
@@ -339,9 +341,7 @@ export function workEntryRowLabel(
   }
   const preview =
     entry.command ??
-    (isToolRead || (!expanded && (action === "code-search" || action === "search"))
-      ? null
-      : entry.detail) ??
+    (isToolRead || (!expanded && isSearch) ? null : entry.detail) ??
     (entry.changedFiles?.length
       ? entry.changedFiles.length === 1
         ? entry.changedFiles[0]!
@@ -770,6 +770,7 @@ function itemPreview(item: OrchestrationV2TurnItem, resolve: MessageResolver): s
           );
     case "run_interrupt_request":
     case "run_interrupt_result":
+      return item.message ? runStopReasonLabel(item.message, resolve) : null;
     case "system_notice":
       return item.message || null;
     case "error":

@@ -13,6 +13,7 @@ import type { ServerPairingLinkRecord } from "~/environments/primary";
 import { authEnvironment } from "~/state/auth";
 import { m } from "~/i18n/messages";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { useClientSettings } from "../../hooks/useSettings";
 import { Button } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
@@ -57,6 +58,7 @@ export function ConnectDeviceApprovalSettings({
   readonly requestRevoke: (title: string, revoke: () => Promise<void>) => void;
 }) {
   const t = useUiTranslation();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const approve = useAtomCommand(authEnvironment.approveConnectDevice, { reportFailure: false });
   const deny = useAtomCommand(authEnvironment.revokePairingLink, { reportFailure: false });
   const revoke = useAtomCommand(authEnvironment.revokeConnectDevice, { reportFailure: false });
@@ -138,7 +140,10 @@ export function ConnectDeviceApprovalSettings({
                   <span className="font-mono tabular-nums">{device.verificationCode}</span>
                   <span aria-hidden> · </span>
                   {t("Trusted since {time}", {
-                    time: formatAccessTimestamp(DateTime.formatIso(device.approvedAt)),
+                    time: formatAccessTimestamp(
+                      DateTime.formatIso(device.approvedAt),
+                      timestampFormat,
+                    ),
                   })}
                 </p>
               </div>

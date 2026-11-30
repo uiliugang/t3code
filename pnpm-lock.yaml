@@ -308,6 +308,7 @@ catalogs:
 overrides:
   '@expo/cli': 58.1.21
   react-native-image-viewing: 0.2.2
+  '@react-native/normalize-colors': 0.88.1
   '@exodus/bytes': 1.15.1
   mdast-util-math: 3.0.0
   micromark-extension-llm-math: 3.1.0
@@ -408,7 +409,7 @@ patchedDependencies:
   '@alchemy.run/test@2.0.0-beta.85': 29c0539ea71d9cc372f0b16558640599beb9bc609605feb2a493da268d72713e
   '@clerk/expo-native-components@0.4.8': 7a808b92da8460750b85818552e13be3fb73d111691c7db76965970351e124e4
   '@cursor/sdk@1.5.2': 38c103d5c83bd2276fa1b8788747df0b9aedb5ae0006aeb5bc351cd4cd32f95a
-  '@effect/platform-node-shared@4.1.6': 24150e6e500cb35a26b2c5bf05da3fa780bdb18448baa8faeb3e6deb0fde9498
+  '@effect/platform-node-shared@4.1.6': f69023e6f64cbb9a67ac688f3b60d02e1384f2fab2c56e43341d1cc44c561d77
   '@effect/vitest@4.1.6': f87ba071dd4f5cfa3b1ba14d5d59363e64372cd49af4d8282c322939e6bf3af2
   '@exodus/bytes@1.15.1': ceab67463db8cb74dcb2ced48eff4cc8ae9de925ae4cd2173a59a0dfba667bd8
   '@expo/cli@58.1.21': 7f88add03000b6a1c91f0ce767874418fe839dc8251e4cab8947f5932aee67c0
@@ -416,10 +417,12 @@ patchedDependencies:
   '@expo/ui@58.0.29': 2346ac02073363a401e85357e541055e9737bcbc1cdcb63e056cda9368fa79f6
   '@ff-labs/fff-node@0.11.0': 93f62a76399b435a76588b2bef237db0a1e85880c1ac0d0759c416e9cc579252
   '@generaltranslation/format@0.1.9': 5712dc73770a30134376f9ef883e1a2e1814f007f95532725ba5ecc7b7812db3
+  '@generaltranslation/icu@0.1.2': 88fcf88d9660610fbafcbf89b4c7320009b836da05fc658955d50fec899d3d04
   '@legendapp/list@3.9.0': c25646442029896901845e418ade4eaebb33cc101dc3bb4a38201f6923cf5e67
   '@muse-code/sdk@1.4.6': 7b495b607fc5d76b444c7c4d58821e839726a30e6f3c53564f0d59f2d5b42101
   '@pierre/diffs@1.7.0-beta.4': 7edcdd484a99c7ec0b2667499c4cb21d113ec9bea1f8570c0b0a030d33bbf1cd
   '@react-native-menu/menu@2.0.0': 6872ba71b9847c5a0210b1b896923dadc3860faedfe28d9f062bcedfe786ef1d
+  '@react-native/normalize-colors@0.88.1': 0c038b393348a4a113ca2e152d982c76f09f0cf5e46b19383c6232032b1e0928
   '@react-navigation/native-stack@7.21.0': 990d575444c4af2ce8218b3b7a8280fe244c03abbdb32b822a2e862f791dbf42
   '@vitest/browser@5.1.1': 92f36cbf5b1f90691fa696db358eaaf7be96c34fb051b218348437998005cf36
   '@zip.js/zip.js@2.25.0': cb3596293f7a8a6cfe3fade1ab0be9aa33accc3e96e14c1fc8e17bcd333fdb36
@@ -436,13 +439,14 @@ patchedDependencies:
   expo-widgets@58.0.29: 0a40438807232976d995357bfe457613d93157e824738fe7d4b4d50139768b92
   gt-i18n@1.0.40: 5126b6d63c869104ca0c002d982627211d0c6d246eb648e1e020227020c2343c
   gt-react-native@11.4.18: 496b87cfd6d74103622ec1923b87b364b0e4ee04827c9a20fed07aed8cedc4e2
+  knip@6.34.0: a65e8b6d7acb6001220f6d42bb35a45c21b8725803e676156abbd873a610dc7e
   mdast-util-math@3.0.0: afe6b2c89e1eaddfd3c90cf2723f12c9a17d513e65beff51653781486013251c
   mdast-util-to-hast@13.2.1: 57ea46c73aea3c876ab8d351fe0482ddd081dcb4a0610576e399dbe5eb59d2b1
   micromark-extension-gfm-table@2.1.1: 9ad23a530e45d9f83cba1da8654fe16d5af8b59d5c73d5c7a7c91fd25b9be1d8
   micromark-extension-llm-math@3.1.0: 6c191d17ea797a4ac6cc88b901041c5e6c5d4c4e508102a033e3f14e95bd2add
   micromark@4.0.2: cb79edde7eca83bbcaaafb6ceb7b044b81b987314cde4910823b15257ecada67
   react-native-gesture-handler@3.5.0: 171379dd378f8f11e9187876dec2116e5cbf5f21cef6576cdde6956518324f98
-  react-native-image-viewing@0.2.2: 4aa038d541c7ddcc8f1437eb3e7b4f769f61de78e7f91b53f9805dfca608474d
+  react-native-image-viewing@0.2.2: 7dd51f11d0adf613491133ce82cfc5c07d7a47de557c53d18d2fca5fb380e044
   react-native-keyboard-controller@1.23.0: 2ed70ef8fcad54320fc4028dc81b1a4f9df88d5c5add79631462bdd4d24ab13b
   react-native-pdf-jsi@6.1.0: d29e6b69813548de641a09db705dd94823d3f96832821ae9c3f6a196dd15cb68
   react-native-reanimated@4.8.0: db905565fb5bd6f0fa7196d5bc417466556aba0abcd81487e84e8e1d1a2f68f7
@@ -468,7 +472,7 @@ importers:
         version: 24.12.4
       knip:
         specifier: 6.34.0
-        version: 6.34.0
+        version: 6.34.0(patch_hash=a65e8b6d7acb6001220f6d42bb35a45c21b8725803e676156abbd873a610dc7e)
       vite-plus:
         specifier: 1.8.0
         version: 1.8.0(@astrojs/compiler-rs@0.5.1)(@types/node@24.12.4)(@vitest/browser-playwright@5.1.1)(@vitest/ui@5.1.1)(@volar/typescript@2.4.28(typescript@6.0.3))(bufferutil@4.1.0)(esbuild@0.28.2)(jiti@2.7.0)(jsdom@30.1.0(@noble/hashes@1.8.0))(playwright@1.64.1)(terser@5.48.0)(typescript@6.0.3)(unrun@0.2.39)(utf-8-validate@6.0.6)(yaml@2.9.0)
@@ -815,7 +819,7 @@ importers:
         version: 3.5.0(patch_hash=171379dd378f8f11e9187876dec2116e5cbf5f21cef6576cdde6956518324f98)(@types/react@19.3.0)(react-native@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(bufferutil@4.1.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(@types/react@19.3.0)(bufferutil@4.1.0)(react@19.3.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(react@19.3.0)
       react-native-image-viewing:
         specifier: 0.2.2
-        version: 0.2.2(patch_hash=4aa038d541c7ddcc8f1437eb3e7b4f769f61de78e7f91b53f9805dfca608474d)(@types/react@19.3.0)(react-native@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(bufferutil@4.1.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(@types/react@19.3.0)(bufferutil@4.1.0)(react@19.3.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(react@19.3.0)
+        version: 0.2.2(patch_hash=7dd51f11d0adf613491133ce82cfc5c07d7a47de557c53d18d2fca5fb380e044)(@types/react@19.3.0)(react-native@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(bufferutil@4.1.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(@types/react@19.3.0)(bufferutil@4.1.0)(react@19.3.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(react@19.3.0)
       react-native-keyboard-controller:
         specifier: 1.23.0
         version: 1.23.0(patch_hash=2ed70ef8fcad54320fc4028dc81b1a4f9df88d5c5add79631462bdd4d24ab13b)(065a6f9d1ca46f7bd8fb63deae1d83d1)
@@ -906,7 +910,7 @@ importers:
         version: 4.1.6(bufferutil@4.1.0)(effect@4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1))(redis@6.2.1)(utf-8-validate@6.0.6)
       '@effect/platform-node-shared':
         specifier: 4.1.6
-        version: 4.1.6(patch_hash=24150e6e500cb35a26b2c5bf05da3fa780bdb18448baa8faeb3e6deb0fde9498)(bufferutil@4.1.0)(effect@4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1))(utf-8-validate@6.0.6)
+        version: 4.1.6(patch_hash=f69023e6f64cbb9a67ac688f3b60d02e1384f2fab2c56e43341d1cc44c561d77)(bufferutil@4.1.0)(effect@4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1))(utf-8-validate@6.0.6)
       '@ff-labs/fff-node':
         specifier: 0.11.0
         version: 0.11.0(patch_hash=93f62a76399b435a76588b2bef237db0a1e85880c1ac0d0759c416e9cc579252)
@@ -1232,6 +1236,9 @@ importers:
       culori:
         specifier: ^4.0.2
         version: 4.0.2
+      diff:
+        specifier: 9.0.0
+        version: 9.0.0
       dompurify:
         specifier: ^3.4.17
         version: 3.4.17
@@ -12521,9 +12528,15 @@ packages:
     resolution: {integrity: sha512-wVC0zwjJNqQeX+bb07YTPu/CvSAyCTafyYb7sMhX1r62/Lw5M/df3JyYaANyp8g15c1ypJRFSsookTqA1IDsUg==}
     engines: {node: '>=18'}
     peerDependencies:
+      '@types/micromark': '*'
+      '@types/micromark-util-types': '*'
       micromark: 4.0.2
       micromark-util-types: ^2.0.0
     peerDependenciesMeta:
+      '@types/micromark':
+        optional: true
+      '@types/micromark-util-types':
+        optional: true
       micromark-util-types:
         optional: true
 
@@ -12540,9 +12553,15 @@ packages:
     resolution: {integrity: sha512-/BqZNCkDWg3Hj9zEEcRitZ5uMF3X78qmBFuP17oAjnVDZ0+H1GHiDKMJZDpJsXasCHEn/kzl6QHozUiWgCHtPQ==}
     engines: {node: '>=18'}
     peerDependencies:
+      '@types/micromark': '*'
+      '@types/micromark-util-types': '*'
       micromark: 4.0.2
       micromark-util-types: ^2.0.0
     peerDependenciesMeta:
+      '@types/micromark':
+        optional: true
+      '@types/micromark-util-types':
+        optional: true
       micromark-util-types:
         optional: true
 
@@ -13823,9 +13842,12 @@ packages:
     engines: {node: '>=18'}
     peerDependencies:
       '@types/mdast': ^4.0.0
+      '@types/unified': '*'
       unified: ^11.0.0
     peerDependenciesMeta:
       '@types/mdast':
+        optional: true
+      '@types/unified':
         optional: true
 
   remark-cjk-friendly@2.3.4:
@@ -13833,9 +13855,12 @@ packages:
     engines: {node: '>=18'}
     peerDependencies:
       '@types/mdast': ^4.0.0
+      '@types/unified': '*'
       unified: ^11.0.0
     peerDependenciesMeta:
       '@types/mdast':
+        optional: true
+      '@types/unified':
         optional: true
 
   remark-frontmatter@5.0.0:
@@ -16781,7 +16806,7 @@ snapshots:
 
   '@effect/platform-bun@4.1.6(bufferutil@4.1.0)(effect@4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1))(utf-8-validate@6.0.6)':
     dependencies:
-      '@effect/platform-node-shared': 4.1.6(patch_hash=24150e6e500cb35a26b2c5bf05da3fa780bdb18448baa8faeb3e6deb0fde9498)(bufferutil@4.1.0)(effect@4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1))(utf-8-validate@6.0.6)
+      '@effect/platform-node-shared': 4.1.6(patch_hash=f69023e6f64cbb9a67ac688f3b60d02e1384f2fab2c56e43341d1cc44c561d77)(bufferutil@4.1.0)(effect@4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1))(utf-8-validate@6.0.6)
       effect: 4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1)
     transitivePeerDependencies:
       - '@types/bufferutil'
@@ -16789,7 +16814,7 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@effect/platform-node-shared@4.1.6(patch_hash=24150e6e500cb35a26b2c5bf05da3fa780bdb18448baa8faeb3e6deb0fde9498)(bufferutil@4.1.0)(effect@4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1))(utf-8-validate@6.0.6)':
+  '@effect/platform-node-shared@4.1.6(patch_hash=f69023e6f64cbb9a67ac688f3b60d02e1384f2fab2c56e43341d1cc44c561d77)(bufferutil@4.1.0)(effect@4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1))(utf-8-validate@6.0.6)':
     dependencies:
       '@types/ws': 8.18.2
       effect: 4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1)
@@ -16802,7 +16827,7 @@ snapshots:
 
   '@effect/platform-node@4.1.6(bufferutil@4.1.0)(effect@4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1))(redis@6.2.1)(utf-8-validate@6.0.6)':
     dependencies:
-      '@effect/platform-node-shared': 4.1.6(patch_hash=24150e6e500cb35a26b2c5bf05da3fa780bdb18448baa8faeb3e6deb0fde9498)(bufferutil@4.1.0)(effect@4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1))(utf-8-validate@6.0.6)
+      '@effect/platform-node-shared': 4.1.6(patch_hash=f69023e6f64cbb9a67ac688f3b60d02e1384f2fab2c56e43341d1cc44c561d77)(bufferutil@4.1.0)(effect@4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1))(utf-8-validate@6.0.6)
       effect: 4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1)
       redis: 6.2.1
       undici: 8.12.4
@@ -17614,7 +17639,7 @@ snapshots:
       '@expo/config-types': 58.0.3
       '@expo/image-utils': 0.12.7(patch_hash=142c2d105900edff20ac92017ad755a761563b119f1b4544356ff76c5a6b1978)(supports-color@8.1.1)(typescript@6.0.3)
       '@expo/json-file': 11.2.1
-      '@react-native/normalize-colors': 0.88.1
+      '@react-native/normalize-colors': 0.88.1(patch_hash=0c038b393348a4a113ca2e152d982c76f09f0cf5e46b19383c6232032b1e0928)
       debug: 4.4.3(supports-color@8.1.1)
       expo-modules-autolinking: 58.1.0(supports-color@8.1.1)(typescript@6.0.3)
       resolve-from: 5.0.0
@@ -17827,9 +17852,9 @@ snapshots:
 
   '@generaltranslation/format@0.1.9(patch_hash=5712dc73770a30134376f9ef883e1a2e1814f007f95532725ba5ecc7b7812db3)':
     dependencies:
-      '@generaltranslation/icu': 0.1.2
+      '@generaltranslation/icu': 0.1.2(patch_hash=88fcf88d9660610fbafcbf89b4c7320009b836da05fc658955d50fec899d3d04)
 
-  '@generaltranslation/icu@0.1.2': {}
+  '@generaltranslation/icu@0.1.2(patch_hash=88fcf88d9660610fbafcbf89b4c7320009b836da05fc658955d50fec899d3d04)': {}
 
   '@generaltranslation/python-extractor@0.2.64':
     dependencies:
@@ -19262,7 +19287,7 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@react-native/normalize-colors@0.88.1': {}
+  '@react-native/normalize-colors@0.88.1(patch_hash=0c038b393348a4a113ca2e152d982c76f09f0cf5e46b19383c6232032b1e0928)': {}
 
   '@react-native/virtualized-lists@0.88.1(@types/react@19.3.0)(react-native@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(bufferutil@4.1.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(@types/react@19.3.0)(bufferutil@4.1.0)(react@19.3.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(react@19.3.0)':
     dependencies:
@@ -22865,7 +22890,7 @@ snapshots:
     dependencies:
       '@generaltranslation/api': 0.5.6
       '@generaltranslation/format': 0.1.9(patch_hash=5712dc73770a30134376f9ef883e1a2e1814f007f95532725ba5ecc7b7812db3)
-      '@generaltranslation/icu': 0.1.2
+      '@generaltranslation/icu': 0.1.2(patch_hash=88fcf88d9660610fbafcbf89b4c7320009b836da05fc658955d50fec899d3d04)
       '@noble/hashes': 2.4.0
 
   gensync@1.0.0-beta.2: {}
@@ -23022,7 +23047,7 @@ snapshots:
       '@babel/types': 7.29.8
       '@clack/prompts': 1.0.0-alpha.6
       '@generaltranslation/format': 0.1.9(patch_hash=5712dc73770a30134376f9ef883e1a2e1814f007f95532725ba5ecc7b7812db3)
-      '@generaltranslation/icu': 0.1.2
+      '@generaltranslation/icu': 0.1.2(patch_hash=88fcf88d9660610fbafcbf89b4c7320009b836da05fc658955d50fec899d3d04)
       '@generaltranslation/python-extractor': 0.2.64
       '@generaltranslation/supported-locales': 2.1.45
       '@generaltranslation/vue-extractor': 0.1.23(supports-color@8.1.1)
@@ -23547,7 +23572,7 @@ snapshots:
 
   kleur@4.1.5: {}
 
-  knip@6.34.0:
+  knip@6.34.0(patch_hash=a65e8b6d7acb6001220f6d42bb35a45c21b8725803e676156abbd873a610dc7e):
     dependencies:
       fdir: 6.5.0(picomatch@4.0.7)
       formatly: 0.7.0
@@ -25536,7 +25561,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.0
 
-  react-native-image-viewing@0.2.2(patch_hash=4aa038d541c7ddcc8f1437eb3e7b4f769f61de78e7f91b53f9805dfca608474d)(@types/react@19.3.0)(react-native@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(bufferutil@4.1.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(@types/react@19.3.0)(bufferutil@4.1.0)(react@19.3.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(react@19.3.0):
+  react-native-image-viewing@0.2.2(patch_hash=7dd51f11d0adf613491133ce82cfc5c07d7a47de557c53d18d2fca5fb380e044)(@types/react@19.3.0)(react-native@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(bufferutil@4.1.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(@types/react@19.3.0)(bufferutil@4.1.0)(react@19.3.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(react@19.3.0):
     dependencies:
       react: 19.3.0
       react-native: 0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(bufferutil@4.1.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(@types/react@19.3.0)(bufferutil@4.1.0)(react@19.3.0)(supports-color@8.1.1)(utf-8-validate@6.0.6)
@@ -25666,7 +25691,7 @@ snapshots:
       '@react-native/codegen': 0.88.1(@babel/core@7.29.7(supports-color@8.1.1))
       '@react-native/community-cli-plugin': 0.88.1(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(bufferutil@4.1.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(bufferutil@4.1.0)(supports-color@8.1.1)(utf-8-validate@6.0.6)
       '@react-native/gradle-plugin': 0.88.1
-      '@react-native/normalize-colors': 0.88.1
+      '@react-native/normalize-colors': 0.88.1(patch_hash=0c038b393348a4a113ca2e152d982c76f09f0cf5e46b19383c6232032b1e0928)
       '@react-native/virtualized-lists': 0.88.1(@types/react@19.3.0)(react-native@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.7(supports-color@8.1.1))(bufferutil@4.1.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(@types/react@19.3.0)(bufferutil@4.1.0)(react@19.3.0)(supports-color@8.1.1)(utf-8-validate@6.0.6))(react@19.3.0)
       anser: 1.4.10
       ansi-regex: 5.0.1
@@ -25818,6 +25843,8 @@ snapshots:
     optionalDependencies:
       '@types/mdast': 4.0.4
     transitivePeerDependencies:
+      - '@types/micromark'
+      - '@types/micromark-util-types'
       - micromark
       - micromark-util-types
       - supports-color
@@ -25830,6 +25857,8 @@ snapshots:
     optionalDependencies:
       '@types/mdast': 4.0.4
     transitivePeerDependencies:
+      - '@types/micromark'
+      - '@types/micromark-util-types'
       - micromark
       - micromark-util-types
 

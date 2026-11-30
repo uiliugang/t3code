@@ -6,6 +6,7 @@ import type { UiTranslator } from "@t3tools/shared/uiLocale";
 import { ChevronLeftIcon, ChevronRightIcon, FileIcon, FolderIcon } from "lucide-react";
 import { msg, useMessages } from "gt-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { m } from "~/i18n/messages";
 
 import { useUiTranslation } from "../../hooks/useUiTranslation";
@@ -23,6 +24,7 @@ import {
   FileSurfaceFailure,
   FileSurfaceLoading,
   FileSurfaceNotice,
+  selectRenderedContentOnSelectAll,
 } from "./fileSurfaceChrome";
 import {
   compareArchiveRows,
@@ -92,6 +94,7 @@ export default function BinaryViewer(props: {
 }) {
   const t = useUiTranslation();
   const messages = useMessages();
+  const locale = useFormattingLocale();
   const [sizeBytes, setSizeBytes] = useState<number | null>(null);
   const [archive, setArchive] = useState<Archive | null>(null);
   const [database, setDatabase] = useState<Database | null>(null);
@@ -329,7 +332,11 @@ export default function BinaryViewer(props: {
           <ArchiveFile key={entry.path} path={entry.path} bytes={entry.bytes} />
         ) : null
       ) : archive ? (
-        <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-auto">
+        <div
+          tabIndex={-1}
+          onKeyDown={selectRenderedContentOnSelectAll}
+          className="scrollbar-gutter-both min-h-0 flex-1 overflow-auto outline-none"
+        >
           <table
             aria-label={t("Archive entries")}
             className="w-full border-separate border-spacing-0 text-xs"
@@ -378,7 +385,7 @@ export default function BinaryViewer(props: {
                     {formatAttachmentSize(item.size, messages)}
                   </td>
                   <td className="w-28 border-b border-border/60 px-3 py-2 text-right whitespace-nowrap text-muted-foreground">
-                    {formatArchiveModifiedDate(item.modified)}
+                    {formatArchiveModifiedDate(item.modified, locale)}
                   </td>
                 </tr>
               ))}
@@ -389,7 +396,11 @@ export default function BinaryViewer(props: {
           ) : null}
         </div>
       ) : rows ? (
-        <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-auto">
+        <div
+          tabIndex={0}
+          onKeyDown={selectRenderedContentOnSelectAll}
+          className="scrollbar-gutter-both min-h-0 flex-1 overflow-auto"
+        >
           <table
             aria-label={`${props.name}: ${rows.table}`}
             className="min-w-full border-separate border-spacing-0 text-xs"

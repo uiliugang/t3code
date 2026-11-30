@@ -40,6 +40,7 @@ export const threadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
   environmentShell.statusAtom,
+  environmentShell.commandHistoryAtom,
   (registry) => {
     const preferences = registry.get(mobilePreferencesAtom);
     return AsyncResult.isSuccess(preferences)

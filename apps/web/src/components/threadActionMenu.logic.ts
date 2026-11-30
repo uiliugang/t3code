@@ -257,17 +257,6 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
-    ...(state.projectFilter
-      ? [
-          {
-            id: "filter-by-project" as const,
-            label: state.projectFilter.isActive
-              ? t("Show all projects")
-              : t("Filter by {project}", { project: state.projectFilter.label }),
-            icon: "folder-tree",
-          },
-        ]
-      : []),
     ...(state.canTurnIntoProject
       ? [
           {

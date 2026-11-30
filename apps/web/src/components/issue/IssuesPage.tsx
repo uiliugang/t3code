@@ -3,8 +3,10 @@ import {
   groupIssues,
   holdIssuePages,
   issueCursorsForHost,
+  issueMoreFailureForHost,
   issueFilterScopes,
   issueTrackerKey,
+  createIssuePageRereader,
   type HeldIssuePage,
 } from "@t3tools/client-runtime/issue-list";
 import { issueTrackerDetailText } from "@t3tools/client-runtime/state/issue-trackers";
@@ -14,6 +16,7 @@ import {
   standaloneIssueWorkspace,
   type EnvironmentId,
   type IssueInvolvement,
+  type IssueListCursors,
   type IssueListInput,
   type IssueListSort,
   type IssueListState,
@@ -34,7 +37,7 @@ import {
   UsersIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { IssueRow, type IssueRowTarget } from "~/components/issue/IssueRow";
@@ -314,37 +317,38 @@ export function TrackerIssuesView({
   );
 
   const [pages, setPages] = useState<ReadonlyMap<EnvironmentId, HeldIssuePage>>(new Map());
-  const held = holdIssuePages(list.answers, pages);
+  const held = holdIssuePages(list.answers, pages, JSON.stringify(targets));
   const loadPage = useAtomCommand(issueEnvironment.listPage, { reportFailure: false });
+  const readPage = async (environmentId: EnvironmentId, cursors: IssueListCursors) => {
+    const input = targets.find((target) => target.environmentId === environmentId)?.input;
+    if (!input) return { failure: m(msg("The next page failed.")) };
+    const result = await loadPage({ environmentId, input: { ...input, cursors } });
+    if (result._tag !== "Failure") return result.value;
+    const failure = squashAtomCommandFailure(result);
+    return {
+      failure: failure instanceof Error ? failure.message : m(msg("The next page failed.")),
+    };
+  };
+  const [rereadPages] = useState(createIssuePageRereader);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A refreshed first page reads the pages "Load more" had reached again from the server, so they show what changed.
+  useEffect(() => {
+    rereadPages(held, readPage, (environmentId, next) =>
+      setPages((current) => new Map(current).set(environmentId, next)),
+    );
+  });
   const [loadingMore, setLoadingMore] = useState<string | null>(null);
   // One tracker group's button carries on that tracker's scopes only.
   const loadMore = async (environmentId: EnvironmentId, trackerHost: string) => {
     const page = held.get(environmentId);
     const cursors = page ? issueCursorsForHost(page.nextCursors, trackerHost) : {};
-    if (!page || Object.keys(cursors).length === 0 || loadingMore !== null) return;
-    const input = targets.find((target) => target.environmentId === environmentId)?.input;
-    if (!input) return;
+    if (!page || page.rereading || Object.keys(cursors).length === 0 || loadingMore !== null)
+      return;
     setLoadingMore(`${environmentId} ${trackerHost}`);
-    const result = await loadPage({ environmentId, input: { ...input, cursors } });
+    const result = await readPage(environmentId, cursors);
     setLoadingMore(null);
-    const failure = result._tag === "Failure" ? squashAtomCommandFailure(result) : null;
-    setPages((current) => {
-      const next = new Map(current);
-      next.set(
-        environmentId,
-        continueIssuePage(
-          page,
-          result._tag === "Failure"
-            ? {
-                failure:
-                  failure instanceof Error ? failure.message : m(msg("The next page failed.")),
-              }
-            : result.value,
-          cursors,
-        ),
-      );
-      return next;
-    });
+    setPages((current) =>
+      new Map(current).set(environmentId, continueIssuePage(page, result, cursors)),
+    );
   };
 
   const chosenHost = host?.toLowerCase();
@@ -547,7 +551,8 @@ export function TrackerIssuesView({
               );
             })}
             {group.more.map((environmentId) => {
-              const moreFailure = held.get(environmentId)?.moreFailure ?? null;
+              const page = held.get(environmentId);
+              const moreFailure = page ? issueMoreFailureForHost(page, group.tracker.host) : null;
               return (
                 <Fragment key={environmentId}>
                   {moreFailure === null ? null : (

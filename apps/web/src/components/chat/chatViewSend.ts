@@ -55,6 +55,8 @@ import {
 } from "../ChatView.logic";
 import { readPreparedConnection } from "../../state/session";
 import { recallComposerMessage } from "./composerPromptHistory";
+import { fileContextReference, imageContextReference } from "../../lib/composerContextRecords";
+import { formatInlineContextReference } from "../../lib/composerContextReferences";
 
 // Kept per route so a send in flight, and the multiple-model selections, survive
 // ChatView remounting while the user navigates.
@@ -171,7 +173,15 @@ export async function startFanoutThread(input: {
 }
 
 // Failed rewinds keep the recalled draft so retrying cannot duplicate it or discard edits.
-const recalledRewinds = new Map<string, { messageId: MessageId; attachmentsRestored: boolean }>();
+const recalledRewinds = new Map<
+  string,
+  {
+    messageId: MessageId;
+    attachmentsRestored: boolean;
+    restoredPrompt: string;
+    promptOffset: number;
+  }
+>();
 
 export async function rewindToMessage(input: {
   readonly message: ChatMessage;
@@ -235,7 +245,15 @@ export async function rewindToMessage(input: {
       store.addEnvironmentContexts(draftTarget, mentions.environmentContexts, {
         appendReference: false,
       });
-      recalledRewinds.set(rewindKey, { messageId: message.id, attachmentsRestored: false });
+      recalledRewinds.set(rewindKey, {
+        messageId: message.id,
+        attachmentsRestored: false,
+        restoredPrompt,
+        promptOffset:
+          currentPrompt.length > 0 && restoredPrompt.length > 0
+            ? currentPrompt.length + 2
+            : currentPrompt.length,
+      });
       input.onPromptRestored?.(nextPrompt);
     }
     const files =
@@ -256,6 +274,7 @@ export async function rewindToMessage(input: {
     }
     const images: ComposerImageAttachment[] = [];
     const restoredFiles: ComposerFileAttachment[] = [];
+    const chipsByAttachmentId = new Map<string, string>();
     files.forEach((file, index) => {
       const attachment = {
         id: randomUUID(),
@@ -264,15 +283,49 @@ export async function rewindToMessage(input: {
         sizeBytes: file.size,
         file,
       };
-      if (message.attachments?.[index]?.type === "image") {
-        images.push({ ...attachment, type: "image", previewUrl: URL.createObjectURL(file) });
+      const original = message.attachments?.[index];
+      let reference;
+      if (original?.type === "image") {
+        const image = {
+          ...attachment,
+          type: "image" as const,
+          previewUrl: URL.createObjectURL(file),
+        };
+        images.push(image);
+        reference = imageContextReference(image);
       } else {
-        restoredFiles.push({ ...attachment, type: "file" });
+        const restoredFile = { ...attachment, type: "file" as const };
+        restoredFiles.push(restoredFile);
+        reference = fileContextReference(restoredFile);
       }
+      if (original) chipsByAttachmentId.set(original.id, formatInlineContextReference(reference));
     });
+    // The sent text names attachments by their old chip ids; point those chips at the copies.
+    const attachmentChips = new Map(
+      (message.context?.records ?? []).flatMap((record) => {
+        const chip =
+          (record.kind === "image" || record.kind === "file") && "attachmentId" in record
+            ? chipsByAttachmentId.get(record.attachmentId)
+            : undefined;
+        return chip === undefined ? [] : [[record.contextId, chip] as const];
+      }),
+    );
+    const recall = recalledRewinds.get(rewindKey);
+    if (recall && attachmentChips.size > 0 && recall.restoredPrompt.length > 0) {
+      const currentPrompt = store.getComposerDraft(draftTarget)?.prompt ?? "";
+      const end = recall.promptOffset + recall.restoredPrompt.length;
+      if (currentPrompt.slice(recall.promptOffset, end) === recall.restoredPrompt) {
+        const updated = recallComposerMessage(message, attachmentChips).prompt;
+        const nextPrompt =
+          currentPrompt.slice(0, recall.promptOffset) + updated + currentPrompt.slice(end);
+        store.setPrompt(draftTarget, nextPrompt);
+        recall.restoredPrompt = updated;
+        input.onPromptRestored?.(nextPrompt);
+      }
+    }
     store.addImages(draftTarget, images, { allowDuplicates: true });
     store.addFiles(draftTarget, restoredFiles, { allowDuplicates: true });
-    recalledRewinds.set(rewindKey, { messageId: message.id, attachmentsRestored: true });
+    if (recall) recall.attachmentsRestored = true;
     const commandId = CommandId.make(randomUUID());
     const unrestored = await waitForRevertedMessage(
       input.routeThreadRef,

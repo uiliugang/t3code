@@ -523,10 +523,14 @@ const encodeCatalog = Effect.fn("web.connectionStorage.encodeCatalog")(function*
 
 export interface CatalogBackend {
   readonly read: Effect.Effect<string | null, ConnectionTransientError>;
-  readonly write: (raw: string) => Effect.Effect<void, ConnectionTransientError>;
+  readonly write: (
+    raw: string,
+    sshTunnelClaim?: string,
+  ) => Effect.Effect<void, ConnectionTransientError>;
   readonly writeIfCurrent?: (
     expected: string | null,
     raw: string,
+    sshTunnelClaim?: string,
   ) => Effect.Effect<boolean, ConnectionTransientError>;
   readonly quarantine?: (raw: string) => Effect.Effect<void, ConnectionTransientError>;
 }
@@ -534,8 +538,8 @@ export interface CatalogBackend {
 export function makeCatalogBackend(database: DatabaseHandle): CatalogBackend {
   const bridge = window.desktopBridge;
   if (bridge !== undefined) {
-    const save = async (raw: string) => {
-      if (!(await bridge.setConnectionCatalog(raw))) {
+    const save = async (raw: string, sshTunnelClaim?: string) => {
+      if (!(await bridge.setConnectionCatalog(raw, sshTunnelClaim))) {
         throw new Error(m(msg("Desktop secure storage is unavailable in this system context.")));
       }
     };
@@ -544,14 +548,17 @@ export function makeCatalogBackend(database: DatabaseHandle): CatalogBackend {
         try: () => bridge.getConnectionCatalog(),
         catch: (cause) => catalogError("load", cause),
       }),
-      write: (raw) =>
-        Effect.tryPromise({ try: () => save(raw), catch: (cause) => catalogError("save", cause) }),
-      writeIfCurrent: (expected, raw) =>
+      write: (raw, sshTunnelClaim) =>
+        Effect.tryPromise({
+          try: () => save(raw, sshTunnelClaim),
+          catch: (cause) => catalogError("save", cause),
+        }),
+      writeIfCurrent: (expected, raw, sshTunnelClaim) =>
         Effect.tryPromise({
           try: () =>
             navigator.locks.request("t3code:desktop-connection-catalog", async () => {
               if ((await bridge.getConnectionCatalog()) !== expected) return false;
-              await save(raw);
+              await save(raw, sshTunnelClaim);
               return true;
             }),
           catch: (cause) => catalogError("save", cause),
@@ -577,6 +584,7 @@ interface CatalogStore {
   readonly read: Effect.Effect<ConnectionCatalogDocumentType, ConnectionTransientError>;
   readonly update: (
     transform: (catalog: ConnectionCatalogDocumentType) => ConnectionCatalogDocumentType,
+    sshTunnelClaim?: string,
   ) => Effect.Effect<void, ConnectionTransientError>;
 }
 
@@ -586,8 +594,9 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
   let cached:
     | { readonly raw: string | null; readonly catalog: ConnectionCatalogDocumentType }
     | undefined;
-  const save = (expected: string | null, raw: string) =>
-    backend.writeIfCurrent?.(expected, raw) ?? backend.write(raw).pipe(Effect.as(true));
+  const save = (expected: string | null, raw: string, sshTunnelClaim?: string) =>
+    backend.writeIfCurrent?.(expected, raw, sshTunnelClaim) ??
+    backend.write(raw, sshTunnelClaim).pipe(Effect.as(true));
   const lock = yield* Semaphore.make(1);
 
   const loadUnlocked = Effect.fn("web.connectionStorage.loadCatalog")(function* () {
@@ -631,7 +640,7 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
     .withPermits(1)(loadUnlocked())
     .pipe(Effect.map(({ catalog }) => catalog));
   const update: CatalogStore["update"] = Effect.fn("web.connectionStorage.updateCatalog")(
-    function* (transform) {
+    function* (transform, sshTunnelClaim) {
       yield* lock.withPermits(1)(
         Effect.gen(function* () {
           // A concurrent tab can commit between reading and writing the catalog.
@@ -640,7 +649,7 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
             const next = transform(catalog);
             if (next === catalog) return;
             const encoded = yield* encodeCatalog(next);
-            if (yield* save(raw, encoded)) {
+            if (yield* save(raw, encoded, sshTunnelClaim)) {
               cached = { raw: encoded, catalog: next };
               return;
             }
@@ -804,9 +813,12 @@ export const layer = Layer.effectContext(
     });
     const registrationStore = Persistence.ConnectionRegistrationStore.of({
       register: Effect.fn("Persistence.ConnectionRegistrationStore.register")(
-        function (registration, routes) {
+        function (registration, routes, sshTunnelClaim) {
           return catalog
-            .update((document) => registerConnectionInCatalog(document, registration, routes))
+            .update(
+              (document) => registerConnectionInCatalog(document, registration, routes),
+              sshTunnelClaim,
+            )
             .pipe(Effect.mapError((cause) => persistenceError("register-connection", cause)));
         },
       ),

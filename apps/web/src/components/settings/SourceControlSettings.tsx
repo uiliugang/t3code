@@ -199,7 +199,7 @@ function ItemSummary({
   return <span>{t(item.status === "available" ? "Installed" : "Not installed")}</span>;
 }
 
-function DiscoveryItemRow({
+export function DiscoveryItemRow({
   item,
   offered,
   tool,
@@ -308,6 +308,12 @@ function DiscoveryItemRow({
                     : t("Offer when adding or publishing a project")
                 }
                 side="top"
+              />
+            ) : !isVcsNotReady(item) ? (
+              <Switch
+                checked={item.status === "available"}
+                disabled
+                aria-label={t("{label} availability", { label: item.label })}
               />
             ) : null}
           </div>

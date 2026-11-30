@@ -180,6 +180,11 @@ export interface CreateWorktreeOptions {
   readonly worktreesDirectory?: string;
   /** Clone the checkout from the macOS worktree checkout cache. */
   readonly fastCheckout?: boolean;
+  /**
+   * The caller writes the index right away, so finish the index refresh before returning instead
+   * of swapping it in later under index.lock.
+   */
+  readonly refreshIndexBeforeReturning?: boolean;
 }
 
 export interface GitCommitProgress {
@@ -700,7 +705,7 @@ function parseGitRemoteVerboseOutput(
   for (const line of output.split(/\r?\n/)) {
     // Git uses a tab before the URL and one space before the direction; both can occur in URLs.
     // Partial clones append the promisor filter, e.g. `(fetch) [blob:none]`.
-    const match = /^(\S+)\t(.+) \((fetch|push)\)(?:\s+\[[^\]]+\])?$/.exec(line);
+    const match = /^([^\t]+)\t(.+) \((fetch|push)\)(?:\s+\[[^\]]+\])?$/.exec(line);
     if (!match) {
       continue;
     }
@@ -1182,6 +1187,22 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       .filter((entry) => entry !== "" && !entry.startsWith("../"))
       .map((entry) => path.join(cwd, entry));
   });
+
+  // `submodule foreach` costs a shell per call, so skip it where no `.gitmodules` can name any.
+  const mayHaveSubmodules = Effect.fn("GitVcsDriver.mayHaveSubmodules")(
+    function* (cwd: string) {
+      const isTopLevel = yield* fileSystem.exists(path.join(cwd, ".git"));
+      const topLevel = isTopLevel
+        ? cwd
+        : (yield* execute({
+            operation: "GitVcsDriver.checkpoints.mayHaveSubmodules",
+            cwd,
+            args: ["rev-parse", "--show-toplevel"],
+          })).stdout.replace(/\n$/, "");
+      return yield* fileSystem.exists(path.join(topLevel, ".gitmodules"));
+    },
+    Effect.orElseSucceed(() => true),
+  );
 
   // Git defaults and macOS writeout-only can leave empty refs after crashes; flush before publication.
   // Git 2.56.1 batch fsync fails when loose objects and bulk-checkin packs share a private store.
@@ -3354,6 +3375,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             }),
           { discard: true },
         );
+        if (!(yield* mayHaveSubmodules(input.cwd))) return;
         const submodules = yield* listSubmodules(input.cwd).pipe(Effect.orElseSucceed(() => []));
         for (const cwd of submodules) {
           yield* checkpoints.deleteCheckpointRefs({ cwd, checkpointRefs: input.checkpointRefs });
