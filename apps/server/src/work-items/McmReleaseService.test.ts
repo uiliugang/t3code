@@ -9,12 +9,25 @@ import { ProcessRunner } from "../processRunner.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { layer, McmReleaseError, McmReleaseService, readMcmCoverage } from "./McmReleaseService.ts";
 
-it.effect("reports the exit code and the first nonempty stderr line from mcm", () =>
+it.effect.each([
+  {
+    stderr: "\u001b[32mLoading...\u001b[0m\r\nauth expired token=private-value",
+    reason: "unauthenticated",
+  },
+  { stderr: "Loading...\rError: permission denied secret=private-value", reason: "forbidden" },
+  { stderr: "Loading...\nError: plan not found", reason: "not-found" },
+  { stderr: "Unexpected failure token=private-value", reason: "command-failed" },
+  { stderr: "", reason: "timeout", timedOut: true },
+] as const)("classifies $reason without persisting spinner or sensitive output", (input) =>
   Effect.gen(function* () {
     const service = yield* McmReleaseService;
     const error = yield* service.read("123", []).pipe(Effect.flip);
     expect(error).toBeInstanceOf(McmReleaseError);
-    expect(error.message).toBe("Could not read MCM plan (exit code 1; auth expired)");
+    expect(error.reason).toBe(input.reason);
+    expect(error.exitCode).toBe(1);
+    expect(error.message).toContain("MCM");
+    expect(error.message).not.toContain("private-value");
+    expect(error.message).not.toContain("Loading");
   }).pipe(
     Effect.provide(
       layer.pipe(
@@ -32,9 +45,9 @@ it.effect("reports the exit code and the first nonempty stderr line from mcm", (
             run: () =>
               Effect.succeed({
                 stdout: "",
-                stderr: "\n  auth expired  \nfollow-up details",
+                stderr: input.stderr,
                 code: ExitCode(1),
-                timedOut: false,
+                timedOut: "timedOut" in input && input.timedOut,
                 stdoutTruncated: false,
                 stderrTruncated: false,
                 stdoutInvalidUtf8: false,

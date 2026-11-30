@@ -43,6 +43,11 @@ vi.mock(import("~/state/query"), async (original) => {
     }) as never,
   };
 });
+vi.mock(import("~/hooks/useSettings"), async (original) => ({
+  ...(await original()),
+  useEnvironmentSettings: ((_environmentId: unknown, selector: (settings: unknown) => unknown) =>
+    selector({ meituanIntegrationEnabled: true, meituanDaxiangEnabled: true })) as never,
+}));
 vi.mock(import("~/browser/useOpenLink"), () => ({ useOpenLink: () => state.openLink }));
 
 vi.mock(import("~/state/use-atom-command"), async (original) => ({
@@ -67,6 +72,10 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
       update: {
         ...actual.pullRequestEnvironment.update,
         permissionAtom: () => (state.canUpdate ? allowed : denied),
+      },
+      sendReviewLink: {
+        ...actual.pullRequestEnvironment.sendReviewLink,
+        permissionAtom: () => allowed,
       },
       requestReviewers: {
         ...actual.pullRequestEnvironment.requestReviewers,
@@ -357,6 +366,60 @@ it("switches the summary language without translating MIS or discarding an edite
   await screen.rerender(tab(value));
   await expect.element(screen.getByText("评审人", { exact: true })).toBeVisible();
   await expect.element(screen.getByText(value.body, { exact: true })).toBeVisible();
+});
+
+it.each(["meituan", "github", "gitlab"])(
+  "renders reviewer MIS only for Meituan and avatars for other providers: %s",
+  async (provider) => {
+    using _settings = setup();
+    await using screen = await render({
+      ...detail,
+      provider: SourceControlProviderKind.make(provider),
+      reviewers: [{ login: "reviewer-mis", name: "Reviewer", avatarUrl: null }],
+    });
+    const login = screen.getByText("reviewer-mis", { exact: true });
+    if (provider === "meituan") {
+      await expect
+        .element(screen.getByRole("button", { name: "Send PR link to reviewer-mis" }))
+        .toBeVisible();
+      await expect.element(login).not.toHaveClass("sr-only");
+    } else {
+      await expect.element(login).toHaveClass("sr-only");
+      await expect
+        .element(screen.getByRole("button", { name: "Send PR link to reviewer-mis" }))
+        .not.toBeInTheDocument();
+      const avatar = screen.container.querySelector("[aria-hidden].rounded-full");
+      expect(avatar).not.toBeNull();
+      expect(avatar?.textContent).toBe("R");
+    }
+  },
+);
+
+it("selects reviewer MIS to send the PR link and clears the selection after delivery", async () => {
+  using _settings = setup();
+  state.update.mockResolvedValue({
+    _tag: "Success",
+    value: { recipients: [{ mis: "liugang59", status: "sent" }] },
+  });
+  await using screen = await render({
+    ...detail,
+    provider: SourceControlProviderKind.make("meituan"),
+    reviewers: [{ login: "liugang59", name: "刘刚", avatarUrl: null }],
+  });
+  const reviewer = screen.getByRole("button", { name: "Send PR link to liugang59", exact: true });
+  await expect.element(reviewer).toBeVisible();
+  await reviewer.click();
+  await expect.element(reviewer).toHaveAttribute("aria-pressed", "true");
+  await reviewer.click();
+  await expect.element(reviewer).toHaveAttribute("aria-pressed", "false");
+  await reviewer.click();
+  await screen.getByRole("button", { name: "Send PR link (1)", exact: true }).click();
+  expect(state.update).toHaveBeenCalledWith({
+    environmentId: "environment",
+    input: expect.objectContaining({ reviewerMis: ["liugang59"] }),
+  });
+  await expect.element(screen.getByRole("status")).toHaveTextContent("PR link sent");
+  await expect.element(reviewer).toHaveAttribute("aria-pressed", "false");
 });
 
 it("fixes an overview thread as its opening remark, since it has no line to attach", async () => {

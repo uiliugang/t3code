@@ -624,6 +624,54 @@ describe("CloudManagedEndpointRuntime", () => {
   );
 
   it.effect(
+    "aggregates repeated QUIC warnings while retaining other failures and final counts",
+    () => {
+      const warnings: ReadonlyArray<unknown>[] = [];
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn" && Array.isArray(message)) warnings.push(message);
+      });
+      return Effect.gen(function* () {
+        const fixture = yield* makeTransportSpawner({ transport: "quic" });
+        const runtime = yield* buildCloudManagedEndpointRuntime(
+          fixture.spawner,
+          layerRelayClientAvailable,
+          unusedHttpClient,
+          emptySecretStoreLayer,
+          fixture.env,
+        );
+        yield* runtime.applyConfig({ ...tunnelConfig, connectorToken: "connector-secret" });
+        yield* fixture.observe(runtime, 0, quicDialWarning.repeat(30));
+        expect(warnings).toHaveLength(1);
+        yield* TestClock.adjust("30 seconds");
+        yield* fixture.observe(runtime, 0, quicDatagramWarning.repeat(2));
+        expect(warnings).toHaveLength(2);
+        expect(warnings[1]).toEqual([
+          "Relay client repeated QUIC timeouts",
+          expect.objectContaining({ occurrences: 30 }),
+        ]);
+        yield* fixture.observe(
+          runtime,
+          0,
+          'ERR Failed to serve tunnel connection error="Unauthorized connector-secret"\n',
+        );
+        expect(warnings).toHaveLength(3);
+        expect(warnings[2]).toEqual([
+          "Relay client reported a transport warning",
+          expect.objectContaining({
+            output: 'ERR Failed to serve tunnel connection error="Unauthorized <redacted>"',
+          }),
+        ]);
+        yield* runtime.applyConfig(null);
+        expect(warnings[3]).toEqual([
+          "Relay client repeated QUIC timeouts",
+          expect.objectContaining({ occurrences: 1 }),
+        ]);
+        expect(JSON.stringify(warnings)).not.toContain("connector-secret");
+      }).pipe(Effect.withLogger(logger));
+    },
+  );
+
+  it.effect(
     "retains automatic HTTP/2 fallback across restarts until expiry and respects overrides",
     () =>
       Effect.gen(function* () {
@@ -646,6 +694,12 @@ describe("CloudManagedEndpointRuntime", () => {
             secretStoreLayer,
             env,
           );
+        const timeoutSummaries: unknown[] = [];
+        const logger = Logger.make(({ message }) => {
+          if (Array.isArray(message) && message[0] === "Relay client repeated QUIC timeouts") {
+            timeoutSummaries.push(message[1]);
+          }
+        });
         yield* Effect.gen(function* () {
           const runtime = yield* start();
           yield* runtime.applyConfig(tunnelConfig);
@@ -655,7 +709,8 @@ describe("CloudManagedEndpointRuntime", () => {
           expect(yield* Queue.take(fixture.started)).toBe(1);
           yield* fixture.observe(runtime, 1);
           expect(fixture.spawned[1]!.args.slice(-3)).toEqual(["--protocol", "http2", "run"]);
-        }).pipe(Effect.scoped);
+        }).pipe(Effect.scoped, Effect.withLogger(logger));
+        expect(timeoutSummaries).toEqual([expect.objectContaining({ pid: 800, occurrences: 29 })]);
 
         yield* TestClock.adjust(Duration.hours(1));
         for (const transport of [undefined, "quic", "http2", "auto", undefined]) {

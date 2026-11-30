@@ -403,6 +403,7 @@ const cleanupFixture = (
     let statusCommands = 0;
     let gitInspections = 0;
     let snapshotReads = 0;
+    let onSnapshotRead: Effect.Effect<void> = Effect.void;
     let terminalListener: ((event: TerminalMetadataStreamEvent) => Effect.Effect<void>) | undefined;
     let taskFolders: Pick<TaskFolders.TaskFolders["Service"], "find" | "remove"> = {
       find: () => Effect.succeed(null),
@@ -523,8 +524,9 @@ const cleanupFixture = (
       } as unknown as ProjectStore.ProjectStoreV2["Service"]),
       Effect.provideService(ProjectionStore.ProjectionStoreV2, {
         getShellSnapshot: (input?: { location?: string }) =>
-          Effect.sync(() => {
+          Effect.gen(function* () {
             snapshotReads++;
+            yield* onSnapshotRead;
             const visible = threads.filter((thread) => thread.deletedAt === null);
             return {
               threads:
@@ -771,6 +773,9 @@ const cleanupFixture = (
       fullStatusCalls: () => fullStatusCalls,
       statusCommands: () => statusCommands,
       snapshotReads: () => snapshotReads,
+      setOnSnapshotRead: (hook: Effect.Effect<void>) => {
+        onSnapshotRead = hook;
+      },
       fetchCalls: () => fetchCalls,
       activate: (
         domainEvents: Stream.Stream<OrchestrationV2DomainEvent>,
@@ -1290,6 +1295,46 @@ it.live.each(["repository", "uppercase", "bare"] as const)(
 );
 
 describe("post-merge local base synchronization", () => {
+  it.effect.each([false, true])(
+    "coalesces a merge burst without losing manual completion (queued=%s)",
+    (queueManual) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        const scanning = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const delivered = yield* Deferred.make<void>();
+        fixture.setOnSnapshotRead(
+          Deferred.succeed(scanning, undefined).pipe(Effect.andThen(Deferred.await(resume))),
+        );
+        const merges = Array.from({ length: 10 }, (_, index) => ({
+          projectId: ProjectId.make("project-1"),
+          repository: "acme/web",
+          number: index + 1,
+          url: `https://github.com/acme/web/pull/${index + 1}`,
+          baseBranch: "main",
+          mergedAt: DateTime.formatIso(at(0)),
+        }));
+        yield* fixture.activate(
+          Stream.empty,
+          Stream.fromEffect(Deferred.await(scanning)).pipe(
+            Stream.flatMap(() => Stream.fromIterable(merges)),
+            Stream.ensuring(Deferred.succeed(delivered, undefined)),
+          ),
+        );
+        yield* Deferred.await(delivered);
+        const manual = queueManual
+          ? yield* fixture.service.runNow.pipe(Effect.forkChild({ startImmediately: true }))
+          : undefined;
+        yield* Deferred.succeed(resume, undefined);
+        yield* fixture.service.drain;
+        expect(fixture.snapshotReads()).toBe(queueManual ? 3 : 2);
+        const report = yield* manual === undefined ? fixture.service.runNow : Fiber.join(manual);
+        expect(report.trigger).toBe("manual");
+        expect(fixture.snapshotReads()).toBe(3);
+      }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
   it.effect.each([
     { base: "main", checkout: "root", source: "domain", protection: "none" },
     { base: "master", checkout: "root", source: "merge", protection: "none" },
