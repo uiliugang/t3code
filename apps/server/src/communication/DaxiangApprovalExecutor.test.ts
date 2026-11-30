@@ -217,6 +217,39 @@ it.effect("approves an MCM plan only at the current level assigned to the viewer
   }),
 );
 
+it.effect.each([
+  { approveLevel: 1, value: "yindashan, LIUGANG59 ", expected: "approved" },
+  { approveLevel: 2, value: "liugang59", expected: "skipped" },
+  { approveLevel: 1, value: "liugang590", expected: "skipped" },
+  { approveLevel: 1, value: "", expected: "skipped" },
+])(
+  "checks CLI approval fields at level $approveLevel for $value",
+  ({ approveLevel, value, expected }) =>
+    Effect.gen(function* () {
+      const calls: string[] = [];
+      const layer = testLayer(calls, (command, args) => {
+        if (command === "mcm" && args[0] === "user") return JSON.stringify({ mis: "liugang59" });
+        if (command === "mcm" && args[0] === "plan" && args[1] === "detail") {
+          return JSON.stringify({
+            status: 1,
+            approveLevel,
+            approveFields: [{ identify: "firstAuditor", value }],
+          });
+        }
+        return "{}";
+      });
+      const result = yield* Executor.DaxiangApprovalExecutor.pipe(
+        Effect.flatMap((service) => service.execute(target(planUrl), behavior)),
+        Effect.provide(layer),
+      );
+      assert.strictEqual(result.outcome, expected, result.detail ?? undefined);
+      assert.strictEqual(
+        calls.some((command) => command.includes("plan approve")),
+        expected === "approved",
+      );
+    }),
+);
+
 it.effect("does not approve an MCM plan when the current level belongs to someone else", () =>
   Effect.gen(function* () {
     const calls: string[] = [];

@@ -48,6 +48,9 @@ const McmUser = Schema.Struct({ mis: Schema.String });
 const McmPlan = Schema.Struct({
   status: Schema.Number,
   approveLevel: Schema.Number,
+  approveFields: Schema.optional(
+    Schema.Array(Schema.Struct({ identify: Schema.String, value: Schema.NullOr(Schema.String) })),
+  ),
   planApproves: Schema.optional(
     Schema.Array(
       Schema.Struct({
@@ -400,15 +403,24 @@ const make = Effect.gen(function* () {
         detail: "The MCM plan is not awaiting approval.",
       };
     }
-    const approvals = plan.planApproves ?? [];
-    if (
-      !approvals.some(
-        (approval) =>
-          approval.level === plan.approveLevel &&
-          approval.status === 0 &&
-          approval.user.mis.toLowerCase() === viewer.toLowerCase(),
-      )
-    ) {
+    const auditorField = ["firstAuditor", "secondAuditor", "thirdAuditor"][plan.approveLevel - 1];
+    const assigned =
+      plan.planApproves !== undefined
+        ? plan.planApproves.some(
+            (approval) =>
+              approval.level === plan.approveLevel &&
+              approval.status === 0 &&
+              approval.user.mis.toLowerCase() === viewer.toLowerCase(),
+          )
+        : auditorField !== undefined &&
+          (plan.approveFields ?? []).some(
+            (field) =>
+              field.identify === auditorField &&
+              (field.value ?? "")
+                .split(",")
+                .some((mis) => mis.trim().toLowerCase() === viewer.toLowerCase()),
+          );
+    if (!assigned) {
       return {
         key,
         outcome: "skipped" as const,
