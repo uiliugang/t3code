@@ -58,7 +58,6 @@ function Probe({ source }: { source: ReviewDiffPreviewSource }) {
   return (
     <>
       <button onClick={() => files.requestFile("f.txt")}>Open f</button>
-      <output>Pending files: {files.remainingFileCount}</output>
       {files.renderableFiles.map((file) => (
         <div key={`${file.name}:${file.type}`}>
           <span>
@@ -149,5 +148,4 @@ it("preserves deletion and addition patches for a file replaced by a symlink", a
   );
   await expect.element(screen.getByText("deleted", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("new", { exact: true })).toBeVisible();
-  await expect.element(screen.getByText("Pending files: 0")).toBeVisible();
 });

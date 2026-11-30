@@ -53,7 +53,6 @@ import {
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useDiffFileFilters } from "./diffs/useDiffFileFilters";
 import { DiffFileFilterMenu } from "./diffs/DiffFileFilterMenu";
-import { DiffFileLoadingBoundary } from "./diffs/DiffFileLoadingBoundary";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import { ChatMarkdownAssetImage } from "./chat/ChatMarkdownMedia";
@@ -786,8 +785,6 @@ export default function DiffPanel({
     retry,
     requestFile,
     renderableFiles,
-    remainingFileCount,
-    loadNextFiles,
   } = useReviewFilePatches({
     environmentId: activeThread?.environmentId,
     cwd: branchDiffPreview.data?.cwd,
@@ -876,10 +873,6 @@ export default function DiffPanel({
       .getState()
       .updateCollapsedFileKeys(collapseScopeKey, defaultCollapsedDiffFileKeys, update);
   };
-  const renderLoadingBoundary = () =>
-    remainingFileCount > 0 ? (
-      <DiffFileLoadingBoundary load={loadNextFiles} count={remainingFileCount} />
-    ) : null;
   const codeViewFiles = previewFileEntries.map(({ fileDiff, fileKey, fileVersion }) => ({
     fileDiff,
     filePath: resolveFileDiffPath(fileDiff),
@@ -894,12 +887,8 @@ export default function DiffPanel({
   const diffLineStat = sourceLineStat ?? getDiffLineStat(renderableFiles);
   const fileTreeEntries = diffFileTreeEntries(renderableFiles.filter(isFileShown));
   const codeViewReveal = useCodeViewFileReveal();
-  // Lazy files that sat above the saved position load again only when asked for.
-  const codeViewScroll = useCodeViewScrollRestore(
-    collapseScopeKey,
-    !isRefreshingDiff && remainingFileCount === 0,
-    remainingFileCount > 0 ? loadNextFiles : null,
-  );
+  // Only the selected file contributes height; loading other files cannot restore its position.
+  const codeViewScroll = useCodeViewScrollRestore(collapseScopeKey, !isRefreshingDiff);
   const attachCodeView = useStableCallback((handle: AnnotatableCodeViewHandle | null) => {
     codeViewScroll.attach(handle);
     codeViewReveal.attach(handle);
@@ -1858,7 +1847,6 @@ export default function DiffPanel({
                       className="h-full min-h-0 overflow-auto"
                       files={codeViewFiles}
                       pendingFiles={pendingFiles}
-                      renderCodeViewFooter={renderLoadingBoundary}
                       imagePreviewPath={imagePreviewPath}
                       renderImagePreview={renderImagePreview}
                       sectionId={reviewSectionId}
