@@ -37,6 +37,7 @@ import {
   type ComposerImageAttachment,
   type ComposerThreadTarget,
   useComposerDraftStore,
+  composerDraftHasUserContent,
   onComposerDraftContentReset,
   DraftId,
 } from "../../composerDraftStore";
@@ -222,7 +223,20 @@ export async function rewindToMessage(input: {
     const rewindKey = typeof draftTarget === "string" ? draftTarget : scopedThreadKey(draftTarget);
     let recall = recalledRewinds.get(rewindKey);
     const draft = store.getComposerDraft(draftTarget);
-    const isRetry = recall?.messageId === message.id;
+    const originalContextIds = new Set(collectInlineContextIds(message.text));
+    const referencedAttachments = new Set(
+      (message.context?.records ?? []).flatMap((record) =>
+        (record.kind === "image" || record.kind === "file") &&
+        "attachmentId" in record &&
+        originalContextIds.has(record.contextId)
+          ? [record.attachmentId]
+          : [],
+      ),
+    );
+    const isRetry =
+      recall?.messageId === message.id &&
+      ((message.attachments ?? []).some((item) => referencedAttachments.has(item.id)) ||
+        composerDraftHasUserContent(draft));
     if (
       !isRetry &&
       (draft?.images.length ?? 0) +
@@ -285,16 +299,6 @@ export async function rewindToMessage(input: {
       input.onPromptRestored?.(nextPrompt);
     }
     const attempt = recall!;
-    const originalContextIds = new Set(collectInlineContextIds(message.text));
-    const referencedAttachments = new Set(
-      (message.context?.records ?? []).flatMap((record) =>
-        (record.kind === "image" || record.kind === "file") &&
-        "attachmentId" in record &&
-        originalContextIds.has(record.contextId)
-          ? [record.attachmentId]
-          : [],
-      ),
-    );
     const needed = (current: ReturnType<typeof store.getComposerDraft>) => {
       const present = new Set(collectInlineContextIds(current?.prompt ?? ""));
       const localIds = new Set([

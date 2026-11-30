@@ -346,9 +346,13 @@ it("leaves the draft alone when attachments are still preparing", async () => {
   expect(store.getComposerDraft(target)?.prompt).toBe("Pending draft");
 });
 
-it.each([false, true])(
-  "recalls a cleared failed rewind (attachment: %s)",
-  async (withAttachment) => {
+it.each([
+  { withAttachment: false, manualDelete: true },
+  { withAttachment: false, manualDelete: false },
+  { withAttachment: true, manualDelete: false },
+])(
+  "recalls a cleared failed rewind (attachment: $withAttachment, manual delete: $manualDelete)",
+  async ({ withAttachment, manualDelete }) => {
     const { store, target, input } = setup(withAttachment);
     const attachment = input.message.attachments?.[0];
     const record = attachment && {
@@ -375,7 +379,8 @@ it.each([false, true])(
         throw new Error("Rollback failed");
       },
     });
-    store.clearComposerContent(target);
+    if (manualDelete) store.setPrompt(target, "");
+    else store.clearComposerContent(target);
     expect(
       await rewindToMessage({
         ...input,
