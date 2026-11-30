@@ -7,6 +7,7 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -105,6 +106,40 @@ it.effect.each([planUrl, eventUrl])("reads MCM creation time from %s", (url) =>
       Array(5).fill(url === planUrl ? "mcm plan detail 456 -f json" : "mcm event get 789 -f json"),
     );
   }).pipe(Effect.scoped),
+);
+
+it.effect("serializes creation-time CLI reads with approval execution", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const calls: string[] = [];
+      const readStarted = yield* Deferred.make<void>();
+      const releaseRead = yield* Deferred.make<void>();
+      const layer = testLayer(calls, (_command, args) =>
+        args[0] === "plan"
+          ? Deferred.succeed(readStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseRead)),
+              Effect.as(JSON.stringify({ createTime: "2026-11-30T12:00:00Z" })),
+            )
+          : Effect.succeed(JSON.stringify(args[0] === "event" ? { changeDetail: {} } : {})),
+      );
+      const service = yield* Executor.DaxiangApprovalExecutor.pipe(Effect.provide(layer));
+      const first = yield* service.getMcmCreatedAt(target(planUrl)).pipe(Effect.forkScoped);
+      yield* Deferred.await(readStarted);
+      const second = yield* service.getMcmCreatedAt(target(eventUrl)).pipe(Effect.forkScoped);
+      const approval = yield* service.execute(target(prUrl), behavior).pipe(Effect.forkScoped);
+      yield* TestClock.adjust("0 seconds");
+      assert.deepStrictEqual(calls, ["mcm plan detail 456 -f json"]);
+      yield* Deferred.succeed(releaseRead, undefined);
+      assert.strictEqual(yield* Fiber.join(first), Date.parse("2026-11-30T12:00:00Z"));
+      assert.isNull(yield* Fiber.join(second));
+      yield* Fiber.join(approval);
+      assert.deepStrictEqual(calls, [
+        "mcm plan detail 456 -f json",
+        "mcm event get 789 -f json",
+        "code-cli auth status",
+      ]);
+    }),
+  ),
 );
 
 it.effect("adds the reviewer, posts LGTM once, then approves the PR at its current commit", () =>

@@ -248,7 +248,7 @@ const make = Effect.gen(function* () {
         ? yield* decodeJson(McmCreationTime, output)
         : (yield* decodeJson(McmEventCreationTime, output)).changeDetail;
     return detail.createTime?.epochMilliseconds ?? null;
-  });
+  }, executionLock.withPermit);
 
   const readPullRequest = Effect.fn("DaxiangApprovalExecutor.readPullRequest")(function* (
     target: Extract<ParsedApprovalTarget, { readonly kind: "pr" }>,
