@@ -887,8 +887,15 @@ export default function DiffPanel({
   const diffLineStat = sourceLineStat ?? getDiffLineStat(renderableFiles);
   const fileTreeEntries = diffFileTreeEntries(renderableFiles.filter(isFileShown));
   const codeViewReveal = useCodeViewFileReveal();
+  // A filtered preview can still be awaiting its request effect after cached patches settle.
+  const isPreviewFilePending = pendingFiles.some(
+    (file) => !fileStates.get(resolveFileDiffPath(file))?.error,
+  );
   // Only the selected file contributes height; loading other files cannot restore its position.
-  const codeViewScroll = useCodeViewScrollRestore(collapseScopeKey, !isRefreshingDiff);
+  const codeViewScroll = useCodeViewScrollRestore(
+    collapseScopeKey,
+    !isRefreshingDiff && !isPreviewFilePending,
+  );
   const attachCodeView = useStableCallback((handle: AnnotatableCodeViewHandle | null) => {
     codeViewScroll.attach(handle);
     codeViewReveal.attach(handle);
