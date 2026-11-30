@@ -51,8 +51,9 @@ export function composeDelegatedTaskPrompt(
   if (body.trim().length === 0 || isAttachmentOnlyBootstrapPrompt(message.text)) {
     return hasUltrathinkPrefix ? `Ultrathink:\n${prompt}` : prompt;
   }
-  // Native slash skills only trigger when `/skill` opens the prompt; place profile instructions after.
-  const combined = isSlashCommand({ text: body, attachments: message.attachments })
+  // Native slash skills only trigger when `/skill` opens the prompt (including when attachments are
+  // present); place profile instructions after so the leading slash command stays intact.
+  const combined = isSlashCommand({ text: body, attachments: [] })
     ? `${body.trimEnd()}\n\n${prompt}`
     : `${prompt}\n\n${body}`;
   return hasUltrathinkPrefix ? `Ultrathink:\n${combined}` : combined;

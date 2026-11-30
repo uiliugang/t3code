@@ -144,11 +144,10 @@ describe("searchSettings", () => {
     }
   });
 
-  it("finds agent profiles on their environment page below providers", () => {
+  it("finds agent profiles on the subagents page below providers", () => {
     expect(searchSettings("agent profiles")[0]).toMatchObject({
       id: "delegation-profiles",
       to: "/settings/agents",
-      scope: "environment",
     });
     const paths = settingsNavGroups(false).flatMap((group) => group.paths);
     expect(paths[paths.indexOf("/settings/providers") + 1]).toBe("/settings/agents");
@@ -365,6 +364,7 @@ describe("settings search targets", () => {
       "boring-sidebar",
       "side-thread-open-target",
       "agent-status-colors",
+      "delegation-profiles",
     ]) {
       const target = getSettingsSearchTargetScope(id)!;
       expect(target.scope).toBeNull();
@@ -372,7 +372,6 @@ describe("settings search targets", () => {
         expect(isSettingsSearchScopeAvailable(target.scope, scope)).toBe(true);
       }
     }
-    expect(getSettingsSearchTargetScope("delegation-profiles")?.scope).toBe("environment");
   });
 });
 

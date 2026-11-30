@@ -77,12 +77,24 @@ describe("composeDelegatedTaskPrompt", () => {
     ).toBe("Ultrathink:\nCheck security first.\n\nInspect the login route");
   });
 
-  it("keeps leading slash skill commands at the start of the prompt", () => {
+  it("keeps leading slash skill commands at the start of the prompt, even with attachments or Ultrathink", () => {
     expect(
       composeDelegatedTaskPrompt("Focus on edge cases.", {
         text: "/review check auth.ts",
         attachments: [],
       }),
     ).toBe("/review check auth.ts\n\nFocus on edge cases.");
+    expect(
+      composeDelegatedTaskPrompt("Focus on edge cases.", {
+        text: "/review-ui check layout",
+        attachments: dummyAttachment,
+      }),
+    ).toBe("/review-ui check layout\n\nFocus on edge cases.");
+    expect(
+      composeDelegatedTaskPrompt("Focus on edge cases.", {
+        text: "Ultrathink:\n/review-ui check layout",
+        attachments: dummyAttachment,
+      }),
+    ).toBe("Ultrathink:\n/review-ui check layout\n\nFocus on edge cases.");
   });
 });

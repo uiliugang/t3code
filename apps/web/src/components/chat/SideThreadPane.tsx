@@ -221,7 +221,7 @@ export default function SideThreadPane(props: {
     }
     setDeleting(true);
     const result = await deleteThread({
-      environmentId: parentRef.environmentId,
+      environmentId: threadEnvironmentId,
       input: { threadId },
     });
     setDeleting(false);

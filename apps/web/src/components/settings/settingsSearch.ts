@@ -947,7 +947,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Agent profiles"),
     to: "/settings/agents",
     searchTerms: [msg("delegate queued messages to another agent")],
-    scope: "environment",
   },
   {
     id: "provider-update-checks",
