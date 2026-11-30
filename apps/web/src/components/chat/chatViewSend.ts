@@ -276,20 +276,7 @@ export async function rewindToMessage(input: {
       });
       input.onPromptRestored?.(nextPrompt);
     }
-    const files =
-      isRetry && recalled.attachmentsRestored
-        ? []
-        : await prepareRevertedMessageAttachments({
-            message,
-            environmentId,
-            httpBaseUrl: connection.httpBaseUrl,
-            createAssetUrl: input.createAssetUrl,
-          });
-    const currentDraft = store.getComposerDraft(draftTarget);
-    const images: ComposerImageAttachment[] = [];
-    const restoredFiles: ComposerFileAttachment[] = [];
     const recall = recalledRewinds.get(rewindKey);
-    const presentContextIds = new Set(collectInlineContextIds(currentDraft?.prompt ?? ""));
     const originalContextIds = new Set(collectInlineContextIds(message.text));
     const referencedAttachments = new Set(
       (message.context?.records ?? []).flatMap((record) =>
@@ -300,35 +287,56 @@ export async function rewindToMessage(input: {
           : [],
       ),
     );
-    const retainedFiles = files.flatMap((file, index) => {
-      const original = message.attachments?.[index];
-      const reservedId = original && recall?.attachmentIds.get(original.id);
-      if (
-        original &&
-        reservedId &&
-        referencedAttachments.has(original.id) &&
-        !presentContextIds.has(`${original.type}_${reservedId}`)
-      )
-        return [];
-      return [{ file, original, reservedId }];
-    });
+    const retainedAt = (prompt: string, attachments: NonNullable<ChatMessage["attachments"]>) => {
+      const present = new Set(collectInlineContextIds(prompt));
+      return attachments.filter((attachment) => {
+        const id = recall?.attachmentIds.get(attachment.id);
+        return (
+          id === undefined ||
+          !referencedAttachments.has(attachment.id) ||
+          present.has(`${attachment.type}_${id}`)
+        );
+      });
+    };
+    const requested =
+      isRetry && recalled.attachmentsRestored
+        ? []
+        : retainedAt(store.getComposerDraft(draftTarget)?.prompt ?? "", message.attachments ?? []);
+    const files =
+      requested.length === 0
+        ? []
+        : await prepareRevertedMessageAttachments({
+            message: { ...message, attachments: requested },
+            environmentId,
+            httpBaseUrl: connection.httpBaseUrl,
+            createAssetUrl: input.createAssetUrl,
+          });
+    const currentDraft = store.getComposerDraft(draftTarget);
+    const retained = new Set(retainedAt(currentDraft?.prompt ?? "", requested));
+    const retainedFiles = requested.flatMap((original, index) =>
+      retained.has(original) ? [{ original, file: files[index]! }] : [],
+    );
     if (
       (currentDraft?.images.length ?? 0) +
         (currentDraft?.files.length ?? 0) +
         retainedFiles.length >
       PROVIDER_SEND_TURN_MAX_ATTACHMENTS
     ) {
-      throw new Error("Make room for this message's attachments in the composer before rewinding.");
+      throw new Error(
+        m(msg("Make room for this message's attachments in the composer before rewinding.")),
+      );
     }
-    for (const { file, original, reservedId } of retainedFiles) {
+    const images: ComposerImageAttachment[] = [];
+    const restoredFiles: ComposerFileAttachment[] = [];
+    for (const { file, original } of retainedFiles) {
       const attachment = {
-        id: reservedId ?? randomUUID(),
+        id: recall?.attachmentIds.get(original.id) ?? randomUUID(),
         name: file.name,
         mimeType: file.type,
         sizeBytes: file.size,
         file,
       };
-      if (original?.type === "image") {
+      if (original.type === "image") {
         const image = {
           ...attachment,
           type: "image" as const,

@@ -14,7 +14,10 @@ import type { ChatMessage } from "../../types";
 import { rewindToMessage } from "./chatViewSend";
 import { formatInlineContextReference } from "../../lib/composerContextReferences";
 
-const preparation = vi.hoisted(() => ({ wait: undefined as Promise<void> | undefined }));
+const preparation = vi.hoisted(() => ({
+  wait: undefined as Promise<void> | undefined,
+  unavailable: undefined as string | undefined,
+}));
 
 vi.mock("../../state/session", async (original) => ({
   ...(await original<typeof import("../../state/session")>()),
@@ -24,6 +27,9 @@ vi.mock("../../state/session", async (original) => ({
 vi.mock("../ChatView.logic", () => ({
   prepareRevertedMessageAttachments: async ({ message }: { message: ChatMessage }) => {
     await preparation.wait;
+    if (message.attachments?.some((attachment) => attachment.id === preparation.unavailable)) {
+      throw new Error("Attachment expired");
+    }
     return (message.attachments ?? []).map(
       (attachment) => new File(["attachment"], attachment.name, { type: attachment.mimeType }),
     );
@@ -137,6 +143,39 @@ it("does not restore an attachment whose chip was deleted while it downloaded", 
     expect(store.getComposerDraft(target)!.files).toHaveLength(0);
   } finally {
     preparation.wait = undefined;
+  }
+});
+
+it("can retry a rewind after removing an unavailable attachment chip", async () => {
+  const { store, target, input } = setup(true);
+  const attachment = input.message.attachments![0]!;
+  const record = {
+    version: 1 as const,
+    kind: "file" as const,
+    contextId: ComposerContextId.make("file_expired"),
+    label: attachment.name,
+    attachmentId: attachment.id,
+    name: attachment.name,
+    mimeType: attachment.mimeType,
+    sizeBytes: attachment.sizeBytes,
+  };
+  const rewind = {
+    ...input,
+    message: {
+      ...input.message,
+      context: { version: 1 as const, records: [record] },
+      text: `Read ${formatInlineContextReference(record)}`,
+    },
+    revertThreadCheckpoint: async () => AsyncResult.success(undefined),
+  };
+  preparation.unavailable = attachment.id;
+  try {
+    expect(await rewindToMessage(rewind)).toMatchObject({ error: "Attachment expired" });
+    store.setPrompt(target, "Read");
+    expect(await rewindToMessage(rewind)).toMatchObject({ error: null });
+    expect(store.getComposerDraft(target)!.files).toHaveLength(0);
+  } finally {
+    preparation.unavailable = undefined;
   }
 });
 
