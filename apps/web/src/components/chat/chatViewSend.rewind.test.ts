@@ -350,6 +350,7 @@ it.each([
   { withAttachment: false, manualDelete: true },
   { withAttachment: false, manualDelete: false },
   { withAttachment: true, manualDelete: false },
+  { withAttachment: true, manualDelete: true },
 ])(
   "recalls a cleared failed rewind (attachment: $withAttachment, manual delete: $manualDelete)",
   async ({ withAttachment, manualDelete }) => {
@@ -379,8 +380,11 @@ it.each([
         throw new Error("Rollback failed");
       },
     });
-    if (manualDelete) store.setPrompt(target, "");
-    else store.clearComposerContent(target);
+    if (manualDelete) {
+      const current = store.getComposerDraft(target);
+      for (const file of current?.files ?? []) store.removeFile(target, file.id);
+      store.setPrompt(target, "");
+    } else store.clearComposerContent(target);
     expect(
       await rewindToMessage({
         ...input,

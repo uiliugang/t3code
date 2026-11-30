@@ -235,8 +235,9 @@ export async function rewindToMessage(input: {
     );
     const isRetry =
       recall?.messageId === message.id &&
-      ((message.attachments ?? []).some((item) => referencedAttachments.has(item.id)) ||
-        composerDraftHasUserContent(draft));
+      (composerDraftHasUserContent(draft) ||
+        ((message.attachments ?? []).some((item) => referencedAttachments.has(item.id)) &&
+          recallComposerMessage(message).prompt === ""));
     if (
       !isRetry &&
       (draft?.images.length ?? 0) +
