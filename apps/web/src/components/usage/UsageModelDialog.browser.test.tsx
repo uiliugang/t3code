@@ -34,7 +34,8 @@ vi.mock("../../state/session", async (importOriginal) => ({
       Atom.make(AsyncResult.success({ authenticated: true, scopes: [AuthDiagnosticsReadScope] })),
   },
 }));
-vi.mock("../../state/server", () => ({
+vi.mock("../../state/server", async () => ({
+  themeServerEnvironmentThemesAtom: (await import("effect/reactivity")).Atom.make(null),
   serverEnvironment: {
     usageSummary: ({ input }: { readonly input: UsageSummaryInput }) =>
       summaries.get(input.sinceDay),
