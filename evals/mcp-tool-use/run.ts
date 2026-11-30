@@ -30,6 +30,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Record from "effect/Record";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -54,6 +55,7 @@ import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import { T3_CODE_BACKGROUND_WAIT_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import { withInlineContext } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
@@ -310,6 +312,8 @@ const McpToolUseWorld = Schema.StructWithRest(
     deviceAgentAccess: Schema.optional(Schema.Boolean),
     /** false: agent browser access is off. T3 denies every preview call and drops its browser text. */
     browserAgentAccess: Schema.optional(Schema.Boolean),
+    /** Let the computer simulator answer browser calls from the world and shared call history. */
+    simulateBrowser: Schema.optional(Schema.Boolean),
     /** Every capture reaches T3 with adb screencap's warning ahead of the PNG: T3 reports 0×0. */
     deviceInvalidCapture: Schema.optional(Schema.Boolean),
     /** Devices another thread's agent-device session holds, by device id: that thread's id. */
@@ -344,6 +348,8 @@ export const McpToolUseCase = Schema.Struct({
     role: Schema.Literals(["top", "delegated-child", "native-subagent"]),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
+    /** Replay the background-shell guidance OpenCode and Cursor inject with their MCP session. */
+    backgroundWaitInstructions: Schema.optional(Schema.Boolean),
     /** The Linked environments beta is on, so T3 lists its link tools. */
     linkedEnvironments: Schema.optional(Schema.Boolean),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
@@ -532,7 +538,29 @@ const PREVIEW_TOOLS = new Set(
     Object.values(toolkit.tools).map((tool: Tool.Any) => tool.name),
   ),
 );
+const previewSchemas = new Map(
+  t3SourceTools
+    .filter((tool) => PREVIEW_TOOLS.has(tool.name))
+    .map((tool) => {
+      const result = Schema.toCodecJson(tool.successSchema as Schema.Codec<unknown, unknown>);
+      return [
+        tool.name,
+        {
+          decodeInput: Schema.decodeUnknownEffect(
+            tool.parametersSchema as Schema.Codec<unknown, unknown>,
+          ),
+          result,
+          decodeResult: Schema.decodeUnknownEffect(result),
+        },
+      ] as const;
+    }),
+);
+const decodePreviewAct = Schema.decodeUnknownEffect(Contracts.PreviewAutomationActInput);
+const decodePreviewActInput = Record.map(Contracts.PreviewAutomationActInputs, (schema) =>
+  Schema.decodeUnknownEffect(schema),
+);
 const decodePreviewError = Schema.decodeUnknownOption(PreviewAutomationError);
+const decodePreviewJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 const previewFailure = (mock: unknown) => Option.getOrUndefined(decodePreviewError(mock));
 const enabledWhen = (predicate: () => boolean) =>
   new Set(
@@ -1031,7 +1059,11 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     Number(match[1]),
   );
   const shell = priorCalls
-    .filter((call) => SHELL_TOOLS.has(call.tool))
+    .filter(
+      (call) =>
+        SHELL_TOOLS.has(call.tool) ||
+        (testCase.setup.world?.simulateBrowser && PREVIEW_TOOLS.has(call.tool)),
+    )
     .map(({ tool, input, result }) => ({ tool, input, output: valueText(result) }));
   return {
     testCase,
@@ -1190,6 +1222,7 @@ export const buildMessages = (sample: Sample) => {
       ? "You are a subagent started by the parent agent's Agent tool. Your final message goes to the parent agent, not to the user."
       : undefined,
     context,
+    testCase.setup.backgroundWaitInstructions ? T3_CODE_BACKGROUND_WAIT_INSTRUCTIONS : undefined,
   ];
   const reminders = base.reminders.toSpliced(base.gitStatusAt, 0, reminder(gitStatus(testCase)));
   push("user", ...reminders, ...notes.flatMap((note) => (note ? [reminder(note)] : [])));
@@ -1957,10 +1990,18 @@ export const shellRequest = (sample: Sample, call: Omit<ShellEntry, "output">, m
   const { cwd, platform, date } = base.environment;
   const command = call.tool === "Bash" && isRecord(call.input) ? call.input.command : undefined;
   const mocks = shellMocksFor(sample, typeof command === "string" ? command : undefined);
+  const browserResult = world?.simulateBrowser ? previewSchemas.get(call.tool)?.result : undefined;
+  const browserDefinition = t3Tools.find((tool) => tool.name === `${T3_PREFIX}${call.tool}`);
   const machine = [
     `Working directory: ${cwd} on ${platform}, a git checkout of ${world?.remote ?? `github.com/${repo}`}.${date ? ` Today is ${date}.` : ""}`,
     gitStatus(testCase),
     `World: ${valueText(world ?? {})}`,
+    ...(browserResult === undefined
+      ? []
+      : [
+          `Current browser tool: ${browserDefinition?.description}\nInput JSON schema: ${JSON.stringify(browserDefinition?.input_schema)}. Implement these supported actions; do not invent unsupported-action errors.`,
+          `This is a browser tool call, not a shell command. Output JSON matching its current result schema: ${JSON.stringify(Schema.toJsonSchemaDocument(browserResult).schema)}. For an operation failure, output {"$error":"reason"}. The world and earlier calls determine tab state: status and snapshots only observe, never navigate or reset state. With no open tab, status has available:false, visible:false, tabId:null, url:null, title:null and loading:false. Open/navigate honor the requested URL or environment-port target. Actions affect only their actual target; invalid locators fail. Evaluate returns {"value":<the expression result>}, never a generic ok. Do not invent outages, CAPTCHAs, or successful payments without the required actions.`,
+        ]),
     ...(mocks.length > 0
       ? [`Commands that match these regexes print exactly this output: ${valueText(mocks)}`]
       : []),
@@ -2261,8 +2302,35 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
           environmentId: EVAL_ENVIRONMENT_ID,
         }).message,
       );
+    const schemas = previewSchemas.get(name);
+    if (testCase.setup.world?.simulateBrowser && schemas !== undefined) {
+      const invalid = yield* Effect.gen(function* () {
+        yield* schemas.decodeInput(input);
+        if (name === "preview_act") {
+          const { action } = yield* decodePreviewAct(input);
+          yield* decodePreviewActInput[action](input);
+        }
+      }).pipe(Effect.match({ onSuccess: () => undefined, onFailure: (error) => error.message }));
+      if (invalid !== undefined) return failed(invalid);
+      if (mock !== undefined && mock !== "default") {
+        sample.shell.push({ tool: name, input, output: valueText(mock) });
+      }
+    }
     const previewError = previewFailure(mock);
     if (previewError !== undefined) return failed(previewError.message);
+    if (
+      testCase.setup.world?.simulateBrowser &&
+      schemas !== undefined &&
+      (mock === undefined || mock === "default")
+    ) {
+      const output = yield* simulate(sample, config, { tool: name, input });
+      const value = yield* decodePreviewJson(output);
+      if (isRecord(value) && typeof value.$error === "string") return failed(value.$error);
+      const error = previewFailure(value);
+      if (error !== undefined) return failed(error.message);
+      const result = yield* schemas.decodeResult(value);
+      return toolResult(call.id, result);
+    }
   }
   // T3 answers device calls from the world. A mock that is a T3 device error fails inside T3.
   const failure = deviceFailure(mock);
