@@ -680,11 +680,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   );
   const { canReadFiles } = fileAccess;
   const targetPath =
-    cwd !== null &&
-    relativePath !== null &&
-    (!noise || resolveWorkspaceRelativeFilePath(cwd, relativePath) !== null)
-      ? resolveWorkspaceFilePath(cwd, relativePath)
-      : null;
+    cwd !== null && relativePath !== null ? resolveWorkspaceFilePath(cwd, relativePath) : null;
   const downloadResource: WorkspaceFileResource | null =
     noise && canReadFiles && targetPath && cwd
       ? threadId

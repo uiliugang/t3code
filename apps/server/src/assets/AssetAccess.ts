@@ -410,15 +410,20 @@ const locateNoiseWorkspaceFile = Effect.fn("AssetAccess.locateNoiseWorkspaceFile
   const relativePath = path.isAbsolute(requested)
     ? path.relative(isWithinRoot(path, requested, realRoot) ? realRoot : root, requested)
     : requested;
+  const absoluteMedia =
+    resource._tag === "media-file" ||
+    (resource._tag === "draft-workspace-file" && path.isAbsolute(requested));
+  if (isNetworkPath(requested) && !isWithinRoot(path, path.resolve(requested), root))
+    return yield* new AssetWorkspaceAssetNotFoundError({ resource });
   const inspectError = (cause: unknown) =>
     new AssetWorkspaceAssetInspectionError({ resource, cause });
-  const filePath = yield* resolveCanonicalWorkspaceFile({
-    workspaceRoot: realRoot,
-    relativePath,
-  }).pipe(Effect.mapError(inspectError));
-  if (!filePath || !isWithinRoot(path, filePath, realRoot))
-    return yield* new AssetWorkspaceAssetNotFoundError({ resource });
-  return { realRoot, relativePath, filePath };
+  const filePath = yield* (
+    absoluteMedia
+      ? resolveCanonicalFile(path.resolve(root, requested))
+      : resolveCanonicalWorkspaceFile({ workspaceRoot: realRoot, relativePath })
+  ).pipe(Effect.mapError(inspectError));
+  if (!filePath) return yield* new AssetWorkspaceAssetNotFoundError({ resource });
+  return { realRoot, relativePath, filePath, absoluteMedia };
 });
 
 export const issueNoiseWorkspaceUrl = Effect.fn("AssetAccess.issueNoiseWorkspaceUrl")(function* (
@@ -426,18 +431,23 @@ export const issueNoiseWorkspaceUrl = Effect.fn("AssetAccess.issueNoiseWorkspace
   workspaceRoot: string | undefined,
   context: string,
 ) {
-  const { realRoot, relativePath } = yield* locateNoiseWorkspaceFile(resource, workspaceRoot);
+  const { realRoot, relativePath, filePath, absoluteMedia } = yield* locateNoiseWorkspaceFile(
+    resource,
+    workspaceRoot,
+  );
   return yield* issueAssetUrl(
     {
       workspaceRoot: realRoot,
-      resource: {
-        _tag: "draft-workspace-file",
-        cwd: realRoot,
-        path: relativePath,
-        ...("disposition" in resource && resource.disposition
-          ? { disposition: resource.disposition }
-          : {}),
-      },
+      resource: absoluteMedia
+        ? { ...resource, path: filePath }
+        : {
+            _tag: "draft-workspace-file",
+            cwd: realRoot,
+            path: relativePath,
+            ...("disposition" in resource && resource.disposition
+              ? { disposition: resource.disposition }
+              : {}),
+          },
     },
     context,
   );

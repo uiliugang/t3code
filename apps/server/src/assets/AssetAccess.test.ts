@@ -486,9 +486,30 @@ describe("AssetAccess", () => {
       expect((yield* read(2, first.revision).pipe(Effect.flip))._tag).toBe(
         "AttachmentTransferError",
       );
+      for (const resource of [
+        { _tag: "media-file", threadId: ThreadId.make("thread"), path: outside },
+        { _tag: "media-file", threadId: ThreadId.make("thread"), path: "../other.bin" },
+        { _tag: "draft-workspace-file", cwd: root, path: outside },
+      ] as const) {
+        expect(
+          (yield* readWorkspaceChunk({ resource, offset: 0 }, root).pipe(Effect.provide(known)))
+            .data,
+        ).toEqual(Uint8Array.of(42));
+        const download = yield* issueNoiseWorkspaceUrl(
+          { ...resource, disposition: "attachment" },
+          root,
+          "device",
+        ).pipe(Effect.provide(known));
+        const token = download.relativeUrl.split("/").at(-2)!;
+        expect(yield* resolveAsset(token, "other.bin", "device")).toMatchObject({
+          path: yield* fs.realPath(outside),
+          download: true,
+        });
+        expect(yield* resolveAsset(token, "source.bin", "device")).toBeNull();
+        expect(yield* resolveAsset(token, "other.bin", "other-device")).toBeNull();
+      }
       for (const [cwd, requestedPath] of [
         [dir, "other.bin"],
-        [root, outside],
         [root, "../other.bin"],
       ] as const) {
         expect(
@@ -505,6 +526,15 @@ describe("AssetAccess", () => {
           ).pipe(Effect.provide(known), Effect.flip))._tag,
         ).toMatch(/^AssetWorkspace/);
       }
+      expect(
+        (yield* readWorkspaceChunk(
+          {
+            resource: { _tag: "workspace-file", threadId: ThreadId.make("thread"), path: outside },
+            offset: 0,
+          },
+          root,
+        ).pipe(Effect.provide(known), Effect.flip))._tag,
+      ).toBe("AssetWorkspaceAssetNotFoundError");
       if (symlinksSupported) {
         const alias = path.join(root, "alias.bin");
         yield* fs.symlink(outside, alias);
@@ -515,8 +545,8 @@ describe("AssetAccess", () => {
               offset: 0,
             },
             root,
-          ).pipe(Effect.provide(known), Effect.flip))._tag,
-        ).toBe("AssetWorkspaceAssetNotFoundError");
+          ).pipe(Effect.provide(known))).data,
+        ).toEqual(Uint8Array.of(42));
       }
     }).pipe(Effect.provide(layerTest)),
   );

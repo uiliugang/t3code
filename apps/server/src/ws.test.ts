@@ -1590,6 +1590,15 @@ it.live("serves scoped RPC on the approved Noise socket until the device is revo
       revision: first.revision,
     });
     assert.deepEqual(next.data, Uint8Array.of(13));
+    const reportDirectory = yield* fs.makeTempDirectoryScoped({ prefix: "noise-report-" });
+    const reportPath = path.join(reportDirectory, "diagnostics.md");
+    const report = "# Renderer diagnostics\n\nOutside the thread workspace.\n";
+    yield* fs.writeFileString(reportPath, report);
+    const reportChunk = yield* client[WS_METHODS.assetsReadWorkspaceChunk]({
+      resource: { ...resource, path: reportPath },
+      offset: 0,
+    });
+    assert.equal(new TextDecoder().decode(reportChunk.data), report);
     const data = Uint8Array.from({ length: ATTACHMENT_TRANSFER_CHUNK_BYTES }, (_, i) => i % 256);
     const attachment = yield* client[WS_METHODS.attachmentsBeginUpload]({
       name: "camera.png",
