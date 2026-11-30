@@ -2013,6 +2013,7 @@ const zhCN: Readonly<Record<string, string>> = {
     "请在此环境的“美团集成”中配置大象凭据。",
   Communication: "通讯",
   DaXiang: "大象",
+  "DaXiang bot": "大象机器人",
   "Send PR link": "发送 PR 链接",
   "Send PR link to {mis}": "向 {mis} 发送 PR 链接",
   "PR link sent": "PR 链接已发送",
