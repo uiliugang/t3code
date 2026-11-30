@@ -109,7 +109,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
               {environmentFilter}
             </div>
             {pillLabel ? (
-              <div className="ml-1 flex h-7 items-center">
+              <div className="ml-1 flex h-7 shrink-0 items-center">
                 <Badge data-environment-identification="pill" size="sm" variant="secondary">
                   {pillLabel}
                 </Badge>
@@ -202,6 +202,12 @@ export function SidebarBrandWidthProbe({
 }: {
   onWidthChange: (width: number) => void;
 }) {
+  const stageLabel = useEnvironmentStageLabel();
+  const environmentIdentificationMode = useEnvironmentIdentificationMode();
+  const pillLabel =
+    environmentIdentificationMode === "pill"
+      ? resolveEnvironmentIdentificationPillLabel(stageLabel)
+      : null;
   const observeWidth = (probe: HTMLDivElement) => {
     return observeResize(probe, ([entry]) => {
       if (entry) onWidthChange(entry.borderBoxSize[0]?.inlineSize ?? probe.offsetWidth);
@@ -217,7 +223,16 @@ export function SidebarBrandWidthProbe({
     >
       <div className="ml-[var(--workspace-titlebar-content-left)] flex items-center gap-2">
         <NavigationHistoryControls />
-        <span className="w-12 shrink-0" />
+        <div className="flex items-center gap-1">
+          <span className="w-24 shrink-0" />
+          {pillLabel ? (
+            <div className="ml-1 flex h-7 shrink-0 items-center">
+              <Badge size="sm" variant="secondary">
+                {pillLabel}
+              </Badge>
+            </div>
+          ) : null}
+        </div>
       </div>
     </div>
   );

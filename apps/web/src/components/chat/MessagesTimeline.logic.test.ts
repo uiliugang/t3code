@@ -2,6 +2,7 @@ import { ThreadId, type WorktreeSetupSnapshot } from "@t3tools/contracts";
 import {
   CheckpointRef,
   NodeId,
+  PlanId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderTurnId,
@@ -5372,4 +5373,188 @@ it("updates cached rows whose spacing or setup handoff changed without new conte
     cached,
   );
   expect(next.result).toEqual([{ ...setup, embedded: true }, settledWorking]);
+});
+
+describe("withoutBlankInterimAssistantMessages", () => {
+  const now = DateTime.makeUnsafe("2026-11-30T10:00:00.000Z");
+  const runId = RunId.make("run-blank-fold");
+  const otherRunId = RunId.make("run-other");
+  const userEntry = (id: string): TimelineEntry => ({
+    id,
+    kind: "message",
+    createdAt: "2026-11-30T10:00:00.000Z",
+    message: {
+      id: MessageId.make(id),
+      role: "user",
+      text: "Please proceed",
+      runId: null,
+      createdAt: "2026-11-30T10:00:00.000Z",
+      updatedAt: "2026-11-30T10:00:00.000Z",
+      streaming: false,
+    },
+  });
+  const blankAssistantEntry = (id: string, entryRunId: RunId = runId): TimelineEntry => ({
+    id,
+    kind: "message",
+    createdAt: "2026-11-30T10:00:01.000Z",
+    message: {
+      id: MessageId.make(id),
+      role: "assistant",
+      text: "\n\n",
+      createdAt: "2026-11-30T10:00:01.000Z",
+      updatedAt: "2026-11-30T10:00:01.000Z",
+      streaming: false,
+      runId: entryRunId,
+    },
+    projectedItem: {
+      position: 1,
+      visibility: "local",
+      sourceThreadId: ThreadId.make("thread-1"),
+      sourceItemId: TurnItemId.make(id),
+      item: {
+        id: TurnItemId.make(id),
+        threadId: ThreadId.make("thread-1"),
+        runId: entryRunId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "completed",
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "assistant_message",
+        messageId: MessageId.make(id),
+        text: "\n\n",
+        streaming: false,
+      },
+    },
+  });
+
+  const followingCases: ReadonlyArray<{
+    readonly name: string;
+    readonly makeEntry: (entryRunId: RunId) => TimelineEntry;
+  }> = [
+    {
+      name: "proposed-plan",
+      makeEntry: (entryRunId) => ({
+        id: "plan-1",
+        kind: "proposed-plan",
+        createdAt: "2026-11-30T10:00:02.000Z",
+        proposedPlan: {
+          id: PlanId.make("plan-1"),
+          runId: entryRunId,
+          planMarkdown: "# Plan\n1. Ship",
+          status: "active",
+          createdAt: "2026-11-30T10:00:02.000Z",
+          updatedAt: "2026-11-30T10:00:02.000Z",
+        },
+      }),
+    },
+    {
+      name: "html-render",
+      makeEntry: (entryRunId) => ({
+        id: "html-1",
+        kind: "html-render",
+        createdAt: "2026-11-30T10:00:02.000Z",
+        runId: entryRunId,
+        htmlRender: {
+          attachmentId: "render-1",
+          title: "Chart",
+          height: 320,
+        },
+      }),
+    },
+    {
+      name: "mcp-app",
+      makeEntry: (entryRunId) => ({
+        id: "mcp-1",
+        kind: "mcp-app",
+        createdAt: "2026-11-30T10:00:02.000Z",
+        runId: entryRunId,
+        sourceThreadId: ThreadId.make("thread-1"),
+        itemId: TurnItemId.make("mcp-1"),
+        revision: "1",
+        mcpApp: {
+          resourceUri: "ui://app/chart",
+          attachmentId: "app-1",
+          tool: "chart",
+          server: "viz",
+        },
+      }),
+    },
+    {
+      name: "event (subagent)",
+      makeEntry: (entryRunId) => ({
+        id: "subagent-1",
+        kind: "event",
+        createdAt: "2026-11-30T10:00:02.000Z",
+        projectedItem: {
+          position: 2,
+          visibility: "local",
+          sourceThreadId: ThreadId.make("thread-1"),
+          sourceItemId: TurnItemId.make("subagent-1"),
+          item: {
+            id: TurnItemId.make("subagent-1"),
+            threadId: ThreadId.make("thread-1"),
+            runId: entryRunId,
+            nodeId: NodeId.make("node-1"),
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "completed",
+            title: "Subagent",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "subagent",
+            subagentId: NodeId.make("sub-1"),
+            origin: "app_owned",
+            driver: ProviderDriverKind.make("codex"),
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            childThreadId: ThreadId.make("child-1"),
+            prompt: "Explore",
+            result: "Done",
+          },
+        },
+      }),
+    },
+  ];
+
+  it.each(followingCases)(
+    "folds completed whitespace-only assistant messages before $name in the same run",
+    ({ makeEntry }) => {
+      const rows = deriveMessagesTimelineRows({
+        timelineEntries: [userEntry("u-1"), blankAssistantEntry("blank-1"), makeEntry(runId)],
+        isWorking: false,
+        activeTurnStartedAt: null,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      });
+      expect(rows.some((row) => row.kind === "message" && row.message.id === "blank-1")).toBe(
+        false,
+      );
+
+      // Does not fold when the following output belongs to a different run.
+      const crossRunRows = deriveMessagesTimelineRows({
+        timelineEntries: [
+          userEntry("u-1"),
+          blankAssistantEntry("blank-1", runId),
+          makeEntry(otherRunId),
+        ],
+        isWorking: false,
+        activeTurnStartedAt: null,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      });
+      expect(
+        crossRunRows.some((row) => row.kind === "message" && row.message.id === "blank-1"),
+      ).toBe(true);
+    },
+  );
 });

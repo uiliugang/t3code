@@ -1060,6 +1060,14 @@ function AdaptiveWorkspaceLayoutContent(
                 {sidebar ?? <WorkspaceThreadSidebar />}
               </RenderErrorBoundary>
             </PaneContext>
+            {/* Keep the pill under the content throughout the sidebar's clipping animation. */}
+            {floatingTabsEnabled && !workspacePage ? (
+              <FloatingWorkspaceTabs
+                paneWidth={layout.listPaneWidth}
+                onNewThread={handleStartNewTask}
+                onSelect={revealPrimarySidebar}
+              />
+            ) : null}
           </Animated.View>
         </Animated.View>
       ) : null}

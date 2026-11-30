@@ -1193,6 +1193,17 @@ const ConversationTimeline = memo(function ConversationTimeline({
       .filter(isVisiblePendingApproval)
       .map((approval) => [approval.requestId, approval]),
   );
+  const canRetryWorkspacePreparation =
+    canOperateThread && onRetryWorkspacePreparation !== undefined;
+  const worktreeSetupRetryRunId =
+    canRetryWorkspacePreparation &&
+    latestRun != null &&
+    retryableWorkspacePreparationRunIds.has(latestRun.runId) &&
+    rows.some(
+      (row) => row.kind === "worktree-setup" && !row.embedded && row.snapshot.phase === "failed",
+    )
+      ? latestRun.runId
+      : null;
   const sharedState: TimelineRowSharedState = {
     pendingApprovals: pendingApprovalsByRequestId,
     respondingRequestIds,
@@ -1247,8 +1258,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     },
     onCancelWorktreeSetup: onCancelWorktreeSetup ?? null,
     retryableWorkspacePreparationRunIds,
-    latestWorkspacePreparationRunId: latestRun?.runId ?? null,
-    onRetryWorkspacePreparation: onRetryWorkspacePreparation ?? null,
+    worktreeSetupRetryRunId,
+    onRetryWorkspacePreparation: canRetryWorkspacePreparation ? onRetryWorkspacePreparation : null,
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
@@ -1857,11 +1868,7 @@ function WorktreeSetupTimelineRow({
   row: Extract<TimelineRow, { kind: "worktree-setup" }>;
 }) {
   const ctx = use(TimelineRowCtx);
-  const retryRunId =
-    ctx.latestWorkspacePreparationRunId &&
-    ctx.retryableWorkspacePreparationRunIds.has(ctx.latestWorkspacePreparationRunId)
-      ? ctx.latestWorkspacePreparationRunId
-      : null;
+  const retryRunId = ctx.worktreeSetupRetryRunId ?? null;
   const retry = ctx.onRetryWorkspacePreparation;
   const terminalId = row.snapshot.setupScript?.terminalId ?? null;
   const openTerminal = ctx.onOpenWorktreeSetupTerminal;

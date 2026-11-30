@@ -405,14 +405,8 @@ export function WorktreeSetupCard({
             {t("Work locally")}
           </Button>
         ) : null}
-        {!embedded && snapshot.phase === "failed" ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={!onRetry}
-            onClick={onRetry ?? undefined}
-          >
+        {!embedded && snapshot.phase === "failed" && onRetry ? (
+          <Button type="button" size="xs" variant="outline" onClick={onRetry}>
             <RotateCcwIcon aria-hidden />
             {t("Retry")}
           </Button>

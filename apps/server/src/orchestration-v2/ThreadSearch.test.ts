@@ -1420,7 +1420,7 @@ it.layer(layerTest)("ThreadSearch.searchThreadsWithOlderSettledRows", (it) => {
       assert.deepEqual((yield* searchMessages([])).matches, []);
     }),
   );
-  it.effect("restricts message limits and older rows to exact Space projects", () =>
+  it.effect("restricts message limits and older rows to exact selected projects", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const search = yield* ThreadSearch.ThreadSearch;

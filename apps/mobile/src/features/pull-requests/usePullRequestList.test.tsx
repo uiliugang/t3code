@@ -2,6 +2,8 @@ import { RegistryContext } from "@effect/atom-react";
 import {
   EnvironmentId,
   ProjectId,
+  PullRequestUnavailableError,
+  SourceControlProviderKind,
   type PullRequestListInput,
   type PullRequestListResult,
 } from "@t3tools/contracts";
@@ -13,9 +15,31 @@ import { expect, it, vi } from "vite-plus/test";
 const mocks = vi.hoisted(() => ({
   failPage: false,
   failMeituanHead: false,
+  signInOnHead: false,
   signInOnPage: false,
   waitForPage: null as Promise<void> | null,
 }));
+
+vi.mock("../../state/sourceControl", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const meituanSignInState = Atom.family((_environmentId: EnvironmentId) =>
+    Atom.make<string>("idle"),
+  );
+  return {
+    sourceControlEnvironment: {
+      meituanSignInState,
+      clearMeituanRefreshFailure: (
+        registry: AtomRegistry.AtomRegistry,
+        environmentId: EnvironmentId,
+      ) => {
+        const state = meituanSignInState(environmentId);
+        if (registry.get(state) === "refresh-failed") {
+          registry.set(state, "idle");
+        }
+      },
+    },
+  };
+});
 
 vi.mock("../../connection/catalog", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -45,18 +69,22 @@ vi.mock("../../state/pull-requests", async () => {
   const list = Atom.family((key: string) => {
     const target: { environmentId: string; input: PullRequestListInput } = JSON.parse(key);
     return Atom.make(
-      Effect.suspend(() => {
+      Effect.gen(function* () {
         const response = page(target.input.cursors ? {} : { "github.com org/repo": "next" });
         if (target.environmentId === "offline")
-          return Effect.fail(
-            new PullRequestListTestError({ message: "Environment is not connected." }),
-          );
+          return yield* new PullRequestListTestError({ message: "Environment is not connected." });
         if (target.input.cursors && mocks.failPage)
-          return Effect.fail(new PullRequestListTestError({ message: "Page failed." }));
+          return yield* new PullRequestListTestError({ message: "Page failed." });
+        if (!target.input.cursors && mocks.signInOnHead && target.environmentId === "meituan")
+          return yield* new PullRequestUnavailableError({
+            reason: "cli-unauthenticated",
+            provider: SourceControlProviderKind.make("meituan"),
+            meituanSignIn: "expired",
+          });
         if (!target.input.cursors && mocks.failMeituanHead && target.environmentId === "meituan")
-          return Effect.fail(new PullRequestListTestError({ message: "Refresh failed." }));
+          return yield* new PullRequestListTestError({ message: "Refresh failed." });
         if (target.input.cursors && mocks.signInOnPage && target.environmentId === "meituan")
-          return Effect.promise(() => mocks.waitForPage ?? Promise.resolve()).pipe(
+          return yield* Effect.promise(() => mocks.waitForPage ?? Promise.resolve()).pipe(
             Effect.as({
               ...response,
               errors: [
@@ -69,7 +97,7 @@ vi.mock("../../state/pull-requests", async () => {
               ],
             }),
           );
-        return Effect.succeed(response);
+        return response;
       }),
     );
   });
@@ -91,10 +119,12 @@ vi.mock("../../state/pull-requests", async () => {
   };
 });
 
+import { sourceControlEnvironment } from "../../state/sourceControl";
 import { usePullRequestList } from "./usePullRequestList";
 
 function setup(ids: readonly string[]) {
   mocks.failPage = false;
+  mocks.signInOnHead = false;
   mocks.signInOnPage = false;
   mocks.failMeituanHead = false;
   mocks.waitForPage = null;
@@ -121,6 +151,7 @@ function setup(ids: readonly string[]) {
     );
   });
   return {
+    registry,
     get latest() {
       return latest;
     },
@@ -202,4 +233,29 @@ it("discards an expired continuation that returns after the environment has relo
   await act(async () => pending.resolve());
   expect([...probe.latest.meituanSignIns]).toEqual([]);
   expect(probe.latest.hasMore).toBe(true);
+});
+
+it("retains the first-page Meituan sign-in issue on transient refresh failure and resets refresh-failed on external recovery", async () => {
+  const environmentId = EnvironmentId.make("meituan");
+  using probe = setup([environmentId]);
+  mocks.signInOnHead = true;
+  await act(async () => probe.latest.onRefresh());
+  expect([...probe.latest.meituanSignIns]).toEqual([[environmentId, "expired"]]);
+
+  // Simulate post-sign-in reload encountering a transient non-sign-in failure (e.g. 502).
+  mocks.signInOnHead = false;
+  mocks.failMeituanHead = true;
+  await act(async () => {
+    expect(await probe.latest.reloadAfterMeituanSignIn(environmentId)).toBe(false);
+  });
+  probe.registry.set(sourceControlEnvironment.meituanSignInState(environmentId), "refresh-failed");
+  expect([...probe.latest.meituanSignIns]).toEqual([[environmentId, "expired"]]);
+
+  // External refresh succeeds cleanly -> notice clears and refresh-failed resets to idle.
+  mocks.failMeituanHead = false;
+  await act(async () => probe.latest.onRefresh());
+  expect([...probe.latest.meituanSignIns]).toEqual([]);
+  expect(probe.registry.get(sourceControlEnvironment.meituanSignInState(environmentId))).toBe(
+    "idle",
+  );
 });

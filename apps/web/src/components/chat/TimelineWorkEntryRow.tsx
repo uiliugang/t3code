@@ -297,7 +297,12 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const gt = useGT();
   const m = useMessages();
   const { threadRef, onImageExpand, timestampFormat } = ctx;
-  const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation } = ctx;
+  const {
+    canOperateThread,
+    retryableWorkspacePreparationRunIds,
+    worktreeSetupRetryRunId,
+    onRetryWorkspacePreparation,
+  } = ctx;
   const threadTarget = useThreadReadTarget(workEntry, ctx.activeThreadEnvironmentId);
   const createdThread =
     workEntry.projectedItem?.item.type === "thread_created"
@@ -362,7 +367,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         : gt("Usage limit reached.")
       : workEntry.label;
     const retryRunId =
+      canOperateThread &&
       failureItem.runId !== null &&
+      failureItem.runId !== worktreeSetupRetryRunId &&
       retryableWorkspacePreparationRunIds.has(failureItem.runId) &&
       failureItem.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE
         ? failureItem.runId

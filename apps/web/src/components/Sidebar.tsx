@@ -3435,6 +3435,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   </ComboboxPopup>
                 </Combobox>
               }
+              activeProjectScopeLabel={scopedProjectGroups.length > 0 ? scopedProjectNames : null}
+              onClearProjectScope={
+                scopedProjectGroups.length > 0 ? () => setProjectScopeKeys([]) : undefined
+              }
               onNewThread={handleNewThreadClick}
               newThreadDisabled={projects.length === 0}
               newThreadShortcutLabel={newThreadShortcutLabel}

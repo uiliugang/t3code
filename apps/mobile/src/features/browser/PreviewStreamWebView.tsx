@@ -372,14 +372,18 @@ function PreviewStreamDocumentView({
           accessibilityElementsHidden={control?.controller === "you"}
           importantForAccessibility={control?.controller === "you" ? "no-hide-descendants" : "auto"}
         >
-          <AppText className="text-xs text-foreground-muted">
+          <AppText
+            numberOfLines={1}
+            ellipsizeMode="tail"
+            className="flex-1 text-xs text-foreground-muted"
+          >
             {previewStreamControlLabel(control, messages)}
           </AppText>
           {control?.canOperate ? (
             <Button
               label={gt("Take control")}
               tone="secondary"
-              disabled={control.controller === "another-viewer"}
+              disabled={control.controller === "another-viewer" || control.controller === "you"}
               onPress={() => command({ type: "takeControl" })}
             />
           ) : null}
