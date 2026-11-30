@@ -22,6 +22,7 @@ import * as Deferred from "effect/Deferred";
 import * as Exit from "effect/Exit";
 import * as ServerBrowser from "../preview/ServerBrowser.ts";
 import * as Fiber from "effect/Fiber";
+import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -146,6 +147,7 @@ const make = Effect.gen(function* () {
   const handledMessages = new Set<string>();
   let anonymousMessageSequence = 0;
   let watchFiber: Fiber.Fiber<void, never> | undefined;
+  const delayedMcmApprovals = yield* FiberMap.make<string>();
 
   const publishStatus = (status: DaxiangApprovalStatus, error: string | null = null) =>
     SubscriptionRef.update(state, (current) => ({ ...current, status, error }));
@@ -442,9 +444,40 @@ const make = Effect.gen(function* () {
       if (event.sessionType === "groupchat" && !saved.daxiang.approvalMonitor.includeGroupChats) {
         return;
       }
-      const outcome = yield* handleTarget(saved, target, event, messageKey);
-      if (shouldHandleMessageOutcome(outcome)) {
-        boundedAdd(handledMessages, targetMessageKey, 5000);
+      const monitor = saved.daxiang.approvalMonitor;
+      if (
+        (target.kind === "mcm-plan" || target.kind === "mcm-event") &&
+        isProductionMcmTarget(target) &&
+        monitor.autoApproveMcm &&
+        monitor.mcmApprovalDelaySeconds > 0
+      ) {
+        yield* FiberMap.run(
+          delayedMcmApprovals,
+          target.key,
+          Effect.gen(function* () {
+            yield* Effect.sleep(monitor.mcmApprovalDelaySeconds * 1000);
+            const current = yield* settings.getSettings;
+            if (
+              !isMeituanServiceEnabled(current, "daxiang") ||
+              !current.daxiang.approvalMonitor.enabled ||
+              !current.daxiang.approvalMonitor.autoApproveMcm ||
+              (event.sessionType === "groupchat" &&
+                !current.daxiang.approvalMonitor.includeGroupChats)
+            ) {
+              return;
+            }
+            const outcome = yield* handleTarget(current, target, event, messageKey);
+            if (shouldHandleMessageOutcome(outcome)) {
+              boundedAdd(handledMessages, targetMessageKey, 5000);
+            }
+          }).pipe(Effect.ignoreCause({ log: true })),
+          { onlyIfMissing: true },
+        );
+      } else {
+        const outcome = yield* handleTarget(saved, target, event, messageKey);
+        if (shouldHandleMessageOutcome(outcome)) {
+          boundedAdd(handledMessages, targetMessageKey, 5000);
+        }
       }
     }
   });
@@ -722,14 +755,17 @@ const make = Effect.gen(function* () {
     function* () {
       const changes = settings.subscribeChanges.pipe(
         Effect.map((updates) =>
-          Stream.fromEffect(
-            settings.getSettings.pipe(
-              Effect.map(approvalWatchSettingsKey),
-              Effect.orElseSucceed(() => null),
+          Stream.fromEffect(settings.getSettings.pipe(Effect.orElseSucceed(() => null))).pipe(
+            Stream.concat(updates),
+            Stream.tap((saved) =>
+              saved &&
+              (!isMeituanServiceEnabled(saved, "daxiang") ||
+                !saved.daxiang.approvalMonitor.enabled ||
+                !saved.daxiang.approvalMonitor.autoApproveMcm)
+                ? FiberMap.clear(delayedMcmApprovals)
+                : Effect.void,
             ),
-          ).pipe(
-            Stream.map((key) => key ?? "initial-reconcile"),
-            Stream.concat(updates.pipe(Stream.map(approvalWatchSettingsKey))),
+            Stream.map((saved) => (saved ? approvalWatchSettingsKey(saved) : "initial-reconcile")),
           ),
         ),
       );
