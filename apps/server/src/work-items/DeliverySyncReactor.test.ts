@@ -11,7 +11,10 @@ import {
   DEFAULT_SERVER_SETTINGS,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Schema from "effect/Schema";
 import { TestClock } from "effect/testing";
@@ -191,6 +194,7 @@ function setup(
   return {
     layer: DeliverySync.layer.pipe(Layer.provide(deps), Layer.provideMerge(Sqlite.layerMemory)),
     item: () => item,
+    detail: () => detail,
     closed: () => closed,
     reads: () => reads,
     edit: () =>
@@ -214,6 +218,171 @@ function setup(
     },
   };
 }
+
+function backlog(read: (id: string) => Effect.Effect<void, RequirementIssueError>) {
+  const base = setup("github");
+  const items = new Map<WorkItemId, WorkItem>();
+  const deps = Layer.unwrap(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      return Layer.mergeAll(
+        Layer.mock(Settings.ServerSettingsService)({
+          getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+        }),
+        Layer.mock(Threads.ThreadManagementService)({
+          getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+        }),
+        Layer.mock(Mcm.McmReleaseService)({}),
+        Layer.mock(Issues.IssueService)({
+          read: ({ id }) => read(id).pipe(Effect.as(base.detail())),
+        }),
+        Layer.mock(WorkItems.WorkItemService)({
+          get: (id) => Effect.sync(() => items.get(id)!),
+          recordDelivery: (id, version, delivery) =>
+            Effect.gen(function* () {
+              const current = items.get(id)!;
+              if (current.version !== version)
+                return yield* new WorkItemError({ code: "conflict", message: "Changed" });
+              const updated = { ...current, version: version + 1, delivery };
+              const json = yield* encodeItemJson(updated);
+              yield* sql`UPDATE work_items SET item_json = ${json} WHERE id = ${id}`;
+              items.set(id, updated);
+              return updated;
+            }).pipe(Effect.orDie),
+        }),
+      );
+    }),
+  );
+  return {
+    layer: DeliverySync.layer.pipe(Layer.provide(deps), Layer.provideMerge(Sqlite.layerMemory)),
+    seed: Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      for (let index = 1; index <= 5; index++) {
+        const id = WorkItemId.make(String(index));
+        const item = {
+          ...base.item(),
+          id,
+          delivery: {
+            ...base.item().delivery!,
+            issue: {
+              ...base.item().delivery!.issue,
+              id,
+              url: `https://github.com/acme/app/issues/${id}`,
+            },
+          },
+        };
+        items.set(id, item);
+        const json = yield* encodeItemJson(item);
+        yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
+      }
+    }),
+  };
+}
+
+it.effect("yields between delivery batches without interrupting them, then resumes fairly", () =>
+  Effect.gen(function* () {
+    const started = yield* Queue.unbounded<string>();
+    const release = yield* Deferred.make<void>();
+    const reads: string[] = [];
+    const test = backlog((id) =>
+      Effect.gen(function* () {
+        reads.push(id);
+        yield* Queue.offer(started, id);
+        if (id === "1" || id === "2") yield* Deferred.await(release);
+        if (id === "1")
+          return yield* new RequirementIssueError({ operation: "read", reason: "unavailable" });
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      yield* sync.drain();
+      yield* TestClock.adjust("0 seconds");
+      yield* test.seed;
+      const drain = yield* sync.drain().pipe(Effect.forkChild);
+      expect(yield* Queue.take(started)).toBe("1");
+      expect(yield* Queue.take(started)).toBe("2");
+      yield* TestClock.adjust("31 seconds");
+      expect(reads).toEqual(["1", "2"]);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(drain);
+      expect(reads).toEqual(["1", "2"]);
+
+      yield* sync.drain();
+      expect(reads).toEqual(["1", "2", "3", "4", "5", "2"]);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM work_items WHERE id = '2'`;
+      yield* sync.drain();
+      expect(reads.slice(6)).toEqual(["3", "4", "5"]);
+    }).pipe(Effect.provide(test.layer));
+  }).pipe(Effect.scoped),
+);
+
+it.effect("allows manual delivery refresh before the rest of a slow backlog", () =>
+  Effect.gen(function* () {
+    const started = yield* Queue.unbounded<string>();
+    const release = yield* Deferred.make<void>();
+    const reads: string[] = [];
+    const test = backlog((id) =>
+      Effect.gen(function* () {
+        reads.push(id);
+        yield* Queue.offer(started, id);
+        if (id === "1" || id === "2") yield* Deferred.await(release);
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      yield* sync.drain();
+      yield* TestClock.adjust("0 seconds");
+      yield* test.seed;
+      const drain = yield* sync.drain().pipe(Effect.forkChild);
+      yield* Queue.take(started);
+      yield* Queue.take(started);
+      const manual = yield* sync.refresh(WorkItemId.make("5")).pipe(Effect.forkChild);
+      yield* TestClock.adjust("1 second");
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(manual);
+      yield* Fiber.join(drain);
+      expect(reads.slice(0, 3)).toEqual(["1", "2", "5"]);
+    }).pipe(Effect.provide(test.layer));
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps backoff for failures beyond a drain's time budget", () =>
+  Effect.gen(function* () {
+    const started = yield* Queue.unbounded<string>();
+    const release = yield* Deferred.make<void>();
+    const reads: string[] = [];
+    let hold = false;
+    const test = backlog((id) =>
+      Effect.gen(function* () {
+        reads.push(id);
+        if (hold && (id === "1" || id === "2")) {
+          yield* Queue.offer(started, id);
+          yield* Deferred.await(release);
+        }
+        if (id === "5")
+          return yield* new RequirementIssueError({ operation: "read", reason: "unavailable" });
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      yield* sync.drain();
+      yield* TestClock.adjust("0 seconds");
+      yield* test.seed;
+      yield* sync.drain();
+      expect(reads).toEqual(["1", "2", "3", "4", "5"]);
+      hold = true;
+      const drain = yield* sync.drain().pipe(Effect.forkChild);
+      yield* Queue.take(started);
+      yield* Queue.take(started);
+      yield* TestClock.adjust("31 seconds");
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(drain);
+      yield* sync.drain();
+      expect(reads.filter((id) => id === "5")).toHaveLength(1);
+    }).pipe(Effect.provide(test.layer));
+  }).pipe(Effect.scoped),
+);
 
 it.effect("does not complete an empty scope, including after repeated synchronization", () => {
   const test = setup("github");

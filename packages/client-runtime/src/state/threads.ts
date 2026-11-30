@@ -314,6 +314,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         sequence: initialSequence,
       };
   const state = yield* SubscriptionRef.make(initialState);
+  let authoritativelyDeleted = initialState.status === "deleted";
   const canLoadHistory = Option.isSome(httpClient) && Option.isSome(historyController);
   const acceptsBoundedSocketSnapshots = yield* Ref.make(canLoadHistory);
   const lastSequence = yield* SubscriptionRef.make(initialSequence);
@@ -347,7 +348,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         committed.persisted &&
         matchesThreadSnapshot(committed, Option.getOrNull(current.data), sequence, current.history),
     };
-    if (resumeCache?.owner === owner) resumeCache.snapshot = committed;
+    if (resumeCache?.owner === owner)
+      resumeCache.snapshot =
+        current.status === "deleted" && !authoritativelyDeleted ? undefined : committed;
   });
   const persistence = yield* Queue.sliding<OrchestrationV2ThreadDetailSnapshot>(1);
   let queuedSnapshot = Option.getOrUndefined(cached);
@@ -605,17 +608,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       current: EnvironmentThreadState,
       item: EventItem,
     ): readonly [EventApplyResult, EnvironmentThreadState] => {
+      if (item.event.type === "thread.deleted") {
+        return [{ _tag: "delete" }, current];
+      }
       if (current.status === "deleted") {
         return [{ _tag: "noop" }, current];
       }
       if (Option.isNone(current.data)) {
-        return [
-          item.event.type === "thread.deleted" ? { _tag: "delete" } : { _tag: "noop" },
-          current,
-        ];
-      }
-      if (item.event.type === "thread.deleted") {
-        return [{ _tag: "delete" }, current];
+        return [{ _tag: "noop" }, current];
       }
 
       // Incomplete progressive windows only (hasMore or open cursor). Do not
@@ -667,6 +667,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     );
 
     if (result._tag === "delete") {
+      authoritativelyDeleted = true;
       yield* setDeleted();
       return;
     }
@@ -1090,11 +1091,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   );
   const markSynchronizing = Effect.gen(function* () {
     if (yield* Ref.get(resumingLive)) return;
-    yield* SubscriptionRef.update(state, (current) =>
-      current.status === "deleted"
-        ? current
-        : { ...current, status: "synchronizing" as const, error: Option.none() },
-    );
+    yield* SubscriptionRef.update(state, (current) => ({
+      ...current,
+      status: current.status === "deleted" ? current.status : ("synchronizing" as const),
+      error: Option.none(),
+    }));
   });
 
   yield* markSynchronizing;
@@ -1119,7 +1120,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         yield* startAttempt;
         let current = yield* SubscriptionRef.get(state);
         // A delete event already cleared this thread. Park without opening the socket.
-        if (current.status === "deleted" && httpMisses === 0) {
+        if (authoritativelyDeleted) {
           return yield* Effect.never;
         }
         if (httpSession !== session) {
@@ -1197,8 +1198,6 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             }
             case "missing": {
               if (current.status !== "deleted") yield* setDeleted();
-              // A 404 also means "not created yet". Only a delete event may outlive this mount.
-              if (resumeCache?.owner === owner) resumeCache.snapshot = undefined;
               httpMisses += 1;
               if (httpMisses >= maxHttpMisses) return yield* Effect.never;
               yield* Effect.sleep(

@@ -882,6 +882,68 @@ describe("EnvironmentThreads", () => {
     }),
   );
 
+  it.effect(
+    "recovers after exhausted misses and a transient failure on the replacement session",
+    () =>
+      Effect.gen(function* () {
+        const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
+          snapshot: undefined,
+          owner: undefined,
+        };
+        const harness = yield* makeHarness({
+          resumeCache,
+          httpSnapshots: [
+            { _tag: "missing" },
+            { _tag: "missing" },
+            { _tag: "missing" },
+            { _tag: "unavailable" },
+            {
+              _tag: "present",
+              snapshot: { snapshotSequence: CACHED_SNAPSHOT_SEQUENCE, projection: BASE_PROJECTION },
+            },
+          ],
+        });
+        yield* awaitThreadState(harness.observed, (value) => value.status === "deleted");
+        yield* TestClock.adjust("2 minutes");
+        yield* harness.replaceSession;
+        yield* awaitSubscriptionCount(harness, 1);
+        yield* Queue.offer(harness.inputs, new Error("Socket closed"));
+        yield* awaitThreadState(harness.observed, (value) => Option.isSome(value.error));
+        expect(resumeCache.snapshot).toBeUndefined();
+        yield* TestClock.adjust("250 millis");
+
+        expect(yield* Ref.get(harness.loaderCalls)).toBe(5);
+        const state = yield* awaitThreadState(harness.observed, (value) => value.status === "live");
+        expect(Option.getOrThrow(state.data)).toEqual(BASE_PROJECTION);
+        expect(resumeCache.snapshot?.state.status).not.toBe("deleted");
+      }),
+  );
+
+  it.effect.each([false, true])(
+    "retains a real deletion after an HTTP miss and socket recovery (snapshot: %s)",
+    (withSnapshot) =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          httpSnapshots: [{ _tag: "missing" }, { _tag: "unavailable" }],
+        });
+        yield* awaitThreadState(harness.observed, (value) => value.status === "deleted");
+        yield* TestClock.adjust("250 millis");
+        yield* awaitSubscriptionCount(harness, 1);
+        if (withSnapshot) {
+          yield* Queue.offer(harness.inputs, snapshot(BASE_PROJECTION));
+          yield* awaitThreadState(harness.observed, (value) => value.status === "live");
+        }
+        yield* Queue.offer(harness.inputs, deleted());
+        yield* Queue.offer(harness.inputs, new Error("Socket closed"));
+        yield* awaitThreadState(harness.observed, (value) => Option.isSome(value.error));
+        yield* harness.replaceSession;
+        yield* TestClock.adjust("1 second");
+
+        expect(yield* Ref.get(harness.loaderCalls)).toBe(2);
+        expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(1);
+      }),
+  );
+
   it.effect.each([
     // The HTTP retry decides, so a missing thread never flashes an error.
     {

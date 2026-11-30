@@ -36,7 +36,6 @@ export class DeliverySyncReactor extends Context.Service<
 
 const encodeCommand = Schema.encodeSync(Schema.fromJsonString(WorkItemCommandInput));
 const decodeCommand = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkItemCommandInput));
-const decodeItem = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkItem));
 const encodeScope = Schema.encodeEffect(Schema.fromJsonString(DeliveryScope));
 const isWorkItemError = Schema.is(WorkItemError);
 const sameDelivery = Schema.toEquivalence(WorkItemDelivery);
@@ -63,6 +62,7 @@ export const layer = Layer.effect(
     const sql = yield* SqlClient.SqlClient;
     const settings = yield* Settings.ServerSettingsService;
     const serial = yield* Semaphore.make(1);
+    const drainSerial = yield* Semaphore.make(1);
 
     const refresh = Effect.fn("DeliverySyncReactor.refresh")(function* (initial: WorkItem) {
       let item = initial;
@@ -245,67 +245,85 @@ export const layer = Layer.effect(
 
     const SYNC_FAILURE_BASE_BACKOFF_MS = 60_000;
     const SYNC_FAILURE_MAX_BACKOFF_MS = 15 * 60_000;
-    let failureBackoffByItemId = new Map<
+    const failureBackoffByItemId = new Map<
       WorkItemId,
       { readonly attempts: number; readonly nextAttemptAtMs: number; readonly version: number }
     >();
+    let lastDrainedId: WorkItemId | undefined;
 
     const drain = Effect.fn("DeliverySyncReactor.drain")(function* () {
-      yield* serial
+      yield* drainSerial
         .withPermits(1)(
           Effect.gen(function* () {
-            const nowMs = yield* Clock.currentTimeMillis;
+            const deadline = (yield* Clock.currentTimeMillis) + 30_000;
             const rows = yield* sql<{
-              item_json: string;
-            }>`SELECT item_json FROM work_items WHERE json_extract(item_json, '$.delivery') IS NOT NULL AND json_extract(item_json, '$.archived') = 0`;
-            const previousFailures = failureBackoffByItemId;
-            failureBackoffByItemId = new Map();
-            yield* Effect.forEach(
-              rows,
-              (row) =>
-                Effect.gen(function* () {
-                  const item = yield* decodeItem(row.item_json);
-                  const backoff = previousFailures.get(item.id);
-                  if (
-                    backoff !== undefined &&
-                    backoff.version === item.version &&
-                    nowMs < backoff.nextAttemptAtMs
-                  ) {
-                    failureBackoffByItemId.set(item.id, backoff);
-                    return;
-                  }
-                  yield* refresh(item).pipe(
-                    Effect.catch((cause) =>
-                      Effect.gen(function* () {
-                        yield* Effect.logWarning("delivery.sync-failed", { id: item.id, cause });
-                        const syncError = syncErrorMessage(cause);
-                        let current = yield* items.get(WorkItemId.make(item.id));
-                        if (
-                          current.delivery !== undefined &&
-                          current.delivery.syncError !== syncError
-                        ) {
-                          current = yield* items.recordDelivery(current.id, current.version, {
-                            ...current.delivery,
-                            syncError,
-                          });
-                        }
-                        const attempts =
-                          backoff?.version === item.version ? backoff.attempts + 1 : 1;
-                        const delayMs = Math.min(
-                          SYNC_FAILURE_MAX_BACKOFF_MS,
-                          SYNC_FAILURE_BASE_BACKOFF_MS * Math.pow(2, attempts - 1),
-                        );
-                        failureBackoffByItemId.set(item.id, {
-                          attempts,
-                          nextAttemptAtMs: (yield* Clock.currentTimeMillis) + delayMs,
-                          version: current.version,
-                        });
-                      }),
-                    ),
-                  );
-                }).pipe(Effect.ignoreCause({ log: true })),
-              { concurrency: 2 },
+              id: WorkItemId;
+            }>`SELECT id FROM work_items WHERE json_extract(item_json, '$.delivery') IS NOT NULL AND json_extract(item_json, '$.archived') = 0 ORDER BY id`;
+            const activeIds = new Set(rows.map((row) => row.id));
+            for (const id of failureBackoffByItemId.keys()) {
+              if (!activeIds.has(id)) failureBackoffByItemId.delete(id);
+            }
+            const start = rows.findIndex(
+              (row) => lastDrainedId === undefined || row.id > lastDrainedId,
             );
+            const ordered = start < 0 ? rows : [...rows.slice(start), ...rows.slice(0, start)];
+            for (let offset = 0; offset < ordered.length; offset += 2) {
+              if ((yield* Clock.currentTimeMillis) >= deadline) break;
+              const batch = ordered.slice(offset, offset + 2);
+              // Release the manual-refresh lock between batches; never interrupt external writes.
+              yield* serial.withPermits(1)(
+                Effect.forEach(
+                  batch,
+                  ({ id }) =>
+                    Effect.gen(function* () {
+                      const item = yield* items.get(id);
+                      const backoff = failureBackoffByItemId.get(item.id);
+                      if (
+                        backoff !== undefined &&
+                        backoff.version === item.version &&
+                        (yield* Clock.currentTimeMillis) < backoff.nextAttemptAtMs
+                      ) {
+                        return;
+                      }
+                      failureBackoffByItemId.delete(item.id);
+                      yield* refresh(item).pipe(
+                        Effect.catch((cause) =>
+                          Effect.gen(function* () {
+                            yield* Effect.logWarning("delivery.sync-failed", {
+                              id: item.id,
+                              cause,
+                            });
+                            const syncError = syncErrorMessage(cause);
+                            let current = yield* items.get(WorkItemId.make(item.id));
+                            if (
+                              current.delivery !== undefined &&
+                              current.delivery.syncError !== syncError
+                            ) {
+                              current = yield* items.recordDelivery(current.id, current.version, {
+                                ...current.delivery,
+                                syncError,
+                              });
+                            }
+                            const attempts =
+                              backoff?.version === item.version ? backoff.attempts + 1 : 1;
+                            const delayMs = Math.min(
+                              SYNC_FAILURE_MAX_BACKOFF_MS,
+                              SYNC_FAILURE_BASE_BACKOFF_MS * Math.pow(2, attempts - 1),
+                            );
+                            failureBackoffByItemId.set(item.id, {
+                              attempts,
+                              nextAttemptAtMs: (yield* Clock.currentTimeMillis) + delayMs,
+                              version: current.version,
+                            });
+                          }),
+                        ),
+                      );
+                    }).pipe(Effect.ignoreCause({ log: true })),
+                  { concurrency: 2 },
+                ),
+              );
+              lastDrainedId = batch.at(-1)?.id;
+            }
           }),
         )
         .pipe(Effect.ignoreCause({ log: true }));
