@@ -24,6 +24,7 @@ export interface HandoffPackage {
   readonly snapshot: string;
   /** The remote commit the bundle builds on, for a peer to fetch when it lacks it. */
   readonly baseRemoteUrl: string | null;
+  readonly projectSubpath: string;
 }
 
 /** `cwd` has no commit to hand off. */
@@ -127,9 +128,14 @@ export class HandoffGit extends Context.Service<
       readonly branch: string | null;
       readonly tip: string;
       readonly snapshot: string;
+      readonly projectSubpath?: string;
     }) => Effect.Effect<
       /** `undo` takes the checkout and the branch change back out, for a caller that fails later. */
-      { readonly branch: string | null; readonly undo: Effect.Effect<void> },
+      {
+        readonly branch: string | null;
+        readonly projectPath: string;
+        readonly undo: Effect.Effect<void>;
+      },
       HandoffGitError
     >;
   }
@@ -197,6 +203,11 @@ const make = Effect.gen(function* () {
   const ok = (cwd: string, args: ReadonlyArray<string>) =>
     git(cwd, args, { allowNonZeroExit: true }).pipe(Effect.map((result) => result.exitCode === 0));
 
+  const projectSubpath = (cwd: string) =>
+    git(cwd, ["rev-parse", "--show-prefix"]).pipe(
+      Effect.map(({ stdout }) => stdout.replace(/\/\r?\n$/, "").replace(/\r?\n$/, "")),
+    );
+
   const requirePortableTree = Effect.fn("HandoffGit.requirePortableTree")(function* (
     cwd: string,
     tree: string,
@@ -250,6 +261,7 @@ const make = Effect.gen(function* () {
     if (!(yield* ok(input.cwd, ["rev-parse", "--verify", "HEAD"]))) {
       return yield* new HandoffNotARepositoryError({ cwd: input.cwd });
     }
+    const subpath = yield* projectSubpath(input.cwd);
     const tip = yield* out(input.cwd, ["rev-parse", "HEAD"]);
     yield* requirePortableTree(input.cwd, tip);
     const branchName = yield* git(input.cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"], {
@@ -317,6 +329,7 @@ const make = Effect.gen(function* () {
       tip,
       snapshot,
       baseRemoteUrl: remote.exitCode === 0 ? remote.stdout.trim() : null,
+      projectSubpath: subpath,
     };
   });
 
@@ -331,6 +344,13 @@ const make = Effect.gen(function* () {
       Effect.forEach(undo.toReversed(), (step) => step, { discard: true }),
     );
     return yield* Effect.gen(function* () {
+      const subpath = yield* projectSubpath(input.repoRoot);
+      if (subpath !== (input.projectSubpath ?? "")) {
+        return yield* new HandoffGitStepError({
+          step: "worktree",
+          detail: "Choose a destination project at the same path within its repository.",
+        });
+      }
       // The bundle builds on commits the remote has; fetch them if missing.
       if (!(yield* ok(input.repoRoot, ["bundle", "verify", input.bundlePath]))) {
         yield* git(input.repoRoot, ["fetch", "--quiet", "origin"], { allowNonZeroExit: true });
@@ -434,8 +454,26 @@ const make = Effect.gen(function* () {
       ]);
       // By path, so the index is reset without writing the branch someone may have moved since.
       yield* git(input.worktreePath, [...NO_HOOKS, "reset", "--quiet", input.tip, "--", "."]);
+      const projectPath = path.join(input.worktreePath, subpath);
+      if (subpath !== "") {
+        const [checkout, project] = yield* Effect.all([
+          fileSystem.realPath(input.worktreePath),
+          fileSystem.realPath(projectPath),
+        ]).pipe(Effect.orElseSucceed(() => [null, null] as const));
+        const info = yield* fileSystem.stat(projectPath).pipe(Effect.orElseSucceed(() => null));
+        if (
+          checkout === null ||
+          project !== path.join(checkout, subpath) ||
+          info?.type !== "Directory"
+        ) {
+          return yield* new HandoffGitStepError({
+            step: "worktree",
+            detail: "The handed-off checkout no longer contains the project directory.",
+          });
+        }
+      }
       yield* git(input.repoRoot, ["update-ref", "-d", fetched]).pipe(Effect.ignore);
-      return { branch, undo: rollback };
+      return { branch, projectPath, undo: rollback };
       // An interrupted apply is taken back like a failed one.
     }).pipe(
       Effect.onError(() => rollback),

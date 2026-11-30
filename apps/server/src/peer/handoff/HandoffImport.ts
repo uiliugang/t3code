@@ -1,5 +1,12 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadImportInput,
+  type Project,
+  WorkspaceRevisionId,
+  WorkspaceRootId,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -15,6 +22,7 @@ import * as ServerConfig from "../../config.ts";
 import type * as ThreadImportService from "../../orchestration-v2/ThreadImportService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { resolveWorktreesDirectory } from "../../worktreesDirectory.ts";
+import * as WorkspaceRepositoryResolver from "../../workspace/WorkspaceRepositoryResolver.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 
 /**
@@ -26,14 +34,9 @@ export class HandoffImport extends Context.Service<
   HandoffImport,
   {
     readonly applyBundle: (input: {
-      readonly repoRoot: string;
+      readonly project: Project;
       readonly handoffId: string;
-      readonly bundle: {
-        readonly attachmentId: string;
-        readonly branch: string | null;
-        readonly tip: string;
-        readonly snapshot: string;
-      };
+      readonly bundle: NonNullable<OrchestratorMcpThreadImportInput["bundle"]>;
     }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
   }
 >()("t3/peer/handoff/HandoffImport") {}
@@ -44,6 +47,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const fileSystem = yield* FileSystem.FileSystem;
   const git = yield* HandoffGit.HandoffGit;
+  const resolver = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver;
 
   const applyBundle: HandoffImport["Service"]["applyBundle"] = Effect.fn(
     "HandoffImport.applyBundle",
@@ -81,8 +85,9 @@ const make = Effect.gen(function* () {
           "This environment's worktree location is not usable. Fix it in Settings → Storage.",
       });
     }
+    const repoRoot = input.project.workspaceRoot;
     const name = (input.bundle.branch ?? `handoff-${input.handoffId}`).replace(/\//g, "-");
-    const preferred = path.join(parent, path.basename(input.repoRoot), name);
+    const preferred = path.join(parent, path.basename(repoRoot), name);
     // An earlier move of the same branch may still have its checkout there.
     const worktreePath = (yield* fileSystem
       .exists(preferred)
@@ -91,13 +96,16 @@ const make = Effect.gen(function* () {
       : preferred;
     const applied = yield* git
       .apply({
-        repoRoot: input.repoRoot,
+        repoRoot,
         worktreePath,
         handoffId: input.handoffId,
         bundlePath,
         branch: input.bundle.branch,
         tip: input.bundle.tip,
         snapshot: input.bundle.snapshot,
+        ...(input.bundle.projectSubpath === undefined
+          ? {}
+          : { projectSubpath: input.bundle.projectSubpath }),
       })
       .pipe(
         Effect.mapError(
@@ -116,11 +124,56 @@ const make = Effect.gen(function* () {
           ),
         ),
       );
-    return {
-      worktreePath,
+    const result: ThreadImportService.ImportedWorkspace = {
+      worktreePath: applied.projectPath,
       branch: applied.branch,
       undo: applied.undo,
-    } satisfies ThreadImportService.ImportedWorkspace;
+    };
+    if (applied.projectPath === worktreePath) return result;
+    return yield* Effect.gen(function* () {
+      const config = input.project.workspaceConfig;
+      const rootId = config?.primaryRootId ?? WorkspaceRootId.make(input.project.id);
+      const root = config?.roots.find((candidate) => candidate.id === rootId);
+      const resolved = yield* resolver.resolve({
+        primaryRootId: rootId,
+        roots: [
+          {
+            id: rootId,
+            alias: root?.alias ?? "main",
+            description: root?.description ?? "",
+            accessIntent: root?.accessIntent ?? "write",
+            defaultSelected: true,
+            sourcePath: applied.projectPath,
+          },
+        ],
+      });
+      return {
+        ...result,
+        workspace: {
+          id: WorkspaceRevisionId.make(`handoff:${input.handoffId}`),
+          projectId: input.project.id,
+          sourceProjectVersion: config?.version ?? 0,
+          previousRevisionId: null,
+          primaryRootId: rootId,
+          mode: "isolated" as const,
+          resources: resolved.resources.map((resource) => ({
+            ...resource,
+            ownership: "managed" as const,
+          })),
+          bindings: resolved.bindings.map((binding) => ({
+            ...binding,
+            sourcePathAtBind: repoRoot,
+            launchBranch: applied.branch,
+          })),
+          createdAt: DateTime.formatIso(yield* DateTime.now),
+        },
+      } satisfies ThreadImportService.ImportedWorkspace;
+    }).pipe(
+      Effect.onError(() => applied.undo),
+      Effect.mapError(
+        (error) => new OrchestratorMcpFailure({ code: "invalid_request", message: error.message }),
+      ),
+    );
   });
 
   return HandoffImport.of({ applyBundle });

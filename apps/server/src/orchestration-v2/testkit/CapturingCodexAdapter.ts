@@ -24,6 +24,7 @@ export interface CapturedTurn {
   readonly threadId: ThreadId;
   readonly providerThreadId: ProviderThreadId;
   readonly text: string;
+  readonly cwd: string | null;
 }
 
 const driver = ProviderDriverKind.make("codex");
@@ -179,6 +180,7 @@ export const makeCapturingCodexAdapter = (
                   threadId: turnInput.threadId,
                   providerThreadId: turnInput.providerThread.id,
                   text: turnInput.message.text,
+                  cwd: turnInput.runtimePolicy.cwd,
                 },
               ]);
               if (options.holdTurn !== undefined) {

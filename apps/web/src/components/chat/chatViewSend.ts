@@ -55,7 +55,10 @@ import {
 } from "../ChatView.logic";
 import { readPreparedConnection } from "../../state/session";
 import { recallComposerMessage } from "./composerPromptHistory";
-import { formatInlineContextReference } from "../../lib/composerContextReferences";
+import {
+  collectInlineContextIds,
+  formatInlineContextReference,
+} from "../../lib/composerContextReferences";
 
 // Kept per route so a send in flight, and the multiple-model selections, survive
 // ChatView remounting while the user navigates.
@@ -291,10 +294,29 @@ export async function rewindToMessage(input: {
     const images: ComposerImageAttachment[] = [];
     const restoredFiles: ComposerFileAttachment[] = [];
     const recall = recalledRewinds.get(rewindKey);
+    const presentContextIds = new Set(collectInlineContextIds(currentDraft?.prompt ?? ""));
+    const originalContextIds = new Set(collectInlineContextIds(message.text));
+    const referencedAttachments = new Set(
+      (message.context?.records ?? []).flatMap((record) =>
+        (record.kind === "image" || record.kind === "file") &&
+        "attachmentId" in record &&
+        originalContextIds.has(record.contextId)
+          ? [record.attachmentId]
+          : [],
+      ),
+    );
     files.forEach((file, index) => {
       const original = message.attachments?.[index];
+      const reservedId = original && recall?.attachmentIds.get(original.id);
+      if (
+        original &&
+        reservedId &&
+        referencedAttachments.has(original.id) &&
+        !presentContextIds.has(`${original.type}_${reservedId}`)
+      )
+        return;
       const attachment = {
-        id: (original && recall?.attachmentIds.get(original.id)) ?? randomUUID(),
+        id: reservedId ?? randomUUID(),
         name: file.name,
         mimeType: file.type,
         sizeBytes: file.size,

@@ -105,6 +105,41 @@ it("keeps attachment positions when the user edits while files are restored", as
   }
 });
 
+it("does not restore an attachment whose chip was deleted while it downloaded", async () => {
+  const { store, target, input } = setup(true);
+  const attachment = input.message.attachments![0]!;
+  const record = {
+    version: 1 as const,
+    kind: "file" as const,
+    contextId: ComposerContextId.make("file_old"),
+    label: attachment.name,
+    attachmentId: attachment.id,
+    name: attachment.name,
+    mimeType: attachment.mimeType,
+    sizeBytes: attachment.sizeBytes,
+  };
+  const message = {
+    ...input.message,
+    context: { version: 1 as const, records: [record] },
+    text: `Read ${formatInlineContextReference(record)}`,
+  };
+  const gate = deferred();
+  preparation.wait = gate.promise;
+  try {
+    const waiting = rewindToMessage({
+      ...input,
+      message,
+      revertThreadCheckpoint: async () => AsyncResult.success(undefined),
+    });
+    store.setPrompt(target, "Read");
+    gate.resolve();
+    expect(await waiting).toMatchObject({ error: null });
+    expect(store.getComposerDraft(target)!.files).toHaveLength(0);
+  } finally {
+    preparation.wait = undefined;
+  }
+});
+
 function setup(withAttachment = false) {
   const environmentId = EnvironmentId.make("rewind-environment");
   const threadId = ThreadId.make(randomUUID());

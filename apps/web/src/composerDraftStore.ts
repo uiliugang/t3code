@@ -4896,9 +4896,34 @@ export function useComposerThreadDraft(threadRef: ComposerThreadTarget): Compose
 }
 
 export function useThreadHasUnsentDraft(threadRef: ScopedThreadRef): boolean {
-  return useComposerDraftStore((state) =>
-    composerDraftHasUserContent(getComposerDraftState(state, threadRef)),
+  return useComposerDraftStore((state) => threadHasUnsentDraft(state, threadRef));
+}
+
+export function threadHasUnsentDraft(
+  state: Pick<ComposerDraftStoreState, "draftsByThreadKey" | "draftThreadsByThreadKey">,
+  threadRef: ScopedThreadRef,
+): boolean {
+  const prefix = `${QUEUED_RUN_EDIT_DRAFT_PREFIX}${scopedThreadKey(threadRef)}:`;
+  return (
+    composerDraftHasUserContent(getComposerDraftState(state, threadRef)) ||
+    Object.entries(state.draftsByThreadKey).some(
+      ([key, draft]) => key.startsWith(prefix) && composerDraftHasUserContent(draft),
+    )
   );
+}
+
+export function threadDrafts(
+  state: Pick<ComposerDraftStoreState, "draftsByThreadKey" | "draftThreadsByThreadKey">,
+  threadRef: ScopedThreadRef,
+): ComposerThreadDraftState[] {
+  const base = getComposerDraftState(state, threadRef);
+  const prefix = `${QUEUED_RUN_EDIT_DRAFT_PREFIX}${scopedThreadKey(threadRef)}:`;
+  return [
+    base,
+    ...Object.entries(state.draftsByThreadKey)
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([, draft]) => draft),
+  ].filter((draft): draft is ComposerThreadDraftState => composerDraftHasUserContent(draft));
 }
 
 export function useComposerDraftModelState(

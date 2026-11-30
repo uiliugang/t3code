@@ -29,7 +29,7 @@ import { Radio, RadioGroup } from "../ui/radio-group";
 import { Spinner } from "../ui/spinner";
 import { useHandoffProject } from "./useHandoffProject";
 import {
-  composerDraftHasUserContent,
+  threadHasUnsentDraft,
   useComposerDraftStore,
   useThreadHasUnsentDraft,
 } from "../../composerDraftStore";
@@ -79,7 +79,7 @@ function ThreadHandoffDialog({
   // The move outlasts the dialog: the thread's own notice shows how it goes.
   const move = (projectId?: ProjectId) => {
     if (chosen === undefined) return;
-    if (composerDraftHasUserContent(useComposerDraftStore.getState().getComposerDraft(threadRef))) {
+    if (threadHasUnsentDraft(useComposerDraftStore.getState(), threadRef)) {
       toastManager.add(
         stackedThreadToast({
           type: "error",

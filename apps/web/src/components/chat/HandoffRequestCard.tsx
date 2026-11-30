@@ -35,7 +35,7 @@ import { LinkAccessPicker } from "../settings/LinkAccessPicker";
 import { useHandoffProject } from "./useHandoffProject";
 import { WorkLogRow } from "./WorkLog";
 import {
-  composerDraftHasUserContent,
+  threadHasUnsentDraft,
   useComposerDraftStore,
   useThreadHasUnsentDraft,
 } from "../../composerDraftStore";
@@ -188,7 +188,7 @@ function PendingHandoffRequest(props: {
       return;
     }
     targets.refresh();
-    if (composerDraftHasUserContent(useComposerDraftStore.getState().getComposerDraft(threadRef))) {
+    if (threadHasUnsentDraft(useComposerDraftStore.getState(), threadRef)) {
       setError(gt("Send or discard the unsent draft before moving."));
       return;
     }
@@ -196,7 +196,7 @@ function PendingHandoffRequest(props: {
   };
 
   const moveToTarget = (projectId?: ProjectId) => {
-    if (composerDraftHasUserContent(useComposerDraftStore.getState().getComposerDraft(threadRef))) {
+    if (threadHasUnsentDraft(useComposerDraftStore.getState(), threadRef)) {
       setError(gt("Send or discard the unsent draft before moving."));
       return;
     }

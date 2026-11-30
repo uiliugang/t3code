@@ -11,6 +11,7 @@ import {
   ProjectId,
   type RunId,
   type RuntimeMode,
+  type ThreadWorkspaceRevision,
   ThreadId,
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -67,6 +68,7 @@ export type ThreadImportError =
 /** A checkout an import prepared for its thread. */
 export interface ImportedWorkspace {
   readonly worktreePath: string;
+  readonly workspace?: ThreadWorkspaceRevision;
   readonly branch: string | null;
   readonly undo: Effect.Effect<void>;
 }
@@ -151,6 +153,7 @@ const make = Effect.gen(function* () {
             branch: workspace === undefined ? (input.branch ?? null) : workspace.branch,
             worktreePath:
               workspace === undefined ? (input.worktreePath ?? null) : workspace.worktreePath,
+            ...(workspace?.workspace === undefined ? {} : { workspace: workspace.workspace }),
             linkedPullRequest: null,
             branchPullRequest: null,
             activeProviderThreadId: null,

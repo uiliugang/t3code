@@ -80,13 +80,18 @@ export function movedThreadCopyKeys(
       readonly handoff?: EnvironmentThreadShell["handoff"];
     }
   >,
+  preserve?: ReadonlySet<string>,
 ): ReadonlySet<string> {
   const departed: Array<{ readonly key: string; readonly continuesAs: string }> = [];
   const listed = new Set<string>();
   for (const thread of threads) {
     const key = threadKey({ environmentId: thread.environmentId, threadId: thread.id });
     listed.add(key);
-    if (thread.handoff?.state === "departed") {
+    if (
+      thread.handoff?.state === "departed" &&
+      thread.handoff.continuationPrompt === undefined &&
+      !preserve?.has(key)
+    ) {
       departed.push({
         key,
         continuesAs: threadKey({
@@ -292,6 +297,8 @@ export function createEnvironmentThreadShellAtoms(input: {
   ) => Atom.Atom<OrchestrationV2ShellSnapshot | null>;
   /** Share raw parent classification when display snapshots omit paused environments. */
   readonly delegatedUnderParentAtom?: Atom.Atom<ReadonlySet<string>>;
+  readonly preserveMovedThreadKeysAtom?: Atom.Atom<ReadonlySet<string>>;
+  readonly preserveAllMovedThreadsAtom?: Atom.Atom<boolean>;
   /** Tags whose threads display lists leave out; null while the filter is off. */
   readonly hiddenThreadTagsAtom: (
     environmentId: EnvironmentId,
@@ -856,7 +863,13 @@ export function createEnvironmentThreadShellAtoms(input: {
         next.push(scopedThread(environmentId, thread, subagentRequests, connectionPhase));
       }
     }
-    const movedCopies = movedThreadCopyKeys(next);
+    const movedCopies =
+      input.preserveAllMovedThreadsAtom && get(input.preserveAllMovedThreadsAtom)
+        ? new Set<string>()
+        : movedThreadCopyKeys(
+            next,
+            input.preserveMovedThreadKeysAtom && get(input.preserveMovedThreadKeysAtom),
+          );
     if (movedCopies.size > 0) {
       const listed = next.filter(
         (thread) =>

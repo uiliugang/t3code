@@ -608,6 +608,7 @@ export function filterSidebarV2VisibleThreads<
   threads: readonly T[],
   scopedProjectKeys: ReadonlySet<string> | null,
   delegatedUnderParent: ReadonlySet<string>,
+  preserveMovedKeys?: ReadonlySet<string>,
 ): T[] {
   const listed = threads.filter(
     (thread) =>
@@ -621,7 +622,7 @@ export function filterSidebarV2VisibleThreads<
         scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
   );
   // Only a continuation the sidebar lists hides its source; otherwise both would vanish.
-  const movedCopies = movedThreadCopyKeys(listed);
+  const movedCopies = movedThreadCopyKeys(listed, preserveMovedKeys);
   return listed.filter(
     (thread) =>
       !movedCopies.has(

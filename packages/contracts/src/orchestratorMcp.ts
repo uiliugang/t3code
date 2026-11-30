@@ -716,6 +716,7 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
       branch: Schema.NullOr(TrimmedNonEmptyString),
       tip: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
       snapshot: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+      projectSubpath: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
     }),
   ),
   messages: Schema.Array(OrchestratorMcpImportedMessage).check(Schema.isMaxLength(2_000)),

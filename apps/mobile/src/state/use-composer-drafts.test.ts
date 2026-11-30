@@ -207,6 +207,7 @@ import {
   ComposerDraftPersistenceError,
   composerDraftsAtom,
   composerDraftHasUserContent,
+  threadDraftEntries,
   composerCloudDraftsAtom,
   createNewTaskDraft,
   createComposerDraftContextHistory,
@@ -446,6 +447,15 @@ function modelReconciliationHarness(
 }
 
 describe("mobile composer drafts", () => {
+  it("finds unsent queued edits only for their own thread", () => {
+    const drafts = {
+      "env:thread~queued-edit~run": DRAFT,
+      "env:thread-other~queued-edit~run": DRAFT,
+    };
+    expect(threadDraftEntries(drafts, "env:thread").map(([key]) => key)).toEqual([
+      "env:thread~queued-edit~run",
+    ]);
+  });
   it("recognizes text and attachments that would be stranded by a move", () => {
     expect(composerDraftHasUserContent({ text: "  ", attachments: [] })).toBe(false);
     expect(composerDraftHasUserContent({ text: "draft", attachments: [] })).toBe(true);

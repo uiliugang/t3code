@@ -96,6 +96,9 @@ import {
   partializeComposerDraftStoreState,
   useComposerDraftStore,
   DraftId,
+  queuedRunEditDraftId,
+  threadHasUnsentDraft,
+  threadDrafts,
 } from "./composerDraftStore";
 import { waitForDraftHeroTransition } from "./components/chat/draftHeroTransition";
 import { insertInlineContextReference } from "./lib/composerContextReferences";
@@ -222,6 +225,20 @@ function draftFor(threadId: ThreadId, environmentId: EnvironmentId = LEGACY_TEST
 function draftByKey(key: string) {
   return useComposerDraftStore.getState().draftsByThreadKey[key] ?? undefined;
 }
+
+describe("handoff draft lookup", () => {
+  beforeEach(resetComposerDraftStore);
+  it("finds queued edits without matching another thread's draft", () => {
+    const ref = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("handoff-draft"));
+    const other = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("handoff-draft-other"));
+    useComposerDraftStore.getState().setPrompt(queuedRunEditDraftId(ref, "run"), "pending edit");
+    expect(threadHasUnsentDraft(useComposerDraftStore.getState(), ref)).toBe(true);
+    expect(threadHasUnsentDraft(useComposerDraftStore.getState(), other)).toBe(false);
+    expect(
+      threadDrafts(useComposerDraftStore.getState(), ref).map((draft) => draft.prompt),
+    ).toEqual(["pending edit"]);
+  });
+});
 
 describe("composerDraftStore addImages", () => {
   const threadId = ThreadId.make("thread-dedupe");

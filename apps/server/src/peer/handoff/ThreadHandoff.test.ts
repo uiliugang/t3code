@@ -69,6 +69,7 @@ import * as HandoffGit from "./HandoffGit.ts";
 import * as HandoffImport from "./HandoffImport.ts";
 import * as ThreadHandoff from "./ThreadHandoff.ts";
 import * as PeerLinkRequests from "../PeerLinkRequests.ts";
+import * as WorkspaceRepositoryResolver from "../../workspace/WorkspaceRepositoryResolver.ts";
 
 // A thread on the laptop moves to the box: both are real orchestrators, the
 // box behind its real /mcp, OAuth and upload route, the laptop linked to it,
@@ -76,7 +77,7 @@ import * as PeerLinkRequests from "../PeerLinkRequests.ts";
 // its conversation and its git work, and only one copy stays live.
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
-const box = descriptorOf("environment-box", "Box");
+const box = descriptorOf("environment-box", "Box", { threadImportProjectSubpath: true });
 const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 
 const git = (cwd: string, args: ReadonlyArray<string>) =>
@@ -265,13 +266,22 @@ const serveBox = (
       McpHttpServer.layerProjectRegistration,
       McpHttpServer.layerAttachmentToolkit,
     ).pipe(
-      Layer.provide(HandoffImport.layer.pipe(Layer.provide(HandoffGit.layer))),
+      Layer.provide(
+        HandoffImport.layer.pipe(
+          Layer.provide(HandoffGit.layer),
+          Layer.provide(WorkspaceRepositoryResolver.layer),
+        ),
+      ),
       Layer.provide(
         layerProjects(projects).pipe(Layer.provideMerge(RepositoryIdentityResolver.layer)),
       ),
       Layer.provide(
         Layer.mock(GitVcsDriver.GitVcsDriver)({
           listWorktreePaths: () => Effect.succeed([]),
+          execute: ({ operation, cwd, args }) =>
+            Context.get(core, VcsProcess.VcsProcess)
+              .run({ operation, cwd, args, command: "git" })
+              .pipe(Effect.orDie),
         }),
       ),
       Layer.provide(unusedServices),
@@ -654,21 +664,34 @@ it.live("keeps the continuation prompt visible when the imported first run did n
   ).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live.each([0, 2])(
-  "a thread moves with its conversation and work after %i lost import replies",
-  (lost) =>
+it.live.each([
+  [0, false],
+  [2, false],
+  [0, true],
+] as const)(
+  "a thread moves with its conversation and work after %i lost import replies (subdirectory: %s)",
+  (lost, subdirectory) =>
     Effect.scoped(
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const subpath = subdirectory ? "apps/login" : "";
+        const laptopProject = path.join(laptopRepo, subpath);
+        const boxProject = path.join(boxRepo, subpath);
+        if (subdirectory) {
+          for (const project of [laptopProject, boxProject]) {
+            yield* fileSystem.makeDirectory(project, { recursive: true });
+            yield* fileSystem.writeFileString(path.join(project, "module.ts"), "export {};\n");
+          }
+        }
         const boxTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
         const laptopTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-        const b = yield* serveBox(boxRepo, path.join(root, "box-state"), boxTurns);
+        const b = yield* serveBox(boxProject, path.join(root, "box-state"), boxTurns);
         const dropped = yield* Ref.make(lost);
-        const a = yield* makeLaptop(laptopRepo, laptopTurns, undefined, dropped);
+        const a = yield* makeLaptop(laptopProject, laptopTurns, undefined, dropped);
         yield* linkTo(a.links, b, "full-access");
-        yield* seedThread(a, laptopRepo);
+        yield* seedThread(a, laptopProject);
 
         // The thread's work on the laptop: an unpushed commit, then uncommitted edits.
         yield* git(laptopRepo, ["checkout", "--quiet", "-b", "fix/login"]);
@@ -715,7 +738,15 @@ it.live.each([0, 2])(
         expect(firstTurn?.text).toContain("LAPTOP_QUESTION");
         expect(firstTurn?.text).toContain("Continue where it left off.");
         // ...in a new worktree on the branch, with the commit and the edits.
-        const worktree = there.thread.worktreePath!;
+        const worktree =
+          there.thread.workspace?.resources[0]?.checkoutRoot ?? there.thread.worktreePath!;
+        if (subdirectory) {
+          expect(there.thread.workspace?.resources[0]?.ownership).toBe("managed");
+          expect(there.thread.workspace?.bindings[0]?.relativeSubpath).toBe(subpath);
+          expect(there.thread.worktreePath).toBe(path.join(worktree, subpath));
+          expect(firstTurn?.cwd).toBe(there.thread.worktreePath);
+          expect(yield* fileSystem.exists(path.join(worktree, subpath, "module.ts"))).toBe(true);
+        }
         expect(there.thread.branch).toBe("fix/login");
         expect((yield* git(worktree, ["log", "-1", "--format=%s"])).trim()).toBe("unpushed fix");
         expect(yield* fileSystem.readFileString(path.join(worktree, "app.ts"))).toBe(

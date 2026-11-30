@@ -24,9 +24,10 @@ import { threadHandoffEnvironment } from "../../state/threadHandoff";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { threadHasQueuedMessages, useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import {
-  composerDraftHasUserContent,
+  composerDraftsAtom,
   composerDraftsLoadedAtom,
-  getComposerDraftSnapshot,
+  threadDraftEntries,
+  threadHasUnsentDraft,
   useComposerDraft,
 } from "../../state/use-composer-drafts";
 
@@ -54,16 +55,13 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
   // A message in the outbox exists only on this device, and a moved thread refuses it.
   const outboxWaiting = useQueuedThreadKeys().has(scopedThreadKey(environmentId, threadId));
   const draftKey = scopedThreadKey(environmentId, threadId);
-  const hasDraft = composerDraftHasUserContent(useComposerDraft(draftKey));
+  useComposerDraft(draftKey);
+  const hasDraft = threadDraftEntries(useAtomValue(composerDraftsAtom), draftKey).length > 0;
   const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
   const close = () => navigation.goBack();
 
   const choose = async (target: EnvironmentId, projectId?: ProjectId) => {
-    if (
-      !draftsLoaded ||
-      threadHasQueuedMessages(draftKey) ||
-      composerDraftHasUserContent(getComposerDraftSnapshot(draftKey))
-    ) {
+    if (!draftsLoaded || threadHasQueuedMessages(draftKey) || threadHasUnsentDraft(draftKey)) {
       setError(gt("Send or discard the unsent draft before moving."));
       return;
     }

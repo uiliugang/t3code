@@ -939,6 +939,51 @@ describe("v2 thread shell lists", () => {
 });
 
 describe("movedThreadCopyKeys", () => {
+  it("keeps a source with local unsent work visible", () => {
+    const sourceId = ThreadId.make("thread-source");
+    const box = EnvironmentId.make("environment-box");
+    const destinationId = ThreadId.make("thread-destination");
+    const sourceKey = threadKey({ environmentId, threadId: sourceId });
+    const keys = movedThreadCopyKeys(
+      [
+        {
+          environmentId,
+          id: sourceId,
+          handoff: {
+            state: "departed",
+            handoffId: "handoff",
+            environmentId: box,
+            label: "Box",
+            threadId: destinationId,
+          },
+        },
+        { environmentId: box, id: destinationId, handoff: null },
+      ],
+      new Set([sourceKey]),
+    );
+    expect(keys.has(sourceKey)).toBe(false);
+  });
+  it("keeps the source visible when automatic continuation still needs the user", () => {
+    const box = EnvironmentId.make("environment-box");
+    const sourceId = ThreadId.make("thread-source");
+    const destinationId = ThreadId.make("thread-destination");
+    const keys = movedThreadCopyKeys([
+      {
+        environmentId,
+        id: sourceId,
+        handoff: {
+          state: "departed",
+          handoffId: "handoff",
+          environmentId: box,
+          label: "Box",
+          threadId: destinationId,
+          continuationPrompt: "Finish the task",
+        },
+      },
+      { environmentId: box, id: destinationId, handoff: null },
+    ]);
+    expect(keys.has(threadKey({ environmentId, threadId: sourceId }))).toBe(false);
+  });
   it("hides a moved thread's copy only where its continuation is listed too", () => {
     const box = EnvironmentId.make("environment-box");
     const elsewhere = EnvironmentId.make("environment-elsewhere");

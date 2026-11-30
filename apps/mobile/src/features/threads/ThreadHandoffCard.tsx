@@ -6,6 +6,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { threadAwaitsAdoption } from "@t3tools/client-runtime/state/peerLinks";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import * as Encoding from "effect/encoding/Base64";
+import * as Result from "effect/Result";
 import { useGT } from "gt-react-native";
 import { useEffect, useEffectEvent, useState } from "react";
 import { View } from "react-native";
@@ -14,14 +16,94 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { cn } from "../../lib/cn";
+import { shareGeneratedAttachment } from "../../lib/attachmentDownload";
+import {
+  composerAttachmentInlineUri,
+  isFileBackedComposerAttachment,
+  type DraftComposerAttachment,
+} from "../../lib/composerImages";
+import { loadLocalAttachmentPreview } from "../../lib/localAttachmentPreview";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useEnvironments } from "../../state/environments";
 import { useConnectLinkedEnvironment } from "../../state/linkedThread";
 import { threadHandoffEnvironment, useCanMoveThreads } from "../../state/threadHandoff";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  composerDraftsAtom,
+  composerDraftsLoadedAtom,
+  threadDraftEntries,
+  useComposerDraft,
+} from "../../state/use-composer-drafts";
+import { useThreadOutboxMessages } from "../../state/use-thread-outbox";
 import { useOpenLinkedThread, useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 
 /** Machines an unasked connect was tried for; a failed one leaves the card's button after that. */
 const followTried = new Set<string>();
+
+function HandoffDraftContent({
+  text,
+  attachments,
+}: {
+  readonly text: string;
+  readonly attachments: ReadonlyArray<DraftComposerAttachment>;
+}) {
+  const gt = useGT();
+  const [sharing, setSharing] = useState<string | null>(null);
+  const share = async (attachment: DraftComposerAttachment) => {
+    setSharing(attachment.id);
+    try {
+      const signal = new AbortController().signal;
+      if (isFileBackedComposerAttachment(attachment)) {
+        const file = await loadLocalAttachmentPreview(attachment, signal);
+        try {
+          if (file) await file.share(signal);
+        } finally {
+          file?.dispose();
+        }
+      } else {
+        const inline = composerAttachmentInlineUri(attachment);
+        const encoded = inline?.split(",", 2)[1];
+        if (
+          !encoded ||
+          !(await shareGeneratedAttachment({
+            bytes: Result.getOrThrow(Encoding.decode(encoded)),
+            attachment,
+            signal,
+          }))
+        ) {
+          throw new Error(gt("This attachment is no longer available. Attach the file again."));
+        }
+      }
+    } catch (error) {
+      Dialog.alert(
+        gt("An error occurred."),
+        error instanceof Error ? error.message : gt("Try again."),
+      );
+    } finally {
+      setSharing(null);
+    }
+  };
+  return (
+    <View className="gap-1">
+      {text ? (
+        <Text selectable className="text-sm text-foreground">
+          {text}
+        </Text>
+      ) : null}
+      {attachments.map((attachment) => (
+        <Button
+          key={attachment.id}
+          label={attachment.name}
+          size="compact"
+          icon="square.and.arrow.up"
+          loading={sharing === attachment.id}
+          disabled={sharing !== null}
+          onPress={() => void share(attachment)}
+        />
+      ))}
+    </View>
+  );
+}
 
 /**
  * A thread that was moved here over a link below full access: its agent stays limited to what
@@ -92,6 +174,13 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
   const [cancelling, setCancelling] = useState(false);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const handoff = thread.handoff;
+  useComposerDraft(scopedThreadKey(thread.environmentId, thread.id));
+  const drafts = threadDraftEntries(
+    useAtomValue(composerDraftsAtom),
+    scopedThreadKey(thread.environmentId, thread.id),
+  );
+  const queued = useThreadOutboxMessages()[scopedThreadKey(thread.environmentId, thread.id)] ?? [];
+  const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
   const moved = handoff?.state === "departed" ? handoff : null;
   const movedId = moved?.handoffId;
   const connectedThere =
@@ -106,7 +195,15 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
   const screenFocused = useIsFocused();
   const follow = useEffectEvent((reachable: boolean, focused: boolean) => {
     // Another screen the user opened on top is theirs to keep; coming back follows then.
-    if (moved === null || !focused || moved.continuationPrompt !== undefined) return;
+    if (
+      moved === null ||
+      !focused ||
+      moved.continuationPrompt !== undefined ||
+      !draftsLoaded ||
+      drafts.length > 0 ||
+      queued.length > 0
+    )
+      return;
     if (reachable) {
       navigation.dispatch(
         StackActions.replace("Thread", {
@@ -123,7 +220,7 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a move the server reports takes the screen to the thread it continues as, pairing over the network first
   useEffect(() => {
     if (movedId !== undefined) follow(connectedThere, screenFocused);
-  }, [movedId, connectedThere, screenFocused]);
+  }, [movedId, connectedThere, screenFocused, draftsLoaded, drafts.length, queued.length]);
   if (handoff === null && threadAwaitsAdoption(thread)) {
     return <AdoptMovedThread thread={thread} canAdopt={canAdopt} />;
   }
@@ -200,6 +297,23 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
           {detail}
         </Text>
       )}
+      {handoff.state === "departed" && (drafts.length > 0 || queued.length > 0) ? (
+        <View className="gap-2">
+          <Text className="text-sm text-foreground-secondary">
+            {gt("Unsent drafts on this device were not moved. Copy them before continuing.")}
+          </Text>
+          {drafts.map(([key, draft]) => (
+            <HandoffDraftContent key={key} text={draft.text} attachments={draft.attachments} />
+          ))}
+          {queued.map((message) => (
+            <HandoffDraftContent
+              key={message.messageId}
+              text={message.text}
+              attachments={message.attachments}
+            />
+          ))}
+        </View>
+      ) : null}
       {handoff.state === "pending" ? (
         <Button
           label={gt("Keep it here")}

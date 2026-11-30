@@ -102,6 +102,41 @@ const workOnLaptop = (laptop: string) =>
   });
 
 it.layer(layer)("handing a thread's git work to another checkout", (it) => {
+  it.effect("checks matching project subdirectories before applying a handoff", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { root, laptop, box, outDir } = yield* repos;
+        const subdir = "apps/foo";
+        yield* fs.makeDirectory(path.join(laptop, subdir), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(laptop, subdir, "index.ts"),
+          "export const value = 1;\n",
+        );
+        yield* sh(laptop, ["add", "."]);
+        yield* sh(laptop, ["commit", "--quiet", "-m", "add project"]);
+        yield* sh(laptop, ["push", "--quiet", "origin", "main"]);
+        yield* sh(box, ["pull", "--quiet", "origin", "main"]);
+        const packed = yield* handoff.pack({
+          cwd: path.join(laptop, subdir),
+          handoffId: "subdir",
+          outDir,
+        });
+        const checkout = path.join(root, "box-subdir-worktree");
+        const input = { ...packed, repoRoot: box, worktreePath: checkout, handoffId: "subdir" };
+        const refused = yield* Effect.flip(handoff.apply(input));
+        assert.equal(refused._tag, "HandoffGitStepError");
+        assert.isFalse(yield* fs.exists(checkout));
+        const applied = yield* handoff.apply({ ...input, repoRoot: path.join(box, subdir) });
+        assert.equal(applied.projectPath, path.join(checkout, subdir));
+        assert.isTrue(yield* fs.exists(path.join(applied.projectPath, "index.ts")));
+        yield* applied.undo;
+        assert.isFalse(yield* fs.exists(checkout));
+      }),
+    ),
+  );
   it.effect("refuses to move a checkout containing Git submodules", () =>
     Effect.scoped(
       Effect.gen(function* () {

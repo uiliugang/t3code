@@ -120,8 +120,7 @@ import {
 import { readNewTaskFlowState } from "../threads/new-task-flow-state";
 import {
   createNewTaskDraft,
-  composerDraftHasUserContent,
-  getComposerDraftSnapshot,
+  threadHasUnsentDraft,
   retargetSavedNewTaskDraft,
   setComposerDraftText,
   waitForComposerDraftsLoaded,
@@ -1705,11 +1704,7 @@ export function AddProjectDestinationScreen(props: {
         );
         return;
       }
-      if (
-        composerDraftHasUserContent(
-          getComposerDraftSnapshot(scopedThreadKey(handoff.environmentId, handoff.threadId)),
-        )
-      ) {
+      if (threadHasUnsentDraft(scopedThreadKey(handoff.environmentId, handoff.threadId))) {
         setError(gt("Send or discard the unsent draft before moving."));
         return;
       }

@@ -83,6 +83,7 @@ import {
   type ReactNode,
 } from "react";
 import { type AnyRouter, useRouter } from "@tanstack/react-router";
+import { useShallow } from "zustand/react/shallow";
 
 import {
   isAtomCommandInterrupted,
@@ -273,6 +274,7 @@ import { resolveSidebarEnvironmentId, useSidebarPreferences } from "./sidebar/si
 import {
   composerDraftHasUserContent,
   DraftId,
+  threadHasUnsentDraft,
   useComposerDraftStore,
   usePromotingDraftThreadKeys,
 } from "../composerDraftStore";
@@ -380,6 +382,7 @@ interface SidebarThreadPartitionInput {
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   /** Tasks linked environments run for a listed thread; they show under it. */
   readonly delegatedUnderParent: ReadonlySet<string>;
+  readonly preserveMovedKeys: ReadonlySet<string>;
   readonly serverConfigs: ReadonlyMap<EnvironmentId, EnvironmentServerConfig>;
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly optimisticDrop: SidebarOptimisticDrop | null;
@@ -480,6 +483,17 @@ function useSidebarThreads(input: {
     inboxReturns.getSnapshot,
   );
   const nowMinute = useNowMinute();
+  const movedDraftKeys = useComposerDraftStore(
+    useShallow((state) =>
+      threads.flatMap((thread) =>
+        thread.handoff?.state === "departed" &&
+        threadHasUnsentDraft(state, scopeThreadRef(thread.environmentId, thread.id))
+          ? [`${thread.environmentId}\u0000${thread.id}`]
+          : [],
+      ),
+    ),
+  );
+  const preserveMovedKeys = new Set(movedDraftKeys);
   // Minute-quantized clocks would delay second-precise snooze wakes by up to a minute.
   const snoozeWakeClock = useSnoozeWakeClock(threads);
   const [settledShelfExpanded, setSettledShelfExpanded] = useLocalStorage(
@@ -516,6 +530,7 @@ function useSidebarThreads(input: {
     observedThreads: input.observedThreads,
     scopedProjectKeys,
     delegatedUnderParent,
+    preserveMovedKeys,
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
@@ -674,7 +689,12 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     sortActiveBySend,
   } = input;
   const preciseNow = new Date().toISOString();
-  const visible = filterSidebarV2VisibleThreads(threads, scopedProjectKeys, delegatedUnderParent);
+  const visible = filterSidebarV2VisibleThreads(
+    threads,
+    scopedProjectKeys,
+    delegatedUnderParent,
+    input.preserveMovedKeys,
+  );
   // A filtered-out thread is still active and can return while its environment is hidden.
   const inboxObservation = inboxReturns.observe(workingShelfEnabled ? input.observedThreads : null);
   const pinned: EnvironmentThreadShell[] = [];

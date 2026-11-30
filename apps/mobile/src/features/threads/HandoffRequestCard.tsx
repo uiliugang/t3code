@@ -40,9 +40,10 @@ import { threadHandoffEnvironment, useCanMoveThreads } from "../../state/threadH
 import { useAtomCommand } from "../../state/use-atom-command";
 import { threadHasQueuedMessages, useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import {
-  composerDraftHasUserContent,
+  composerDraftsAtom,
   composerDraftsLoadedAtom,
-  getComposerDraftSnapshot,
+  threadDraftEntries,
+  threadHasUnsentDraft,
   useComposerDraft,
 } from "../../state/use-composer-drafts";
 import { useHandoffProject } from "./useHandoffProject";
@@ -108,7 +109,8 @@ function PendingHandoffRequest(props: {
     scopedThreadKey(props.environmentId, item.threadId),
   );
   const draftKey = scopedThreadKey(props.environmentId, item.threadId);
-  const hasDraft = composerDraftHasUserContent(useComposerDraft(draftKey));
+  useComposerDraft(draftKey);
+  const hasDraft = threadDraftEntries(useAtomValue(composerDraftsAtom), draftKey).length > 0;
   const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
   const options = targets.data?.options ?? [];
   // Machines this client is connected to that the thread's environment has no link to yet.
@@ -203,11 +205,7 @@ function PendingHandoffRequest(props: {
       return;
     }
     // Linking took a while; a message queued here meanwhile would be stranded by the move.
-    if (
-      threadHasQueuedMessages(draftKey) ||
-      composerDraftHasUserContent(getComposerDraftSnapshot(draftKey))
-    )
-      return;
+    if (threadHasQueuedMessages(draftKey) || threadHasUnsentDraft(draftKey)) return;
     targets.refresh();
     if (project.clone) project.clone();
     else
@@ -339,7 +337,7 @@ function PendingHandoffRequest(props: {
           if (
             !draftsLoaded ||
             threadHasQueuedMessages(draftKey) ||
-            composerDraftHasUserContent(getComposerDraftSnapshot(draftKey))
+            threadHasUnsentDraft(draftKey)
           ) {
             setError(gt("Send or discard the unsent draft before moving."));
             return;

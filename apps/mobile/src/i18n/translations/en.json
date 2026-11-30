@@ -3591,6 +3591,7 @@
   "b3da0064b6c4d977": "Sending a message keeps it here instead.",
   "6de54bd779ddbea2": "This copy is read-only.",
   "5bef950722e78073": "The thread moved, but automatic continuation did not start. Open it on the other machine and send this prompt:\n\n{prompt}",
+  "676fcf101e58cb79": "Unsent drafts on this device were not moved. Copy them before continuing.",
   "00de64d19d985ed3": "Keep it here",
   "6ef05430a4278089": "Open on {machine}",
   "af227160f4ea1d2a": "Could not move the thread.",

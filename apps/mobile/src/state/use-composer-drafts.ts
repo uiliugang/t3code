@@ -462,6 +462,21 @@ export function composerDraftHasUserContent(draft: ComposerDraft): boolean {
   );
 }
 
+export function threadDraftEntries(
+  drafts: Readonly<Record<string, ComposerDraft>>,
+  threadKey: string,
+) {
+  return Object.entries(drafts).filter(
+    ([key, draft]) =>
+      (key === threadKey || key.startsWith(`${threadKey}~queued-edit~`)) &&
+      composerDraftHasUserContent(draft),
+  );
+}
+
+export function threadHasUnsentDraft(threadKey: string): boolean {
+  return threadDraftEntries(appAtomRegistry.get(composerDraftsAtom), threadKey).length > 0;
+}
+
 export interface ComposerDraftProject {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;

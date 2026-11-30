@@ -11,10 +11,14 @@ import {
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { Navigate, useNavigate } from "@tanstack/react-router";
 import { msg, useGT } from "gt-react";
-import { ArrowUpRightIcon, MonitorUpIcon, TriangleAlertIcon } from "lucide-react";
+import { ArrowUpRightIcon, DownloadIcon, MonitorUpIcon, TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { m, type MessageResolver } from "~/i18n/messages";
+import { useAssetUrlRefresh } from "~/assets/assetUrls";
+import { savePreviewDownload } from "~/browser/savePreviewDownload";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useConnectedEnvironmentIds } from "~/state/environments";
 import {
@@ -24,11 +28,77 @@ import {
   threadHandoffEnvironment,
 } from "~/state/threadHandoff";
 import { useAtomCommand } from "~/state/use-atom-command";
+import {
+  threadDrafts,
+  threadHasUnsentDraft,
+  useComposerDraftStore,
+} from "../../composerDraftStore";
 import { linkedThreadRouteParams } from "../../linkedThreadSurface";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
+
+function HandoffDraftAttachment({
+  name,
+  file,
+  dataUrl,
+  mimeType,
+  upload,
+}: {
+  readonly name: string;
+  readonly file?: File | null;
+  readonly dataUrl?: string;
+  readonly mimeType: string;
+  readonly upload?: { readonly id: string; readonly environmentId: EnvironmentId };
+}) {
+  const gt = useGT();
+  const resolve = useAssetUrlRefresh(
+    upload?.environmentId ?? null,
+    upload
+      ? {
+          _tag: "attachment",
+          attachmentId: upload.id,
+          fileName: name,
+          mimeType,
+          disposition: "attachment",
+        }
+      : null,
+  );
+  if (!file && !dataUrl && !upload) return <div>{name}</div>;
+  const download = async () => {
+    let local: string | undefined;
+    try {
+      let contents: Blob | null | undefined = file;
+      if (!contents && !dataUrl) {
+        const remote = await resolve();
+        if (remote) {
+          const response = await fetch(remote);
+          if (response.ok) contents = await response.blob();
+        }
+      }
+      if (contents) local = URL.createObjectURL(contents);
+      const url = local ?? dataUrl ?? null;
+      if (url === null)
+        throw new Error(gt("This attachment is no longer available. Attach the file again."));
+      await savePreviewDownload(url, name);
+    } catch (error) {
+      toastManager.add({
+        type: "error",
+        title: error instanceof Error ? error.message : gt("An error occurred."),
+      });
+    } finally {
+      const released = local;
+      if (released) setTimeout(() => URL.revokeObjectURL(released), 1_000);
+    }
+  };
+  return (
+    <Button variant="ghost" size="xs" title={name} onClick={() => void download()}>
+      <DownloadIcon />
+      <span className="truncate">{name}</span>
+    </Button>
+  );
+}
 
 type HandoffShell = Pick<EnvironmentThreadShell, "environmentId" | "id" | "handoff"> & {
   readonly linkOrigin?: EnvironmentThreadShell["linkOrigin"];
@@ -57,8 +127,17 @@ export function ThreadHandoffFollower({
   readonly shell: HandoffShell | null | undefined;
 }) {
   const connected = useConnectedEnvironmentIds();
+  const hasDraft = useComposerDraftStore(
+    (state) =>
+      shell != null && threadHasUnsentDraft(state, scopeThreadRef(shell.environmentId, shell.id)),
+  );
   const handoff = shell?.handoff;
-  if (shell == null || handoff?.state !== "departed" || handoff.continuationPrompt !== undefined)
+  if (
+    shell == null ||
+    handoff?.state !== "departed" ||
+    handoff.continuationPrompt !== undefined ||
+    hasDraft
+  )
     return null;
   const there = scopeThreadRef(handoff.environmentId, handoff.threadId);
   return connected.includes(handoff.environmentId) ? (
@@ -88,6 +167,11 @@ export function useThreadHandoffBannerItem(
   const [cancelling, setCancelling] = useState(false);
   const connected = useConnectedEnvironmentIds();
   const dismissed = useAtomValue(dismissedThreadHandoffsAtom);
+  const drafts = useComposerDraftStore(
+    useShallow((state) =>
+      shell == null ? [] : threadDrafts(state, scopeThreadRef(shell.environmentId, shell.id)),
+    ),
+  );
   const canMove = useAtomValue(
     canMoveThreadsAtom(shell?.environmentId ?? ("" as HandoffShell["environmentId"])),
   );
@@ -189,13 +273,56 @@ export function useThreadHandoffBannerItem(
         variant: "info",
         icon,
         title: gt("This thread continues on {machine}", { machine }),
-        description:
-          handoff.continuationPrompt === undefined
-            ? gt("This copy is read-only.")
-            : gt(
-                "The thread moved, but automatic continuation did not start. Open it on the other machine and send this prompt:\n\n{prompt}",
-                { prompt: handoff.continuationPrompt },
-              ),
+        description: (
+          <div className="whitespace-pre-wrap select-text">
+            <div>
+              {handoff.continuationPrompt === undefined
+                ? gt("This copy is read-only.")
+                : gt(
+                    "The thread moved, but automatic continuation did not start. Open it on the other machine and send this prompt:\n\n{prompt}",
+                    { prompt: handoff.continuationPrompt },
+                  )}
+            </div>
+            {drafts.length > 0 ? (
+              <div>
+                {gt("Unsent drafts on this device were not moved. Copy them before continuing.")}
+              </div>
+            ) : null}
+            {drafts.map((draft, index) => (
+              <div key={index}>
+                <div>{draft.prompt}</div>
+                {[...draft.images, ...draft.files].map((item) => (
+                  <HandoffDraftAttachment
+                    key={item.id}
+                    name={item.name}
+                    mimeType={item.mimeType}
+                    file={item.file}
+                    {...("uploadedAttachmentId" in item &&
+                    item.uploadedAttachmentId &&
+                    item.uploadEnvironmentId
+                      ? {
+                          upload: {
+                            id: item.uploadedAttachmentId,
+                            environmentId: item.uploadEnvironmentId,
+                          },
+                        }
+                      : {})}
+                  />
+                ))}
+                {draft.persistedAttachments
+                  .filter((item) => !draft.images.some((image) => image.id === item.id))
+                  .map((item) => (
+                    <HandoffDraftAttachment
+                      key={item.id}
+                      name={item.name}
+                      mimeType={item.mimeType}
+                      dataUrl={item.dataUrl}
+                    />
+                  ))}
+              </div>
+            ))}
+          </div>
+        ),
         actions: (
           <Button
             size="xs"

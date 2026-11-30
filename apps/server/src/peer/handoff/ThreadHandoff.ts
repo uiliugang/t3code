@@ -146,6 +146,12 @@ const make = Effect.gen(function* () {
         message: "Moving threads with multiple repositories is not supported.",
       });
     }
+    if ((thread.workspace?.bindings.length ?? 0) > 1) {
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: "Moving threads with multiple workspace roots is not supported.",
+      });
+    }
     const project = yield* projects.getById(thread.projectId).pipe(
       Effect.map(Option.getOrUndefined),
       Effect.mapError(
@@ -453,7 +459,9 @@ const make = Effect.gen(function* () {
         handoff.projectId,
       );
       const cwd =
-        thread.workspace?.resources[0]?.checkoutRoot ??
+        thread.workspace?.bindings.find(
+          (binding) => binding.rootId === thread.workspace?.primaryRootId,
+        )?.executionPath ??
         thread.worktreePath ??
         project.workspaceRoot;
       const messages = yield* conversation(threadId);
@@ -478,6 +486,17 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
+      if (packed.projectSubpath !== "") {
+        const destination = yield* links
+          .resolve(handoff.environmentId)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (destination?.capabilities.threadImportProjectSubpath !== true) {
+          return yield* new ThreadHandoffError({
+            reason: "refused",
+            message: "Update the destination to move a project in a repository subdirectory.",
+          });
+        }
+      }
       const attachmentId = yield* upload(scope, handoff.environmentId, packed);
       const importThere = forwarding.call(
         scope,
@@ -501,6 +520,7 @@ const make = Effect.gen(function* () {
             branch: packed.branch,
             tip: packed.tip,
             snapshot: packed.snapshot,
+            ...(packed.projectSubpath === "" ? {} : { projectSubpath: packed.projectSubpath }),
           },
         },
       );
