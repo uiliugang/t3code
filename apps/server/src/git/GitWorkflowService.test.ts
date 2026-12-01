@@ -14,6 +14,44 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowService", (it) => {
+  it.effect("skips status detection for removed checkouts and retries after restoration", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-status-missing-" });
+      const cwd = `${parent}/checkout`;
+      let detections = 0;
+      yield* Effect.gen(function* () {
+        const workflow = yield* GitWorkflowService.GitWorkflowService;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          assert.isFalse((yield* workflow.status({ cwd })).isRepo);
+          assert.isFalse((yield* workflow.localStatus({ cwd })).isRepo);
+          assert.isNull(yield* workflow.currentBranch(cwd));
+          assert.isNull(yield* workflow.remoteStatus({ cwd }));
+        }
+        assert.equal(detections, 0);
+        yield* fs.makeDirectory(cwd);
+        assert.isFalse((yield* workflow.localStatus({ cwd })).isRepo);
+        assert.equal(detections, 1);
+      }).pipe(
+        Effect.provide(
+          GitWorkflowService.layer.pipe(
+            Layer.provide(
+              Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
+                detect: () =>
+                  Effect.sync(() => {
+                    detections += 1;
+                    return null;
+                  }),
+              }),
+            ),
+            Layer.provide(Layer.mock(GitManager.GitManager)({})),
+            Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("finds a name among the refs of every namespace", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

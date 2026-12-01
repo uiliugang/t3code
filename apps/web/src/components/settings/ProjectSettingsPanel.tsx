@@ -357,6 +357,7 @@ function ProjectDetail({
       if (update.faviconPath === undefined || update.projectIcon) continue;
       refreshProjectFaviconUrl({
         environmentId: member.environmentId,
+        projectId: member.id,
         cwd: member.workspaceRoot,
         faviconPath: update.faviconPath,
       });

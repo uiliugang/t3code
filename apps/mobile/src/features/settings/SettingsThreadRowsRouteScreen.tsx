@@ -16,7 +16,7 @@ import {
   type SidebarRowLayout,
   type SidebarRowToken,
 } from "@t3tools/client-runtime/thread-row-layout";
-import { EnvironmentId, ProviderDriverKind } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderDriverKind } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";
@@ -67,6 +67,7 @@ function useSampleContent() {
     title,
     titleClassName: "text-base font-t3-medium text-foreground",
     project: {
+      id: ProjectId.make("thread-rows-sample"),
       title: "t3code",
       projectIcon: { kind: "monogram", text: "T3", color: "blue" },
       workspaceRoot: null,

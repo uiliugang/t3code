@@ -133,7 +133,7 @@ export function refreshProjectFaviconUrl(target: ProjectFaviconTarget) {
   appAtomRegistry.refresh(
     assetEnvironment.createUrl({
       environmentId: target.environmentId,
-      input: { resource: projectFaviconResource(target.cwd, target.faviconPath) },
+      input: { resource: projectFaviconResource(target.cwd, target.faviconPath, target.projectId) },
     }),
   );
 }

@@ -13,8 +13,14 @@ export function getProjectFaviconResourceKey(
   environmentId: string,
   workspaceRoot: string,
   faviconPath?: string | null,
+  projectId?: string,
 ) {
-  return JSON.stringify([environmentId, workspaceRoot, faviconPath || null]);
+  return JSON.stringify([
+    environmentId,
+    workspaceRoot,
+    faviconPath || null,
+    ...(projectId === undefined ? [] : [projectId]),
+  ]);
 }
 
 export function getProjectFaviconCacheKey(

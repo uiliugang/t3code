@@ -2400,6 +2400,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const readBranchPickerRefs = Effect.fn("GitVcsDriver.readBranchPickerRefs")(
     function* (cwd: string) {
+      if (!(yield* fileSystem.exists(cwd))) return null;
       const result = yield* executeGit(
         "GitVcsDriver.readBranchPickerRefs",
         cwd,
@@ -3501,6 +3502,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     "GitVcsDriver.readStatusPoll",
   )(
     function* (cwd, branch, refreshUpstream) {
+      if (!(yield* fileSystem.exists(cwd))) return null;
       if (refreshUpstream) {
         yield* refreshStatusUpstreamIfStale(
           cwd,

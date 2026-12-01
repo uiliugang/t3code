@@ -2515,10 +2515,15 @@ const make = Effect.gen(function* () {
         })).stdout.trim();
         if (repositories.has(common)) return;
         repositories.add(common);
+        const branches = yield* readBranches(cwd);
+        const candidates = branches.filter((branch) => !isMainOrMasterBranch(branch.name));
+        if (candidates.length === 0) return;
         const remote = yield* git
           .resolvePrimaryRemoteName(cwd)
           .pipe(Effect.orElseSucceed(() => null));
-        const baseRefs = ["refs/heads/main", "refs/heads/master"];
+        const baseRefs = branches
+          .filter((branch) => branch.name === "main" || branch.name === "master")
+          .map((branch) => `refs/heads/${branch.name}`);
         if (remote !== null) {
           const heads = yield* git.execute({
             operation: "StorageCleanup.mainBranches",
@@ -2541,8 +2546,7 @@ const make = Effect.gen(function* () {
         }
         if (bases.length === 0) return;
         let changed = false;
-        for (const branch of yield* readBranches(cwd)) {
-          if (isMainOrMasterBranch(branch.name)) continue;
+        for (const branch of candidates) {
           const entry: StorageCleanupReportEntry = {
             ...projectEntry,
             outcome: "kept",

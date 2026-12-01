@@ -6469,6 +6469,36 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("skips missing checkout ref probes and reads them again after restoration", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const fs = yield* FileSystem.FileSystem;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const spans: Array<Tracer.NativeSpan> = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            spans.push(span);
+            return span;
+          },
+        });
+        const moved = `${cwd}-moved`;
+        yield* fs.rename(cwd, moved);
+        yield* Effect.gen(function* () {
+          assert.isNull(yield* driver.readStatusRefreshRefs(cwd));
+          assert.isNull(yield* driver.readRefSnapshot(cwd));
+          assert.isNull(yield* driver.readStatusPoll(cwd, null, true));
+        }).pipe(
+          Effect.withTracer(tracer),
+          Effect.ensuring(fs.rename(moved, cwd).pipe(Effect.orDie)),
+        );
+        assert.isFalse(spans.some((span) => span.name === "runGitCommand"));
+        assert.isString(yield* driver.readStatusRefreshRefs(cwd));
+        assert.isString(yield* driver.readRefSnapshot(cwd));
+      }),
+    );
+
     it.effect("can read cached remote divergence without fetching upstream", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

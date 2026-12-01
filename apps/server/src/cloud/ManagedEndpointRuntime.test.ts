@@ -187,6 +187,11 @@ describe("CloudManagedEndpointRuntime", () => {
         ),
       ).toBe("debug");
     }
+    expect(
+      ManagedEndpointRuntime.classifyRelayClientOutput(
+        '2026-11-27T15:56:10Z ERR failed to serve incoming request error="Error shutting down control stream: context canceled"',
+      ),
+    ).toBe("debug");
     for (const line of [
       '2026-06-17T02:00:00Z ERR error="Incoming request ended abruptly: context deadline exceeded" connIndex=0',
       '2026-06-17T02:00:00Z ERR Failed to serve tunnel connection error="context canceled"',
@@ -623,9 +628,17 @@ describe("CloudManagedEndpointRuntime", () => {
     }),
   );
 
-  it.effect(
-    "aggregates repeated QUIC warnings while retaining other failures and final counts",
-    () => {
+  it.effect.each([
+    { name: "QUIC timeouts", first: quicDialWarning, next: quicDatagramWarning },
+    {
+      name: "edge disconnects",
+      first:
+        '2026-11-27T15:56:10Z WRN Serve tunnel error error="connection with edge closed" connIndex=0 event=0 ip=198.41.192.47\n',
+      next: '2026-11-27T15:56:11Z WRN Serve tunnel error error="connection with edge closed" connIndex=3 event=0 ip=198.41.192.37\n',
+    },
+  ])(
+    "aggregates repeated $name while retaining other failures and final counts",
+    ({ name, first, next }) => {
       const warnings: ReadonlyArray<unknown>[] = [];
       const logger = Logger.make(({ logLevel, message }) => {
         if (logLevel === "Warn" && Array.isArray(message)) warnings.push(message);
@@ -640,13 +653,13 @@ describe("CloudManagedEndpointRuntime", () => {
           fixture.env,
         );
         yield* runtime.applyConfig({ ...tunnelConfig, connectorToken: "connector-secret" });
-        yield* fixture.observe(runtime, 0, quicDialWarning.repeat(30));
+        yield* fixture.observe(runtime, 0, first.repeat(30));
         expect(warnings).toHaveLength(1);
         yield* TestClock.adjust("30 seconds");
-        yield* fixture.observe(runtime, 0, quicDatagramWarning.repeat(2));
+        yield* fixture.observe(runtime, 0, next.repeat(2));
         expect(warnings).toHaveLength(2);
         expect(warnings[1]).toEqual([
-          "Relay client repeated QUIC timeouts",
+          `Relay client repeated ${name}`,
           expect.objectContaining({ occurrences: 30 }),
         ]);
         yield* fixture.observe(
@@ -663,7 +676,7 @@ describe("CloudManagedEndpointRuntime", () => {
         ]);
         yield* runtime.applyConfig(null);
         expect(warnings[3]).toEqual([
-          "Relay client repeated QUIC timeouts",
+          `Relay client repeated ${name}`,
           expect.objectContaining({ occurrences: 1 }),
         ]);
         expect(JSON.stringify(warnings)).not.toContain("connector-secret");

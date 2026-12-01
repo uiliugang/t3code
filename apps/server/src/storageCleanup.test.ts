@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Context from "effect/Context";
 import type * as Digest from "effect/crypto/Digest";
 import * as Base64Url from "effect/encoding/Base64Url";
@@ -14,6 +15,7 @@ import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as Tracer from "effect/Tracer";
 import { SCAN_CACHE_FILE_NAME } from "./usage/usageScanCache.ts";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -1604,6 +1606,31 @@ describe("post-merge local base synchronization", () => {
 });
 
 describe("merged local branch cleanup", () => {
+  it.effect("skips remote inspection when there are no candidate branches", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const fixture = yield* cleanupFixture();
+        fixture.disable();
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        fixture.setThreads([]);
+        yield* fixture.command(fixture.repo, ["worktree", "remove", fixture.worktree]);
+        yield* fixture.command(fixture.repo, ["branch", "-d", "feature"]);
+        yield* fixture.command(fixture.repo, [
+          "remote",
+          "add",
+          "origin",
+          `${fixture.repo}/missing`,
+        ]);
+
+        const report = yield* fixture.service.runNow;
+        expect(report.counts.failed).toBe(0);
+        expect(fixture.fetchCalls()).toBe(0);
+        yield* fixture.command(fixture.repo, ["branch", "new-candidate"]);
+        expect((yield* fixture.service.runNow).counts.failed).toBe(1);
+      }),
+    ),
+  );
+
   it.effect.each([
     { base: "main", orphan: false },
     { base: "master", orphan: false },
@@ -1631,7 +1658,15 @@ describe("merged local branch cleanup", () => {
           fixture.setThreads([]);
           yield* fixture.fs.utimes(fixture.worktree, 1, 1);
         }
-        const report = yield* fixture.service.runNow;
+        const spans: Tracer.NativeSpan[] = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            spans.push(span);
+            return span;
+          },
+        });
+        const report = yield* fixture.service.runNow.pipe(Effect.withTracer(tracer));
         expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
         expect((yield* fixture.command(fixture.repo, ["branch", "--list", "feature"])).stdout).toBe(
           "",
@@ -1643,6 +1678,14 @@ describe("merged local branch cleanup", () => {
           expect.arrayContaining([expect.objectContaining({ kind: "branch", outcome: "removed" })]),
         );
         expect((yield* fixture.service.runNow).counts.failed).toBe(0);
+        expect(
+          spans.filter(
+            (span) =>
+              span.name === "resolveCommit" &&
+              span.status._tag === "Ended" &&
+              Exit.isFailure(span.status.exit),
+          ),
+        ).toEqual([]);
       }),
     ),
   );
@@ -1653,6 +1696,8 @@ describe("merged local branch cleanup", () => {
     "untracked",
     "busy",
     "unmerged",
+    "qualified-local-main",
+    "qualified-local-remote-main",
     "locked",
     "session",
     "shared",
@@ -1699,9 +1744,19 @@ describe("merged local branch cleanup", () => {
           yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "local edits\n");
         if (scenario === "untracked")
           yield* fixture.fs.writeFileString(`${fixture.worktree}/local.txt`, "local work\n");
-        if (scenario === "unmerged") {
+        if (
+          scenario === "unmerged" ||
+          scenario === "qualified-local-main" ||
+          scenario === "qualified-local-remote-main"
+        ) {
           yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "unmerged\n");
           yield* fixture.command(fixture.worktree, ["commit", "-am", "unmerged commit"]);
+          if (scenario !== "unmerged")
+            yield* fixture.command(fixture.repo, [
+              "branch",
+              scenario === "qualified-local-main" ? "refs/heads/main" : "refs/remotes/origin/main",
+              "feature",
+            ]);
         }
         if (scenario === "busy")
           fixture.setThreads([
@@ -1852,7 +1907,7 @@ describe("merged local branch cleanup", () => {
       ),
   );
 
-  it.effect.each(["available", "unreachable"])(
+  it.effect.each(["available", "unreachable", "remote-only"])(
     "refreshes merge evidence from an %s remote",
     (scenario) =>
       runCleanupTest(
@@ -1865,6 +1920,8 @@ describe("merged local branch cleanup", () => {
           yield* fixture.command(remote, ["init", "--bare"]);
           yield* fixture.command(fixture.repo, ["remote", "add", "origin", remote]);
           yield* fixture.command(fixture.repo, ["push", "-u", "origin", "main"]);
+          if (scenario === "remote-only")
+            yield* fixture.command(fixture.repo, ["branch", "-m", "main", "develop"]);
           yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "remote merge\n");
           yield* fixture.command(fixture.worktree, ["add", "."]);
           yield* fixture.command(fixture.worktree, ["commit", "-m", "feature"]);
@@ -1890,7 +1947,7 @@ describe("merged local branch cleanup", () => {
             ]);
           }
           yield* fixture.service.runNow;
-          expect(yield* fixture.fs.exists(fixture.worktree)).toBe(scenario !== "available");
+          expect(yield* fixture.fs.exists(fixture.worktree)).toBe(scenario === "unreachable");
           expect(
             (yield* fixture.command(fixture.repo, [
               "--git-dir",
