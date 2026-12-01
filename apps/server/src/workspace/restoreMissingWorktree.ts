@@ -288,7 +288,9 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
         })
         .pipe(
           Effect.mapError((cause) =>
-            cause._tag === "WorktreeRecreateNoBaseError" || cause._tag === "WorktreeRecreateError"
+            cause._tag === "WorktreeRecreateNoBaseError" ||
+            cause._tag === "WorktreeRecreateError" ||
+            cause._tag === "TaskFolderCheckoutBlockedError"
               ? cause
               : new WorktreeRecreateError({ worktreePath, branch, cause }),
           ),

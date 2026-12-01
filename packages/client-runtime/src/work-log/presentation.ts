@@ -7,6 +7,7 @@ import {
   type ToolActivitySurface,
   type ToolActivityIcon,
   type OrchestrationV2TurnItem,
+  type OrchestrationV2ProjectedTurnItem,
   type ThreadId,
 } from "@t3tools/contracts";
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
@@ -21,7 +22,11 @@ import { resolveMediaSource } from "@t3tools/client-runtime/media-source";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import { formatTokens } from "@t3tools/shared/usageFormat";
-import { classifyToolActivity, collectToolFilePaths } from "@t3tools/shared/toolActivity";
+import {
+  classifyToolActivity,
+  collectToolFilePaths,
+  formatSearchToolLabel,
+} from "@t3tools/shared/toolActivity";
 import { toolOutputIndicatesFailure } from "@t3tools/shared/toolOutput";
 
 import {
@@ -35,6 +40,44 @@ import { t3ToolSentence } from "./t3ToolSentences.ts";
 import type { MFunctionType } from "gt-i18n/types";
 
 export type WorkLogToolLifecycleStatus = RuntimeItemStatus | "stopped" | "idle";
+
+type ProjectedRows = ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
+const providerErrorMessageRows = new WeakMap<ProjectedRows, ProjectedRows>();
+
+export function withoutDuplicateProviderErrorMessages(rows: ProjectedRows): ProjectedRows {
+  const cached = providerErrorMessageRows.get(rows);
+  if (cached !== undefined) return cached;
+  const key = (row: OrchestrationV2ProjectedTurnItem) =>
+    JSON.stringify([
+      row.sourceThreadId,
+      row.item.runId,
+      row.item.providerThreadId,
+      row.item.providerTurnId,
+    ]);
+  const failures = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const { item } = row;
+    if (item.type === "error" && item.status === "failed" && item.providerTurnId !== null) {
+      const scope = key(row);
+      const messages = failures.get(scope) ?? new Set<string>();
+      messages.add(item.failure.message.trim());
+      failures.set(scope, messages);
+    }
+  }
+  const filtered =
+    failures.size === 0
+      ? rows
+      : rows.filter(
+          (row) =>
+            row.item.type !== "assistant_message" ||
+            row.item.streaming ||
+            (row.item.attachments?.length ?? 0) > 0 ||
+            !failures.get(key(row))?.has(row.item.text.trim()),
+        );
+  const result = filtered.length === rows.length ? rows : filtered;
+  providerErrorMessageRows.set(rows, result);
+  return result;
+}
 
 export function toolItemForDisplay(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
@@ -121,6 +164,7 @@ export type ToolGroupAction =
   | "thread-create"
   | "browser"
   | "device"
+  | "file-search"
   | "code-search"
   | "search"
   | "other"
@@ -440,10 +484,18 @@ function computeToolGroupAction(entry: WorkLogPresentationEntry): ToolGroupActio
   if (entry.itemType === "approval_request" || entry.itemType === "user_input_request") {
     return workLogEntryIsToolLike(entry) ? "other" : "update";
   }
+  const item = entry.structuredPayload;
+  if (item?.type === "file_search" && item.title && item.pattern) {
+    // File globs and content searches historically share the same wire item type.
+    const globLabel = formatSearchToolLabel({ globPattern: item.pattern });
+    if (globLabel && (item.title === globLabel || item.title.startsWith(`${globLabel} in `))) {
+      return "file-search";
+    }
+  }
   const data = asRecord(entry.toolData) ?? {};
   const toolName =
-    entry.structuredPayload?.type === "dynamic_tool"
-      ? entry.structuredPayload.toolName
+    item?.type === "dynamic_tool"
+      ? item.toolName
       : typeof data.toolName === "string"
         ? data.toolName
         : entry.toolTitle;
@@ -679,6 +731,8 @@ function toolGroupActionLabel(
           { count },
         ),
       );
+    case "file-search":
+      return resolve(msg("Searched files"));
     case "code-search":
       return resolve(
         msg(
@@ -768,6 +822,14 @@ function summaryActionPriority(action: ToolGroupAction | T3McpToolSummaryAction)
   }
 }
 
+// An approval answers another step in the group; counting it would add a phantom "used 1 tool".
+function summarizedSteps(
+  entries: ReadonlyArray<WorkLogPresentationEntry>,
+): ReadonlyArray<WorkLogPresentationEntry> {
+  const steps = entries.filter((entry) => entry.itemType !== "approval_request");
+  return steps.length > 0 ? steps : entries;
+}
+
 export function summarizeToolGroup(
   entries: ReadonlyArray<WorkLogPresentationEntry>,
   resolve: MFunctionType = mFallback,
@@ -785,7 +847,7 @@ export function summarizeToolGroup(
       hasFailure: false,
     };
   }
-  entries = toolEntries;
+  entries = summarizedSteps(toolEntries);
   const groups = new Map<
     ToolGroupAction | T3McpToolSummaryAction,
     {
@@ -875,7 +937,7 @@ export function toolGroupSummaryKind(
 ): ToolGroupSummaryKind {
   const toolEntries = entries.filter((entry) => entry.itemType !== "reasoning");
   if (entries.length > 0 && toolEntries.length === 0) return "reasoning";
-  entries = toolEntries;
+  entries = summarizedSteps(toolEntries);
   if (
     entries.length > 0 &&
     entries.every((entry) => resolveWorkEntryToolPresentation(entry)?.icon === "pull-request")

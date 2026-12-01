@@ -473,7 +473,7 @@ describe("thread execution presentation", () => {
       status: "queued",
       lastErrorClass: null,
     });
-    expect(deriveResumableRunId(providerError, deriveThreadRuntime(providerError))).toBeNull();
+    expect(deriveResumableRunId(providerError, deriveThreadRuntime(providerError))).toBe(failed.id);
   });
 
   it("keeps live activity attached to an executing run when a newer run is queued", () => {

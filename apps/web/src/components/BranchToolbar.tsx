@@ -12,7 +12,13 @@ import { readLocalApi } from "../localApi";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { ComposerContextLabel } from "./ComposerContextLabel";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  AuthFilesystemReadScope,
+  type EnvironmentId,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { resolveWorkspaceFilePath } from "@t3tools/shared/path";
 import { msg, useMessages } from "gt-react";
 import { m as resolveMessage } from "../i18n/messages";
 import { FolderGit2Icon, FolderGitIcon, FolderIcon, PlusIcon, ScaleIcon } from "lucide-react";
@@ -29,6 +35,9 @@ import { flushSync } from "react-dom";
 
 import { useComposerDraftStore, type DraftId } from "../composerDraftStore";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
+import { getFileMetadataQueryAtom } from "../hooks/useFileMetadata";
+import { useEnvironmentQuery } from "../state/query";
+import { useEnvironmentScope } from "../state/session";
 import { useProject, useThreadShellsForProjectRefs } from "../state/entities";
 import {
   ADD_TO_MACHINE_LABEL_CLASS,
@@ -38,6 +47,7 @@ import {
   resolveCurrentWorkspaceLabel,
   resolveEnvModeLabel,
   resolveLockedWorkspaceLabel,
+  resolvePreviousWorktreeAvailability,
   resolvePreviousWorktreeLabel,
   resolvePreviousWorktreeSeed,
   shouldShowEnvironmentIndicator,
@@ -684,12 +694,50 @@ export const BranchToolbar = memo(function BranchToolbar({
   const canUsePreviousWorktree = !isServerThread && !envModeLocked && !forceNewWorktree;
   const projectRefsForWorktreeLookup = canUsePreviousWorktree ? [activeProjectRef] : [];
   const projectThreads = useThreadShellsForProjectRefs(projectRefsForWorktreeLookup);
-  const previousWorktreeSeed = canUsePreviousWorktree
+  const candidatePreviousWorktreeSeed = canUsePreviousWorktree
     ? resolvePreviousWorktreeSeed({
         threads: projectThreads,
         currentWorktreePath: activeWorktreePath,
       })
     : null;
+  const canReadWorktreeFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  const previousWorktreeDirectory = useEnvironmentQuery(
+    candidatePreviousWorktreeSeed !== null && canReadWorktreeFiles
+      ? getFileMetadataQueryAtom(environmentId, candidatePreviousWorktreeSeed.worktreePath)
+      : null,
+  );
+  const previousWorktreeGitEntry = useEnvironmentQuery(
+    candidatePreviousWorktreeSeed !== null && canReadWorktreeFiles
+      ? getFileMetadataQueryAtom(
+          environmentId,
+          resolveWorkspaceFilePath(".git", candidatePreviousWorktreeSeed.worktreePath),
+        )
+      : null,
+  );
+  const previousWorktreeAvailability =
+    candidatePreviousWorktreeSeed === null
+      ? "unavailable"
+      : resolvePreviousWorktreeAvailability({
+          directory: {
+            status: previousWorktreeDirectory.isSuccess
+              ? "success"
+              : previousWorktreeDirectory.isPending
+                ? "pending"
+                : "failure",
+            kind: previousWorktreeDirectory.data?.kind ?? null,
+          },
+          gitEntry: {
+            status: previousWorktreeGitEntry.isSuccess
+              ? "success"
+              : previousWorktreeGitEntry.isPending
+                ? "pending"
+                : "failure",
+            kind: previousWorktreeGitEntry.data?.kind ?? null,
+          },
+        });
+  // Only offer reuse while the checkout is still on disk; storage cleanup removes idle ones.
+  const previousWorktreeSeed =
+    previousWorktreeAvailability === "available" ? candidatePreviousWorktreeSeed : null;
   const previousWorktreeLabel = previousWorktreeSeed
     ? resolvePreviousWorktreeLabel(previousWorktreeSeed, m)
     : null;
@@ -781,6 +829,7 @@ export const BranchToolbar = memo(function BranchToolbar({
           <BranchToolbarBranchSelector
             ref={branchSelectorRef}
             displayMode="panel"
+            forceNewWorktree={forceNewWorktree}
             className="w-full"
             environmentId={environmentId}
             threadId={threadId}

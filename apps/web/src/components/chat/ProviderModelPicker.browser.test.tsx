@@ -11,7 +11,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
-import { render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { DockedPickerContext, ProviderModelPicker } from "./ProviderModelPicker";
@@ -397,6 +397,53 @@ it("opens on the active provider when every favorite belongs to a disabled provi
   await expect.element(page.getByRole("option", { name: /Codex model/ })).toBeVisible();
 });
 
+it("docks the settings heading under the speed footer", async () => {
+  const instanceId = ProviderInstanceId.make("codex");
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId,
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const options = new Map([
+    [instanceId, [{ slug: "original", name: "Original model", isCustom: false, capabilities: {} }]],
+  ]);
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={instanceId}
+      model="original"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={options}
+      triggerAriaLabel="Choose model"
+      onInstanceModelChange={() => {}}
+      effortColumn={<div aria-label="Levels">Levels</div>}
+      footer={<div aria-label="Speed">Speed</div>}
+      effortHeader={<div aria-label="Heading">Heading</div>}
+    />,
+  );
+  await screen.getByRole("button", { name: "Choose model" }).click();
+  const levels = page.getByLabelText("Levels").element();
+  const speed = page.getByLabelText("Speed").element();
+  const heading = page.getByLabelText("Heading").element();
+  expect(levels.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    speed.getBoundingClientRect().top,
+  );
+  expect(speed.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    heading.getBoundingClientRect().top,
+  );
+});
+
 it.each(["en", "zh-CN"] as const)(
   "keeps the touch keyboard down while choosing a provider in %s",
   async (uiLanguage) => {
@@ -460,3 +507,47 @@ it.each(["en", "zh-CN"] as const)(
     await expect.element(search).not.toHaveFocus();
   },
 );
+
+it("opens the next provider's tooltip at once while moving down the picker sidebar", async () => {
+  const entries = deriveProviderInstanceEntries(
+    ["Codex", "Claude"].map((name) => ({
+      instanceId: ProviderInstanceId.make(name.toLowerCase()),
+      driver: ProviderDriverKind.make(name.toLowerCase()),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [
+        { slug: name.toLowerCase(), name: `${name} model`, isCustom: false, capabilities: {} },
+      ],
+      slashCommands: [],
+      skills: [],
+    })),
+  );
+  const [codex] = entries;
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={codex!.instanceId}
+      model="codex"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={new Map(entries.map((entry) => [entry.instanceId, entry.models]))}
+      triggerAriaLabel="Choose model"
+      onInstanceModelChange={() => {}}
+    />,
+  );
+  await screen.getByRole("button", { name: "Choose model" }).click();
+  const first = page.getByRole("button", { name: "Codex", exact: true });
+  const second = page.getByRole("button", { name: "Claude", exact: true });
+  await expect.element(second).toBeVisible();
+  using _timers = fakeTimers();
+  await userEvent.hover(first);
+  await act(() => vi.advanceTimersByTime(600));
+  expect(first.element()).toHaveAttribute("data-popup-open");
+  await userEvent.hover(second);
+  await act(() => vi.advanceTimersByTime(1));
+  expect(second.element()).toHaveAttribute("data-popup-open");
+});

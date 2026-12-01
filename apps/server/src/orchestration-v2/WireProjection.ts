@@ -31,10 +31,14 @@ const MAX_WIRE_CHECKPOINT_FILES = 200;
 const MAX_DETAIL_STRING_BYTES = 32_768;
 const MAX_DYNAMIC_VALUE_BYTES = 16_384;
 const MAX_ON_DEMAND_BYTES = 256 * 1024;
+export const COLD_TURN_ITEM_BODY_MAX_BYTES = 16_384;
+export const COLD_TURN_ITEM_TRIGGER_BYTES = 32_768;
 // Even after discarding a partial UTF-8 character, an oversized item must still exceed the export limit.
 const MAX_STORED_BODY_BYTES = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 4;
 const TRUNCATION_MARKER = "\n… output truncated for transport";
 const TRUNCATION_MARKER_BYTES = Buffer.byteLength(TRUNCATION_MARKER, "utf8");
+const COLD_COMPACTION_MARKER = "\n… output compacted from history\n";
+const COLD_COMPACTION_MARKER_BYTES = Buffer.byteLength(COLD_COMPACTION_MARKER, "utf8");
 
 function fitsUtf8ByteLimit(value: string, maxBytes: number): boolean {
   // Each UTF-16 code unit encodes to 1-3 UTF-8 bytes (a valid surrogate pair is 2 units -> 4 bytes <= 6).
@@ -59,6 +63,29 @@ function truncateDetail(
     .toString("utf8")
     .replace(/\uFFFD$/u, "");
   return `${prefix}${TRUNCATION_MARKER}`;
+}
+
+function truncateHeadTail(
+  value: string | undefined,
+  maxBytes = COLD_TURN_ITEM_BODY_MAX_BYTES,
+): string | undefined {
+  if (value === undefined || fitsUtf8ByteLimit(value, maxBytes)) {
+    return value;
+  }
+  const budget = Math.max(0, maxBytes - COLD_COMPACTION_MARKER_BYTES);
+  const headBudget = Math.floor(budget / 2);
+  const tailBudget = budget - headBudget;
+  const head = Buffer.from(value.slice(0, headBudget), "utf8")
+    .subarray(0, headBudget)
+    .toString("utf8")
+    .replace(/\uFFFD$/u, "");
+  const tailRaw = Buffer.from(value.slice(-tailBudget), "utf8");
+  const tail = (
+    tailRaw.length <= tailBudget ? tailRaw : tailRaw.subarray(tailRaw.length - tailBudget)
+  )
+    .toString("utf8")
+    .replace(/^\uFFFD+/u, "");
+  return `${head}${COLD_COMPACTION_MARKER}${tail}`;
 }
 
 /** Bound stored diffs to the client wire limit to avoid retaining invisible data in SQLite and heap. */
@@ -89,6 +116,8 @@ function hasMcpAppReference(output: unknown): boolean {
 /** A transcript exports stored items verbatim. Only bound bodies already too large to export. */
 export function boundTurnItemForStorage(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
+    case "checkpoint":
+      return capCheckpointFiles(item);
     case "file_change":
       return boundFileChangeForStorage(item);
     case "command_execution": {
@@ -123,6 +152,56 @@ export function boundTurnItemForStorage(item: OrchestrationV2TurnItem): Orchestr
       return prompt === item.prompt && progress === item.progress && result === item.result
         ? item
         : { ...item, prompt, progress, result };
+    }
+    default:
+      return item;
+  }
+}
+
+/**
+ * Compacts oversized diagnostic/tool bodies on aged, idle threads while preserving messages,
+ * command headers/tails, image blocks, MCP app payloads, and checkpoint totals.
+ */
+export function compactTurnItemForColdStorage(
+  item: OrchestrationV2TurnItem,
+): OrchestrationV2TurnItem {
+  switch (item.type) {
+    case "checkpoint":
+      return capCheckpointFiles(item);
+    case "file_change":
+      return boundFileChangeForStorage(item);
+    case "command_execution": {
+      const input = truncateDetail(item.input, COLD_TURN_ITEM_BODY_MAX_BYTES) ?? "";
+      const output = truncateHeadTail(item.output, COLD_TURN_ITEM_BODY_MAX_BYTES);
+      return input === item.input && output === item.output ? item : { ...item, input, output };
+    }
+    case "dynamic_tool": {
+      const input = boundDynamicValue(item.input, COLD_TURN_ITEM_BODY_MAX_BYTES);
+      const output =
+        item.output === undefined ||
+        hasMcpAppReference(item.output) ||
+        toolOutputImageBlocks(item.output).length > 0 ||
+        compactDynamicToolOutput(item.output) !== undefined ||
+        previewRecordingIdFromToolItem(item) !== undefined
+          ? item.output
+          : boundDynamicValue(item.output, COLD_TURN_ITEM_BODY_MAX_BYTES);
+      return input === item.input && output === item.output ? item : { ...item, input, output };
+    }
+    case "subagent": {
+      const prompt = truncateDetail(item.prompt, COLD_TURN_ITEM_BODY_MAX_BYTES) ?? "";
+      const progress = truncateDetail(item.progress, COLD_TURN_ITEM_BODY_MAX_BYTES);
+      const result =
+        item.result === null
+          ? null
+          : (truncateDetail(item.result, COLD_TURN_ITEM_BODY_MAX_BYTES) ?? null);
+      return prompt === item.prompt && progress === item.progress && result === item.result
+        ? item
+        : { ...item, prompt, progress, result };
+    }
+    case "reasoning": {
+      if (fitsUtf8ByteLimit(item.text, COLD_TURN_ITEM_TRIGGER_BYTES)) return item;
+      const text = truncateDetail(item.text, COLD_TURN_ITEM_BODY_MAX_BYTES) ?? "";
+      return text === item.text ? item : { ...item, text };
     }
     default:
       return item;
@@ -220,6 +299,11 @@ function capCheckpointItemFiles(item: OrchestrationV2TurnItem): OrchestrationV2T
 
 export function projectTurnItemForWire(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
+    case "notification": {
+      if (item.source.kind !== "command") return item;
+      const detail = truncateDetail(item.detail);
+      return detail === item.detail ? item : { ...item, detail, detailTruncated: true };
+    }
     case "checkpoint":
       return capCheckpointFiles(item);
     case "handoff": {
@@ -252,7 +336,7 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
       };
     case "dynamic_tool": {
       const { output: rawOutput, ...projected } = item;
-      const output = compactDynamicToolOutput(rawOutput);
+      const output = compactDynamicToolOutput(rawOutput, item.toolName);
       return {
         ...projected,
         input: summarizeDynamicValue(item.input),
@@ -315,6 +399,10 @@ function boundToolOutput(output: unknown): unknown {
 
 export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
+    case "notification":
+      return item.source.kind === "command" && item.detail !== undefined
+        ? { ...item, detail: truncateDetail(item.detail, MAX_ON_DEMAND_BYTES) ?? "" }
+        : item;
     case "command_execution":
       return {
         ...item,

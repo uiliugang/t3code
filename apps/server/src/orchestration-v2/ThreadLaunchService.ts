@@ -21,6 +21,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type ProviderDriverKind,
   type ProviderInteractionMode,
+  type ThreadToolOverrides,
   ProjectId,
   type RunId,
   type RuntimeMode,
@@ -67,7 +68,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import type * as Orchestrator from "./Orchestrator.ts";
+import * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
@@ -75,6 +76,12 @@ import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isChildWorktree } from "../git/worktreeBranchPolicy.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import {
+  makeRestoreMissingWorktree,
+  type WorktreeThread,
+} from "../workspace/restoreMissingWorktree.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT = "20 seconds";
@@ -123,6 +130,7 @@ export interface ThreadLaunchInput {
   readonly modelSelection: ModelSelection;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  readonly toolOverrides?: ThreadToolOverrides;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
   readonly initialMessage?: ThreadLaunchInitialMessage;
   readonly importedNativeThread?: {
@@ -272,6 +280,13 @@ export class ThreadLaunchService extends Context.Service<
     >;
     /** True only when the project's folder is known not to be a Git repository. */
     readonly isNonGitProject: (projectId: ProjectId) => Effect.Effect<boolean>;
+    /**
+     * A person's worktree request runs in the folder when the project is a plain folder with no
+     * repository to check out; agents keep the not-a-repository error from `checkWorktreeBase`.
+     */
+    readonly resolveClientWorkspaceStrategy: (
+      input: Pick<ThreadLaunchInput, "projectId" | "workspaceStrategy">,
+    ) => Effect.Effect<ThreadLaunchWorkspaceStrategy>;
     readonly retryPreparation: (
       input: ThreadLaunchPreparationInput,
     ) => Effect.Effect<
@@ -326,6 +341,8 @@ const make = Effect.gen(function* () {
   const taskFolders = yield* TaskFolders.TaskFolders;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
+  const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
   const launchBranch = (strategy: ThreadLaunchWorkspaceStrategy, workspaceRoot: string) =>
     strategy.type === "root" && strategy.branch === undefined
@@ -1045,6 +1062,42 @@ const make = Effect.gen(function* () {
         input.workspaceStrategy.type === "existing_worktree"
           ? input.workspaceStrategy.worktreePath
           : null;
+      if (
+        input.workspaceStrategy.type === "existing_worktree" &&
+        workspaceThread?.workspaceConfiguration === undefined
+      ) {
+        const existingWorktreePath = input.workspaceStrategy.worktreePath;
+        const hasWorktreeMetadata = yield* fileSystem
+          .exists(path.join(existingWorktreePath, ".git"))
+          .pipe(Effect.orElseSucceed(() => true));
+        if (!hasWorktreeMetadata) {
+          // Storage cleanup removes idle worktrees but keeps their branch and path so a later
+          // turn can recreate them. Rebuild before setup scripts see a missing folder.
+          const restoreThread: WorktreeThread = {
+            id: threadId,
+            projectId: input.projectId,
+            worktreePath: existingWorktreePath,
+            branch,
+            ...(workspaceThread?.lineage === undefined ? {} : { lineage: workspaceThread.lineage }),
+            ...(workspaceThread?.linkOrigin === undefined
+              ? {}
+              : { linkOrigin: workspaceThread.linkOrigin }),
+          };
+          const restored = yield* withWorkspaceLease(
+            path.resolve(existingWorktreePath),
+            restoreMissingWorktree(restoreThread),
+          ).pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+          if (restored === undefined && (yield* isManagedWorktreePath(existingWorktreePath))) {
+            return yield* mapError(
+              input,
+              "provision-worktree",
+              threadId,
+            )(
+              `The worktree at ${existingWorktreePath} was removed and branch "${branch ?? "(unknown)"}" could not be rebuilt from any permitted base branch.`,
+            );
+          }
+        }
+      }
       let createdTaskBranch = false;
       if (input.workspaceStrategy.type === "root") {
         const uuid = yield* randomUuidV4;
@@ -1328,12 +1381,19 @@ const make = Effect.gen(function* () {
 
       // Do not rewrite reused worktrees; that could undo the original branch rename.
       if (reused === undefined) {
+        // An existing worktree launched without a branch records its checkout's. Kept out of
+        // `branch` so a checkout on a temporary branch is not renamed below.
+        const recordedBranch =
+          branch ??
+          (worktreePath === null
+            ? null
+            : yield* git.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null)));
         yield* threads
           .dispatch({
             type: "thread.metadata.update",
             commandId: CommandId.make(`${input.commandId}:workspace`),
             threadId,
-            branch,
+            branch: recordedBranch,
             worktreePath,
           })
           .pipe(
@@ -1707,7 +1767,7 @@ const make = Effect.gen(function* () {
   ) {
     // Hold before forking, so a message sent once the launch returns sees the pending worktree.
     const releaseWorkspace =
-      input.workspaceStrategy.type === "worktree"
+      input.workspaceStrategy.type === "worktree" || input.reusedWorktree !== undefined
         ? yield* setupTracker.holdWorkspace(threadId)
         : Effect.void;
     const preparation = Effect.gen(function* () {
@@ -2051,22 +2111,26 @@ const make = Effect.gen(function* () {
               return null;
             }
             const boundWorktreePath = current?.thread.worktreePath ?? null;
-            // A retry prepares the worktree the accepted launch asked for, not the
+            // A retry prepares the workspace the accepted launch asked for, not the
             // retry's own strategy, whose defaults may resolve differently.
             const accepted = current?.runs.find((run) => run.id === runId)?.workspacePreparation;
+            const retryStrategy =
+              Option.isSome(launchReceipt) && accepted?.type === "root"
+                ? accepted
+                : workspaceStrategy;
             const preparationStrategy: ThreadLaunchWorkspaceStrategy =
               Option.isSome(launchReceipt) &&
               (accepted?.type === "worktree" || accepted?.type === "existing_worktree")
                 ? accepted
                 : Option.isSome(launchReceipt) &&
-                    workspaceStrategy.type === "root" &&
+                    retryStrategy.type === "root" &&
                     boundWorktreePath !== null
                   ? {
                       type: "existing_worktree",
                       worktreePath: boundWorktreePath,
-                      branch: workspaceStrategy.branch,
+                      branch: retryStrategy.branch,
                     }
-                  : workspaceStrategy;
+                  : retryStrategy;
             // The thread's link decides, as it does when preparation is retried: a request
             // that reuses a thread names none.
             const { linkOrigin: _requestLinkOrigin, ...preparation } = input;
@@ -2224,15 +2288,31 @@ const make = Effect.gen(function* () {
   const retryPreparation: ThreadLaunchService["Service"]["retryPreparation"] = Effect.fn(
     "ThreadLaunchService.retryPreparation",
   )(function* (input) {
-    const dispatched = yield* threads.dispatch({
-      type: "prepared-run.retry",
-      commandId: input.commandId,
-      threadId: input.threadId,
-      runId: input.runId,
-    });
-    yield* prepareRun(input);
-    return dispatched;
-  });
+    const retry = yield* setupTracker.trackWorkspaceRetry(input.threadId);
+    const { runs } = yield* threads
+      .getThreadRecords(input.threadId, ["runs"], { runIds: [input.runId] })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new Orchestrator.OrchestratorProjectionError({ threadId: input.threadId, cause }),
+        ),
+      );
+    // The interrupted preparation can still be removing its checkout.
+    if (runs[0]?.status === "interrupted")
+      yield* Effect.raceFirst(setupTracker.awaitWorkspaceRelease(input.threadId), retry.awaitStop);
+    return yield* Effect.gen(function* () {
+      const dispatched = yield* threads
+        .dispatch({
+          type: "prepared-run.retry",
+          commandId: input.commandId,
+          threadId: input.threadId,
+          runId: input.runId,
+        })
+        .pipe(Effect.provideService(WorktreeSetupTracker.WorkspaceRetryStopped, retry.isStopped));
+      yield* prepareRun(input);
+      return dispatched;
+    }).pipe(Effect.uninterruptible);
+  }, Effect.scoped);
 
   const scheduleRunPreparation = Effect.fn("ThreadLaunchService.scheduleRunPreparation")(function* (
     input: ThreadLaunchPreparationInput,
@@ -2281,10 +2361,22 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const resolveClientWorkspaceStrategy: ThreadLaunchService["Service"]["resolveClientWorkspaceStrategy"] =
+    Effect.fn("ThreadLaunchService.resolveClientWorkspaceStrategy")(function* (input) {
+      const strategy = input.workspaceStrategy;
+      if (strategy.type !== "worktree" || (strategy.repositories ?? []).length > 0) return strategy;
+      if (!(yield* isNonGitProject(input.projectId))) return strategy;
+      const taskPlan = yield* taskFolders
+        .plan({ projectId: input.projectId })
+        .pipe(Effect.orElseSucceed(() => undefined));
+      return taskPlan === null ? { type: "root" } : strategy;
+    });
+
   return ThreadLaunchService.of({
     launch,
     checkWorktreeBase,
     isNonGitProject,
+    resolveClientWorkspaceStrategy,
     retryPreparation,
     prepareRun,
   });

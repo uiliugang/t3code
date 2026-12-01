@@ -3262,6 +3262,51 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
+  it.effect("matches a GitCafe PR to its branch through a percent-escaped HTTPS origin", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const originDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", originDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature"]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature"]);
+      yield* configureVisibleRemoteUrlWithLocalRewrite(
+        repoDir,
+        "origin",
+        "https://git.cafe/%74eam/project.git",
+        originDir,
+      );
+      const fake = createFakeSourceControlProvider({
+        kind: "gitcafe",
+        headBranchProbe: null,
+        prListOtherwise: [
+          {
+            number: 7,
+            title: "Feature",
+            url: "https://git.cafe/team/project/pulls/7",
+            baseRefName: "main",
+            headRefName: "feature",
+            isCrossRepository: false,
+            headRepositoryNameWithOwner: "team/project",
+            headRepositoryOwnerLogin: "team",
+          },
+        ],
+      });
+      const { manager } = yield* makeManager({
+        sourceControlProvider: {
+          ...fake.service,
+          repositoryNameFromRemoteUrl: (url) =>
+            decodeURIComponent(url.replace(/^https:\/\/git\.cafe\/(.+)\.git$/u, "$1")),
+        },
+      });
+
+      expect(yield* manager.branchPullRequest({ cwd: repoDir, branch: "feature" })).toMatchObject({
+        number: 7,
+      });
+    }),
+  );
+
   it.effect(
     "status ignores unrelated fork PRs when the current branch tracks the same repository",
     () =>
@@ -4199,6 +4244,51 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
 
         expect(generated.commit.subject).toBe("a".repeat(71));
         expect(generated.toast.description).toBe("a".repeat(71));
+      }),
+  );
+
+  it.effect(
+    "truncates toast descriptions and hook output without cutting a combining mark off its letter",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        NodeFS.mkdirSync(NodePath.join(repoDir, ".git", "hooks"), { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(repoDir, ".git", "hooks", "pre-commit"),
+          `#!/bin/sh\nprintf '%s\\n' '${"a".repeat(499)}e\u0301bbbb'\n`,
+          { mode: 0o755 },
+        );
+        NodeFS.writeFileSync(NodePath.join(repoDir, "README.md"), "split mark\n");
+        const { manager } = yield* makeManager();
+        const events: GitActionProgressEvent[] = [];
+
+        const result = yield* runStackedAction(
+          manager,
+          {
+            cwd: repoDir,
+            action: "commit",
+            commitMessage: `${"a".repeat(68)}e\u0301bbbb`,
+          },
+          {
+            actionId: "action-mark-toast",
+            progressReporter: {
+              publish: (event) =>
+                Effect.sync(() => {
+                  events.push(event);
+                }),
+            },
+          },
+        );
+
+        expect(result.toast.description).toBe(`${"a".repeat(68)}...`);
+        const hookLines = events
+          .filter(
+            (event): event is Extract<GitActionProgressEvent, { kind: "hook_output" }> =>
+              event.kind === "hook_output",
+          )
+          .map((event) => event.text);
+        expect(hookLines).toContain("a".repeat(499));
       }),
   );
 
@@ -5233,6 +5323,36 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect("matches a same-repo PR when the remote URL still uses a renamed repository slug", () =>
+    Effect.sync(() => {
+      // origin is https://github.com/octo/old-name; GitHub lists the PR under the current name.
+      const headContext = {
+        headBranch: "feature/renamed",
+        headRepositoryNameWithOwner: "octo/old-name",
+        headRepositoryOwnerLogin: "octo",
+        isCrossRepository: false,
+      };
+
+      expect(
+        GitManager.matchesBranchHeadContext(
+          {
+            number: 169,
+            title: "Draft PR",
+            url: "https://github.com/octo/new-name/pull/169",
+            baseRefName: "main",
+            headRefName: "feature/renamed",
+            state: "open",
+            updatedAt: Option.none(),
+            isCrossRepository: false,
+            headRepositoryNameWithOwner: "octo/new-name",
+            headRepositoryOwnerLogin: "octo",
+          },
+          headContext,
+        ),
+      ).toBe(true);
+    }),
+  );
+
   it.effect("accepts fork PR metadata when origin is the fork checkout remote", () =>
     Effect.sync(() => {
       const headContext = {
@@ -6208,7 +6328,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         const open = {
           number: 9,
           title: "Fix",
-          url: "https://source.tanstack.com/@pingdotgg/codething-mvp/pull/9",
+          url: "https://example.test/@pingdotgg/codething-mvp/pull/9",
           baseRefName: "main",
           headRefName: "sec/fix",
           headRepositoryNameWithOwner: privateRemote.repository,
@@ -8419,7 +8539,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
 
       const companion = "pingdotgg/codething-mvp.private-2";
       const publicBranch = "t3code/pr-92/sec/fix";
-      const branch = "t3code/private-pr-92-baf54840d21f6821/sec/fix";
+      const branch = "t3code/private-pr-92-1143811b1b5fb2d9/sec/fix";
       const ownerKey = `branch.${branch}.t3-pull-request`;
       const gitSpawnGate = {
         beforeSpawn:
@@ -8443,11 +8563,11 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         release: yield* Deferred.make<void>(),
       };
       const privateProvider = {
-        kind: "tanstack-source",
+        kind: "example",
         pullRequest: {
           number: 92,
           title: "Private fix",
-          url: "https://source.tanstack.com/@pingdotgg/codething-mvp/pull/92",
+          url: "https://example.test/@pingdotgg/codething-mvp/pull/92",
           baseRefName: "main",
           headRefName: "sec/fix",
           isCrossRepository: true,
@@ -8455,7 +8575,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           privateHeadRepository: companion,
         },
         repositoryCloneUrls: {
-          [`source.tanstack.com/${companion}`]: { url: companionDir, sshUrl: companionDir },
+          [`example.test/${companion}`]: { url: companionDir, sshUrl: companionDir },
         },
       };
       const { manager } = yield* makeManager({
@@ -8582,7 +8702,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         const headRefName = scenario === "public lookalike" ? branch : "sec/fix";
         yield* runGit(cwd, ["push", anotherCompanionDir, `HEAD:refs/heads/${headRefName}`]);
         const anotherCompanion = "pingdotgg/another.private";
-        const otherUrl = "https://source.tanstack.com/@pingdotgg/another/pull/92";
+        const otherUrl = "https://example.test/@pingdotgg/another/pull/92";
         const { privateHeadRepository: _privateHeadRepository, ...pullRequest } =
           privateProvider.pullRequest;
         const other = yield* makeManager({
@@ -8599,7 +8719,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
                 : {}),
             },
             repositoryCloneUrls: {
-              [`source.tanstack.com/${anotherCompanion}`]: {
+              [`example.test/${anotherCompanion}`]: {
                 url: anotherCompanionDir,
                 sshUrl: anotherCompanionDir,
               },
@@ -8638,16 +8758,16 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             yield* runGit(publicCwd, ["push", forkDir, `HEAD:refs/heads/${headRefName}`]);
             const forkProvider = yield* makeManager({
               providerScenario: {
-                kind: "tanstack-source",
+                kind: "example",
                 pullRequest: {
                   ...pullRequest,
-                  url: "https://source.tanstack.com/@contributor/base/pull/92",
+                  url: "https://example.test/@contributor/base/pull/92",
                   headRefName,
                   isCrossRepository: true,
                   headRepositoryNameWithOwner: forkRepo,
                 },
                 repositoryCloneUrls: {
-                  [`source.tanstack.com/${forkRepo}`]: { url: forkDir, sshUrl: forkDir },
+                  [`example.test/${forkRepo}`]: { url: forkDir, sshUrl: forkDir },
                 },
               },
             });

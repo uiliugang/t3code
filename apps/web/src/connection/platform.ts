@@ -37,6 +37,7 @@ import {
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -210,34 +211,47 @@ const pendingSshSetups = new Map<
   { readonly promise: Promise<DesktopSshEnvironmentBootstrap>; signal: AbortSignal }
 >();
 
+const releaseSshTunnelClaim = (bridge: DesktopBridge, claim: string) =>
+  Effect.tryPromise({
+    try: () => bridge.releaseSshTunnelClaim(claim),
+    catch: sshPreparationError,
+  }).pipe(Effect.ignore({ log: "Warn" }));
+
+const sshSetupKey = (target: DesktopSshEnvironmentTarget, claimTunnel: boolean) =>
+  `${claimTunnel}:${sshTargetKey(target)}`;
+
 const ensureDesktopSshEnvironment = (
   bridge: DesktopBridge,
   target: DesktopSshEnvironmentTarget,
+  claimTunnel: boolean,
   password?: Redacted.Redacted<string>,
 ) =>
   Effect.tryPromise({
     try: (signal) => {
-      if (password !== undefined) {
-        return bridge.ensureSshEnvironment(target, {
-          issuePairingToken: true,
-          password: Redacted.value(password),
-        });
-      }
-      const key = sshTargetKey(target);
-      const pending = pendingSshSetups.get(key);
+      const key = sshSetupKey(target, claimTunnel);
+      const pending = password === undefined ? pendingSshSetups.get(key) : undefined;
       if (pending?.signal.aborted) {
         pending.signal = signal;
         return pending.promise;
       }
       const setup = {
-        promise: bridge.ensureSshEnvironment(target, { issuePairingToken: true }),
+        promise: bridge.ensureSshEnvironment(target, {
+          issuePairingToken: true,
+          ...(claimTunnel ? { claimTunnel } : {}),
+          ...(password === undefined ? {} : { password: Redacted.value(password) }),
+        }),
         signal,
       };
-      pendingSshSetups.set(key, setup);
+      if (password === undefined) pendingSshSetups.set(key, setup);
       const forget = () => {
         if (pendingSshSetups.get(key) === setup) pendingSshSetups.delete(key);
       };
-      setup.promise.then(forget, forget);
+      void setup.promise.then((bootstrap) => {
+        forget();
+        if (setup.signal.aborted && bootstrap.tunnelClaim !== undefined) {
+          return Effect.runPromise(releaseSshTunnelClaim(bridge, bootstrap.tunnelClaim));
+        }
+      }, forget);
       return setup.promise;
     },
     catch: sshPreparationError,
@@ -249,9 +263,41 @@ export const provisionDesktopSshEnvironment = Effect.fn(
   bridge: DesktopBridge,
   target: DesktopSshEnvironmentTarget,
   expectedEnvironmentId?: EnvironmentId,
+  claimTunnel = false,
   password?: Redacted.Redacted<string>,
 ) {
-  const bootstrap = yield* ensureDesktopSshEnvironment(bridge, target, password);
+  return yield* Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const bootstrap = yield* restore(
+        ensureDesktopSshEnvironment(bridge, target, claimTunnel, password),
+      );
+      const claim = bootstrap.tunnelClaim;
+      const provisioned = yield* restore(
+        authenticateDesktopSshEnvironment(bridge, bootstrap, expectedEnvironmentId),
+      ).pipe(
+        Effect.onExit((exit) =>
+          Exit.isFailure(exit) && claim !== undefined
+            ? releaseSshTunnelClaim(bridge, claim)
+            : Effect.void,
+        ),
+      );
+      if (claim === undefined) return provisioned;
+      return {
+        ...provisioned,
+        finishTunnelClaim: (retain: boolean) =>
+          retain ? Effect.void : releaseSshTunnelClaim(bridge, claim),
+      };
+    }),
+  );
+});
+
+const authenticateDesktopSshEnvironment = Effect.fn(
+  "web.connectionPlatform.ssh.authenticateDesktop",
+)(function* (
+  bridge: DesktopBridge,
+  bootstrap: DesktopSshEnvironmentBootstrap,
+  expectedEnvironmentId: EnvironmentId | undefined,
+) {
   const pairingToken = bootstrap.pairingToken;
   if (pairingToken === null) {
     return yield* new ConnectionBlockedError({
@@ -424,6 +470,7 @@ const layerCapabilities = Layer.effectContext(
             bridge,
             target,
             expectedEnvironmentId,
+            true,
             password,
           );
         },
@@ -443,7 +490,8 @@ const layerCapabilities = Layer.effectContext(
         if (bridge === undefined) {
           return;
         }
-        pendingSshSetups.delete(sshTargetKey(target));
+        pendingSshSetups.delete(sshSetupKey(target, false));
+        pendingSshSetups.delete(sshSetupKey(target, true));
         yield* Effect.tryPromise({
           try: () => bridge.disconnectSshEnvironment(target),
           catch: (cause) =>

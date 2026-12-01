@@ -44,10 +44,15 @@ export const ProviderAdapterRegistryV2Error = Schema.Union([
 ]);
 export type ProviderAdapterRegistryV2Error = typeof ProviderAdapterRegistryV2Error.Type;
 
+type RegisteredProviderAdapter = ProviderAdapter.ProviderAdapterV2["Service"] & {
+  /** Resolved adapters outlive provider configuration rebuilds in loaded sessions. */
+  readonly isCurrent?: Effect.Effect<boolean>;
+};
+
 export interface ProviderAdapterRegistryV2Shape {
   readonly get: (
     instanceId: ProviderInstanceId,
-  ) => Effect.Effect<ProviderAdapter.ProviderAdapterV2["Service"], ProviderAdapterRegistryV2Error>;
+  ) => Effect.Effect<RegisteredProviderAdapter, ProviderAdapterRegistryV2Error>;
   readonly list: () => Effect.Effect<ReadonlyArray<ProviderInstanceId>>;
   readonly getMetadata?: (instanceId: ProviderInstanceId) => Effect.Effect<
     {
@@ -98,6 +103,9 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
             });
             return Effect.succeed({
               ...adapter,
+              isCurrent: instances
+                .getInstance(instanceId)
+                .pipe(Effect.map((current) => current?.orchestrationAdapter === adapter)),
               openSession: (input) => {
                 const open = Effect.gen(function* () {
                   if (!adapter.checksVersionAtHandshake) {
@@ -149,7 +157,7 @@ export const layerFromProviderInstanceRegistry: Layer.Layer<
                   ),
                 );
               },
-            } satisfies ProviderAdapter.ProviderAdapterV2["Service"]);
+            } satisfies RegisteredProviderAdapter);
           }),
         );
       }),

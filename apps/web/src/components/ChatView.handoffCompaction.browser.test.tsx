@@ -151,10 +151,12 @@ it("drops the compaction offer on a cold Claude thread while /clear is armed", a
   await expect.element(page.getByText(`Answer 2 for ${thread.id}.`)).toBeVisible();
   const compactAndSend = page.getByRole("button", { name: "Compact and send" });
   await expect.element(compactAndSend).toBeVisible();
-  // The send compacts first; the composer offers no toggle to keep the full history instead.
-  await expect
-    .element(page.getByRole("button", { name: /tokens of history before sending/ }))
-    .not.toBeInTheDocument();
+  const compactToggle = page.getByRole("button", { name: /tokens of history before sending/ });
+  await expect.element(compactToggle).toHaveAttribute("aria-pressed", "true");
+  await compactToggle.click();
+  await expect.element(page.getByRole("button", { name: "Submit message" })).toBeVisible();
+  await compactToggle.click();
+  await expect.element(compactAndSend).toBeVisible();
 
   const meter = page.getByRole("button", { name: "Context window 25% used" });
   await expect.element(meter).toBeVisible();
@@ -176,10 +178,12 @@ it("drops the compaction offer on a cold Claude thread while /clear is armed", a
   await userEvent.keyboard("{Enter}");
   await expect.element(page.getByText("Your next message starts a fresh session")).toBeVisible();
   await expect.element(compactAndSend).not.toBeInTheDocument();
+  await expect.element(compactToggle).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Submit message" })).toBeVisible();
 
   await page.getByRole("button", { name: "Keep the current session" }).click();
   await expect.element(compactAndSend).toBeVisible();
+  await expect.element(compactToggle).toHaveAttribute("aria-pressed", "true");
 });
 
 it("/compact stays in the slash menu while a turn runs, since a typed command queues", async () => {

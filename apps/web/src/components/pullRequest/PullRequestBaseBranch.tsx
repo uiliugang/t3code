@@ -3,6 +3,7 @@ import type { PullRequestUpdateMethod } from "@t3tools/contracts";
 import { TriangleAlertIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { MiddleTruncate } from "../ui/middle-truncate";
@@ -33,6 +34,7 @@ function PullRequestBaseFreshnessWarning({
   readonly children?: ReactNode;
 }) {
   const t = useUiTranslation();
+  const countFormat = new Intl.NumberFormat(useFormattingLocale());
   const summary =
     freshness.behindBy === null
       ? t("This branch is out-of-date with {branch}.", { branch: baseBranch })
@@ -40,7 +42,7 @@ function PullRequestBaseFreshnessWarning({
           freshness.behindBy === 1
             ? "This branch is out-of-date with {branch} by {count} commit."
             : "This branch is out-of-date with {branch} by {count} commits.",
-          { branch: baseBranch, count: freshness.behindBy.toLocaleString() },
+          { branch: baseBranch, count: countFormat.format(freshness.behindBy) },
         );
   return (
     <Popover>

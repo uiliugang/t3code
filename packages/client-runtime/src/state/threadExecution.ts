@@ -40,7 +40,10 @@ import {
   resolveSelectableModel,
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
-import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
+import {
+  canManuallyContinueRun,
+  unsentManualContinuationSource,
+} from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { translateUi, type UiTranslator } from "@t3tools/shared/uiLocale";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import * as DateTime from "effect/DateTime";
@@ -499,12 +502,13 @@ export function deriveResumableRunId(
   runtime: Pick<ThreadStructureRuntime, "lastErrorClass"> | null,
 ): RunId | null {
   const run = latestExecutedRun(projection.runs);
-  const resumable =
-    run?.status === "interrupted" ||
-    (run?.status === "failed" &&
-      runtime?.lastErrorClass === "usage_limit" &&
-      latestRootProviderFailure(run, projection.turnItems)?.class === "usage_limit");
-  if (!resumable) return null;
+  const failure = latestRootProviderFailure(run, projection.turnItems);
+  if (
+    run === null ||
+    !canManuallyContinueRun(run, failure) ||
+    (failure?.class === "usage_limit" && runtime?.lastErrorClass !== "usage_limit")
+  )
+    return null;
   // Without native resume the server can only resend a message the provider never received.
   if (
     runProviderSession(projection, run)?.capabilities.turns.supportsNativeResume === false &&
@@ -785,7 +789,7 @@ export function presentRunStop(
     | Extract<ThreadStructure["turnItems"][number], { type: "run_interrupt_request" }>
     | undefined;
   for (const item of projection.turnItems) {
-    if (item.runId !== run.id) continue;
+    if (item.runId !== run.id || item.status === "cancelled") continue;
     if (item.type === "run_interrupt_result") return null;
     if (item.type === "run_interrupt_request") request = item;
   }

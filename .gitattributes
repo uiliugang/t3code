@@ -10,3 +10,5 @@ apps/server/schema/** linguist-generated
 **/*.graphql.ts linguist-generated
 packages/shared/src/_generated/noise.* linguist-generated
 apps/mobile/modules/t3-native-controls/android/src/main/jniLibs/**/libt3_connect_noise.so binary linguist-generated
+# Patch context reproduces upstream whitespace; it must remain byte-for-byte applicable.
+patches/*.patch whitespace=-space-before-tab,-trailing-space

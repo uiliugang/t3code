@@ -466,6 +466,27 @@ function assistantMessage(updatedAt = "2026-06-20T00:00:03.000Z") {
 }
 
 describe("buildThreadFeed", () => {
+  it("shows a provider failure once after its duplicate assistant message was cached", () => {
+    const text = "API Error: Connection refused (ECONNREFUSED)";
+    const providerTurnId = ProviderTurnId.make("failed-turn");
+    const assistant = { ...assistantMessage(), providerTurnId, text };
+    const failure: OrchestrationV2TurnItem = {
+      ...base("provider-failure", "2026-06-20T00:00:04.000Z", 3),
+      providerTurnId,
+      type: "error",
+      status: "failed",
+      failure: { class: "transport_error", message: text, code: null, retryable: true },
+    };
+    const cache = createThreadFeedCache();
+    const before = [projected(userMessage(), 0), projected(assistant, 1)];
+    expect(buildThreadFeed(before, { cache })).toHaveLength(2);
+    const rows = [...before, projected(failure, 2)];
+    const feed = buildThreadFeed(rows, { cache });
+    expect(feed).toEqual(buildThreadFeed(rows));
+    expect(feed.map((entry) => entry.type)).toEqual(["message", "activity-group"]);
+    expect(buildThreadFeed(rows, { cache })).toBe(feed);
+  });
+
   it("keeps async answers in question history instead of user bubbles", () => {
     const requestId = RuntimeRequestId.make("question");
     const question: OrchestrationV2TurnItem = {
@@ -2046,6 +2067,42 @@ it.each(["provider_error", "usage_limit"] as const)(
     });
   },
 );
+
+it("keeps a failed run's earlier tools grouped so only its failure expands", () => {
+  const at = (second: number) => `2026-06-20T00:00:0${second}.000Z`;
+  const ran = (id: string, second: number): OrchestrationV2TurnItem => ({
+    ...base(id, at(second), second),
+    type: "command_execution",
+    input: `run ${id}`,
+    output: "ok",
+    exitCode: 0,
+  });
+  const error: OrchestrationV2TurnItem = {
+    ...base("failure", at(5), 5),
+    type: "error",
+    status: "failed",
+    failure: {
+      class: "provider_error",
+      message: "The provider stopped this turn.",
+      code: null,
+      retryable: true,
+    },
+  };
+  const feed = deriveThreadFeedPresentation(
+    buildThreadFeed(
+      [userMessage(at(0)), ran("first", 1), ran("second", 2), ran("third", 3), error].map(
+        (item, index) => projected(item, index),
+      ),
+    ),
+    { runId, status: "failed", startedAt: at(0), completedAt: at(5) },
+    new Set(),
+  );
+  expect(feed.map((entry) => entry.type)).toEqual(["message", "work-toggle", "activity-group"]);
+  expect(feed[1]).toMatchObject({ hiddenCount: 3, expanded: false });
+  expect(feed[2]).toMatchObject({
+    activities: [{ projectedItem: { item: { id: "failure" } } }],
+  });
+});
 
 describe("streamed feed updates", () => {
   const runs = [RunId.make("run-1"), RunId.make("run-2"), RunId.make("run-3")] as const;

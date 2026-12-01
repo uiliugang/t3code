@@ -4,6 +4,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as Effect from "effect/Effect";
 
 import {
+  SOURCE_CONTROL_HOST_SECRET_FIELDS,
   collectSourceControlHostSecretReferences,
   invalidateSettingsSecrets,
   resolveSourceControlHostSecrets,
@@ -18,6 +19,10 @@ const hosts = {
   github: { tokens: { "github.com": source("github#token"), "ghe.acme.test": "ghp_literal" } },
   bitbucket: { accessToken: source("bitbucket#retired") },
   gitcafe: { token: source("gitcafe#retired") },
+  "tanstack-source": {
+    tokens: { "source.tanstack.com": source("tanstack#token") },
+    signIns: { "source.tanstack.com": "session" },
+  },
 };
 
 function countingResolver() {
@@ -28,7 +33,9 @@ function countingResolver() {
       Effect.sync(() =>
         references.map((reference) => {
           reads.push(reference.reference);
-          return reference.reference === "github#token" ? "ghp_from_provider" : undefined;
+          if (reference.reference === "github#token") return "ghp_from_provider";
+          if (reference.reference === "tanstack#token") return "src_from_provider";
+          return undefined;
         }),
       ),
     invalidate: () => Effect.void,
@@ -72,7 +79,10 @@ it.effect("never reads credential references for retired hosts or literal tokens
 );
 
 it("collects the references held in credential fields and skips literal values", () => {
-  assert.deepEqual(collectSourceControlHostSecretReferences(hosts), [source("github#token")]);
+  assert.deepEqual(collectSourceControlHostSecretReferences(hosts), [
+    source("github#token"),
+    source("tanstack#token"),
+  ]);
   assert.deepEqual(
     collectSourceControlHostSecretReferences({
       bitbucket: { accessToken: "literal" },
@@ -81,6 +91,22 @@ it("collects the references held in credential fields and skips literal values",
     [],
   );
 });
+
+it("keeps the credential fields of a removed host kind redactable", () => {
+  assert.deepEqual(SOURCE_CONTROL_HOST_SECRET_FIELDS.get("tanstack-source"), ["tokens", "signIns"]);
+});
+
+it.effect("still resolves a removed host kind's credential references", () =>
+  Effect.gen(function* () {
+    const { reads, resolver } = countingResolver();
+    const resolved = yield* resolveSourceControlHostSecrets(resolver, hosts, "tanstack-source");
+    assert.deepEqual(resolved["tanstack-source"], {
+      tokens: { "source.tanstack.com": "src_from_provider" },
+      signIns: { "source.tanstack.com": "session" },
+    });
+    assert.deepEqual(reads, ["tanstack#token"]);
+  }),
+);
 
 it.effect("reads a collected reference again once it is invalidated", () =>
   Effect.gen(function* () {

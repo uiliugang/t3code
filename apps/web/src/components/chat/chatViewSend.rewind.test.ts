@@ -1,4 +1,10 @@
-import { ChatAttachmentId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import {
+  ChatAttachmentId,
+  ComposerContextId,
+  EnvironmentId,
+  MessageId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
@@ -6,6 +12,12 @@ import { useComposerDraftStore } from "../../composerDraftStore";
 import { randomUUID } from "../../lib/utils";
 import type { ChatMessage } from "../../types";
 import { rewindToMessage } from "./chatViewSend";
+import { formatInlineContextReference } from "../../lib/composerContextReferences";
+
+const preparation = vi.hoisted(() => ({
+  wait: undefined as Promise<void> | undefined,
+  unavailable: undefined as string | undefined,
+}));
 
 vi.mock("../../state/session", async (original) => ({
   ...(await original<typeof import("../../state/session")>()),
@@ -13,10 +25,15 @@ vi.mock("../../state/session", async (original) => ({
 }));
 
 vi.mock("../ChatView.logic", () => ({
-  prepareRevertedMessageAttachments: async ({ message }: { message: ChatMessage }) =>
-    (message.attachments ?? []).map(
+  prepareRevertedMessageAttachments: async ({ message }: { message: ChatMessage }) => {
+    await preparation.wait;
+    if (message.attachments?.some((attachment) => attachment.id === preparation.unavailable)) {
+      throw new Error("Attachment expired");
+    }
+    return (message.attachments ?? []).map(
       (attachment) => new File(["attachment"], attachment.name, { type: attachment.mimeType }),
-    ),
+    );
+  },
   waitForRevertedMessage: async (
     _ref: unknown,
     _count: unknown,
@@ -35,6 +52,196 @@ function deferred() {
   });
   return { promise, resolve };
 }
+
+it("keeps attachment positions when the user edits while files are restored", async () => {
+  const { store, target, input } = setup(true);
+  const secondId = ChatAttachmentId.make("second-file");
+  const attachments = [
+    ...input.message.attachments!,
+    { id: secondId, type: "file", name: "other.txt", mimeType: "text/plain", sizeBytes: 10 },
+  ];
+  const records = attachments.map((attachment, index) => ({
+    version: 1 as const,
+    kind: "file" as const,
+    contextId: ComposerContextId.make(`file_old-${index}`),
+    label: attachment.name,
+    attachmentId: attachment.id,
+    name: attachment.name,
+    mimeType: attachment.mimeType,
+    sizeBytes: attachment.sizeBytes,
+  }));
+  const message = {
+    ...input.message,
+    attachments,
+    context: { version: 1 as const, records },
+    text: `Compare ${formatInlineContextReference(records[0]!)} with ${formatInlineContextReference(records[1]!)}`,
+  };
+  const gate = deferred();
+  preparation.wait = gate.promise;
+  try {
+    const waiting = rewindToMessage({
+      ...input,
+      message,
+      revertThreadCheckpoint: async () => AsyncResult.success(undefined),
+    });
+    const recalled = store.getComposerDraft(target)!.prompt;
+    store.setPrompt(target, `${recalled.replace("Compare", "Inspect")} and explain why`);
+    gate.resolve();
+    expect(await waiting).toMatchObject({ error: null });
+    const draft = store.getComposerDraft(target)!;
+    const [first, second] = draft.files;
+    expect(draft.prompt).toContain(
+      formatInlineContextReference({
+        kind: "file",
+        contextId: `file_${first!.id}`,
+        label: first!.name,
+      }),
+    );
+    expect(draft.prompt).toContain(
+      formatInlineContextReference({
+        kind: "file",
+        contextId: `file_${second!.id}`,
+        label: second!.name,
+      }),
+    );
+    expect(draft.prompt).toContain("and explain why");
+    expect(draft.prompt).toContain("Inspect");
+  } finally {
+    preparation.wait = undefined;
+  }
+});
+
+it("does not restore an attachment whose chip was deleted while it downloaded", async () => {
+  const { store, target, input } = setup(true);
+  const attachment = input.message.attachments![0]!;
+  const record = {
+    version: 1 as const,
+    kind: "file" as const,
+    contextId: ComposerContextId.make("file_old"),
+    label: attachment.name,
+    attachmentId: attachment.id,
+    name: attachment.name,
+    mimeType: attachment.mimeType,
+    sizeBytes: attachment.sizeBytes,
+  };
+  const message = {
+    ...input.message,
+    context: { version: 1 as const, records: [record] },
+    text: `Read ${formatInlineContextReference(record)}`,
+  };
+  const gate = deferred();
+  preparation.wait = gate.promise;
+  try {
+    const waiting = rewindToMessage({
+      ...input,
+      message,
+      revertThreadCheckpoint: async () => AsyncResult.success(undefined),
+    });
+    store.setPrompt(target, "Read");
+    gate.resolve();
+    expect(await waiting).toMatchObject({ error: null });
+    expect(store.getComposerDraft(target)!.files).toHaveLength(0);
+  } finally {
+    preparation.wait = undefined;
+  }
+});
+
+it.each(["Read", ""])(
+  "can retry after removing an unavailable attachment chip (text: %s)",
+  async (text) => {
+    const { store, target, input } = setup(true);
+    const attachment = input.message.attachments![0]!;
+    const record = {
+      version: 1 as const,
+      kind: "file" as const,
+      contextId: ComposerContextId.make("file_expired"),
+      label: attachment.name,
+      attachmentId: attachment.id,
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+    };
+    const rewind = {
+      ...input,
+      message: {
+        ...input.message,
+        context: { version: 1 as const, records: [record] },
+        text: [text, formatInlineContextReference(record)].filter(Boolean).join(" "),
+      },
+      revertThreadCheckpoint: async () => AsyncResult.success(undefined),
+    };
+    preparation.unavailable = attachment.id;
+    try {
+      expect(await rewindToMessage(rewind)).toMatchObject({ error: "Attachment expired" });
+      store.setPrompt(target, text);
+      expect(await rewindToMessage(rewind)).toMatchObject({ error: null });
+      expect(store.getComposerDraft(target)?.files ?? []).toHaveLength(0);
+    } finally {
+      preparation.unavailable = undefined;
+    }
+  },
+);
+
+it.each(["during download", "after checkpoint failure"] as const)(
+  "handles a skipped chip reappearing %s",
+  async (when) => {
+    const { store, target, input } = setup(true);
+    const first = input.message.attachments![0]!;
+    const attachments = [
+      first,
+      { ...first, id: ChatAttachmentId.make("other"), name: "other.txt" },
+    ];
+    const records = attachments.map((attachment, index) => ({
+      version: 1 as const,
+      kind: "file" as const,
+      contextId: ComposerContextId.make(`file_original-${index}`),
+      label: attachment.name,
+      attachmentId: attachment.id,
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+    }));
+    const revertThreadCheckpoint = vi.fn(async () => AsyncResult.success(undefined));
+    const rewind = {
+      ...input,
+      message: {
+        ...input.message,
+        attachments,
+        context: { version: 1 as const, records },
+        text: `Read ${records.map(formatInlineContextReference).join(" ")}`,
+      },
+      revertThreadCheckpoint,
+    };
+    preparation.unavailable = first.id;
+    try {
+      expect(await rewindToMessage(rewind)).toMatchObject({ error: "Attachment expired" });
+      const recalled = store.getComposerDraft(target)!.prompt;
+      store.setPrompt(target, recalled.replace(/\[report\.txt\]\([^)]+\)/, ""));
+      if (when === "after checkpoint failure") {
+        revertThreadCheckpoint.mockRejectedValueOnce(new Error("Checkpoint failed"));
+        expect(await rewindToMessage(rewind)).toMatchObject({ error: "Checkpoint failed" });
+        expect(store.getComposerDraft(target)?.files.map((file) => file.name)).toEqual([
+          "other.txt",
+        ]);
+        store.setPrompt(target, recalled);
+        revertThreadCheckpoint.mockClear();
+        expect(await rewindToMessage(rewind)).toMatchObject({ error: "Attachment expired" });
+        expect(revertThreadCheckpoint).not.toHaveBeenCalled();
+        return;
+      }
+      const gate = deferred();
+      preparation.wait = gate.promise;
+      const waiting = rewindToMessage(rewind);
+      store.setPrompt(target, recalled);
+      gate.resolve();
+      expect((await waiting).error).toContain("The draft changed");
+      expect(revertThreadCheckpoint).not.toHaveBeenCalled();
+    } finally {
+      preparation.wait = undefined;
+      preparation.unavailable = undefined;
+    }
+  },
+);
 
 function setup(withAttachment = false) {
   const environmentId = EnvironmentId.make("rewind-environment");
@@ -139,20 +346,53 @@ it("leaves the draft alone when attachments are still preparing", async () => {
   expect(store.getComposerDraft(target)?.prompt).toBe("Pending draft");
 });
 
-it("recalls the message again when the failed rewind's draft was cleared", async () => {
-  const { store, target, input } = setup();
-  await rewindToMessage({
-    ...input,
-    revertThreadCheckpoint: async () => {
-      throw new Error("Rollback failed");
-    },
-  });
-  store.clearComposerContent(target);
-  expect(
+it.each([
+  { withAttachment: false, manualDelete: true },
+  { withAttachment: false, manualDelete: false },
+  { withAttachment: true, manualDelete: false },
+  { withAttachment: true, manualDelete: true },
+])(
+  "recalls a cleared failed rewind (attachment: $withAttachment, manual delete: $manualDelete)",
+  async ({ withAttachment, manualDelete }) => {
+    const { store, target, input } = setup(withAttachment);
+    const attachment = input.message.attachments?.[0];
+    const record = attachment && {
+      version: 1 as const,
+      kind: "file" as const,
+      contextId: ComposerContextId.make("file_clear"),
+      label: attachment.name,
+      attachmentId: attachment.id,
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+    };
+    const message = record
+      ? {
+          ...input.message,
+          context: { version: 1 as const, records: [record] },
+          text: `Original prompt ${formatInlineContextReference(record)}`,
+        }
+      : input.message;
     await rewindToMessage({
       ...input,
-      revertThreadCheckpoint: async () => AsyncResult.success(undefined),
-    }),
-  ).toMatchObject({ error: null });
-  expect(store.getComposerDraft(target)?.prompt).toBe("Original prompt");
-});
+      message,
+      revertThreadCheckpoint: async () => {
+        throw new Error("Rollback failed");
+      },
+    });
+    if (manualDelete) {
+      const current = store.getComposerDraft(target);
+      for (const file of current?.files ?? []) store.removeFile(target, file.id);
+      store.setPrompt(target, "");
+    } else store.clearComposerContent(target);
+    expect(
+      await rewindToMessage({
+        ...input,
+        message,
+        revertThreadCheckpoint: async () => AsyncResult.success(undefined),
+      }),
+    ).toMatchObject({ error: null });
+    expect(store.getComposerDraft(target)?.prompt).toMatch(/^Original prompt/);
+    expect(store.getComposerDraft(target)?.files.length ?? 0).toBe(withAttachment ? 1 : 0);
+  },
+);

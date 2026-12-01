@@ -172,6 +172,8 @@ const applicationServerSettingsTransferPolicy = {
   virtualModels: "portable",
   importVirtualModels: "local",
   secretProviders: "local",
+  mcpServers: "local",
+  disabledSkills: "portable",
   usageHistoryRetentionDays: "local",
   usagePriceOverrides: "portable",
   usageModelAliases: "portable",

@@ -1155,3 +1155,45 @@ it.live.each([
       );
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
+
+it.live(
+  "deduplicates repository verification and combines HEAD branch and commit resolution during list",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { git, resolver } = context;
+      let verifyRepoCalls = 0;
+      let resolveHeadCalls = 0;
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const [initial] = yield* service.list({});
+        assert.equal(initial?.status, "ready");
+        const removed = yield* service.remove({ targets: [initial!], deleteIgnoredFiles: true });
+        assert.equal(removed[0]!.outcome, "removed");
+        verifyRepoCalls = 0;
+        resolveHeadCalls = 0;
+        const listed = yield* service.list({});
+        assert.equal(listed[0]!.status, "removed");
+        // Both resources in the fixture come from distinct repositories, so verifyRepository runs
+        // once per distinct repository (2 total) and never re-runs resolveCommit for HEAD.
+        assert.equal(verifyRepoCalls, listed[0]!.resources.length);
+        assert.equal(resolveHeadCalls, 0);
+      }).pipe(
+        Effect.provide(context.layer),
+        Effect.provideService(WorkspaceRepositoryResolver.WorkspaceRepositoryResolver, {
+          ...resolver,
+          verifyRepository: (identity) =>
+            Effect.sync(() => {
+              verifyRepoCalls += 1;
+            }).pipe(Effect.andThen(resolver.verifyRepository(identity))),
+        }),
+        Effect.provideService(GitVcsDriver.GitVcsDriver, {
+          ...git,
+          resolveCommit: (input) =>
+            Effect.sync(() => {
+              if (input.revision === "HEAD") resolveHeadCalls += 1;
+            }).pipe(Effect.andThen(git.resolveCommit(input))),
+        }),
+      );
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);

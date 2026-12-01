@@ -175,6 +175,7 @@ export function ProviderInstanceIcon(props: {
   readonly accentColor?: string;
   readonly showBadge?: boolean;
   readonly surfaceColor?: string;
+  readonly surfaceClassName?: string;
 }) {
   const accentColor = normalizeProviderAccentColor(props.accentColor);
   const size = props.size ?? 16;
@@ -190,7 +191,7 @@ export function ProviderInstanceIcon(props: {
             pointerEvents="none"
             className={cn(
               !accentColor && "bg-foreground-muted",
-              !props.surfaceColor && "border-screen",
+              !props.surfaceColor && (props.surfaceClassName ?? "border-screen"),
             )}
             style={{
               position: "absolute",

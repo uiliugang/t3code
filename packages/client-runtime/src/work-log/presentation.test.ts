@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { ThreadId, TurnItemId, type OrchestrationV2TurnItem } from "@t3tools/contracts";
+import {
+  NodeId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  MessageId,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { compactT3McpToolOutput } from "@t3tools/shared/toolOutput";
 
@@ -8,6 +18,7 @@ import {
   resolveViewedImageAsset,
   resolveWorkEntryToolPresentation,
   summarizeToolGroup,
+  toolGroupSummaryKind,
   toolItemForDisplay,
   type WorkLogPresentationEntry,
   workEntryIndicatesToolFailure,
@@ -15,11 +26,12 @@ import {
   workEntriesViewedImagePaths,
   workEntriesViewedImages,
   workEntryViewedImagePath,
+  withoutDuplicateProviderErrorMessages,
 } from "./presentation.js";
 
 function commandItem(
   fields: Partial<Extract<OrchestrationV2TurnItem, { type: "command_execution" }>> = {},
-): OrchestrationV2TurnItem {
+): Extract<OrchestrationV2TurnItem, { type: "command_execution" }> {
   return {
     id: TurnItemId.make("command"),
     threadId: ThreadId.make("thread"),
@@ -40,6 +52,65 @@ function commandItem(
     ...fields,
   };
 }
+
+describe("withoutDuplicateProviderErrorMessages", () => {
+  const text = "API Error: Connection refused (ECONNREFUSED)";
+  const assistant: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }> = {
+    ...commandItem(),
+    id: TurnItemId.make("error-message"),
+    type: "assistant_message",
+    messageId: MessageId.make("error-message"),
+    runId: RunId.make("failed-run"),
+    nodeId: NodeId.make("root"),
+    providerThreadId: ProviderThreadId.make("provider-thread"),
+    providerTurnId: ProviderTurnId.make("provider-turn"),
+    text,
+    streaming: false,
+  };
+  const failure: Extract<OrchestrationV2TurnItem, { type: "error" }> = {
+    ...assistant,
+    id: TurnItemId.make("failure"),
+    nodeId: NodeId.make("root-failure"),
+    type: "error",
+    status: "failed",
+    failure: { class: "transport_error", message: text, code: null, retryable: true },
+  };
+  const row = (item: OrchestrationV2TurnItem): OrchestrationV2ProjectedTurnItem => ({
+    item,
+    position: item.ordinal,
+    visibility: "local",
+    sourceThreadId: item.threadId,
+    sourceItemId: item.id,
+  });
+
+  it("keeps the actionable error without changing the source transcript or cached result", () => {
+    const rows = [row(assistant), row(failure)];
+    const filtered = withoutDuplicateProviderErrorMessages(rows);
+    expect(filtered).toEqual([rows[1]]);
+    expect(rows).toHaveLength(2);
+    expect(withoutDuplicateProviderErrorMessages(rows)).toBe(filtered);
+    expect(withoutDuplicateProviderErrorMessages([row(assistant)])).toHaveLength(1);
+  });
+
+  it.each([
+    { text: `${text}\nTry switching your proxy.` },
+    { text: `\`${text}\`` },
+    { streaming: true },
+    { runId: RunId.make("another-run") },
+    { providerThreadId: ProviderThreadId.make("another-thread") },
+    { providerTurnId: ProviderTurnId.make("another-turn") },
+    { providerTurnId: null },
+    { threadId: ThreadId.make("another-source") },
+  ])("retains replies with distinct content, scope or live state: %j", (overrides) => {
+    const rows = [row({ ...assistant, ...overrides }), row(failure)];
+    expect(withoutDuplicateProviderErrorMessages(rows)).toBe(rows);
+  });
+
+  it.each(["running", "completed"] as const)("keeps notices while the error is %s", (status) => {
+    const rows = [row(assistant), row({ ...failure, status })];
+    expect(withoutDuplicateProviderErrorMessages(rows)).toBe(rows);
+  });
+});
 
 describe("workEntryIndicatesToolFailure", () => {
   const base = {
@@ -184,6 +255,40 @@ describe("resolveWorkEntryToolPresentation", () => {
     );
   });
 
+  it("distinguishes pull request searches from unqueried lists in rows and groups", () => {
+    const list: WorkLogPresentationEntry = {
+      id: "pull-request-list",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      label: "T3-code.pull_request_list",
+      tone: "tool",
+      itemType: "dynamic_tool",
+      toolLifecycleStatus: "completed",
+      toolData: { input: { state: "open" } },
+    };
+    const search = {
+      ...list,
+      id: "pull-request-search",
+      toolData: { input: { query: "is:pr is:open gitlab" }, output: { pullRequests: [] } },
+    };
+    expect(resolveWorkEntryToolPresentation(list)?.displayName).toBe("Listed pull requests");
+    expect(resolveWorkEntryToolPresentation(search)?.displayName).toBe("Searched pull requests");
+    expect(
+      resolveWorkEntryToolPresentation({
+        ...search,
+        toolData: { input: { args: search.toolData.input } },
+      })?.displayName,
+    ).toBe("Searched pull requests");
+    expect(
+      resolveWorkEntryToolPresentation({
+        ...search,
+        toolLifecycleStatus: "failed",
+      })?.displayName,
+    ).toBe("Failed to search pull requests");
+    expect(summarizeToolGroup([search, { ...search, id: "second-query" }]).summary).toBe(
+      "Searched pull requests 2 times",
+    );
+  });
+
   it("uses the summary's state only when the provider omitted a lifecycle status", () => {
     const entry = { label: "T3-code.preview_click" };
     expect(resolveWorkEntryToolPresentation(entry, "inProgress")?.displayName).toBe(
@@ -317,6 +422,23 @@ describe("workEntriesViewedImages", () => {
   });
 });
 
+it("distinguishes saved file globs from content searches in a tool group", () => {
+  const search = (pattern: string, title: string): WorkLogPresentationEntry => ({
+    id: pattern,
+    createdAt: "2026-09-08T00:00:00.000Z",
+    label: title,
+    tone: "tool",
+    itemType: "file_search",
+    structuredPayload: { ...commandItem(), type: "file_search", pattern, title },
+  });
+  const glob = search("**/*.ts", "Searched files **/*.ts in src");
+  const grep = search("files TODO", "Searched files TODO");
+
+  expect(toolGroupSummaryKind([glob])).toBe("file-search");
+  expect(toolGroupSummaryKind([grep])).toBe("code-search");
+  expect(summarizeToolGroup([glob, grep]).summary).toBe("Searched files and searched code 1 time");
+});
+
 describe("summarizeToolGroup read counts", () => {
   const read = (id: string, filePath: string, offset?: number): WorkLogPresentationEntry => ({
     id,
@@ -355,5 +477,45 @@ describe("summarizeToolGroup read counts", () => {
         read("b", "/repo/src/b.ts"),
       ]).summary,
     ).toBe("Read 2 files");
+  });
+
+  it("counts filenames that differ only by trailing whitespace as separate files", () => {
+    expect(
+      summarizeToolGroup([
+        read("a", "report.txt"),
+        read("b", "report.txt "),
+        read("c", "report.txt "),
+      ]).summary,
+    ).toBe("Read 2 files");
+  });
+});
+
+describe("summarizeToolGroup approvals", () => {
+  const command: WorkLogPresentationEntry = {
+    id: "command",
+    createdAt: "2026-11-27T00:00:00.000Z",
+    label: "pwd",
+    tone: "tool",
+    itemType: "command_execution",
+    command: "pwd",
+    toolLifecycleStatus: "completed",
+  };
+  const approval: WorkLogPresentationEntry = {
+    id: "approval",
+    createdAt: "2026-11-27T00:00:00.000Z",
+    label: "Approval requested",
+    tone: "tool",
+    itemType: "approval_request",
+    requestKind: "command",
+    toolLifecycleStatus: "completed",
+  };
+
+  it("does not count the approval for a step as a tool of its own", () => {
+    expect(summarizeToolGroup([command, approval]).summary).toBe("Ran 1 command");
+    expect(toolGroupSummaryKind([command, approval])).toBe("command");
+  });
+
+  it("still summarizes a group that only holds an approval", () => {
+    expect(summarizeToolGroup([approval]).summary).toBe("Used 1 tool");
   });
 });

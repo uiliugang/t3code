@@ -95,7 +95,10 @@ export function isPeerRoute(method: string, path: string) {
   if (!url || url.origin !== "https://peer.invalid" || path !== url.pathname + url.search)
     return false;
   if (method === "GET") return reads.has(url.pathname) || path === "/.well-known/t3/environment";
-  return method === "POST" && posts.has(path);
+  return (
+    method === "POST" &&
+    (posts.has(path) || /^\/api\/attachments\/upload\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(path))
+  );
 }
 export const peerRequestHeaders = [
   "authorization",

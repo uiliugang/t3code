@@ -6,7 +6,9 @@ import {
 } from "../../hooks/useSettings";
 import { MenuCheckboxItem, MenuGroup, MenuGroupLabel, MenuItem, MenuSeparator } from "../ui/menu";
 import {
+  isDefaultThreadDetailsOrder,
   isDefaultThreadDetailsVisibility,
+  resolveThreadDetailsOrder,
   resolveThreadDetailsVisibility,
   RESET_THREAD_DETAILS_ITEMS,
   setThreadDetailsItem,
@@ -18,6 +20,7 @@ import { useUiTranslation } from "../../hooks/useUiTranslation";
 export function ThreadDetailsItemsMenuItems() {
   const t = useUiTranslation();
   const visibility = useClientSettings(resolveThreadDetailsVisibility);
+  const order = useClientSettings(resolveThreadDetailsOrder);
   const m = useMessages();
   const separate = useClientSettings((settings) => settings.branchIssuesPlacement === "separate");
   const expanded = useClientSettings((settings) => settings.branchIssuesExpanded);
@@ -67,7 +70,11 @@ export function ThreadDetailsItemsMenuItems() {
       <MenuSeparator />
       <MenuItem
         disabled={
-          isDefaultThreadDetailsVisibility(visibility) && !separate && !expanded && showEmpty
+          isDefaultThreadDetailsVisibility(visibility) &&
+          isDefaultThreadDetailsOrder(order) &&
+          !separate &&
+          !expanded &&
+          showEmpty
         }
         onClick={() => updateClientSettings(RESET_THREAD_DETAILS_ITEMS)}
       >

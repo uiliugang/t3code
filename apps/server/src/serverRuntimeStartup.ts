@@ -1,6 +1,5 @@
 import {
   CommandId,
-  DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL,
   DEFAULT_MODEL,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_SERVER_SETTINGS,
@@ -154,6 +153,15 @@ interface AutoBootstrapWelcomeTargets {
   readonly bootstrapThreadId?: ThreadId;
 }
 
+export const MIN_AUTO_PULL_PROJECTS_INTERVAL = Duration.minutes(5);
+
+export function resolveAutoPullInterval(interval: Duration.Duration): Duration.Duration {
+  if (Duration.isZero(interval)) return Duration.zero;
+  return Duration.isGreaterThan(interval, MIN_AUTO_PULL_PROJECTS_INTERVAL)
+    ? interval
+    : MIN_AUTO_PULL_PROJECTS_INTERVAL;
+}
+
 export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
   projects: ReadonlyArray<Pick<Project, "id" | "workspaceRoot" | "autoPull">>,
   settings = DEFAULT_SERVER_SETTINGS,
@@ -172,32 +180,20 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
     (cwd) =>
       Effect.gen(function* () {
         // Startup checks once, so it waits for the fetch rather than reading the old references.
-        const status = yield* git
-          .statusDetails(cwd)
+        // The remote status is cheap; the working-tree scan runs only for a checkout that is behind.
+        const remote = yield* git
+          .statusDetailsRemote(cwd, { includeAheadOfDefault: false })
           .pipe(Effect.provideService(GitVcsDriver.AwaitStatusFetch, true));
-        if (
-          !status.isRepo ||
-          !status.isDefaultBranch ||
-          !status.hasUpstream ||
-          status.hasWorkingTreeChanges ||
-          status.aheadCount > 0
-        ) {
-          yield* Effect.logDebug("Skipped automatic project pull", {
-            cwd,
-            reason: !status.isRepo
-              ? "not-a-repository"
-              : !status.isDefaultBranch
-                ? "not-on-default-branch"
-                : !status.hasUpstream
-                  ? "no-upstream"
-                  : status.hasWorkingTreeChanges
-                    ? "working-tree-changes"
-                    : "local-commits",
-          });
-          return;
-        }
+        const skip = (reason: string) =>
+          Effect.logDebug("Skipped automatic project pull", { cwd, reason });
+        if (!remote.isRepo) return yield* skip("not-a-repository");
+        if (!remote.isDefaultBranch) return yield* skip("not-on-default-branch");
+        if (!remote.hasUpstream) return yield* skip("no-upstream");
+        if (remote.aheadCount > 0) return yield* skip("local-commits");
+        if (remote.behindCount <= 0) return;
 
-        if (status.behindCount <= 0) return;
+        const local = yield* git.statusDetailsLocal(cwd, { includeDivergence: false });
+        if (local.hasWorkingTreeChanges) return yield* skip("working-tree-changes");
 
         const result = yield* git.pullCurrentBranch(cwd);
         yield* Effect.logDebug("Automatic project pull completed", {
@@ -557,11 +553,11 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       ),
     );
     // Status subscriptions only poll roots someone views, so unviewed roots are pulled here.
+    // Clamp the periodic project-wide pull interval so background polling does not spawn
+    // full-repo git status/fetch checks across every project every 30 seconds.
     const autoPullOnFetchInterval = Effect.gen(function* () {
-      const interval = yield* automaticFetchInterval;
-      yield* Effect.sleep(
-        Duration.isZero(interval) ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL : interval,
-      );
+      const interval = resolveAutoPullInterval(yield* automaticFetchInterval);
+      yield* Effect.sleep(Duration.isZero(interval) ? MIN_AUTO_PULL_PROJECTS_INTERVAL : interval);
       if (!Duration.isZero(interval) && (yield* backgroundPolicy.shouldRunHostWork)) {
         yield* autoPullEnabledProjects;
       }

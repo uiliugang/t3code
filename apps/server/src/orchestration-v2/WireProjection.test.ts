@@ -28,6 +28,8 @@ import * as Schema from "effect/Schema";
 import { coalesceLiveUpdatedEvents } from "./ThreadLiveEventCoalescer.ts";
 import {
   boundTurnItemForStorage,
+  COLD_TURN_ITEM_BODY_MAX_BYTES,
+  compactTurnItemForColdStorage,
   makeLiveBodyDeduper,
   projectTurnItemForWire,
   projectTurnItemForDetail,
@@ -167,6 +169,24 @@ describe("orchestration V2 wire projection", () => {
     expect(item.output).toEqual({ ok: true });
   });
 
+  it("keeps a thread read's title and link beside a large omitted result", () => {
+    const thread = {
+      threadId: "thread-1",
+      title: "Recorded title",
+      link: "[Recorded title](t3-thread://v2/linked-environment/thread-1)",
+    };
+    const item = {
+      ...base,
+      toolName: "mcp__t3-code__t3_thread_read",
+      output: [{ type: "text", text: JSON.stringify({ thread, items: ["x".repeat(24_000)] }) }],
+    };
+    expect(projectTurnItemForWire(item)).toEqual({
+      ...item,
+      output: { thread },
+      outputOmitted: true,
+    });
+  });
+
   it("uses encoded JSON bytes for strings near the dynamic-value limit", () => {
     const small = '"'.repeat(8_191);
     const large = '"'.repeat(8_192);
@@ -186,6 +206,30 @@ describe("orchestration V2 wire projection", () => {
       summary: '{"text":"' + "a".repeat(149) + "…",
       truncated: true,
     });
+  });
+
+  it("marks truncated command notices while preserving their detail on demand", () => {
+    const detail = `printf '${"é".repeat(20_000)}'`;
+    const item = {
+      ...base,
+      type: "notification",
+      source: { kind: "command" },
+      outcome: "completed",
+      summary: "Command finished",
+      detail,
+    } satisfies OrchestrationV2TurnItem;
+    const projected = decodeTurnItem(
+      decodeTurnItemJson(encodeTurnItemJson(projectTurnItemForWire(item))),
+    );
+
+    expect(projected).toMatchObject({
+      detailTruncated: true,
+      detail: expect.stringContaining("… output truncated for transport"),
+    });
+    expect(projectTurnItemForWire(projected)).toEqual(projected);
+    expect(projectTurnItemForDetail(item)).toEqual(item);
+    const short = { ...item, detail: "printf ok" };
+    expect(projectTurnItemForWire(short)).toBe(short);
   });
 
   it("truncates detail at a UTF-8 boundary without changing the source", () => {
@@ -659,5 +703,99 @@ describe("live body deduper", () => {
   it("ships a reply whole when its message arrives after it", () => {
     const first = reply(1, "a");
     expect([first, message(2, "a")].map(makeLiveBodyDeduper())[0]).toBe(first);
+  });
+
+  it("caps oversized checkpoint turn items on storage while preserving totals", () => {
+    const files = Array.from({ length: 260 }, (_, index) => ({
+      path: `vendor/file-${index}.ts`,
+      kind: "modified" as const,
+      additions: 3,
+      deletions: 1,
+    }));
+    const checkpointItem = {
+      ...base,
+      type: "checkpoint" as const,
+      checkpointId: CheckpointId.make("cp-storage"),
+      scopeId: CheckpointScopeId.make("scope-storage"),
+      files,
+    };
+    const bounded = boundTurnItemForStorage(checkpointItem);
+    expect(bounded.type).toBe("checkpoint");
+    if (bounded.type !== "checkpoint") return;
+    expect(bounded.files).toHaveLength(200);
+    expect(bounded.filesTotal).toEqual({ count: 260, additions: 780, deletions: 260 });
+  });
+
+  it("compacts cold command and dynamic tool bodies while keeping head/tail, images, and MCP apps", () => {
+    const headMarker = "START_OF_COMMAND_OUTPUT\n";
+    const tailMarker = "\nEND_ERROR_SUMMARY: exit code 1";
+    const command = {
+      ...base,
+      type: "command_execution" as const,
+      input: "pnpm test",
+      output: `${headMarker}${"a".repeat(80_000)}${tailMarker}`,
+    };
+    const compactedCommand = compactTurnItemForColdStorage(command);
+    expect(compactedCommand.type).toBe("command_execution");
+    if (compactedCommand.type !== "command_execution") return;
+    expect(Buffer.byteLength(compactedCommand.output ?? "", "utf8")).toBeLessThanOrEqual(
+      COLD_TURN_ITEM_BODY_MAX_BYTES,
+    );
+    expect(compactedCommand.output).toContain("START_OF_COMMAND_OUTPUT");
+    expect(compactedCommand.output).toContain("output compacted from history");
+    expect(compactedCommand.output).toContain("END_ERROR_SUMMARY: exit code 1");
+
+    const dynamicTool = {
+      ...base,
+      type: "dynamic_tool" as const,
+      input: { payload: "b".repeat(80_000) },
+      output: { rows: "c".repeat(80_000) },
+    };
+    const compactedTool = compactTurnItemForColdStorage(dynamicTool);
+    expect(compactedTool.type).toBe("dynamic_tool");
+    if (compactedTool.type !== "dynamic_tool") return;
+    expect(Buffer.byteLength(JSON.stringify(compactedTool.input), "utf8")).toBeLessThanOrEqual(
+      COLD_TURN_ITEM_BODY_MAX_BYTES + 64,
+    );
+    expect(Buffer.byteLength(JSON.stringify(compactedTool.output), "utf8")).toBeLessThanOrEqual(
+      COLD_TURN_ITEM_BODY_MAX_BYTES + 64,
+    );
+
+    const imageOutput = {
+      content: [{ type: "image", mimeType: "image/png", data: "A".repeat(80_000) }],
+    };
+    const imageTool = {
+      ...base,
+      type: "dynamic_tool" as const,
+      input: { file: "a.png" },
+      output: imageOutput,
+    };
+    expect(compactTurnItemForColdStorage(imageTool)).toBe(imageTool);
+
+    const mcpAppOutput = {
+      t3McpApp: {
+        attachmentId: "app-1",
+        server: "app",
+        tool: "render",
+        resourceUri: "ui://app/index.html",
+      },
+      result: { text: "d".repeat(80_000) },
+    };
+    const mcpTool = {
+      ...base,
+      type: "dynamic_tool" as const,
+      input: { query: "status" },
+      output: mcpAppOutput,
+    };
+    expect(compactTurnItemForColdStorage(mcpTool)).toBe(mcpTool);
+
+    const assistantMsg = {
+      ...base,
+      type: "assistant_message" as const,
+      messageId: MessageId.make("msg-1"),
+      text: "m".repeat(80_000),
+      streaming: false,
+    };
+    expect(compactTurnItemForColdStorage(assistantMsg)).toBe(assistantMsg);
   });
 });

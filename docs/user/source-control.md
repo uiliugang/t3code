@@ -1,8 +1,7 @@
 # Source control
 
-This build includes GitHub, GitLab, and Meituan Code. TanStack Source remains behind its private-beta
-feature flag. Linear and MEP ONES are issue trackers, not Git hosts. Other upstream hosting
-integrations are not enabled by this build.
+This build includes GitHub, GitLab, and Meituan Code. Linear and MEP ONES are issue trackers, not
+Git hosts. Other upstream hosting integrations are not enabled by this build.
 
 ## Manage local branches and worktrees
 
@@ -18,7 +17,10 @@ request is merged and whose commits are included in the default branch. Squash a
 merged pull request matching the local branch's current commit. T3 Code keeps project checkouts,
 locked worktrees, uncommitted changes, and active work, and never deletes remote branches. Settings
 can apply to an environment or an individual project. Removed managed worktrees can be recreated
-when you continue their thread.
+when you continue their thread. A worktree branch with no commits of its own is not treated as
+merged while an unarchived thread uses it; once that thread is archived or deleted, cleanup may
+remove the branch even if its checkout is already gone, pruning the stale worktree registration
+first. Branches with their own unmerged commits are never removed automatically.
 
 After a pull request into `main` or `master` merges, T3 Code fetches its repository and fast-forwards
 the matching existing local base branch, including when it is checked out in another worktree.
@@ -190,28 +192,6 @@ The CLI exposes review assignments rather than complete discussion and commit hi
 activity can be incomplete. It provides creation time but no last-update time, and listings
 can read at most 1,000 PRs. Empty check results do not prove that CI passed; check the
 Meituan Code website if the CLI cannot retrieve checks. Partial check failures stay pending in T3 Code.
-
-### TanStack Source
-
-TanStack Source is in private beta, so the server shows it only when its environment turns the flag
-on: `export T3CODE_FEATURE_FLAGS=tanstack_source` in your shell profile, then restart T3 Code. Separate
-several flags with commas. A value already set in the server's own environment, such as a service
-definition, is used instead of the profile. Install its CLI and sign in:
-
-```sh
-curl -fsSL https://source.tanstack.com/install | sh
-src auth login --web
-```
-
-Alternatively, open **Settings → Source control & issues**, expand **TanStack Source**, and enter a token
-from `https://source.tanstack.com/settings/tokens`. A saved token is used before `SRC_TOKEN`, which is
-used before the `src` login. With several `src` logins, pick the account there too.
-
-Pull requests show the runs of TanStack Source CI with their logs, and update live while open. An
-agent can open a private pull request on a public repository when you ask for one: its branch goes
-to the repository's private companion and never to the repository itself. Issues
-can be listed, filed, edited, commented on and closed. Reactions and picking reviewers or assignees
-from a list are not available yet.
 
 ## Start, clone, or publish a project
 

@@ -1,3 +1,4 @@
+import type { TaskFolderCheckoutBlockedError } from "./TaskFolders.ts";
 import {
   ProjectId,
   ThreadId,
@@ -80,7 +81,10 @@ export class ThreadWorktreeRestore extends Context.Service<
       thread: WorktreeThread,
     ) => Effect.Effect<
       void,
-      WorktreeRecreateError | WorktreeRecreateNoBaseError | WorktreeMetadataMissingError
+      | WorktreeRecreateError
+      | WorktreeRecreateNoBaseError
+      | WorktreeMetadataMissingError
+      | TaskFolderCheckoutBlockedError
     >;
     readonly takeRecreated: (
       threadId: ThreadId,

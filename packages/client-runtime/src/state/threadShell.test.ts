@@ -15,6 +15,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { AVAILABLE_CONNECTION_STATE, PrimaryConnectionTarget } from "../connection/model.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import { v2Now, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+import { threadKey } from "./entities.ts";
 import { applyShellStreamEvent } from "./shellReducer.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { EMPTY_SHELL_STATE } from "./shell.ts";
@@ -22,6 +23,7 @@ import { createSteadyShellAtoms } from "./steadyShells.ts";
 import {
   childThreadInputsTitle,
   createEnvironmentThreadShellAtoms,
+  movedThreadCopyKeys,
   resolveListedAncestorThreadRef,
 } from "./threadShell.ts";
 
@@ -933,6 +935,77 @@ describe("v2 thread shell lists", () => {
       dispose();
       harness.registry.dispose();
     }
+  });
+});
+
+describe("movedThreadCopyKeys", () => {
+  it("keeps a source with local unsent work visible", () => {
+    const sourceId = ThreadId.make("thread-source");
+    const box = EnvironmentId.make("environment-box");
+    const destinationId = ThreadId.make("thread-destination");
+    const sourceKey = threadKey({ environmentId, threadId: sourceId });
+    const keys = movedThreadCopyKeys(
+      [
+        {
+          environmentId,
+          id: sourceId,
+          handoff: {
+            state: "departed",
+            handoffId: "handoff",
+            environmentId: box,
+            label: "Box",
+            threadId: destinationId,
+          },
+        },
+        { environmentId: box, id: destinationId, handoff: null },
+      ],
+      new Set([sourceKey]),
+    );
+    expect(keys.has(sourceKey)).toBe(false);
+  });
+  it("keeps the source visible when automatic continuation still needs the user", () => {
+    const box = EnvironmentId.make("environment-box");
+    const sourceId = ThreadId.make("thread-source");
+    const destinationId = ThreadId.make("thread-destination");
+    const keys = movedThreadCopyKeys([
+      {
+        environmentId,
+        id: sourceId,
+        handoff: {
+          state: "departed",
+          handoffId: "handoff",
+          environmentId: box,
+          label: "Box",
+          threadId: destinationId,
+          continuationPrompt: "Finish the task",
+        },
+      },
+      { environmentId: box, id: destinationId, handoff: null },
+    ]);
+    expect(keys.has(threadKey({ environmentId, threadId: sourceId }))).toBe(false);
+  });
+  it("hides a moved thread's copy only where its continuation is listed too", () => {
+    const box = EnvironmentId.make("environment-box");
+    const elsewhere = EnvironmentId.make("environment-elsewhere");
+    const departed = (id: string, to: EnvironmentId, threadId: string) => ({
+      environmentId,
+      id: ThreadId.make(id),
+      handoff: {
+        state: "departed" as const,
+        handoffId: id,
+        environmentId: to,
+        label: "Box",
+        threadId: ThreadId.make(threadId),
+      },
+    });
+    const keys = movedThreadCopyKeys([
+      departed("thread-followed", box, "thread-there"),
+      departed("thread-out-of-reach", elsewhere, "thread-unlisted"),
+      { environmentId: box, id: ThreadId.make("thread-there"), handoff: null },
+    ]);
+    expect([...keys]).toEqual([
+      threadKey({ environmentId, threadId: ThreadId.make("thread-followed") }),
+    ]);
   });
 });
 

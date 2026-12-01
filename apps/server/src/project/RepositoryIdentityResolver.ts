@@ -56,7 +56,7 @@ export class RepositoryIdentityResolver extends Context.Service<
 function parseConfiguredRemoteUrls(config: string): Map<string, string> {
   const urls = new Map<string, string>();
   for (const line of config.split("\n")) {
-    const match = /^remote\.(\S+)\.url (.+)$/u.exec(line);
+    const match = /^remote\.([^ ]+)\.url (.+)$/u.exec(line);
     // Git fetches from the first of several configured URLs.
     if (match?.[1] && match[2] && !urls.has(match[1])) urls.set(match[1], match[2]);
   }
@@ -70,7 +70,7 @@ function parseRemoteFetchUrls(stdout: string, configuredUrls: ReadonlyMap<string
   for (const line of stdout.split(/\r?\n/)) {
     // Git uses a tab before the URL and one space before the direction; both can occur in URLs.
     // Partial clones append the promisor filter, e.g. `(fetch) [blob:none]`.
-    const match = /^(\S+)\t(.+) \((fetch|push)\)(?:\s+\[[^\]]+\])?$/.exec(line);
+    const match = /^([^\t]+)\t(.+) \((fetch|push)\)(?:\s+\[[^\]]+\])?$/.exec(line);
     if (!match) continue;
     const [, remoteName = "", fetchUrl = "", direction = ""] = match;
     if (direction !== "fetch" || !remoteName || !fetchUrl) continue;
@@ -431,11 +431,7 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
   const [remoteResult, configResult] = yield* Effect.all(
     [
       runGit(["remote", "-v"]),
-      runGit([
-        "config",
-        "--get-regexp",
-        "^remote\\..*\\.(url|gh-resolved|t3-private-pr-companion)$",
-      ]),
+      runGit(["config", "--get-regexp", "^remote\\..*\\.(url|gh-resolved)$"]),
     ],
     { concurrency: "unbounded" },
   );
@@ -473,19 +469,6 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
     rootPath: cacheKey.rootPath,
   });
   if (hasLocalOrigin) return { identity, issueIdentity: null };
-  for (const line of resolved.split("\n")) {
-    const mark = /^remote\.(.+)\.t3-private-pr-companion\s+(.+)$/u.exec(line);
-    if (!mark) continue;
-    const [, name = "", companion = ""] = mark;
-    const url = fetchRemotes.get(name);
-    if (
-      url &&
-      sourceControlDefinitions.recognizeRemote(url)?.kind === "tanstack-source" &&
-      sourceControlDefinitions.repositoryKeyFromRemote(companion) ===
-        sourceControlDefinitions.repositoryKeyFromRemote(url)
-    )
-      fetchRemotes.delete(name);
-  }
   const selected = selectRequirementRemote(
     Array.from(fetchRemotes, ([name, url]) => ({ name, url })),
   );

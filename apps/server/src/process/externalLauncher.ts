@@ -24,12 +24,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { makeStaleWhileRevalidate } from "../environment/staleWhileRevalidate.ts";
+import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
 export {
   ExternalLauncherError,
   ExternalLauncherBrowserSpawnError,
@@ -94,6 +96,8 @@ const compactEnv = (input: Record<string, Option.Option<string>>): NodeJS.Proces
 const BrowserLaunchEnvConfig = Config.all({
   WSL_DISTRO_NAME: Config.String("WSL_DISTRO_NAME").pipe(Config.option),
   WSL_INTEROP: Config.String("WSL_INTEROP").pipe(Config.option),
+  SYSTEMROOT: Config.String("SYSTEMROOT").pipe(Config.option),
+  windir: Config.String("windir").pipe(Config.option),
   SSH_CONNECTION: Config.String("SSH_CONNECTION").pipe(Config.option),
   SSH_TTY: Config.String("SSH_TTY").pipe(Config.option),
   container: Config.String("container").pipe(Config.option),
@@ -191,6 +195,10 @@ function encodeUtf16LeBase64(input: string): string {
 function escapePowerShellStringLiteral(input: string): string {
   // PowerShell also recognises typographic apostrophes as single-quote delimiters.
   return `'${input.replace(/['\u2018-\u201b]/g, "$&$&")}'`;
+}
+
+function resolvePowerShellPath(env: NodeJS.ProcessEnv = {}): string {
+  return `${env.SYSTEMROOT || env.windir || String.raw`C:\Windows`}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
 }
 
 function resolveWslPowerShellPath(): string {
@@ -453,7 +461,7 @@ const resolveBrowserLaunch = Effect.fn("externalLauncher.resolveBrowserLaunch")(
 ) {
   const platform = yield* HostProcess.Platform;
   const env = yield* readBrowserLaunchEnv;
-  return buildBrowserLaunch(target, platform, env);
+  return { launch: buildBrowserLaunch(target, platform, env), env };
 });
 
 // Editors and the file manager open on the desktop session, so a boot-started
@@ -790,7 +798,10 @@ const launchProcess = Effect.fn("externalLauncher.launchProcess")(function* (
   });
 
   if (launch.waitForExit) {
-    const exitCode = yield* spawner.exitCode(command).pipe(Effect.mapError(onError));
+    const exitCode = yield* spawner.exitCode(command).pipe(
+      Effect.mapError(onError),
+      Effect.catchDefect((cause) => Effect.fail(onError(cause))),
+    );
     if (exitCode !== 0) {
       return yield* onError(new Error(`${launch.command} exited with status ${exitCode}`));
     }
@@ -802,23 +813,41 @@ const launchProcess = Effect.fn("externalLauncher.launchProcess")(function* (
     Effect.asVoid,
     Effect.scoped,
     Effect.mapError(onError),
+    // Node throws a missing command's ENOTDIR (PATH ending in a file) synchronously, as a defect.
+    Effect.catchDefect((cause) => Effect.fail(onError(cause))),
   );
 });
+
+const isSpawnNotFound = (error: ExternalLauncherError) =>
+  error._tag === "ExternalLauncherBrowserSpawnError" &&
+  PlatformError.isPlatformError(error.cause) &&
+  error.cause.reason._tag === "NotFound" &&
+  error.cause.reason.method === "spawn";
 
 const launchBrowser = Effect.fn("externalLauncher.launchBrowser")(function* (
   target: string,
 ): Effect.fn.Return<void, ExternalLauncherError, ChildProcessSpawner.ChildProcessSpawner> {
-  const launch = yield* resolveBrowserLaunch(target);
-  return yield* launchProcess(
-    launch,
-    (cause) =>
-      new ExternalLauncherBrowserSpawnError({
-        target,
-        command: launch.command,
-        args: launch.args,
-        cause,
-      }),
-  );
+  const { launch, env } = yield* resolveBrowserLaunch(target);
+  const spawnBrowser = (command: string) =>
+    launchProcess(
+      { ...launch, command },
+      (cause) =>
+        new ExternalLauncherBrowserSpawnError({ target, command, args: launch.args, cause }),
+    );
+  const wslDefault = launch.command === resolveWslPowerShellPath();
+  const firstAttempt = yield* spawnBrowser(launch.command).pipe(Effect.result);
+  if (firstAttempt._tag === "Success") return;
+  if (!wslDefault || !isSpawnNotFound(firstAttempt.failure)) {
+    return yield* firstAttempt.failure;
+  }
+  // Custom automount roots: only wslpath knows where the Windows root is; PATH interop is last.
+  const mounted = yield* toHostDrivePath(resolvePowerShellPath(env));
+  if (mounted.startsWith("/") && mounted !== launch.command) {
+    const mountedAttempt = yield* spawnBrowser(mounted).pipe(Effect.result);
+    if (mountedAttempt._tag === "Success") return;
+    if (!isSpawnNotFound(mountedAttempt.failure)) return yield* mountedAttempt.failure;
+  }
+  return yield* spawnBrowser(WSL_POWERSHELL_COMMAND);
 });
 
 const launchEditorProcess = Effect.fn("externalLauncher.launchEditorProcess")(function* (

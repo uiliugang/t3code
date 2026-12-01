@@ -33,9 +33,11 @@ import { resolveLoopbackSshHttpBaseUrl } from "@t3tools/ssh/tunnel";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Electron from "electron";
 
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
+import * as SshOnboardingClaims from "../SshOnboardingClaims.ts";
 import * as DesktopSshEnvironment from "../../ssh/DesktopSshEnvironment.ts";
 import * as DesktopCloudSandbox from "../../ssh/DesktopCloudSandbox.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
@@ -150,6 +152,12 @@ export const ensureSshEnvironment = DesktopIpc.makeIpcMethod({
     event,
   ) {
     const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
+    const renderer =
+      options?.claimTunnel === true && event !== undefined
+        ? Electron.webContents.fromId(event.sender.id)
+        : undefined;
+    const document =
+      renderer === undefined ? undefined : SshOnboardingClaims.watchDocument(renderer);
     const key = sshInstallKey(target);
     const sender = event?.sender;
     const reportInstallProgress = (progress: DesktopSshInstallProgress) => {
@@ -169,6 +177,14 @@ export const ensureSshEnvironment = DesktopIpc.makeIpcMethod({
       ),
       (cancel) =>
         sshEnvironment.ensureEnvironment(target, { ...options, reportInstallProgress }).pipe(
+          Effect.tap((bootstrap) => {
+            const token = bootstrap.tunnelClaim;
+            if (token === undefined) return Effect.void;
+            const finish = (retain: boolean) => sshEnvironment.finishTunnelClaim(token, retain);
+            return renderer === undefined || document === undefined
+              ? finish(false)
+              : SshOnboardingClaims.track(renderer, document, token, finish);
+          }),
           Effect.catchIf(DesktopSshEnvironment.isDesktopSshPasswordPromptCancellation, (error) =>
             Effect.succeed({ type: DesktopSshPasswordPromptCancelledType, message: error.message }),
           ),
@@ -245,6 +261,16 @@ export const resetCloudSandboxConfig = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.cloudSandbox.reset")(function* () {
     const sandbox = yield* DesktopCloudSandbox.DesktopCloudSandbox;
     yield* sandbox.reset;
+  }),
+});
+
+export const releaseSshTunnelClaim = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.RELEASE_SSH_TUNNEL_CLAIM_CHANNEL,
+  payload: Schema.String,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.sshEnvironment.releaseTunnelClaim")(function* (claim, event) {
+    const renderer = event === undefined ? undefined : Electron.webContents.fromId(event.sender.id);
+    if (renderer !== undefined) yield* SshOnboardingClaims.finish(renderer, claim);
   }),
 });
 

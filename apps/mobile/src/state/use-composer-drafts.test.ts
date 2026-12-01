@@ -206,6 +206,8 @@ import {
   clearComposerDraftsEnvironment,
   ComposerDraftPersistenceError,
   composerDraftsAtom,
+  composerDraftHasUserContent,
+  threadDraftEntries,
   composerCloudDraftsAtom,
   createNewTaskDraft,
   createComposerDraftContextHistory,
@@ -445,6 +447,34 @@ function modelReconciliationHarness(
 }
 
 describe("mobile composer drafts", () => {
+  it("finds unsent queued edits only for their own thread", () => {
+    const drafts = {
+      "env:thread~queued-edit~run": DRAFT,
+      "env:thread-other~queued-edit~run": DRAFT,
+    };
+    expect(threadDraftEntries(drafts, "env:thread").map(([key]) => key)).toEqual([
+      "env:thread~queued-edit~run",
+    ]);
+  });
+  it("recognizes text and attachments that would be stranded by a move", () => {
+    expect(composerDraftHasUserContent({ text: "  ", attachments: [] })).toBe(false);
+    expect(composerDraftHasUserContent({ text: "draft", attachments: [] })).toBe(true);
+    expect(
+      composerDraftHasUserContent({
+        text: "",
+        attachments: [
+          {
+            type: "file",
+            id: "file",
+            name: "notes.txt",
+            mimeType: "text/plain",
+            sizeBytes: 10,
+            fileUri: "file:///notes.txt",
+          },
+        ],
+      }),
+    ).toBe(true);
+  });
   it.each([false, true])(
     "restores visible file chips from legacy drafts (archived: %s)",
     async (archived) => {
