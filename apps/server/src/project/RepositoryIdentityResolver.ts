@@ -51,8 +51,19 @@ export class RepositoryIdentityResolver extends Context.Service<
   }
 >()("t3/project/RepositoryIdentityResolver") {}
 
+// `github:owner/repo` reads as scp syntax with a dotless host; an explicit `https://gitlab/` does not.
+function isInsteadOfShorthand(url: string): boolean {
+  return (
+    !/^[a-z][a-z0-9+.-]*:\/\//i.test(url) &&
+    parseGitRemoteHost(url)?.hostname.includes(".") === false
+  );
+}
+
+const isRecognizedRemote = (url: string) =>
+  (sourceControlDefinitions.recognizeRemote(url)?.kind ?? "unknown") !== "unknown";
+
 // `git remote -v` applies url.*.insteadOf, which can point a GitHub remote at a proxy or mirror.
-// A configured URL that names a forge wins; a shorthand like `gh:` is known only once rewritten.
+// A recognized configured URL wins unless it is a shorthand like `github:` rewritten to a forge.
 function parseConfiguredRemoteUrls(config: string): Map<string, string> {
   const urls = new Map<string, string>();
   for (const line of config.split("\n")) {
@@ -79,7 +90,8 @@ function parseRemoteFetchUrls(stdout: string, configuredUrls: ReadonlyMap<string
     const configuredUrl = configuredUrls.get(remoteName);
     const remoteUrl =
       configuredUrl !== undefined &&
-      (sourceControlDefinitions.recognizeRemote(configuredUrl)?.kind ?? "unknown") !== "unknown"
+      isRecognizedRemote(configuredUrl) &&
+      !(isInsteadOfShorthand(configuredUrl) && isRecognizedRemote(fetchUrl))
         ? configuredUrl
         : fetchUrl;
     if (isLocalRemoteUrl(remoteUrl)) continue;

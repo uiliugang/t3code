@@ -1,4 +1,8 @@
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import {
+  trimAsciiWhitespace,
+  type EnvironmentId,
+  type ProjectId,
+} from "@t3tools/contracts";
 import { isMainOrMasterBranch } from "@t3tools/shared/git";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { useEnvironmentSettings } from "../hooks/useSettings";
@@ -57,7 +61,7 @@ export function WorktreeBaseBranchPicker({
     {
       environmentId,
       cwd,
-      query: sanitizeNewRefName(query.trim()),
+      query: sanitizeNewRefName(query),
     },
     messages,
   );
@@ -89,7 +93,7 @@ export function WorktreeBaseBranchPicker({
     : branches.refs;
   const branchByName = new Map(allowed.map((branch) => [branch.name, branch]));
   const items = [...branchByName.keys()];
-  const normalizedQuery = query.trim().toLowerCase();
+  const normalizedQuery = trimAsciiWhitespace(query).toLowerCase();
   const filteredItems = items.filter((itemValue) =>
     shouldIncludeBranchPickerItem({
       itemValue,

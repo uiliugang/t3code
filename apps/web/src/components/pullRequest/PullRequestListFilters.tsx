@@ -1,3 +1,4 @@
+import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { ProjectLabel } from "../ProjectLabel";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { Spinner } from "~/components/ui/spinner";
@@ -338,6 +339,7 @@ function PullRequestAuthorChoices({
     <>
       <MenuSearchInput
         autoFocus
+        render={<MenuPrimitive.Input />}
         busy={hosted.isPending}
         value={query}
         onChange={(event) => setQuery(event.currentTarget.value)}
@@ -440,6 +442,7 @@ function PullRequestLabelChoices({
     <>
       <MenuSearchInput
         autoFocus
+        render={<MenuPrimitive.Input />}
         busy={hosted.isPending}
         value={query}
         onChange={(event) => setQuery(event.currentTarget.value)}

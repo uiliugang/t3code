@@ -3059,6 +3059,7 @@ const zhCN: Readonly<Record<string, string>> = {
   "Increase provider health check interval": "延长提供商健康检查间隔",
   seconds: "秒",
   "Cursor account": "Cursor 账户",
+  "Grok Build account": "Grok Build 账户",
   "Using CURSOR_API_KEY. Remove it from this provider's environment to use browser sign-in.":
     "正在使用 CURSOR_API_KEY；从此提供商的环境变量中移除后可使用浏览器登录。",
   "Authentication request expired": "认证请求已过期",

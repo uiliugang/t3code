@@ -8,7 +8,7 @@ import { absoluteUrl, SITE_TAGLINE } from "../lib/seo";
 export const GET: APIRoute = () => {
   const body = `# T3 Code
 
-> ${SITE_TAGLINE}. T3 Code is free, MIT-licensed, and built by T3 Tools Inc. It runs Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, and other coding agents from one desktop, web, and mobile app.
+> ${SITE_TAGLINE}. T3 Code is free, MIT-licensed, and built by T3 Tools Inc. It runs Claude Code, Codex, Grok Build, OpenCode, Antigravity, and other coding agents from one desktop, web, and mobile app.
 
 This site distributes the ${GITHUB_REPOSITORY} fork. Desktop and CLI builds come from ${GITHUB_REPOSITORY_URL}/releases. The upstream project is at https://t3.codes; its hosted web app, iOS App Store app, and Google Play app are upstream services.
 

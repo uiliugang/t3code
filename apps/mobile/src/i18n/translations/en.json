@@ -980,6 +980,7 @@
   "fa4dba951ad2aa73": "Unsupported ZIP64 directory.",
   "4353267e54b426a8": "This ZIP64 directory is too large or damaged.",
   "946740423aaebe64": "This ZIP directory is damaged.",
+  "74e5cfe1d9d6cd29": "Encrypted activity wakes are preferred. If the official relay requires compatibility mode, it can read environment and thread IDs, project and thread titles, model names, activity status, timestamps, and notification links without end-to-end encryption. Push providers can read notification content. Notification metadata does not include chat messages, tool output, files, or provider credentials. Private relays keep encrypted wake delivery.",
   "83dafceba2b11a5d": "View environment",
   "f47f8b82bc20acc8": "Read threads, status, checkpoints, and configuration.",
   "23e80263f170d54a": "Operate tasks",
@@ -1752,8 +1753,8 @@
   "149eba5f977b0549": "Opens the browser tab full screen",
   "2f38f2e60ed18790": "{count, plural, =1 {View browser} other {View {count} browser tabs}}",
   "50abaf3c0482c1fb": "Watch and control browser tabs open in this thread",
-  "a210f8081a5d0e42": {
-    "t": "Plural",
+  "be8cbe3b104ce8c6": {
+    "t": "Branch",
     "i": 1,
     "d": {
       "b": {
@@ -1771,7 +1772,7 @@
           ]
         }
       },
-      "t": "p"
+      "t": "b"
     }
   },
   "4d1f68ef069c7a0b": "New tab",
@@ -1933,8 +1934,8 @@
   "a45c626117d24729": "Device viewer stopped unexpectedly.",
   "763b01de7b957db6": "{count, plural, =1 {View device} other {View {count} devices}}",
   "1fce83f5af71f632": "Watch and control devices open in this thread",
-  "459a156e0efc23f2": {
-    "t": "Plural",
+  "bf40ed08f61a3624": {
+    "t": "Branch",
     "i": 1,
     "d": {
       "b": {
@@ -1952,7 +1953,7 @@
           ]
         }
       },
-      "t": "p"
+      "t": "b"
     }
   },
   "9544305f2964486f": "Could not display diff",
@@ -2110,6 +2111,13 @@
   "dd0139880608045b": "Reconnecting to {environment}",
   "1a75f83e4b8bb3ed": "{count, plural, one {Reconnecting {count} environment} other {Reconnecting {count} environments}}",
   "60434ab831897ee0": "Not connected",
+  "35e166912930bdbf": "Posting comment",
+  "7eb81d05d7a16f84": "Post comment",
+  "225329f7d2adc33c": "Leave a comment",
+  "7bfcbdbcdd625603": "Comment",
+  "f6cf1627f4acc5ef": "Comment audience",
+  "eb1fd384ad5919dd": "Internal note",
+  "b45f0b467e9406d0": "Reply to customer",
   "a6eeff30440d26a2": "Issue {key}",
   "c0e2d952114e7d59": "by {author}",
   "2195cdd7774c1c23": "unknown author",
@@ -2658,6 +2666,7 @@
   "3ba4cf953dd20f22": "failed",
   "7cbc2b7e149feb13": "Could not apply the dumbo-web card enhancement. Listening with the original CLI.",
   "7e404b0b69255767": "Enhanced dumbo-web card support",
+  "1b150bc25fe1cc12": "MCM approval delay (seconds)",
   "a0e02b39c140831e": "Remove {route}?",
   "4cfab0d79eca5fb3": "{scope}: Allowed",
   "919442f2354730ba": "{scope}: Not granted",
@@ -3535,6 +3544,8 @@
   "df7605770e66adfc": "Copy context",
   "1faa5753d46bb7f1": "Could not copy context",
   "f3b55993040fa00a": "Try copying this context again.",
+  "0c15d90f20cb2f51": "Loading skipped activity…",
+  "65ae00fc71156f86": "Load skipped activity",
   "935063ec633eff46": "Git unavailable",
   "28d3112da0785293": "This workspace is not a git repository.",
   "79394c44f351f604": "This connection cannot change source control.",
@@ -3630,10 +3641,18 @@
   "e9414ab5a3a83778": "Follow current thread",
   "a4b92e7ecc1f1fa0": "Unavailable agent",
   "9a62f694ba5c35c5": "Opening thread…",
-  "4b1513d2538f5858": "Thread unavailable",
-  "bb24a2960c689a20": "This thread is not available in the current mobile snapshot.",
-  "b2de061402602d22": "Manage environments",
-  "d49b5e01159989ae": "Reconnect environment",
+  "8b07116d3502d01d": "Environment not added",
+  "01b15b01b63e66c4": "Add it to open this thread.",
+  "8a9fd44539c96376": "{environment} is switched off",
+  "cc4f72bc59354e2e": "Thread not found",
+  "ef9ea9003dc0a8db": "Turn it on to open this thread.",
+  "7016fc23e61e3575": "It may be deleted or not on {environment}.",
+  "1acc1aa4f6d58bd2": "Turn on",
+  "e0cfab9ded209e81": "Reconnect",
+  "64f95b70a04aef95": "Connecting to {environment}",
+  "d1c609a7014144ce": "Can't reach {environment}",
+  "e23ad820b25becae": "The thread opens once it connects.",
+  "c8d660336f72b272": "Retrying…",
   "41ca8f475c481866": "Subagent of {title}",
   "f3e00e6c416eab38": "From {origin}",
   "bdfb9e7660ab25d3": "Could not resume thread",
@@ -3693,7 +3712,7 @@
   "854ac9752dd178d6": "Copy full path",
   "f37e7d36b51c5b28": "Copy relative path",
   "d412cf9242b79265": "Open in file viewer",
-  "033b171a794d21df": "{count, plural, other {Open queue, {count} messages}}",
+  "ef04b61d1fb828c5": "{count, plural, one {Open queue, {count} message} other {Open queue, {count} messages}}",
   "8b860386e64fd37e": "Opens queued messages to send now, edit, or remove",
   "9d95dabc4cf982ea": "{count, plural, other {{count} queued}}",
   "9073907c0a93baa1": "Scroll to end",
@@ -3821,6 +3840,7 @@
   "0b68e8da5bc715ab": "Cancelled",
   "e13c5acba7f059c2": "Interrupted",
   "3c7d4add4bcafee2": "Other",
+  "4b1513d2538f5858": "Thread unavailable",
   "ba00da6a3f8c35ae": "This thread was deleted or is no longer available.",
   "fd7d017dc6b0e2c9": "Could not load conversation",
   "d06aa0c461291a2a": "Messages not cached",
@@ -3986,7 +4006,7 @@
   "08f867ac9eaa7508": "Daily processed tokens",
   "212d974007cacf3f": "* if billed at full API rate",
   "45340a7dc1f89d51": "{count, plural, one {Across {sessions} session} other {Across {sessions} sessions}}",
-  "2a57181a9d128463": "{share} of cost · {tokens} tokens",
+  "1f72a25fddc7ab59": "{share} of cost · {tokens} {n, plural, one {token} other {tokens}}",
   "d8a6a99fbdda0d3e": "{share} of tokens · {cost}",
   "19a3f4f2ba09e787": "Totals",
   "ea4beda46b22b8b0": "Processed tokens",
@@ -3994,7 +4014,7 @@
   "758405bb33b33a0a": "{tokens} per active day",
   "acdde9c11660b3e7": "{cost} premium",
   "0f806caee7d50d39": "{share} of tokens · no known rates",
-  "fa8c94215417c702": "no known rates · {tokens} tokens",
+  "dcd7939cdfa2b1d1": "no known rates · {tokens} {n, plural, one {token} other {tokens}}",
   "ab4208cfa3aa2c7c": [
     "Counted once across environments sharing a transcript directory:",
     " ",
@@ -4287,7 +4307,5 @@
   "f001fa7b329c8fbf": "Hide successful",
   "ad208e3e32c85029": "Hide all",
   "3328503592789bed": "Zen",
-  "856812e7e1fc445e": "Tool calls in chat",
-  "1b150bc25fe1cc12": "MCM approval delay (seconds)",
-  "74e5cfe1d9d6cd29": "Encrypted activity wakes are preferred. If the official relay requires compatibility mode, it can read environment and thread IDs, project and thread titles, model names, activity status, timestamps, and notification links without end-to-end encryption. Push providers can read notification content. Notification metadata does not include chat messages, tool output, files, or provider credentials. Private relays keep encrypted wake delivery."
+  "856812e7e1fc445e": "Tool calls in chat"
 }

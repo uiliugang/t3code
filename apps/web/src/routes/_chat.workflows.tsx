@@ -4,16 +4,26 @@ import { createFileRoute } from "@tanstack/react-router";
 import { readWorkflowPane } from "../components/workflows/workflowPane.logic";
 import { WorkflowsPage, type WorkflowsSearch } from "../components/workflows/WorkflowsPage";
 
-const sliceParam = (value: string) => value.slice(0, splitsSurrogatePair(value, 200) ? 199 : 200);
+const sliceParam = (value: unknown) => {
+  if (typeof value !== "string") return undefined;
+  const sliced = value.slice(0, splitsSurrogatePair(value, 200) ? 199 : 200);
+  return sliced.trim() ? sliced : undefined;
+};
 
 export const Route = createFileRoute("/_chat/workflows")({
-  validateSearch: (raw: Record<string, unknown>): WorkflowsSearch => ({
-    ...(typeof raw.env === "string" && raw.env ? { env: sliceParam(raw.env) } : {}),
-    ...(typeof raw.run === "string" && raw.run ? { run: sliceParam(raw.run) } : {}),
-    ...readWorkflowPane(raw.pane, raw.tab),
-    ...(raw.definitions === true || raw.definitions === "true" ? { definitions: true } : {}),
-    // Kept whole: a cut name would open, and save over, a different file.
-    ...(typeof raw.file === "string" && raw.file ? { file: raw.file } : {}),
-  }),
+  validateSearch: (raw: Record<string, unknown>): WorkflowsSearch => {
+    const env = sliceParam(raw.env);
+    const run = sliceParam(raw.run);
+    const file = typeof raw.file === "string" && raw.file.trim() ? raw.file : undefined;
+    return {
+      // Always set so a number or blank in the URL cannot fall through from the unvalidated search.
+      ...(env === undefined ? {} : { env }),
+      ...(run === undefined ? {} : { run }),
+      ...readWorkflowPane(raw.pane, raw.tab),
+      ...(raw.definitions === true || raw.definitions === "true" ? { definitions: true } : {}),
+      // Kept whole: a cut name would open, and save over, a different file.
+      ...(file === undefined ? {} : { file }),
+    };
+  },
   component: WorkflowsPage,
 });

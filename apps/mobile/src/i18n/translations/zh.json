@@ -980,6 +980,7 @@
   "fa4dba951ad2aa73": "不支持的 ZIP64 目录。",
   "4353267e54b426a8": "此 ZIP64 目录过大或已损坏。",
   "946740423aaebe64": "此 ZIP 目录已损坏。",
+  "74e5cfe1d9d6cd29": "优先使用加密活动唤醒。官方 relay 不支持时，将使用兼容推送：环境和会话 ID、项目和会话标题、模型名、活动状态、时间戳及通知跳转链接不受端到端加密保护，官方 relay 可读取这些数据，推送服务商可读取通知内容。通知元数据不包含聊天正文、工具输出、文件或模型提供商凭据。自建 relay 仍使用加密唤醒。",
   "83dafceba2b11a5d": "查看环境",
   "f47f8b82bc20acc8": "读取对话、状态、检查点和配置。",
   "23e80263f170d54a": "操作任务",
@@ -1753,27 +1754,26 @@
   "149eba5f977b0549": "全屏打开浏览器标签页",
   "2f38f2e60ed18790": "{count, plural, =1 {查看浏览器} other {查看 {count} 个浏览器标签页}}",
   "50abaf3c0482c1fb": "查看并控制此会话中打开的浏览器标签页",
-  "a210f8081a5d0e42": {
-    "t": "Plural",
+  "be8cbe3b104ce8c6": {
+    "t": "Branch",
     "i": 1,
     "d": {
       "b": {
-        "singular": "已打开 1 个标签页",
+        "singular": "One tab open",
         "other": {
           "t": "C2",
           "i": 2,
           "c": [
-            "已打开 ",
             {
               "i": 3,
               "k": "_gt_value_3",
               "v": "v"
             },
-            " 个标签页"
+            " tabs open"
           ]
         }
       },
-      "t": "p"
+      "t": "b"
     }
   },
   "4d1f68ef069c7a0b": "新标签页",
@@ -1935,27 +1935,26 @@
   "a45c626117d24729": "设备查看器意外停止。",
   "763b01de7b957db6": "{count, plural, =1 {查看设备} other {查看 {count} 台设备}}",
   "1fce83f5af71f632": "查看并控制此会话中打开的设备",
-  "459a156e0efc23f2": {
-    "t": "Plural",
+  "bf40ed08f61a3624": {
+    "t": "Branch",
     "i": 1,
     "d": {
       "b": {
-        "singular": "已打开 1 台设备",
+        "singular": "One device open",
         "other": {
           "t": "C2",
           "i": 2,
           "c": [
-            "已打开 ",
             {
               "i": 3,
               "k": "_gt_value_3",
               "v": "v"
             },
-            " 台设备"
+            " devices open"
           ]
         }
       },
-      "t": "p"
+      "t": "b"
     }
   },
   "9544305f2964486f": "无法显示差异",
@@ -2113,6 +2112,13 @@
   "dd0139880608045b": "正在重新连接 {environment}",
   "1a75f83e4b8bb3ed": "{count, plural, other {正在重新连接 {count} 个环境}}",
   "60434ab831897ee0": "未连接",
+  "35e166912930bdbf": "正在发表评论",
+  "7eb81d05d7a16f84": "发表评论",
+  "225329f7d2adc33c": "发表评论",
+  "7bfcbdbcdd625603": "评论",
+  "f6cf1627f4acc5ef": "Comment audience",
+  "eb1fd384ad5919dd": "Internal note",
+  "b45f0b467e9406d0": "Reply to customer",
   "a6eeff30440d26a2": "issue {key}",
   "c0e2d952114e7d59": "作者：{author}",
   "2195cdd7774c1c23": "未知作者",
@@ -2652,6 +2658,7 @@
   "3ba4cf953dd20f22": "失败",
   "7cbc2b7e149feb13": "未能应用 dumbo-web 卡片增强，已使用原版 CLI 继续监听。",
   "7e404b0b69255767": "增强 dumbo-web 卡片识别",
+  "1b150bc25fe1cc12": "MCM 审批延时（秒）",
   "a0e02b39c140831e": "移除{route}？",
   "4cfab0d79eca5fb3": "{scope}：已允许",
   "919442f2354730ba": "{scope}：未授予",
@@ -3517,6 +3524,8 @@
   "df7605770e66adfc": "复制上下文",
   "1faa5753d46bb7f1": "无法复制上下文",
   "f3b55993040fa00a": "请尝试重新复制此上下文。",
+  "0c15d90f20cb2f51": "Loading skipped activity…",
+  "65ae00fc71156f86": "Load skipped activity",
   "935063ec633eff46": "Git 不可用",
   "28d3112da0785293": "当前工作区不是 Git 仓库。",
   "79394c44f351f604": "此连接无权修改源代码管理。",
@@ -3612,10 +3621,18 @@
   "e9414ab5a3a83778": "跟随当前会话",
   "a4b92e7ecc1f1fa0": "智能体不可用",
   "9a62f694ba5c35c5": "正在打开会话…",
-  "4b1513d2538f5858": "会话不可用",
-  "bb24a2960c689a20": "当前移动端快照中没有此会话。",
-  "b2de061402602d22": "管理环境",
-  "d49b5e01159989ae": "重新连接环境",
+  "8b07116d3502d01d": "Environment not added",
+  "01b15b01b63e66c4": "Add it to open this thread.",
+  "8a9fd44539c96376": "{environment} is switched off",
+  "cc4f72bc59354e2e": "Thread not found",
+  "ef9ea9003dc0a8db": "Turn it on to open this thread.",
+  "7016fc23e61e3575": "It may be deleted or not on {environment}.",
+  "1acc1aa4f6d58bd2": "启用",
+  "e0cfab9ded209e81": "重新连接",
+  "64f95b70a04aef95": "Connecting to {environment}",
+  "d1c609a7014144ce": "Can't reach {environment}",
+  "e23ad820b25becae": "The thread opens once it connects.",
+  "c8d660336f72b272": "正在重试…",
   "41ca8f475c481866": "{title} 的子智能体",
   "f3e00e6c416eab38": "来自 {origin}",
   "bdfb9e7660ab25d3": "无法继续会话",
@@ -3675,7 +3692,7 @@
   "854ac9752dd178d6": "复制完整路径",
   "f37e7d36b51c5b28": "复制相对路径",
   "d412cf9242b79265": "在文件查看器中打开",
-  "033b171a794d21df": "{count, plural, other {打开队列，{count} 条消息}}",
+  "ef04b61d1fb828c5": "{count, plural, one {Open queue, {count} message} other {Open queue, {count} messages}}",
   "8b860386e64fd37e": "打开排队消息，可立即发送、编辑或移除",
   "9d95dabc4cf982ea": "{count, plural, other {{count} 条已排队}}",
   "9073907c0a93baa1": "滚动到底部",
@@ -3803,6 +3820,7 @@
   "0b68e8da5bc715ab": "已取消",
   "e13c5acba7f059c2": "已中断",
   "3c7d4add4bcafee2": "其他",
+  "4b1513d2538f5858": "会话不可用",
   "ba00da6a3f8c35ae": "此会话已被删除或不再可用。",
   "fd7d017dc6b0e2c9": "无法加载对话",
   "d06aa0c461291a2a": "消息未缓存",
@@ -3969,7 +3987,7 @@
   "08f867ac9eaa7508": "每日处理 Token",
   "212d974007cacf3f": "* 按完整 API 费率计算",
   "45340a7dc1f89d51": "{count, plural, other {共 {sessions} 个会话}}",
-  "2a57181a9d128463": "占总费用 {share} · {tokens} Token",
+  "1f72a25fddc7ab59": "{share} of cost · {tokens} {n, plural, one {token} other {tokens}}",
   "d8a6a99fbdda0d3e": "占总 Token {share} · {cost}",
   "19a3f4f2ba09e787": "总计",
   "ea4beda46b22b8b0": "已处理 Token",
@@ -3977,7 +3995,7 @@
   "758405bb33b33a0a": "每活跃日 {tokens}",
   "acdde9c11660b3e7": "{cost} 溢价",
   "0f806caee7d50d39": "占 token 的 {share} · 无已知费率",
-  "fa8c94215417c702": "无已知费率 · {tokens} token",
+  "dcd7939cdfa2b1d1": "no known rates · {tokens} {n, plural, one {token} other {tokens}}",
   "ab4208cfa3aa2c7c": [
     "共享同一会话记录目录的环境仅统计一次：",
     {
@@ -4266,7 +4284,5 @@
   "f001fa7b329c8fbf": "隐藏成功项",
   "ad208e3e32c85029": "全部隐藏",
   "3328503592789bed": "专注模式",
-  "856812e7e1fc445e": "聊天中的工具调用",
-  "1b150bc25fe1cc12": "MCM 审批延时（秒）",
-  "74e5cfe1d9d6cd29": "优先使用加密活动唤醒。官方 relay 不支持时，将使用兼容推送：环境和会话 ID、项目和会话标题、模型名、活动状态、时间戳及通知跳转链接不受端到端加密保护，官方 relay 可读取这些数据，推送服务商可读取通知内容。通知元数据不包含聊天正文、工具输出、文件或模型提供商凭据。自建 relay 仍使用加密唤醒。"
+  "856812e7e1fc445e": "聊天中的工具调用"
 }
