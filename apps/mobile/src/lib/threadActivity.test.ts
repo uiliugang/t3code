@@ -2068,6 +2068,42 @@ it.each(["provider_error", "usage_limit"] as const)(
   },
 );
 
+it("keeps a failed run's earlier tools grouped so only its failure expands", () => {
+  const at = (second: number) => `2026-06-20T00:00:0${second}.000Z`;
+  const ran = (id: string, second: number): OrchestrationV2TurnItem => ({
+    ...base(id, at(second), second),
+    type: "command_execution",
+    input: `run ${id}`,
+    output: "ok",
+    exitCode: 0,
+  });
+  const error: OrchestrationV2TurnItem = {
+    ...base("failure", at(5), 5),
+    type: "error",
+    status: "failed",
+    failure: {
+      class: "provider_error",
+      message: "The provider stopped this turn.",
+      code: null,
+      retryable: true,
+    },
+  };
+  const feed = deriveThreadFeedPresentation(
+    buildThreadFeed(
+      [userMessage(at(0)), ran("first", 1), ran("second", 2), ran("third", 3), error].map(
+        (item, index) => projected(item, index),
+      ),
+    ),
+    { runId, status: "failed", startedAt: at(0), completedAt: at(5) },
+    new Set(),
+  );
+  expect(feed.map((entry) => entry.type)).toEqual(["message", "work-toggle", "activity-group"]);
+  expect(feed[1]).toMatchObject({ hiddenCount: 3, expanded: false });
+  expect(feed[2]).toMatchObject({
+    activities: [{ projectedItem: { item: { id: "failure" } } }],
+  });
+});
+
 describe("streamed feed updates", () => {
   const runs = [RunId.make("run-1"), RunId.make("run-2"), RunId.make("run-3")] as const;
   const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;

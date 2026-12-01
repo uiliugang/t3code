@@ -4774,6 +4774,7 @@ describe("failed turn transcript", () => {
     { position: "historical", failureClass: "provider_error" },
     { position: "historical", failureClass: "usage_limit" },
     { position: "latest", failureClass: "usage_limit" },
+    { position: "latest", failureClass: "provider_error" },
   ] as const)(
     "keeps $position $failureClass failures visible with preceding work grouped appropriately",
     ({ position, failureClass }) => {
@@ -4904,7 +4905,6 @@ describe("failed turn transcript", () => {
             startedAt: DateTime.formatIso(at),
             completedAt: DateTime.formatIso(at),
           },
-          usageLimitRunId: runId,
           isWorking: false,
           turnDiffSummaries: [],
           supportsConversationRollback: false,
