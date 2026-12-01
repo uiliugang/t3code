@@ -1959,7 +1959,8 @@ export default function ChatView(props: ChatViewProps) {
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
   const readOnlyAgentTab = parentPanel?.returnFromAgentTab !== undefined;
-  const composerMounted = !showProviderSubagentBar && !readOnlyAgentTab;
+  const isArchived = activeThread?.archivedAt != null;
+  const composerMounted = !showProviderSubagentBar && !readOnlyAgentTab && !isArchived;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -4063,25 +4064,29 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                               />
                             ) : null}
-                            {readOnlyAgentTab && !showProviderSubagentBar ? (
+                            {(readOnlyAgentTab || isArchived) && !showProviderSubagentBar ? (
                               <ReadOnlyComposerBar
                                 actions={
-                                  <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() =>
-                                      void navigate({
-                                        to: "/$environmentId/$threadId",
-                                        params: buildThreadRouteParams(routeThreadRef),
-                                      })
-                                    }
-                                  >
-                                    {gt("Open thread")}
-                                  </Button>
+                                  isArchived ? null : (
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() =>
+                                        void navigate({
+                                          to: "/$environmentId/$threadId",
+                                          params: buildThreadRouteParams(routeThreadRef),
+                                        })
+                                      }
+                                    >
+                                      {gt("Open thread")}
+                                    </Button>
+                                  )
                                 }
                               >
                                 <ReadOnlyComposerLead>
-                                  <span className="text-muted-foreground">{t("Read only")}</span>
+                                  <span className="text-muted-foreground">
+                                    {isArchived ? t("Archived") : t("Read only")}
+                                  </span>
                                 </ReadOnlyComposerLead>
                               </ReadOnlyComposerBar>
                             ) : null}

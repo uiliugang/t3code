@@ -28,6 +28,10 @@ const state = vi.hoisted(() => ({
   providers: new Map<EnvironmentId, ReadonlyArray<ServerProvider>>(),
   threadTitles: {} as Record<string, string>,
   archivedThreads: [] as unknown[],
+  archivedSubscriptions: [] as Array<{
+    environmentIds: ReadonlyArray<EnvironmentId>;
+    familyOf: ThreadId | undefined;
+  }>,
 }));
 
 vi.mock(import("../../state/query"), async (original) => ({
@@ -86,9 +90,17 @@ vi.mock(import("../../state/peerLinks"), () => ({
   useLinkedEnvironments: (() => new Map()) as never,
 }));
 vi.mock(import("../../lib/archivedThreadsState"), () => ({
-  useArchivedThreadSnapshots: (() => ({
-    snapshots: [{ environmentId: "environment", snapshot: { threads: state.archivedThreads } }],
-  })) as never,
+  useArchivedThreadSnapshots: ((
+    environmentIds: ReadonlyArray<EnvironmentId>,
+    familyOf?: ThreadId,
+  ) => {
+    state.archivedSubscriptions.push({ environmentIds, familyOf });
+    return {
+      snapshots: environmentIds.includes(EnvironmentId.make("environment"))
+        ? [{ environmentId: "environment", snapshot: { threads: state.archivedThreads } }]
+        : [],
+    };
+  }) as never,
 }));
 vi.mock(import("../../state/use-atom-command"), () => ({
   useAtomCommand: (() => async () =>
@@ -120,6 +132,7 @@ function setup() {
   state.providers = new Map();
   state.threadTitles = { source: "Source" };
   state.archivedThreads = [];
+  state.archivedSubscriptions = [];
   state.projection = {
     thread: {
       id: threadId,
@@ -727,6 +740,47 @@ it("hides a deleted fork and keeps unloaded and archived forks with their curren
   await expect.element(screen.getByText("Unloaded fork", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("Archived fork", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("deleted-fork", { exact: true })).not.toBeInTheDocument();
+});
+
+it("keeps archived side chats and forks when the current projection has no relationship records", async () => {
+  setup();
+  const projection = makeThreadProjectionFixture();
+  state.projection = {
+    ...projection,
+    subagents: [],
+    contextTransfers: [],
+  };
+  state.archivedThreads = [false, true].map((sideChat) => ({
+    ...projection.thread,
+    id: ThreadId.make(sideChat ? "archived-side-chat" : "archived-fork"),
+    title: sideChat ? "Archived side chat" : "Archived fork",
+    archivedAt: projection.thread.updatedAt,
+    lineage: {
+      rootThreadId: projection.thread.id,
+      parentThreadId: projection.thread.id,
+      relationshipToParent: "fork",
+      sideChat,
+    },
+  }));
+  state.threadTitles = {
+    "archived-side-chat": "Archived side chat",
+    "archived-fork": "Archived fork",
+  };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={projection.thread.id}
+      showLineage
+      showSideChats
+    />,
+  );
+  await expect.element(screen.getByText("Archived side chat", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Archived fork", { exact: true })).toBeVisible();
+  expect(state.archivedSubscriptions).not.toHaveLength(0);
+  expect(state.archivedSubscriptions).toEqual(
+    expect.arrayContaining([{ environmentIds: [environmentId], familyOf: projection.thread.id }]),
+  );
+  expect(state.archivedSubscriptions.every(({ familyOf }) => familyOf !== undefined)).toBe(true);
 });
 
 vi.mock(import("../../hooks/useUiTranslation"), async () => {

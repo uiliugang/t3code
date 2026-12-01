@@ -48,8 +48,8 @@ Enable **Settings → Appearance → Repositories & groups → Boring sidebar (g
 | **Archive** | Out of the way       | Removes the thread from the active list. Refuses new messages (including from agents and scheduled tasks) until unarchived.                  |
 
 To find or restore an archived thread, expand **Archived** in the web or desktop
-sidebar, or open **Settings → Archive**. While the sidebar section is open, the
-sidebar search filters archived threads by title.
+sidebar. While the section is open, the sidebar search filters archived threads by title.
+Archived threads opened through a conversation link show their history without a message composer.
 
 Choose **Settle thread** from its menu to move finished work out of the active list
 without deleting the conversation. **Un-settle thread** restores it to active work

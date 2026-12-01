@@ -4981,7 +4981,7 @@ export const OrchestrationV2RpcSchemas = {
     output: OrchestrationGetFullThreadDiffResult,
   },
   getArchivedShellSnapshot: {
-    input: Schema.Struct({}),
+    input: Schema.Struct({ familyOf: Schema.optional(ThreadId) }),
     output: OrchestrationV2ArchivedShellSnapshot,
   },
   getThreadFamily: {
