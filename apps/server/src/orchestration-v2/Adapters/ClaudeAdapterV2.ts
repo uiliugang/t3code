@@ -167,6 +167,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
+import * as Scope from "effect/Scope";
 import * as Fiber from "effect/Fiber";
 import * as Schedule from "effect/Schedule";
 import * as FileSystem from "effect/FileSystem";
@@ -829,6 +830,7 @@ export type ClaudeAgentSdkQueryOptions = Omit<
 
 export interface ClaudeAgentSdkQueryOpenInput {
   readonly resume?: true;
+  readonly byok?: boolean;
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
@@ -1698,6 +1700,7 @@ export const layerQueryRunner: Layer.Layer<
   ClaudeAgentSdkQueryRunner,
   never,
   | ChildProcessSpawner.ChildProcessSpawner
+  | FileSystem.FileSystem
   | SecureRandom.SecureRandom
   | Path.Path
   | PortScanner.PortDiscovery
@@ -1707,6 +1710,7 @@ export const layerQueryRunner: Layer.Layer<
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const { native: nativeEventLogger } = yield* ProviderEventLoggers.ProviderEventLoggers;
     const agentScope = yield* AgentScope;
@@ -2337,14 +2341,64 @@ export const layerQueryRunner: Layer.Layer<
       ) {
         // A fresh ID may already have a transcript, so a fresh session retries under a new ID;
         // the adapter adopts it from the init message, as it does after /clear.
-        return yield* openQuery(input).pipe(
+        const open = (request: ClaudeAgentSdkQueryOpenInput) => {
+          if (!request.byok) return openQuery(request);
+          return Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const scope = yield* Scope.make();
+              const closeSettings = Scope.close(scope, Exit.void);
+              const { options } = request;
+              const settings = typeof options.settings === "object" ? options.settings : {};
+              const openWithSettings = Effect.gen(function* () {
+                const directory = yield* fileSystem.makeTempDirectoryScoped({
+                  prefix: "t3code-claude-byok-",
+                });
+                const settingsPath = path.join(directory, "settings.json");
+                // Claude's user settings can override the subprocess environment.
+                yield* fileSystem.writeFileString(
+                  settingsPath,
+                  encodeClaudeJson({
+                    ...settings,
+                    apiKeyHelper: "",
+                    env: {
+                      ...settings.env,
+                      ...CLAUDE_BYOK_ENVIRONMENT_OVERRIDES,
+                      ANTHROPIC_BASE_URL: options.env?.ANTHROPIC_BASE_URL ?? "",
+                      ANTHROPIC_API_KEY: options.env?.ANTHROPIC_API_KEY ?? "",
+                      ANTHROPIC_AUTH_TOKEN: options.env?.ANTHROPIC_AUTH_TOKEN ?? "",
+                      ANTHROPIC_CUSTOM_HEADERS: options.env?.ANTHROPIC_CUSTOM_HEADERS ?? "",
+                      CLAUDE_CONFIG_DIR: options.env?.CLAUDE_CONFIG_DIR ?? "",
+                    },
+                  }),
+                  { flag: "wx", mode: 0o600 },
+                );
+                return settingsPath;
+              }).pipe(
+                Scope.provide(scope),
+                Effect.mapError((cause) => queryRunnerError(cause, "settings")),
+                Effect.flatMap((settingsPath) =>
+                  openQuery({ ...request, options: { ...options, settings: settingsPath } }),
+                ),
+              );
+              const session = yield* restore(openWithSettings).pipe(
+                Effect.onError(() => closeSettings),
+              );
+              return {
+                ...session,
+                messages: session.messages.pipe(Stream.ensuring(closeSettings)),
+                close: session.close.pipe(Effect.ensuring(closeSettings)),
+              };
+            }),
+          );
+        };
+        return yield* open(input).pipe(
           Effect.catchIf(
             (error) => isClaudeMcpRegistrationTimeoutError(error.cause),
             Effect.fnUntraced(function* () {
               const { resume, ...options } = input.options;
-              if (resume !== undefined) return yield* openQuery(input);
+              if (resume !== undefined) return yield* open(input);
               const sessionId = yield* random.uuidV4();
-              return yield* openQuery({ ...input, options: { ...options, sessionId } });
+              return yield* open({ ...input, options: { ...options, sessionId } });
             }),
           ),
         );
@@ -2778,7 +2832,7 @@ export function makeClaudeQueryOptions(input: {
               : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
           },
         } as ClaudeSdkSettings);
-  // BYOK ignores file-based settings env; credentials stay in the child environment, never argv.
+  // The runner pins BYOK routing in a private settings file to keep credentials out of argv.
   const effectiveQuerySettings = input.settings?.customModelsOnly
     ? ({
         ...(typeof toolSearchQuerySettings === "object" ? toolSearchQuerySettings : {}),
@@ -2805,7 +2859,7 @@ export function makeClaudeQueryOptions(input: {
     : toolSearchQuerySettings;
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
   const options: ClaudeAgentSdkQueryOptions = {
-    ...(input.settings?.customModelsOnly ? { settingSources: [] } : {}),
+    ...(input.settings?.customModelsOnly ? { settingSources: ["user"] } : {}),
     model: compiledSelection.apiModelId,
     // T3 names threads; a supplied title skips Claude's redundant naming request.
     ...(input.title === undefined ? {} : { title: input.title }),
@@ -14915,6 +14969,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   threadId: turnInput.threadId,
                   providerSessionId: input.providerSessionId,
                   options: queryOptions,
+                  byok: adapterOptions.settings.customModelsOnly,
                   ...(turnInput.resume ? { resume: true } : {}),
                   onStartupPhase: reportStartupPhase,
                 })

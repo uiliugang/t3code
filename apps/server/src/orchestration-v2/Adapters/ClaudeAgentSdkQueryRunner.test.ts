@@ -649,6 +649,51 @@ const openFakeCli = (cli: string) =>
   });
 
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI process", () => {
+  it.effect("pins BYOK routing in a private settings file until the query closes", () =>
+    Effect.gen(function* () {
+      const cli = fakeClaudeCli("cat > /dev/null");
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => NodeFS.rmSync(NodePath.dirname(cli), { recursive: true, force: true })),
+      );
+      const runner = yield* ClaudeAgentSdkQueryRunner;
+      const session = yield* runner.open({
+        byok: true,
+        threadId: ThreadId.make("thread-byok-settings"),
+        providerSessionId: ProviderSessionId.make("session-byok-settings"),
+        options: {
+          sessionId: FORK_SESSION_ID,
+          model: "custom-model",
+          tools: [],
+          permissionMode: "default",
+          settingSources: ["user"],
+          pathToClaudeCodeExecutable: cli,
+          env: {
+            ANTHROPIC_BASE_URL: "https://gateway.test",
+            ANTHROPIC_AUTH_TOKEN: "instance-token",
+            CLAUDE_CONFIG_DIR: "/claude-instance",
+          },
+          settings: { env: { ANTHROPIC_MODEL: "custom-model", ENABLE_TOOL_SEARCH: "true" } },
+        },
+      });
+      yield* Effect.addFinalizer(() => session.close.pipe(Effect.ignore));
+
+      const settings = vi.mocked(ClaudeSdk.query).mock.lastCall?.[0].options?.settings;
+      assert.isString(settings);
+      if (typeof settings !== "string") return;
+      assert.equal(NodeFS.statSync(settings).mode & 0o777, 0o600);
+      assert.deepInclude(JSON.parse(NodeFS.readFileSync(settings, "utf8")).env, {
+        ANTHROPIC_BASE_URL: "https://gateway.test",
+        ANTHROPIC_API_KEY: "",
+        ANTHROPIC_AUTH_TOKEN: "instance-token",
+        ANTHROPIC_MODEL: "custom-model",
+        CLAUDE_CONFIG_DIR: "/claude-instance",
+        ENABLE_TOOL_SEARCH: "true",
+      });
+      yield* session.close;
+      assert.isFalse(NodeFS.existsSync(settings));
+    }).pipe(Effect.provide(realQueryRunner)),
+  );
+
   // The leftover child holds a FIFO open; its death produces EOF without polling.
   it.effect("stops what the CLI left running when the session closes", () =>
     Effect.gen(function* () {
