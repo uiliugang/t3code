@@ -8,6 +8,7 @@ import {
   PlanId,
   ProviderInstanceId,
   ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
   ScheduledTaskId,
@@ -67,6 +68,42 @@ function streamingPlanArtifact(
 }
 
 describe("V2 session presentation", () => {
+  it("shows a provider failure once when its duplicate assistant message arrived first", () => {
+    const fixture = makeStreamingTimelineFixture();
+    const text = "API Error: Connection refused (ECONNREFUSED)";
+    const providerTurnId = ProviderTurnId.make("failed-turn");
+    const assistant: OrchestrationV2TurnItem = {
+      ...fixture.base("duplicate-error-message", fixture.runId, 8),
+      providerTurnId,
+      type: "assistant_message",
+      messageId: MessageId.make("duplicate-error-message"),
+      text,
+      streaming: false,
+    };
+    const failure: OrchestrationV2TurnItem = {
+      ...fixture.base("provider-failure", fixture.runId, 9),
+      providerTurnId,
+      type: "error",
+      status: "failed",
+      failure: { class: "transport_error", message: text, code: null, retryable: true },
+    };
+    const row = (item: OrchestrationV2TurnItem): OrchestrationV2ProjectedTurnItem => ({
+      item,
+      position: item.ordinal,
+      visibility: "local",
+      sourceThreadId: fixture.threadId,
+      sourceItemId: item.id,
+    });
+    const input = { visibleTurnItems: [row(assistant)], optimisticMessages: [] };
+    const previous = deriveTimelineEntriesFromVisibleTurnItemsWithState(input);
+    expect(previous.entries).toHaveLength(1);
+    const nextInput = { ...input, visibleTurnItems: [...input.visibleTurnItems, row(failure)] };
+    const next = deriveTimelineEntriesFromVisibleTurnItemsWithState(nextInput, previous);
+    expect(next.entries).toEqual(deriveTimelineEntriesFromVisibleTurnItems(nextInput));
+    expect(next.entries.map((entry) => entry.kind)).toEqual(["work"]);
+    expect(next.entries[0]?.id).toBe(failure.id);
+  });
+
   it("uses run status as the settlement boundary", () => {
     const runId = RunId.make("run-1");
     expect(

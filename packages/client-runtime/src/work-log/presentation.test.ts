@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { ThreadId, TurnItemId, type OrchestrationV2TurnItem } from "@t3tools/contracts";
+import {
+  NodeId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  MessageId,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { compactT3McpToolOutput } from "@t3tools/shared/toolOutput";
 
@@ -16,6 +26,7 @@ import {
   workEntriesViewedImagePaths,
   workEntriesViewedImages,
   workEntryViewedImagePath,
+  withoutDuplicateProviderErrorMessages,
 } from "./presentation.js";
 
 function commandItem(
@@ -41,6 +52,65 @@ function commandItem(
     ...fields,
   };
 }
+
+describe("withoutDuplicateProviderErrorMessages", () => {
+  const text = "API Error: Connection refused (ECONNREFUSED)";
+  const assistant: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }> = {
+    ...commandItem(),
+    id: TurnItemId.make("error-message"),
+    type: "assistant_message",
+    messageId: MessageId.make("error-message"),
+    runId: RunId.make("failed-run"),
+    nodeId: NodeId.make("root"),
+    providerThreadId: ProviderThreadId.make("provider-thread"),
+    providerTurnId: ProviderTurnId.make("provider-turn"),
+    text,
+    streaming: false,
+  };
+  const failure: Extract<OrchestrationV2TurnItem, { type: "error" }> = {
+    ...assistant,
+    id: TurnItemId.make("failure"),
+    nodeId: NodeId.make("root-failure"),
+    type: "error",
+    status: "failed",
+    failure: { class: "transport_error", message: text, code: null, retryable: true },
+  };
+  const row = (item: OrchestrationV2TurnItem): OrchestrationV2ProjectedTurnItem => ({
+    item,
+    position: item.ordinal,
+    visibility: "local",
+    sourceThreadId: item.threadId,
+    sourceItemId: item.id,
+  });
+
+  it("keeps the actionable error without changing the source transcript or cached result", () => {
+    const rows = [row(assistant), row(failure)];
+    const filtered = withoutDuplicateProviderErrorMessages(rows);
+    expect(filtered).toEqual([rows[1]]);
+    expect(rows).toHaveLength(2);
+    expect(withoutDuplicateProviderErrorMessages(rows)).toBe(filtered);
+    expect(withoutDuplicateProviderErrorMessages([row(assistant)])).toHaveLength(1);
+  });
+
+  it.each([
+    { text: `${text}\nTry switching your proxy.` },
+    { text: `\`${text}\`` },
+    { streaming: true },
+    { runId: RunId.make("another-run") },
+    { providerThreadId: ProviderThreadId.make("another-thread") },
+    { providerTurnId: ProviderTurnId.make("another-turn") },
+    { providerTurnId: null },
+    { threadId: ThreadId.make("another-source") },
+  ])("retains replies with distinct content, scope or live state: %j", (overrides) => {
+    const rows = [row({ ...assistant, ...overrides }), row(failure)];
+    expect(withoutDuplicateProviderErrorMessages(rows)).toBe(rows);
+  });
+
+  it.each(["running", "completed"] as const)("keeps notices while the error is %s", (status) => {
+    const rows = [row(assistant), row({ ...failure, status })];
+    expect(withoutDuplicateProviderErrorMessages(rows)).toBe(rows);
+  });
+});
 
 describe("workEntryIndicatesToolFailure", () => {
   const base = {

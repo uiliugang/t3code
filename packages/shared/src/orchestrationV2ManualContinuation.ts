@@ -1,8 +1,24 @@
 import {
   isDeliveredProviderTurn,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
+
+export function canManuallyContinueRun(
+  run: Pick<OrchestrationV2Run, "status"> | null | undefined,
+  failure: OrchestrationV2ProviderFailure | null,
+): boolean {
+  if (run?.status === "interrupted") return true;
+  if (run?.status !== "failed" || failure === null) return false;
+  return (
+    failure.class === "usage_limit" ||
+    (failure.retryable !== false &&
+      (failure.class === "provider_error" ||
+        failure.class === "transport_error" ||
+        failure.class === "unknown"))
+  );
+}
 
 export function unsentManualContinuationSource(
   run: Pick<OrchestrationV2Run, "manualContinuationOfRunId"> | undefined,

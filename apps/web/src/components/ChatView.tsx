@@ -3837,6 +3837,20 @@ export default function ChatView(props: ChatViewProps) {
                   respondingRequestIds={respondingRequestIds}
                   onRespondToApproval={onRespondToApprovalStable}
                   canOperateThread={canOperateThread}
+                  runRetry={
+                    canResume && resumableRunId !== null
+                      ? {
+                          runId: resumableRunId,
+                          pending:
+                            isResuming ||
+                            isSendBusy ||
+                            isRevertingCheckpoint ||
+                            threadDetailLoading ||
+                            activeEnvironmentUnavailable,
+                          onRetry: onComposerResumeStable,
+                        }
+                      : null
+                  }
                   threadDetailRef={routeThreadDetailRef}
                   entriesInput={timelineEntriesInput}
                   draftEntries={isServerThread ? null : draftTimelineEntries}

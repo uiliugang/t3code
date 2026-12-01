@@ -1,5 +1,6 @@
 import { useLocale, useMessages } from "gt-react";
 import { useState } from "react";
+import { withoutDuplicateProviderErrorMessages } from "@t3tools/client-runtime/work-log/presentation";
 import {
   deriveTimelineEntriesFromVisibleTurnItemsWithState,
   type TimelineEntriesInput,
@@ -25,7 +26,11 @@ export function useIncrementalTimelineEntries(
   // Keyed on the locale: without a GTProvider, useMessages() returns a new function every render.
   const locale = useLocale();
   const resolve = useMessages();
-  const input = { ...timelineInput, resolve: timelineInput.resolve ?? resolve };
+  const input = {
+    ...timelineInput,
+    visibleTurnItems: withoutDuplicateProviderErrorMessages(timelineInput.visibleTurnItems),
+    resolve: timelineInput.resolve ?? resolve,
+  };
   const [state, setState] = useState(() => ({
     threadKey,
     locale,

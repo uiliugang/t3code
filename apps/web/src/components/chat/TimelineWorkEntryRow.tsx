@@ -438,6 +438,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       item.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE
         ? item.runId
         : null;
+    const runRetry =
+      item.failure.code !== ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE &&
+      ctx.runRetry?.runId === item.runId
+        ? ctx.runRetry
+        : null;
     return (
       <WorkLogRow
         data-v2-item-type="error"
@@ -463,12 +468,29 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           />
         }
       >
-        {!warning ? (
-          <p className="ms-7 whitespace-pre-wrap break-words py-1 text-sm leading-relaxed text-foreground/80">
-            {item.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE
-              ? t(item.failure.message)
-              : item.failure.message}
-          </p>
+        {!warning || runRetry ? (
+          <div className="ms-7 flex flex-wrap items-center gap-2 py-1">
+            {!warning ? (
+              <p className="min-w-0 max-w-full whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground/80">
+                {item.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE
+                  ? t(item.failure.message)
+                  : item.failure.message}
+              </p>
+            ) : null}
+            {runRetry ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={runRetry.pending}
+                aria-busy={runRetry.pending}
+                onClick={() => runRetry.onRetry()}
+              >
+                <RotateCcwIcon aria-hidden />
+                {t("Retry")}
+              </Button>
+            ) : null}
+          </div>
         ) : null}
         {verificationUrl !== undefined ? (
           <div className="ms-7 pb-1">

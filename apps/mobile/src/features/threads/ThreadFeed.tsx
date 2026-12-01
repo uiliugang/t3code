@@ -281,6 +281,7 @@ import {
   ThreadWorkGroupToggle,
   ThreadThinkingRow,
   ThreadWorkLog,
+  type ThreadWorkLogProps,
   WORK_GROUP_TOGGLE_HEIGHT,
 } from "./thread-work-log";
 import {
@@ -397,6 +398,7 @@ export interface ThreadFeedHistoryControls {
 }
 
 export interface ThreadFeedProps {
+  readonly runRetry?: ThreadWorkLogProps["runRetry"];
   readonly toolCallVisibility?: ToolCallVisibility;
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly preparingWorktree?: boolean;
@@ -2109,6 +2111,7 @@ function renderFeedEntry(
     | "forkSettings"
     | "forkDestinationMenu"
     | "worktreeSetup"
+    | "runRetry"
   > & {
     readonly t: ReturnType<typeof useUiTranslation>;
     /** The fold row of the turn the worktree setup handed off to. */
@@ -2942,6 +2945,7 @@ function renderFeedEntry(
 
   return (
     <ThreadWorkLog
+      runRetry={props.runRetry ?? null}
       activities={entry.activities}
       continuesWorkLog={entry.continuesWorkLog}
       environmentId={props.environmentId}
@@ -4016,6 +4020,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     worktreeSetup: props.worktreeSetup,
     preparingWorktree: props.preparingWorktree,
     dispatchingMessageId: props.dispatchingMessageId,
+    runRetry: props.runRetry,
     unsettledTurnId,
     copiedRowId,
     expandedWorkGroups,
@@ -4510,6 +4515,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             userMessageGrouping: info.item.userMessageGrouping,
             formatMessageTime,
             environmentId: props.environmentId,
+            runRetry: props.runRetry ?? null,
             dispatchingMessageId: props.dispatchingMessageId,
             pendingFoldMessageId,
             setupFoldRowId,
