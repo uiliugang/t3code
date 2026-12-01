@@ -3313,8 +3313,18 @@ describe("deleted thread worktrees", () => {
 
   it.effect.each(["borrowed", "missing"] as const)(
     "skips a deleted workspace group it cannot remove: %s",
-    (scenario) =>
-      Effect.gen(function* () {
+    (scenario) => {
+      // A failed `WorkspaceCleanup.remove` would report the same kept outcome, so install the
+      // tracer before constructing the worker to observe spans inside the sweep fiber itself.
+      const spans: Tracer.NativeSpan[] = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      return Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
         const fixture = yield* cleanupFixture({
           ...disabledCleanup,
@@ -3350,6 +3360,8 @@ describe("deleted thread worktrees", () => {
         fixture.setDeletedThreads([owner]);
         fixture.setThreads([]);
         const report = yield* fixture.service.runNow;
+        expect(spans.some((span) => span.name === "StorageCleanup.sweep")).toBe(true);
+        expect(spans.filter((span) => span.name === "WorkspaceCleanup.remove")).toHaveLength(0);
         expect(report.counts.failed).toBe(0);
         if (scenario === "borrowed") {
           expect(report.entries).toContainEqual(
@@ -3363,7 +3375,8 @@ describe("deleted thread worktrees", () => {
         } else {
           expect(report.entries.some((entry) => entry.threadId === owner.id)).toBe(false);
         }
-      }).pipe(Effect.provide(cleanupTestLayer)),
+      }).pipe(Effect.withTracer(tracer), Effect.provide(cleanupTestLayer));
+    },
   );
 
   it.effect("leaves a deleted owner's subagent on the owner's saved branch", () =>
@@ -3879,6 +3892,57 @@ describe("automatic sweep cooldown", () => {
       const report = yield* fixture.service.runNow;
       expect(report.trigger).toBe("manual");
       expect(fixture.snapshotReads()).toBe(2);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("keeps the worker free for a manual sweep while an automatic one waits", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture();
+      fixture.setThreads([]);
+      let slowed = false;
+      fixture.setOnSnapshotRead(
+        Effect.suspend(() => {
+          if (slowed) return Effect.void;
+          slowed = true;
+          return TestClock.setTime(NOW_MS + SLOW_SWEEP_MS);
+        }),
+      );
+      const send = yield* Deferred.make<void>();
+      const delivered = yield* Deferred.make<void>();
+      yield* fixture.activate(
+        Stream.fromEffect(Deferred.await(send)).pipe(
+          Stream.flatMap(() => Stream.make(deletedEvent("cooldown"))),
+          Stream.concat(
+            Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+          ),
+        ),
+      );
+      // The startup automatic sweep is slow and arms the cooldown.
+      yield* fixture.service.reports.pipe(
+        Stream.filter((report) => report !== null),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(1);
+
+      // A deletion during the cooldown only schedules the next automatic sweep.
+      yield* Deferred.succeed(send, undefined);
+      yield* Deferred.await(delivered);
+      yield* Effect.yieldNow;
+      expect(fixture.snapshotReads()).toBe(1);
+
+      // The manual sweep runs now instead of queueing behind the parked automatic one.
+      const report = yield* fixture.service.runNow;
+      expect(report.trigger).toBe("manual");
+      expect(fixture.snapshotReads()).toBe(2);
+
+      // The automatic sweep still runs once the cooldown ends.
+      yield* TestClock.setTime(NOW_MS + SLOW_SWEEP_MS * 2);
+      yield* Effect.yieldNow;
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(3);
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 });

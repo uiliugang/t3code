@@ -31,7 +31,7 @@ import { resolveProjectSettings, resolveWorktreeCleanup } from "@t3tools/shared/
 import { isMainOrMasterBranch } from "@t3tools/shared/git";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
-import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
+import { makeDrainableWorker, type DrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Layer from "effect/Layer";
@@ -2529,31 +2529,6 @@ const make = Effect.gen(function* () {
       cachedWorkspaceReferences = references;
       return references;
     });
-    const workspaceRetention = (
-      references: ReadonlyArray<WorkspaceReference>,
-      commonKey: string,
-      branchName: string,
-      worktreePath: string | null,
-    ) => {
-      for (const reference of references) {
-        if (
-          reference.commonDir !== null &&
-          pathKey(reference.commonDir) === commonKey &&
-          reference.branch === branchName
-        )
-          return "branch is retained by a multi-repository workspace";
-      }
-      if (
-        worktreePath !== null &&
-        references.some(
-          (reference) =>
-            typeof reference.workspacePath === "string" &&
-            pathKey(reference.workspacePath) === pathKey(worktreePath),
-        )
-      )
-        return "worktree belongs to a multi-repository workspace";
-      return null;
-    };
     const readBranches = Effect.fn("StorageCleanup.readLocalBranches")(function* (
       cwd: string,
       branch?: string,
@@ -2730,14 +2705,40 @@ const make = Effect.gen(function* () {
               const latestProjects = yield* projectStore.listShells();
               const worktreePath = branch.worktreePath;
               const commonKey = pathKey(common);
+              const resolvedWorktreePaths =
+                worktreePath === null ? null : yield* worktreePaths(worktreePath);
+              // A workspace elsewhere in the multi-repository group keeps its branch and checkout
+              // even when the recorded paths differ, so resolve both sides through symlinks and
+              // nested roots. The same check also runs on a fresh read right before deletion.
+              const workspaceReferenceProtection = Effect.fn(
+                "StorageCleanup.workspaceReferenceProtection",
+              )(function* (references: ReadonlyArray<WorkspaceReference>) {
+                for (const reference of references) {
+                  if (
+                    reference.commonDir !== null &&
+                    pathKey(reference.commonDir) === commonKey &&
+                    reference.branch === branch.name
+                  )
+                    return "branch is retained by a multi-repository workspace";
+                }
+                if (resolvedWorktreePaths !== null) {
+                  const uniqueWorkspaceRoots = [
+                    ...new Set(
+                      references.flatMap((reference) =>
+                        typeof reference.workspacePath === "string"
+                          ? [reference.workspacePath]
+                          : [],
+                      ),
+                    ),
+                  ].map((workspaceRoot) => ({ workspaceRoot }));
+                  if (yield* containsProjectRoot(resolvedWorktreePaths, uniqueWorkspaceRoots))
+                    return "worktree belongs to a multi-repository workspace";
+                }
+                return null;
+              });
               // A cached read covers most protected branches without touching SQL again.
               const cachedReferences = yield* loadWorkspaceReferences();
-              const cachedRetention = workspaceRetention(
-                cachedReferences,
-                commonKey,
-                branch.name,
-                worktreePath,
-              );
+              const cachedRetention = yield* workspaceReferenceProtection(cachedReferences);
               if (cachedRetention !== null) return cachedRetention;
               // Only unarchived, undeleted threads keep a branch or worktree in use.
               const paths = yield* projections.getThreadWorktreePaths({ includeArchived: true });
@@ -2771,17 +2772,7 @@ const make = Effect.gen(function* () {
                 worktreePath === null
                   ? false
                   : yield* fs.exists(worktreePath).pipe(Effect.orElseSucceed(() => true));
-              if (worktreePath !== null) {
-                const resolvedWorktreePaths = yield* worktreePaths(worktreePath);
-                const uniqueWorkspaceRoots = [
-                  ...new Set(
-                    cachedReferences.flatMap((reference) =>
-                      typeof reference.workspacePath === "string" ? [reference.workspacePath] : [],
-                    ),
-                  ),
-                ].map((workspaceRoot) => ({ workspaceRoot }));
-                if (yield* containsProjectRoot(resolvedWorktreePaths, uniqueWorkspaceRoots))
-                  return "worktree belongs to a multi-repository workspace";
+              if (worktreePath !== null && resolvedWorktreePaths !== null) {
                 if (yield* containsProjectRoot(resolvedWorktreePaths, latestProjects))
                   return "contains a project checkout";
                 if (yield* hasTerminal(worktreePath)) return "open terminal";
@@ -2875,7 +2866,7 @@ const make = Effect.gen(function* () {
               // Right before deletion, re-read references so a workspace created during this
               // inspection still keeps its branch. This also refreshes the cache for later branches.
               const freshReferences = yield* loadWorkspaceReferences(true);
-              return workspaceRetention(freshReferences, commonKey, branch.name, worktreePath);
+              return yield* workspaceReferenceProtection(freshReferences);
             });
             const remove = Effect.gen(function* () {
               const blocked = yield* protection();
@@ -3384,50 +3375,66 @@ const make = Effect.gen(function* () {
   const automaticSweepQueued = yield* Ref.make(false);
   // A slow automatic sweep defers the next one, so background sweeps never run back to back.
   let nextAutomaticSweepAllowedAt = 0;
-  const worker = yield* makeDrainableWorker(
-    ({
-      completion,
-      merge,
-    }: {
-      completion?: Deferred.Deferred<StorageCleanupReport, ServerSettingsError>;
-      merge?: MergedBase;
-    }) => {
+  type SweepRequest = {
+    completion?: Deferred.Deferred<StorageCleanupReport, ServerSettingsError>;
+    merge?: MergedBase;
+  };
+  // Annotated to break the inference cycle: the delayed re-arm below closes over the worker.
+  const worker: DrainableWorker<SweepRequest> = yield* makeDrainableWorker(
+    ({ completion, merge }: SweepRequest) => {
       if (merge !== undefined) {
         return synchronizeMergedBase(merge).pipe(Effect.andThen(requestSweep));
       }
-      const automatic = completion === undefined;
-      const run = automatic
-        ? Effect.gen(function* () {
-            const now = yield* Clock.currentTimeMillis;
-            if (now < nextAutomaticSweepAllowedAt)
-              yield* Effect.sleep(Duration.millis(nextAutomaticSweepAllowedAt - now));
-            // Queued stays set through the cooldown, so triggers arriving meanwhile coalesce.
-            yield* Ref.set(automaticSweepQueued, false);
-            const startedAt = yield* Clock.currentTimeMillis;
-            const exit = yield* sweep("automatic").pipe(Effect.exit);
-            const finishedAt = yield* Clock.currentTimeMillis;
-            if (finishedAt - startedAt >= AUTOMATIC_SWEEP_COOLDOWN_TRIGGER_MS)
-              nextAutomaticSweepAllowedAt =
-                finishedAt + Math.min(AUTOMATIC_SWEEP_MAX_COOLDOWN_MS, finishedAt - startedAt);
-            return exit;
-          })
-        : sweep("manual").pipe(Effect.exit);
-      return run.pipe(
-        Effect.flatMap((exit) =>
-          completion === undefined
-            ? exit.pipe(
-                Effect.asVoid,
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("storage cleanup failed", { cause }),
-                ),
-              )
-            : Deferred.done(completion, exit).pipe(Effect.asVoid),
-        ),
-      );
+      if (completion !== undefined) {
+        return sweep("manual").pipe(
+          Effect.exit,
+          Effect.flatMap((exit) => Deferred.done(completion, exit).pipe(Effect.asVoid)),
+        );
+      }
+      return Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        if (now < nextAutomaticSweepAllowedAt) {
+          // The cooldown moved past this item after it was queued. Wait outside the queue:
+          // sleeping here would hold the worker and block a manual sweep behind it.
+          yield* scheduleAutomaticSweep(nextAutomaticSweepAllowedAt - now);
+          return;
+        }
+        // Queued stays set through the cooldown, so triggers arriving meanwhile coalesce.
+        yield* Ref.set(automaticSweepQueued, false);
+        const startedAt = yield* Clock.currentTimeMillis;
+        const exit = yield* sweep("automatic").pipe(Effect.exit);
+        const finishedAt = yield* Clock.currentTimeMillis;
+        if (finishedAt - startedAt >= AUTOMATIC_SWEEP_COOLDOWN_TRIGGER_MS)
+          nextAutomaticSweepAllowedAt =
+            finishedAt + Math.min(AUTOMATIC_SWEEP_MAX_COOLDOWN_MS, finishedAt - startedAt);
+        yield* exit.pipe(
+          Effect.asVoid,
+          Effect.catchCause((cause) => Effect.logWarning("storage cleanup failed", { cause })),
+        );
+      });
     },
   );
-  const requestSweep: Effect.Effect<void> = Ref.getAndSet(automaticSweepQueued, true).pipe(
-    Effect.flatMap((queued) => (queued ? Effect.void : worker.enqueue({}))),
+  // The cooldown is a wait outside the worker queue; the worker itself never sleeps. The delay
+  // fiber uses the service scope so callers need no scope in their effect context.
+  const sweepScope = yield* Effect.scope;
+  const scheduleAutomaticSweep = (delayMs: number) =>
+    Effect.forkIn(
+      Effect.sleep(Duration.millis(delayMs)).pipe(Effect.andThen(worker.enqueue({}))),
+      sweepScope,
+    );
+  const requestSweep = Ref.getAndSet(automaticSweepQueued, true).pipe(
+    Effect.flatMap((queued) =>
+      queued
+        ? Effect.void
+        : Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis;
+            if (now >= nextAutomaticSweepAllowedAt) {
+              yield* worker.enqueue({});
+              return;
+            }
+            yield* scheduleAutomaticSweep(nextAutomaticSweepAllowedAt - now);
+          }),
+    ),
   );
   const runNow = Effect.gen(function* () {
     const completion = yield* Deferred.make<StorageCleanupReport, ServerSettingsError>();
