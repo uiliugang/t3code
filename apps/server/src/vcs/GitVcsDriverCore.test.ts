@@ -8580,7 +8580,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
         const countingSpawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
-            const args = ChildProcess.isStandardCommand(command) ? command.args.map(String) : [];
+            const rawArgs = ChildProcess.isStandardCommand(command) ? command.args.map(String) : [];
+            const args =
+              rawArgs[0] === "-c" && rawArgs[1] === "core.configLockTimeout=0"
+                ? rawArgs.slice(2)
+                : rawArgs;
             const writesConfig =
               (args.includes("worktree") && args.includes("add") && args.includes("-b")) ||
               (args[0] === "branch" &&
@@ -8632,6 +8636,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         for (const branch of branches) {
           const renamed = `${branch}-renamed`;
           assert.equal(yield* git(cwd, ["config", `branch.${renamed}.remote`]), "origin");
+          assert.equal(
+            yield* git(cwd, ["config", `branch.${renamed}.t3-worktree-start-sha`]),
+            yield* git(cwd, ["rev-parse", renamed]),
+          );
           assert.equal(
             yield* git(cwd, ["config", `branch.${renamed}.t3-merge-base-ref`]),
             `refs/remotes/origin/${initialBranch}`,
