@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
 import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
@@ -87,6 +88,40 @@ it.effect("routes two configured instances of the same driver independently", ()
     assert.strictEqual((yield* registry.get(workId)).instanceId, workId);
     assert.deepEqual(yield* registry.list(), [personalId, workId]);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "invalidates resolved adapters only when their owning runtime is replaced or removed",
+  () =>
+    Effect.gen(function* () {
+      const current = yield* Ref.make<ProviderInstance | undefined>(instances[0]);
+      const registry = yield* Effect.service(
+        ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+      ).pipe(
+        Effect.provide(
+          layerRegistry.pipe(
+            Layer.provide(
+              Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+                getInstance: () => Ref.get(current),
+              }),
+            ),
+          ),
+        ),
+      );
+      const original = yield* registry.get(personalId);
+      assert.isTrue(yield* original.isCurrent!);
+
+      yield* Ref.set(current, { ...instances[0], displayName: "Renamed provider" });
+      assert.isTrue(yield* original.isCurrent!);
+
+      yield* Ref.set(current, makeInstance(personalId, makeAdapter(personalId)));
+      assert.isFalse(yield* original.isCurrent!);
+      const replacement = yield* registry.get(personalId);
+      assert.isTrue(yield* replacement.isCurrent!);
+
+      yield* Ref.set(current, undefined);
+      assert.isFalse(yield* replacement.isCurrent!);
+    }),
 );
 
 const openOn = Effect.fn("openOn")(function* (instance: ProviderInstance) {

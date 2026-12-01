@@ -480,10 +480,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly mcpConfigs?: Ref.Ref<
       ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
     >;
-    readonly beforeOpen?: (input: {
-      readonly providerSessionId: ProviderSessionId;
-      readonly initialProviderItemIdentityVersion?: 2;
-    }) => Effect.Effect<void>;
+    readonly beforeOpen?: (
+      input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
+    ) => Effect.Effect<void>;
     readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
     readonly backgroundTasksEndWithProcess?: boolean;
@@ -663,10 +662,10 @@ function layerTest(input: {
   readonly mcpConfigs?: Ref.Ref<
     ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
   >;
-  readonly beforeOpen?: (input: {
-    readonly providerSessionId: ProviderSessionId;
-    readonly initialProviderItemIdentityVersion?: 2;
-  }) => Effect.Effect<void>;
+  readonly beforeOpen?: (
+    input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
+  ) => Effect.Effect<void>;
+  readonly registryLayer?: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2>;
   readonly failReleaseEventWrites?: boolean;
   readonly flakyReleaseWrites?: FlakyReleaseWrites;
   readonly pauseAttachWrite?: Parameters<typeof layerPausingAttachEventSink>[0];
@@ -780,7 +779,9 @@ function layerTest(input: {
     }).pipe(
       Layer.provide(
         Layer.mergeAll(
-          layerRegistry.pipe(Layer.provideMerge(McpProviderSessions.layer)),
+          (input.registryLayer ?? layerRegistry).pipe(
+            Layer.provideMerge(McpProviderSessions.layer),
+          ),
           CommandOutputHub.layer.pipe(
             Layer.provide(Layer.merge(layerConfiguredEventSink, layerTestStores)),
           ),
@@ -1367,6 +1368,140 @@ it.effect("ProviderSessionManagerV2 opens a duplicate session only once", () =>
       ),
     );
   }),
+);
+
+it.effect.each(["replacement", "removal"] as const)(
+  "ProviderSessionManagerV2 retires stale runtimes on %s without losing native resume state",
+  (change) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const current = yield* Ref.make<ProviderAdapter.ProviderAdapterV2["Service"] | undefined>(
+        undefined,
+      );
+      const opened = yield* Ref.make<
+        ReadonlyArray<ProviderAdapter.ProviderAdapterV2OpenSessionInput>
+      >([]);
+      const beforeOpen = (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) =>
+        Ref.update(opened, (inputs) => [...inputs, input]);
+      const registryLayer = Layer.effect(
+        ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+        Effect.gen(function* () {
+          yield* Ref.set(current, yield* makeProviderAdapter(state, { beforeOpen }));
+          return ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
+            get: (instanceId) =>
+              Ref.get(current).pipe(
+                Effect.flatMap((adapter) =>
+                  adapter === undefined
+                    ? Effect.fail(
+                        new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({
+                          instanceId,
+                        }),
+                      )
+                    : Effect.succeed({
+                        ...adapter,
+                        isCurrent: Ref.get(current).pipe(
+                          Effect.map((latest) => latest === adapter),
+                        ),
+                      }),
+                ),
+              ),
+            list: () => Effect.succeed([modelSelection.instanceId]),
+          });
+        }),
+      ).pipe(Layer.provide(McpProviderSessions.layer));
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const threadId = ThreadId.make("thread-provider-runtime-replacement");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const now = yield* DateTime.now;
+        const nativeThreadId = "native-thread";
+        const providerThread = {
+          ...makeProviderThread({ idAllocator, threadId, providerSessionId, now, nativeThreadId }),
+          nativeConversationHeadRef: {
+            driver: CODEX_DRIVER,
+            nativeId: "native-head",
+            strength: "strong" as const,
+          },
+          nativeMetadata: { itemIdentityVersion: 2 as const, modelSelection },
+        };
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: providerThread,
+            },
+          ],
+        });
+        const input = {
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+          initialNativeThreadId: nativeThreadId,
+          initialProviderItemIdentityVersion: 2 as const,
+        };
+        const original = yield* manager.open(input);
+        yield* original.resumeThread({ providerThread, threadId, modelSelection, runtimePolicy });
+        assert.strictEqual(yield* manager.open(input), original);
+        assert.equal((yield* Ref.get(state)).openCount, 1);
+        const resumeFromSession = original.providerSession;
+
+        yield* Ref.set(
+          current,
+          change === "removal" ? undefined : yield* makeProviderAdapter(state, { beforeOpen }),
+        );
+        const open = manager.open({ ...input, resumeFromSession }).pipe(Effect.result);
+        const [result, concurrent] = yield* Effect.all([open, open], {
+          concurrency: "unbounded",
+        });
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+        if (change === "replacement") {
+          assert.equal(result._tag, "Success");
+          if (result._tag !== "Success") return;
+          assert.equal(concurrent._tag, "Success");
+          if (concurrent._tag !== "Success") return;
+          assert.strictEqual(concurrent.success, result.success);
+          assert.notStrictEqual(result.success, original);
+          assert.strictEqual(yield* manager.open(input), result.success);
+          assert.equal((yield* Ref.get(state)).openCount, 2);
+          const reopened = (yield* Ref.get(opened)).at(-1)!;
+          assert.equal(reopened.initialNativeThreadId, input.initialNativeThreadId);
+          assert.equal(reopened.initialProviderItemIdentityVersion, 2);
+          assert.deepEqual(reopened.resumeFromSession, resumeFromSession);
+          yield* result.success.resumeThread({
+            providerThread,
+            threadId,
+            modelSelection,
+            runtimePolicy,
+          });
+          assert.equal((yield* Ref.get(state)).resumeCount, 2);
+        } else {
+          assert.equal(result._tag, "Failure");
+          assert.isFalse(yield* manager.isLive(providerSessionId));
+        }
+        const { providerThreads } = yield* projections.getThreadRecords(threadId, [
+          "providerThreads",
+        ]);
+        assert.deepEqual(providerThreads[0]?.nativeThreadRef, providerThread.nativeThreadRef);
+        assert.deepEqual(
+          providerThreads[0]?.nativeConversationHeadRef,
+          providerThread.nativeConversationHeadRef,
+        );
+        assert.deepEqual(providerThreads[0]?.nativeMetadata, providerThread.nativeMetadata);
+        assert.equal(providerThreads[0]?.status, "idle");
+      }).pipe(Effect.provide(layerTest({ state, registryLayer, idleTimeoutMs: 60_000 })));
+    }),
 );
 
 it.effect(
