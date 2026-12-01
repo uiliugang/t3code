@@ -3398,17 +3398,19 @@ export const layerWsRpc = (
               });
             }
             if (input.resource._tag === "project-favicon") {
-              const project = yield* projectStore
-                .findActiveByWorkspaceRoot(input.resource.cwd)
-                .pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new AssetWorkspaceContextResolutionError({
-                        resource: input.resource,
-                        cause,
-                      }),
-                  ),
-                );
+              const project = yield* (
+                input.resource.projectId === undefined
+                  ? projectStore.findActiveByWorkspaceRoot(input.resource.cwd)
+                  : projectStore.get(input.resource.projectId)
+              ).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new AssetWorkspaceContextResolutionError({
+                      resource: input.resource,
+                      cause,
+                    }),
+                ),
+              );
               if (Option.isNone(project)) {
                 return yield* new AssetWorkspaceContextNotFoundError({
                   resource: input.resource,
@@ -3417,7 +3419,7 @@ export const layerWsRpc = (
               // Clone projects precede their files; clients retry asset URLs after clone completion.
               const clone = yield* projectCloneTracker.get(project.value.projectId);
               return yield* issueSessionAsset({
-                resource: input.resource,
+                resource: { ...input.resource, cwd: project.value.workspaceRoot },
                 ...(project.value.faviconPath
                   ? { projectFaviconPath: project.value.faviconPath }
                   : {}),

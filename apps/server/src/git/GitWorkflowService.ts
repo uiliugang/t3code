@@ -235,6 +235,7 @@ export const make = Effect.gen(function* () {
 
   const detectGitRepositoryForStatus = Effect.fn("GitWorkflowService.detectGitRepositoryForStatus")(
     function* (operation: string, cwd: string) {
+      if (!(yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true)))) return false;
       const handle = yield* registry.detect({ cwd }).pipe(
         Effect.mapError(
           (cause) =>

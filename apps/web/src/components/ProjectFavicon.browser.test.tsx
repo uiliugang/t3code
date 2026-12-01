@@ -1,5 +1,5 @@
 import { RegistryContext } from "@effect/atom-react";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -37,6 +37,7 @@ it("only activates the favicon resource after removing a custom icon", async () 
   const { activeResources } = setup();
   const registry = AtomRegistry.make();
   const project: ProjectFaviconProject = {
+    id: ProjectId.make("project"),
     environmentId: EnvironmentId.make("test"),
     workspaceRoot: "/project",
     title: "Project",
@@ -74,6 +75,7 @@ it("asks for a new URL when a remote icon's URL stops loading", async () => {
   state.favicon = favicon;
   state.refresh = () => registry.set(favicon, freshUrl);
   const project: ProjectFaviconProject = {
+    id: ProjectId.make("project"),
     environmentId: EnvironmentId.make("test"),
     workspaceRoot: "/project",
     title: "Project",
@@ -106,6 +108,7 @@ it("asks for a new URL only once when the new URL fails too", async () => {
     registry.set(favicon, brokenUrl);
   };
   const project: ProjectFaviconProject = {
+    id: ProjectId.make("project"),
     environmentId: EnvironmentId.make("test"),
     workspaceRoot: "/project",
     title: "Project",
@@ -139,6 +142,7 @@ it("shows the next project's icon when a group's own project has none", async ()
     ["/repo/apps/docs", Atom.make<string | null>(null)],
   ]);
   const project = (workspaceRoot: string, title: string): ProjectFaviconProject => ({
+    id: ProjectId.make(title),
     environmentId: EnvironmentId.make("test"),
     workspaceRoot,
     title,

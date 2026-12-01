@@ -32,7 +32,7 @@ function DynamicProjectIconFallback() {
 
 export type ProjectFaviconProject = Pick<
   EnvironmentProject,
-  "environmentId" | "workspaceRoot" | "title" | "faviconPath" | "projectIcon"
+  "environmentId" | "workspaceRoot" | "title" | "faviconPath" | "projectIcon" | "id"
 > &
   Pick<Partial<EnvironmentProject>, "workspaceConfig">;
 export function ProjectFavicon(input: {
@@ -97,6 +97,7 @@ function AutomaticProjectFavicon(input: Parameters<typeof ProjectFavicon>[0]) {
   const { project } = input;
   const target = {
     environmentId: project.environmentId,
+    projectId: project.id,
     cwd: project.workspaceRoot,
     faviconPath: project.faviconPath,
   };
@@ -130,6 +131,7 @@ function AutomaticProjectFavicon(input: Parameters<typeof ProjectFavicon>[0]) {
     project.environmentId,
     project.workspaceRoot,
     project.faviconPath,
+    project.id,
   );
 
   return (

@@ -4,6 +4,7 @@ import {
   type AssetImageDimensions,
   AssetResource,
   EnvironmentId,
+  ProjectId,
   type ProjectCloneSnapshot,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -336,8 +337,17 @@ export function createAssetEnvironmentAtoms<R, E>(
  * The resource a project's icon URL is minted for. Refreshing the `createUrl` query for it makes
  * the server resolve the icon again instead of serving a cached answer.
  */
-export function projectFaviconResource(cwd: string, path: string | null | undefined) {
-  return { _tag: "project-favicon" as const, cwd, ...(path ? { path } : {}) };
+export function projectFaviconResource(
+  cwd: string,
+  path: string | null | undefined,
+  projectId?: ProjectId,
+) {
+  return {
+    _tag: "project-favicon" as const,
+    cwd,
+    ...(path ? { path } : {}),
+    ...(projectId === undefined ? {} : { projectId }),
+  };
 }
 
 export function createProjectFaviconUrlAtomFamily(input: {
@@ -357,14 +367,17 @@ export function createProjectFaviconUrlAtomFamily(input: {
   ) => Atom.Atom<ReadonlyArray<ProjectCloneSnapshot>>;
 }) {
   const decodeKey = Schema.decodeUnknownSync(
-    Schema.Tuple([EnvironmentId, Schema.String, Schema.NullOr(Schema.String)]),
+    Schema.Union([
+      Schema.Tuple([EnvironmentId, Schema.String, Schema.NullOr(Schema.String)]),
+      Schema.Tuple([EnvironmentId, Schema.String, Schema.NullOr(Schema.String), ProjectId]),
+    ]),
   );
   const projectClones = input.projectClones;
   const family = Atom.family((key: string) => {
-    const [environmentId, cwd, path] = decodeKey(JSON.parse(key));
+    const [environmentId, cwd, path, projectId] = decodeKey(JSON.parse(key));
     const query = input.createUrl({
       environmentId,
-      input: { resource: projectFaviconResource(cwd, path) },
+      input: { resource: projectFaviconResource(cwd, path, projectId) },
     });
     // A cloned project exists before its files do, and the server reports its
     // icon missing until the clone lands. Ask again whenever the clone's phase
@@ -393,7 +406,7 @@ export function createProjectFaviconUrlAtomFamily(input: {
     const cache = input.imageCache;
     if (!cache) return resolvedUrl;
 
-    const target = { environmentId, cwd, faviconPath: path };
+    const target = { environmentId, cwd, faviconPath: path, projectId };
     const image = Atom.make((get) => {
       get(request);
       const url = get(resolvedUrl);
@@ -407,5 +420,12 @@ export function createProjectFaviconUrlAtomFamily(input: {
     }).pipe(Atom.setIdleTTL(ASSET_URL_IDLE_TTL_MS));
   });
   return (target: ProjectFaviconTarget) =>
-    family(getProjectFaviconResourceKey(target.environmentId, target.cwd, target.faviconPath));
+    family(
+      getProjectFaviconResourceKey(
+        target.environmentId,
+        target.cwd,
+        target.faviconPath,
+        target.projectId,
+      ),
+    );
 }

@@ -6,6 +6,7 @@ import { memo, useLayoutEffect, useMemo, useState } from "react";
 import { View } from "react-native";
 import type {
   EnvironmentId,
+  ProjectId,
   ProjectIconOverride,
   ProjectWorkspaceConfig,
 } from "@t3tools/contracts";
@@ -43,6 +44,7 @@ const EMPTY_FAVICON_URL = Atom.make<string | null>(null);
 
 interface ProjectFaviconProps {
   readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
   readonly open?: boolean;
   readonly size?: number;
   readonly projectTitle: string;
@@ -69,6 +71,7 @@ function VisibleProjectFavicon(props: ProjectFaviconProps) {
       ? EMPTY_FAVICON_URL
       : projectFaviconUrlAtom({
           environmentId: props.environmentId,
+          projectId: props.projectId,
           cwd: props.workspaceRoot,
           faviconPath: props.faviconPath,
         }),
@@ -78,7 +81,12 @@ function VisibleProjectFavicon(props: ProjectFaviconProps) {
   const cacheKey =
     renderableFaviconUrl && props.workspaceRoot
       ? renderableFaviconUrl.startsWith("data:")
-        ? getProjectFaviconResourceKey(props.environmentId, props.workspaceRoot, props.faviconPath)
+        ? getProjectFaviconResourceKey(
+            props.environmentId,
+            props.workspaceRoot,
+            props.faviconPath,
+            props.projectId,
+          )
         : getProjectFaviconCacheKey(props.environmentId, props.workspaceRoot, renderableFaviconUrl)
       : null;
 
@@ -122,7 +130,7 @@ function VisibleProjectFavicon(props: ProjectFaviconProps) {
 
 type ProjectFaviconSource = Pick<
   EnvironmentProject,
-  "environmentId" | "workspaceRoot" | "faviconPath" | "projectIcon"
+  "environmentId" | "workspaceRoot" | "faviconPath" | "projectIcon" | "id"
 >;
 
 function FallbackProjectFavicon(props: {
@@ -136,6 +144,7 @@ function FallbackProjectFavicon(props: {
   return (
     <VisibleProjectFavicon
       environmentId={project.environmentId}
+      projectId={project.id}
       workspaceRoot={project.workspaceRoot}
       faviconPath={project.faviconPath}
       projectIcon={project.projectIcon}

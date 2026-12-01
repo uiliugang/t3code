@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { mediaMimeType } from "@t3tools/shared/mediaPreview";
 import {
   getProjectFaviconCacheKey,
@@ -17,6 +17,7 @@ export const PROJECT_FAVICON_CACHE_MAX_ENTRIES = 128;
 
 export interface ProjectFaviconTarget {
   readonly environmentId: EnvironmentId;
+  readonly projectId?: ProjectId | undefined;
   readonly cwd: string;
   readonly faviconPath?: string | null | undefined;
 }
@@ -29,6 +30,7 @@ const ImageDataUrl = Schema.String.check(
 );
 const Entry = Schema.Struct({
   environmentId: EnvironmentId,
+  projectId: Schema.optionalKey(ProjectId),
   cwd: Schema.String,
   faviconPath: Schema.NullOr(Schema.String),
   revision: Schema.String,
@@ -39,7 +41,12 @@ const decodeEntry = Schema.decodeUnknownOption(Entry);
 const isImageDataUrl = Schema.is(ImageDataUrl);
 
 function keyFor(target: ProjectFaviconTarget) {
-  return getProjectFaviconResourceKey(target.environmentId, target.cwd, target.faviconPath);
+  return getProjectFaviconResourceKey(
+    target.environmentId,
+    target.cwd,
+    target.faviconPath,
+    target.projectId,
+  );
 }
 
 export interface ProjectFaviconStorage {
@@ -203,6 +210,7 @@ export function createProjectFaviconCache(input: {
       if (isImageDataUrl(dataUrl)) {
         const entry = {
           environmentId: target.environmentId,
+          ...(target.projectId === undefined ? {} : { projectId: target.projectId }),
           cwd: target.cwd,
           faviconPath: target.faviconPath || null,
           revision,
