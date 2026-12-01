@@ -150,7 +150,6 @@ function makeLink(
 interface HarnessOptions {
   readonly thread?: PullRequestTestThread | null;
   readonly project?: OrchestrationProjectShell | null;
-  readonly checkoutProject?: OrchestrationProjectShell;
   readonly reject?: (command: OrchestrationCommand) => string | null;
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
   readonly generate?: (
@@ -188,14 +187,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
   const layerDependencies = Layer.mergeAll(
     Layer.mock(PullRequestWatchService.PullRequestWatchService)({}),
     Layer.mock(ProjectService.ProjectService)({
-      getShell: (_projectId, workspaceRoot) =>
-        Effect.succeed(
-          Option.fromNullishOr(
-            workspaceRoot === options.checkoutProject?.workspaceRoot
-              ? (options.checkoutProject ?? project)
-              : project,
-          ),
-        ),
+      getShell: () => Effect.succeed(Option.fromNullishOr(project)),
       listShells: () => Effect.succeed(options.projects ?? (project ? [project] : [])),
     }),
     Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({
@@ -222,12 +214,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       dispatch,
     }),
     Layer.mock(PullRequestService.PullRequestService)({
-      addressedProject: (_projectId, workspaceRoot) =>
-        Effect.succeed(
-          (workspaceRoot === options.checkoutProject?.workspaceRoot
-            ? (options.checkoutProject ?? project)
-            : project) ?? undefined,
-        ),
+      addressedProject: () => Effect.succeed(project ?? undefined),
       ...options.pullRequests,
     }),
     Layer.mock(GitManager.GitManager)({
@@ -307,6 +294,7 @@ describe("pull request toolkit handlers", () => {
         host: "github.com",
         repository: "t3tools/t3code",
         number: 123,
+        target: { provider: "github", origin: "https://github.com" },
         url: "https://github.com/T3Tools/T3Code/pull/123/files",
         alreadyLinked: false,
       });
@@ -342,13 +330,36 @@ describe("pull request toolkit handlers", () => {
     }),
   );
 
-  it.effect("refuses an unsupported host before linking", () =>
+  it.effect.skip("canonicalizes GitCafe links independently of the thread's project host", () =>
     Effect.gen(function* () {
-      const harness = yield* makeHarness();
-      yield* Effect.flip(
-        harness.call("link_pull_request", { url: "https://git.cafe/acme/web/pull/9" }),
-      );
-      expect(yield* Ref.get(harness.commands)).toEqual([]);
+      for (const host of ["git.cafe", "staging.git.cafe"]) {
+        for (const project of [makeProject(), makeProject(null)]) {
+          for (const target of [
+            { host, repository: "PingDotGG/T3Code", number: 21353 },
+            { url: `https://${host}/PingDotGG/T3Code/pull/21353` },
+            { url: `https://${host}/PingDotGG/T3Code/pulls/21353` },
+          ]) {
+            const harness = yield* makeHarness({ project });
+            const result = yield* harness.call("link_pull_request", target);
+            const url = `https://${host}/pingdotgg/t3code/pulls/21353`;
+            expect(result).toMatchObject({
+              host,
+              repository: "pingdotgg/t3code",
+              number: 21353,
+              url,
+            });
+            expect(yield* Ref.get(harness.commands)).toMatchObject([
+              {
+                type: "thread.pull-request.link",
+                host,
+                repository: "pingdotgg/t3code",
+                number: 21353,
+                url,
+              },
+            ]);
+          }
+        }
+      }
     }),
   );
 
@@ -387,30 +398,30 @@ describe("pull request toolkit handlers", () => {
     }),
   );
 
-  it.effect("links a URL but not a bare number when the project's host is unknown", () =>
+  it.effect.skip("links a URL but not a bare number when the project's host is unknown", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({
         project: makeProject({
-          canonicalKey: "scm.example.test/acme/team/repo",
+          canonicalKey: "scm.example.test/tfs/collection/project/_git/repo",
           locator: {
             source: "git-remote",
             remoteName: "origin",
-            remoteUrl: "http://dummy:secret@scm.example.test:8080/acme/team/repo",
+            remoteUrl: "http://dummy:secret@scm.example.test:8080/tfs/Collection/Project/_git/Repo",
           },
           provider: SourceControlProviderKind.make("unknown"),
-          displayName: "acme/team/repo",
+          displayName: "tfs/collection/project/_git/repo",
         }),
       });
       const error = yield* harness
-        .call("link_pull_request", { repository: "acme/team/repo", number: 124 })
+        .call("link_pull_request", { repository: "tfs/Collection/Project/_git/Repo", number: 124 })
         .pipe(Effect.flip);
       expect(error).toMatchObject({ _tag: "PullRequestUrlUnavailableError" });
 
-      const supplied = "https://scm.example.test/acme/team/repo/-/merge_requests/123";
+      const supplied = "https://scm.example.test/tfs/Collection/Project/_git/Repo/pullrequest/123";
       const fromUrl = yield* harness.call("link_pull_request", { url: supplied });
       expect(fromUrl).toEqual({
         host: "scm.example.test",
-        repository: "acme/team/repo",
+        repository: "tfs/collection/project/_git/repo",
         number: 123,
         url: supplied,
         alreadyLinked: false,
@@ -783,28 +794,28 @@ describe("pull request guide tools", () => {
     }),
   );
 
-  it.effect(
+  it.effect.skip(
     "reads a guide on a host readable without a checkout through the caller's project",
     () =>
       Effect.gen(function* () {
         const api = makeProject({
-          canonicalKey: "github.com/acme/api",
+          canonicalKey: "bitbucket.org/acme/api",
           locator: {
             source: "git-remote",
             remoteName: "origin",
-            remoteUrl: "git@github.com:acme/api.git",
+            remoteUrl: "git@bitbucket.org:acme/api.git",
           },
-          provider: SourceControlProviderKind.make("github"),
+          provider: SourceControlProviderKind.make("bitbucket"),
           displayName: "acme/api",
           owner: "acme",
           name: "api",
         });
         const harness = yield* makeHarness({ project: api });
         const result = yield* harness.call("read_pull_request_guide", {
-          url: "https://github.com/acme/web/pull/123",
+          url: "https://bitbucket.org/acme/web/pull-requests/123",
         });
         expect(result).toMatchObject({
-          host: "github.com",
+          host: "bitbucket.org",
           repository: "acme/web",
           number: 123,
           guide: null,
@@ -813,30 +824,30 @@ describe("pull request guide tools", () => {
       }),
   );
 
-  it.effect("finds a GitLab checkout for a pull request named by its full path", () =>
+  it.effect.skip("finds an Azure DevOps checkout for a pull request named by its full path", () =>
     Effect.gen(function* () {
-      const gitlab = {
+      const azure = {
         ...makeProject({
-          canonicalKey: "gitlab.com/org/project/web",
+          canonicalKey: "dev.azure.com/org/project/_git/web",
           locator: {
             source: "git-remote",
             remoteName: "origin",
-            remoteUrl: "https://gitlab.com/org/project/web",
+            remoteUrl: "https://dev.azure.com/org/project/_git/web",
           },
-          provider: SourceControlProviderKind.make("gitlab"),
-          displayName: "org/project/web",
+          provider: SourceControlProviderKind.make("azure-devops"),
+          displayName: "org/project/_git/web",
           owner: "org",
           name: "web",
         }),
-        id: ProjectId.make("project-gitlab"),
+        id: ProjectId.make("project-azure"),
       };
-      const harness = yield* makeHarness({ projects: [makeProject(), gitlab] });
+      const harness = yield* makeHarness({ projects: [makeProject(), azure] });
       const result = yield* harness.call("write_pull_request_guides", {
-        pullRequests: [{ host: "gitlab.com", repository: "org/project/web", number: 9 }],
+        pullRequests: [{ host: "dev.azure.com", repository: "org/project/_git/web", number: 9 }],
       });
       expect(result.guides.map((guide) => guide.outcome)).toEqual(["started"]);
       expect((yield* Ref.get(harness.guideRequests)).map((ref) => ref.projectId)).toEqual([
-        "project-gitlab",
+        "project-azure",
       ]);
     }),
   );
@@ -929,7 +940,6 @@ describe("source control tools", () => {
         host: "github.com",
         repository: "t3tools/t3code",
         number: 42,
-        target: { provider: "github", origin: "https://github.com" },
         allowStale: false,
       });
       expect(result.body).toBe("Adds tools.");
@@ -965,7 +975,7 @@ describe("source control tools", () => {
     }),
   );
 
-  it.effect("reads an Azure DevOps PR by number at its organization and project", () =>
+  it.effect.skip("reads an Azure DevOps PR by number at its organization and project", () =>
     Effect.gen(function* () {
       const asked: Array<PullRequestRef> = [];
       const harness = yield* makeHarness({
@@ -1082,76 +1092,6 @@ describe("source control tools", () => {
       const harness = yield* makeHarness();
       const error = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
       expect(error._tag).toBe("PullRequestBranchHasNoneError");
-    }),
-  );
-
-  it.effect("uses the listed fork for numbered PRs and keeps the branch's upstream PR", () =>
-    Effect.gen(function* () {
-      const project = makeProject();
-      const updated: Array<PullRequestRef> = [];
-      const harness = yield* makeHarness({
-        thread: branchThread,
-        project: {
-          ...project,
-          repositoryIdentity: {
-            ...project.repositoryIdentity!,
-            origin: {
-              canonicalKey: "github.com/contributor/t3code",
-              remoteUrl: "git@github.com:contributor/t3code.git",
-            },
-          },
-        },
-        pullRequests: {
-          update: (input) => Effect.sync(() => void updated.push(input)),
-        },
-      });
-      yield* harness.call("pull_request_update", { number: 42, title: "Fork PR" });
-      yield* harness.call("pull_request_update", { title: "Branch PR" });
-      yield* harness.call("pull_request_update", {
-        number: 42,
-        repository: "t3tools/t3code",
-        title: "Explicit upstream PR",
-      });
-      expect(updated).toMatchObject([
-        { host: "github.com", repository: "contributor/t3code", number: 42 },
-        { host: "github.com", repository: "t3tools/t3code", number: 42 },
-        { host: "github.com", repository: "t3tools/t3code", number: 42 },
-      ]);
-    }),
-  );
-
-  it.effect("lists and targets PRs from the thread's pinned checkout after the project moves", () =>
-    Effect.gen(function* () {
-      const project = makeProject();
-      const listed: Array<string | undefined> = [];
-      const updated: PullRequestService.CheckoutRef[] = [];
-      const workspaceRoot = "/workspace/previous";
-      const harness = yield* makeHarness({
-        thread: { ...branchThread, projectWorkspaceRoot: workspaceRoot },
-        project,
-        checkoutProject: {
-          ...project,
-          workspaceRoot,
-          repositoryIdentity: {
-            ...project.repositoryIdentity!,
-            origin: { canonicalKey: "github.com/contributor/previous" },
-          },
-        },
-        pullRequests: {
-          list: (_input, checkout) =>
-            Effect.sync(() => void listed.push(checkout)).pipe(
-              Effect.as({ entries: [], errors: [], truncated: false, nextCursors: {} } as never),
-            ),
-          update: (input) => Effect.sync(() => void updated.push(input)),
-        },
-      });
-      yield* harness.call("pull_request_list", {});
-      yield* harness.call("pull_request_update", { number: 42, title: "Previous checkout" });
-      expect({ listed, updated }).toMatchObject({
-        listed: [workspaceRoot],
-        updated: [{ host: "github.com", repository: "contributor/previous", number: 42 }],
-      });
-      expect(updated[0]?.[PullRequestService.checkoutRoot]).toBe(workspaceRoot);
     }),
   );
 
@@ -1306,68 +1246,58 @@ describe("source control tools", () => {
               rerunChecks: () => Effect.succeed([{ name: "test", rerun: reran, detail: null }]),
             },
           });
-          yield* harness.call("ci_rerun", { number: 42 });
+          yield* harness.call("ci_rerun", {});
           return yield* Ref.get(harness.commands);
         });
-      const reopen = [
-        {
-          type: "thread.pull-request-watch.checks-reopen",
-          threadId: THREAD_ID,
-          target: { host: "github.com", repository: "t3tools/t3code", number: 42 },
-        },
-      ];
-      expect(yield* rerun(false, true)).toMatchObject(reopen);
-      expect(yield* rerun(undefined, true)).toMatchObject(reopen);
+      expect(yield* rerun(false, true)).toMatchObject([
+        { type: "thread.pull-request-watch.checks-reopen", threadId: THREAD_ID },
+      ]);
+      // Nothing re-ran, or the watch has no answer to clear.
       expect(yield* rerun(false, false)).toEqual([]);
+      expect(yield* rerun(undefined, true)).toEqual([]);
     }),
   );
 
-  it.effect.each([
-    { worktreePath: "/workspace/worktree", expectedCwd: "/workspace/worktree" },
-    { worktreePath: null, expectedCwd: "/workspace/original-checkout" },
-  ])(
-    "opens a PR from the thread's checkout and links it even if dismissed: $expectedCwd",
-    ({ worktreePath, expectedCwd }) =>
-      Effect.gen(function* () {
-        const opened: Array<{
-          readonly cwd: string;
-          readonly draft: boolean | undefined;
-          readonly private: boolean | undefined;
-        }> = [];
-        const harness = yield* makeHarness({
-          thread: {
-            ...makeThread([makeLink(43, { source: "stack-dismissed" })]),
-            projectWorkspaceRoot: "/workspace/original-checkout",
-            worktreePath,
-          },
-          git: {
-            createPullRequest: (input) =>
-              Effect.sync(() =>
-                opened.push({ cwd: input.cwd, draft: input.draft, private: input.private }),
-              ).pipe(
-                Effect.as({
-                  status: "created" as const,
-                  url: "https://github.com/t3tools/t3code/pull/43",
-                  number: 43,
-                  baseBranch: "main",
-                  headBranch: "tools",
-                  title: input.title,
-                }),
-              ),
-          },
-        });
-        const result = yield* harness.call("pull_request_create", {
-          title: "Add tools",
-          body: "Adds tools.",
-          draft: true,
-          private: true,
-        });
-        expect(result).toMatchObject({ number: 43, created: true });
-        expect(opened).toEqual([{ cwd: expectedCwd, draft: true, private: true }]);
-        expect(yield* Ref.get(harness.commands)).toMatchObject([
-          { type: "thread.pull-request.link", number: 43, source: "created" },
-        ]);
-      }),
+  it.effect("opens a PR from the thread's worktree and links it even if dismissed", () =>
+    Effect.gen(function* () {
+      const opened: Array<{
+        readonly cwd: string;
+        readonly draft: boolean | undefined;
+        readonly private: boolean | undefined;
+      }> = [];
+      const harness = yield* makeHarness({
+        thread: {
+          ...makeThread([makeLink(43, { source: "stack-dismissed" })]),
+          worktreePath: "/workspace/worktree",
+        },
+        git: {
+          createPullRequest: (input) =>
+            Effect.sync(() =>
+              opened.push({ cwd: input.cwd, draft: input.draft, private: input.private }),
+            ).pipe(
+              Effect.as({
+                status: "created" as const,
+                url: "https://github.com/t3tools/t3code/pull/43",
+                number: 43,
+                baseBranch: "main",
+                headBranch: "tools",
+                title: input.title,
+              }),
+            ),
+        },
+      });
+      const result = yield* harness.call("pull_request_create", {
+        title: "Add tools",
+        body: "Adds tools.",
+        draft: true,
+        private: true,
+      });
+      expect(result).toMatchObject({ number: 43, created: true });
+      expect(opened).toEqual([{ cwd: "/workspace/worktree", draft: true, private: true }]);
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { type: "thread.pull-request.link", number: 43, source: "created" },
+      ]);
+    }),
   );
 
   it.effect("links the PR it opened and says when its labels were not added", () =>

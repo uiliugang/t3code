@@ -172,6 +172,7 @@ function ThreadRouteFallbackLayout(props: { readonly children: ReactNode }) {
 }
 
 function OpeningThreadLoadingScreen() {
+  const gt = useGT();
   return (
     <ThreadRouteFallbackLayout>
       <LoadingScreen message={gt("Opening thread…")} messagePlacement="above-spinner" embedded />

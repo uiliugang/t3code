@@ -7,7 +7,6 @@ import {
   nativePromptSuggestionsEnabled,
   ProjectId,
   ProjectScript,
-  PROVIDER_DISPLAY_NAMES,
   keepUnknownOverrideKeys,
   ProjectSettingsOverrides,
   type ProviderInstanceConfig,
@@ -209,17 +208,10 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 // Conflicting flags resolve to false to preserve user disables.
-const normalizeProviderInstances = (settings: ServerSettings): ServerSettings => {
+const foldProviderInstanceEnabledFlags = (settings: ServerSettings): ServerSettings => {
   let changed = false;
   const providerInstances: Record<string, ProviderInstanceConfig> = {};
-  for (const [instanceId, stored] of Object.entries(settings.providerInstances)) {
-    const hasOldDefaultName =
-      (stored.driver === "cursor" && stored.displayName === "Cursor") ||
-      (stored.driver === "grok" && stored.displayName === "Grok");
-    const instance = hasOldDefaultName
-      ? { ...stored, displayName: PROVIDER_DISPLAY_NAMES[stored.driver] ?? stored.displayName }
-      : stored;
-    changed ||= instance !== stored;
+  for (const [instanceId, instance] of Object.entries(settings.providerInstances)) {
     const config = instance.config;
     // Leave malformed flags for driver schema validation rather than silently repairing them.
     if (
@@ -259,7 +251,7 @@ const normalizeServerSettings = (
 ): Effect.Effect<ServerSettings, ServerSettingsError> =>
   encodeServerSettings(settings).pipe(
     Effect.flatMap(decodeServerSettings),
-    Effect.map(normalizeProviderInstances),
+    Effect.map(foldProviderInstanceEnabledFlags),
     Effect.map((next) => withIdleCompaction(next, globalIdleCompaction(next))),
     Effect.map((next) => ({ ...next, ...deriveLegacyProjectOverrides(next) })),
     Effect.mapError(
@@ -711,9 +703,8 @@ const decodeLegacyProviderSettingsJsonExit = Schema.decodeUnknownExit(LegacyProv
 
 /**
  * An MCP server written the way other agents' configs and server docs write one, as
- * `{command, args, env}` or `{url, headers, oauth}`, read as T3's shape. Its env, headers and
- * OAuth client secret count as secrets, so the load moves them to the secret store and rewrites
- * the entry.
+ * `{command, args, env}` or `{url, headers}`, read as T3's shape. Its env and headers count
+ * as secrets, so the load moves them to the secret store and rewrites the entry.
  */
 function readMcpServerSnippet(entry: unknown): unknown {
   if (!Predicate.isObject(entry) || "transport" in entry) return entry;
@@ -727,19 +718,8 @@ function readMcpServerSnippet(entry: unknown): unknown {
     const transport = { type: "stdio", command: entry.command, args, env: variables(env) };
     return { ...enabled, transport: withoutUndefined(transport) };
   }
-  // Google's docs and some editors write `serverUrl`.
-  const url = typeof entry.url === "string" ? entry.url : entry.serverUrl;
-  if (typeof url === "string") {
-    const { oauth } = entry;
-    const transport = {
-      type: "http",
-      url,
-      headers: variables(entry.headers),
-      oauth:
-        Predicate.isObject(oauth) && typeof oauth.clientSecret === "string"
-          ? { ...oauth, clientSecret: { value: oauth.clientSecret } }
-          : oauth,
-    };
+  if (typeof entry.url === "string") {
+    const transport = { type: "http", url: entry.url, headers: variables(entry.headers) };
     return { ...enabled, transport: withoutUndefined(transport) };
   }
   return entry;
@@ -773,25 +753,6 @@ function readMcpServerSnippets(file: unknown): unknown {
   });
 }
 
-/** Drivers read `config.binaryPath` only, so one written beside `driver` moves into `config`. */
-function readInstanceBinaryPaths(file: unknown): unknown {
-  if (!Predicate.isObject(file) || !Predicate.isObject(file.providerInstances)) return file;
-  const providerInstances = Object.fromEntries(
-    Object.entries(file.providerInstances).map(([id, instance]) => {
-      if (!Predicate.isObject(instance) || typeof instance.binaryPath !== "string") {
-        return [id, instance];
-      }
-      const { binaryPath, ...rest } = instance;
-      const config = rest.config ?? {};
-      if (!Predicate.isObject(config) || Array.isArray(config) || config.binaryPath !== undefined) {
-        return [id, instance];
-      }
-      return [id, { ...rest, config: { ...config, binaryPath } }];
-    }),
-  );
-  return { ...file, providerInstances };
-}
-
 /**
  * A settings file as the server reads it: its settings, or the defaults when the file or its
  * legacy fields are rejected, with the cause.
@@ -818,9 +779,7 @@ function decodeSettingsFile(
     parsedObject !== null && !Object.hasOwn(parsedObject, "meituanIntegrationEnabled");
   const decoded = Exit.isFailure(parsed)
     ? parsed
-    : decodePersistedServerSettingsExit(
-        managed.withDefaults(readInstanceBinaryPaths(readMcpServerSnippets(parsed.value))),
-      );
+    : decodePersistedServerSettingsExit(managed.withDefaults(readMcpServerSnippets(parsed.value)));
   const legacy = decodeLegacyProviderSettingsJsonExit(raw);
   const failure = Exit.isFailure(decoded)
     ? decoded.cause
@@ -904,7 +863,7 @@ function migrateLegacySourceControlSettings(
 }
 
 const HISTORY_RESTORED_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set(
-  ["cursor", "opencode"].map((driver) => ProviderDriverKind.make(driver)),
+  ["cursor", "grok", "opencode"].map((driver) => ProviderDriverKind.make(driver)),
 );
 
 function migrateLegacyProviderSettings(
@@ -1374,13 +1333,13 @@ const make = Effect.gen(function* () {
         provider_name AS "providerName",
         provider_instance_id AS "providerInstanceId"
       FROM projection_thread_sessions
-      WHERE provider_name IN ('cursor', 'opencode')
+      WHERE provider_name IN ('cursor', 'grok', 'opencode')
       UNION
       SELECT DISTINCT
         provider_name AS "providerName",
         provider_instance_id AS "providerInstanceId"
       FROM provider_session_runtime
-      WHERE provider_name IN ('cursor', 'opencode')
+      WHERE provider_name IN ('cursor', 'grok', 'opencode')
     `.pipe(
       NodeSqliteClient.readOnly,
       Effect.mapError(
@@ -1417,7 +1376,7 @@ const make = Effect.gen(function* () {
             ),
           );
 
-    const loaded = normalizeProviderInstances(
+    const loaded = foldProviderInstanceEnabledFlags(
       legacyProviders === undefined
         ? settings
         : migrateLegacyProviderSettings(settings, legacyProviders, providerHistory),

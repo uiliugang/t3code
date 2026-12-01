@@ -8,7 +8,7 @@ export { readMis as readMeituanCodeMis } from "@t3tools/source-control-meituan/s
 export const builtInSourceControlDefinitions = makeSourceControlDefinitionRegistry(
   [GitHub.definition, GitLab.definition, Meituan.definition],
   {
-    claimChangeRequestUrlsFirst: [Meituan.definition.kind],
+    claimChangeRequestUrlsFirst: [GitLab.definition.kind, Meituan.definition.kind],
     recognizeRemotesIn: [Meituan.definition.kind, GitHub.definition.kind, GitLab.definition.kind],
   },
 );

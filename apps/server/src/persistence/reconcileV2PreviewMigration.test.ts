@@ -46,8 +46,7 @@ describe("V2 preview upgrade", () => {
           [138, "ProjectNotes"],
           [139, "PeerLinkReachabilityErrors"],
         [140, "WorkflowOpenedRunReceipts"],
-          [140, "WorkflowOpenedRunReceipts"],
-        ]);
+      ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
           [
@@ -335,6 +334,7 @@ describe("V2 preview upgrade", () => {
         [137, "WorkflowRunSubject"],
         [138, "ProjectNotes"],
         [139, "PeerLinkReachabilityErrors"],
+        [140, "WorkflowOpenedRunReceipts"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

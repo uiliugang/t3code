@@ -27,11 +27,7 @@ import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
-import {
-  projectForPullRequestListing,
-  resolveTarget,
-  type ResolvedTarget,
-} from "../../../pullRequest/pullRequestTarget.ts";
+import { resolveTarget, type ResolvedTarget } from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import { reviewPositionInPatch } from "../../../pullRequest/pullRequestReviewPosition.ts";
@@ -259,6 +255,7 @@ function projectForPullRequest(
   target: { readonly host: string; readonly repository: string },
   preferred: OrchestrationProjectShell | undefined,
 ): OrchestrationProjectShell | undefined {
+  // Match the guide service's host-level repository key, including Azure DevOps org/project/_git/repo.
   const matches = (project: OrchestrationProjectShell) => {
     const own = pullRequestSyncKey(
       { projectId: project.id, host: target.host, repository: target.repository, number: 1 },
@@ -399,7 +396,7 @@ const make = Effect.gen(function* () {
       | typeof PullRequestForgeError,
   ) =>
     pullRequests
-      .addressedProject(thread.projectId, thread.projectWorkspaceRoot)
+      .addressedProject(thread.projectId)
       .pipe(Effect.mapError((cause) => new Failure({ cause })));
 
   const dispatchFailure =
@@ -454,7 +451,7 @@ const make = Effect.gen(function* () {
       callerThread === undefined
         ? undefined
         : yield* pullRequests
-            .addressedProject(callerThread.projectId, callerThread.projectWorkspaceRoot)
+            .addressedProject(callerThread.projectId)
             .pipe(Effect.mapError((cause) => new PullRequestListFailedError({ cause })));
     // A pull request named by host and repository builds its URL through the project that holds
     // it, which need not be the caller's.
@@ -488,10 +485,12 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const guideReference = (project: OrchestrationProjectShell, target: ResolvedTarget) => ({
+  const guideReference = (
+    project: OrchestrationProjectShell,
+    target: { readonly host: string; readonly repository: string; readonly number: number },
+  ) => ({
     projectId: project.id,
     host: target.host,
-    target: target.target,
     repository: target.repository,
     number: target.number,
   });
@@ -622,33 +621,23 @@ const make = Effect.gen(function* () {
           )
         : undefined;
     const branchPullRequest = thread.branchPullRequest ?? opened ?? null;
-    const targetProject =
-      input.number !== undefined && input.repository === undefined
-        ? projectForPullRequestListing(project)
-        : project;
+    const branchRepository =
+      project.repositoryIdentity == null
+        ? undefined
+        : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined);
     const named =
       input.number !== undefined
-        ? {
-            number: input.number,
-            repository:
-              input.repository ??
-              sourceControlDefinitions.repositorySelector(targetProject.repositoryIdentity) ??
-              undefined,
-          }
+        ? { number: input.number, repository: input.repository ?? branchRepository }
         : branchPullRequest === null
           ? null
-          : { url: branchPullRequest.url };
+          : { number: branchPullRequest.number, repository: branchPullRequest.repository };
     if (named === null) return yield* new PullRequestBranchHasNoneError();
-    const target = yield* resolveTarget(named, targetProject);
-    const ref: PullRequestService.CheckoutRef = {
+    const target = yield* resolveTarget(named, project);
+    const ref: PullRequestRef = {
       projectId: project.id,
       host: target.host,
-      target: target.target,
       repository: target.repository,
       number: target.number,
-      ...(thread.projectWorkspaceRoot === undefined
-        ? {}
-        : { [PullRequestService.checkoutRoot]: thread.projectWorkspaceRoot }),
     };
     if (input.number === undefined && opened !== undefined && opened.snapshot === null) {
       // Not synced yet, so only the host knows which branch it was opened from.
@@ -837,18 +826,20 @@ const make = Effect.gen(function* () {
             : {};
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
         const target = yield* resolveTarget(input, project);
-        const identity = identityOf(target);
         const existing = threadPullRequestsOf(thread).find((link) =>
           threadPullRequestKeysEqual(link, target),
         );
         if (existing && existing.source !== "stack-dismissed")
-          return { ...identity, alreadyLinked: true, ...next };
+          return { ...target, alreadyLinked: true, ...next };
         const alreadyLinked = yield* engine
           .dispatch({
             type: "thread.pull-request.link",
             commandId: yield* commandId("mcp-pr-link", thread.id),
             threadId: thread.id,
-            ...identity,
+            host: target.host,
+            repository: target.repository,
+            number: target.number,
+            url: target.url,
             source: "agent",
           })
           .pipe(
@@ -856,7 +847,7 @@ const make = Effect.gen(function* () {
 
             Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)),
           );
-        return { ...identity, alreadyLinked, ...next };
+        return { ...target, alreadyLinked, ...next };
       }),
     ),
     link_pull_requests: writesThread((input) =>
@@ -930,7 +921,6 @@ const make = Effect.gen(function* () {
             commandId: yield* commandId("mcp-pr-unlink", thread.id),
             threadId: thread.id,
             host: target.host,
-            target: target.target,
             repository: target.repository,
             number: target.number,
           })
@@ -957,13 +947,15 @@ const make = Effect.gen(function* () {
             ? [{ ...normalizeThreadPullRequestKey(link), state }]
             : [];
         });
-        yield* Effect.forEach(matching, ({ state: _state, ...key }) =>
+        yield* Effect.forEach(matching, ({ host, repository, number }) =>
           Effect.gen(function* () {
             yield* engine.dispatch({
               type: "thread.pull-request.unlink",
               commandId: yield* commandId("mcp-pr-unlink", thread.id),
               threadId: thread.id,
-              ...key,
+              host,
+              repository,
+              number,
             });
           }).pipe(Effect.catchCause(dispatchFailure(PullRequestUnlinkFailedError))),
         );
@@ -1046,7 +1038,7 @@ const make = Effect.gen(function* () {
         if (entry !== undefined && entry.target === null) {
           return yield* new PullRequestGuideFailedError({ detail: entry.failure ?? "" });
         }
-        // Hosts readable without a checkout are read through the
+        // Hosts readable without a checkout (GitHub, Bitbucket, Forgejo) are read through the
         // caller's project; PullRequestService decides whether the host allows that.
         const project = entry?.project ?? entry?.callerProject;
         if (entry === undefined || entry.target === null || project === undefined) {
@@ -1118,19 +1110,16 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestForgeError, undefined);
         const listed = yield* pullRequests
-          .list(
-            {
-              projectId: thread.projectId,
-              state: input.state ?? "open",
-              involvement: input.involvement ?? "all",
-              limit: input.limit ?? 30,
-              ...(input.query === undefined ? {} : { query: input.query }),
-              ...(input.cursor === undefined
-                ? {}
-                : { cursors: yield* listCursors.decode(input.cursor) }),
-            },
-            thread.projectWorkspaceRoot,
-          )
+          .list({
+            projectId: thread.projectId,
+            state: input.state ?? "open",
+            involvement: input.involvement ?? "all",
+            limit: input.limit ?? 30,
+            ...(input.query === undefined ? {} : { query: input.query }),
+            ...(input.cursor === undefined
+              ? {}
+              : { cursors: yield* listCursors.decode(input.cursor) }),
+          })
           .pipe(Effect.mapError(forgeFailure));
         const failure = listed.errors[0];
         if (listed.entries.length === 0 && failure !== undefined) {
@@ -1165,7 +1154,7 @@ const make = Effect.gen(function* () {
         if (project === undefined) {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
-        const cwd = thread.worktreePath ?? thread.projectWorkspaceRoot ?? project.workspaceRoot;
+        const cwd = thread.worktreePath ?? project.workspaceRoot;
         const create = (
           pushHooks?: Parameters<
             GitManager.GitManager["Service"]["createPullRequest"]
@@ -1451,13 +1440,15 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(forgeFailure));
         // Like a push, a rerun makes a watch's finished checks stale, so the thread keeps working
         // until a read sees them run. The rerun already happened, so a failed reopen only logs.
-        if (checks.some((check) => check.rerun)) {
+        if (
+          checks.some((check) => check.rerun) &&
+          threadPullRequestsOf(thread).some((link) => link.watch?.checksPending !== undefined)
+        ) {
           yield* engine
             .dispatch({
               type: "thread.pull-request-watch.checks-reopen",
               commandId: yield* commandId("mcp-ci-rerun-checks", thread.id),
               threadId: thread.id,
-              target: normalizeThreadPullRequestKey(target),
             })
             .pipe(
               Effect.catchCause((cause) =>

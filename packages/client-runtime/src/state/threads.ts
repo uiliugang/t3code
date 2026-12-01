@@ -42,6 +42,7 @@ import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
   isAuthorizationFailure,
   request,
+  requestInSession,
   subscribeDynamicWithInput,
   subscriptionRetryDelay,
 } from "../rpc/client.ts";
@@ -877,19 +878,42 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       const held: Array<OrchestrationV2ThreadHistoryPage> = [];
       let fetchCursor = requestCursor;
       while (true) {
-        const preparedOption = yield* SubscriptionRef.get(supervisor.prepared);
-        if (Option.isNone(preparedOption) || Option.isNone(httpClient))
-          return yield* failLoad("Environment is not connected.");
-        const pageResult = yield* fetchEnvironmentThreadHistoryPage({
-          prepared: preparedOption.value,
-          threadId,
-          cursor: fetchCursor,
-          throughEntryId: workAnchorId ?? throughEntryId,
-          view: workAnchorId === undefined ? undefined : "work",
-          detach,
-          signer: dpopSigner,
-          remoteAuthorization,
-        }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient.value), Effect.result);
+        const session = Option.getOrNull(yield* SubscriptionRef.get(supervisor.session));
+        const entryId = workAnchorId ?? throughEntryId;
+        let pageResult: Result.Result<OrchestrationV2ThreadHistoryPage, unknown>;
+        if (session?.transport === "noise") {
+          pageResult = yield* requestInSession(
+            session,
+            ORCHESTRATION_V2_WS_METHODS.getThreadHistoryPage,
+            {
+              threadId,
+              cursor: fetchCursor,
+              ...(entryId === undefined ? {} : { throughEntryId: entryId }),
+              ...(workAnchorId === undefined ? {} : { view: "work" as const }),
+              ...(detach ? { detach: true } : {}),
+            },
+          ).pipe(
+            Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+            Effect.result,
+          );
+        } else {
+          const preparedOption = yield* SubscriptionRef.get(supervisor.prepared);
+          if (Option.isNone(preparedOption) || Option.isNone(httpClient))
+            return yield* failLoad("Environment is not connected.");
+          pageResult = yield* fetchEnvironmentThreadHistoryPage({
+            prepared: preparedOption.value,
+            threadId,
+            cursor: fetchCursor,
+            throughEntryId: workAnchorId ?? throughEntryId,
+            view: workAnchorId === undefined ? undefined : "work",
+            detach,
+            signer: dpopSigner,
+            remoteAuthorization,
+          }).pipe(
+            Effect.provideService(HttpClient.HttpClient, httpClient.value),
+            Effect.result,
+          );
+        }
         if (Result.isFailure(pageResult))
           return yield* failLoad(formatHistoryError(pageResult.failure));
         const page = pageResult.success;
