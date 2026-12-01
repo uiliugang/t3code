@@ -32,6 +32,7 @@ import {
   usageWindowLabel,
 } from "./usageLimits.ts";
 import { collectLimitNotices } from "./usageLimitsCopy.ts";
+import { formatCookieHeader } from "./cookieHeader.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
 
@@ -2128,5 +2129,27 @@ describe("ChatGPT sharing presentation", () => {
         auth: { status: "unauthenticated", subscriptionSharing: true },
       }),
     ).toBe(false);
+  });
+});
+
+describe("formatCookieHeader", () => {
+  it("joins plain ASCII cookies and keeps empty values", () => {
+    expect(
+      formatCookieHeader([
+        { name: "ssoid", value: "abc" },
+        { name: "empty", value: "" },
+      ]),
+    ).toBe("ssoid=abc; empty=");
+  });
+
+  it("drops cookies that cannot travel in an HTTP header", () => {
+    expect(
+      formatCookieHeader([
+        { name: "nick", value: "张三" },
+        { name: "bad name", value: "x" },
+        { name: "control", value: "a\nb" },
+        { name: "", value: "nameless" },
+      ]),
+    ).toBe("");
   });
 });
