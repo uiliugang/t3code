@@ -42,6 +42,12 @@ const sameDelivery = Schema.toEquivalence(WorkItemDelivery);
 const isIssueError = Schema.is(RequirementIssueError);
 const isMcmError = Schema.is(Mcm.McmReleaseError);
 
+// These failures describe the stored plan or configuration, not a transient outage.
+// Retrying the same item version only starts a subprocess again every backoff window.
+const isNonRetryableForVersion = (cause: unknown): boolean =>
+  isMcmError(cause) &&
+  (cause.reason === "not-found" || cause.reason === "invalid-plan" || cause.reason === "disabled");
+
 const syncErrorMessage = (error: unknown): string => {
   if (isIssueError(error)) {
     const operation = error.operation === "setState" ? "setState" : "read";
@@ -306,6 +312,16 @@ export const layer = Layer.effect(
                             }
                             const attempts =
                               backoff?.version === item.version ? backoff.attempts + 1 : 1;
+                            // Only a new item version can fix a permanently invalid plan,
+                            // so park this version instead of polling it forever.
+                            if (isNonRetryableForVersion(cause)) {
+                              failureBackoffByItemId.set(item.id, {
+                                attempts,
+                                nextAttemptAtMs: Number.POSITIVE_INFINITY,
+                                version: current.version,
+                              });
+                              return;
+                            }
                             const delayMs = Math.min(
                               SYNC_FAILURE_MAX_BACKOFF_MS,
                               SYNC_FAILURE_BASE_BACKOFF_MS * Math.pow(2, attempts - 1),
