@@ -1,5 +1,6 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import {
+  isSecretReference,
   ProviderInstanceId,
   type EnvironmentId,
   type HttpUsageLimitSourceFormat,
@@ -34,6 +35,8 @@ import {
 import { SecretSourceInput, useSecretSources } from "./SecretSourceInput";
 
 const NO_PROVIDER_INSTANCE = "__none__";
+/** Mirrors the server's SECRET_REDACTED marker for saved secrets sent to older clients. */
+const REDACTED_SECRET_MARKER = "••••••";
 
 /** Send the management key once to server secret storage; settings retain only a redaction marker. */
 export function AddUsageLimitSourceDialog({
@@ -82,11 +85,19 @@ export function AddUsageLimitSourceDialog({
     editing?.source.providerInstanceId ?? NO_PROVIDER_INSTANCE,
   );
   const secretSources = useSecretSources(environmentId);
-  const [keyDraft, setKeyDraft] = useState<string | SecretReference>(
-    editing?.source.managementKey ?? "",
-  );
+  const savedManagementKey = editing?.source.managementKey;
+  const savedKeyIsReference =
+    savedManagementKey !== undefined && isSecretReference(savedManagementKey);
+  const savedKeyIsRedacted =
+    typeof savedManagementKey === "string" && savedManagementKey === REDACTED_SECRET_MARKER;
+  const savedKey = savedManagementKey !== undefined && (savedKeyIsReference || savedKeyIsRedacted);
+  const initialKeyDraft: string | SecretReference = savedKeyIsReference ? savedManagementKey : "";
+  const [keyDraft, setKeyDraft] = useState<string | SecretReference>(initialKeyDraft);
   const [keyValid, setKeyValid] = useState(true);
-  const managementKey = typeof keyDraft === "string" ? keyDraft.trim() : keyDraft;
+  const draftKey = typeof keyDraft === "string" ? keyDraft.trim() : keyDraft;
+  // An untouched saved key keeps its reference or redaction marker, so saving never persists bullets.
+  const managementKey: string | SecretReference =
+    draftKey === "" && savedKey ? (savedManagementKey ?? "") : draftKey;
   const trimmedUrl = url.trim();
   const endpoint = URL.parse(trimmedUrl);
   const openAiCosts = http && format === "openaiCosts";
@@ -120,7 +131,7 @@ export function AddUsageLimitSourceDialog({
         : DEFAULT_OPENAI_MONTHLY_BUDGET_USD,
     );
     setProviderInstanceId(editing?.source.providerInstanceId ?? NO_PROVIDER_INSTANCE);
-    setKeyDraft(editing?.source.managementKey ?? "");
+    setKeyDraft(initialKeyDraft);
     setKeyValid(true);
   };
 
@@ -259,6 +270,7 @@ export function AddUsageLimitSourceDialog({
                       : t("Management key")
                 }
                 placeholder={openAiCosts ? "sk-admin-..." : undefined}
+                configured={savedKey && keyDraft === ""}
                 value={keyDraft}
                 sources={secretSources}
                 environmentId={environmentId}

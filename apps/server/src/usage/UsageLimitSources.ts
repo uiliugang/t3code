@@ -144,6 +144,109 @@ function resolveOpenAiCostsEndpoint(url: URL): string {
   return `${url.origin}${path.replace(/\/+$/, "")}`;
 }
 
+/** Reads this UTC month's organization costs, following pagination up to the page cap. */
+const readOpenAiCosts = Effect.fn("UsageLimitSources.readOpenAiCosts")(function* (
+  httpClient: HttpClient.HttpClient,
+  url: URL,
+  managementKey: string,
+) {
+  const now = yield* DateTime.now;
+  const nowMs = DateTime.toEpochMillis(now);
+  const nowIso = DateTime.formatIso(now);
+  const year = Number(nowIso.slice(0, 4));
+  const monthIndex = Number(nowIso.slice(5, 7)) - 1;
+  const monthStartMs = Date.UTC(year, monthIndex, 1);
+  const nextMonthStartIso = DateTime.formatIso(
+    DateTime.makeUnsafe(Date.UTC(year, monthIndex + 1, 1)),
+  );
+  const startSec = Math.floor(monthStartMs / 1000);
+  // OpenAI rejects equal bounds when the first poll lands exactly at the UTC month start.
+  const endSec = Math.max(startSec + 1, Math.floor(nowMs / 1000));
+  const endpoint = resolveOpenAiCostsEndpoint(url);
+
+  let totalNano = 0n;
+  let nextPage: string | null = null;
+  for (let pageIndex = 0; pageIndex < MAX_OPENAI_COSTS_PAGES; pageIndex += 1) {
+    const pageUrl = new URL(endpoint);
+    pageUrl.searchParams.set("start_time", String(startSec));
+    pageUrl.searchParams.set("end_time", String(endSec));
+    pageUrl.searchParams.set("bucket_width", "1d");
+    pageUrl.searchParams.set("limit", "31");
+    if (nextPage) pageUrl.searchParams.set("page", nextPage);
+
+    const pageResult = yield* httpClient
+      .execute(
+        HttpClientRequest.get(pageUrl).pipe(
+          HttpClientRequest.setHeader("Accept", "application/json"),
+          HttpClientRequest.setHeader("Authorization", `Bearer ${managementKey}`),
+        ),
+      )
+      .pipe(
+        Effect.flatMap((response) =>
+          Effect.gen(function* () {
+            if (response.status === 401 || response.status === 403) {
+              return { _tag: "authError" as const };
+            }
+            const ok = yield* HttpClientResponse.filterStatusOk(response);
+            const text = yield* readBoundedText(ok);
+            const decoded = yield* decodeOpenAiCostsJson(text);
+            return { _tag: "ok" as const, page: decoded };
+          }),
+        ),
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+        Effect.timeout("10 seconds"),
+        Effect.result,
+      );
+
+    if (pageResult._tag === "Failure") {
+      return {
+        _tag: "error" as const,
+        message: "Could not read OpenAI organization costs.",
+      };
+    }
+    if (pageResult.success._tag === "authError") {
+      return {
+        _tag: "error" as const,
+        message:
+          "OpenAI billing requires an organization Admin API key with Usage/Costs read access.",
+      };
+    }
+    const page = pageResult.success.page;
+    for (const bucket of page.data) {
+      for (const entry of bucket.results) {
+        if (entry.amount.currency.trim().toLowerCase() !== "usd") {
+          return {
+            _tag: "error" as const,
+            message: "OpenAI costs API returned unreadable amount data.",
+          };
+        }
+        const parsed = parseDecimalToNano(entry.amount.value);
+        if (parsed === null) {
+          return {
+            _tag: "error" as const,
+            message: "OpenAI costs API returned unreadable amount data.",
+          };
+        }
+        totalNano += parsed;
+      }
+    }
+    if (!page.has_more) {
+      return { _tag: "ok" as const, usedNano: totalNano, resetsAt: nextMonthStartIso };
+    }
+    if (!page.next_page) {
+      return {
+        _tag: "error" as const,
+        message: "OpenAI costs API returned an incomplete page cursor.",
+      };
+    }
+    nextPage = page.next_page;
+  }
+  return {
+    _tag: "error" as const,
+    message: "Could not read OpenAI organization costs.",
+  };
+});
+
 export class UsageLimitSources extends Context.Service<
   UsageLimitSources,
   {
@@ -264,105 +367,15 @@ export const make = Effect.gen(function* () {
         if (budgetNano === null || budgetNano <= 0n) {
           return { ...base, accounts: [], error: "No valid monthly budget configured." };
         }
-        const now = yield* DateTime.now;
-        const nowMs = DateTime.toEpochMillis(now);
-        const nowIso = DateTime.formatIso(now);
-        const year = Number(nowIso.slice(0, 4));
-        const monthIndex = Number(nowIso.slice(5, 7)) - 1;
-        const monthStartMs = Date.UTC(year, monthIndex, 1);
-        const nextMonthStartIso = DateTime.formatIso(
-          DateTime.makeUnsafe(Date.UTC(year, monthIndex + 1, 1)),
+        const result = yield* readOpenAiCosts(http, url, managementKey).pipe(
+          Effect.timeout("15 seconds"),
+          Effect.result,
         );
-        const startSec = Math.floor(monthStartMs / 1000);
-        const endSec = Math.floor(nowMs / 1000);
-        const endpoint = resolveOpenAiCostsEndpoint(url);
-
-        let totalNano = 0n;
-        let nextPage: string | null = null;
-        let completed = false;
-        let failureMessage: string | null = null;
-
-        for (let pageIndex = 0; pageIndex < MAX_OPENAI_COSTS_PAGES; pageIndex += 1) {
-          const pageUrl = new URL(endpoint);
-          pageUrl.searchParams.set("start_time", String(startSec));
-          pageUrl.searchParams.set("end_time", String(endSec));
-          pageUrl.searchParams.set("bucket_width", "1d");
-          pageUrl.searchParams.set("limit", "31");
-          if (nextPage) pageUrl.searchParams.set("page", nextPage);
-
-          const pageResult = yield* http
-            .execute(
-              HttpClientRequest.get(pageUrl).pipe(
-                HttpClientRequest.setHeader("Accept", "application/json"),
-                HttpClientRequest.setHeader("Authorization", `Bearer ${managementKey}`),
-              ),
-            )
-            .pipe(
-              Effect.flatMap((response) =>
-                Effect.gen(function* () {
-                  if (response.status === 401 || response.status === 403) {
-                    return {
-                      _tag: "authError" as const,
-                    };
-                  }
-                  const ok = yield* HttpClientResponse.filterStatusOk(response);
-                  const text = yield* readBoundedText(ok);
-                  const decoded = yield* decodeOpenAiCostsJson(text);
-                  return { _tag: "ok" as const, page: decoded };
-                }),
-              ),
-              Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-              Effect.timeout("10 seconds"),
-              Effect.result,
-            );
-
-          if (pageResult._tag === "Failure") {
-            failureMessage = "Could not read OpenAI organization costs.";
-            break;
-          }
-          if (pageResult.success._tag === "authError") {
-            failureMessage =
-              "OpenAI billing requires an organization Admin API key with Usage/Costs read access.";
-            break;
-          }
-          const page = pageResult.success.page;
-          let invalidAmount = false;
-          for (const bucket of page.data) {
-            for (const entry of bucket.results) {
-              if (entry.amount.currency.trim().toLowerCase() !== "usd") {
-                invalidAmount = true;
-                break;
-              }
-              const parsed = parseDecimalToNano(entry.amount.value);
-              if (parsed === null) {
-                invalidAmount = true;
-                break;
-              }
-              totalNano += parsed;
-            }
-            if (invalidAmount) break;
-          }
-          if (invalidAmount) {
-            failureMessage = "OpenAI costs API returned unreadable amount data.";
-            break;
-          }
-          if (!page.has_more) {
-            completed = true;
-            break;
-          }
-          if (!page.next_page) {
-            failureMessage = "OpenAI costs API returned an incomplete page cursor.";
-            break;
-          }
-          nextPage = page.next_page;
+        if (result._tag === "Failure") {
+          return { ...base, accounts: [], error: "Could not read OpenAI organization costs." };
         }
-
-        if (!completed) {
-          return {
-            ...base,
-            accounts: [],
-            error: failureMessage ?? "Could not read OpenAI organization costs.",
-          };
+        if (result.success._tag === "error") {
+          return { ...base, accounts: [], error: result.success.message };
         }
         return {
           ...base,
@@ -380,8 +393,8 @@ export const make = Effect.gen(function* () {
                   kind: "monthly" as const,
                   label: "Monthly",
                   labels: { en: "Monthly", "zh-CN": "月额度" },
-                  usedPercent: computeUsedPercent(totalNano, budgetNano),
-                  resetsAt: nextMonthStartIso,
+                  usedPercent: computeUsedPercent(result.success.usedNano, budgetNano),
+                  resetsAt: result.success.resetsAt,
                 },
               ],
             },

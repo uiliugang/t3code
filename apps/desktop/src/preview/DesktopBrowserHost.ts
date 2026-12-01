@@ -1,13 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off - Names download files on the shared disk.
 /** The manager owns the single debugger attachment; the relay shares it. */
 import {
-  DEFAULT_BROWSER_PROFILE_ID,
   DesktopBrowserCommand,
   DesktopBrowserEvent,
-  INCOGNITO_BROWSER_PROFILE_ID,
   type DesktopBrowserEvent as DesktopBrowserEventType,
   type PreviewAutomationLoadError,
 } from "@t3tools/contracts";
+import { formatCookieHeader } from "@t3tools/shared/cookieHeader";
 import * as Context from "effect/Context";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
@@ -829,14 +828,7 @@ export const make = Effect.gen(function* () {
       emit({ type: "cookies", requestId, cookies: {} });
       return;
     }
-    const partitionScope =
-      profileId === undefined || profileId === DEFAULT_BROWSER_PROFILE_ID
-        ? { scope: environmentId, persistent: true as const, namespace: undefined }
-        : {
-            scope: JSON.stringify([environmentId, profileId]),
-            persistent: profileId !== INCOGNITO_BROWSER_PROFILE_ID,
-            namespace: "profile" as const,
-          };
+    const partitionScope = BrowserSession.resolvePartitionScope(environmentId, profileId);
     const service = browserSession.value;
     runFork(
       Effect.gen(function* () {
@@ -853,10 +845,7 @@ export const make = Effect.gen(function* () {
             try: () => electronSession.cookies.get({ url: parsed.href }),
             catch: () => [],
           }).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ name: string; value: string }>));
-          const header = entries
-            .filter((entry) => entry.name.length > 0 && !/[\r\n]/.test(entry.name + entry.value))
-            .map((entry) => `${entry.name}=${entry.value}`)
-            .join("; ");
+          const header = formatCookieHeader(entries);
           if (header.length > 0) cookies[rawUrl] = header;
         }
         return cookies;

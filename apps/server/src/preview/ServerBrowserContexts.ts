@@ -405,11 +405,18 @@ export class ServerBrowserContexts {
     return context;
   }
 
-  private profileDirectory(profileId: string) {
+  profileDirectory(profileId: string) {
     const encoded = encodeURIComponent(profileId);
     return NodePath.join(
       this.options.profilesDir,
       profileId === "." || profileId === ".." ? encoded.replaceAll(".", "%2E") : encoded,
+    );
+  }
+
+  async hasProfile(profileId: string) {
+    return NodeFSP.access(this.profileDirectory(profileId)).then(
+      () => true,
+      () => false,
     );
   }
 

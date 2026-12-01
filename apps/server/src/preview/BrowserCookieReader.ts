@@ -47,7 +47,8 @@ const make = Effect.gen(function* () {
         }
       }
       const missing = urls.filter((url) => !(url in merged));
-      if (missing.length > 0 && fallback !== null) {
+      // The Playwright profile is a separate browser; only use it when no desktop browser exists.
+      if (!desktopChannel.available && missing.length > 0 && fallback !== null) {
         const fromServer = yield* fallback(missing, profileId).pipe(
           Effect.orElseSucceed(() => ({})),
         );

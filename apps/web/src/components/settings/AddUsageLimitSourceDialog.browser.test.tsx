@@ -1,4 +1,4 @@
-import { DEFAULT_CLIENT_SETTINGS, EnvironmentId } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS, EnvironmentId, UsageLimitSourceId } from "@t3tools/contracts";
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -79,6 +79,78 @@ describe("AddUsageLimitSourceDialog", () => {
           managementKey: "usage-token",
           cookieDomains: ["console.catpaw.sankuai.com", "friday.sankuai.com"],
         }),
+      },
+    });
+  });
+
+  it("keeps a saved secret when editing without retyping it", async () => {
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+    updateSettings.mockClear();
+    const id = UsageLimitSourceId.make("http-api.openai.com");
+    const source = {
+      kind: "http" as const,
+      format: "openaiCosts" as const,
+      url: "https://api.openai.com/v1/organization/costs",
+      managementKey: "••••••",
+      monthlyBudgetUsd: 200,
+      enabled: true,
+    };
+    await using _screen = await render(
+      <AddUsageLimitSourceDialog
+        open
+        kind="http"
+        editing={{ id, source }}
+        onOpenChange={vi.fn()}
+        environmentId={EnvironmentId.make("local")}
+        environmentLabel="This Mac"
+        sources={{}}
+      />,
+    );
+
+    const key = page.getByLabelText("Admin API key");
+    await expect.element(key).toHaveValue("");
+    await userEvent.type(page.getByLabelText("Label (optional)"), "Codex API{Enter}");
+
+    expect(updateSettings).toHaveBeenCalledWith({
+      usageLimitSources: {
+        [id]: expect.objectContaining({
+          managementKey: "••••••",
+          monthlyBudgetUsd: 200,
+        }),
+      },
+    });
+  });
+
+  it("replaces a saved secret when a new key is typed", async () => {
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+    updateSettings.mockClear();
+    const id = UsageLimitSourceId.make("http-api.openai.com");
+    const source = {
+      kind: "http" as const,
+      format: "openaiCosts" as const,
+      url: "https://api.openai.com/v1/organization/costs",
+      managementKey: "••••••",
+      monthlyBudgetUsd: 200,
+      enabled: true,
+    };
+    await using _screen = await render(
+      <AddUsageLimitSourceDialog
+        open
+        kind="http"
+        editing={{ id, source }}
+        onOpenChange={vi.fn()}
+        environmentId={EnvironmentId.make("local")}
+        environmentLabel="This Mac"
+        sources={{}}
+      />,
+    );
+
+    await userEvent.type(page.getByLabelText("Admin API key"), "sk-admin-new");
+    await userEvent.type(page.getByLabelText("Label (optional)"), "Codex API{Enter}");
+
+    expect(updateSettings).toHaveBeenCalledWith({
+      usageLimitSources: {
+        [id]: expect.objectContaining({ managementKey: "sk-admin-new" }),
       },
     });
   });

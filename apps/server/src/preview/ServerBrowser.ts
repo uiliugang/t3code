@@ -52,6 +52,7 @@ import {
 } from "@t3tools/contracts";
 import { AgentScope, agentScopeLauncherScript } from "@t3tools/shared/AgentScope";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { formatCookieHeader } from "@t3tools/shared/cookieHeader";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { appLinkUrl } from "@t3tools/shared/appLinks";
 import { normalizePreviewUrl } from "@t3tools/shared/preview";
@@ -756,9 +757,8 @@ const make = Effect.gen(function* () {
   let hostConnectionId: string | null = null;
   let viewerResizeOrder = 0;
 
-  const profilesDir = NodePath.join(config.stateDir, "server-browser", "profiles");
   const contexts = new ServerBrowserContexts({
-    profilesDir,
+    profilesDir: NodePath.join(config.stateDir, "server-browser", "profiles"),
     idleBrowserMs: 5 * 60_000,
     idleContextMs: 5 * 60_000,
     executable: () => runPromise(previewBrowser.executable),
@@ -4081,16 +4081,9 @@ const make = Effect.gen(function* () {
     if (effectiveProfileId === INCOGNITO_BROWSER_PROFILE_ID) return {};
     const installed = yield* previewBrowser.installed;
     if (Option.isNone(installed)) return {};
-    const encoded = encodeURIComponent(effectiveProfileId);
-    const dirName =
-      effectiveProfileId === "." || effectiveProfileId === ".."
-        ? encoded.replaceAll(".", "%2E")
-        : encoded;
-    const profileDir = NodePath.join(profilesDir, dirName);
-    const hasProfile = yield* Effect.tryPromise({
-      try: () => NodeFSP.access(profileDir).then(() => true),
-      catch: () => false,
-    }).pipe(Effect.orElseSucceed(() => false));
+    const hasProfile = yield* Effect.promise(() => contexts.hasProfile(effectiveProfileId)).pipe(
+      Effect.orElseSucceed(() => false),
+    );
     if (!hasProfile) return {};
     return yield* Effect.tryPromise({
       try: () =>
@@ -4100,10 +4093,7 @@ const make = Effect.gen(function* () {
             const parsed = URL.parse(rawUrl);
             if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) continue;
             const entries = await context.cookies([parsed.href]).catch(() => []);
-            const header = entries
-              .filter((entry) => entry.name.length > 0 && !/[\r\n]/.test(entry.name + entry.value))
-              .map((entry) => `${entry.name}=${entry.value}`)
-              .join("; ");
+            const header = formatCookieHeader(entries);
             if (header.length > 0) result[rawUrl] = header;
           }
           return result;
