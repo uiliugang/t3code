@@ -10,6 +10,7 @@ it("translates streamed tools and results, rejects incomplete streams and hides 
   const disconnected = Promise.withResolvers<void>();
   const upstream = NodeHttp.createServer(async (request, response) => {
     expect(request.headers.authorization).toBe("Bearer upstream-key");
+    expect(request.headers["x-t3-thinking-disabled"]).toBeUndefined();
     if (request.url === "/custom/v4/models") {
       response.setHeader("content-type", "application/json");
       response.end(JSON.stringify({ data: [{ id: "Exact-model" }] }));
@@ -77,10 +78,18 @@ it("translates streamed tools and results, rejects incomplete streams and hides 
     apiKey: "upstream-key",
   });
   try {
-    const call = (stream: boolean, messages: unknown[] = [{ role: "user", content: "hello" }]) =>
+    const call = (
+      stream: boolean,
+      messages: unknown[] = [{ role: "user", content: "hello" }],
+      headers?: Record<string, string>,
+    ) =>
       fetch(`${proxy.baseUrl}/v1/messages`, {
         method: "POST",
-        headers: { authorization: `Bearer ${proxy.token}`, "content-type": "application/json" },
+        headers: {
+          authorization: `Bearer ${proxy.token}`,
+          "content-type": "application/json",
+          ...headers,
+        },
         body: JSON.stringify({ model: "Exact-model", max_tokens: 100, stream, messages }),
       });
     expect((await fetch(`${proxy.baseUrl}/v1/models`)).status).toBe(401);
@@ -126,6 +135,11 @@ it("translates streamed tools and results, rejects incomplete streams and hides 
       content: [{ type: "text", text: "你好" }],
       stop_reason: "end_turn",
     });
+    expect(requests.at(-1)).not.toHaveProperty("thinking");
+    const disabled = await call(false, undefined, { "x-t3-thinking-disabled": "1" });
+    expect(disabled.status).toBe(200);
+    await disabled.json();
+    expect(requests.at(-1)).toMatchObject({ thinking: { type: "disabled" } });
     mode = "refusal";
     const refusal = await call(true);
     const refusalFrames = (await refusal.text())

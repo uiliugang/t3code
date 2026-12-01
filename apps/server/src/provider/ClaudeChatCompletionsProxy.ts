@@ -19,6 +19,7 @@ import {
 const { z } = NodeModule.createRequire(import.meta.url)("zod") as typeof Zod;
 const MAX_BYTES = 16 * 1024 * 1024;
 const Models = z.object({ data: z.array(z.object({ id: z.string() }).passthrough()) });
+export const CLAUDE_PROXY_THINKING_DISABLED_HEADER = "x-t3-thinking-disabled";
 
 // This Node HTTP adapter is shared by the scoped provider and the standalone CLI.
 export async function startClaudeChatCompletionsProxy(options: {
@@ -104,7 +105,11 @@ export async function startClaudeChatCompletionsProxy(options: {
         fail(400, "Unsupported or malformed Claude Messages request.");
         return;
       }
-      const body = parsed.data;
+      // Claude Code omits `thinking` when the selected option is off.
+      const body =
+        request.headers[CLAUDE_PROXY_THINKING_DISABLED_HEADER] === "1"
+          ? { ...parsed.data, thinking: { type: "disabled" as const } }
+          : parsed.data;
       const upstream = await fetch(`${endpoint}/chat/completions`, {
         method: "POST",
         headers,

@@ -421,6 +421,39 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     }
   });
   it.each([
+    { protocol: "openai", thinking: false, sendsDisableHeader: true },
+    { protocol: "openai", thinking: true, sendsDisableHeader: false },
+    { protocol: "openai", thinking: undefined, sendsDisableHeader: false },
+    { protocol: "anthropic", thinking: false, sendsDisableHeader: false },
+  ])(
+    "routes $protocol thinking=$thinking to the proxy",
+    ({ protocol, thinking, sendsDisableHeader }) => {
+      const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+        modelSelection: {
+          ...CLAUDE_TEST_MODEL_SELECTION,
+          model: "custom-model",
+          ...(thinking === undefined ? {} : { options: [{ id: "thinking", value: thinking }] }),
+        },
+        nativeThreadId: "byok-thinking-thread",
+        resume: false,
+        cwd: "/workspace",
+        settings: {
+          ...DEFAULT_CLAUDE_SETTINGS,
+          customModelsOnly: true,
+          customModels: ["custom-model"],
+        },
+        environment: {
+          T3_CLAUDE_API_FORMAT: protocol,
+          ANTHROPIC_CUSTOM_HEADERS: "X-Existing: kept",
+        },
+      });
+      assert.equal(
+        options.env?.ANTHROPIC_CUSTOM_HEADERS,
+        sendsDisableHeader ? "X-Existing: kept\nx-t3-thinking-disabled: 1" : "X-Existing: kept",
+      );
+    },
+  );
+  it.each([
     "-- --thinking-display omitted",
     "--thinking-display summarized -- --thinking-display omitted",
   ])("does not treat operands after -- as SDK flags: %s", (launchArgs) => {

@@ -46,9 +46,9 @@ export function compileClaudeModelSelection(
   const fastMode = supportsBoolean("fastMode")
     ? (getModelSelectionBooleanOptionValue(selection, "fastMode") ?? false)
     : undefined;
-  const inCatalog = resolveClaudeCatalogModel(catalog, selection.model) !== undefined;
+  const catalogModel = resolveClaudeCatalogModel(catalog, selection.model);
   const thinking =
-    !inCatalog || supportsBoolean("thinking")
+    catalogModel === undefined || catalogModel.model.isCustom || supportsBoolean("thinking")
       ? getModelSelectionBooleanOptionValue(selection, "thinking")
       : undefined;
   const ultracode = descriptors.find((descriptor) => descriptor.id === "ultracode")?.currentValue;

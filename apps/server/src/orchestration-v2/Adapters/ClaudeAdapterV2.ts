@@ -189,7 +189,8 @@ import {
   claudeProgramWasReplaced,
 } from "../../provider/Drivers/ClaudeExecutable.ts";
 import { claudeManagedPaths } from "../../provider/ClaudeInstallation.ts";
-import { claudeByokModelError } from "@t3tools/shared/claudeByok";
+import { CLAUDE_BYOK_PROTOCOL_VARIABLE, claudeByokModelError } from "@t3tools/shared/claudeByok";
+import { CLAUDE_PROXY_THINKING_DISABLED_HEADER } from "../../provider/ClaudeChatCompletionsProxy.ts";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import {
   planClaudeSkillDispatch,
@@ -2858,6 +2859,11 @@ export function makeClaudeQueryOptions(input: {
       } as ClaudeSdkSettings)
     : toolSearchQuerySettings;
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
+  const environment = input.environment;
+  const disableProxyThinking =
+    input.settings?.customModelsOnly &&
+    environment?.[CLAUDE_BYOK_PROTOCOL_VARIABLE] === "openai" &&
+    compiledSelection.settings.alwaysThinkingEnabled === false;
   const options: ClaudeAgentSdkQueryOptions = {
     ...(input.settings?.customModelsOnly ? { settingSources: ["user"] } : {}),
     model: compiledSelection.apiModelId,
@@ -2907,7 +2913,21 @@ export function makeClaudeQueryOptions(input: {
     ...(input.settings?.binaryPath
       ? { pathToClaudeCodeExecutable: input.settings.binaryPath }
       : {}),
-    ...(input.environment === undefined ? {} : { env: input.environment }),
+    ...(environment === undefined
+      ? {}
+      : {
+          env: disableProxyThinking
+            ? {
+                ...environment,
+                ANTHROPIC_CUSTOM_HEADERS: [
+                  environment.ANTHROPIC_CUSTOM_HEADERS,
+                  `${CLAUDE_PROXY_THINKING_DISABLED_HEADER}: 1`,
+                ]
+                  .filter(Boolean)
+                  .join("\n"),
+              }
+            : environment,
+        }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
     systemPrompt: {
       type: "preset" as const,
