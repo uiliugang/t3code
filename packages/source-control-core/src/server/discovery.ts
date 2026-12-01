@@ -448,7 +448,7 @@ function missingExecutableCacheKey(executable: string, environment: NodeJS.Proce
 }
 
 /** The host of a `host`, `host:port`, or `[ipv6]:port` value, without credentials. */
-export function hostnameFromHostLike(value: string): string {
+function hostnameFromHostLike(value: string): string {
   const trimmed = value.trim();
   if (trimmed.length === 0) return "";
   const at = trimmed.lastIndexOf("@");

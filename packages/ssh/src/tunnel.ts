@@ -2794,8 +2794,10 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       ...sshRunnerLogFields(defaultRunner),
       key,
     });
-    const retryRequested =
-      targetVersion !== undefined || requestOptions?.passwordForTarget !== undefined;
+    // Desktop always passes a passwordForTarget callback, so the breaker must key off the
+    // password it resolves: only a user-typed password asks for a fresh attempt.
+    const password = yield* requestOptions?.passwordForTarget?.(resolvedTarget) ?? Effect.undefined;
+    const retryRequested = targetVersion !== undefined || password?.source === "manual";
     yield* failIfTargetUnreachable(key, retryRequested);
     return yield* withTargetLock(
       key,
@@ -2820,9 +2822,6 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
             yield* closeTunnelEntry(previous);
           }
         }
-        const password = yield* (
-          requestOptions?.passwordForTarget?.(resolvedTarget) ?? Effect.undefined
-        );
         const claim =
           requestOptions?.claimTunnel === true
             ? yield* (yield* SecureRandom.SecureRandom).uuidV4()

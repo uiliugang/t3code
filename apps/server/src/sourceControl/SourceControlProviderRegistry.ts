@@ -1,4 +1,5 @@
 import { SourceControlProviderKind, isMeituanServiceEnabled } from "@t3tools/contracts";
+import { routineSpan } from "@t3tools/shared/observability";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -284,7 +285,7 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
     >(registrations.map((registration) => [registration.kind, registration.provider]));
     const discoverySpecs = registrations.map((registration) => registration.discovery);
 
-    const get = Effect.fn("SourceControlProviderRegistry.get")(
+    const get = Effect.fn("SourceControlProviderRegistry.get", { attributes: routineSpan })(
       function* (kind: SourceControlProviderKind) {
         const provider = providers.get(kind) ?? unsupportedProvider(kind);
         if (kind !== "meituan") return provider;

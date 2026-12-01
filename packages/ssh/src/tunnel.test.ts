@@ -1836,6 +1836,75 @@ test ! -e "$PARTIAL"
     }),
   );
 
+  it.effect.each([
+    { name: "no password", password: undefined, redials: false },
+    {
+      name: "a cloud-sandbox password",
+      password: { value: Redacted.make("secret"), source: "cloud-sandbox" as const },
+      redials: false,
+    },
+    {
+      name: "a manual password",
+      password: { value: Redacted.make("secret"), source: "manual" as const },
+      redials: true,
+    },
+  ] as const)(
+    "keys the unreachable breaker off the resolved password ($name)",
+    // Desktop always passes a passwordForTarget callback, so the callback alone must not
+    // disable the breaker; only a user-typed password asks for a fresh attempt.
+    (scenario) =>
+      Effect.gen(function* () {
+        let tunnelSpawns = 0;
+        const spawner = ChildProcessSpawner.make((command) => {
+          const args = commandArgs(command);
+          if (args.includes("-G")) return Effect.succeed(makeSuccessfulProcess(""));
+          if (args.includes("-N")) {
+            tunnelSpawns += 1;
+            return Effect.succeed({
+              ...makeSuccessfulProcess(""),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+              stderr: Stream.make(
+                new TextEncoder().encode("ssh: connect to host devbox port 22: Connection refused"),
+              ),
+            });
+          }
+          return Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n'));
+        });
+        const layer = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.never),
+          ),
+          Layer.succeed(NetService.NetService, testNetService),
+          SshAuth.SshPasswordPrompt.disabledLayer,
+          SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+        );
+        return yield* Effect.gen(function* () {
+          const manager = yield* SshTunnel.SshEnvironmentManager;
+          const target = { alias: "devbox", hostname: "devbox", username: null, port: null };
+          const options = {
+            passwordForTarget: () => Effect.succeed(scenario.password),
+          };
+          const first = yield* Effect.result(manager.ensureEnvironment(target, options));
+          assert.isTrue(Result.isFailure(first));
+          assert.equal(tunnelSpawns, 1);
+
+          const second = yield* Effect.result(manager.ensureEnvironment(target, options));
+          assert.isTrue(Result.isFailure(second));
+          assert.equal(
+            tunnelSpawns,
+            scenario.redials ? 2 : 1,
+            scenario.redials
+              ? "a manual password retries immediately"
+              : "the breaker skips the second dial",
+          );
+        }).pipe(Effect.provide(layer), Effect.scoped);
+      }),
+  );
+
   it.effect("waits for a tunnel whose ssh connection outlasts the readiness timeout", () =>
     Effect.gen(function* () {
       const LOCAL_PORT = 41_773;

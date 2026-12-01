@@ -12,6 +12,7 @@ import {
   resolveServerBackgroundActivitySettings,
   type ResolvedBackgroundActivitySettings,
 } from "@t3tools/shared/backgroundActivitySettings";
+import { routineSpan } from "@t3tools/shared/observability";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -298,6 +299,7 @@ export const make = Effect.fn("background.policy.make")(function* () {
 
   const shouldRunScopeWork: BackgroundPolicy["Service"]["shouldRunScopeWork"] = Effect.fn(
     "BackgroundPolicy.shouldRunScopeWork",
+    { attributes: routineSpan },
   )(function* (scope) {
     const [current, settings] = yield* Effect.all([snapshot, backgroundActivitySettings]);
     const hasRemoteForegroundClient = hasActiveRemoteForegroundLease(

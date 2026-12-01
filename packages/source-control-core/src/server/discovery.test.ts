@@ -9,7 +9,6 @@ import { ChildProcessSpawner } from "effect/process";
 
 import { parseGitRemoteHost, unknownRemoteProvider } from "../shared/definition.ts";
 import {
-  hostnameFromHostLike,
   providerAuth,
   refineUnknownRemoteProvider,
   type SourceControlCliDiscoverySpec,
@@ -86,6 +85,9 @@ describe("refineUnknownRemoteProvider", () => {
         ["127.0.0.1:49941", undefined],
         ["localhost:3000", undefined],
         ["self-hosted.example.test", "[::1]:8080"],
+        ["self-hosted.example.test", "[::1]"],
+        ["self-hosted.example.test", "::1"],
+        ["self-hosted.example.test", "user@localhost:3000"],
       ] as const;
       for (const [host, requestedHost] of scenarios) {
         let calls = 0;
@@ -99,6 +101,24 @@ describe("refineUnknownRemoteProvider", () => {
         assert.deepEqual(verdict, { provider: null, settled: true }, `${host} is local`);
         assert.equal(calls, 0, `${host} spawns no host CLI`);
       }
+    }),
+  );
+
+  it.effect("probes a requested host that only looks local behind credentials and a port", () =>
+    Effect.gen(function* () {
+      let calls = 0;
+      const process: ProcessService = {
+        run: () => {
+          calls += 1;
+          return Effect.succeed(processOutput());
+        },
+      };
+      const verdict = yield* refine(
+        process,
+        contextFor("self-hosted.example.test", "user@example.test:22"),
+      );
+      assert.deepEqual(verdict, { provider: null, settled: true });
+      assert.equal(calls, 1, "a non-loopback requested host still probes");
     }),
   );
 
@@ -160,16 +180,5 @@ describe("refineUnknownRemoteProvider", () => {
       assert.deepEqual(second, { provider: null, settled: false });
       assert.equal(calls, 2, "only a missing executable is cached");
     });
-  });
-});
-
-describe("hostnameFromHostLike", () => {
-  it("strips ports, brackets, and credentials", () => {
-    assert.equal(hostnameFromHostLike("127.0.0.1:49941"), "127.0.0.1");
-    assert.equal(hostnameFromHostLike("localhost:3000"), "localhost");
-    assert.equal(hostnameFromHostLike("[::1]:8080"), "::1");
-    assert.equal(hostnameFromHostLike("[::1]"), "::1");
-    assert.equal(hostnameFromHostLike("::1"), "::1");
-    assert.equal(hostnameFromHostLike("user@example.test:22"), "example.test");
   });
 });
