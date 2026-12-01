@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import type {
   OrchestrationV2ProviderTurn,
+  OrchestrationV2ProviderFailureClass,
   OrchestrationV2Run,
   OrchestrationV2RunAttempt,
   OrchestrationV2ThreadProjection,
@@ -8,7 +9,40 @@ import type {
   RunId,
 } from "@t3tools/contracts";
 
-import { unsentManualContinuationSource } from "./orchestrationV2ManualContinuation.ts";
+import {
+  canManuallyContinueRun,
+  unsentManualContinuationSource,
+} from "./orchestrationV2ManualContinuation.ts";
+
+describe("canManuallyContinueRun", () => {
+  it.each([
+    ["usage_limit", null, true],
+    ["usage_limit", false, true],
+    ["provider_error", null, true],
+    ["transport_error", true, true],
+    ["unknown", null, true],
+    ["provider_error", false, false],
+    ["transport_error", false, false],
+    ["permission_error", true, false],
+    ["validation_error", true, false],
+  ] satisfies ReadonlyArray<
+    readonly [OrchestrationV2ProviderFailureClass, boolean | null, boolean]
+  >)("offers manual retry for %s with retryable=%s: %s", (failureClass, retryable, expected) => {
+    expect(
+      canManuallyContinueRun(
+        { status: "failed" },
+        { class: failureClass, message: "Provider failed", code: null, retryable },
+      ),
+    ).toBe(expected);
+  });
+
+  it("keeps interrupted runs resumable and rejects other outcomes or missing failures", () => {
+    expect(canManuallyContinueRun({ status: "interrupted" }, null)).toBe(true);
+    expect(canManuallyContinueRun({ status: "failed" }, null)).toBe(false);
+    expect(canManuallyContinueRun({ status: "completed" }, null)).toBe(false);
+    expect(canManuallyContinueRun(undefined, null)).toBe(false);
+  });
+});
 
 // The source only reads id/manualContinuationOfRunId on runs, runId+attemptOrdinal+reason+id
 // on attempts, and runAttemptId on turns, so the fixtures carry just those fields.

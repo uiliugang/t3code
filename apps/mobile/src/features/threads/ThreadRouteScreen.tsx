@@ -712,8 +712,25 @@ function ThreadRouteContent(
     });
   };
 
+  const resumingThreadKeysRef = useRef(new Set<string>());
+  const [resumingThreadKeys, setResumingThreadKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const selectedThreadKey =
+    selectedThread === null
+      ? null
+      : scopedThreadKey(selectedThread.environmentId, selectedThread.id);
   const handleResumeQueue = async () => {
-    if (!selectedThread) return;
+    if (
+      !selectedThread ||
+      selectedThreadKey === null ||
+      !canOperateThread ||
+      !composer.canResume ||
+      resumingThreadKeysRef.current.has(selectedThreadKey)
+    )
+      return;
+    resumingThreadKeysRef.current.add(selectedThreadKey);
+    setResumingThreadKeys(new Set(resumingThreadKeysRef.current));
     const result = await resumeThread({
       thread: selectedThread,
       resumableRunId: composer.resumableRunId,
@@ -728,6 +745,8 @@ function ThreadRouteContent(
       startTurn: continueThreadRun,
       resumeQueue: resumeThreadQueue,
     });
+    resumingThreadKeysRef.current.delete(selectedThreadKey);
+    setResumingThreadKeys(new Set(resumingThreadKeysRef.current));
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       Dialog.alert(
@@ -1203,6 +1222,15 @@ function ThreadRouteContent(
         serverConfig={serverConfig}
         onStopThread={awaitingBootstrapTurn ? handleCancelWorktreeSetup : handleStopThread}
         onResumeQueue={composer.canResume ? handleResumeQueue : null}
+        runRetry={
+          canOperateThread && composer.canResume && composer.resumableRunId !== null
+            ? {
+                runId: composer.resumableRunId,
+                pending: selectedThreadKey !== null && resumingThreadKeys.has(selectedThreadKey),
+                onRetry: handleResumeQueue,
+              }
+            : null
+        }
         onSendMessage={composer.onSendMessage}
         offersSideChat={composer.sideChatUnavailableReason === null}
         onSendCommand={composer.onSendCommand}

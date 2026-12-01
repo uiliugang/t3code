@@ -472,7 +472,12 @@ export function collapsedWorkLogHeight(
   );
 }
 
-interface ThreadWorkLogProps {
+export interface ThreadWorkLogProps {
+  readonly runRetry?: {
+    readonly runId: RunId;
+    readonly pending: boolean;
+    readonly onRetry: () => Promise<void>;
+  } | null;
   readonly continuesWorkLog?: boolean | undefined;
   readonly activities: ReadonlyArray<ThreadFeedActivity>;
   readonly anchorKey: string;
@@ -509,6 +514,7 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
       renderReasoning={props.renderReasoning}
       onPressPreview={props.onPressPreview}
       themeAppearance={props.themeAppearance}
+      runRetry={props.runRetry ?? null}
     />
   );
 
@@ -1006,19 +1012,38 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       </WorkLogPressable>
     );
     const verificationUrl = failureItem.failure.verificationUrl;
-    return verificationUrl === undefined ? (
+    const runRetry =
+      failureItem.failure.code !== ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE &&
+      props.runRetry?.runId === failureItem.runId
+        ? props.runRetry
+        : null;
+    return verificationUrl === undefined && runRetry === null ? (
       errorRow
     ) : (
       <View>
         {errorRow}
-        <View className="ml-7 mt-1.5 pb-1">
-          <Button
-            label={gt("Verify Google account")}
-            size="compact"
-            tone="secondary"
-            onPress={() => void tryOpenExternalUrl(verificationUrl, "provider-auth")}
-          />
-        </View>
+        {runRetry ? (
+          <View className="ml-7 pb-1">
+            <Button
+              label={t("Retry")}
+              icon="arrow.clockwise"
+              size="inline"
+              tone="text"
+              loading={runRetry.pending}
+              onPress={() => void runRetry.onRetry()}
+            />
+          </View>
+        ) : null}
+        {verificationUrl !== undefined ? (
+          <View className="ml-7 mt-1.5 pb-1">
+            <Button
+              label={gt("Verify Google account")}
+              size="compact"
+              tone="secondary"
+              onPress={() => void tryOpenExternalUrl(verificationUrl, "provider-auth")}
+            />
+          </View>
+        ) : null}
       </View>
     );
   }

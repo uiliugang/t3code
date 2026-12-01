@@ -3342,6 +3342,59 @@ it("offers current-worktree and new-worktree destinations when forking in a git 
   await vi.waitFor(() => expect(screen.container.querySelector("[data-fork-busy]")).toBeNull());
 });
 
+it("retries only the current failed run and disables the action during submission", async () => {
+  setup();
+  const runId = RunId.make("failed-provider-run");
+  const onRetry = vi.fn();
+  const errorEntry = work("provider-error", {
+    label: "Provider error after 10 retries",
+    tone: "error",
+    itemType: "error",
+    runId,
+    projectedItem: v2Item("error", {
+      runId,
+      status: "failed",
+      title: "Provider error after 10 retries",
+      failure: {
+        class: "unknown",
+        message: "API Error: Connection refused (ECONNREFUSED)",
+        code: null,
+        retryable: true,
+      },
+    }),
+  });
+  const entries = [message("Start"), errorEntry];
+  const props = baseProps();
+  const runRetry = { runId, pending: false, onRetry };
+  await using screen = await renderTimeline(entries, {
+    ...props,
+    canOperateThread: true,
+    runRetry,
+  });
+  await expect.element(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(onRetry).toHaveBeenCalledExactlyOnceWith();
+
+  await screen.rerender(
+    <MessagesTimeline
+      {...props}
+      timelineEntries={entries}
+      canOperateThread
+      runRetry={{ ...runRetry, pending: true }}
+    />,
+  );
+  await expect.element(screen.getByRole("button", { name: "Retry" })).toBeDisabled();
+
+  for (const overrides of [
+    { canOperateThread: false, runRetry },
+    { canOperateThread: true, runRetry: { ...runRetry, runId: RunId.make("newer-run") } },
+    { canOperateThread: true, isWorking: true, runRetry },
+  ]) {
+    await screen.rerender(<MessagesTimeline {...props} timelineEntries={entries} {...overrides} />);
+    await vi.waitFor(() => expect(screen.buttons("Retry")).toHaveLength(0));
+  }
+});
+
 it("shows a single workspace preparation Retry button only when operable and retryable", async () => {
   setup();
   const runId = RunId.make("prep-run-1");

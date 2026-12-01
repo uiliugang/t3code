@@ -241,6 +241,7 @@ interface MessagesTimelineProps {
   heldApprovalRequestIds?: ReadonlySet<string> | undefined;
   respondingRequestIds?: TimelineRowSharedState["respondingRequestIds"];
   canOperateThread?: boolean;
+  runRetry?: TimelineRowSharedState["runRetry"];
   onRespondToApproval?: TimelineRowSharedState["onRespondToApproval"];
   citationRequest?: AssistantCitationRequest | null;
   citationHistory?: CitedHistory;
@@ -375,6 +376,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   heldApprovalRequestIds,
   respondingRequestIds = EMPTY_RESPONDING_REQUEST_IDS,
   canOperateThread = false,
+  runRetry = null,
   onRespondToApproval,
   citationRequest = null,
   citationHistory = CITED_HISTORY_LOADING,
@@ -1208,6 +1210,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     pendingApprovals: pendingApprovalsByRequestId,
     respondingRequestIds,
     canOperateThread,
+    runRetry: canOperateThread && !isWorking ? runRetry : null,
     onRespondToApproval,
     citationRequest: readyCitationRequest,
     onReplyToResponse,
