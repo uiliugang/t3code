@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
+import * as EventLoopMonitor from "../observability/EventLoopMonitor.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as HostPowerMonitor from "./HostPowerMonitor.ts";
 
@@ -236,6 +237,7 @@ function computeSnapshot(input: {
 export const make = Effect.fn("background.policy.make")(function* () {
   const hostPowerMonitor = yield* HostPowerMonitor.HostPowerMonitor;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
   const leasesRef = yield* Ref.make(new Map<string, ClientActivityLease>());
 
   const backgroundActivitySettings = serverSettings.getSettings.pipe(
@@ -307,8 +309,13 @@ export const make = Effect.fn("background.policy.make")(function* () {
     );
   });
 
-  const shouldRunHostWork = Effect.all([snapshot, backgroundActivitySettings]).pipe(
-    Effect.map(([current, settings]) => {
+  const shouldRunHostWork = Effect.all([
+    snapshot,
+    backgroundActivitySettings,
+    eventLoopMonitor.isUnderResourcePressure,
+  ]).pipe(
+    Effect.map(([current, settings, underResourcePressure]) => {
+      if (underResourcePressure) return false;
       const hasRemoteForegroundClient = hasActiveRemoteForegroundLease(
         current.leases,
         current.updatedAt,

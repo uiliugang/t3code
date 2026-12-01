@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 
+import * as EventLoopMonitor from "../observability/EventLoopMonitor.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BackgroundPolicy from "./BackgroundPolicy.ts";
 import * as HostPowerMonitor from "./HostPowerMonitor.ts";
@@ -341,6 +342,33 @@ describe("BackgroundPolicy", () => {
             locked: "true",
             stale: true,
           }),
+        ),
+      ),
+  );
+
+  it.effect(
+    "pauses host maintenance work when EventLoopMonitor reports resource pressure while keeping foreground clients served",
+    () =>
+      Effect.gen(function* () {
+        const policy = yield* BackgroundPolicy.BackgroundPolicy;
+        yield* policy.reportClientActivity(
+          AuthSessionId.make("session-mobile"),
+          RpcClientId.make(3),
+          makeReport({ clientId: "mobile-2", clientKind: "mobile" }),
+        );
+        assert.equal(yield* policy.shouldRunHostWork, false);
+        assert.equal(yield* policy.shouldRunOpportunisticWork, true);
+        assert.equal(yield* policy.shouldRunScopeWork({ type: "vcs-status", cwd: "/repo" }), true);
+      }).pipe(
+        Effect.provide(
+          layerFor({ ...nominalHostPower, stale: false }).pipe(
+            Layer.provide(
+              Layer.succeed(EventLoopMonitor.EventLoopMonitor, {
+                latestNoticeableStall: Effect.undefined,
+                isUnderResourcePressure: Effect.succeed(true),
+              }),
+            ),
+          ),
         ),
       ),
   );

@@ -1,4 +1,5 @@
 import { safeDecodeURIComponent } from "@t3tools/shared/markdownLinks";
+import { routineSpan } from "@t3tools/shared/observability";
 import { characterEntities } from "character-entities";
 import { characterEntitiesLegacy } from "character-entities-legacy";
 import * as Cache from "effect/Cache";
@@ -258,7 +259,9 @@ export const make = Effect.gen(function* () {
     return candidates;
   };
 
-  const findExistingFile = Effect.fn("ProjectFaviconResolver.findExistingFile")(function* (
+  const findExistingFile = Effect.fn("ProjectFaviconResolver.findExistingFile", {
+    attributes: routineSpan,
+  })(function* (
     projectCwd: string,
     relativeCandidates: ReadonlyArray<string>,
     candidateScope: "workspace" | "filesystem",
@@ -302,7 +305,9 @@ export const make = Effect.gen(function* () {
     return null;
   });
 
-  const findIconFromSource = Effect.fn("ProjectFaviconResolver.findIconFromSource")(function* (
+  const findIconFromSource = Effect.fn("ProjectFaviconResolver.findIconFromSource", {
+    attributes: routineSpan,
+  })(function* (
     projectCwd: string,
     sourceFile: string,
   ): Effect.fn.Return<string | null, ProjectFaviconResolutionError> {

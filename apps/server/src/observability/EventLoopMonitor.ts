@@ -27,6 +27,21 @@ const STALL_LOG_MAX_BYTES = 256 * 1024;
 const NOTICEABLE_STALL_MS = 5000;
 // Clients show what they get, so an old stall must not explain a new drop.
 const NOTICEABLE_STALL_MAX_AGE_MS = 5 * 60_000;
+export const SERVER_RSS_PRESSURE_MIN_BYTES = 1.5 * 1024 ** 3;
+export const SERVER_RSS_PRESSURE_TOTAL_MEMORY_RATIO = 0.2;
+export const SERVER_HEAP_PRESSURE_BYTES = 1.5 * 1024 ** 3;
+
+export function isServerMemoryUnderPressure(input: {
+  readonly rssBytes: number;
+  readonly heapUsedBytes: number;
+  readonly totalMemoryBytes: number;
+}): boolean {
+  const rssLimit = Math.max(
+    SERVER_RSS_PRESSURE_MIN_BYTES,
+    Math.round(input.totalMemoryBytes * SERVER_RSS_PRESSURE_TOTAL_MEMORY_RATIO),
+  );
+  return input.rssBytes >= rssLimit || input.heapUsedBytes >= SERVER_HEAP_PRESSURE_BYTES;
+}
 
 export class EventLoopMonitor extends Context.Reference<{
   /**
@@ -34,8 +49,16 @@ export class EventLoopMonitor extends Context.Reference<{
    * first, so a stall that ended just before a client reconnected is included.
    */
   readonly latestNoticeableStall: Effect.Effect<ServerEventLoopStall | undefined>;
+  /**
+   * Non-sampling check for whether the server is currently experiencing a recent severe event-loop
+   * stall or elevated memory pressure, used to pause non-essential background host maintenance.
+   */
+  readonly isUnderResourcePressure: Effect.Effect<boolean>;
 }>("t3/observability/EventLoopMonitor", {
-  defaultValue: () => ({ latestNoticeableStall: Effect.undefined }),
+  defaultValue: () => ({
+    latestNoticeableStall: Effect.undefined,
+    isUnderResourcePressure: Effect.succeed(false),
+  }),
 }) {}
 
 /** Delay in ns, active time in ms, CPU in µs. */
@@ -147,6 +170,7 @@ const layerWith = (
       // Clients sample on connect as well as the timer, and the sampler resets shared state.
       const sampling = yield* Semaphore.make(1);
       const warmedUp = yield* Ref.make(false);
+      const latestMemoryPressure = yield* Ref.make(false);
       const latestNoticeableStall = yield* Ref.make<
         { readonly stall: ServerEventLoopStall; readonly detectedAtMs: number } | undefined
       >(undefined);
@@ -174,6 +198,14 @@ const layerWith = (
       const tick = Effect.gen(function* () {
         const readings = yield* sample;
         yield* recordGauges(readings);
+        yield* Ref.set(
+          latestMemoryPressure,
+          isServerMemoryUnderPressure({
+            rssBytes: readings.rssBytes,
+            heapUsedBytes: readings.heapUsedBytes,
+            totalMemoryBytes: NodeOS.totalmem(),
+          }),
+        );
         const delayMaxMs = stallMs(readings);
         if (delayMaxMs === undefined) return;
         const { utilization, usage, rssBytes, loadAverage, cpuCount } = readings;
@@ -242,6 +274,13 @@ const layerWith = (
           if (latest === undefined) return undefined;
           const ageMs = DateTime.toEpochMillis(yield* DateTime.now) - latest.detectedAtMs;
           return ageMs <= NOTICEABLE_STALL_MAX_AGE_MS ? latest.stall : undefined;
+        }),
+        isUnderResourcePressure: Effect.gen(function* () {
+          if (yield* Ref.get(latestMemoryPressure)) return true;
+          const latest = yield* Ref.get(latestNoticeableStall);
+          if (latest === undefined) return false;
+          const ageMs = DateTime.toEpochMillis(yield* DateTime.now) - latest.detectedAtMs;
+          return ageMs <= NOTICEABLE_STALL_MAX_AGE_MS;
         }),
       });
     }),
