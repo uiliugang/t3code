@@ -1,11 +1,14 @@
 import * as NodeNet from "node:net";
 
 import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { isLocalLoopbackHost, normalizeHostname } from "@t3tools/shared/hostClassification";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
@@ -173,6 +176,60 @@ const collectStdout = <E>(stream: Stream.Stream<Uint8Array, E>): Effect.Effect<s
 
 const collectStderr = collectStdout;
 
+/**
+ * `tailscale` is optional, and a machine without it fails every probe the same way. Remember the
+ * missing executable for a while so a background poll does not spawn and fail on each pass.
+ */
+const MISSING_EXECUTABLE_NEGATIVE_CACHE_MS = 5 * 60_000;
+
+interface MissingExecutableCacheEntry {
+  readonly pathEnv: string;
+  readonly expiresAtMs: number;
+  readonly cause: unknown;
+}
+
+const missingExecutableCache = new WeakMap<object, MissingExecutableCacheEntry>();
+
+function isMissingExecutableCause(cause: unknown): boolean {
+  if (PlatformError.isPlatformError(cause)) {
+    return cause.reason._tag === "NotFound" && cause.reason.module === "ChildProcess";
+  }
+  return (
+    cause instanceof Error && "code" in cause && (cause as NodeJS.ErrnoException).code === "ENOENT"
+  );
+}
+
+function readMissingExecutableCache(
+  spawner: object,
+  pathEnv: string,
+  now: number,
+): MissingExecutableCacheEntry | undefined {
+  const cached = missingExecutableCache.get(spawner);
+  if (cached === undefined) return undefined;
+  if (cached.pathEnv !== pathEnv || now >= cached.expiresAtMs) {
+    missingExecutableCache.delete(spawner);
+    return undefined;
+  }
+  return cached;
+}
+
+function forgetMissingExecutable(spawner: object): void {
+  missingExecutableCache.delete(spawner);
+}
+
+function recordSpawnFailure(spawner: object, pathEnv: string, cause: unknown, now: number): void {
+  if (!isMissingExecutableCause(cause)) {
+    // A binary that exists but failed differently may recover; probe it next time.
+    forgetMissingExecutable(spawner);
+    return;
+  }
+  missingExecutableCache.set(spawner, {
+    pathEnv,
+    expiresAtMs: now + MISSING_EXECUTABLE_NEGATIVE_CACHE_MS,
+    cause,
+  });
+}
+
 const decodeTailscaleStatusJson = Schema.decodeEffect(Schema.fromJsonString(TailscaleStatusJson));
 
 function normalizeMagicDnsName(status: TailscaleStatusJson): string | null {
@@ -235,14 +292,26 @@ const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function*
     forceKillAfter: TAILSCALE_KILL_GRACE,
   });
   return yield* Effect.gen(function* () {
+    const environment = yield* HostProcess.Environment;
+    const pathEnv = environment.PATH ?? "";
+    const now = yield* Clock.currentTimeMillis;
+    const cached = readMissingExecutableCache(spawner, pathEnv, now);
+    if (cached !== undefined) {
+      return yield* new TailscaleCommandSpawnError({ ...commandContext, cause: cached.cause });
+    }
     const child = yield* spawner.spawn(command).pipe(
-      Effect.mapError((cause) => new TailscaleCommandSpawnError({ ...commandContext, cause })),
+      Effect.tap(() => Effect.sync(() => forgetMissingExecutable(spawner))),
+      Effect.mapError((cause) => {
+        recordSpawnFailure(spawner, pathEnv, cause, now);
+        return new TailscaleCommandSpawnError({ ...commandContext, cause });
+      }),
       // Spawning can also fail as a defect rather than a typed error - a
       // non-directory entry on PATH makes node throw ENOTDIR synchronously.
       // `mapError` never sees that, so it would escape as an uncaught error.
-      Effect.catchDefect((cause) =>
-        Effect.fail(new TailscaleCommandSpawnError({ ...commandContext, cause })),
-      ),
+      Effect.catchDefect((cause) => {
+        recordSpawnFailure(spawner, pathEnv, cause, now);
+        return Effect.fail(new TailscaleCommandSpawnError({ ...commandContext, cause }));
+      }),
     );
     const [stdout, stderr, exitCode] = yield* Effect.all(
       [
@@ -386,13 +455,25 @@ const runTailscaleCommand = Effect.fn("tailscale.runTailscaleCommand")(function*
   };
   const timeout = Duration.fromInputUnsafe(timeoutInput);
   return yield* Effect.gen(function* () {
+    const environment = yield* HostProcess.Environment;
+    const pathEnv = environment.PATH ?? "";
+    const now = yield* Clock.currentTimeMillis;
+    const cached = readMissingExecutableCache(spawner, pathEnv, now);
+    if (cached !== undefined) {
+      return yield* new TailscaleCommandSpawnError({ ...commandContext, cause: cached.cause });
+    }
     const child = yield* spawner
       .spawn(ChildProcess.make(executable, args, { forceKillAfter: TAILSCALE_KILL_GRACE }))
       .pipe(
-        Effect.mapError((cause) => new TailscaleCommandSpawnError({ ...commandContext, cause })),
-        Effect.catchDefect((cause) =>
-          Effect.fail(new TailscaleCommandSpawnError({ ...commandContext, cause })),
-        ),
+        Effect.tap(() => Effect.sync(() => forgetMissingExecutable(spawner))),
+        Effect.mapError((cause) => {
+          recordSpawnFailure(spawner, pathEnv, cause, now);
+          return new TailscaleCommandSpawnError({ ...commandContext, cause });
+        }),
+        Effect.catchDefect((cause) => {
+          recordSpawnFailure(spawner, pathEnv, cause, now);
+          return Effect.fail(new TailscaleCommandSpawnError({ ...commandContext, cause }));
+        }),
       );
     // An unread stdout pipe fills on a long success summary and blocks the child before it exits.
     const [, stderr, exitCode] = yield* Effect.all(

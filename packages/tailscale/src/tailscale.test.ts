@@ -1,10 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -374,6 +376,57 @@ describe("tailscale", () => {
         Effect.provide(layer),
       );
       assert.equal(degraded, null);
+    });
+  });
+
+  it.effect("remembers a missing tailscale executable for five minutes", () => {
+    let spawns = 0;
+    const layer = layerSpawner(
+      ChildProcessSpawner.make(() =>
+        Effect.sync(() => {
+          spawns += 1;
+        }).pipe(
+          Effect.andThen(
+            Effect.fail(
+              PlatformError.systemError({
+                _tag: "NotFound",
+                module: "ChildProcess",
+                method: "spawn",
+                pathOrDescriptor: "tailscale",
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const status = yield* readTailscaleStatus.pipe(Effect.flip, Effect.provide(layer));
+      assert.instanceOf(status, TailscaleCommandSpawnError);
+      assert.equal(spawns, 1);
+
+      const repeated = yield* readTailscaleStatus.pipe(Effect.flip, Effect.provide(layer));
+      assert.instanceOf(repeated, TailscaleCommandSpawnError);
+      const serve = yield* ensureTailscaleServe({ localPort: 3773 }).pipe(
+        Effect.flip,
+        Effect.provide(layer),
+      );
+      assert.instanceOf(serve, TailscaleCommandSpawnError);
+      assert.equal(spawns, 1, "a cached miss spawns nothing");
+
+      yield* TestClock.adjust(Duration.minutes(5));
+      const expired = yield* readTailscaleStatus.pipe(Effect.flip, Effect.provide(layer));
+      assert.instanceOf(expired, TailscaleCommandSpawnError);
+      assert.equal(spawns, 2, "the cache expires after five minutes");
+
+      // The cache follows the environment's PATH, not whatever the spawner keeps.
+      const otherPath = yield* readTailscaleStatus.pipe(
+        Effect.flip,
+        Effect.provideService(HostProcess.Environment, { PATH: "/opt/other-bin" }),
+        Effect.provide(layer),
+      );
+      assert.instanceOf(otherPath, TailscaleCommandSpawnError);
+      assert.equal(spawns, 3, "a new PATH probes again");
     });
   });
 

@@ -9,7 +9,9 @@ import {
   type SourceControlProviderKind,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
+import * as Clock from "effect/Clock";
 import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -436,6 +438,42 @@ export interface UnknownRemoteVerdict {
   readonly settled: boolean;
 }
 
+/** An optional CLI that is not installed stays uninstalled for a while; retry later or after PATH moves. */
+const MISSING_EXECUTABLE_NEGATIVE_CACHE_MS = 5 * 60_000;
+
+const missingExecutableCache = new WeakMap<object, Map<string, number>>();
+
+function missingExecutableCacheKey(executable: string, environment: NodeJS.ProcessEnv): string {
+  return `${executable}\0${environment.PATH ?? ""}`;
+}
+
+/** The host of a `host`, `host:port`, or `[ipv6]:port` value, without credentials. */
+export function hostnameFromHostLike(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return "";
+  const at = trimmed.lastIndexOf("@");
+  const withoutUser = at === -1 ? trimmed : trimmed.slice(at + 1);
+  if (withoutUser.startsWith("[")) {
+    const end = withoutUser.indexOf("]");
+    return end === -1 ? withoutUser.slice(1) : withoutUser.slice(1, end);
+  }
+  // One colon separates a port; a bare IPv6 address has more and no port.
+  const firstColon = withoutUser.indexOf(":");
+  return firstColon !== -1 && firstColon === withoutUser.lastIndexOf(":")
+    ? withoutUser.slice(0, firstColon)
+    : withoutUser;
+}
+
+function isLoopbackRemoteContext(
+  context: SourceControlProvider.SourceControlProviderContext,
+): boolean {
+  const requestedHost = context.requestedHost?.trim();
+  const host = hostnameFromHostLike(
+    requestedHost !== undefined && requestedHost.length > 0 ? requestedHost : context.provider.name,
+  );
+  return isLocalLoopbackHost(host);
+}
+
 function refineWithSpec(input: {
   readonly spec: SourceControlProviderDiscoverySpec;
   readonly process: SourceControlHost.SourceControlHost["Service"]["process"];
@@ -448,9 +486,19 @@ function refineWithSpec(input: {
   }
   if (!isCliRemoteRefinementSpec(spec)) return Effect.succeed(null);
   const args = spec.remoteRefinementArgs?.(context) ?? spec.authArgs;
-  return Effect.service(HostProcess.Environment).pipe(
-    Effect.flatMap((environment) =>
-      input.process.run({
+  return Effect.gen(function* () {
+    const environment = yield* HostProcess.Environment;
+    const cacheKey = missingExecutableCacheKey(spec.executable, environment);
+    const now = yield* Clock.currentTimeMillis;
+    const cachedExpiries = missingExecutableCache.get(input.process) ?? new Map<string, number>();
+    missingExecutableCache.set(input.process, cachedExpiries);
+    const expiresAt = cachedExpiries.get(cacheKey);
+    if (expiresAt !== undefined) {
+      if (now < expiresAt) return null;
+      cachedExpiries.delete(cacheKey);
+    }
+    const probe = yield* input.process
+      .run({
         operation: "source-control.discovery.refine-unknown-remote",
         command: spec.executable,
         args,
@@ -460,17 +508,21 @@ function refineWithSpec(input: {
         timeoutMs: probeTimeoutMs(spec),
         maxOutputBytes: 8_000,
         appendTruncationMarker: true,
-      }),
-    ),
-    Effect.catchIf(isMissingExecutable, () => Effect.void),
-    Effect.flatMap((auth) => {
-      const provider =
-        auth === undefined ? null : spec.refineUnknownRemote({ cwd: input.cwd, context, auth });
-      return provider === undefined
-        ? Effect.fail(new UnknownRemoteUnanswered())
-        : Effect.succeed(provider);
-    }),
-  );
+      })
+      .pipe(Effect.result);
+    if (Result.isFailure(probe)) {
+      if (!isMissingExecutable(probe.failure)) return yield* probe.failure;
+      cachedExpiries.set(cacheKey, now + MISSING_EXECUTABLE_NEGATIVE_CACHE_MS);
+      return null;
+    }
+    cachedExpiries.delete(cacheKey);
+    const provider = spec.refineUnknownRemote({
+      cwd: input.cwd,
+      context,
+      auth: probe.success,
+    });
+    return provider === undefined ? yield* new UnknownRemoteUnanswered() : provider;
+  });
 }
 
 export const refineUnknownRemoteProvider = Effect.fn("refineUnknownRemoteProvider")(
@@ -480,6 +532,11 @@ export const refineUnknownRemoteProvider = Effect.fn("refineUnknownRemoteProvide
     readonly cwd: string;
     readonly context: SourceControlProvider.SourceControlProviderContext;
   }): Effect.fn.Return<UnknownRemoteVerdict> {
+    // A scratch test remote on this machine belongs to no hosting service; asking every host CLI
+    // about it spawns processes that can only time out, and the answer never changes.
+    if (isLoopbackRemoteContext(input.context)) {
+      return { provider: null, settled: true };
+    }
     const results = yield* Effect.forEach(input.specs, (spec) =>
       refineWithSpec({ ...input, spec }).pipe(Effect.result),
     );
