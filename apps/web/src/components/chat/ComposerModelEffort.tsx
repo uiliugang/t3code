@@ -779,7 +779,7 @@ export function ComposerPickerFooter(
   ),
 ) {
   return (
-    <div className="flex items-center justify-between gap-2 border-t border-border/70 px-3.5 py-2 empty:hidden">
+    <div className="flex items-center justify-between gap-2 px-3.5 py-2 empty:hidden">
       {props.traits ? <SpeedControl traits={props.traits} /> : null}
       {props.runtimeMode === undefined ? null : (
         <PermissionsMenu
