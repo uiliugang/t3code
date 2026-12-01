@@ -17,7 +17,10 @@ request is merged and whose commits are included in the default branch. Squash a
 merged pull request matching the local branch's current commit. T3 Code keeps project checkouts,
 locked worktrees, uncommitted changes, and active work, and never deletes remote branches. Settings
 can apply to an environment or an individual project. Removed managed worktrees can be recreated
-when you continue their thread.
+when you continue their thread. A worktree branch with no commits of its own is not treated as
+merged while an unarchived thread uses it; once that thread is archived or deleted, cleanup may
+remove the branch even if its checkout is already gone, pruning the stale worktree registration
+first. Branches with their own unmerged commits are never removed automatically.
 
 After a pull request into `main` or `master` merges, T3 Code fetches its repository and fast-forwards
 the matching existing local base branch, including when it is checked out in another worktree.

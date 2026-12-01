@@ -203,6 +203,31 @@ export function resolvePreviousWorktreeLabel(
     : resolve(msg("Previous worktree"));
 }
 
+export type PreviousWorktreeAvailability = "checking" | "available" | "unavailable";
+
+export interface PreviousWorktreeMetadataView {
+  readonly status: "pending" | "success" | "failure";
+  readonly kind: "file" | "directory" | "other" | null;
+}
+
+/**
+ * Reusing a worktree needs its checkout on disk: storage cleanup removes idle worktrees, and a
+ * deleted one must not stay selectable. A linked worktree keeps `.git` as a file.
+ */
+export function resolvePreviousWorktreeAvailability(input: {
+  readonly directory: PreviousWorktreeMetadataView;
+  readonly gitEntry: PreviousWorktreeMetadataView;
+}): PreviousWorktreeAvailability {
+  if (input.directory.status === "failure" || input.gitEntry.status === "failure")
+    return "unavailable";
+  if (input.directory.status !== "success" || input.gitEntry.status !== "success")
+    return "checking";
+  return input.directory.kind === "directory" &&
+    (input.gitEntry.kind === "file" || input.gitEntry.kind === "directory")
+    ? "available"
+    : "unavailable";
+}
+
 export function resolveEffectiveEnvMode(input: {
   activeWorktreePath: string | null;
   hasServerThread: boolean;

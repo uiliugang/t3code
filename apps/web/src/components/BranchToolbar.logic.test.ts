@@ -18,6 +18,7 @@ import {
   resolveDefaultWorktreeBaseBranch,
   resolveLocalCheckoutBranchMismatch,
   resolveLockedWorkspaceLabel,
+  resolvePreviousWorktreeAvailability,
   sanitizeNewRefName,
   shouldIncludeBranchPickerItem,
   shouldPreserveWorktreeBaseBranch,
@@ -535,5 +536,66 @@ describe("resolveConfirmedSelectedRef", () => {
     expect(resolveConfirmedSelectedRef(listed, refs === null ? null : { refs }).worktreePath).toBe(
       expected,
     );
+  });
+});
+
+describe("resolvePreviousWorktreeAvailability", () => {
+  const view = (
+    status: "pending" | "success" | "failure",
+    kind: "file" | "directory" | "other" | null,
+  ) => ({ status, kind });
+
+  it.each([
+    ["a linked worktree keeps .git as a file", "file", "available"],
+    ["a main checkout keeps .git as a directory", "directory", "available"],
+  ] as const)("%s", (_label, gitKind, expected) => {
+    expect(
+      resolvePreviousWorktreeAvailability({
+        directory: view("success", "directory"),
+        gitEntry: view("success", gitKind),
+      }),
+    ).toBe(expected);
+  });
+
+  it("is unavailable when the checkout or its git metadata is missing", () => {
+    expect(
+      resolvePreviousWorktreeAvailability({
+        directory: view("failure", null),
+        gitEntry: view("success", "file"),
+      }),
+    ).toBe("unavailable");
+    expect(
+      resolvePreviousWorktreeAvailability({
+        directory: view("success", "directory"),
+        gitEntry: view("success", null),
+      }),
+    ).toBe("unavailable");
+    expect(
+      resolvePreviousWorktreeAvailability({
+        directory: view("success", "file"),
+        gitEntry: view("success", "file"),
+      }),
+    ).toBe("unavailable");
+    expect(
+      resolvePreviousWorktreeAvailability({
+        directory: view("success", "directory"),
+        gitEntry: view("failure", null),
+      }),
+    ).toBe("unavailable");
+  });
+
+  it("waits while either lookup is pending", () => {
+    expect(
+      resolvePreviousWorktreeAvailability({
+        directory: view("pending", null),
+        gitEntry: view("pending", null),
+      }),
+    ).toBe("checking");
+    expect(
+      resolvePreviousWorktreeAvailability({
+        directory: view("success", "directory"),
+        gitEntry: view("pending", null),
+      }),
+    ).toBe("checking");
   });
 });

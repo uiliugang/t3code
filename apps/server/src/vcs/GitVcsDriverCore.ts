@@ -62,6 +62,7 @@ import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { gitConfigEnv, serverGitConfigEnv, unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
+import { worktreeStartShaConfigKey } from "./worktreeBranchConfig.ts";
 import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
 import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemoval.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
@@ -7127,6 +7128,29 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           : Effect.void,
       ),
     );
+
+    // Record where the branch started, so cleanup can tell a branch with no commits of its own
+    // from merged work. A rename moves the whole `branch.<name>.*` section, so it follows.
+    if (newRefName) {
+      yield* Effect.gen(function* () {
+        const head = yield* runGitStdout("GitVcsDriver.createWorktree.startSha", worktreePath, [
+          "rev-parse",
+          "HEAD",
+        ]);
+        yield* writeConfigValue({
+          cwd: input.cwd,
+          key: worktreeStartShaConfigKey(newRefName),
+          value: trimAsciiWhitespace(head),
+        });
+      }).pipe(
+        Effect.catchTags({
+          GitCommandError: () =>
+            Effect.logWarning(
+              "worktree start-sha configuration failed; cleanup falls back to the base tip",
+            ),
+        }),
+      );
+    }
 
     // worktree add leaves submodules empty, potentially omitting project skills, tools or source.
     // Ask HEAD, because sparse patterns can leave .gitmodules out of the working tree.

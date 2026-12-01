@@ -76,6 +76,12 @@ import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isChildWorktree } from "../git/worktreeBranchPolicy.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import {
+  makeRestoreMissingWorktree,
+  type WorktreeThread,
+} from "../workspace/restoreMissingWorktree.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT = "20 seconds";
@@ -335,6 +341,8 @@ const make = Effect.gen(function* () {
   const taskFolders = yield* TaskFolders.TaskFolders;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
+  const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
   const launchBranch = (strategy: ThreadLaunchWorkspaceStrategy, workspaceRoot: string) =>
     strategy.type === "root" && strategy.branch === undefined
@@ -1054,6 +1062,42 @@ const make = Effect.gen(function* () {
         input.workspaceStrategy.type === "existing_worktree"
           ? input.workspaceStrategy.worktreePath
           : null;
+      if (
+        input.workspaceStrategy.type === "existing_worktree" &&
+        workspaceThread?.workspaceConfiguration === undefined
+      ) {
+        const existingWorktreePath = input.workspaceStrategy.worktreePath;
+        const hasWorktreeMetadata = yield* fileSystem
+          .exists(path.join(existingWorktreePath, ".git"))
+          .pipe(Effect.orElseSucceed(() => true));
+        if (!hasWorktreeMetadata) {
+          // Storage cleanup removes idle worktrees but keeps their branch and path so a later
+          // turn can recreate them. Rebuild before setup scripts see a missing folder.
+          const restoreThread: WorktreeThread = {
+            id: threadId,
+            projectId: input.projectId,
+            worktreePath: existingWorktreePath,
+            branch,
+            ...(workspaceThread?.lineage === undefined ? {} : { lineage: workspaceThread.lineage }),
+            ...(workspaceThread?.linkOrigin === undefined
+              ? {}
+              : { linkOrigin: workspaceThread.linkOrigin }),
+          };
+          const restored = yield* withWorkspaceLease(
+            path.resolve(existingWorktreePath),
+            restoreMissingWorktree(restoreThread),
+          ).pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+          if (restored === undefined && (yield* isManagedWorktreePath(existingWorktreePath))) {
+            return yield* mapError(
+              input,
+              "provision-worktree",
+              threadId,
+            )(
+              `The worktree at ${existingWorktreePath} was removed and branch "${branch ?? "(unknown)"}" could not be rebuilt from any permitted base branch.`,
+            );
+          }
+        }
+      }
       let createdTaskBranch = false;
       if (input.workspaceStrategy.type === "root") {
         const uuid = yield* randomUuidV4;
