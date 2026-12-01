@@ -16,7 +16,11 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
-import type { LauncherEvent, LauncherSpawnRequest } from "./processLauncherWorker.ts";
+import type {
+  LauncherEvent,
+  LauncherRequest,
+  LauncherSpawnRequest,
+} from "./processLauncherWorker.ts";
 
 // A launcher that misses either is treated as hung; neither happens to a healthy one.
 const READY_TIMEOUT = "10 seconds";
@@ -45,6 +49,7 @@ class HostedChild
   stderr: NodeStream.Readable | null = null;
   readonly stdio: Array<NodeStream.Readable | NodeStream.Writable | null | undefined> = [];
   referenced = true;
+  lost = false;
   /** Its pipes are handed over and the native spawner owns it. */
   started = false;
   /** No longer awaited: its spawn failed, timed out or it exited. */
@@ -60,7 +65,7 @@ class HostedChild
   }
 
   kill(signal: NodeJS.Signals | number = "SIGTERM"): boolean {
-    if (this.pid === undefined || this.exitCode !== null || this.signalCode !== null) return false;
+    if (this.pid === undefined || this.settled) return false;
     try {
       process.kill(this.pid, signal);
       return true;
@@ -82,6 +87,13 @@ class HostedChild
   fail(error: Error): void {
     this.settled = true;
     this.emit("error", error);
+  }
+
+  lose(error: Error): void {
+    this.lost = true;
+    this.settled = true;
+    for (const stream of this.stdio) stream?.destroy();
+    this.emit("lost", error);
   }
 
   exit(code: number | null, signal: NodeJS.Signals | null): void {
@@ -187,8 +199,14 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
     const error = new Error(
       hung ? "The process launcher did not respond." : "The process launcher exited.",
     );
-    for (const child of launcher.children.values()) {
+    const retain: number[] = [];
+    for (const [id, child] of launcher.children) {
       if (child.settled) continue;
+      if (shutDown && child.started && !child.referenced) {
+        retain.push(id);
+        child.lose(error);
+        continue;
+      }
       if (child.pid !== undefined) killGroup(child.pid);
       if (child.started) {
         child.exit(null, "SIGKILL");
@@ -198,8 +216,13 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
       }
     }
     launcher.children.clear();
-    if (launcher.worker.connected) launcher.worker.disconnect();
-    // A started launcher kills its children and exits once disconnected; a hung one never reads that.
+    if (launcher.worker.connected) {
+      if (retain.length > 0) {
+        launcher.worker.send({ type: "retain", ids: retain } satisfies LauncherRequest, () => {});
+      }
+      launcher.worker.disconnect();
+    }
+    // A hung launcher may never notice the disconnect.
     if (hung || !ready) launcher.worker.kill("SIGKILL");
   };
 
