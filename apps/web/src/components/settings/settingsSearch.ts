@@ -181,7 +181,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   {
     heading: msg("More"),
     headingHidden: true,
-    paths: ["/settings/maintenance", "/settings/labs", "/settings/about", "/settings/archived"],
+    paths: ["/settings/maintenance", "/settings/labs", "/settings/about"],
   },
 ];
 
@@ -1654,12 +1654,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "secret-providers",
     searchTerms: [msg("new 1password vault op cli account")],
     secretProvidersOnly: true,
-  },
-  {
-    id: "archive",
-    title: msg("Archived threads"),
-    to: "/settings/archived",
-    searchTerms: [msg("restore reopen deleted history projects")],
   },
 ] as const satisfies ReadonlyArray<SettingsSearchItem>;
 

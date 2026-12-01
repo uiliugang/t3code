@@ -22,7 +22,6 @@ import { RelativeTime } from "../RelativeTime";
 import { Button } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
-import { useSearchableSetting } from "./settingsSearch";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { ProjectLabel } from "../ProjectLabel";
 
@@ -88,7 +87,6 @@ function ArchivedThreadChunk(props: {
 
 export function ArchivedThreadsPanel() {
   const t = useUiTranslation();
-  const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();
   const { scope, groups: projectGroups, environments } = useSettingsScope();
@@ -319,8 +317,8 @@ export function ArchivedThreadsPanel() {
     <SettingsPageContainer>
       {archivedGroups.length === 0 ? (
         <SettingsSection
-          id={isLoadingArchive ? undefined : searchableSetting("archive").id}
-          title={searchableSetting("archive").title}
+          id={isLoadingArchive ? undefined : "archive"}
+          title={t("Archived threads")}
         >
           <SettingsRow
             title={
@@ -348,7 +346,7 @@ export function ArchivedThreadsPanel() {
         archivedGroups.map(({ key, project, title, firstRow, threads: projectThreads }, index) => (
           <SettingsSection
             key={key}
-            id={index === 0 ? searchableSetting("archive").id : undefined}
+            id={index === 0 ? "archive" : undefined}
             title={<ProjectLabel name={title} project={project} />}
             icon={<ProjectFavicon project={project} />}
           >

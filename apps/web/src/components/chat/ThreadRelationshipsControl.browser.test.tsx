@@ -28,6 +28,7 @@ const state = vi.hoisted(() => ({
   providers: new Map<EnvironmentId, ReadonlyArray<ServerProvider>>(),
   threadTitles: {} as Record<string, string>,
   archivedThreads: [] as unknown[],
+  archivedSubscriptions: [] as unknown[][],
 }));
 
 vi.mock(import("../../state/query"), async (original) => ({
@@ -86,9 +87,12 @@ vi.mock(import("../../state/peerLinks"), () => ({
   useLinkedEnvironments: (() => new Map()) as never,
 }));
 vi.mock(import("../../lib/archivedThreadsState"), () => ({
-  useArchivedThreadSnapshots: (() => ({
-    snapshots: [{ environmentId: "environment", snapshot: { threads: state.archivedThreads } }],
-  })) as never,
+  useArchivedThreadSnapshots: ((environmentIds: unknown) => {
+    state.archivedSubscriptions.push(environmentIds as unknown[]);
+    return {
+      snapshots: [{ environmentId: "environment", snapshot: { threads: state.archivedThreads } }],
+    };
+  }) as never,
 }));
 vi.mock(import("../../state/use-atom-command"), () => ({
   useAtomCommand: (() => async () =>
@@ -120,6 +124,7 @@ function setup() {
   state.providers = new Map();
   state.threadTitles = { source: "Source" };
   state.archivedThreads = [];
+  state.archivedSubscriptions = [];
   state.projection = {
     thread: {
       id: threadId,
@@ -727,6 +732,34 @@ it("hides a deleted fork and keeps unloaded and archived forks with their curren
   await expect.element(screen.getByText("Unloaded fork", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("Archived fork", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("deleted-fork", { exact: true })).not.toBeInTheDocument();
+});
+
+it("reads archived threads only for a thread with relationships", async () => {
+  setup();
+  state.projection = {
+    thread: {
+      id: threadId,
+      title: "Plain thread",
+      activeProviderThreadId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null },
+      forkedFrom: null,
+    },
+    runs: [{ id: "run", ordinal: 1, status: "completed" }],
+    subagents: [],
+    contextTransfers: [],
+    providerThreads: [],
+    providerSessions: [{ id: "session", status: "ready" }],
+  };
+  await using _screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={threadId}
+      showLineage
+      showSideChats
+    />,
+  );
+  expect(state.archivedSubscriptions).not.toHaveLength(0);
+  expect(state.archivedSubscriptions.flat()).toEqual([]);
 });
 
 vi.mock(import("../../hooks/useUiTranslation"), async () => {
