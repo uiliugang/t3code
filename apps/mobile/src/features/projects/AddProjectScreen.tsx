@@ -35,7 +35,6 @@ import {
   sortAddProjectProviderSources,
   type OfferedSourceControlProviders,
   type AddProjectRemoteSource,
-  resolveOfferedSourceControlProviders,
 } from "@t3tools/client-runtime/operations/projects";
 import {
   connectionStatusText,
@@ -489,7 +488,7 @@ function useEnvironmentOptions(
           : { i18nConnectionError: runtime.i18nConnectionError }),
         connectionErrorTraceId: runtime?.connectionErrorTraceId ?? null,
         ghqCloneLayout: config?.settings.ghqCloneLayout === true,
-        offeredSourceControlProviders: resolveOfferedSourceControlProviders(config),
+        offeredSourceControlProviders: config?.settings.offeredSourceControlProviders,
         meituanIntegrationEnabled: isMeituanServiceEnabled(config?.settings, "sourceControl"),
       };
     });

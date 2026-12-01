@@ -88,7 +88,7 @@ function unsupportedProvider(
     kind,
     // Unknown hosts have no readable change requests; return none to avoid poll warnings on every refresh.
     listChangeRequests: (input) =>
-      kind === "unknown" || kind === "tanstack-source" || disabled
+      kind === "unknown" || disabled
         ? Effect.succeed([])
         : new SourceControlProviderError({
             provider: kind,
@@ -276,7 +276,7 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
   function* (registrations: ReadonlyArray<SourceControlProviderRegistration>) {
     const config = yield* ServerConfig.ServerConfig;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
-    const { git, process } = yield* SourceControlHost.SourceControlHost;
+    const { process } = yield* SourceControlHost.SourceControlHost;
     const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
     const providers = new Map<
       SourceControlProviderKind,
@@ -362,53 +362,23 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
           );
 
     const readProviderRemotes = Effect.fn("SourceControlProviderRegistry.readProviderRemotes")(
-      function* (cwd: string) {
-        const handle = yield* vcsRegistry.resolve({ cwd }).pipe(
+      (cwd: string) =>
+        Effect.gen(function* () {
+          const handle = yield* vcsRegistry.resolve({ cwd });
+          const remotes = yield* handle.driver.listRemotes(cwd);
+          return remotes.remotes;
+        }).pipe(
           Effect.mapError(
-            (error) =>
+            (cause) =>
               new SourceControlProviderError({
                 provider: SourceControlProviderKind.make("unknown"),
                 operation: "detectProvider",
                 cwd,
                 detail: "Failed to detect source control provider.",
-                cause: error,
+                cause,
               }),
           ),
-        );
-        const remotes = yield* handle.driver.listRemotes(cwd).pipe(
-          Effect.mapError(
-            (error) =>
-              new SourceControlProviderError({
-                provider: SourceControlProviderKind.make("unknown"),
-                operation: "detectProvider",
-                cwd,
-                detail: "Failed to detect source control provider.",
-                cause: error,
-              }),
-          ),
-        );
-        return yield* Effect.filter(
-          remotes.remotes,
-          (remote) =>
-            sourceControlDefinitions.recognizeRemote(remote.url)?.kind === "tanstack-source"
-              ? git
-                  .readConfigValue(
-                    cwd,
-                    SourceControlProvider.privateCompanionConfigKey(remote.name),
-                  )
-                  .pipe(
-                    Effect.map(
-                      (value) =>
-                        value === null ||
-                        sourceControlDefinitions.repositoryKeyFromRemote(value) !==
-                          sourceControlDefinitions.repositoryKeyFromRemote(remote.url),
-                    ),
-                    Effect.orElseSucceed(() => true),
-                  )
-              : Effect.succeed(true),
-          { concurrency: "unbounded" },
-        );
-      },
+        ),
     );
 
     const issueRemotes = yield* Cache.makeWith(readProviderRemotes, {

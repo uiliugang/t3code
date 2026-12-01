@@ -1,15 +1,29 @@
 import {
   isSecretReference,
+  makeProviderSettingsSchema,
   secretReferencesInSettings,
   secretSettingsFields,
   type SecretReference,
   type ServerSettings,
 } from "@t3tools/contracts";
 import type * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import {
+  hostCredentialSettingsFields,
+  type SourceControlHostSettingsSchema,
+} from "@t3tools/source-control-core/shared/definition";
 import { builtInSourceControlDefinitions } from "@t3tools/source-control-definitions/registry";
 import * as Effect from "effect/Effect";
 
 import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
+
+/**
+ * Host kinds whose integration this fork removed. Settings still accept their saved data, so keep
+ * their credential schema here: references must resolve and invalidate as before, and client
+ * responses must redact the fields instead of echoing plain-text tokens.
+ */
+const LEGACY_HOST_SETTINGS: ReadonlyMap<string, SourceControlHostSettingsSchema> = new Map([
+  ["tanstack-source", makeProviderSettingsSchema(hostCredentialSettingsFields)],
+]);
 
 export const SOURCE_CONTROL_HOST_SECRET_FIELDS: ReadonlyMap<
   string,
@@ -21,6 +35,9 @@ export const SOURCE_CONTROL_HOST_SECRET_FIELDS: ReadonlyMap<
     const fields = definition.settings ? secretSettingsFields(definition.settings) : [];
     return fields.length > 0 ? [[definition.kind, fields] as const] : [];
   }),
+  ...[...LEGACY_HOST_SETTINGS].map(
+    ([kind, schema]) => [kind, secretSettingsFields(schema)] as const,
+  ),
 ]);
 
 export interface SourceControlHostSecretSlot {
@@ -68,11 +85,12 @@ export function writeSecretFieldValues(
 
 type SourceControlHostsSettings = Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 
-const hostSettingsSchemas = new Map(
-  builtInSourceControlDefinitions.definitions.flatMap((definition) =>
+const hostSettingsSchemas = new Map<string, SourceControlHostSettingsSchema>([
+  ...builtInSourceControlDefinitions.definitions.flatMap((definition) =>
     definition.settings ? [[definition.kind as string, definition.settings] as const] : [],
   ),
-);
+  ...LEGACY_HOST_SETTINGS,
+]);
 
 /** Every secret provider reference held in any host kind's credential fields. */
 export function collectSourceControlHostSecretReferences(

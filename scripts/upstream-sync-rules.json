@@ -1,0 +1,57 @@
+{
+  "$comment": "上游同步排除规则。说明见 docs/operations/upstream-sync.md。路径以 / 结尾表示整段目录；未列出的路径默认同步。",
+  "upstreamRemote": "upstream",
+  "upstreamBranch": "main",
+  "localBase": "main",
+  "keepLocales": ["en", "zh"],
+  "paths": {
+    "skip": [
+      "packages/source-control-tanstack-source/",
+      "packages/source-control-gitcafe/",
+      "packages/source-control-azure-devops/",
+      "packages/source-control-bitbucket/",
+      "packages/source-control-forgejo/",
+      "packages/source-control-cursor-origin/",
+      "packages/issue-tracker-jira/",
+      "infra/relay/"
+    ],
+    "optional": ["docs/"]
+  },
+  "skipCommits": {
+    "130c545c34": "GitCafe issue 支持：本 fork 未启用该平台",
+    "d82ca14349": "Azure DevOps：本 fork 未启用该平台",
+    "97811c91c1": "Bitbucket：本 fork 未启用该平台",
+    "aef9eb97b4": "Forgejo：本 fork 未启用该平台",
+    "fc55deb600": "仅俄语文案：本 fork 只发行 en/zh",
+    "752b9f39cf": "仅俄语文案：本 fork 只发行 en/zh",
+    "49b605fba0": "仅俄语文案：本 fork 只发行 en/zh",
+    "f9f9dafd5a": "仅俄语行为的文案与测试：本 fork 只发行 en/zh",
+    "67dce2868b": "俄语复数分支行为：本 fork 只发行 en/zh",
+    "69e8247016": "巴西葡语 locale 解析：本 fork 只发行 en/zh",
+    "97f10b9e56": "relay 账号删除邮件：本 fork 不自建 relay",
+    "3fb0a0d4e1": "relay 账号删除邮件（Clerk 地址）：本 fork 不自建 relay",
+    "c9bfca6bc3": "TanStack Source：本 fork 已移除该集成"
+  },
+  "optionalCommits": {
+    "49f8de130a": "Windows 内联路径解析：本 fork 已退役原生 Windows",
+    "902c3ccf45": "MSBuild 终端链接：仅原生 Windows 主机需要"
+  },
+  "partialCommits": {
+    "951ac71a85": {
+      "reason": "TanStack Source PR 图片：只保留通用媒体缓存修复",
+      "keepPaths": ["apps/"]
+    },
+    "e74385e4c2": {
+      "reason": "跨平台 provider 修复，只保留已启用平台",
+      "keepPaths": ["packages/source-control-github/", "packages/source-control-gitlab/"]
+    },
+    "d0e786c630": {
+      "reason": "跨平台 provider 修复，只保留已启用平台",
+      "keepPaths": [
+        "packages/contracts/",
+        "packages/source-control-github/",
+        "packages/source-control-gitlab/"
+      ]
+    }
+  }
+}
