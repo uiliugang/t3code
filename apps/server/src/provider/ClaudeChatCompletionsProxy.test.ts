@@ -6,7 +6,7 @@ import { startClaudeChatCompletionsProxy } from "./ClaudeChatCompletionsProxy.ts
 
 it("translates streamed tools and results, rejects incomplete streams and hides upstream errors", async () => {
   const requests: unknown[] = [];
-  let mode: "tools" | "text" | "broken" | "error" | "hang" | "refusal" = "tools";
+  let mode: "tools" | "text" | "broken" | "error" | "bad-request" | "hang" | "refusal" = "tools";
   const disconnected = Promise.withResolvers<void>();
   const upstream = NodeHttp.createServer(async (request, response) => {
     expect(request.headers.authorization).toBe("Bearer upstream-key");
@@ -21,8 +21,8 @@ it("translates streamed tools and results, rejects incomplete streams and hides 
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString());
     requests.push(body);
-    if (mode === "error") {
-      response.writeHead(429);
+    if (mode === "error" || mode === "bad-request") {
+      response.writeHead(mode === "error" ? 429 : 400);
       response.end("upstream-key is secret");
       return;
     }
@@ -136,9 +136,13 @@ it("translates streamed tools and results, rejects incomplete streams and hides 
       stop_reason: "end_turn",
     });
     expect(requests.at(-1)).not.toHaveProperty("thinking");
-    const disabled = await call(false, undefined, { "x-t3-thinking-disabled": "1" });
+    const disabledHeaders = { "x-t3-thinking-disabled": "1" };
+    const disabled = await call(true, undefined, disabledHeaders);
     expect(disabled.status).toBe(200);
-    await disabled.json();
+    const disabledStream = await disabled.text();
+    expect(disabledStream).toContain('"text":"你好"');
+    expect(disabledStream).toContain("event: message_stop");
+    expect(disabledStream).not.toContain('"type":"thinking"');
     expect(requests.at(-1)).toMatchObject({ thinking: { type: "disabled" } });
     mode = "refusal";
     const refusal = await call(true);
@@ -181,6 +185,16 @@ it("translates streamed tools and results, rejects incomplete streams and hides 
     const rejected = await call(false);
     expect(rejected.status).toBe(429);
     expect(await rejected.text()).not.toContain("upstream-key");
+    mode = "bad-request";
+    const rejectedWithThinkingDisabled = await call(true, undefined, disabledHeaders);
+    expect(rejectedWithThinkingDisabled.status).toBe(400);
+    expect(await rejectedWithThinkingDisabled.json()).toEqual({
+      type: "error",
+      error: {
+        type: "invalid_request_error",
+        message: "Upstream Chat Completions rejected the request with thinking disabled (400).",
+      },
+    });
   } finally {
     await proxy.close();
   }

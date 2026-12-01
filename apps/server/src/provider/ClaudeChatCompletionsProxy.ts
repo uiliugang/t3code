@@ -118,7 +118,12 @@ export async function startClaudeChatCompletionsProxy(options: {
         redirect: "error",
       });
       if (!upstream.ok) {
-        fail(upstream.status, `Upstream Chat Completions request failed (${upstream.status}).`);
+        fail(
+          upstream.status,
+          upstream.status === 400 && body.thinking?.type === "disabled"
+            ? "Upstream Chat Completions rejected the request with thinking disabled (400)."
+            : `Upstream Chat Completions request failed (${upstream.status}).`,
+        );
         await upstream.body?.cancel();
         return;
       }

@@ -421,13 +421,14 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     }
   });
   it.each([
-    { protocol: "openai", thinking: false, sendsDisableHeader: true },
-    { protocol: "openai", thinking: true, sendsDisableHeader: false },
-    { protocol: "openai", thinking: undefined, sendsDisableHeader: false },
-    { protocol: "anthropic", thinking: false, sendsDisableHeader: false },
+    { protocol: "openai", thinking: false, flagThinking: true, sendsDisableHeader: true },
+    { protocol: "openai", thinking: true, flagThinking: false, sendsDisableHeader: false },
+    { protocol: "openai", thinking: undefined, flagThinking: false, sendsDisableHeader: true },
+    { protocol: "openai", thinking: undefined, flagThinking: undefined, sendsDisableHeader: false },
+    { protocol: "anthropic", thinking: false, flagThinking: false, sendsDisableHeader: false },
   ])(
-    "routes $protocol thinking=$thinking to the proxy",
-    ({ protocol, thinking, sendsDisableHeader }) => {
+    "routes $protocol thinking=$thinking with launch setting $flagThinking to the proxy",
+    ({ protocol, thinking, flagThinking, sendsDisableHeader }) => {
       const options = ClaudeAdapterV2.makeClaudeQueryOptions({
         modelSelection: {
           ...CLAUDE_TEST_MODEL_SELECTION,
@@ -446,6 +447,7 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
           T3_CLAUDE_API_FORMAT: protocol,
           ANTHROPIC_CUSTOM_HEADERS: "X-Existing: kept",
         },
+        sdkSettings: flagThinking === undefined ? {} : { alwaysThinkingEnabled: flagThinking },
       });
       assert.equal(
         options.env?.ANTHROPIC_CUSTOM_HEADERS,

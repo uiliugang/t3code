@@ -2863,7 +2863,8 @@ export function makeClaudeQueryOptions(input: {
   const disableProxyThinking =
     input.settings?.customModelsOnly &&
     environment?.[CLAUDE_BYOK_PROTOCOL_VARIABLE] === "openai" &&
-    compiledSelection.settings.alwaysThinkingEnabled === false;
+    typeof effectiveQuerySettings === "object" &&
+    effectiveQuerySettings?.alwaysThinkingEnabled === false;
   const options: ClaudeAgentSdkQueryOptions = {
     ...(input.settings?.customModelsOnly ? { settingSources: ["user"] } : {}),
     model: compiledSelection.apiModelId,
