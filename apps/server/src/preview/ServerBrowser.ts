@@ -90,6 +90,7 @@ import * as ServerConfig from "../config.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
+import { BrowserCookieReader } from "./BrowserCookieReader.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as PreviewManager from "./Manager.ts";
@@ -755,8 +756,9 @@ const make = Effect.gen(function* () {
   let hostConnectionId: string | null = null;
   let viewerResizeOrder = 0;
 
+  const profilesDir = NodePath.join(config.stateDir, "server-browser", "profiles");
   const contexts = new ServerBrowserContexts({
-    profilesDir: NodePath.join(config.stateDir, "server-browser", "profiles"),
+    profilesDir,
     idleBrowserMs: 5 * 60_000,
     idleContextMs: 5 * 60_000,
     executable: () => runPromise(previewBrowser.executable),
@@ -4067,6 +4069,54 @@ const make = Effect.gen(function* () {
       return { threadId, tabId: tab.tabId, port };
     },
     Effect.mapError((cause) => new ServerBrowserLaunchError({ cause })),
+  );
+
+  const cookieReader = yield* BrowserCookieReader;
+  const readPlaywrightCookies = Effect.fn("ServerBrowser.readPlaywrightCookies")(function* (
+    urls: ReadonlyArray<string>,
+    profileId?: string,
+  ) {
+    if (urls.length === 0) return {};
+    const effectiveProfileId = profileId ?? DEFAULT_BROWSER_PROFILE_ID;
+    if (effectiveProfileId === INCOGNITO_BROWSER_PROFILE_ID) return {};
+    const installed = yield* previewBrowser.installed;
+    if (Option.isNone(installed)) return {};
+    const encoded = encodeURIComponent(effectiveProfileId);
+    const dirName =
+      effectiveProfileId === "." || effectiveProfileId === ".."
+        ? encoded.replaceAll(".", "%2E")
+        : encoded;
+    const profileDir = NodePath.join(profilesDir, dirName);
+    const hasProfile = yield* Effect.tryPromise({
+      try: () => NodeFSP.access(profileDir).then(() => true),
+      catch: () => false,
+    }).pipe(Effect.orElseSucceed(() => false));
+    if (!hasProfile) return {};
+    return yield* Effect.tryPromise({
+      try: () =>
+        contexts.withContext(effectiveProfileId, undefined, async (context) => {
+          const result: Record<string, string> = {};
+          for (const rawUrl of urls) {
+            const parsed = URL.parse(rawUrl);
+            if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) continue;
+            const entries = await context.cookies([parsed.href]).catch(() => []);
+            const header = entries
+              .filter((entry) => entry.name.length > 0 && !/[\r\n]/.test(entry.name + entry.value))
+              .map((entry) => `${entry.name}=${entry.value}`)
+              .join("; ");
+            if (header.length > 0) result[rawUrl] = header;
+          }
+          return result;
+        }),
+      catch: () => ({}),
+    }).pipe(
+      Effect.timeoutOption("5 seconds"),
+      Effect.map((value) => Option.getOrElse(value, () => ({}))),
+      Effect.orElseSucceed(() => ({})),
+    );
+  });
+  yield* Effect.acquireRelease(cookieReader.registerFallback(readPlaywrightCookies), () =>
+    cookieReader.registerFallback(null),
   );
 
   return ServerBrowser.of({

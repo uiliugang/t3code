@@ -9,6 +9,7 @@ const updateSettings = vi.hoisted(() => vi.fn());
 
 vi.mock(import("../../hooks/useSettings"), async (original) => ({
   ...(await original()),
+  useEnvironmentSettings: (() => ({})) as never,
   useUpdateEnvironmentSettings: (() => updateSettings) as never,
 }));
 vi.mock(import("./SecretSourceInput"), async (original) => ({
@@ -46,5 +47,75 @@ describe("AddUsageLimitSourceDialog", () => {
       },
     });
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("saves browser cookie domains on an HTTP quota source", async () => {
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+    updateSettings.mockClear();
+    const onOpenChange = vi.fn();
+    await using _screen = await render(
+      <AddUsageLimitSourceDialog
+        open
+        kind="http"
+        onOpenChange={onOpenChange}
+        environmentId={EnvironmentId.make("local")}
+        environmentLabel="This Mac"
+        sources={{}}
+      />,
+    );
+
+    await userEvent.type(page.getByLabelText("Endpoint URL"), "http://uiliugang.ide:8082/v1/usage");
+    await userEvent.type(page.getByLabelText("Bearer token (optional)"), "usage-token");
+    await userEvent.type(
+      page.getByLabelText("Browser cookie domains (optional)"),
+      "console.catpaw.sankuai.com, friday.sankuai.com{Enter}",
+    );
+
+    expect(updateSettings).toHaveBeenCalledWith({
+      usageLimitSources: {
+        "http-uiliugang.ide-8082": expect.objectContaining({
+          kind: "http",
+          url: "http://uiliugang.ide:8082/v1/usage",
+          managementKey: "usage-token",
+          cookieDomains: ["console.catpaw.sankuai.com", "friday.sankuai.com"],
+        }),
+      },
+    });
+  });
+
+  it("configures an OpenAI Costs source with Admin API key and monthly budget", async () => {
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+    updateSettings.mockClear();
+    const onOpenChange = vi.fn();
+    await using _screen = await render(
+      <AddUsageLimitSourceDialog
+        open
+        kind="http"
+        onOpenChange={onOpenChange}
+        environmentId={EnvironmentId.make("local")}
+        environmentLabel="This Mac"
+        sources={{}}
+      />,
+    );
+
+    await userEvent.click(page.getByRole("combobox", { name: "Source type" }));
+    await userEvent.click(page.getByRole("option", { name: "OpenAI Costs (Codex API)" }));
+    await userEvent.type(page.getByLabelText("Admin API key"), "sk-admin-secret");
+    await userEvent.clear(page.getByLabelText("Monthly budget (USD)"));
+    await userEvent.type(page.getByLabelText("Monthly budget (USD)"), "200");
+    await userEvent.type(page.getByLabelText("Label (optional)"), "Codex API{Enter}");
+
+    expect(updateSettings).toHaveBeenCalledWith({
+      usageLimitSources: {
+        "http-api.openai.com": expect.objectContaining({
+          kind: "http",
+          format: "openaiCosts",
+          url: "https://api.openai.com/v1/organization/costs",
+          managementKey: "sk-admin-secret",
+          monthlyBudgetUsd: 200,
+          label: "Codex API",
+        }),
+      },
+    });
   });
 });

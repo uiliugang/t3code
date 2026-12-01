@@ -124,6 +124,7 @@ import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as PreviewAgentActivity from "./preview/PreviewAgentActivity.ts";
+import * as BrowserCookieReader from "./preview/BrowserCookieReader.ts";
 import * as DesktopBrowserChannel from "./preview/DesktopBrowserChannel.ts";
 import * as ServerBrowserStream from "./preview/ServerBrowserStream.ts";
 import * as PreviewBrowser from "./preview/PreviewBrowser.ts";
@@ -900,6 +901,8 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(Layer.mergeAll(NativeAppIconResolver.layer, layerProjectFaviconResolver)),
   Layer.provideMerge(layerRepositoryIdentityResolver),
   Layer.provideMerge(CodexManagedTokenBroker.layer),
+  Layer.provideMerge(BrowserCookieReader.layer),
+  Layer.provideMerge(DesktopBrowserChannel.layer),
   Layer.provideMerge(layerServerEnvironment),
   Layer.provideMerge(layerAuth),
   Layer.provideMerge(
@@ -1507,11 +1510,7 @@ const layerMakeServer = Layer.unwrap(
           Layer.provide(DaxiangMessages.layer.pipe(Layer.provide(FetchHttpClient.layer))),
         ),
       ),
-      Layer.provide(
-        ServerBrowser.layer.pipe(
-          Layer.provide(Layer.merge(DesktopBrowserChannel.layer, PreviewAgentActivity.layer)),
-        ),
-      ),
+      Layer.provide(ServerBrowser.layer.pipe(Layer.provide(PreviewAgentActivity.layer))),
       Layer.provide(PreviewBrowser.layer),
       Layer.provide(PreviewAutomationBroker.layer),
       Layer.provideMerge(layerRuntimeServices),

@@ -1,5 +1,10 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
-import type { EnvironmentId, UnifiedSettings } from "@t3tools/contracts";
+import {
+  UsageLimitSourceId,
+  type EnvironmentId,
+  type UnifiedSettings,
+  type UsageLimitSourceConfig,
+} from "@t3tools/contracts";
 import { PlusIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -35,6 +40,10 @@ export function UsageProviderSettings({
   const searchableSetting = useSearchableSetting();
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
   const [adding, setAdding] = useState<"cliproxy" | "http" | null>(null);
+  const [editing, setEditing] = useState<{
+    readonly id: UsageLimitSourceId;
+    readonly source: UsageLimitSourceConfig;
+  } | null>(null);
   const entries = Object.entries(sources);
 
   return (
@@ -60,8 +69,21 @@ export function UsageProviderSettings({
           <SettingsRow title={t("No usage sources configured.")} />
         ) : (
           entries.map(([id, source]) => {
-            const kindLabel = source.kind === "http" ? t("HTTP quota source") : CLI_PROXY_NAME;
+            const kindLabel =
+              source.kind === "http"
+                ? source.format === "openaiCosts"
+                  ? t("OpenAI Costs (Codex API)")
+                  : t("HTTP quota source")
+                : CLI_PROXY_NAME;
             const label = source.label?.trim() || source.url;
+            const extraDetail =
+              source.kind === "http" &&
+              source.format === "openaiCosts" &&
+              source.monthlyBudgetUsd !== undefined
+                ? ` · $${source.monthlyBudgetUsd}/mo`
+                : source.kind === "http" && source.cookieDomains && source.cookieDomains.length > 0
+                  ? ` · ${t("Browser cookies ({count})", { count: source.cookieDomains.length })}`
+                  : "";
             return (
               <SettingsRow
                 key={id}
@@ -69,15 +91,25 @@ export function UsageProviderSettings({
                 description={
                   <span className="break-all">
                     {source.enabled ? kindLabel : t("{name} · Disabled", { name: kindLabel })}
+                    {extraDetail}
                     {label !== source.url ? ` · ${source.url}` : ""}
                   </span>
                 }
                 control={
                   !readOnly ? (
-                    <RemoveUsageProviderButton
-                      label={label}
-                      onConfirm={() => updateSettings({ usageLimitSources: { [id]: null } })}
-                    />
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => setEditing({ id: UsageLimitSourceId.make(id), source })}
+                      >
+                        {t("Edit")}
+                      </Button>
+                      <RemoveUsageProviderButton
+                        label={label}
+                        onConfirm={() => updateSettings({ usageLimitSources: { [id]: null } })}
+                      />
+                    </div>
                   ) : null
                 }
               />
@@ -85,12 +117,17 @@ export function UsageProviderSettings({
           })
         )}
       </SettingsSection>
-      {adding && !readOnly ? (
+      {(adding || editing) && !readOnly ? (
         <AddUsageLimitSourceDialog
+          key={editing?.id ?? adding ?? "new"}
           open
-          kind={adding}
+          kind={editing?.source.kind ?? adding ?? "http"}
+          {...(editing ? { editing } : {})}
           onOpenChange={(open) => {
-            if (!open) setAdding(null);
+            if (!open) {
+              setAdding(null);
+              setEditing(null);
+            }
           }}
           environmentId={environmentId}
           environmentLabel={environmentLabel}

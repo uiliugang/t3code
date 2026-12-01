@@ -26,6 +26,12 @@ export const DesktopBrowserEvent = Schema.Union([
   /** Its `<webview>` started or stopped being on screen in a desktop window. */
   Schema.Struct({ type: Schema.Literal("shown"), ...TabKey, shown: Schema.Boolean }),
   Schema.Struct({ type: Schema.Literal("humanInput"), ...TabKey }),
+  /** Response to a `readCookies` command: formatted Cookie header per requested URL. */
+  Schema.Struct({
+    type: Schema.Literal("cookies"),
+    requestId: TrimmedNonEmptyString,
+    cookies: Schema.Record(Schema.String, Schema.String),
+  }),
 ]);
 export type DesktopBrowserEvent = typeof DesktopBrowserEvent.Type;
 
@@ -44,6 +50,14 @@ export const DesktopBrowserCommand = Schema.Union([
     type: Schema.Literal("turn"),
     threadId: TrimmedNonEmptyString,
     active: Schema.Boolean,
+  }),
+  /** Reads cookies for the listed URLs from the desktop browser's partition for `environmentId`. */
+  Schema.Struct({
+    type: Schema.Literal("readCookies"),
+    requestId: TrimmedNonEmptyString,
+    environmentId: TrimmedNonEmptyString,
+    urls: Schema.Array(TrimmedNonEmptyString),
+    profileId: Schema.optional(TrimmedNonEmptyString),
   }),
 ]);
 export type DesktopBrowserCommand = typeof DesktopBrowserCommand.Type;

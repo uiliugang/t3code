@@ -9,6 +9,7 @@ import {
   type PreviewAutomationLoadError,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -61,6 +62,12 @@ export class DesktopBrowserChannel extends Context.Service<
     ) => Effect.Effect<void>;
     /** Never fails. A failed write means a broken channel; the next backend starts with no turns. */
     readonly turn: (threadId: string, active: boolean) => Effect.Effect<void>;
+    /** Reads cookies for `urls` from the attached desktop browser partition; empty when unavailable. */
+    readonly readCookies: (input: {
+      readonly environmentId: string;
+      readonly urls: ReadonlyArray<string>;
+      readonly profileId?: string;
+    }) => Effect.Effect<Readonly<Record<string, string>>>;
   }
 >()("t3/preview/DesktopBrowserChannel") {}
 
@@ -76,6 +83,7 @@ const make = Effect.gen(function* () {
   const shownReports = yield* PubSub.unbounded<string>();
   const loadFailures = new Map<string, PreviewAutomationLoadError>();
   const inbound = new Map<string, Queue.Queue<string>>();
+  const cookieRequests = new Map<string, Deferred.Deferred<Readonly<Record<string, string>>>>();
   const writeLock = yield* Semaphore.make(1);
 
   const openPipe = Effect.fn("DesktopBrowserChannel.openPipe")(function (
@@ -127,6 +135,9 @@ const make = Effect.gen(function* () {
         return Effect.succeed(false);
       }),
       loadFailure: () => undefined,
+      readCookies: Effect.fn("DesktopBrowserChannel.readCookies")(function () {
+        return Effect.succeed({});
+      }),
     });
   }
 
@@ -170,6 +181,12 @@ const make = Effect.gen(function* () {
     Stream.runForEach((decoded) => {
       if (Option.isNone(decoded)) return Effect.void;
       const event = decoded.value;
+      if (event.type === "cookies") {
+        const pending = cookieRequests.get(event.requestId);
+        if (!pending) return Effect.void;
+        cookieRequests.delete(event.requestId);
+        return Deferred.succeed(pending, event.cookies).pipe(Effect.asVoid);
+      }
       const key = { threadId: event.threadId, tabId: event.tabId };
       const id = keyOf(key);
       switch (event.type) {
@@ -202,6 +219,10 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         writable.destroy();
         yield* Effect.forEach(attachedTabs.values(), detach, { discard: true });
+        for (const pending of cookieRequests.values()) {
+          yield* Deferred.succeed(pending, {}).pipe(Effect.ignore);
+        }
+        cookieRequests.clear();
         shownTabs.clear();
         loadFailures.clear();
       }),
@@ -338,6 +359,29 @@ const make = Effect.gen(function* () {
       return available()
         ? command({ type: "pointer", ...key, ...pointer }).pipe(Effect.ignore)
         : Effect.void;
+    }),
+    readCookies: Effect.fn("DesktopBrowserChannel.readCookies")(function* (input) {
+      if (!available() || input.urls.length === 0) return {};
+      const requestId = NodeCrypto.randomUUID();
+      const pending = yield* Deferred.make<Readonly<Record<string, string>>>();
+      cookieRequests.set(requestId, pending);
+      return yield* command({
+        type: "readCookies",
+        requestId,
+        environmentId: input.environmentId,
+        urls: input.urls,
+        ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
+      }).pipe(
+        Effect.andThen(Deferred.await(pending)),
+        Effect.timeoutOption("3 seconds"),
+        Effect.map((result) => Option.getOrElse(result, () => ({}))),
+        Effect.orElseSucceed(() => ({})),
+        Effect.ensuring(
+          Effect.sync(() => {
+            cookieRequests.delete(requestId);
+          }),
+        ),
+      );
     }),
   });
 });

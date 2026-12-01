@@ -88,6 +88,41 @@ it.effect("protects unknown desktop visibility until an explicit hidden report a
   }).pipe(Effect.provide(configLayer)),
 );
 
+it.effect("reads cookies from the desktop browser over the control pipe", () =>
+  Effect.gen(function* () {
+    const { peer, input, layer } = desktopPipes(yield* ServerConfig.ServerConfig);
+    const lines = NodeReadline.createInterface({ input: peer });
+    lines.on("line", (line) => {
+      const command = JSON.parse(line) as {
+        type: string;
+        requestId?: string;
+        urls?: Array<string>;
+      };
+      if (command.type === "readCookies" && command.requestId) {
+        input.write(
+          `${JSON.stringify({
+            type: "cookies",
+            requestId: command.requestId,
+            cookies: {
+              "https://console.catpaw.sankuai.com/": "ssoid=catpaw",
+            },
+          })}\n`,
+        );
+      }
+    });
+    yield* Effect.gen(function* () {
+      const channel = yield* DesktopBrowserChannel.DesktopBrowserChannel;
+      const cookies = yield* channel.readCookies({
+        environmentId: "env-local",
+        urls: ["https://console.catpaw.sankuai.com/"],
+      });
+      expect(cookies).toEqual({
+        "https://console.catpaw.sankuai.com/": "ssoid=catpaw",
+      });
+    }).pipe(Effect.ensuring(Effect.sync(() => lines.close())), Effect.provide(layer));
+  }).pipe(Effect.provide(configLayer)),
+);
+
 it.live.each([
   "tab detaches",
   "control write fails",
