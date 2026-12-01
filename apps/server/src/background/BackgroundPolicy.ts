@@ -128,20 +128,35 @@ function hasThermalPressure(hostPower: HostPowerSnapshot): boolean {
 function isHostConstrained(
   hostPower: HostPowerSnapshot,
   settings: ResolvedBackgroundActivitySettings,
+  options?: { readonly hasRemoteForegroundClient?: boolean },
 ): boolean {
   // Only headless/unconfigured hosts with no telemetry source fail open when stale.
   // Once a real power telemetry source has reported locked/suspended/thermal/low-power state,
   // staleness must fail closed so background polling does not resume during lock/sleep stalls.
   if (hostPower.stale && hostPower.source === "unknown") return false;
+  const ignoreHostLock = options?.hasRemoteForegroundClient === true;
   if (
     hostPower.suspended ||
-    (settings.pauseWhenHostLocked && hostPower.locked === "true") ||
+    (!ignoreHostLock && settings.pauseWhenHostLocked && hostPower.locked === "true") ||
     hasThermalPressure(hostPower)
   ) {
     return true;
   }
   if (settings.pauseWhenHostLowPower && hostPower.lowPowerMode === "true") return true;
   return settings.pauseWhenOnBattery && hostPower.onBattery === "true";
+}
+
+function hasActiveRemoteForegroundLease(
+  leases: ReadonlyArray<ClientActivityLease>,
+  now: DateTime.Utc,
+  settings: ResolvedBackgroundActivitySettings,
+): boolean {
+  return leases.some(
+    (lease) =>
+      lease.clientKind === "mobile" &&
+      isForegroundLease(lease, now) &&
+      !isClientConstrained(lease, settings),
+  );
 }
 
 function isHostIdleConstrained(
@@ -199,6 +214,12 @@ function computeSnapshot(input: {
     }
   }
 
+  const hasRemoteForegroundClient = hasActiveRemoteForegroundLease(
+    activeLeases,
+    input.now,
+    input.settings,
+  );
+
   return {
     hostPower: input.hostPower,
     leases: activeLeases,
@@ -206,7 +227,7 @@ function computeSnapshot(input: {
     activeScopeKeys: [...activeScopeKeys].toSorted(),
     shouldRunOpportunisticWork:
       foregroundLeases.some((lease) => !isClientConstrained(lease, input.settings)) &&
-      !isHostConstrained(input.hostPower, input.settings),
+      !isHostConstrained(input.hostPower, input.settings, { hasRemoteForegroundClient }),
     updatedAt: input.updatedAt,
   };
 }
@@ -273,7 +294,12 @@ export const make = Effect.fn("background.policy.make")(function* () {
     "BackgroundPolicy.shouldRunScopeWork",
   )(function* (scope) {
     const [current, settings] = yield* Effect.all([snapshot, backgroundActivitySettings]);
-    if (isHostConstrained(current.hostPower, settings)) {
+    const hasRemoteForegroundClient = hasActiveRemoteForegroundLease(
+      current.leases,
+      current.updatedAt,
+      settings,
+    );
+    if (isHostConstrained(current.hostPower, settings, { hasRemoteForegroundClient })) {
       return false;
     }
     return current.leases.some((lease) =>
@@ -282,14 +308,20 @@ export const make = Effect.fn("background.policy.make")(function* () {
   });
 
   const shouldRunHostWork = Effect.all([snapshot, backgroundActivitySettings]).pipe(
-    Effect.map(
-      ([current, settings]) =>
-        !isHostConstrained(current.hostPower, settings) &&
+    Effect.map(([current, settings]) => {
+      const hasRemoteForegroundClient = hasActiveRemoteForegroundLease(
+        current.leases,
+        current.updatedAt,
+        settings,
+      );
+      return (
+        !isHostConstrained(current.hostPower, settings, { hasRemoteForegroundClient }) &&
         !(
           current.activeForegroundLeaseCount === 0 &&
           isHostIdleConstrained(current.hostPower, settings)
-        ),
-    ),
+        )
+      );
+    }),
   );
 
   const shouldRunOpportunisticWork = Effect.map(

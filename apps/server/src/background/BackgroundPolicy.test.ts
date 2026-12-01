@@ -316,4 +316,32 @@ describe("BackgroundPolicy", () => {
       ),
     ),
   );
+
+  it.effect(
+    "keeps mobile foreground clients working remotely even when the host screen is locked or stale",
+    () =>
+      Effect.gen(function* () {
+        const policy = yield* BackgroundPolicy.BackgroundPolicy;
+        assert.equal(yield* policy.shouldRunHostWork, false);
+        assert.equal(yield* policy.shouldRunOpportunisticWork, false);
+
+        yield* policy.reportClientActivity(
+          AuthSessionId.make("session-mobile"),
+          RpcClientId.make(2),
+          makeReport({ clientId: "mobile-1", clientKind: "mobile" }),
+        );
+        assert.equal(yield* policy.shouldRunHostWork, true);
+        assert.equal(yield* policy.shouldRunOpportunisticWork, true);
+        assert.equal(yield* policy.shouldRunScopeWork({ type: "vcs-status", cwd: "/repo" }), true);
+      }).pipe(
+        Effect.provide(
+          layerFor({
+            ...nominalHostPower,
+            source: "electron-main",
+            locked: "true",
+            stale: true,
+          }),
+        ),
+      ),
+  );
 });

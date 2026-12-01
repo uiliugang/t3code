@@ -12,6 +12,7 @@ import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
@@ -264,4 +265,34 @@ it.effect(
         ),
       );
     }).pipe(Effect.provide(testConfig.pipe(Layer.provideMerge(NodeServices.layer)))),
+);
+
+it.effect("gates scheduled compaction on BackgroundPolicy host constraints", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(startupTime);
+    let allowHostWork = false;
+    let compactCalls = 0;
+    const hostPolicy = {
+      shouldRunHostWork: Effect.sync(() => allowHostWork),
+    } as unknown as BackgroundPolicy.BackgroundPolicy["Service"];
+    const compact = () =>
+      Effect.sync(() => {
+        compactCalls += 1;
+        return emptyCompaction;
+      });
+    yield* Effect.gen(function* () {
+      yield* TestClock.adjust(2 * minute);
+      assert.equal(compactCalls, 0);
+
+      allowHostWork = true;
+      yield* TestClock.adjust(6 * 60 * minute);
+      assert.equal(compactCalls, 1);
+    }).pipe(
+      Effect.provide(
+        compactionLayer(compact).pipe(
+          Layer.provide(Layer.succeed(BackgroundPolicy.BackgroundPolicy, hostPolicy)),
+        ),
+      ),
+    );
+  }).pipe(Effect.provide(testConfig.pipe(Layer.provideMerge(NodeServices.layer)))),
 );

@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts";
+import { OrchestrationV2TurnItemJson, type ThreadId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -14,6 +14,7 @@ import {
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { COLD_TURN_ITEM_TRIGGER_BYTES, compactTurnItemForColdStorage } from "./WireProjection.ts";
 
 export class ProjectionMaintenanceError extends Schema.TaggedError<
   ProjectionMaintenanceError,
@@ -33,6 +34,7 @@ export interface ProjectionMaintenanceV2Shape {
       readonly deletedEventCount: number;
       readonly deletedReceiptCount: number;
       readonly purgedRowCount: number;
+      readonly compactedTurnItemCount?: number;
       readonly reclaimableBytes: number;
     },
     ProjectionMaintenanceError
@@ -52,15 +54,42 @@ export class ProjectionMaintenanceV2 extends Context.Service<
 >()("t3/orchestration-v2/ProjectionMaintenance/ProjectionMaintenanceV2") {}
 
 // Reconnect replay and command-id retries read this tail; older cursors resync from a snapshot.
-const RETAINED_EVENT_HISTORY = Duration.days(1);
+export const RETAINED_EVENT_HISTORY = Duration.days(1);
+// Under sustained heavy write volume, prune earlier once the mark has aged past 2 hours so a single
+// busy day cannot pile up hundreds of megabytes of obsolete event snapshots before 24h elapses.
+export const PRESSURE_RETAINED_EVENT_HISTORY = Duration.hours(2);
+export const EVENT_LOG_PRESSURE_BYTES = 128 * 1024 * 1024;
+const EVENT_LOG_PRESSURE_MIN_ROWS = 2_000;
+export const COLD_THREAD_MIN_AGE = Duration.days(7);
+export const COLD_ARCHIVED_THREAD_MIN_AGE = Duration.days(1);
+export const COLD_TURN_ITEM_MIN_BYTES = COLD_TURN_ITEM_TRIGGER_BYTES;
 // Small pages bound work on the reader worker and synchronous fallback.
 const PAGE_SIZE = 50;
 const REFERENCE_SCAN_WINDOW = 1000;
 // Bounds how long one purge statement holds the writer: on a real database a 500-row batch of
 // turn items took about 400 ms, index and count-trigger work included.
 const PURGE_BATCH_SIZE = 50;
+const COLD_COMPACT_BATCH_SIZE = 25;
 // Titles default to the first message, so a tombstone cannot keep the real one.
 export const DELETED_THREAD_TITLE = "Deleted thread";
+
+const decodeTurnItemJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(OrchestrationV2TurnItemJson),
+);
+const encodeTurnItemJson = Schema.encodeEffect(Schema.fromJsonString(OrchestrationV2TurnItemJson));
+
+export function isEventLogMarkDue(input: {
+  readonly markAgeMs: number;
+  readonly markedPayloadBytes: number;
+}): boolean {
+  if (input.markAgeMs >= Duration.toMillis(RETAINED_EVENT_HISTORY)) {
+    return true;
+  }
+  return (
+    input.markAgeMs >= Duration.toMillis(PRESSURE_RETAINED_EVENT_HISTORY) &&
+    input.markedPayloadBytes >= EVENT_LOG_PRESSURE_BYTES
+  );
+}
 
 // Every thread_id table that holds conversation text. The thread row stays as the tombstone, and
 // the metadata that storage cleanup and usage history still read (checkpoints, provider sessions,
@@ -136,19 +165,32 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       betweenPages: Effect.Effect<void>,
     ) {
       const referenced = yield* readPromptReferences(throughSequence, head, betweenPages);
-      // Stream heads at or below the boundary are kept, so the anchors they borrow must stay too.
-      const keptHeadReferences = yield* sql<{ readonly prompt_sequence: number }>`
-        SELECT json_extract(event.payload_json, '$.promptSequence') AS prompt_sequence
+      // Precompute stream heads once to avoid a correlated MAX(sequence) subquery per row.
+      // Because sequences increase monotonically, any stream whose head advances concurrently
+      // during this pass already had a newer head (or stays conservatively kept until the next pass).
+      const streamHeadRows = yield* sql<{
+        readonly sequence: number;
+        readonly prompt_sequence: number | null;
+      }>`
+        SELECT
+          heads.sequence AS sequence,
+          CASE
+            WHEN heads.sequence <= ${throughSequence}
+              AND event.event_type IN ('subagent.updated', 'turn-item.updated')
+              AND json_type(event.payload_json, '$.promptSequence') = 'integer'
+            THEN json_extract(event.payload_json, '$.promptSequence')
+          END AS prompt_sequence
         FROM (
           SELECT MAX(sequence) AS sequence FROM orchestration_events
           GROUP BY aggregate_kind, stream_id
         ) AS heads
         JOIN orchestration_events AS event ON event.sequence = heads.sequence
-        WHERE heads.sequence <= ${throughSequence}
-          AND event.event_type IN ('subagent.updated', 'turn-item.updated')
-          AND json_type(event.payload_json, '$.promptSequence') = 'integer'
       `.pipe(NodeSqliteClient.readOnly);
-      for (const row of keptHeadReferences) referenced.add(row.prompt_sequence);
+      const streamHeads = new Set<number>();
+      for (const row of streamHeadRows) {
+        streamHeads.add(row.sequence);
+        if (row.prompt_sequence !== null) referenced.add(row.prompt_sequence);
+      }
       yield* betweenPages;
       let referencesThrough = head;
       let deleted = 0;
@@ -164,12 +206,6 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               -- Codex usage history reads the selection a run attempt started with.
               WHEN event.event_type = 'run.updated'
                 AND json_extract(event.payload_json, '$.status') = 'running' THEN 0
-              -- The newest row keeps each stream's high water, stream_version, and snapshot sequence.
-              WHEN event.sequence = (
-                SELECT MAX(newer.sequence) FROM orchestration_events AS newer
-                WHERE newer.aggregate_kind = event.aggregate_kind
-                  AND newer.stream_id = event.stream_id
-              ) THEN 0
               ELSE 1
             END AS prunable
           FROM orchestration_events AS event
@@ -178,7 +214,9 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           ORDER BY event.sequence ASC
           LIMIT ${PAGE_SIZE}
         `.pipe(NodeSqliteClient.readOnly);
-        const candidates = rows.filter((row) => row.prunable === 1).map((row) => row.sequence);
+        const candidates = rows
+          .filter((row) => row.prunable === 1 && !streamHeads.has(row.sequence))
+          .map((row) => row.sequence);
         // Never hold a transaction or the reader lock across a yield or a rest.
         yield* Effect.yieldNow;
         if (candidates.length > 0) {
@@ -521,6 +559,106 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         ),
       );
 
+    // Compacts oversized tool/command/checkpoint turn items on cold, idle threads without touching
+    // recent active threads or conversation messages.
+    const compactColdTurnItems = Effect.fnUntraced(function* (
+      now: DateTime.Utc,
+      betweenPages: Effect.Effect<void>,
+    ) {
+      const nowMs = DateTime.toEpochMillis(now);
+      const coldCutoff = DateTime.formatIso(
+        DateTime.makeUnsafe(nowMs - Duration.toMillis(COLD_THREAD_MIN_AGE)),
+      );
+      const archivedCutoff = DateTime.formatIso(
+        DateTime.makeUnsafe(nowMs - Duration.toMillis(COLD_ARCHIVED_THREAD_MIN_AGE)),
+      );
+      let compacted = 0;
+      let cursor = 0;
+      for (;;) {
+        const rows = yield* sql<{
+          readonly row_id: number;
+          readonly turn_item_id: string;
+          readonly updated_at: string;
+          readonly payload_json: string;
+        }>`
+          SELECT
+            ti.rowid AS row_id,
+            ti.turn_item_id,
+            ti.updated_at,
+            ti.payload_json
+          FROM orchestration_v2_projection_turn_items AS ti
+          JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = ti.thread_id
+          WHERE ti.rowid > ${cursor}
+            AND ti.type IN ('command_execution', 'dynamic_tool', 'checkpoint', 'file_change', 'subagent', 'reasoning')
+            AND octet_length(ti.payload_json) > ${COLD_TURN_ITEM_MIN_BYTES}
+            AND thread.deleted_at IS NULL
+            AND (
+              (thread.archived_at IS NOT NULL AND thread.updated_at <= ${archivedCutoff})
+              OR thread.updated_at <= ${coldCutoff}
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runs AS run
+              WHERE run.thread_id = thread.thread_id
+                AND run.status IN ('preparing', 'starting', 'running', 'waiting')
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_context_transfers AS transfer
+              WHERE transfer.source_thread_id = thread.thread_id
+                AND transfer.type = 'merge_back'
+                AND transfer.status = 'pending'
+            )
+          ORDER BY ti.rowid ASC
+          LIMIT ${COLD_COMPACT_BATCH_SIZE}
+        `.pipe(NodeSqliteClient.readOnly);
+        if (rows.length === 0) break;
+        const updates: Array<{
+          readonly turnItemId: string;
+          readonly updatedAt: string;
+          readonly payloadJson: string;
+        }> = [];
+        for (const row of rows) {
+          const decoded = yield* decodeTurnItemJson(row.payload_json).pipe(Effect.option);
+          if (decoded._tag === "None") continue;
+          const next = compactTurnItemForColdStorage(decoded.value);
+          if (next === decoded.value) continue;
+          const nextJson = yield* encodeTurnItemJson(next).pipe(Effect.option);
+          if (nextJson._tag === "None") continue;
+          if (
+            Buffer.byteLength(nextJson.value, "utf8") >= Buffer.byteLength(row.payload_json, "utf8")
+          ) {
+            continue;
+          }
+          updates.push({
+            turnItemId: row.turn_item_id,
+            updatedAt: row.updated_at,
+            payloadJson: nextJson.value,
+          });
+        }
+        yield* Effect.yieldNow;
+        if (updates.length > 0) {
+          yield* sql.withTransaction(
+            Effect.forEach(
+              updates,
+              (update) =>
+                sql`
+                  UPDATE orchestration_v2_projection_turn_items
+                  SET payload_json = ${update.payloadJson}
+                  WHERE turn_item_id = ${update.turnItemId}
+                    AND updated_at = ${update.updatedAt}
+                `,
+              { discard: true },
+            ),
+          );
+          compacted += updates.length;
+          yield* Effect.yieldNow;
+        }
+        yield* betweenPages;
+        if (rows.length < COLD_COMPACT_BATCH_SIZE) break;
+        cursor = rows.at(-1)?.row_id ?? cursor;
+      }
+      return compacted;
+    });
+
     // A pass prunes through the mark the previous pass left once that mark is a day old, so
     // at least RETAINED_EVENT_HISTORY of events always remains. Receipts stay for idempotency.
     const pruneEventStore = Effect.fn("ProjectionMaintenance.pruneEventStore")(
@@ -546,10 +684,27 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         const head = bounds[0]?.sequence ?? 0;
 
         let deletedEventCount = 0;
-        const markIsDue =
-          mark !== undefined &&
-          DateTime.toEpochMillis(now) - Date.parse(mark.updated_at) >=
-            Duration.toMillis(RETAINED_EVENT_HISTORY);
+        let markIsDue = false;
+        if (mark !== undefined) {
+          const markAgeMs = DateTime.toEpochMillis(now) - Date.parse(mark.updated_at);
+          if (markAgeMs >= Duration.toMillis(RETAINED_EVENT_HISTORY)) {
+            markIsDue = true;
+          } else if (
+            markAgeMs >= Duration.toMillis(PRESSURE_RETAINED_EVENT_HISTORY) &&
+            mark.last_sequence - prunedThrough >= EVENT_LOG_PRESSURE_MIN_ROWS
+          ) {
+            const volume = yield* sql<{ readonly payload_bytes: number }>`
+              SELECT COALESCE(SUM(octet_length(payload_json)), 0) AS payload_bytes
+              FROM orchestration_events
+              WHERE sequence > ${prunedThrough}
+                AND sequence <= ${mark.last_sequence}
+            `.pipe(NodeSqliteClient.readOnly);
+            markIsDue = isEventLogMarkDue({
+              markAgeMs,
+              markedPayloadBytes: volume[0]?.payload_bytes ?? 0,
+            });
+          }
+        }
         if (mark !== undefined && markIsDue) {
           const throughSequence = Math.max(Math.min(mark.last_sequence, projected), prunedThrough);
           if (throughSequence > prunedThrough) {
@@ -571,6 +726,8 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         );
         deletedEventCount += legacy.deletedEventCount;
 
+        const compactedTurnItemCount = yield* compactColdTurnItems(now, betweenPages);
+
         const freelistRows = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
         const pageSizeRows = yield* sql<{ readonly page_size: number }>`PRAGMA page_size`;
         const reclaimableBytes =
@@ -580,6 +737,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           deletedEventCount,
           deletedReceiptCount: legacy.deletedReceiptCount,
           purgedRowCount,
+          compactedTurnItemCount,
           reclaimableBytes,
         };
       },

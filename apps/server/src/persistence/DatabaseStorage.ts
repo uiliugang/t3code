@@ -13,6 +13,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import { resolveHostCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
@@ -22,6 +23,8 @@ import { forkParked } from "../serverActivation.ts";
 // Bound each reclaim pass to one minute of churn.
 const RECLAIM_PAGES_PER_PASS = 1024;
 const COMPACTION_INTERVAL = Duration.hours(6);
+export const RECLAIM_ACTIVE_INTERVAL = Duration.minutes(1);
+export const RECLAIM_IDLE_INTERVAL = Duration.minutes(10);
 
 export class DatabaseStorage extends Context.Service<
   DatabaseStorage,
@@ -117,6 +120,12 @@ const make = Effect.gen(function* () {
     Effect.catch((cause) => Effect.logWarning("Database storage inspection failed", { cause })),
   );
 
+  const backgroundPolicy = yield* Effect.serviceOption(BackgroundPolicy.BackgroundPolicy);
+  const canRunHostMaintenance = Option.isNone(backgroundPolicy)
+    ? Effect.succeed(true)
+    : backgroundPolicy.value.shouldRunHostWork;
+  let lastReclaimedPages = 0;
+
   const reclaim = Effect.suspend(() => {
     let page = 0;
     return Effect.gen(function* () {
@@ -128,6 +137,7 @@ const make = Effect.gen(function* () {
         yield* sql`PRAGMA incremental_vacuum(1)`;
         yield* Effect.yieldNow;
       }
+      lastReclaimedPages = page;
     }).pipe(
       Effect.ensuring(Effect.suspend(() => Effect.annotateCurrentSpan("db.reclaimed_pages", page))),
       Effect.catch((cause) => Effect.logWarning("Database space reclamation failed", { cause })),
@@ -156,9 +166,11 @@ const make = Effect.gen(function* () {
     if (
       result.deletedEventCount > 0 ||
       result.deletedReceiptCount > 0 ||
-      result.purgedRowCount > 0
+      result.purgedRowCount > 0 ||
+      (result.compactedTurnItemCount ?? 0) > 0
     ) {
       yield* Effect.logInfo("Compacted orchestration history", result);
+      yield* reclaim;
     }
   }).pipe(
     Effect.catch((cause) =>
@@ -177,21 +189,31 @@ const make = Effect.gen(function* () {
     Math.min(intervalMs, Math.max(Duration.toMillis(Duration.minutes(1)), untilDueMs)),
   );
 
+  const gatedCompact = canRunHostMaintenance.pipe(
+    Effect.flatMap((allowed) =>
+      allowed ? compact.pipe(Effect.andThen(publishStatus)) : Effect.void,
+    ),
+  );
   yield* forkParked(
     Effect.sleep(firstCompactionDelay).pipe(
-      Effect.andThen(
-        compact.pipe(
-          Effect.andThen(publishStatus),
-          Effect.repeat(Schedule.spaced(COMPACTION_INTERVAL)),
-        ),
-      ),
+      Effect.andThen(gatedCompact.pipe(Effect.repeat(Schedule.spaced(COMPACTION_INTERVAL)))),
     ),
   );
   yield* forkParked(
     publishStatus.pipe(
-      Effect.andThen(Effect.sleep("1 minute")),
+      Effect.andThen(Effect.sleep(RECLAIM_ACTIVE_INTERVAL)),
       Effect.andThen(
-        reclaim.pipe(Effect.andThen(publishStatus), Effect.repeat(Schedule.spaced("1 minute"))),
+        Effect.gen(function* () {
+          if (yield* canRunHostMaintenance) {
+            yield* reclaim;
+            yield* publishStatus;
+          } else {
+            lastReclaimedPages = 0;
+          }
+          yield* Effect.sleep(
+            lastReclaimedPages > 0 ? RECLAIM_ACTIVE_INTERVAL : RECLAIM_IDLE_INTERVAL,
+          );
+        }).pipe(Effect.forever),
       ),
     ),
   );
