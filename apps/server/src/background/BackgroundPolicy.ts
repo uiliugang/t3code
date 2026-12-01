@@ -135,10 +135,14 @@ function isHostConstrained(
   // Once a real power telemetry source has reported locked/suspended/thermal/low-power state,
   // staleness must fail closed so background polling does not resume during lock/sleep stalls.
   if (hostPower.stale && hostPower.source === "unknown") return false;
-  const ignoreHostLock = options?.hasRemoteForegroundClient === true;
+  const hasRemoteForegroundClient = options?.hasRemoteForegroundClient === true;
+  // A live mobile client actively exchanging RPCs proves the host is awake even if desktop
+  // telemetry went stale while locked or suspended (e.g. DarkWake / closed Electron window).
+  const suspendedConstrained =
+    hostPower.suspended && !(hasRemoteForegroundClient && hostPower.stale);
   if (
-    hostPower.suspended ||
-    (!ignoreHostLock && settings.pauseWhenHostLocked && hostPower.locked === "true") ||
+    suspendedConstrained ||
+    (!hasRemoteForegroundClient && settings.pauseWhenHostLocked && hostPower.locked === "true") ||
     hasThermalPressure(hostPower)
   ) {
     return true;
@@ -304,8 +308,16 @@ export const make = Effect.fn("background.policy.make")(function* () {
     if (isHostConstrained(current.hostPower, settings, { hasRemoteForegroundClient })) {
       return false;
     }
-    return current.leases.some((lease) =>
-      leaseMayRunScopedWork(lease, scope, current.updatedAt, settings),
+    // When the local screen is locked, only honor scopes requested by remote mobile clients so
+    // an active mobile session does not resume background polling for locked desktop-only scopes.
+    const hostLocked =
+      !(current.hostPower.stale && current.hostPower.source === "unknown") &&
+      settings.pauseWhenHostLocked &&
+      current.hostPower.locked === "true";
+    return current.leases.some(
+      (lease) =>
+        (!hostLocked || lease.clientKind === "mobile") &&
+        leaseMayRunScopedWork(lease, scope, current.updatedAt, settings),
     );
   });
 

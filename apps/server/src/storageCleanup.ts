@@ -2505,7 +2505,7 @@ const make = Effect.gen(function* () {
         }
         const bases = [...baseSet];
         if (bases.length === 0) return;
-        const mergedBranches = new Set<string>();
+        const mergedShasByBranch = new Map<string, Set<string>>();
         const fallbackBases: string[] = [];
         for (const base of bases) {
           const mergedResult = yield* git
@@ -2515,7 +2515,7 @@ const make = Effect.gen(function* () {
               args: [
                 "for-each-ref",
                 `--merged=${base}`,
-                "--format=%(refname:strip=2)",
+                "--format=%(objectname)%00%(refname:strip=2)%00",
                 "refs/heads/",
               ],
               allowNonZeroExit: true,
@@ -2529,9 +2529,16 @@ const make = Effect.gen(function* () {
             fallbackBases.push(base);
             continue;
           }
-          for (const line of mergedResult.value.stdout.split(/\r?\n/)) {
-            const name = line.trim();
-            if (name) mergedBranches.add(name);
+          // Pair each merged ref name with the exact commit SHA proven merged so a branch moved to
+          // an unmerged commit before `readBranches` can never inherit an earlier merge proof.
+          const fields = mergedResult.value.stdout.split("\0");
+          for (let index = 0; index + 1 < fields.length; index += 2) {
+            const sha = fields[index]!.trim();
+            const name = fields[index + 1]!.trim();
+            if (!sha || !name) continue;
+            const shas = mergedShasByBranch.get(name) ?? new Set<string>();
+            shas.add(sha);
+            mergedShasByBranch.set(name, shas);
           }
         }
         let changed = false;
@@ -2552,7 +2559,7 @@ const make = Effect.gen(function* () {
               ))
             )
               return keep("contains a project checkout");
-            let merged = mergedBranches.has(branch.name);
+            let merged = mergedShasByBranch.get(branch.name)?.has(branch.sha) === true;
             if (!merged) {
               for (const base of fallbackBases) {
                 const ancestor = yield* git.execute({
