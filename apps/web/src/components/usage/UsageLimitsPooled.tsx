@@ -12,6 +12,7 @@ import {
   remainingPercent,
   summarizeLimitNotice,
   type ResetCreditChoice,
+  usageWindowLabel,
 } from "@t3tools/shared/usageLimits";
 import { T, Var, useGT, useMessages } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
@@ -36,7 +37,7 @@ import {
 
 import { ensureLocalApi } from "../../localApi";
 import { usePrimarySettings } from "../../hooks/useSettings";
-import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { useUiLanguage, useUiTranslation } from "../../hooks/useUiTranslation";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -694,6 +695,7 @@ export function UsageLimitsPooled({
   readonly now: number;
 }) {
   const t = useUiTranslation();
+  const language = useUiLanguage();
   const m = useMessages();
   const [segmentPopover] = useState(() => PopoverCreateHandle<SegmentPayload>());
   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
@@ -744,7 +746,7 @@ export function UsageLimitsPooled({
                     key={window.id}
                     className="flex justify-between gap-3 text-sm text-muted-foreground"
                   >
-                    <span>{window.label}</span>
+                    <span>{usageWindowLabel(window, language)}</span>
                     <span>
                       {t("{remaining}% left", { remaining: remainingPercent(window) })}
                       {reset ? ` · ${reset}` : ""}
