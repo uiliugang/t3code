@@ -11,6 +11,7 @@ const checkout = vi.hoisted(() => ({
   projectRoot: "",
   worktreePath: null as string | null,
   branches: [] as Array<{ name: string; worktreePath: string | null; current?: boolean }>,
+  switchBranch: vi.fn(async (_branch: string, _worktreePath: string | null) => null),
 }));
 
 vi.mock("@react-navigation/native", () => ({
@@ -30,8 +31,13 @@ vi.mock("../../../components/ui/ListSection", () => ({
   ListSection: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../../../components/ui/ListChoiceRow", () => ({
-  ListChoiceRow: (props: { label: string; description: string; disabled: boolean }) => (
-    <button disabled={props.disabled}>
+  ListChoiceRow: (props: {
+    label: string;
+    description: string;
+    disabled: boolean;
+    onPress: () => void;
+  }) => (
+    <button disabled={props.disabled} onClick={props.onPress}>
       <span>{props.label}</span>
       <span>{props.description}</span>
     </button>
@@ -64,7 +70,10 @@ vi.mock("../../../state/queries", () => ({
   usePaginatedBranches: () => ({ data: null, refs: [], isPending: false }),
 }));
 vi.mock("../../../state/use-selected-thread-git-actions", () => ({
-  useSelectedThreadGitActions: () => ({ canChangeThreadBranch: true }),
+  useSelectedThreadGitActions: () => ({
+    canChangeThreadBranch: true,
+    onCheckoutSelectedThreadBranch: checkout.switchBranch,
+  }),
 }));
 vi.mock("../../../state/query", () => ({ useEnvironmentQuery: () => ({ data: null }) }));
 vi.mock("../../../state/vcs", () => ({ vcsEnvironment: { branch: () => null } }));
@@ -125,7 +134,7 @@ it("recognizes both the main checkout and a linked worktree as this thread's che
   }
 });
 
-it("recognizes the current branch when the project opens a repository subdirectory", () => {
+it("switches to another checkout when the project opens a repository subdirectory", async () => {
   checkout.projectRoot = "/repo/packages/app";
   checkout.worktreePath = null;
   checkout.branches = [
@@ -151,8 +160,10 @@ it("recognizes the current branch when the project opens a repository subdirecto
       })),
     ).toEqual([
       { name: "main", subtitle: "Checked out in this thread", disabled: false },
-      { name: "feature/linked", subtitle: "Checked out in another worktree", disabled: true },
+      { name: "feature/linked", subtitle: "Checked out in another worktree", disabled: false },
     ]);
+    await act(async () => container.querySelectorAll("button")[1]!.click());
+    expect(checkout.switchBranch).toHaveBeenCalledWith("feature/linked", "/repo-linked");
   } finally {
     act(() => root.unmount());
   }

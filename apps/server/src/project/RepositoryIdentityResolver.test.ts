@@ -210,9 +210,9 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         const mirroredIdentity = yield* resolver.resolve(cwd, { refresh: true });
         expect(mirroredIdentity).toMatchObject({
           canonicalKey: "github.com/t3tools/t3code",
-          hasLocalOrigin: true,
           issueRepository: null,
         });
+        expect(mirroredIdentity?.hasLocalOrigin).toBe(remoteName === "origin" ? true : undefined);
 
         const shorthandCwd = yield* fileSystem.makeTempDirectoryScoped({
           prefix: "t3-repository-identity-instead-of-shorthand-test-",

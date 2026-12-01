@@ -133,6 +133,7 @@ describe("thread workflows", () => {
       const state = deriveThreadQueueWorkflowState({
         thread: { id: "thread", lineage: { sideChat, readOnlyWorkspace } },
         runs: [{ id: "active", status, rootNodeId: "root" }],
+        turnItems: [],
         messages: [],
         providerThreads: [],
         providerTurns: [],

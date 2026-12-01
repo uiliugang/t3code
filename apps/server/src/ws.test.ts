@@ -1112,6 +1112,8 @@ it.effect("preserves workspace rejection details in the thread launch RPC error"
     const services = Layer.mergeAll(
       layerUnusedConfigRpcServices,
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        resolveClientWorkspaceStrategy: ({ workspaceStrategy }) =>
+          Effect.succeed(workspaceStrategy),
         checkWorktreeBase: () => Effect.void,
         launch: () =>
           Effect.fail(

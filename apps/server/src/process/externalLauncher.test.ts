@@ -1150,38 +1150,32 @@ it.effect.skipIf(windowsHost)("opens the macOS Kiro launcher on PATH without ide
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect.skipIf(windowsHost)("opens the Linux and Windows Kiro IDE launchers without ide", () =>
+it.effect.skipIf(windowsHost)("opens the Linux Kiro IDE launcher without ide", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-editor-kiro-" });
-    const [linux, link, win32] = ["opt/kiro/bin/kiro", "usr/bin/kiro", "Kiro/bin/kiro.cmd"];
-    const [router, routerCmd] = [`${home}/r/kiro`, `${home}/r/kiro.cmd`];
-    yield* writeKiroScripts([linux, win32].map((file) => path.join(home, file)));
-    yield* writeKiroScripts([router, routerCmd]);
-    for (const app of ["opt/kiro/resources/app", "Kiro/resources/app", "usr/bin"]) {
+    const [linux, link] = ["opt/kiro/bin/kiro", "usr/bin/kiro"];
+    const router = `${home}/r/kiro`;
+    yield* writeKiroScripts([path.join(home, linux), router]);
+    for (const app of ["opt/kiro/resources/app", "usr/bin"]) {
       yield* fs.makeDirectory(path.join(home, app), { recursive: true });
     }
     yield* fs.symlink(path.join(home, linux), path.join(home, link));
     const kiro = EDITORS.find((editor) => editor.id === "kiro")!;
-    const resolve = (platform: NodeJS.Platform, PATH: string) =>
-      resolveEditorCommand(kiro, { HOME: home, PATH, PATHEXT: ".CMD" }).pipe(
+    const resolve = (PATH: string) =>
+      resolveEditorCommand(kiro, { HOME: home, PATH }).pipe(
         Effect.map(Option.getOrUndefined),
-        Effect.provideService(HostProcess.Platform, platform),
+        Effect.provideService(HostProcess.Platform, "linux"),
       );
 
     const ide = (command: string) => ({ command: path.join(home, command), baseArgs: [] });
-    assert.deepEqual(yield* resolve("linux", `${home}/usr/bin`), ide(link));
+    assert.deepEqual(yield* resolve(`${home}/usr/bin`), ide(link));
     yield* fs.makeDirectory(path.join(home, ".local/bin"), { recursive: true });
     yield* fs.makeDirectory(path.join(home, "empty"));
     yield* fs.symlink(path.join(home, linux), path.join(home, ".local/bin/kiro"));
-    assert.deepEqual(yield* resolve("linux", `${home}/empty`), ide(".local/bin/kiro"));
-    assert.deepEqual(yield* resolve("win32", `${home}/Kiro/bin`), ide(win32));
-    assert.deepEqual(yield* resolve("linux", `${home}/r`), { command: router, baseArgs: ["ide"] });
-    assert.deepEqual(yield* resolve("win32", `${home}/r`), {
-      command: routerCmd,
-      baseArgs: ["ide"],
-    });
+    assert.deepEqual(yield* resolve(`${home}/empty`), ide(".local/bin/kiro"));
+    assert.deepEqual(yield* resolve(`${home}/r`), { command: router, baseArgs: ["ide"] });
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

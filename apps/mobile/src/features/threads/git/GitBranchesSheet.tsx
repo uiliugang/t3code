@@ -85,13 +85,6 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
 
   const isThisCheckout = (branch: (typeof availableBranches)[number]) =>
     branch.current || branch.worktreePath === currentWorktreePath;
-  const disabledExistingBranchNames: Array<string> = [];
-  for (const branch of availableBranches) {
-    if (branch.worktreePath !== null && !isThisCheckout(branch)) {
-      disabledExistingBranchNames.push(branch.name);
-    }
-  }
-  const disabledExistingBranches = new Set(disabledExistingBranchNames);
 
   return (
     <FitSheet
@@ -195,7 +188,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
               description={subtitle}
               selected={branch.current}
               separated={index > 0}
-              disabled={!canChangeThreadBranch || busy || disabledExistingBranches.has(branch.name)}
+              disabled={!canChangeThreadBranch || busy}
               onPress={() => {
                 void gitActions
                   .onCheckoutSelectedThreadBranch(branch.name, branch.worktreePath)

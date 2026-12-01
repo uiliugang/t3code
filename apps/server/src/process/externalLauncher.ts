@@ -96,6 +96,8 @@ const compactEnv = (input: Record<string, Option.Option<string>>): NodeJS.Proces
 const BrowserLaunchEnvConfig = Config.all({
   WSL_DISTRO_NAME: Config.String("WSL_DISTRO_NAME").pipe(Config.option),
   WSL_INTEROP: Config.String("WSL_INTEROP").pipe(Config.option),
+  SYSTEMROOT: Config.String("SYSTEMROOT").pipe(Config.option),
+  windir: Config.String("windir").pipe(Config.option),
   SSH_CONNECTION: Config.String("SSH_CONNECTION").pipe(Config.option),
   SSH_TTY: Config.String("SSH_TTY").pipe(Config.option),
   container: Config.String("container").pipe(Config.option),

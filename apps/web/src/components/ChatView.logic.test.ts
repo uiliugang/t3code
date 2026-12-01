@@ -1081,7 +1081,7 @@ describe("waitForRevertedMessage", () => {
       contextId: toKindScopedComposerContextId("image", image!.id),
       label: "red.png",
     })} and describe it`;
-    expect(result).toEqual({ error: null, prompt });
+    expect(result).toEqual({ error: null });
     expect(draft.prompt).toBe(prompt);
   });
 

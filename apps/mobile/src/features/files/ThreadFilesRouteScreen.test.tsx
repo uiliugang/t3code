@@ -30,6 +30,7 @@ vi.mock("@t3tools/client-runtime/state/filesystem", () => ({
 }));
 vi.mock("../../state/session", () => ({
   environmentSession: { sessionStateAtom: () => "session" },
+  usePreparedConnection: () => ({ _tag: "None" }),
 }));
 vi.mock("../../state/query", () => ({
   useEnvironmentQuery: (atom: unknown) =>
@@ -82,7 +83,7 @@ vi.mock("./workspaceFileAssetUrl", () => ({
         },
 }));
 vi.mock("./useFullFileText", () => ({
-  MOBILE_FULL_FILE_MAX_BYTES: 1,
+  encryptedWorkspaceText: () => null,
   useFullFileText: () => null,
 }));
 vi.mock("./useFileTreeEntries", () => ({ useFileTreeEntries: () => ({ refresh: () => {} }) }));
@@ -101,6 +102,9 @@ vi.mock("../../lib/attachmentDocument", () => ({
   noAttachmentText: null,
 }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ copyTextWithHaptic: () => {} }));
+vi.mock("../../lib/useUiTranslation", () => ({
+  useUiTranslation: () => (text: string) => text,
+}));
 vi.mock("./DelimitedFilePreview", () => ({ DelimitedFilePreview: stub }));
 vi.mock("./AudioFilePreview", () => ({ AudioFilePreview: stub }));
 vi.mock("./EpubFilePreview", () => ({ EpubFilePreview: stub }));
@@ -113,6 +117,7 @@ vi.mock("./WorkspaceFileImagePreview", () => ({ WorkspaceFileImagePreview: stub 
 vi.mock("./WorkspaceFilePreviewError", () => ({ WorkspaceFilePreviewError: stub }));
 vi.mock("./WorkspaceFileVideoPreview", () => ({ WorkspaceFileVideoPreview: stub }));
 vi.mock("./WorkspaceFileWebPreview", () => ({ WorkspaceFileWebPreview: stub }));
+vi.mock("./ZipArchiveView", () => ({ isZipFile: () => false, ZipArchiveView: stub }));
 
 import { ThreadFileScreen } from "./ThreadFilesRouteScreen";
 

@@ -423,6 +423,11 @@ it.effect("a worker launched by a thread starts with that thread's tool override
       callerThread: {
         id: ThreadId.make("thread:bot"),
         projectId: ProjectId.make("project:client-target"),
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make("thread:bot"),
+        },
         modelSelection: {
           instanceId: ProviderInstanceId.make("claudeAgent"),
           model: "claude-opus",

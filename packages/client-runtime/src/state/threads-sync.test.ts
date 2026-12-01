@@ -1091,8 +1091,9 @@ describe("EnvironmentThreads", () => {
         yield* harness.replaceSession;
         yield* TestClock.adjust("1 second");
 
-        expect(yield* Ref.get(harness.loaderCalls)).toBe(2);
+        expect(yield* Ref.get(harness.loaderCalls)).toBe(3);
         expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(1);
+        expect((yield* SubscriptionRef.get(harness.threadState)).status).toBe("deleted");
       }),
   );
 

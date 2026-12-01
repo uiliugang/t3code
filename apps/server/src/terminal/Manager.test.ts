@@ -2991,15 +2991,11 @@ it.layer(
         managedBinaryToolsDir: path.join(cacheDir, "tools"),
         env: { PATH: "/usr/bin" },
       }).pipe(
-        Effect.provide(
-          Layer.merge(
-            layerWithHostPlatform("linux"),
-            Layer.succeed(HostProcess.Architecture, "x64"),
-          ),
-        ),
+        Effect.provide(layerWithHostPlatform("linux")),
+        Effect.provideService(HostProcess.Architecture, "x64"),
       );
 
-      yield* manager.open(openInput());
+      yield* manager.open(openInput()).pipe(Effect.provideService(HostProcess.LinuxLibc, "gnu"));
 
       const spawnEnv = ptyAdapter.spawnInputs[0]?.env;
       expect(spawnEnv?.PATH).toBe(`/usr/bin:${installBin}`);

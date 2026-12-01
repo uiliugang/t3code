@@ -2394,6 +2394,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
                 for (const entry of yield* fileSystem.readDirectory(versionRoot)) {
                   if (
                     !/^(?:darwin|linux|windows)-(?:aarch64|x86_64)$/u.test(entry) &&
+                    !/^linux-(?:aarch64|x86_64)-musl$/u.test(entry) &&
                     !(input.includePackages && (entry === "npm" || entry === "python"))
                   )
                     continue;

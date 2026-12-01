@@ -1134,7 +1134,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         } else if (httpMisses >= maxHttpMisses) {
           return yield* Effect.never;
         }
-        const recheckDeletion = current.status === "deleted" && httpMisses === 0;
+        const recheckDeletion = authoritativelyDeleted && httpMisses === 0;
 
         const config = yield* Effect.option(session.initialConfig);
         yield* Ref.set(awaitingCompletion, true);

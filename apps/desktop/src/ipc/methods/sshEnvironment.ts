@@ -152,11 +152,12 @@ export const ensureSshEnvironment = DesktopIpc.makeIpcMethod({
     event,
   ) {
     const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
-    const renderer = event === undefined ? undefined : Electron.webContents.fromId(event.sender.id);
-    const document =
-      options?.claimTunnel === true && renderer !== undefined
-        ? SshOnboardingClaims.watchDocument(renderer)
+    const renderer =
+      options?.claimTunnel === true && event !== undefined
+        ? Electron.webContents.fromId(event.sender.id)
         : undefined;
+    const document =
+      renderer === undefined ? undefined : SshOnboardingClaims.watchDocument(renderer);
     const key = sshInstallKey(target);
     const sender = event?.sender;
     const reportInstallProgress = (progress: DesktopSshInstallProgress) => {
