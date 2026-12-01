@@ -859,7 +859,9 @@ class ActivityDeliveryTransitionTest : AgentNotificationsFixture() {
     AgentNotifications.displayWake(context, "home", registration, card, emptyList())
     assertEquals(2, manager.activeNotifications.size)
     assertFalse(manager.activeNotifications.any { it.tag == "t3-agent-activity" })
-    assertTrue(manager.activeNotifications.any { it.tag == "t3-agent-alert-thread:environment/thread" })
+    assertTrue(
+      manager.activeNotifications.any { it.tag == "t3-agent-alert-thread:environment/thread" }
+    )
     assertEquals(registration, AgentNotifications.wakeRegistration(context, "user", "device"))
 
     AgentNotifications.displayWake(context, "work", registration, card, emptyList())
