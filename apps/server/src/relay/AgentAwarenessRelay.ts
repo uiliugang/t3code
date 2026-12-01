@@ -686,8 +686,10 @@ export const make = Effect.gen(function* () {
         ),
         Effect.forkIn(scope),
       );
-      unconfirmedWakes.clear();
-      yield* cancelPublishRetries;
+      if (!officialRelayCompatibility) {
+        unconfirmedWakes.clear();
+        yield* cancelPublishRetries;
+      }
       yield* Effect.logWarning(
         "agent activity wake endpoint unavailable; retrying after cooldown",
         {

@@ -292,12 +292,6 @@ const makeTestRelay = Effect.fnUntraced(function* (
       const legacy =
         new URL(request.url).pathname !== "/v1/environments/relay-environment/agent-activity/wake";
       assert.sameMembers(Object.keys(payload), legacy ? ["state", "proof"] : ["proof"]);
-      if (legacy) {
-        assert.equal(
-          new URL(request.url).pathname,
-          `/v1/environments/relay-environment/threads/${THREAD_ID}/agent-activity`,
-        );
-      }
       const [header, claims] = payload.proof.split(".");
       assert.equal(
         JSON.parse(Buffer.from(header, "base64url").toString()).typ,
@@ -315,7 +309,11 @@ const makeTestRelay = Effect.fnUntraced(function* (
         ...(legacy ? ["threadId", "state"] : []),
       ]);
       if (legacy) {
-        assert.equal(decodedClaims.threadId, THREAD_ID);
+        assert.equal(
+          new URL(request.url).pathname,
+          `/v1/environments/relay-environment/threads/${decodedClaims.threadId}/agent-activity`,
+        );
+        if (payload.state !== null) assert.equal(decodedClaims.threadId, payload.state.threadId);
         assert.deepEqual(decodedClaims.state, payload.state);
         if (payload.state !== null) {
           assert.sameMembers(Object.keys(payload.state), [
@@ -1208,6 +1206,46 @@ describe("AgentAwarenessRelay", () => {
       );
       yield* relay.publishThread(THREAD_ID);
       assert.equal(publications.length, 3);
+    }),
+  );
+
+  it.effect("preserves other threads' compatibility retries across hourly wake probes", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(DateTime.makeUnsafe(NOW).epochMilliseconds);
+      let recovered = false;
+      const { relay, publications } = yield* makeTestRelay({
+        relayUrl: "https://relay.t3.codes",
+        readShell: (threadId) => Effect.succeed(shell({ id: threadId })),
+        respond: (_attempt, url) =>
+          url.endsWith("/wake")
+            ? new Response(null, { status: 404 })
+            : url.includes(`/threads/${SECOND_THREAD_ID}/`) && !recovered
+              ? new Response(null, { status: 503 })
+              : Response.json({ ok: true, deliveries: [] }),
+      });
+      yield* relay.publishThread(THREAD_ID);
+      yield* relay.publishThread(SECOND_THREAD_ID);
+      yield* TestClock.adjust("60 minutes");
+      yield* relay.drain;
+      assert.equal(publications.filter((p) => p.protocol === "wake").length, 2);
+      const failedAttempts = publications.filter(
+        (p) => p.state?.threadId === SECOND_THREAD_ID,
+      ).length;
+      assert.isAbove(failedAttempts, 0);
+
+      recovered = true;
+      yield* TestClock.adjust("2 minutes");
+      yield* relay.drain;
+      assert.equal(
+        publications.filter((p) => p.state?.threadId === SECOND_THREAD_ID).length,
+        failedAttempts + 1,
+      );
+      yield* TestClock.adjust("2 minutes");
+      yield* relay.drain;
+      assert.equal(
+        publications.filter((p) => p.state?.threadId === SECOND_THREAD_ID).length,
+        failedAttempts + 1,
+      );
     }),
   );
 
