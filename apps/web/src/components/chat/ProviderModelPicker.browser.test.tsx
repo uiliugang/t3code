@@ -397,6 +397,53 @@ it("opens on the active provider when every favorite belongs to a disabled provi
   await expect.element(page.getByRole("option", { name: /Codex model/ })).toBeVisible();
 });
 
+it("docks the settings heading under the speed footer", async () => {
+  const instanceId = ProviderInstanceId.make("codex");
+  const entries = deriveProviderInstanceEntries([
+    {
+      instanceId,
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    },
+  ]);
+  const options = new Map([
+    [instanceId, [{ slug: "original", name: "Original model", isCustom: false, capabilities: {} }]],
+  ]);
+  await using screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={instanceId}
+      model="original"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={options}
+      triggerAriaLabel="Choose model"
+      onInstanceModelChange={() => {}}
+      effortColumn={<div aria-label="Levels">Levels</div>}
+      footer={<div aria-label="Speed">Speed</div>}
+      effortHeader={<div aria-label="Heading">Heading</div>}
+    />,
+  );
+  await screen.getByRole("button", { name: "Choose model" }).click();
+  const levels = page.getByLabelText("Levels").element();
+  const speed = page.getByLabelText("Speed").element();
+  const heading = page.getByLabelText("Heading").element();
+  expect(levels.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    speed.getBoundingClientRect().top,
+  );
+  expect(speed.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    heading.getBoundingClientRect().top,
+  );
+});
+
 it.each(["en", "zh-CN"] as const)(
   "keeps the touch keyboard down while choosing a provider in %s",
   async (uiLanguage) => {
