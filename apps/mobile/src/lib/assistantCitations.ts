@@ -52,6 +52,7 @@ export function mobileResponseContext(
   itemId: TurnItemId,
   markdown: string,
 ): ResponseContextRecord | null {
+  if (!markdown.trim()) return null;
   const rendered =
     searchableMessageSegments({ role: "assistant", text: markdown, streaming: false })
       ?.join(" ")
