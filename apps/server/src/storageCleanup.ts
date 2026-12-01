@@ -141,6 +141,10 @@ const SETTLE_SCRIPT_GRACE_MS = 60_000;
 // Worktree creation can precede its thread row, including review-guide checkouts.
 const ORPHAN_WORKTREE_GRACE_MS = 60 * 60 * 1_000;
 export const PERIODIC_SWEEP_INTERVAL = Duration.minutes(30);
+// A sweep that takes this long defers the next automatic sweep for as long again,
+// capped, so a slow background sweep cannot run back to back at full load.
+const AUTOMATIC_SWEEP_COOLDOWN_TRIGGER_MS = 5_000;
+const AUTOMATIC_SWEEP_MAX_COOLDOWN_MS = 60_000;
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const REPORT_ENTRY_LIMIT = 200;
@@ -1699,6 +1703,9 @@ const make = Effect.gen(function* () {
                 const binding = bindings.get(resource.path);
                 if (!binding || resource.branch === null)
                   return "workspace branch or source is unavailable";
+                // A damaged checkout must be kept before git status turns it into a failure.
+                const pathReason = yield* worktreePathReason(resource.path);
+                if (pathReason !== null) return pathReason;
                 const changes = yield* localChangesReason(resource.path, rules);
                 if (changes !== null) return changes;
                 if (!old && !settled) {
@@ -1836,6 +1843,16 @@ const make = Effect.gen(function* () {
           entries.push(entry);
           continue;
         }
+        const workspace = thread.workspace;
+        if (workspace.resources.some((resource) => resource.ownership !== "managed")) {
+          entries.push({ ...entry, reason: "Borrowed repositories cannot be removed." });
+          continue;
+        }
+        // Every checkout already gone leaves nothing for the group removal to do.
+        const presentFlags = yield* Effect.forEach(workspace.resources, (resource) =>
+          fs.exists(resource.checkoutRoot).pipe(Effect.orElseSucceed(() => true)),
+        );
+        if (presentFlags.every((present) => !present)) continue;
         const result = yield* workspaceCleanup
           .remove({
             threadId: thread.id,
@@ -2461,6 +2478,82 @@ const make = Effect.gen(function* () {
       const effective = resolveProjectSettings(settings, projectId).settings;
       return effective.worktreeCleanup?.mode !== "off" && effective.autoDeleteMergedBranches;
     };
+    type WorkspaceReference = {
+      workspacePath: string | null;
+      commonDir: string | null;
+      branch: string | null;
+    };
+    // One sweep inspects many branches; this query is the same for all of them.
+    let cachedWorkspaceReferences: ReadonlyArray<WorkspaceReference> | undefined;
+    const loadWorkspaceReferences = Effect.fn("StorageCleanup.workspaceReferences")(function* (
+      fresh = false,
+    ) {
+      if (!fresh && cachedWorkspaceReferences !== undefined) return cachedWorkspaceReferences;
+      const references = yield* sql<WorkspaceReference>`
+          SELECT json_extract(r.value, '$.checkoutRoot') AS "workspacePath",
+            json_extract(r.value, '$.identity.commonDir') AS "commonDir",
+            json_extract(b.value, '$.launchBranch') AS branch
+          FROM orchestration_v2_projection_workspace_revisions w,
+            json_each(w.payload_json, '$.resources') r
+          LEFT JOIN json_each(w.payload_json, '$.bindings') b
+            ON json_extract(b.value, '$.resourceId') = json_extract(r.value, '$.id')
+          WHERE EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_threads t
+            WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+              AND json_extract(t.payload_json, '$.workspace.id') =
+                json_extract(w.payload_json, '$.id')
+          )
+          UNION SELECT json_extract(r.value, '$.path'),
+            json_extract(r.value, '$.source.identity.commonDir'),
+            json_extract(r.value, '$.branch')
+          FROM workspace_preparations w, json_each(w.payload_json, '$.resources') r
+          WHERE EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_threads t
+            WHERE t.thread_id = w.thread_id
+              AND t.deleted_at IS NULL AND t.archived_at IS NULL
+          )
+          UNION SELECT json_extract(r.value, '$.identity.checkoutRoot'),
+            json_extract(r.value, '$.identity.commonDir'),
+            json_extract(r.value, '$.branch')
+          FROM managed_worktree_snapshots w, json_each(w.payload_json, '$.resources') r
+          WHERE EXISTS (
+            SELECT 1 FROM json_each(w.payload_json, '$.threads') s
+            JOIN orchestration_v2_projection_threads t
+              ON t.thread_id = json_extract(s.value, '$.id')
+            WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+          )
+          UNION SELECT json_extract(r.value, '$.sourcePath'), NULL, NULL
+          FROM projection_projects p, json_each(p.workspace_config_json, '$.roots') r
+          WHERE p.deleted_at IS NULL
+        `.pipe(NodeSqliteClient.readOnly);
+      cachedWorkspaceReferences = references;
+      return references;
+    });
+    const workspaceRetention = (
+      references: ReadonlyArray<WorkspaceReference>,
+      commonKey: string,
+      branchName: string,
+      worktreePath: string | null,
+    ) => {
+      for (const reference of references) {
+        if (
+          reference.commonDir !== null &&
+          pathKey(reference.commonDir) === commonKey &&
+          reference.branch === branchName
+        )
+          return "branch is retained by a multi-repository workspace";
+      }
+      if (
+        worktreePath !== null &&
+        references.some(
+          (reference) =>
+            typeof reference.workspacePath === "string" &&
+            pathKey(reference.workspacePath) === pathKey(worktreePath),
+        )
+      )
+        return "worktree belongs to a multi-repository workspace";
+      return null;
+    };
     const readBranches = Effect.fn("StorageCleanup.readLocalBranches")(function* (
       cwd: string,
       branch?: string,
@@ -2636,56 +2729,16 @@ const make = Effect.gen(function* () {
               if (!enabled(currentSettings, project.id)) return "automatic cleanup is disabled";
               const latestProjects = yield* projectStore.listShells();
               const worktreePath = branch.worktreePath;
-              const workspaceReferences = yield* sql<{
-                workspacePath: string | null;
-                commonDir: string | null;
-                branch: string | null;
-              }>`
-                SELECT json_extract(r.value, '$.checkoutRoot') AS "workspacePath",
-                  json_extract(r.value, '$.identity.commonDir') AS "commonDir",
-                  json_extract(b.value, '$.launchBranch') AS branch
-                FROM orchestration_v2_projection_workspace_revisions w,
-                  json_each(w.payload_json, '$.resources') r
-                LEFT JOIN json_each(w.payload_json, '$.bindings') b
-                  ON json_extract(b.value, '$.resourceId') = json_extract(r.value, '$.id')
-                WHERE EXISTS (
-                  SELECT 1 FROM orchestration_v2_projection_threads t
-                  WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
-                    AND json_extract(t.payload_json, '$.workspace.id') =
-                      json_extract(w.payload_json, '$.id')
-                )
-                UNION SELECT json_extract(r.value, '$.path'),
-                  json_extract(r.value, '$.source.identity.commonDir'),
-                  json_extract(r.value, '$.branch')
-                FROM workspace_preparations w, json_each(w.payload_json, '$.resources') r
-                WHERE EXISTS (
-                  SELECT 1 FROM orchestration_v2_projection_threads t
-                  WHERE t.thread_id = w.thread_id
-                    AND t.deleted_at IS NULL AND t.archived_at IS NULL
-                )
-                UNION SELECT json_extract(r.value, '$.identity.checkoutRoot'),
-                  json_extract(r.value, '$.identity.commonDir'),
-                  json_extract(r.value, '$.branch')
-                FROM managed_worktree_snapshots w, json_each(w.payload_json, '$.resources') r
-                WHERE EXISTS (
-                  SELECT 1 FROM json_each(w.payload_json, '$.threads') s
-                  JOIN orchestration_v2_projection_threads t
-                    ON t.thread_id = json_extract(s.value, '$.id')
-                  WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
-                )
-                UNION SELECT json_extract(r.value, '$.sourcePath'), NULL, NULL
-                FROM projection_projects p, json_each(p.workspace_config_json, '$.roots') r
-                WHERE p.deleted_at IS NULL
-              `.pipe(NodeSqliteClient.readOnly);
               const commonKey = pathKey(common);
-              for (const reference of workspaceReferences) {
-                if (
-                  reference.commonDir !== null &&
-                  pathKey(reference.commonDir) === commonKey &&
-                  reference.branch === branch.name
-                )
-                  return "branch is retained by a multi-repository workspace";
-              }
+              // A cached read covers most protected branches without touching SQL again.
+              const cachedReferences = yield* loadWorkspaceReferences();
+              const cachedRetention = workspaceRetention(
+                cachedReferences,
+                commonKey,
+                branch.name,
+                worktreePath,
+              );
+              if (cachedRetention !== null) return cachedRetention;
               // Only unarchived, undeleted threads keep a branch or worktree in use.
               const paths = yield* projections.getThreadWorktreePaths({ includeArchived: true });
               const ids = new Set([
@@ -2722,7 +2775,7 @@ const make = Effect.gen(function* () {
                 const resolvedWorktreePaths = yield* worktreePaths(worktreePath);
                 const uniqueWorkspaceRoots = [
                   ...new Set(
-                    workspaceReferences.flatMap((reference) =>
+                    cachedReferences.flatMap((reference) =>
                       typeof reference.workspacePath === "string" ? [reference.workspacePath] : [],
                     ),
                   ),
@@ -2819,7 +2872,10 @@ const make = Effect.gen(function* () {
               );
               if (startSha !== null && startSha === branch.sha && activeRelated.length > 0)
                 return "branch has no commits of its own";
-              return null;
+              // Right before deletion, re-read references so a workspace created during this
+              // inspection still keeps its branch. This also refreshes the cache for later branches.
+              const freshReferences = yield* loadWorkspaceReferences(true);
+              return workspaceRetention(freshReferences, commonKey, branch.name, worktreePath);
             });
             const remove = Effect.gen(function* () {
               const blocked = yield* protection();
@@ -3326,6 +3382,8 @@ const make = Effect.gen(function* () {
   );
 
   const automaticSweepQueued = yield* Ref.make(false);
+  // A slow automatic sweep defers the next one, so background sweeps never run back to back.
+  let nextAutomaticSweepAllowedAt = 0;
   const worker = yield* makeDrainableWorker(
     ({
       completion,
@@ -3337,9 +3395,24 @@ const make = Effect.gen(function* () {
       if (merge !== undefined) {
         return synchronizeMergedBase(merge).pipe(Effect.andThen(requestSweep));
       }
-      return (completion === undefined ? Ref.set(automaticSweepQueued, false) : Effect.void).pipe(
-        Effect.andThen(sweep(completion === undefined ? "automatic" : "manual")),
-        Effect.exit,
+      const automatic = completion === undefined;
+      const run = automatic
+        ? Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis;
+            if (now < nextAutomaticSweepAllowedAt)
+              yield* Effect.sleep(Duration.millis(nextAutomaticSweepAllowedAt - now));
+            // Queued stays set through the cooldown, so triggers arriving meanwhile coalesce.
+            yield* Ref.set(automaticSweepQueued, false);
+            const startedAt = yield* Clock.currentTimeMillis;
+            const exit = yield* sweep("automatic").pipe(Effect.exit);
+            const finishedAt = yield* Clock.currentTimeMillis;
+            if (finishedAt - startedAt >= AUTOMATIC_SWEEP_COOLDOWN_TRIGGER_MS)
+              nextAutomaticSweepAllowedAt =
+                finishedAt + Math.min(AUTOMATIC_SWEEP_MAX_COOLDOWN_MS, finishedAt - startedAt);
+            return exit;
+          })
+        : sweep("manual").pipe(Effect.exit);
+      return run.pipe(
         Effect.flatMap((exit) =>
           completion === undefined
             ? exit.pipe(
