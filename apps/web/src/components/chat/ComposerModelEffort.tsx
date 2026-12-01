@@ -607,7 +607,7 @@ export function ComposerEffortHeader(props: { traits: TraitsSelectionInput | nul
 export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | null }) {
   return (
     <div
-      className="flex max-h-64 flex-col gap-2 overflow-y-auto overscroll-contain px-3.5 pt-2.5 pb-2.5 empty:hidden"
+      className="flex max-h-64 flex-col gap-2 overflow-y-auto overscroll-contain px-3.5 pt-2.5 pb-1.5 empty:hidden"
       // Capture, so Up and Down on an option row move rows instead of opening its menu.
       onKeyDownCapture={moveBetweenRows}
     >
@@ -779,7 +779,7 @@ export function ComposerPickerFooter(
   ),
 ) {
   return (
-    <div className="flex items-center justify-between gap-2 px-3.5 py-2 empty:hidden">
+    <div className="flex items-center justify-between gap-2 px-3.5 pt-1 pb-2 empty:hidden">
       {props.traits ? <SpeedControl traits={props.traits} /> : null}
       {props.runtimeMode === undefined ? null : (
         <PermissionsMenu
