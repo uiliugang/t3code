@@ -261,4 +261,59 @@ describe("BackgroundPolicy", () => {
       ),
     ),
   );
+
+  it.effect(
+    "fails closed when a real power telemetry source becomes stale while locked or suspended",
+    () =>
+      Effect.gen(function* () {
+        const lockedPolicy = yield* BackgroundPolicy.BackgroundPolicy.pipe(
+          Effect.provide(
+            layerFor({
+              ...nominalHostPower,
+              source: "electron-main",
+              locked: "true",
+              stale: true,
+            }),
+          ),
+        );
+        assert.equal(yield* lockedPolicy.shouldRunHostWork, false);
+
+        const suspendedPolicy = yield* BackgroundPolicy.BackgroundPolicy.pipe(
+          Effect.provide(
+            layerFor({
+              ...nominalHostPower,
+              source: "electron-main",
+              suspended: true,
+              stale: true,
+            }),
+          ),
+        );
+        assert.equal(yield* suspendedPolicy.shouldRunHostWork, false);
+      }),
+  );
+
+  it.effect("pauses host work after prolonged host idle unless a foreground client is active", () =>
+    Effect.gen(function* () {
+      const policy = yield* BackgroundPolicy.BackgroundPolicy;
+      assert.equal(yield* policy.shouldRunHostWork, false);
+
+      yield* policy.reportClientActivity(
+        AuthSessionId.make("session-1"),
+        RpcClientId.make(1),
+        makeReport(),
+      );
+      assert.equal(yield* policy.shouldRunHostWork, true);
+    }).pipe(
+      Effect.provide(
+        layerFor({
+          ...nominalHostPower,
+          source: "electron-main",
+          idle: "true",
+          idleSeconds: BackgroundPolicy.HOST_IDLE_PAUSE_SECONDS,
+          locked: "false",
+          stale: false,
+        }),
+      ),
+    ),
+  );
 });

@@ -44,6 +44,7 @@ export class BackgroundPolicy extends Context.Service<
 const DEFAULT_LEASE_TTL_MS = 45_000;
 const MAX_LEASE_TTL_MS = 120_000;
 export const MAX_CLIENT_ACTIVITY_LEASES_PER_RPC_CLIENT = 16;
+export const HOST_IDLE_PAUSE_SECONDS = 300;
 
 function scopeKey(scope: BackgroundScope): string {
   switch (scope.type) {
@@ -128,7 +129,10 @@ function isHostConstrained(
   hostPower: HostPowerSnapshot,
   settings: ResolvedBackgroundActivitySettings,
 ): boolean {
-  if (hostPower.stale) return false;
+  // Only headless/unconfigured hosts with no telemetry source fail open when stale.
+  // Once a real power telemetry source has reported locked/suspended/thermal/low-power state,
+  // staleness must fail closed so background polling does not resume during lock/sleep stalls.
+  if (hostPower.stale && hostPower.source === "unknown") return false;
   if (
     hostPower.suspended ||
     (settings.pauseWhenHostLocked && hostPower.locked === "true") ||
@@ -138,6 +142,20 @@ function isHostConstrained(
   }
   if (settings.pauseWhenHostLowPower && hostPower.lowPowerMode === "true") return true;
   return settings.pauseWhenOnBattery && hostPower.onBattery === "true";
+}
+
+function isHostIdleConstrained(
+  hostPower: HostPowerSnapshot,
+  settings: ResolvedBackgroundActivitySettings,
+): boolean {
+  if (!settings.pauseWhenHostLocked || hostPower.source === "unknown") {
+    return false;
+  }
+  return (
+    hostPower.idle === "true" &&
+    hostPower.idleSeconds !== null &&
+    hostPower.idleSeconds >= HOST_IDLE_PAUSE_SECONDS
+  );
 }
 
 function isClientConstrained(
@@ -263,10 +281,16 @@ export const make = Effect.fn("background.policy.make")(function* () {
     );
   });
 
-  const shouldRunHostWork = Effect.all([
-    hostPowerMonitor.snapshot,
-    backgroundActivitySettings,
-  ]).pipe(Effect.map(([hostPower, settings]) => !isHostConstrained(hostPower, settings)));
+  const shouldRunHostWork = Effect.all([snapshot, backgroundActivitySettings]).pipe(
+    Effect.map(
+      ([current, settings]) =>
+        !isHostConstrained(current.hostPower, settings) &&
+        !(
+          current.activeForegroundLeaseCount === 0 &&
+          isHostIdleConstrained(current.hostPower, settings)
+        ),
+    ),
+  );
 
   const shouldRunOpportunisticWork = Effect.map(
     snapshot,

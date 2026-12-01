@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import type * as Digest from "effect/crypto/Digest";
@@ -27,6 +28,7 @@ import {
   type TerminalSummary,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
@@ -5833,4 +5835,42 @@ it.effect("keeps saved usage data when removing a settled checkout", () =>
       expect(yield* fixture.fs.readFileString(cachePath)).toBe(savedUsage);
     }),
   ),
+);
+
+it.effect(
+  "gates periodic sweeps on BackgroundPolicy host constraints while allowing manual runNow",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        let allowHostWork = false;
+        const hostPolicy = {
+          shouldRunHostWork: Effect.sync(() => allowHostWork),
+        } as unknown as BackgroundPolicy.BackgroundPolicy["Service"];
+        const fixture = yield* cleanupFixture().pipe(
+          Effect.provideService(BackgroundPolicy.BackgroundPolicy, hostPolicy),
+        );
+        fixture.setSettings({
+          storageCleanup: { ...disabledCleanup, worktreeSettledAfterDays: 0 },
+        });
+        fixture.setThreads([
+          shell({ branch: "feature", worktreePath: fixture.worktree, settledAt: at(0) }),
+        ]);
+        expect(Duration.toMillis(StorageCleanup.PERIODIC_SWEEP_INTERVAL)).toBe(30 * 60_000);
+        yield* fixture.activate(Stream.empty);
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust("35 minutes");
+        yield* fixture.service.drain;
+        expect(yield* fixture.service.latestReport).toBeNull();
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+
+        allowHostWork = true;
+        yield* TestClock.adjust("30 minutes");
+        yield* fixture.service.drain;
+        const report = yield* fixture.service.latestReport;
+        expect(report?.trigger).toBe("automatic");
+        expect(report?.counts.removed).toBe(1);
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      }),
+    ),
 );

@@ -28,6 +28,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Hex from "effect/encoding/Hex";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -399,7 +400,7 @@ const make = Effect.gen(function* () {
       }),
     );
     const threads = options?.threads ?? (yield* readThreads());
-    const sources = [
+    const rawSources = [
       ...new Set([
         ...projectRows.flatMap((project) => [
           project.workspaceRoot,
@@ -410,15 +411,23 @@ const make = Effect.gen(function* () {
         ),
       ]),
     ];
+    const sources = [...new Set(yield* Effect.forEach(rawSources, resolveCanonical))];
     const gitSources = yield* Effect.filter(sources, hasGitDirectory, { concurrency: 8 });
-    const registrations = yield* Effect.forEach(
-      gitSources,
-      (source) => git.listWorktreePaths(source).pipe(Effect.option),
-      { concurrency: 4 },
-    );
-    const registeredPaths = new Set(
-      registrations.flatMap((entry) => Option.getOrElse(entry, () => [])),
-    );
+    const registeredPaths = new Set<string>();
+    let registrationsComplete = true;
+    for (const source of gitSources) {
+      // `git worktree list` returns every worktree of the repository, so skip sources
+      // already covered by an earlier repository scan in this same inspection pass.
+      if (registeredPaths.has(source)) continue;
+      const entry = yield* git.listWorktreePaths(source).pipe(Effect.option);
+      if (Option.isNone(entry)) {
+        registrationsComplete = false;
+        continue;
+      }
+      for (const worktreePath of entry.value) {
+        registeredPaths.add(worktreePath);
+      }
+    }
     const saved = yield* snapshots();
     const relevantSaved =
       options?.targetGroupIds === undefined
@@ -441,14 +450,68 @@ const make = Effect.gen(function* () {
     for (const [commonDir, refs] of prefetchedRefs) {
       if (refs !== undefined) commitRefsByCommonDir.set(commonDir, refs);
     }
+    const existsCache = new Map<string, boolean>();
+    const existsCached = (targetPath: string) =>
+      Effect.suspend(() => {
+        const cached = existsCache.get(targetPath);
+        if (cached !== undefined) return Effect.succeed(cached);
+        return fs.exists(targetPath).pipe(
+          Effect.tap((present) =>
+            Effect.sync(() => {
+              existsCache.set(targetPath, present);
+            }),
+          ),
+        );
+      });
+    const verifyRepositoryCache = new Map<
+      string,
+      Exit.Exit<void, WorkspaceRepositoryResolver.WorkspaceRepositoryError>
+    >();
+    const verifyRepositoryCached = (identity: WorkspaceCheckoutIdentity) =>
+      Effect.suspend(() => {
+        const key = `${identity.commonDir}\0${identity.commonDirIdentity}`;
+        const cached = verifyRepositoryCache.get(key);
+        if (cached !== undefined) return cached;
+        return resolver.verifyRepository(identity).pipe(
+          Effect.exit,
+          Effect.tap((exit) =>
+            Effect.sync(() => {
+              verifyRepositoryCache.set(key, exit);
+            }),
+          ),
+          Effect.flatten,
+        );
+      });
+    const verifyCachedCache = new Map<
+      string,
+      Exit.Exit<void, WorkspaceRepositoryResolver.WorkspaceRepositoryError>
+    >();
+    const verifyCached = (identity: WorkspaceCheckoutIdentity) =>
+      Effect.suspend(() => {
+        const key = `${identity.checkoutRoot}\0${identity.gitDir}\0${identity.gitDirIdentity}\0${identity.commonDir}\0${identity.commonDirIdentity}`;
+        const cached = verifyCachedCache.get(key);
+        if (cached !== undefined) return cached;
+        return resolver.verify(identity).pipe(
+          Effect.exit,
+          Effect.tap((exit) =>
+            Effect.sync(() => {
+              verifyCachedCache.set(key, exit);
+            }),
+          ),
+          Effect.flatten,
+        );
+      });
     return {
       registeredPaths,
-      registrationsComplete: registrations.every(Option.isSome),
+      registrationsComplete,
       projectRows,
       projectPaths,
       scopes,
       saved,
       commitRefsByCommonDir,
+      existsCached,
+      verifyRepositoryCached,
+      verifyCached,
       managedRoots: yield* roots(resolveCanonical),
     };
   });
@@ -474,7 +537,7 @@ const make = Effect.gen(function* () {
     const idle = yield* assertIdle(group).pipe(Effect.result);
     if (idle._tag === "Failure") reason = failure(idle.failure).message;
     for (const checkout of group.paths) {
-      const present = yield* fs.exists(checkout);
+      const present = yield* context.existsCached(checkout);
       const previous = saved?.resources.find(
         (resource) => resource.identity.checkoutRoot === checkout,
       );
@@ -536,7 +599,8 @@ const make = Effect.gen(function* () {
             const resource = thread.workspace?.resources.find(
               (item) => item.checkoutRoot === checkout,
             );
-            if (resource) yield* resolver.verify(previous?.restoredIdentity ?? resource.identity);
+            if (resource)
+              yield* context.verifyCached(previous?.restoredIdentity ?? resource.identity);
           }
           const status = yield* git.execute({
             operation: "ManagedWorktrees.inspect",
@@ -560,16 +624,29 @@ const make = Effect.gen(function* () {
           const ref = yield* git.execute({
             operation: "ManagedWorktrees.branch",
             cwd: checkout,
-            args: ["rev-parse", "--abbrev-ref", "HEAD"],
+            args: ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"],
           });
-          const branch = ref.stdout.trim() === "HEAD" ? null : ref.stdout.trim();
+          const refLines = ref.stdout
+            .trim()
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean);
+          let commitSha: string;
+          let rawBranch: string;
+          if (refLines.length >= 2) {
+            commitSha = refLines[0]!;
+            rawBranch = refLines[1]!;
+          } else {
+            rawBranch = refLines[0] ?? "HEAD";
+            commitSha = (yield* git.resolveCommit({ cwd: checkout, revision: "HEAD" })).commitSha;
+          }
+          const branch = rawBranch === "HEAD" ? null : rawBranch;
           resource.branch = branch;
           resource.branchSource = "git";
-          const commit = yield* git.resolveCommit({ cwd: checkout, revision: "HEAD" });
           identities.push({
             identity,
             branch,
-            commit: commit.commitSha,
+            commit: commitSha,
             ref: `refs/t3/worktree-cleanup/${group.id}/${identities.length}`,
             removed: false,
           });
@@ -603,9 +680,9 @@ const make = Effect.gen(function* () {
     if (restorable && saved) {
       const recovery = yield* Effect.forEach(saved.resources, (resource) =>
         Effect.gen(function* () {
-          yield* resolver.verifyRepository(resource.identity);
-          if (yield* fs.exists(resource.identity.checkoutRoot))
-            yield* resolver.verify(resource.restoredIdentity ?? resource.identity);
+          yield* context.verifyRepositoryCached(resource.identity);
+          if (yield* context.existsCached(resource.identity.checkoutRoot))
+            yield* context.verifyCached(resource.restoredIdentity ?? resource.identity);
           const targetRef =
             resource.branch === null ? resource.ref : `refs/heads/${resource.branch}`;
           const prefetchedRefs = context.commitRefsByCommonDir.get(resource.identity.commonDir);
