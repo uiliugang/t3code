@@ -34,6 +34,54 @@ describe("EventLoopMonitor", () => {
     assert.strictEqual(EventLoopMonitor.stallMs({ ...asleep, activeMs: 600_000 }), 599_000);
   });
 
+  it("treats low-CPU macOS sleep and App Nap as suspension, not a stall", () => {
+    // Woke from a two-minute sleep: delay and active time both jumped, but almost no CPU ran.
+    const slept: EventLoopMonitor.EventLoopReadings = {
+      ...stalled,
+      delayMaxNs: ms(120_000),
+      activeMs: 120_000,
+      usage: {
+        ...stalled.usage,
+        userCPUTime: 84_000,
+        systemCPUTime: 110_000,
+        majorPageFault: 0,
+      },
+    };
+    assert.isTrue(EventLoopMonitor.isSuspectedSystemSleep(slept, 119_000));
+    assert.isUndefined(EventLoopMonitor.stallMs(slept));
+
+    // App Nap throttled the process for thirteen seconds.
+    const appNap: EventLoopMonitor.EventLoopReadings = {
+      ...stalled,
+      delayMaxNs: ms(13_000),
+      activeMs: 13_000,
+      usage: {
+        ...stalled.usage,
+        userCPUTime: 429_000,
+        systemCPUTime: 213_000,
+        majorPageFault: 2,
+      },
+    };
+    assert.isTrue(EventLoopMonitor.isSuspectedSystemSleep(appNap, 12_000));
+    assert.isUndefined(EventLoopMonitor.stallMs(appNap));
+  });
+
+  it("still reports real high-CPU stalls that page", () => {
+    const blocked: EventLoopMonitor.EventLoopReadings = {
+      ...stalled,
+      delayMaxNs: ms(9_500),
+      activeMs: 9_500,
+      usage: {
+        ...stalled.usage,
+        userCPUTime: 4_350_000,
+        systemCPUTime: 3_359_000,
+        majorPageFault: 81,
+      },
+    };
+    assert.isFalse(EventLoopMonitor.isSuspectedSystemSleep(blocked, 8_500));
+    assert.strictEqual(EventLoopMonitor.stallMs(blocked), 8_500);
+  });
+
   it("flags server memory pressure based on RSS share of host RAM or heap ceiling", () => {
     const gib = 1024 ** 3;
     assert.isFalse(

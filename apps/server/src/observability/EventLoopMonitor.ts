@@ -130,10 +130,23 @@ const makeNodeSampler = Effect.gen(function* () {
   });
 });
 
-export const stallMs = ({ delayMaxNs, activeMs }: EventLoopReadings) => {
+/**
+ * macOS sleep and App Nap inflate both the delay and the active time, so those readings can
+ * look like multi-minute stalls. Real work over that span burns CPU, and real paging shows up
+ * in major page faults; near-zero of both means the process was suspended, not blocked.
+ */
+export const isSuspectedSystemSleep = (readings: EventLoopReadings, delayMs: number): boolean => {
+  if (delayMs < NOTICEABLE_STALL_MS) return false;
+  const cpuMs = (readings.usage.userCPUTime + readings.usage.systemCPUTime) / 1000;
+  return cpuMs / delayMs < 0.08 && readings.usage.majorPageFault < 50;
+};
+
+export const stallMs = (readings: EventLoopReadings) => {
+  const { delayMaxNs, activeMs } = readings;
   const delayMs = Math.round(delayMaxNs / 1e6) - RESOLUTION_MS;
   // libuv clocks run during macOS/Windows sleep; idle poll time distinguishes it from stalls.
   if (delayMs <= STALL_THRESHOLD_MS || activeMs < delayMs) return undefined;
+  if (isSuspectedSystemSleep(readings, delayMs)) return undefined;
   return delayMs;
 };
 
