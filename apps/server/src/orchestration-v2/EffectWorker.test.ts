@@ -849,3 +849,21 @@ it.effect.each([3, 4])(
       );
     }),
 );
+
+it("includes the underlying cause when describing a failed effect", () => {
+  const withCause = new EffectWorker.OrchestrationEffectExecutionError({
+    effectId: "effect:message",
+    effectType: "provider-turn.start",
+    cause: new Error("database is closing\nat EffectOutbox.claim"),
+  });
+  assert.equal(
+    withCause.message,
+    "Failed to execute provider-turn.start (effect:message): database is closing",
+  );
+
+  const withoutCause = new EffectWorker.OrchestrationEffectExecutionError({
+    effectId: "effect:message",
+    effectType: "provider-turn.start",
+  });
+  assert.equal(withoutCause.message, "Failed to execute provider-turn.start (effect:message).");
+});

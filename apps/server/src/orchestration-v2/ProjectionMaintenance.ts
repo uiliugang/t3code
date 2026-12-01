@@ -69,6 +69,8 @@ const REFERENCE_SCAN_WINDOW = 1000;
 // turn items took about 400 ms, index and count-trigger work included.
 const PURGE_BATCH_SIZE = 50;
 const COLD_COMPACT_BATCH_SIZE = 25;
+// Settled outbox rows only serve retries and receipts, so a week is far more than any reader needs.
+const OUTBOX_RETENTION = Duration.days(7);
 // Titles default to the first message, so a tombstone cannot keep the real one.
 export const DELETED_THREAD_TITLE = "Deleted thread";
 
@@ -751,6 +753,33 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       return compacted;
     });
 
+    // Live threads accumulate settled outbox rows with no other reader; only thread deletion pruned
+    // them before. Pending, running, and failed rows stay: each still carries work or a marker.
+    const pruneCompletedOutboxEffects = Effect.fnUntraced(function* (
+      now: DateTime.Utc,
+      betweenPages: Effect.Effect<void>,
+    ) {
+      const cutoff = DateTime.formatIso(DateTime.subtractDuration(now, OUTBOX_RETENTION));
+      let deleted = 0;
+      for (;;) {
+        const rows = yield* sql<{ readonly effect_id: string }>`
+          DELETE FROM orchestration_v2_effect_outbox
+          WHERE rowid IN (
+            SELECT rowid
+            FROM orchestration_v2_effect_outbox
+            WHERE status IN ('succeeded', 'cancelled')
+              AND COALESCE(completed_at, updated_at) <= ${cutoff}
+            LIMIT ${PURGE_BATCH_SIZE}
+          )
+          RETURNING effect_id
+        `;
+        deleted += rows.length;
+        yield* Effect.yieldNow;
+        yield* betweenPages;
+        if (rows.length < PURGE_BATCH_SIZE) return deleted;
+      }
+    });
+
     // A pass prunes through the mark the previous pass left once that mark is a day old, so
     // at least RETAINED_EVENT_HISTORY of events always remains. Receipts stay for idempotency.
     const pruneEventStore = Effect.fn("ProjectionMaintenance.pruneEventStore")(
@@ -815,7 +844,9 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
 
         // Catches threads deleted before purging existed, and any purge a crash interrupted.
         // It runs first so the legacy prune below takes the v1 events of threads it marks.
-        const purgedRowCount = yield* purgeThreads(undefined, betweenPages);
+        const purgedRowCount =
+          (yield* purgeThreads(undefined, betweenPages)) +
+          (yield* pruneCompletedOutboxEffects(now, betweenPages));
 
         const legacy = yield* pruneImportedLegacyHistory(
           head,

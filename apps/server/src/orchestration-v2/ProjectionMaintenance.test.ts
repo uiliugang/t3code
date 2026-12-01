@@ -16,6 +16,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -635,6 +636,45 @@ it.effect("a deleted thread's leftover settled request is purged", () =>
     assert.deepEqual(
       yield* sql`SELECT event_type FROM orchestration_events WHERE event_id = 'event:purge:stray'`,
       [{ event_type: "thread.deleted" }],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("the maintenance pass prunes completed outbox rows older than a week", () =>
+  Effect.gen(function* () {
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const at = (daysAgo: number) =>
+      DateTime.formatIso(DateTime.subtractDuration(now, Duration.days(daysAgo)));
+    const insert = (effectId: string, status: string, updatedAt: string, completedAt?: string) =>
+      sql`
+        INSERT INTO orchestration_v2_effect_outbox (
+          effect_id, command_id, thread_id, effect_type, payload_json, status,
+          available_at, created_at, updated_at, completed_at
+        ) VALUES (
+          ${effectId}, ${`command:${effectId}`}, 'thread:outbox-retention', 'terminal.cleanup',
+          '{"type":"terminal.cleanup"}', ${status}, ${updatedAt}, ${updatedAt}, ${updatedAt},
+          ${completedAt ?? null}
+        )
+      `;
+
+    yield* insert("effect:old-succeeded", "succeeded", at(8), at(8));
+    yield* insert("effect:old-cancelled", "cancelled", at(8), at(8));
+    // No completed_at: the fallback to updated_at still makes it overdue.
+    yield* insert("effect:old-succeeded-no-completion", "succeeded", at(8));
+    yield* insert("effect:recent-succeeded", "succeeded", at(1), at(1));
+    yield* insert("effect:old-pending", "pending", at(8));
+    yield* insert("effect:old-running", "running", at(8));
+    yield* insert("effect:old-failed", "failed", at(8));
+
+    const summary = yield* maintenance.pruneEventStore();
+    assert.equal(summary.purgedRowCount, 3);
+    assert.deepEqual(
+      (yield* sql<{ readonly effect_id: string }>`
+        SELECT effect_id FROM orchestration_v2_effect_outbox ORDER BY effect_id
+      `).map((row) => row.effect_id),
+      ["effect:old-failed", "effect:old-pending", "effect:old-running", "effect:recent-succeeded"],
     );
   }).pipe(Effect.provide(layerTest)),
 );

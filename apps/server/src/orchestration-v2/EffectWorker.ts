@@ -36,6 +36,31 @@ import { continueRestartedRun } from "./RestartContinuation.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
+const CAUSE_SUMMARY_MAX_LENGTH = 200;
+
+/**
+ * The outbox stores `last_error` verbatim, so the message carries a single line naming the
+ * underlying failure instead of only the effect that failed. Never throws.
+ */
+function causeSummary(cause: unknown): string | undefined {
+  const message =
+    cause instanceof Error
+      ? cause.message
+      : typeof cause === "object" && cause !== null
+        ? typeof (cause as { readonly message?: unknown }).message === "string"
+          ? (cause as { readonly message: string }).message
+          : typeof (cause as { readonly _tag?: unknown })._tag === "string"
+            ? (cause as { readonly _tag: string })._tag
+            : undefined
+        : undefined;
+  if (message === undefined) return undefined;
+  const firstLine = message.split(/\r?\n/, 1)[0]?.replace(/\s+/g, " ").trim();
+  if (firstLine === undefined || firstLine.length === 0) return undefined;
+  return firstLine.length > CAUSE_SUMMARY_MAX_LENGTH
+    ? firstLine.slice(0, CAUSE_SUMMARY_MAX_LENGTH)
+    : firstLine;
+}
+
 export class OrchestrationEffectExecutionError extends Schema.TaggedError<
   OrchestrationEffectExecutionError,
   { readonly brand: unique symbol }
@@ -45,7 +70,10 @@ export class OrchestrationEffectExecutionError extends Schema.TaggedError<
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
-    return `Failed to execute ${this.effectType} (${this.effectId}).`;
+    const summary = causeSummary(this.cause);
+    return summary === undefined
+      ? `Failed to execute ${this.effectType} (${this.effectId}).`
+      : `Failed to execute ${this.effectType} (${this.effectId}): ${summary}`;
   }
 }
 

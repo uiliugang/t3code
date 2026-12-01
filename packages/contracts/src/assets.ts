@@ -231,6 +231,31 @@ export class AssetWorkspaceContextNotFoundError extends Schema.TaggedError<
   }
 }
 
+const CAUSE_SUMMARY_MAX_LENGTH = 160;
+
+/**
+ * A single line that names the underlying failure, so a trace line says which resource failed and
+ * why instead of only that resolution failed. Never throws: a malformed cause just yields nothing.
+ */
+function causeSummary(cause: unknown): string | undefined {
+  const message =
+    cause instanceof Error
+      ? cause.message
+      : typeof cause === "object" && cause !== null
+        ? typeof (cause as { readonly message?: unknown }).message === "string"
+          ? (cause as { readonly message: string }).message
+          : typeof (cause as { readonly _tag?: unknown })._tag === "string"
+            ? (cause as { readonly _tag: string })._tag
+            : undefined
+        : undefined;
+  if (message === undefined) return undefined;
+  const firstLine = message.split(/\r?\n/, 1)[0]?.replace(/\s+/g, " ").trim();
+  if (firstLine === undefined || firstLine.length === 0) return undefined;
+  return firstLine.length > CAUSE_SUMMARY_MAX_LENGTH
+    ? firstLine.slice(0, CAUSE_SUMMARY_MAX_LENGTH)
+    : firstLine;
+}
+
 export class AssetWorkspaceContextResolutionError extends Schema.TaggedError<
   AssetWorkspaceContextResolutionError,
   { readonly brand: unique symbol }
@@ -239,7 +264,10 @@ export class AssetWorkspaceContextResolutionError extends Schema.TaggedError<
   cause: Schema.Defect(),
 }) {
   override get message(): string {
-    return "Failed to resolve workspace context.";
+    const summary = causeSummary(this.cause);
+    return summary === undefined
+      ? `Failed to resolve workspace context (${this.resource._tag}).`
+      : `Failed to resolve workspace context (${this.resource._tag}): ${summary}`;
   }
 }
 
