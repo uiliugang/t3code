@@ -13,12 +13,11 @@ it("runs a driver for every host the server and clients read, in their order", (
   );
 });
 
-it("recognizes GitHub, GitLab, Meituan Code and the TanStack Source beta", () => {
+it("recognizes GitHub, GitLab, and Meituan Code", () => {
   expect(sourceControlDefinitions.definitions.map((definition) => definition.kind)).toEqual([
     "github",
     "gitlab",
     "meituan",
-    "tanstack-source",
   ]);
   expect(
     sourceControlDefinitions.recognizeRemote("git@git.sankuai.com:project/repo.git")?.kind,

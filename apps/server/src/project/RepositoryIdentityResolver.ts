@@ -431,11 +431,7 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
   const [remoteResult, configResult] = yield* Effect.all(
     [
       runGit(["remote", "-v"]),
-      runGit([
-        "config",
-        "--get-regexp",
-        "^remote\\..*\\.(url|gh-resolved|t3-private-pr-companion)$",
-      ]),
+      runGit(["config", "--get-regexp", "^remote\\..*\\.(url|gh-resolved)$"]),
     ],
     { concurrency: "unbounded" },
   );
@@ -473,19 +469,6 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
     rootPath: cacheKey.rootPath,
   });
   if (hasLocalOrigin) return { identity, issueIdentity: null };
-  for (const line of resolved.split("\n")) {
-    const mark = /^remote\.(.+)\.t3-private-pr-companion\s+(.+)$/u.exec(line);
-    if (!mark) continue;
-    const [, name = "", companion = ""] = mark;
-    const url = fetchRemotes.get(name);
-    if (
-      url &&
-      sourceControlDefinitions.recognizeRemote(url)?.kind === "tanstack-source" &&
-      sourceControlDefinitions.repositoryKeyFromRemote(companion) ===
-        sourceControlDefinitions.repositoryKeyFromRemote(url)
-    )
-      fetchRemotes.delete(name);
-  }
   const selected = selectRequirementRemote(
     Array.from(fetchRemotes, ([name, url]) => ({ name, url })),
   );

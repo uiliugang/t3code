@@ -6328,7 +6328,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         const open = {
           number: 9,
           title: "Fix",
-          url: "https://source.tanstack.com/@pingdotgg/codething-mvp/pull/9",
+          url: "https://example.test/@pingdotgg/codething-mvp/pull/9",
           baseRefName: "main",
           headRefName: "sec/fix",
           headRepositoryNameWithOwner: privateRemote.repository,
@@ -8539,7 +8539,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
 
       const companion = "pingdotgg/codething-mvp.private-2";
       const publicBranch = "t3code/pr-92/sec/fix";
-      const branch = "t3code/private-pr-92-baf54840d21f6821/sec/fix";
+      const branch = "t3code/private-pr-92-1143811b1b5fb2d9/sec/fix";
       const ownerKey = `branch.${branch}.t3-pull-request`;
       const gitSpawnGate = {
         beforeSpawn:
@@ -8563,11 +8563,11 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         release: yield* Deferred.make<void>(),
       };
       const privateProvider = {
-        kind: "tanstack-source",
+        kind: "example",
         pullRequest: {
           number: 92,
           title: "Private fix",
-          url: "https://source.tanstack.com/@pingdotgg/codething-mvp/pull/92",
+          url: "https://example.test/@pingdotgg/codething-mvp/pull/92",
           baseRefName: "main",
           headRefName: "sec/fix",
           isCrossRepository: true,
@@ -8575,7 +8575,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           privateHeadRepository: companion,
         },
         repositoryCloneUrls: {
-          [`source.tanstack.com/${companion}`]: { url: companionDir, sshUrl: companionDir },
+          [`example.test/${companion}`]: { url: companionDir, sshUrl: companionDir },
         },
       };
       const { manager } = yield* makeManager({
@@ -8702,7 +8702,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         const headRefName = scenario === "public lookalike" ? branch : "sec/fix";
         yield* runGit(cwd, ["push", anotherCompanionDir, `HEAD:refs/heads/${headRefName}`]);
         const anotherCompanion = "pingdotgg/another.private";
-        const otherUrl = "https://source.tanstack.com/@pingdotgg/another/pull/92";
+        const otherUrl = "https://example.test/@pingdotgg/another/pull/92";
         const { privateHeadRepository: _privateHeadRepository, ...pullRequest } =
           privateProvider.pullRequest;
         const other = yield* makeManager({
@@ -8719,7 +8719,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
                 : {}),
             },
             repositoryCloneUrls: {
-              [`source.tanstack.com/${anotherCompanion}`]: {
+              [`example.test/${anotherCompanion}`]: {
                 url: anotherCompanionDir,
                 sshUrl: anotherCompanionDir,
               },
@@ -8758,16 +8758,16 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             yield* runGit(publicCwd, ["push", forkDir, `HEAD:refs/heads/${headRefName}`]);
             const forkProvider = yield* makeManager({
               providerScenario: {
-                kind: "tanstack-source",
+                kind: "example",
                 pullRequest: {
                   ...pullRequest,
-                  url: "https://source.tanstack.com/@contributor/base/pull/92",
+                  url: "https://example.test/@contributor/base/pull/92",
                   headRefName,
                   isCrossRepository: true,
                   headRepositoryNameWithOwner: forkRepo,
                 },
                 repositoryCloneUrls: {
-                  [`source.tanstack.com/${forkRepo}`]: { url: forkDir, sshUrl: forkDir },
+                  [`example.test/${forkRepo}`]: { url: forkDir, sshUrl: forkDir },
                 },
               },
             });

@@ -52,7 +52,6 @@ const EXPORT_WORKSPACES = [
   "packages/source-control-github",
   "packages/source-control-gitlab",
   "packages/source-control-meituan",
-  "packages/source-control-tanstack-source",
   "packages/source-control-testing",
 ];
 
