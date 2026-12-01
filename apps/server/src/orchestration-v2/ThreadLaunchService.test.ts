@@ -1988,7 +1988,7 @@ it.effect("rebuilds a cleaned managed worktree from its branch during preparatio
     const restored = harness.createWorktree.mock.calls.at(-1)?.[0];
     assert.equal(restored?.path, worktreePath);
     assert.equal(restored?.refName, "feature");
-  }).pipe(Effect.provide(harness.layer), Effect.provide(NodeServices.layer));
+  }).pipe(Effect.provide(Layer.provideMerge(harness.layer, NodeServices.layer)));
 });
 
 it.effect("fails preparation when a cleaned worktree cannot be rebuilt", () => {
@@ -2017,7 +2017,7 @@ it.effect("fails preparation when a cleaned worktree cannot be rebuilt", () => {
       projection.turnItems.find((item) => item.type === "error")?.failure.message ?? "",
       "no permitted base branch is available",
     );
-  }).pipe(Effect.provide(harness.layer), Effect.provide(NodeServices.layer));
+  }).pipe(Effect.provide(Layer.provideMerge(harness.layer, NodeServices.layer)));
 });
 
 it.effect.each(
