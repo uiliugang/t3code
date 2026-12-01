@@ -65,6 +65,8 @@ it("preserves mixed tool results, exact model IDs, images and tool choices", () 
     },
   ]);
   expect(result.tool_choice).toEqual({ type: "function", function: { name: "echo" } });
+  expect(result).not.toHaveProperty("thinking");
+  expect(result).not.toHaveProperty("reasoning_effort");
   expect(() =>
     toChatCompletions({
       model: "x",
@@ -72,6 +74,22 @@ it("preserves mixed tool results, exact model IDs, images and tool choices", () 
       messages: [{ role: "user", content: [{ type: "document" }] }],
     }),
   ).toThrow();
+});
+
+it.each([
+  { thinking: { type: "adaptive", display: "omitted" }, upstreamType: "enabled" },
+  { thinking: { type: "enabled", budget_tokens: 1024 }, upstreamType: "enabled" },
+  { thinking: { type: "disabled" }, upstreamType: "disabled" },
+])("translates $thinking.type thinking and output effort", ({ thinking, upstreamType }) => {
+  expect(
+    toChatCompletions({
+      model: "Exact-model",
+      max_tokens: 4096,
+      messages: [{ role: "user", content: "hello" }],
+      thinking,
+      output_config: { effort: "high" },
+    }),
+  ).toMatchObject({ thinking: { type: upstreamType }, reasoning_effort: "high" });
 });
 
 it.each([
@@ -95,3 +113,33 @@ it.each([
     ),
   ).toMatchObject({ model: "Exact-model", content: [{ type: "text", text }], stop_reason: stop });
 });
+
+it.each([
+  { cache: { prompt_tokens_details: { cached_tokens: 5632 } }, cachedTokens: 5632 },
+  { cache: { prompt_cache_hit_tokens: 4096 }, cachedTokens: 4096 },
+  {
+    cache: { prompt_tokens_details: { cached_tokens: 0 }, prompt_cache_hit_tokens: 4096 },
+    cachedTokens: 0,
+  },
+  { cache: { prompt_tokens_details: { cached_tokens: 6000 } }, cachedTokens: 5838 },
+  { cache: { prompt_tokens_details: { cached_tokens: -1 } }, cachedTokens: 0 },
+  { cache: {}, cachedTokens: 0 },
+])(
+  "counts $cachedTokens cached input tokens within the prompt total",
+  ({ cache, cachedTokens }) => {
+    const result = fromChatCompletion(
+      {
+        id: "completion",
+        choices: [{ finish_reason: "stop", message: { content: "OK" } }],
+        usage: { prompt_tokens: 5838, completion_tokens: 11, ...cache },
+      },
+      "Exact-model",
+    );
+
+    expect(result.usage).toEqual({
+      input_tokens: 5838 - cachedTokens,
+      cache_read_input_tokens: cachedTokens,
+      output_tokens: 11,
+    });
+  },
+);

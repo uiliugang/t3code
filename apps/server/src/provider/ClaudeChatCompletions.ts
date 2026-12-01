@@ -66,6 +66,8 @@ export const ClaudeMessageRequest = z.object({
   temperature: z.number().optional(),
   top_p: z.number().optional(),
   stop_sequences: z.array(z.string()).optional(),
+  thinking: z.object({ type: z.enum(["adaptive", "enabled", "disabled"]) }).nullish(),
+  output_config: z.object({ effort: z.string().min(1).nullish() }).nullish(),
 });
 
 type ChatContent =
@@ -159,6 +161,7 @@ export function toChatCompletions(input: unknown) {
       });
   }
   const choice = request.tool_choice;
+  const effort = request.output_config?.effort;
   return {
     model: request.model,
     messages,
@@ -193,11 +196,21 @@ export function toChatCompletions(input: unknown) {
     ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
     ...(request.top_p === undefined ? {} : { top_p: request.top_p }),
     ...(request.stop_sequences?.length ? { stop: request.stop_sequences } : {}),
+    ...(request.thinking == null
+      ? {}
+      : { thinking: { type: request.thinking.type === "disabled" ? "disabled" : "enabled" } }),
+    ...(effort == null ? {} : { reasoning_effort: effort }),
   };
 }
 
+const CacheTokenCount = z.number().int().nonnegative().optional().catch(undefined);
 const Usage = z
-  .object({ prompt_tokens: z.number().optional(), completion_tokens: z.number().optional() })
+  .object({
+    prompt_tokens: z.number().optional(),
+    completion_tokens: z.number().optional(),
+    prompt_tokens_details: z.object({ cached_tokens: CacheTokenCount }).nullish().catch(undefined),
+    prompt_cache_hit_tokens: CacheTokenCount,
+  })
   .nullish();
 const ToolCall = z.object({
   id: z.string(),
@@ -254,10 +267,18 @@ export const stopReason = (reason: string | null) =>
       : reason === "stop"
         ? "end_turn"
         : "refusal";
-export const usage = (value: Zod.infer<typeof Usage>) => ({
-  input_tokens: value?.prompt_tokens ?? 0,
-  output_tokens: value?.completion_tokens ?? 0,
-});
+export const usage = (value: Zod.infer<typeof Usage>) => {
+  const promptTokens = value?.prompt_tokens ?? 0;
+  const cachedTokens = Math.min(
+    Math.max(0, promptTokens),
+    value?.prompt_tokens_details?.cached_tokens ?? value?.prompt_cache_hit_tokens ?? 0,
+  );
+  return {
+    input_tokens: promptTokens - cachedTokens,
+    cache_read_input_tokens: cachedTokens,
+    output_tokens: value?.completion_tokens ?? 0,
+  };
+};
 export function fromChatCompletion(input: unknown, model: string) {
   const result = ChatCompletion.parse(input);
   const choice = result.choices[0]!;
