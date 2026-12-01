@@ -97,6 +97,9 @@ const contentPart = (part: Zod.infer<typeof Content>): ChatContent =>
 
 export function toChatCompletions(input: unknown) {
   const request = ClaudeMessageRequest.parse(input);
+  const modelName = request.model.slice(request.model.lastIndexOf("/") + 1);
+  const usesThinkingExtension = /^(?:deepseek|kimi|glm)-/i.test(modelName);
+  const usesOpenAiCompletionLimit = /^(?:gpt-[56](?:[.-]|$)|o[134](?:-|$))/i.test(modelName);
   const messages: ChatMessage[] = [];
   if (request.system)
     messages.push({
@@ -161,11 +164,21 @@ export function toChatCompletions(input: unknown) {
       });
   }
   const choice = request.tool_choice;
-  const effort = request.output_config?.effort;
+  const thinking = request.thinking?.type;
+  let effort: string | null | undefined;
+  if (usesThinkingExtension) {
+    effort = request.output_config?.effort;
+  } else if (usesOpenAiCompletionLimit && !/-chat-latest$/i.test(modelName)) {
+    effort = request.output_config?.effort;
+    if (thinking === "disabled") effort = "none";
+    else if (thinking !== undefined) effort ??= "medium";
+  }
   return {
     model: request.model,
     messages,
-    max_tokens: request.max_tokens,
+    ...(usesOpenAiCompletionLimit
+      ? { max_completion_tokens: request.max_tokens }
+      : { max_tokens: request.max_tokens }),
     stream: request.stream,
     ...(request.stream ? { stream_options: { include_usage: true } } : {}),
     ...(request.tools?.length
@@ -196,9 +209,9 @@ export function toChatCompletions(input: unknown) {
     ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
     ...(request.top_p === undefined ? {} : { top_p: request.top_p }),
     ...(request.stop_sequences?.length ? { stop: request.stop_sequences } : {}),
-    ...(request.thinking == null
-      ? {}
-      : { thinking: { type: request.thinking.type === "disabled" ? "disabled" : "enabled" } }),
+    ...(usesThinkingExtension && thinking !== undefined
+      ? { thinking: { type: thinking === "disabled" ? "disabled" : "enabled" } }
+      : {}),
     ...(effort == null ? {} : { reasoning_effort: effort }),
   };
 }

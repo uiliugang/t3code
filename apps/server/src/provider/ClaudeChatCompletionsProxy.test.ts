@@ -7,6 +7,7 @@ import { startClaudeChatCompletionsProxy } from "./ClaudeChatCompletionsProxy.ts
 it("translates streamed tools and results, rejects incomplete streams and hides upstream errors", async () => {
   const requests: unknown[] = [];
   let mode: "tools" | "text" | "broken" | "error" | "bad-request" | "hang" | "refusal" = "tools";
+  let model = "deepseek-test";
   const disconnected = Promise.withResolvers<void>();
   const upstream = NodeHttp.createServer(async (request, response) => {
     expect(request.headers.authorization).toBe("Bearer upstream-key");
@@ -21,6 +22,13 @@ it("translates streamed tools and results, rejects incomplete streams and hides 
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString());
     requests.push(body);
+    if (body.model === "gpt-5.2") {
+      if ("thinking" in body || "max_tokens" in body || body.reasoning_effort !== "none") {
+        response.writeHead(400).end();
+        return;
+      }
+      expect(body.max_completion_tokens).toBe(100);
+    }
     if (mode === "error" || mode === "bad-request") {
       response.writeHead(mode === "error" ? 429 : 400);
       response.end("upstream-key is secret");
@@ -90,7 +98,7 @@ it("translates streamed tools and results, rejects incomplete streams and hides 
           "content-type": "application/json",
           ...headers,
         },
-        body: JSON.stringify({ model: "Exact-model", max_tokens: 100, stream, messages }),
+        body: JSON.stringify({ model, max_tokens: 100, stream, messages }),
       });
     expect((await fetch(`${proxy.baseUrl}/v1/models`)).status).toBe(401);
     const models = await fetch(`${proxy.baseUrl}/v1/models`, {
@@ -125,7 +133,7 @@ it("translates streamed tools and results, rejects incomplete streams and hides 
     ]);
     expect(await final.text()).toContain('"text":"你好"');
     expect(requests.at(-1)).toMatchObject({
-      model: "Exact-model",
+      model: "deepseek-test",
       messages: [
         { role: "assistant", tool_calls: [{ id: "call-one" }] },
         { role: "tool", tool_call_id: "call-one", content: "一" },
@@ -144,6 +152,11 @@ it("translates streamed tools and results, rejects incomplete streams and hides 
     expect(disabledStream).toContain("event: message_stop");
     expect(disabledStream).not.toContain('"type":"thinking"');
     expect(requests.at(-1)).toMatchObject({ thinking: { type: "disabled" } });
+    model = "gpt-5.2";
+    const openAiDisabled = await call(true, undefined, disabledHeaders);
+    expect(openAiDisabled.status).toBe(200);
+    expect(await openAiDisabled.text()).toContain("event: message_stop");
+    model = "deepseek-test";
     mode = "refusal";
     const refusal = await call(true);
     const refusalFrames = (await refusal.text())
