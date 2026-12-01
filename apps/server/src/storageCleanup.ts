@@ -2483,7 +2483,7 @@ const make = Effect.gen(function* () {
           .resolvePrimaryRemoteName(cwd)
           .pipe(Effect.orElseSucceed(() => null));
         const baseRefs = branches
-          .filter((branch) => isMainOrMasterBranch(branch.name))
+          .filter((branch) => branch.name === "main" || branch.name === "master")
           .map((branch) => `refs/heads/${branch.name}`);
         if (remote !== null) {
           const heads = yield* git.execute({

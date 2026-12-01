@@ -442,39 +442,62 @@ describe("AssetAccess", () => {
       yield* fs.makeDirectory(path.join(root, "media"));
       yield* fs.writeFileString(path.join(root, "preview.html"), '<img src="media/icon.svg">');
       yield* fs.writeFileString(path.join(root, "media/icon.svg"), "<svg/>");
-      const page = yield* issueNoiseWorkspaceUrl(
+      yield* fs.writeFileString(path.join(root, "preview.css"), "body { color: green; }");
+      yield* fs.writeFileString(path.join(root, "preview.js"), 'document.title = "Preview";');
+      for (const entry of [
         { ...resource, path: "preview.html" },
-        root,
-        "device",
-      ).pipe(Effect.provide(known));
-      const token = page.relativeUrl.split("/").at(-2)!;
-      expect(yield* resolveAsset(token, "preview.html")).toBeNull();
-      expect(yield* resolveAsset(token, "preview.html", "other-device")).toBeNull();
-      expect(yield* resolveAsset(token, "media/icon.svg", "device")).toMatchObject({
-        path: path.join(realRoot, "media/icon.svg"),
-      });
-      expect(yield* resolveAsset(token, "preview.html", "device")).toMatchObject({
-        path: path.join(realRoot, "preview.html"),
-      });
-      const lifetime = yield* Scope.fork(yield* Effect.scope);
-      const document = yield* makeNoisePreviewDocument(
-        new URL(page.relativeUrl, NOISE_PREVIEW_ORIGIN),
-        "device",
-        yield* Effect.abortSignal.pipe(Effect.provideService(Scope.Scope, lifetime)),
-      );
-      if (!document) throw new Error("Missing document");
-      const loaded = yield* Effect.promise(() => document.read(page.relativeUrl, false));
-      expect(loaded?.body.toString()).toContain('<img src="media/icon.svg">');
-      expect(loaded?.headers["content-security-policy"]).toContain("sandbox");
-      const sibling = yield* Effect.promise(() =>
-        document.read("/api/assets/" + token + "/media/icon.svg", false),
-      );
-      expect(sibling?.body.toString()).toBe("<svg/>");
-      expect(
-        yield* Effect.promise(() => document.read("/api/assets/other/media/icon.svg", false)),
-      ).toBeNull();
-      yield* Scope.close(lifetime, Exit.void);
-      yield* Effect.promise(() => expect(document.read(page.relativeUrl, false)).rejects.toThrow());
+        { ...resource, path: path.join(root, "preview.html") },
+        { _tag: "media-file", threadId: ThreadId.make("thread"), path: "preview.html" },
+        {
+          _tag: "media-file",
+          threadId: ThreadId.make("thread"),
+          path: path.join(root, "preview.html"),
+        },
+        {
+          _tag: "workspace-file",
+          threadId: ThreadId.make("thread"),
+          path: path.join(root, "preview.html"),
+        },
+      ] as const) {
+        const page = yield* issueNoiseWorkspaceUrl(entry, root, "device").pipe(
+          Effect.provide(known),
+        );
+        const token = page.relativeUrl.split("/").at(-2)!;
+        expect(yield* resolveAsset(token, "preview.html")).toBeNull();
+        expect(yield* resolveAsset(token, "preview.html", "other-device")).toBeNull();
+        expect(yield* resolveAsset(token, "media/icon.svg", "device")).toMatchObject({
+          path: path.join(realRoot, "media/icon.svg"),
+        });
+        expect(yield* resolveAsset(token, "preview.html", "device")).toMatchObject({
+          path: path.join(realRoot, "preview.html"),
+        });
+        for (const name of ["preview.css", "preview.js"]) {
+          expect(yield* resolveAsset(token, name, "device")).toMatchObject({
+            path: path.join(realRoot, name),
+          });
+        }
+        const lifetime = yield* Scope.fork(yield* Effect.scope);
+        const document = yield* makeNoisePreviewDocument(
+          new URL(page.relativeUrl, NOISE_PREVIEW_ORIGIN),
+          "device",
+          yield* Effect.abortSignal.pipe(Effect.provideService(Scope.Scope, lifetime)),
+        );
+        if (!document) throw new Error("Missing document");
+        const loaded = yield* Effect.promise(() => document.read(page.relativeUrl, false));
+        expect(loaded?.body.toString()).toContain('<img src="media/icon.svg">');
+        expect(loaded?.headers["content-security-policy"]).toContain("sandbox");
+        const sibling = yield* Effect.promise(() =>
+          document.read("/api/assets/" + token + "/media/icon.svg", false),
+        );
+        expect(sibling?.body.toString()).toBe("<svg/>");
+        expect(
+          yield* Effect.promise(() => document.read("/api/assets/other/media/icon.svg", false)),
+        ).toBeNull();
+        yield* Scope.close(lifetime, Exit.void);
+        yield* Effect.promise(() =>
+          expect(document.read(page.relativeUrl, false)).rejects.toThrow(),
+        );
+      }
       const first = yield* read(0);
       expect(first.data).toEqual(Uint8Array.of(0, 127));
       expect(first.totalBytes).toBe(3);
@@ -547,6 +570,51 @@ describe("AssetAccess", () => {
             root,
           ).pipe(Effect.provide(known))).data,
         ).toEqual(Uint8Array.of(42));
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps Noise HTML outside the workspace limited to one file", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const root = path.join(dir, "workspace");
+      yield* fs.makeDirectory(root);
+      const realRoot = yield* fs.realPath(root);
+      const known = Layer.mock(KnownWorkspaces.KnownWorkspaces)({
+        contains: (candidate) => Effect.succeed(candidate === realRoot),
+      });
+      const outside = path.join(dir, "outside.html");
+      yield* fs.writeFileString(outside, '<script src="private.js"></script>');
+      yield* fs.writeFileString(path.join(dir, "private.js"), "private");
+      const cases = [{ requested: outside, canonical: outside }];
+      if (symlinksSupported) {
+        const alias = path.join(root, "alias.html");
+        yield* fs.symlink(outside, alias);
+        cases.push({ requested: alias, canonical: outside });
+        const inside = path.join(root, "inside.html");
+        yield* fs.writeFileString(inside, "<h1>Inside</h1>");
+        const outsideAlias = path.join(dir, "inside-alias.html");
+        yield* fs.symlink(inside, outsideAlias);
+        cases.push({ requested: outsideAlias, canonical: inside });
+      }
+      for (const { requested, canonical } of cases) {
+        for (const resource of [
+          { _tag: "media-file", threadId: ThreadId.make("thread"), path: requested },
+          { _tag: "draft-workspace-file", cwd: root, path: requested },
+        ] as const) {
+          const page = yield* issueNoiseWorkspaceUrl(resource, root, "device").pipe(
+            Effect.provide(known),
+          );
+          const token = page.relativeUrl.split("/").at(-2)!;
+          const fileName = path.basename(canonical);
+          expect(yield* resolveAsset(token, fileName, "device")).toMatchObject({
+            path: yield* fs.realPath(canonical),
+          });
+          expect(yield* resolveAsset(token, "private.js", "device")).toBeNull();
+          expect(yield* resolveAsset(token, fileName, "other-device")).toBeNull();
+        }
       }
     }).pipe(Effect.provide(layerTest)),
   );

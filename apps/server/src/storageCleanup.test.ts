@@ -1642,6 +1642,8 @@ describe("merged local branch cleanup", () => {
     "untracked",
     "busy",
     "unmerged",
+    "qualified-local-main",
+    "qualified-local-remote-main",
     "locked",
     "session",
     "shared",
@@ -1688,9 +1690,19 @@ describe("merged local branch cleanup", () => {
           yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "local edits\n");
         if (scenario === "untracked")
           yield* fixture.fs.writeFileString(`${fixture.worktree}/local.txt`, "local work\n");
-        if (scenario === "unmerged") {
+        if (
+          scenario === "unmerged" ||
+          scenario === "qualified-local-main" ||
+          scenario === "qualified-local-remote-main"
+        ) {
           yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "unmerged\n");
           yield* fixture.command(fixture.worktree, ["commit", "-am", "unmerged commit"]);
+          if (scenario !== "unmerged")
+            yield* fixture.command(fixture.repo, [
+              "branch",
+              scenario === "qualified-local-main" ? "refs/heads/main" : "refs/remotes/origin/main",
+              "feature",
+            ]);
         }
         if (scenario === "busy")
           fixture.setThreads([

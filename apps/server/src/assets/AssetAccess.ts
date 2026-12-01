@@ -431,6 +431,7 @@ export const issueNoiseWorkspaceUrl = Effect.fn("AssetAccess.issueNoiseWorkspace
   workspaceRoot: string | undefined,
   context: string,
 ) {
+  const path = yield* Path.Path;
   const { realRoot, relativePath, filePath, absoluteMedia } = yield* locateNoiseWorkspaceFile(
     resource,
     workspaceRoot,
@@ -438,16 +439,19 @@ export const issueNoiseWorkspaceUrl = Effect.fn("AssetAccess.issueNoiseWorkspace
   return yield* issueAssetUrl(
     {
       workspaceRoot: realRoot,
-      resource: absoluteMedia
-        ? { ...resource, path: filePath }
-        : {
-            _tag: "draft-workspace-file",
-            cwd: realRoot,
-            path: relativePath,
-            ...("disposition" in resource && resource.disposition
-              ? { disposition: resource.disposition }
-              : {}),
-          },
+      resource:
+        absoluteMedia &&
+        (!isWithinRoot(path, path.resolve(realRoot, relativePath), realRoot) ||
+          !isWithinRoot(path, filePath, realRoot))
+          ? { ...resource, path: filePath }
+          : {
+              _tag: "draft-workspace-file",
+              cwd: realRoot,
+              path: relativePath,
+              ...("disposition" in resource && resource.disposition
+                ? { disposition: resource.disposition }
+                : {}),
+            },
     },
     context,
   );
