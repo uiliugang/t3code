@@ -28,23 +28,84 @@ describe("local environment bootstrap cache", () => {
       wsBaseUrl: "ws://localhost:1234",
       bootstrapToken: "first",
     };
-    for (const next of [
-      [ready],
-      [{ ...ready, httpBaseUrl: "http://localhost:2345", bootstrapToken: "rotated" }],
-      [],
-    ]) {
-      now += 1_000;
-      const before = read();
-      expect(read()).toEqual(before);
-      const calls = readAsync.mock.calls.length;
-      response.resolve(next);
-      await response.promise;
-      expect(read()).toEqual(next);
-      expect(readAsync).toHaveBeenCalledTimes(calls);
-      response = Promise.withResolvers<unknown>();
-    }
-    expect(readSync).toHaveBeenCalledTimes(1);
+    const rotated = { ...ready, httpBaseUrl: "http://localhost:2345", bootstrapToken: "rotated" };
+
+    // While pending, reconcile every second; a refresh in flight is not started twice.
+    now += 1_000;
+    expect(read()).toEqual([pending]);
+    expect(readAsync).toHaveBeenCalledTimes(1);
+    expect(read()).toEqual([pending]);
+    expect(readAsync).toHaveBeenCalledTimes(1);
+    response.resolve([ready]);
+    await response.promise;
+    expect(read()).toEqual([ready]);
+
+    // Once ready, reconcile every fifteen seconds.
+    response = Promise.withResolvers<unknown>();
+    now += 14_999;
+    expect(read()).toEqual([ready]);
+    expect(readAsync).toHaveBeenCalledTimes(1);
+    now += 1;
+    expect(read()).toEqual([ready]);
+    expect(readAsync).toHaveBeenCalledTimes(2);
+    response.resolve([rotated]);
+    await response.promise;
+    expect(read()).toEqual([rotated]);
+
+    // An empty snapshot returns to the pending cadence.
+    response = Promise.withResolvers<unknown>();
+    now += 15_000;
+    expect(read()).toEqual([rotated]);
     expect(readAsync).toHaveBeenCalledTimes(3);
+    response.resolve([]);
+    await response.promise;
+    expect(read()).toEqual([]);
+
+    response = Promise.withResolvers<unknown>();
+    now += 1_000;
+    expect(read()).toEqual([]);
+    expect(readAsync).toHaveBeenCalledTimes(4);
+    expect(readSync).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes ready snapshots every 15s and pending snapshots every 1s", async () => {
+    const ready = {
+      ...pending,
+      httpBaseUrl: "http://localhost:1234",
+      wsBaseUrl: "ws://localhost:1234",
+    };
+    let now = 0;
+    const response = Promise.withResolvers<unknown>();
+    const readAsync = vi.fn(() => response.promise);
+    const read = createLocalEnvironmentBootstrapsReader({
+      readSync: () => [ready],
+      readAsync,
+      now: () => now,
+    });
+    expect(read()).toEqual([ready]);
+    now += 14_999;
+    expect(read()).toEqual([ready]);
+    expect(readAsync).not.toHaveBeenCalled();
+    now += 1;
+    expect(read()).toEqual([ready]);
+    expect(readAsync).toHaveBeenCalledTimes(1);
+    response.resolve([ready]);
+    await response.promise;
+
+    let pendingNow = 0;
+    const pendingAsync = vi.fn(async () => [pending]);
+    const readPending = createLocalEnvironmentBootstrapsReader({
+      readSync: () => [pending],
+      readAsync: pendingAsync,
+      now: () => pendingNow,
+    });
+    expect(readPending()).toEqual([pending]);
+    pendingNow += 999;
+    expect(readPending()).toEqual([pending]);
+    expect(pendingAsync).not.toHaveBeenCalled();
+    pendingNow += 1;
+    expect(readPending()).toEqual([pending]);
+    expect(pendingAsync).toHaveBeenCalledTimes(1);
   });
 
   it("retains the snapshot on failed or invalid refresh and retries after the freshness window", async () => {
