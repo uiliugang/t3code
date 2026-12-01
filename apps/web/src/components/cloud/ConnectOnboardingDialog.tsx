@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, T, useGT, useMessages } from "gt-react";
+import { agentActivityPrivacyDisclosure } from "@t3tools/shared/agentAwarenessCopy";
 import { useState } from "react";
 
 import {
@@ -367,6 +368,7 @@ function PublishStep({
   readonly onPublishAgentActivityChange: (enabled: boolean) => void;
 }) {
   const t = useUiTranslation();
+  const m = useMessages();
   return (
     <div className="space-y-3">
       <div className="rounded-lg border">
@@ -381,9 +383,7 @@ function PublishStep({
         />
         <OnboardingToggleRow
           title={t("Publish agent activity")}
-          description={t(
-            "Send activity from this environment to your mobile clients for push notifications and Live Activities.",
-          )}
+          description={m(agentActivityPrivacyDisclosure)}
           checked={publishAgentActivity}
           disabled={disabled}
           onCheckedChange={onPublishAgentActivityChange}

@@ -1,13 +1,19 @@
 # Mobile notifications
 
-Get encrypted Android push alerts and follow agent activity on mobile when agents finish, fail, or need your approval or input.
+Get Android push alerts and follow agent activity on mobile when agents finish, fail, or need your approval or input.
 
 ## Prerequisites
 
-For notifications from a fork host, use a relay with Android wake support, publish the
-environment in T3 Connect, and [approve the Android phone for Noise](./remote-access.md#use-an-end-to-end-encrypted-connection).
-A push wakes the phone to fetch the current activity from the host. The host must be reachable
-for details to appear. This delivery mode supports Android.
+For notifications from a fork host, publish the environment in T3 Connect. With a relay that
+supports encrypted activity wakes, [approve the Android phone for Noise](./remote-access.md#use-an-end-to-end-encrypted-connection).
+A push wakes the phone to fetch activity through its encrypted connection; the host must be
+reachable for details to appear. Private relays only use this delivery mode.
+
+The official relay can also deliver compatibility notifications when it does not support activity
+wakes. This shares activity metadata without end-to-end encryption, not chat messages or files.
+See [notification data sharing](./telemetry.md#agent-activity-for-mobile-notifications).
+Android must have a native app build that supports compatibility notifications; an OTA update alone
+cannot add the native receiver.
 
 - Sign in to **T3 Connect** on both your phone and host machine (direct/Tailscale connections alone do not deliver background push notifications).
 - Enable **Publish agent activity** in **Settings → Sharing & access** on the host.
@@ -21,5 +27,5 @@ for details to appear. This delivery mode supports Android.
 
 ## Notes
 
-- Ordinary alerts are muted while the mobile app is in the foreground, though viewing a thread on another device does not silence your phone.
+- Alerts for a thread are muted while you are viewing that thread in the mobile app. Viewing it on another device does not silence your phone.
 - Force-stopping T3 Code in Android system Settings pauses push delivery until you reopen the app.
