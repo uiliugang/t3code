@@ -393,6 +393,8 @@ const cleanupFixture = (
       commonDir: string | null;
       branch: string | null;
     }> = [];
+    // The real query only returns references owned by unarchived, undeleted threads.
+    let workspaceReferencesOwnedByActiveThreads = true;
     let projectRoots = [repo];
     let editBeforeRemoval = false;
     let pendingSettleThreadIds: ReadonlyArray<string> = [];
@@ -604,7 +606,9 @@ const cleanupFixture = (
               strings.join("").includes("retained_checkpoint_threads")
                 ? []
                 : strings.join("").includes('AS "workspacePath"')
-                  ? workspaceReferences
+                  ? workspaceReferencesOwnedByActiveThreads
+                    ? workspaceReferences
+                    : []
                   : openSessionCwd !== null &&
                       strings.join("").includes("projection_provider_sessions")
                     ? [
@@ -759,6 +763,9 @@ const cleanupFixture = (
       },
       setWorkspaceReferences: (references: typeof workspaceReferences) => {
         workspaceReferences = references;
+      },
+      setWorkspaceReferencesOwnedByActiveThreads: (owned: boolean) => {
+        workspaceReferencesOwnedByActiveThreads = owned;
       },
       setProjectRoots: (roots: string[]) => {
         projectRoots = roots;
@@ -1708,6 +1715,8 @@ describe("merged local branch cleanup", () => {
     "project-cleanup-off",
     "machine-cleanup-off",
     "new-orphan",
+    "zero-commit",
+    "zero-commit-base-advanced",
     "workspace-checkout",
     "workspace-branch",
     "outside",
@@ -1742,6 +1751,17 @@ describe("merged local branch cleanup", () => {
         }
         if (scenario === "metadata-missing")
           yield* fixture.fs.rename(`${fixture.worktree}/.git`, `${fixture.worktree}/.git.saved`);
+        if (scenario === "zero-commit" || scenario === "zero-commit-base-advanced") {
+          const base = (yield* fixture.command(fixture.repo, ["rev-parse", "main"])).stdout.trim();
+          yield* fixture.command(fixture.repo, [
+            "config",
+            "branch.feature.t3-worktree-start-sha",
+            base,
+          ]);
+          // The branch head stays at its start commit while the base moves on.
+          if (scenario === "zero-commit-base-advanced")
+            yield* fixture.command(fixture.repo, ["commit", "--allow-empty", "-m", "advance"]);
+        }
         if (scenario === "dirty")
           yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "local edits\n");
         if (scenario === "untracked")
@@ -1848,6 +1868,15 @@ describe("merged local branch cleanup", () => {
             }),
           );
         }
+        if (scenario === "zero-commit" || scenario === "zero-commit-base-advanced") {
+          expect(report.entries).toContainEqual(
+            expect.objectContaining({
+              kind: "branch",
+              outcome: "kept",
+              reason: "Branch has no commits of its own",
+            }),
+          );
+        }
         if (scenario === "locked") {
           expect(report.entries).toContainEqual(
             expect.objectContaining({
@@ -1858,6 +1887,150 @@ describe("merged local branch cleanup", () => {
           );
           yield* fixture.command(fixture.repo, ["worktree", "unlock", fixture.worktree]);
         }
+      }),
+    ),
+  );
+
+  it.effect("removes a zero-commit branch once its thread is archived", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        fixture.disable();
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        const base = (yield* fixture.command(fixture.repo, ["rev-parse", "main"])).stdout.trim();
+        yield* fixture.command(fixture.repo, [
+          "config",
+          "branch.feature.t3-worktree-start-sha",
+          base,
+        ]);
+        yield* fixture.fs.utimes(fixture.worktree, 1, 1);
+        fixture.setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            archivedAt: at(-DAY_MS),
+          }),
+        ]);
+
+        yield* fixture.service.runNow;
+
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+        expect((yield* fixture.command(fixture.repo, ["branch", "--list", "feature"])).stdout).toBe(
+          "",
+        );
+      }),
+    ),
+  );
+
+  it.effect("removes a merged branch whose checkout is already gone", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        fixture.disable();
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "merged work\n");
+        yield* fixture.command(fixture.worktree, ["add", "."]);
+        yield* fixture.command(fixture.worktree, ["commit", "-m", "feature work"]);
+        yield* fixture.command(fixture.repo, [
+          "merge",
+          "--no-ff",
+          "feature",
+          "-m",
+          "merge feature",
+        ]);
+        fixture.setThreads([]);
+        yield* fixture.fs.remove(fixture.worktree, { recursive: true });
+
+        const report = yield* fixture.service.runNow;
+
+        expect((yield* fixture.command(fixture.repo, ["branch", "--list", "feature"])).stdout).toBe(
+          "",
+        );
+        expect(report.entries).toContainEqual(
+          expect.objectContaining({ kind: "branch", outcome: "removed", path: "feature" }),
+        );
+      }),
+    ),
+  );
+
+  it.effect("keeps a merged branch whose checkout is gone while a thread still uses it", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        fixture.disable();
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "merged work\n");
+        yield* fixture.command(fixture.worktree, ["add", "."]);
+        yield* fixture.command(fixture.worktree, ["commit", "-m", "feature work"]);
+        yield* fixture.command(fixture.repo, [
+          "merge",
+          "--no-ff",
+          "feature",
+          "-m",
+          "merge feature",
+        ]);
+        yield* fixture.fs.remove(fixture.worktree, { recursive: true });
+
+        const report = yield* fixture.service.runNow;
+
+        expect(
+          (yield* fixture.command(fixture.repo, ["branch", "--list", "feature"])).stdout,
+        ).toContain("feature");
+        expect(report.entries).toContainEqual(
+          expect.objectContaining({
+            kind: "branch",
+            outcome: "kept",
+            reason: "Worktree path is missing",
+          }),
+        );
+      }),
+    ),
+  );
+
+  it.effect("removes a merged branch retained only by an archived workspace", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        fixture.disable();
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "merged work\n");
+        yield* fixture.command(fixture.worktree, ["add", "."]);
+        yield* fixture.command(fixture.worktree, ["commit", "-m", "feature work"]);
+        yield* fixture.command(fixture.repo, [
+          "merge",
+          "--no-ff",
+          "feature",
+          "-m",
+          "merge feature",
+        ]);
+        yield* fixture.fs.utimes(fixture.worktree, 1, 1);
+        fixture.setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            archivedAt: at(-DAY_MS),
+          }),
+        ]);
+        fixture.setWorkspaceReferences([
+          {
+            workspacePath: fixture.worktree,
+            commonDir: `${fixture.repo}/.git`,
+            branch: "feature",
+          },
+        ]);
+        // The real query drops references owned only by archived or deleted threads.
+        fixture.setWorkspaceReferencesOwnedByActiveThreads(false);
+
+        yield* fixture.service.runNow;
+
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+        expect((yield* fixture.command(fixture.repo, ["branch", "--list", "feature"])).stdout).toBe(
+          "",
+        );
       }),
     ),
   );
@@ -1971,6 +2144,8 @@ describe("merged local branch cleanup", () => {
         fixture.disable();
         fixture.setSettings({ autoDeleteMergedBranches: true });
         yield* fixture.command(fixture.repo, ["worktree", "remove", fixture.worktree]);
+        // Nothing uses the checkout any more; its branch is what the sweep should now delete.
+        fixture.setThreads([]);
         const before = (yield* fixture.command(fixture.repo, ["rev-parse", "feature"])).stdout;
         fixture.moveBranchBeforeDelete();
         const report = yield* fixture.service.runNow;

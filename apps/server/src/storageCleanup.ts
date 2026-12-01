@@ -80,6 +80,7 @@ import {
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
+import { worktreeStartShaConfigKey } from "./vcs/worktreeBranchConfig.ts";
 import { makeWorktreeFileInspection } from "./vcs/worktreeFileInspection.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
@@ -2647,14 +2648,31 @@ const make = Effect.gen(function* () {
                   json_each(w.payload_json, '$.resources') r
                 LEFT JOIN json_each(w.payload_json, '$.bindings') b
                   ON json_extract(b.value, '$.resourceId') = json_extract(r.value, '$.id')
+                WHERE EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_threads t
+                  WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+                    AND json_extract(t.payload_json, '$.workspace.id') =
+                      json_extract(w.payload_json, '$.id')
+                )
                 UNION SELECT json_extract(r.value, '$.path'),
                   json_extract(r.value, '$.source.identity.commonDir'),
                   json_extract(r.value, '$.branch')
                 FROM workspace_preparations w, json_each(w.payload_json, '$.resources') r
+                WHERE EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_threads t
+                  WHERE t.thread_id = w.thread_id
+                    AND t.deleted_at IS NULL AND t.archived_at IS NULL
+                )
                 UNION SELECT json_extract(r.value, '$.identity.checkoutRoot'),
                   json_extract(r.value, '$.identity.commonDir'),
                   json_extract(r.value, '$.branch')
                 FROM managed_worktree_snapshots w, json_each(w.payload_json, '$.resources') r
+                WHERE EXISTS (
+                  SELECT 1 FROM json_each(w.payload_json, '$.threads') s
+                  JOIN orchestration_v2_projection_threads t
+                    ON t.thread_id = json_extract(s.value, '$.id')
+                  WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+                )
                 UNION SELECT json_extract(r.value, '$.sourcePath'), NULL, NULL
                 FROM projection_projects p, json_each(p.workspace_config_json, '$.roots') r
                 WHERE p.deleted_at IS NULL
@@ -2668,53 +2686,7 @@ const make = Effect.gen(function* () {
                 )
                   return "branch is retained by a multi-repository workspace";
               }
-              if (worktreePath !== null) {
-                const resolvedWorktreePaths = yield* worktreePaths(worktreePath);
-                const uniqueWorkspaceRoots = [
-                  ...new Set(
-                    workspaceReferences.flatMap((reference) =>
-                      typeof reference.workspacePath === "string" ? [reference.workspacePath] : [],
-                    ),
-                  ),
-                ].map((workspaceRoot) => ({ workspaceRoot }));
-                if (yield* containsProjectRoot(resolvedWorktreePaths, uniqueWorkspaceRoots))
-                  return "worktree belongs to a multi-repository workspace";
-                if (yield* containsProjectRoot(resolvedWorktreePaths, latestProjects))
-                  return "contains a project checkout";
-                if (yield* hasTerminal(worktreePath)) return "open terminal";
-                if (!(yield* fs.exists(worktreePath))) return "worktree path is missing";
-                const real = yield* fs.realPath(worktreePath);
-                if (
-                  !managedRoots.some((root) => !isFilesystemRoot(root, path) && inside(root, real))
-                )
-                  return "outside the managed worktree folder";
-                const parent = yield* fs.realPath(path.dirname(worktreePath));
-                if (real !== path.join(parent, path.basename(worktreePath)))
-                  return "worktree is a symbolic link";
-                if (
-                  (yield* fs.stat(path.join(worktreePath, ".git")).pipe(
-                    Effect.catchIf(
-                      (error) => error.reason._tag === "NotFound",
-                      () => Effect.succeed(null),
-                    ),
-                  ))?.type !== "File"
-                )
-                  return "worktree metadata is missing; files were retained";
-                const gitDirectory = (yield* git.execute({
-                  operation: "StorageCleanup.worktreeLock",
-                  cwd: worktreePath,
-                  args: ["rev-parse", "--absolute-git-dir"],
-                })).stdout.trim();
-                if (yield* fs.exists(path.join(gitDirectory, "locked")))
-                  return "worktree is locked";
-                if (yield* branchChanged(worktreePath, branch.name))
-                  return "repository or branch changed";
-                const changes = yield* localChangesReason(worktreePath, {
-                  ...resolveWorktreeCleanup(currentSettings, project.id),
-                  worktreeKeepWhen: "uncommitted-changes",
-                });
-                if (changes !== null) return changes;
-              }
+              // Only unarchived, undeleted threads keep a branch or worktree in use.
               const paths = yield* projections.getThreadWorktreePaths({ includeArchived: true });
               const ids = new Set([
                 ...snapshot.threads
@@ -2733,20 +2705,81 @@ const make = Effect.gen(function* () {
               const related = (yield* Effect.forEach(ids, (id) =>
                 projections.getThreadShell(id),
               )).filter((thread) => thread !== null);
-              const sharing = related.filter(
+              const activeRelated = related.filter(
+                (thread) => thread.archivedAt === null && thread.deletedAt === null,
+              );
+              const sharing = activeRelated.filter(
                 (thread) =>
                   worktreePath !== null &&
                   thread.worktreePath !== null &&
                   pathKey(thread.worktreePath) === pathKey(worktreePath),
               );
-              if (worktreePath !== null && sharing.length === 0) {
+              const worktreeExists =
+                worktreePath === null
+                  ? false
+                  : yield* fs.exists(worktreePath).pipe(Effect.orElseSucceed(() => true));
+              if (worktreePath !== null) {
+                const resolvedWorktreePaths = yield* worktreePaths(worktreePath);
+                const uniqueWorkspaceRoots = [
+                  ...new Set(
+                    workspaceReferences.flatMap((reference) =>
+                      typeof reference.workspacePath === "string" ? [reference.workspacePath] : [],
+                    ),
+                  ),
+                ].map((workspaceRoot) => ({ workspaceRoot }));
+                if (yield* containsProjectRoot(resolvedWorktreePaths, uniqueWorkspaceRoots))
+                  return "worktree belongs to a multi-repository workspace";
+                if (yield* containsProjectRoot(resolvedWorktreePaths, latestProjects))
+                  return "contains a project checkout";
+                if (yield* hasTerminal(worktreePath)) return "open terminal";
+                if (!worktreeExists) {
+                  // A checkout already gone leaves only its branch. A live thread keeps it so the
+                  // next turn can recreate the worktree; otherwise the branch is unused.
+                  if (activeRelated.length > 0) return "worktree path is missing";
+                } else {
+                  const real = yield* fs.realPath(worktreePath);
+                  if (
+                    !managedRoots.some(
+                      (root) => !isFilesystemRoot(root, path) && inside(root, real),
+                    )
+                  )
+                    return "outside the managed worktree folder";
+                  const parent = yield* fs.realPath(path.dirname(worktreePath));
+                  if (real !== path.join(parent, path.basename(worktreePath)))
+                    return "worktree is a symbolic link";
+                  if (
+                    (yield* fs.stat(path.join(worktreePath, ".git")).pipe(
+                      Effect.catchIf(
+                        (error) => error.reason._tag === "NotFound",
+                        () => Effect.succeed(null),
+                      ),
+                    ))?.type !== "File"
+                  )
+                    return "worktree metadata is missing; files were retained";
+                  const gitDirectory = (yield* git.execute({
+                    operation: "StorageCleanup.worktreeLock",
+                    cwd: worktreePath,
+                    args: ["rev-parse", "--absolute-git-dir"],
+                  })).stdout.trim();
+                  if (yield* fs.exists(path.join(gitDirectory, "locked")))
+                    return "worktree is locked";
+                  if (yield* branchChanged(worktreePath, branch.name))
+                    return "repository or branch changed";
+                  const changes = yield* localChangesReason(worktreePath, {
+                    ...resolveWorktreeCleanup(currentSettings, project.id),
+                    worktreeKeepWhen: "uncommitted-changes",
+                  });
+                  if (changes !== null) return changes;
+                }
+              }
+              if (worktreePath !== null && worktreeExists && sharing.length === 0) {
                 const modified = Option.getOrNull((yield* fs.stat(worktreePath)).mtime);
                 if (modified === null || modified.getTime() > now - ORPHAN_WORKTREE_GRACE_MS)
                   return "worktree was created recently";
               }
               if (sharing.length > 1 && worktreeOwner(sharing) === undefined)
                 return "worktree is shared by independent threads";
-              for (const thread of related) {
+              for (const thread of activeRelated) {
                 if (!enabled(currentSettings, thread.projectId))
                   return "cleanup is disabled for a related thread's project";
                 if (!threadIdle(thread, now, currentSettings))
@@ -2771,23 +2804,44 @@ const make = Effect.gen(function* () {
               const latest = (yield* readBranches(cwd, branch.name)).find(
                 (candidate) => candidate.name === branch.name,
               );
-              if (latest?.sha !== branch.sha || latest.worktreePath !== worktreePath)
+              if (
+                latest?.sha !== branch.sha ||
+                (worktreeExists && latest.worktreePath !== worktreePath)
+              )
                 return "branch or checkout changed since check";
+              // A branch created for a worktree that never got a commit of its own is not merged
+              // work; a live thread keeps it so the branch can back a recreated checkout. Only
+              // worktrees created after this marker existed qualify; legacy ones wait for the
+              // branch to be recreated or the thread to archive.
+              const startSha = yield* git.readConfigValue(
+                cwd,
+                worktreeStartShaConfigKey(branch.name),
+              );
+              if (startSha !== null && startSha === branch.sha && activeRelated.length > 0)
+                return "branch has no commits of its own";
               return null;
             });
             const remove = Effect.gen(function* () {
               const blocked = yield* protection();
               if (blocked !== null) return keep(blocked);
               if (branch.worktreePath !== null) {
-                yield* git.removeWorktree({ cwd, path: branch.worktreePath, force: false });
-                changed = true;
-                entries.push({
-                  ...entry,
-                  kind: "worktree",
-                  path: branch.worktreePath,
-                  outcome: "removed",
-                  reason: "Merged into main or master",
-                });
+                const worktreeExists = yield* fs
+                  .exists(branch.worktreePath)
+                  .pipe(Effect.orElseSucceed(() => false));
+                if (worktreeExists) {
+                  yield* git.removeWorktree({ cwd, path: branch.worktreePath, force: false });
+                  changed = true;
+                  entries.push({
+                    ...entry,
+                    kind: "worktree",
+                    path: branch.worktreePath,
+                    outcome: "removed",
+                    reason: "Merged into main or master",
+                  });
+                } else {
+                  // The checkout is already gone; drop its stale registration so the branch can go.
+                  yield* git.pruneWorktrees({ cwd }).pipe(Effect.ignoreCause({ log: true }));
+                }
               }
               const latest = (yield* readBranches(cwd, branch.name)).find(
                 (candidate) => candidate.name === branch.name,

@@ -8016,6 +8016,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* git(fromPrevious.worktree.path, ["rev-parse", "HEAD"]),
           yield* git(cwd, ["rev-parse", initialBranch]),
         );
+        // Cleanup compares this start commit with the branch head to spot a branch never used.
+        assert.equal(
+          yield* git(cwd, ["config", "branch.from-previous.t3-worktree-start-sha"]),
+          yield* git(cwd, ["rev-parse", initialBranch]),
+        );
       }),
     );
   });

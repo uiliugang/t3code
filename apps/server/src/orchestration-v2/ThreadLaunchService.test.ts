@@ -286,6 +286,9 @@ function makeHarness(options: HarnessOptions = {}) {
       remoteExists: options.remoteExists ?? (() => Effect.succeed(true)),
       remoteBranchExists: () => Effect.succeed(true),
       listLocalBranchNames: () => Effect.succeed([]),
+      pruneWorktrees: () => Effect.void,
+      localStatus: () => Effect.succeed({ refName: null } as never),
+      resolveRemoteTrackingCommit: () => Effect.succeed({ commitSha: "remote-main-sha" } as never),
       removeWorktree,
       deleteLocalBranch,
       ...options.git,
@@ -300,13 +303,19 @@ function makeHarness(options: HarnessOptions = {}) {
     layerServerSettings,
     ProviderRegistryMock.layer(options.providers),
     options.taskFolders ??
-      Layer.mock(TaskFolders.TaskFolders)({ plan: () => Effect.succeed(null) }),
+      Layer.mock(TaskFolders.TaskFolders)({
+        plan: () => Effect.succeed(null),
+        find: () => Effect.succeed(null),
+      }),
     options.managedFolders ??
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
         namedProjectsRoot: "/projects",
         isScratchProject: () => Effect.succeed(false),
         folderForThread: () => Effect.succeedNone,
       }),
+    ServerConfig.layerTest(process.cwd(), { prefix: "t3-launch-test-" }).pipe(
+      Layer.provide(NodeServices.layer),
+    ),
   );
   const interceptDispatch = options.dispatch;
   const layerLaunchThreads =
@@ -1951,6 +1960,64 @@ it.effect.each([
     assert.equal(projection.runs[0]?.status, "starting");
     assert.equal(projection.thread.branch, testCase.expected);
   }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("rebuilds a cleaned managed worktree from its branch during preparation", () => {
+  const harness = makeHarness({
+    git: {
+      listLocalBranchNames: () => Effect.succeed(["feature"]),
+    },
+  });
+  return Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const config = yield* ServerConfig.ServerConfig;
+    const worktreePath = path.join(config.worktreesDir, "repo", "feature");
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const launched = yield* launches.launch(
+      launchInput({
+        command: "command:launch:rebuild-worktree",
+        thread: "thread:launch:rebuild-worktree",
+        message: "Continue in the cleaned worktree",
+        workspace: { type: "existing_worktree", worktreePath, branch: "feature" },
+      }),
+    );
+    const projection = yield* preparationSettled(launched.threadId);
+    assert.equal(projection.runs[0]?.status, "starting");
+    assert.equal(projection.thread.worktreePath, worktreePath);
+    assert.equal(projection.thread.branch, "feature");
+    const restored = harness.createWorktree.mock.calls.at(-1)?.[0];
+    assert.equal(restored?.path, worktreePath);
+    assert.equal(restored?.refName, "feature");
+  }).pipe(Effect.provide(harness.layer), Effect.provide(NodeServices.layer));
+});
+
+it.effect("fails preparation when a cleaned worktree cannot be rebuilt", () => {
+  const harness = makeHarness({
+    git: {
+      listLocalBranchNames: () => Effect.succeed([]),
+      hasCommit: () => Effect.succeed(false),
+    },
+  });
+  return Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const config = yield* ServerConfig.ServerConfig;
+    const worktreePath = path.join(config.worktreesDir, "repo", "feature");
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const launched = yield* launches.launch(
+      launchInput({
+        command: "command:launch:missing-worktree",
+        thread: "thread:launch:missing-worktree",
+        message: "Continue in the missing worktree",
+        workspace: { type: "existing_worktree", worktreePath, branch: "feature" },
+      }),
+    );
+    const projection = yield* preparationSettled(launched.threadId);
+    assert.equal(projection.runs[0]?.status, "failed");
+    assert.include(
+      projection.turnItems.find((item) => item.type === "error")?.failure.message ?? "",
+      "no permitted base branch is available",
+    );
+  }).pipe(Effect.provide(harness.layer), Effect.provide(NodeServices.layer));
 });
 
 it.effect.each(
