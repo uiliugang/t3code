@@ -66,6 +66,8 @@ export const ClaudeMessageRequest = z.object({
   temperature: z.number().optional(),
   top_p: z.number().optional(),
   stop_sequences: z.array(z.string()).optional(),
+  thinking: z.object({ type: z.enum(["adaptive", "enabled", "disabled"]) }).nullish(),
+  output_config: z.object({ effort: z.string().min(1).nullish() }).nullish(),
 });
 
 type ChatContent =
@@ -95,6 +97,9 @@ const contentPart = (part: Zod.infer<typeof Content>): ChatContent =>
 
 export function toChatCompletions(input: unknown) {
   const request = ClaudeMessageRequest.parse(input);
+  const modelName = request.model.slice(request.model.lastIndexOf("/") + 1);
+  const usesThinkingExtension = /^(?:deepseek|kimi|glm)-/i.test(modelName);
+  const usesOpenAiCompletionLimit = /^(?:gpt-[56](?:[.-]|$)|o[134](?:-|$))/i.test(modelName);
   const messages: ChatMessage[] = [];
   if (request.system)
     messages.push({
@@ -159,10 +164,21 @@ export function toChatCompletions(input: unknown) {
       });
   }
   const choice = request.tool_choice;
+  const thinking = request.thinking?.type;
+  let effort: string | null | undefined;
+  if (usesThinkingExtension) {
+    effort = request.output_config?.effort;
+  } else if (usesOpenAiCompletionLimit && !/-chat-latest$/i.test(modelName)) {
+    effort = request.output_config?.effort;
+    if (thinking === "disabled") effort = "none";
+    else if (thinking !== undefined) effort ??= "medium";
+  }
   return {
     model: request.model,
     messages,
-    max_tokens: request.max_tokens,
+    ...(usesOpenAiCompletionLimit
+      ? { max_completion_tokens: request.max_tokens }
+      : { max_tokens: request.max_tokens }),
     stream: request.stream,
     ...(request.stream ? { stream_options: { include_usage: true } } : {}),
     ...(request.tools?.length
@@ -193,11 +209,21 @@ export function toChatCompletions(input: unknown) {
     ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
     ...(request.top_p === undefined ? {} : { top_p: request.top_p }),
     ...(request.stop_sequences?.length ? { stop: request.stop_sequences } : {}),
+    ...(usesThinkingExtension && thinking !== undefined
+      ? { thinking: { type: thinking === "disabled" ? "disabled" : "enabled" } }
+      : {}),
+    ...(effort == null ? {} : { reasoning_effort: effort }),
   };
 }
 
+const CacheTokenCount = z.number().int().nonnegative().optional().catch(undefined);
 const Usage = z
-  .object({ prompt_tokens: z.number().optional(), completion_tokens: z.number().optional() })
+  .object({
+    prompt_tokens: z.number().optional(),
+    completion_tokens: z.number().optional(),
+    prompt_tokens_details: z.object({ cached_tokens: CacheTokenCount }).nullish().catch(undefined),
+    prompt_cache_hit_tokens: CacheTokenCount,
+  })
   .nullish();
 const ToolCall = z.object({
   id: z.string(),
@@ -254,10 +280,18 @@ export const stopReason = (reason: string | null) =>
       : reason === "stop"
         ? "end_turn"
         : "refusal";
-export const usage = (value: Zod.infer<typeof Usage>) => ({
-  input_tokens: value?.prompt_tokens ?? 0,
-  output_tokens: value?.completion_tokens ?? 0,
-});
+export const usage = (value: Zod.infer<typeof Usage>) => {
+  const promptTokens = value?.prompt_tokens ?? 0;
+  const cachedTokens = Math.min(
+    Math.max(0, promptTokens),
+    value?.prompt_tokens_details?.cached_tokens ?? value?.prompt_cache_hit_tokens ?? 0,
+  );
+  return {
+    input_tokens: promptTokens - cachedTokens,
+    cache_read_input_tokens: cachedTokens,
+    output_tokens: value?.completion_tokens ?? 0,
+  };
+};
 export function fromChatCompletion(input: unknown, model: string) {
   const result = ChatCompletion.parse(input);
   const choice = result.choices[0]!;

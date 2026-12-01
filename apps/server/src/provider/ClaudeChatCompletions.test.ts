@@ -65,6 +65,8 @@ it("preserves mixed tool results, exact model IDs, images and tool choices", () 
     },
   ]);
   expect(result.tool_choice).toEqual({ type: "function", function: { name: "echo" } });
+  expect(result).not.toHaveProperty("thinking");
+  expect(result).not.toHaveProperty("reasoning_effort");
   expect(() =>
     toChatCompletions({
       model: "x",
@@ -72,6 +74,66 @@ it("preserves mixed tool results, exact model IDs, images and tool choices", () 
       messages: [{ role: "user", content: [{ type: "document" }] }],
     }),
   ).toThrow();
+});
+
+it.each([
+  {
+    model: "deepseek-v4.1-flash",
+    thinking: { type: "adaptive", display: "omitted" },
+    upstreamType: "enabled",
+  },
+  {
+    model: "moonshotai/kimi-k3",
+    thinking: { type: "enabled", budget_tokens: 1024 },
+    upstreamType: "enabled",
+  },
+  { model: "deepseek-v4.1-flash", thinking: { type: "disabled" }, upstreamType: "disabled" },
+  { model: "kimi-k3", thinking: { type: "disabled" }, upstreamType: "disabled" },
+  { model: "glm-5.3", thinking: { type: "disabled" }, upstreamType: "disabled" },
+])(
+  "translates $model $thinking.type thinking and output effort",
+  ({ model, thinking, upstreamType }) => {
+    expect(
+      toChatCompletions({
+        model,
+        max_tokens: 4096,
+        messages: [{ role: "user", content: "hello" }],
+        thinking,
+        output_config: { effort: "high" },
+      }),
+    ).toMatchObject({ thinking: { type: upstreamType }, reasoning_effort: "high" });
+  },
+);
+
+it.each([
+  { thinking: "adaptive", effort: "high", expectedEffort: "high" },
+  { thinking: "enabled", effort: undefined, expectedEffort: "medium" },
+  { thinking: "disabled", effort: "high", expectedEffort: "none" },
+])("uses OpenAI fields for $thinking thinking", ({ thinking, effort, expectedEffort }) => {
+  const result = toChatCompletions({
+    model: "gpt-5.2",
+    max_tokens: 4096,
+    messages: [{ role: "user", content: "hello" }],
+    thinking: { type: thinking },
+    output_config: { effort },
+  });
+  expect(result).toHaveProperty("max_completion_tokens", 4096);
+  expect(result).toHaveProperty("reasoning_effort", expectedEffort);
+  expect(result).not.toHaveProperty("max_tokens");
+  expect(result).not.toHaveProperty("thinking");
+});
+
+it("keeps extension fields off a standard text-model request", () => {
+  const result = toChatCompletions({
+    model: "gpt-4o",
+    max_tokens: 4096,
+    messages: [{ role: "user", content: "hello" }],
+    thinking: { type: "adaptive" },
+    output_config: { effort: "high" },
+  });
+  expect(result).toHaveProperty("max_tokens", 4096);
+  expect(result).not.toHaveProperty("thinking");
+  expect(result).not.toHaveProperty("reasoning_effort");
 });
 
 it.each([
@@ -95,3 +157,33 @@ it.each([
     ),
   ).toMatchObject({ model: "Exact-model", content: [{ type: "text", text }], stop_reason: stop });
 });
+
+it.each([
+  { cache: { prompt_tokens_details: { cached_tokens: 5632 } }, cachedTokens: 5632 },
+  { cache: { prompt_cache_hit_tokens: 4096 }, cachedTokens: 4096 },
+  {
+    cache: { prompt_tokens_details: { cached_tokens: 0 }, prompt_cache_hit_tokens: 4096 },
+    cachedTokens: 0,
+  },
+  { cache: { prompt_tokens_details: { cached_tokens: 6000 } }, cachedTokens: 5838 },
+  { cache: { prompt_tokens_details: { cached_tokens: -1 } }, cachedTokens: 0 },
+  { cache: {}, cachedTokens: 0 },
+])(
+  "counts $cachedTokens cached input tokens within the prompt total",
+  ({ cache, cachedTokens }) => {
+    const result = fromChatCompletion(
+      {
+        id: "completion",
+        choices: [{ finish_reason: "stop", message: { content: "OK" } }],
+        usage: { prompt_tokens: 5838, completion_tokens: 11, ...cache },
+      },
+      "Exact-model",
+    );
+
+    expect(result.usage).toEqual({
+      input_tokens: 5838 - cachedTokens,
+      cache_read_input_tokens: cachedTokens,
+      output_tokens: 11,
+    });
+  },
+);
