@@ -136,8 +136,8 @@ fi
       assert.match(ubuntuSources, /URIs: mirror\+file:.*\/t3-ubuntu-mirrors\.txt/);
       assert.doesNotMatch(ubuntuSources, /\/apt-mirrors\.txt/);
       assert.match(directList, /deb mirror\+file:.*\/t3-ubuntu-mirrors\.txt noble-security main/);
-      assert.match(timeouts, /Acquire::http::Timeout "15";/);
-      assert.match(timeouts, /Acquire::https::Timeout "15";/);
+      assert.match(timeouts, /Acquire::http::Timeout "5";/);
+      assert.match(timeouts, /Acquire::https::Timeout "5";/);
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }

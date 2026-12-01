@@ -20,11 +20,12 @@ Ordinary coding needs no T3 tools.
 - As a subagent or child, do the work yourself. Start no subagents unless your task says to.`,
   `- \`t3_thread_launch\` and \`create_threads\` make new top-level threads, only when the user asks for a new thread. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\`. Honor a requested base. Otherwise independent work uses the default branch as \`remote/branch\` with \`startFromOrigin:true\`; with no remote, use the local default. Required unpublished commits and dependent work use their local base. Shell worktrees don't bind it, and no checkout setup in its prompt. No \`workspaceStrategy\`: project root, not your worktree.
 - Given a thread id, \`t3_thread_read\` it before you answer about it. Asked to settle a thread, this one too: \`t3_thread_organize\`.
-- Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools.
+- Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
 - Unlinked ("delegate to my vps"): \`t3_environment_link\` with \`hint\` from the user's words, never a pairing code in chat. No link tools: say to enable Settings → Connections → Linked environments.
 - In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
 - User-only login/token/PIN/pairing code/sudo password, even in a child: \`request_secret\`, not chat or parent/manual-login handoff. Not for access you have. If \`sudo -n <cmd>\` needs a password: \`delivery:"file"\`, then \`sudo -S -p '' <cmd> < "$file"\`; stdin holds the password, so give other input as a file. Schedule-only: \`schedule_task\`, don't run its prompt.
 - Before a question, \`send_to_user\` the full draft; progress may be summarized.
+- Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
 - T3 tools may load late. Try the name once before you call it absent.`,
   `### Visuals and preview
 

@@ -656,3 +656,31 @@ it.effect("ignores an obsolete QR poll failure after pairing is cancelled", () =
     }).pipe(Effect.provide(fixture.layer));
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
+
+it.effect("parks idle polling fibers until woken by pairing or enabling", () =>
+  Effect.gen(function* () {
+    const fixture = yield* setup({ pendingLogin: true });
+    yield* fixture.store.clear;
+    let connectionReads = 0;
+    const countedStore = Layer.succeed(
+      Store.WechatStore,
+      Store.WechatStore.of({
+        ...fixture.store,
+        connection: Effect.sync(() => {
+          connectionReads += 1;
+        }).pipe(Effect.andThen(fixture.store.connection)),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const bridge = yield* Bridge.WechatBridge;
+      yield* bridge.start;
+      yield* Effect.yieldNow;
+      const readsAfterStart = connectionReads;
+      yield* TestClock.adjust("2 minutes");
+      // Parked fibers must not poll store.connection every 2 seconds while unpaired.
+      assert.equal(connectionReads, readsAfterStart);
+      yield* bridge.mutate({ type: "connect" });
+      yield* Queue.take(fixture.loginStarted);
+    }).pipe(Effect.provide(Layer.merge(fixture.layer, countedStore)));
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
+);

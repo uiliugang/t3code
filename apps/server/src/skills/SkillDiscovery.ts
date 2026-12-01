@@ -4,6 +4,7 @@ import {
   type SkillOrigin,
   type SkillTarget,
 } from "@t3tools/contracts";
+import { routineSpan } from "@t3tools/shared/observability";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -25,7 +26,9 @@ export const makeSkillDiscovery = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const packages = yield* SkillPackages.SkillPackages;
-  const origin = Effect.fn("SkillDiscovery.origin")(function* (directory: string) {
+  const origin = Effect.fn("SkillDiscovery.origin", { attributes: routineSpan })(function* (
+    directory: string,
+  ) {
     const recordFile = path.join(path.dirname(directory), ".mtskills-source.jsonl");
     const records = yield* Effect.gen(function* () {
       if (Number((yield* fs.stat(recordFile)).size) > 1024 * 1024) return "";
@@ -63,7 +66,7 @@ export const makeSkillDiscovery = Effect.gen(function* () {
     }
     return undefined;
   });
-  const describe = Effect.fn("SkillDiscovery.describe")(
+  const describe = Effect.fn("SkillDiscovery.describe", { attributes: routineSpan })(
     function* (file: string) {
       const directory = path.basename(file) === "SKILL.md" ? path.dirname(file) : file;
       const real = yield* fs.realPath(directory);

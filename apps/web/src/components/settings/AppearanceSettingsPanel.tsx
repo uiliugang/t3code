@@ -39,6 +39,7 @@ import { AdvancedSettings } from "./AdvancedSettings";
 import { PanelAnimationsPreview } from "./PanelAnimationsPreview";
 import { TypographySection } from "./TypographySettings";
 import { ThreadDetailsItemsRow } from "./ThreadDetailsItemsRow";
+import { SidebarRowLayoutRow } from "./SidebarRowLayoutRow";
 
 const ENVIRONMENT_IDENTIFICATION_LABELS: Record<EnvironmentIdentificationMode, string> = {
   artwork: msg("Artwork"),
@@ -346,6 +347,7 @@ export function AppearanceSettingsPanel() {
           }
         />
         <ThreadDetailsItemsRow />
+        <SidebarRowLayoutRow />
         <SettingsRow
           {...searchableSetting("effort-display")}
           description={t(
@@ -645,7 +647,7 @@ function BoringSidebarMultilineRow() {
       {...searchableSetting("boring-sidebar-multiline")}
       className="px-0 py-2 sm:px-0"
       description={t(
-        "Show folder threads on two lines: the title, then the branch, pull request, and agent.",
+        "Show folder threads on two lines: the title, then the items you place on the sidebar thread card in Appearance.",
       )}
       control={
         <Switch

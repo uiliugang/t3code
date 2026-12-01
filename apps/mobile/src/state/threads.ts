@@ -27,6 +27,25 @@ import { environmentShell } from "./shell";
 import { environmentPresentations } from "./presentation";
 import { threadOutboxManager } from "./thread-outbox";
 import { mobilePreferencesAtom } from "./preferences";
+import {
+  composerDraftsAtom,
+  handoffLocalWorkLoadedAtom,
+  composerDraftHasUserContent,
+} from "./use-composer-drafts";
+import { queuedThreadKeysAtom } from "./use-thread-outbox";
+
+const preserveMovedThreadKeysAtom = Atom.make((get) => {
+  const keys = new Set<string>();
+  const drafts = Object.entries(get(composerDraftsAtom)).flatMap(([key, draft]) =>
+    composerDraftHasUserContent(draft) ? [key.split("~queued-edit~")[0]!] : [],
+  );
+  for (const base of [...drafts, ...get(queuedThreadKeysAtom)]) {
+    const separator = base.indexOf(":");
+    if (separator >= 0) keys.add(`${base.slice(0, separator)}\u0000${base.slice(separator + 1)}`);
+  }
+  return keys;
+});
+const preserveAllMovedThreadsAtom = Atom.make((get) => !get(handoffLocalWorkLoadedAtom));
 
 export const threadFamilies = createThreadFamilyAtoms(
   connectionAtomRuntime,
@@ -40,6 +59,7 @@ export const threadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
   environmentShell.statusAtom,
+  environmentShell.commandHistoryAtom,
   (registry) => {
     const preferences = registry.get(mobilePreferencesAtom);
     return AsyncResult.isSuccess(preferences)
@@ -52,6 +72,8 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
   snapshotAtom: threadEnvironment.snapshotAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
+  preserveMovedThreadKeysAtom,
+  preserveAllMovedThreadsAtom,
 });
 export const environmentThreads = createEnvironmentThreadStateAtoms(
   connectionAtomRuntime,
@@ -78,6 +100,8 @@ export const steadyNavigationThreadShellsAtom = createEnvironmentThreadShellAtom
   snapshotAtom: steadyShells.snapshotAtom,
   delegatedUnderParentAtom: environmentThreadShells.delegatedUnderParentAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
+  preserveMovedThreadKeysAtom,
+  preserveAllMovedThreadsAtom,
 }).navigationThreadShellsAtom;
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,

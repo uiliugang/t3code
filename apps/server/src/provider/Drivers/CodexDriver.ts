@@ -515,7 +515,7 @@ export const CodexDriver: ProviderDriver<
     const textGeneration = yield* makeCodexTextGeneration(
       effectiveConfig,
       processEnv,
-      snapshot.getSnapshot.pipe(Effect.map((value) => value.models)),
+      snapshot.getSnapshot,
       resolveRuntime,
     );
     // Managed helpers must exit before the runtime lease allows their installation to be removed.

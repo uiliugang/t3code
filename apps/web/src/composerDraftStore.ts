@@ -468,6 +468,7 @@ export type ComposerContextInsertionHandler = (
   references: ReadonlyArray<ComposerContextReference>,
 ) => boolean;
 const contextInsertionHandlers = new Map<string, ComposerContextInsertionHandler>();
+const draftContentResetListeners = new Map<string, () => void>();
 
 export interface ComposerThreadDraftState {
   prompt: string;
@@ -597,7 +598,6 @@ interface ComposerDraftStoreState {
     projectRef: ScopedProjectRef,
     draftId: DraftId,
     options?: {
-      preserveProjectDraft?: boolean;
       threadId?: ThreadId;
       branch?: string | null;
       worktreePath?: string | null;
@@ -705,6 +705,7 @@ interface ComposerDraftStoreState {
     },
   ) => string[];
   removeImage: (threadRef: ComposerThreadTarget, imageId: string) => void;
+  replaceImageFile: (threadRef: ComposerThreadTarget, imageId: string, file: File) => boolean;
   /** Returns the ids of files appended; a re-pick that replaces a marker is not listed. */
   addFiles: (
     threadRef: ComposerThreadTarget,
@@ -3061,10 +3062,8 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                     mappedDraftId !== draftId || logicalKey === normalizedLogicalProjectKey,
                 ),
               );
-            if (!options?.preserveProjectDraft) {
-              nextLogicalProjectDraftThreadKeyByLogicalProjectKey[normalizedLogicalProjectKey] =
-                draftId;
-            }
+            nextLogicalProjectDraftThreadKeyByLogicalProjectKey[normalizedLogicalProjectKey] =
+              draftId;
             const nextDraftThreadsByThreadKey: Record<string, DraftThreadState> = {
               ...state.draftThreadsByThreadKey,
               [draftId]: nextDraftThread,
@@ -3093,7 +3092,6 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 : nextDraftThreadsByThreadKey[previousThreadKeyForLogicalProject];
             // Keep populated drafts unmapped: sidebar rows still expose them when a new draft is opened.
             if (
-              !options?.preserveProjectDraft &&
               previousThreadKeyForLogicalProject &&
               previousThreadKeyForLogicalProject !== draftId &&
               !isComposerThreadKeyInUse(
@@ -3824,6 +3822,41 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             }
             return { draftsByThreadKey: nextDraftsByThreadKey };
           });
+        },
+        replaceImageFile: (threadRef, imageId, file) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
+          const existing = get().draftsByThreadKey[threadKey];
+          const previous = existing?.images.find((image) => image.id === imageId);
+          if (!existing || !previous) return false;
+          const replacement: ComposerImageAttachment = {
+            ...previous,
+            name: file.name,
+            mimeType: file.type,
+            sizeBytes: file.size,
+            previewUrl: URL.createObjectURL(file),
+            file,
+          };
+          set((state) => {
+            const current = state.draftsByThreadKey[threadKey];
+            if (!current) return state;
+            return {
+              draftsByThreadKey: {
+                ...state.draftsByThreadKey,
+                [threadKey]: {
+                  ...current,
+                  images: current.images.map((image) =>
+                    image.id === imageId ? replacement : image,
+                  ),
+                  // Persistence reuses a stored data URL by id, so drop the stale bytes.
+                  persistedAttachments: current.persistedAttachments.filter(
+                    (attachment) => attachment.id !== imageId,
+                  ),
+                },
+              },
+            };
+          });
+          revokeObjectPreviewUrl(previous.previewUrl);
+          return true;
         },
         addFiles: (threadRef, files, options) => {
           const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
@@ -4561,6 +4594,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           if (threadKey.length === 0) {
             return;
           }
+          draftContentResetListeners.get(threadKey)?.();
           set((state) => {
             const current = state.draftsByThreadKey[threadKey];
             if (!current) {
@@ -4584,6 +4618,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           if (threadKey.length === 0) {
             return;
           }
+          draftContentResetListeners.get(threadKey)?.();
           set((state) => {
             const current = state.draftsByThreadKey[threadKey];
             if (!current) {
@@ -4863,10 +4898,48 @@ export function useComposerThreadDraft(threadRef: ComposerThreadTarget): Compose
   });
 }
 
+export function onComposerDraftContentReset(threadRef: ComposerThreadTarget, onReset: () => void) {
+  const key = resolveComposerDraftKey(useComposerDraftStore.getState(), threadRef);
+  if (key === null) return () => {};
+  draftContentResetListeners.set(key, onReset);
+  return () => {
+    if (draftContentResetListeners.get(key) === onReset) draftContentResetListeners.delete(key);
+  };
+}
+
 export function useThreadHasUnsentDraft(threadRef: ScopedThreadRef): boolean {
-  return useComposerDraftStore((state) =>
-    composerDraftHasUserContent(getComposerDraftState(state, threadRef)),
+  return useComposerDraftStore((state) => threadHasUnsentDraft(state, threadRef));
+}
+
+export function threadHasUnsentDraft(
+  state: Pick<ComposerDraftStoreState, "draftsByThreadKey" | "draftThreadsByThreadKey">,
+  threadRef: ScopedThreadRef,
+): boolean {
+  const prefix = `${QUEUED_RUN_EDIT_DRAFT_PREFIX}${scopedThreadKey(threadRef)}:`;
+  return (
+    composerDraftHasUserContent(getComposerDraftState(state, threadRef)) ||
+    Object.entries(state.draftsByThreadKey).some(
+      ([key, draft]) =>
+        key.slice(0, key.lastIndexOf(":") + 1) === prefix && composerDraftHasUserContent(draft),
+    )
   );
+}
+
+export function threadDrafts(
+  state: Pick<ComposerDraftStoreState, "draftsByThreadKey" | "draftThreadsByThreadKey">,
+  threadRef: ScopedThreadRef,
+): Record<string, ComposerThreadDraftState> {
+  const base = getComposerDraftState(state, threadRef);
+  const prefix = `${QUEUED_RUN_EDIT_DRAFT_PREFIX}${scopedThreadKey(threadRef)}:`;
+  return Object.fromEntries([
+    ...(base && composerDraftHasUserContent(base)
+      ? [[scopedThreadKey(threadRef), base] as const]
+      : []),
+    ...Object.entries(state.draftsByThreadKey).filter(
+      ([key, draft]) =>
+        key.slice(0, key.lastIndexOf(":") + 1) === prefix && composerDraftHasUserContent(draft),
+    ),
+  ]);
 }
 
 export function useComposerDraftModelState(

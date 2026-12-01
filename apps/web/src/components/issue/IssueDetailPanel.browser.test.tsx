@@ -53,14 +53,37 @@ const detail = vi.hoisted(() => ({
   linkedPullRequests: [],
 })) as unknown as IssueDetail;
 
-const state = vi.hoisted(() => ({ openLink: vi.fn(async () => {}) }));
+const state = vi.hoisted(() => ({
+  openLink: vi.fn(async () => {}),
+  comment: vi.fn(async (_value: unknown) => ({ _tag: "Success" })),
+  commentCommand: null as unknown,
+}));
 
 vi.mock(import("~/browser/useOpenLink"), () => ({ useOpenLink: () => state.openLink }));
+vi.mock(import("~/state/use-atom-command"), async (original) => {
+  const actual = await original();
+  return {
+    useAtomCommand: ((command, options) =>
+      command === state.commentCommand
+        ? state.comment
+        : actual.useAtomCommand(command, options)) as typeof actual.useAtomCommand,
+  };
+});
 vi.mock(import("./IssueThreadLinks"), () => ({ IssueThreadLinks: (() => null) as never }));
 vi.mock(import("~/state/issues"), async (original) => {
   const { Atom } = await import("effect/reactivity");
   const actual = await original();
   const detailAtom = Atom.make(AsyncResult.success(detail));
+  const commentableIssueAtom = Atom.make(
+    AsyncResult.success({
+      ...detail,
+      key: "8",
+      displayKey: "#8",
+      url: "https://github.com/owner/repo/issues/8",
+      capabilities: { ...detail.capabilities, comment: true },
+      viewerPermissions: { ...detail.viewerPermissions, comment: true },
+    }),
+  );
   const candidatesAtom = Atom.make(
     AsyncResult.success({
       labels: [
@@ -75,13 +98,16 @@ vi.mock(import("~/state/issues"), async (original) => {
     }),
   );
   const allowed = Atom.make(true);
+  const comment = { ...actual.issueEnvironment.comment, permissionAtom: () => allowed };
+  state.commentCommand = comment;
   return {
     ...actual,
     issueEnvironment: {
       ...actual.issueEnvironment,
-      detail: (() => detailAtom) as never,
+      detail: (({ input }: { input: { key: string } }) =>
+        input.key === "8" ? commentableIssueAtom : detailAtom) as never,
       candidates: (() => candidatesAtom) as never,
-      comment: { ...actual.issueEnvironment.comment, permissionAtom: () => allowed },
+      comment,
     },
   };
 });
@@ -196,5 +222,29 @@ describe("IssueDetailPanel", () => {
 
     await expect.element(page.getByRole("option", { name: "alice" })).toBeInTheDocument();
     await expect.element(page.getByRole("option", { name: "bob" })).not.toBeInTheDocument();
+  });
+
+  it("clears the comment after a successful post so another can be written", async () => {
+    state.comment.mockClear();
+    const commentReference = { ...reference, key: "8" };
+    await using _screen = await render(
+      <IssueDetailPanel environmentId={"env-1" as never} reference={commentReference} />,
+    );
+    const field = page.getByRole("textbox", { name: "Add a comment" });
+    const send = page.getByRole("button", { name: "Comment", exact: true });
+
+    await userEvent.fill(field, "We have shipped a fix.");
+    await send.click();
+    await expect.element(field).toHaveValue("");
+    await userEvent.fill(field, "Customer confirmed on a call.");
+    await send.click();
+    await expect.element(field).toHaveValue("");
+    expect(state.comment.mock.calls.map(([value]) => value)).toEqual([
+      { environmentId: "env-1", input: { ...commentReference, body: "We have shipped a fix." } },
+      {
+        environmentId: "env-1",
+        input: { ...commentReference, body: "Customer confirmed on a call." },
+      },
+    ]);
   });
 });

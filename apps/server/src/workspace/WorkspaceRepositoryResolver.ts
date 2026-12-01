@@ -21,6 +21,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { sameDirectoryIdentity } from "./directoryIdentity.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { routineSpan } from "@t3tools/shared/observability";
 
 export class WorkspaceRepositoryError extends Schema.TaggedError<
   WorkspaceRepositoryError,
@@ -97,9 +98,9 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const directoryIdentity = Effect.fn("WorkspaceRepositoryResolver.directoryIdentity")(function* (
-    directory: string,
-  ) {
+  const directoryIdentity = Effect.fn("WorkspaceRepositoryResolver.directoryIdentity", {
+    attributes: routineSpan,
+  })(function* (directory: string) {
     const info = yield* fs.stat(directory);
     const ino = Option.getOrNull(info.ino);
     const birthtime = Option.getOrNull(info.birthtime)?.getTime() ?? null;

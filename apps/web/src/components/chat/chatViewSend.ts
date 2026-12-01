@@ -38,6 +38,7 @@ import {
   type ComposerThreadTarget,
   useComposerDraftStore,
   composerDraftHasUserContent,
+  onComposerDraftContentReset,
   DraftId,
 } from "../../composerDraftStore";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
@@ -55,6 +56,10 @@ import {
 } from "../ChatView.logic";
 import { readPreparedConnection } from "../../state/session";
 import { recallComposerMessage } from "./composerPromptHistory";
+import {
+  collectInlineContextIds,
+  formatInlineContextReference,
+} from "../../lib/composerContextReferences";
 
 // Kept per route so a send in flight, and the multiple-model selections, survive
 // ChatView remounting while the user navigates.
@@ -171,7 +176,15 @@ export async function startFanoutThread(input: {
 }
 
 // Failed rewinds keep the recalled draft so retrying cannot duplicate it or discard edits.
-const recalledRewinds = new Map<string, { messageId: MessageId; attachmentsRestored: boolean }>();
+const recalledRewinds = new Map<
+  string,
+  {
+    messageId: MessageId;
+    restoredAttachmentIds: Set<string>;
+    attachmentIds: ReadonlyMap<string, string>;
+    dispose: () => void;
+  }
+>();
 
 export async function rewindToMessage(input: {
   readonly message: ChatMessage;
@@ -208,14 +221,29 @@ export async function rewindToMessage(input: {
     if (!connection) throw new Error(m(msg("The environment is not connected.")));
     const store = useComposerDraftStore.getState();
     const rewindKey = typeof draftTarget === "string" ? draftTarget : scopedThreadKey(draftTarget);
-    const recalled = recalledRewinds.get(rewindKey);
+    let recall = recalledRewinds.get(rewindKey);
     const draft = store.getComposerDraft(draftTarget);
-    const isRetry = recalled?.messageId === message.id && composerDraftHasUserContent(draft);
+    const originalContextIds = new Set(collectInlineContextIds(message.text));
+    const referencedAttachments = new Set(
+      (message.context?.records ?? []).flatMap((record) =>
+        (record.kind === "image" || record.kind === "file") &&
+        "attachmentId" in record &&
+        originalContextIds.has(record.contextId)
+          ? [record.attachmentId]
+          : [],
+      ),
+    );
+    const isRetry =
+      recall?.messageId === message.id &&
+      (composerDraftHasUserContent(draft) ||
+        ((message.attachments ?? []).some((item) => referencedAttachments.has(item.id)) &&
+          recallComposerMessage(message).prompt === ""));
     if (
+      !isRetry &&
       (draft?.images.length ?? 0) +
         (draft?.files.length ?? 0) +
-        (isRetry && recalled.attachmentsRestored ? 0 : (message.attachments?.length ?? 0)) >
-      PROVIDER_SEND_TURN_MAX_ATTACHMENTS
+        (message.attachments?.length ?? 0) >
+        PROVIDER_SEND_TURN_MAX_ATTACHMENTS
     ) {
       throw new Error(
         m(msg("Make room for this message's attachments in the composer before rewinding.")),
@@ -223,7 +251,29 @@ export async function rewindToMessage(input: {
     }
     if (!isRetry) {
       const currentPrompt = draft?.prompt ?? "";
-      const { prompt: restoredPrompt, mentions } = recallComposerMessage(message);
+      const attachmentIds = new Map<string, string>(
+        (message.attachments ?? []).map((attachment) => [attachment.id, randomUUID()] as const),
+      );
+      const attachmentChips = new Map(
+        (message.context?.records ?? []).flatMap((record) => {
+          if ((record.kind !== "image" && record.kind !== "file") || !("attachmentId" in record))
+            return [];
+          const id = attachmentIds.get(record.attachmentId);
+          return id === undefined
+            ? []
+            : [
+                [
+                  record.contextId,
+                  formatInlineContextReference({
+                    kind: record.kind,
+                    contextId: `${record.kind}_${id}`,
+                    label: record.label,
+                  }),
+                ] as const,
+              ];
+        }),
+      );
+      const { prompt: restoredPrompt, mentions } = recallComposerMessage(message, attachmentChips);
       const nextPrompt =
         restoredPrompt.length === 0
           ? currentPrompt
@@ -235,44 +285,95 @@ export async function rewindToMessage(input: {
       store.addEnvironmentContexts(draftTarget, mentions.environmentContexts, {
         appendReference: false,
       });
-      recalledRewinds.set(rewindKey, { messageId: message.id, attachmentsRestored: false });
+      recall?.dispose();
+      const dispose = onComposerDraftContentReset(draftTarget, () => {
+        dispose();
+        recalledRewinds.delete(rewindKey);
+      });
+      recall = {
+        messageId: message.id,
+        restoredAttachmentIds: new Set(),
+        attachmentIds,
+        dispose,
+      };
+      recalledRewinds.set(rewindKey, recall);
       input.onPromptRestored?.(nextPrompt);
     }
+    const attempt = recall!;
+    const needed = (current: ReturnType<typeof store.getComposerDraft>) => {
+      const present = new Set(collectInlineContextIds(current?.prompt ?? ""));
+      const localIds = new Set([
+        ...(current?.files.map((file) => file.id) ?? []),
+        ...(current?.images.map((image) => image.id) ?? []),
+        ...(current?.persistedAttachments.map((item) => item.id) ?? []),
+      ]);
+      return (message.attachments ?? []).filter((attachment) => {
+        const id = attempt.attachmentIds.get(attachment.id);
+        if (id === undefined || localIds.has(id)) return false;
+        return referencedAttachments.has(attachment.id)
+          ? present.has(`${attachment.type}_${id}`)
+          : !attempt.restoredAttachmentIds.has(attachment.id);
+      });
+    };
+    const requested = needed(store.getComposerDraft(draftTarget));
     const files =
-      isRetry && recalled.attachmentsRestored
+      requested.length === 0
         ? []
         : await prepareRevertedMessageAttachments({
-            message,
+            message: { ...message, attachments: requested },
             environmentId,
             httpBaseUrl: connection.httpBaseUrl,
             createAssetUrl: input.createAssetUrl,
           });
     const currentDraft = store.getComposerDraft(draftTarget);
+    const retained = new Set(needed(currentDraft));
+    const requestedAttachments = new Set(requested);
     if (
-      (currentDraft?.images.length ?? 0) + (currentDraft?.files.length ?? 0) + files.length >
+      recalledRewinds.get(rewindKey) !== attempt ||
+      [...retained].some((attachment) => !requestedAttachments.has(attachment))
+    ) {
+      throw new Error(
+        m(msg("The draft changed while restoring attachments. Try rewinding again.")),
+      );
+    }
+    const retainedFiles = requested.flatMap((original, index) =>
+      retained.has(original) ? [{ original, file: files[index]! }] : [],
+    );
+    if (
+      (currentDraft?.images.length ?? 0) +
+        (currentDraft?.files.length ?? 0) +
+        retainedFiles.length >
       PROVIDER_SEND_TURN_MAX_ATTACHMENTS
     ) {
-      throw new Error("Make room for this message's attachments in the composer before rewinding.");
+      throw new Error(
+        m(msg("Make room for this message's attachments in the composer before rewinding.")),
+      );
     }
     const images: ComposerImageAttachment[] = [];
     const restoredFiles: ComposerFileAttachment[] = [];
-    files.forEach((file, index) => {
+    for (const { file, original } of retainedFiles) {
       const attachment = {
-        id: randomUUID(),
+        id: attempt.attachmentIds.get(original.id)!,
         name: file.name,
         mimeType: file.type,
         sizeBytes: file.size,
         file,
       };
-      if (message.attachments?.[index]?.type === "image") {
-        images.push({ ...attachment, type: "image", previewUrl: URL.createObjectURL(file) });
+      if (original.type === "image") {
+        const image = {
+          ...attachment,
+          type: "image" as const,
+          previewUrl: URL.createObjectURL(file),
+        };
+        images.push(image);
       } else {
-        restoredFiles.push({ ...attachment, type: "file" });
+        const restoredFile = { ...attachment, type: "file" as const };
+        restoredFiles.push(restoredFile);
       }
-    });
+    }
     store.addImages(draftTarget, images, { allowDuplicates: true });
     store.addFiles(draftTarget, restoredFiles, { allowDuplicates: true });
-    recalledRewinds.set(rewindKey, { messageId: message.id, attachmentsRestored: true });
+    for (const { original } of retainedFiles) attempt.restoredAttachmentIds.add(original.id);
     const commandId = CommandId.make(randomUUID());
     const unrestored = await waitForRevertedMessage(
       input.routeThreadRef,
@@ -306,7 +407,10 @@ export async function rewindToMessage(input: {
         ),
       });
     }
-    recalledRewinds.delete(rewindKey);
+    if (recalledRewinds.get(rewindKey) === attempt) {
+      attempt.dispose();
+      recalledRewinds.delete(rewindKey);
+    }
     return { error: null };
   } catch (error) {
     return {

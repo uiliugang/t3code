@@ -454,6 +454,38 @@ export interface ComposerDraft {
   readonly project?: ComposerDraftProject;
 }
 
+export function composerDraftHasUserContent(draft: ComposerDraft): boolean {
+  return (
+    draft.text.trim().length > 0 ||
+    draft.attachments.length > 0 ||
+    (draft.context?.records.length ?? 0) > 0
+  );
+}
+
+export function threadDraftEntries(
+  drafts: Readonly<Record<string, ComposerDraft>>,
+  threadKey: string,
+) {
+  return Object.entries(drafts).filter(
+    ([key, draft]) =>
+      (key === threadKey || key.startsWith(`${threadKey}~queued-edit~`)) &&
+      composerDraftHasUserContent(draft),
+  );
+}
+
+export function threadHasUnsentDraft(threadKey: string): boolean {
+  return threadDraftEntries(appAtomRegistry.get(composerDraftsAtom), threadKey).length > 0;
+}
+
+export const handoffLocalWorkLoadedAtom = Atom.make(
+  (get) => get(composerDraftsLoadedAtom) && get(threadOutboxManager.loadedAtom),
+);
+
+export async function waitForHandoffLocalWork(): Promise<boolean> {
+  await Promise.all([waitForComposerDraftsLoaded(), threadOutboxManager.load()]);
+  return appAtomRegistry.get(handoffLocalWorkLoadedAtom);
+}
+
 export interface ComposerDraftProject {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;

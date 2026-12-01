@@ -131,9 +131,10 @@ export function PullRequestGuideTab({
         </p>
         <p className="max-w-md text-xs text-muted-foreground">
           {running
-            ? t(
+            ? (query.error ??
+              t(
                 "An agent is reading the change. A large one takes a few minutes. You can leave; you will be told when it is ready.",
-              )
+              ))
             : failure === null
               ? (query.error ??
                 t(

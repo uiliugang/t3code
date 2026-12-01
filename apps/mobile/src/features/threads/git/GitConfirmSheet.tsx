@@ -6,8 +6,6 @@ import {
 } from "@t3tools/client-runtime/state/vcs";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { resolveAutoFeatureBranchName } from "@t3tools/shared/git";
-import * as Arr from "effect/Array";
-import * as Result from "effect/Result";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useCallback, useMemo, useState } from "react";
 import { View } from "react-native";
@@ -16,7 +14,6 @@ import { SheetHeader } from "../../../components/ui/SheetHeader";
 import { FitSheet } from "../../../components/ui/FitSheet";
 import { SheetIntro } from "../../../components/ui/SheetIntro";
 import { useSelectedThreadGitActions } from "../../../state/use-selected-thread-git-actions";
-import { useSelectedThreadGitState } from "../../../state/use-selected-thread-git-state";
 import { useSelectedThreadWorktree } from "../../../state/use-selected-thread-worktree";
 import { useThreadSelection } from "../../../state/use-thread-selection";
 import { useEnvironmentQuery } from "../../../state/query";
@@ -50,7 +47,6 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
   const repository = gitRepositoryTargetFromRoute(props.route.params);
   const liveRepository = useThreadRepository();
   const [resourceId] = useState(liveRepository.selectionTarget);
-  const gitState = useSelectedThreadGitState(repository ?? resourceId);
   const gitActions = useSelectedThreadGitActions(repository ?? resourceId);
   const { canWriteSourceControl, canCreateFeatureBranch } = gitActions;
   const { selectedThread, selectedThreadProject } = useThreadSelection();
@@ -106,16 +102,9 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
       return;
     }
 
-    const branches =
-      gitState.selectedThreadBranches.length > 0
-        ? gitState.selectedThreadBranches
-        : await gitActions.refreshSelectedThreadBranches();
+    const branches = await gitActions.refreshSelectedThreadBranches();
     if (branches === null) return;
-    const newBranchName = resolveAutoFeatureBranchName(
-      Arr.filterMap(branches, (branch) =>
-        branch.isRemote ? Result.failVoid : Result.succeed(branch.name),
-      ),
-    );
+    const newBranchName = resolveAutoFeatureBranchName(branches.map((branch) => branch.name));
     const created = await gitActions.onCreateSelectedThreadBranch(newBranchName);
     if (created === null) return;
     await gitActions.onRunSelectedThreadGitAction({ action: confirmAction });
@@ -124,7 +113,6 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
     confirmAction,
     copy,
     gitActions,
-    gitState.selectedThreadBranches,
     includesCommit,
     returnToThread,
     environmentId,

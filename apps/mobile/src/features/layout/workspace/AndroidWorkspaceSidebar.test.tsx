@@ -39,18 +39,12 @@ vi.mock("./AndroidWorkspaceTabsProvider", () => ({
 }));
 vi.mock("./WorkspaceTabsContext", async () => {
   const React = await import("react");
-  const Context = React.createContext<{
-    readonly state: WorkspaceTabsState;
-    readonly dispatch: () => void;
-    readonly bottomClearance: number;
-  } | null>(null);
+  const Context = React.createContext<{ readonly bottomClearance: number } | null>(null);
   return {
     WorkspaceTabsContext: Context,
-    useWorkspaceTabs: () => ({
-      state: mocks.state ?? initialWorkspaceTabsState(),
-      dispatch: vi.fn(),
-      bottomClearance: 0,
-    }),
+    useWorkspaceTabControls: () => ({ bottomClearance: 0 }),
+    useWorkspaceTabsSelector: <A,>(select: (state: WorkspaceTabsState) => A) =>
+      select(mocks.state ?? initialWorkspaceTabsState()),
   };
 });
 vi.mock("./WorkspaceNoTabs", () => ({ WorkspaceNoTabs: () => null }));
@@ -84,9 +78,7 @@ vi.mock("../../pull-requests/PullRequestsScreen", async () => {
   const { WorkspaceTabsContext } = await import("./WorkspaceTabsContext");
   return {
     PullRequestsScreen: () => {
-      const ctx = React.useContext(
-        WorkspaceTabsContext as unknown as React.Context<{ bottomClearance: number } | null>,
-      );
+      const ctx = React.useContext(WorkspaceTabsContext);
       mocks.capturedBottomClearance = ctx?.bottomClearance ?? null;
       return createElement("div", { "data-pr-screen": "true" });
     },

@@ -9,9 +9,11 @@ import {
 } from "@t3tools/contracts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import appCss from "~/index.css?inline";
+import { BackgroundThreadContext } from "~/components/chat/backgroundThread";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import { isMacPlatform } from "~/lib/utils";
 import { act, fakeTimers, render } from "../../../test/render";
 
 vi.mock(import("~/hooks/useUiTranslation"), async () => {
@@ -175,13 +177,18 @@ const detail: PullRequestDetailView = {
 
 const environmentId = EnvironmentId.make("environment");
 const draftId = DraftId.make("conflicts-draft");
-const panel = (attach = false, reference: PullRequestRef = detail, sourceUrl?: string) => (
+const panel = (
+  attach = false,
+  reference: PullRequestRef = detail,
+  sourceUrl?: string,
+  shortcutsEnabled = false,
+) => (
   <PullRequestDetailPanel
     environmentId={environmentId}
     reference={reference}
     sourceUrl={sourceUrl}
     context="page"
-    shortcutsEnabled={false}
+    shortcutsEnabled={shortcutsEnabled}
     getShortcutContext={() => ({
       terminalFocus: false,
       terminalOpen: false,
@@ -427,4 +434,47 @@ it("keeps a screen reader's place when scrolling the description condenses the h
   await act(() => vi.advanceTimersToNextFrame());
   // A programmatic focus() pulls the screen reader's browse cursor back to the header.
   expect(moves).not.toHaveBeenCalled();
+});
+
+it("leaves the copy-number shortcut alone in background threads and keybinding capture fields", async () => {
+  setup();
+  const received: boolean[] = [];
+  const mod = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+  const shortcut = `{${mod}>}{Shift>}K{/Shift}{/${mod}}`;
+  const onKeyDown = (event: { key: string; defaultPrevented: boolean }) => {
+    if (event.key.toLowerCase() === "k") received.push(event.defaultPrevented);
+  };
+  const view = (background: boolean) => (
+    <>
+      <BackgroundThreadContext value={background}>
+        {panel(false, detail, undefined, true)}
+      </BackgroundThreadContext>
+      <input aria-label="Keybinding" data-keybinding-capture="" readOnly onKeyDown={onKeyDown} />
+      <button type="button" onKeyDown={onKeyDown}>
+        Outside
+      </button>
+    </>
+  );
+
+  await using screen = await render(view(false));
+  using write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  const outside = screen.getByRole("button", { name: "Outside" });
+  const capture = screen.getByRole("textbox", { name: "Keybinding" });
+
+  await userEvent.click(outside);
+  await userEvent.keyboard(shortcut);
+  await vi.waitFor(() => expect(write).toHaveBeenCalledWith("#1"));
+  expect(received).toEqual([]);
+
+  write.mockClear();
+  await userEvent.click(capture);
+  await userEvent.keyboard(shortcut);
+  expect(write).not.toHaveBeenCalled();
+  expect(received).toEqual([false]);
+
+  await screen.rerender(view(true));
+  await userEvent.click(outside);
+  await userEvent.keyboard(shortcut);
+  expect(write).not.toHaveBeenCalled();
+  expect(received).toEqual([false, false]);
 });
