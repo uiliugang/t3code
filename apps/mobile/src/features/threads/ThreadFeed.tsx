@@ -4030,6 +4030,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     worktreeSetup: props.worktreeSetup,
     preparingWorktree: props.preparingWorktree,
     dispatchingMessageId: props.dispatchingMessageId,
+    runRetry: props.runRetry,
     unsettledTurnId,
     copiedRowId,
     expandedWorkGroups,

@@ -182,6 +182,46 @@ describe("React Compiler coverage", () => {
     ).toEqual([true]);
   });
 
+  it("invalidates cached feed rows when only the retry state or callback changes", () => {
+    const result = compileLikeMetro("src/features/threads/ThreadFeed.tsx", [], { ast: true });
+    expect(result).toHaveProperty("ast");
+    if (typeof result !== "object" || result === null || !("ast" in result)) return;
+    let appearanceCache: unknown;
+    walkAst(result.ast, (node) => {
+      if (
+        node.type === "VariableDeclarator" &&
+        isAstNode(node.id) &&
+        node.id.name === "listAppearanceData" &&
+        isAstNode(node.init)
+      ) {
+        appearanceCache = node.init.name;
+      }
+    });
+    expect(appearanceCache).toBeTypeOf("string");
+    const invalidationProps: unknown[] = [];
+    walkAst(result.ast, (node, ancestors) => {
+      if (
+        node.type !== "AssignmentExpression" ||
+        !isAstNode(node.left) ||
+        node.left.name !== appearanceCache ||
+        !isAstNode(node.right) ||
+        node.right.type !== "ObjectExpression"
+      )
+        return;
+      const cacheBranch = ancestors.findLast((ancestor) => ancestor.type === "IfStatement");
+      walkAst(cacheBranch?.test, (dependency) => {
+        if (
+          dependency.type === "MemberExpression" &&
+          isAstNode(dependency.object) &&
+          dependency.object.name === "props" &&
+          isAstNode(dependency.property)
+        )
+          invalidationProps.push(dependency.property.name);
+      });
+    });
+    expect(invalidationProps).toContain("runRetry");
+  });
+
   // The compiler once silently dropped these caches, so the new-task context
   // value changed on every provider render and re-rendered every consumer.
   it("caches the new-task model options and host environments", () => {
