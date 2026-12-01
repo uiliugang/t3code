@@ -3363,12 +3363,15 @@ const zhCN: Readonly<Record<string, string>> = {
   "Source type": "来源类型",
   "HTTP quota endpoint": "HTTP 配额接口",
   "OpenAI Costs (Codex API)": "OpenAI 账单（Codex API）",
+  "Codex API": "Codex API",
   "Endpoint URL": "端点 URL",
   "Bearer token (optional)": "Bearer 令牌（可选）",
   "Admin API key": "Admin API Key",
   "Monthly budget (USD)": "月额度（USD）",
   "Provider instance (optional)": "提供商实例（可选）",
   "Browser cookie domains (optional)": "内置浏览器 Cookie 域名（可选）",
+  "console.catpaw.sankuai.com, friday.sankuai.com":
+    "console.catpaw.sankuai.com, friday.sankuai.com",
   "Read matching cookies from T3's built-in browser on each request and pass them in X-Usage-Browser-Cookies.":
     "每次查询时自动读取 T3 内置浏览器对应域名的 Cookie，并通过 X-Usage-Browser-Cookies 请求头传递。",
   "Browser cookies ({count})": "内置浏览器 Cookie（{count} 个域名）",
