@@ -466,6 +466,27 @@ function assistantMessage(updatedAt = "2026-06-20T00:00:03.000Z") {
 }
 
 describe("buildThreadFeed", () => {
+  it("shows a provider failure once after its duplicate assistant message was cached", () => {
+    const text = "API Error: Connection refused (ECONNREFUSED)";
+    const providerTurnId = ProviderTurnId.make("failed-turn");
+    const assistant = { ...assistantMessage(), providerTurnId, text };
+    const failure: OrchestrationV2TurnItem = {
+      ...base("provider-failure", "2026-06-20T00:00:04.000Z", 3),
+      providerTurnId,
+      type: "error",
+      status: "failed",
+      failure: { class: "transport_error", message: text, code: null, retryable: true },
+    };
+    const cache = createThreadFeedCache();
+    const before = [projected(userMessage(), 0), projected(assistant, 1)];
+    expect(buildThreadFeed(before, { cache })).toHaveLength(2);
+    const rows = [...before, projected(failure, 2)];
+    const feed = buildThreadFeed(rows, { cache });
+    expect(feed).toEqual(buildThreadFeed(rows));
+    expect(feed.map((entry) => entry.type)).toEqual(["message", "activity-group"]);
+    expect(buildThreadFeed(rows, { cache })).toBe(feed);
+  });
+
   it("keeps async answers in question history instead of user bubbles", () => {
     const requestId = RuntimeRequestId.make("question");
     const question: OrchestrationV2TurnItem = {

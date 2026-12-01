@@ -7,6 +7,7 @@ import {
   type ToolActivitySurface,
   type ToolActivityIcon,
   type OrchestrationV2TurnItem,
+  type OrchestrationV2ProjectedTurnItem,
   type ThreadId,
 } from "@t3tools/contracts";
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
@@ -35,6 +36,44 @@ import { t3ToolSentence } from "./t3ToolSentences.ts";
 import type { MFunctionType } from "gt-i18n/types";
 
 export type WorkLogToolLifecycleStatus = RuntimeItemStatus | "stopped" | "idle";
+
+type ProjectedRows = ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
+const providerErrorMessageRows = new WeakMap<ProjectedRows, ProjectedRows>();
+
+export function withoutDuplicateProviderErrorMessages(rows: ProjectedRows): ProjectedRows {
+  const cached = providerErrorMessageRows.get(rows);
+  if (cached !== undefined) return cached;
+  const key = (row: OrchestrationV2ProjectedTurnItem) =>
+    JSON.stringify([
+      row.sourceThreadId,
+      row.item.runId,
+      row.item.providerThreadId,
+      row.item.providerTurnId,
+    ]);
+  const failures = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const { item } = row;
+    if (item.type === "error" && item.status === "failed" && item.providerTurnId !== null) {
+      const scope = key(row);
+      const messages = failures.get(scope) ?? new Set<string>();
+      messages.add(item.failure.message.trim());
+      failures.set(scope, messages);
+    }
+  }
+  const filtered =
+    failures.size === 0
+      ? rows
+      : rows.filter(
+          (row) =>
+            row.item.type !== "assistant_message" ||
+            row.item.streaming ||
+            (row.item.attachments?.length ?? 0) > 0 ||
+            !failures.get(key(row))?.has(row.item.text.trim()),
+        );
+  const result = filtered.length === rows.length ? rows : filtered;
+  providerErrorMessageRows.set(rows, result);
+  return result;
+}
 
 export function toolItemForDisplay(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {

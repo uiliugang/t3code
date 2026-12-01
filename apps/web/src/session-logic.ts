@@ -31,6 +31,7 @@ import {
 import {
   contextCompactionLabel,
   workEntryIndicatesToolFailure,
+  withoutDuplicateProviderErrorMessages,
 } from "@t3tools/client-runtime/work-log/presentation";
 import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { repositoryCheckpointScopeIds } from "@t3tools/client-runtime/state/thread-repositories";
@@ -578,6 +579,10 @@ export interface TimelineEntriesProjection {
 export function deriveTimelineEntriesFromVisibleTurnItems(
   input: TimelineEntriesInput,
 ): TimelineEntry[] {
+  input = {
+    ...input,
+    visibleTurnItems: withoutDuplicateProviderErrorMessages(input.visibleTurnItems),
+  };
   const committedMessageIds = new Set<string>();
   const entries: TimelineEntry[] = [];
   const attemptByRootNodeId = new Map(
@@ -1097,6 +1102,10 @@ export function deriveTimelineEntriesFromVisibleTurnItemsWithState(
   input: TimelineEntriesInput,
   previous: TimelineEntriesProjection | null = null,
 ): TimelineEntriesProjection {
+  input = {
+    ...input,
+    visibleTurnItems: withoutDuplicateProviderErrorMessages(input.visibleTurnItems),
+  };
   const reused = previous === null ? null : reuseTimelineEntries(input, previous);
   if (reused !== null) return { input, entries: reused };
   const entries = deriveTimelineEntriesFromVisibleTurnItems(input);
