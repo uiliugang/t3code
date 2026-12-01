@@ -164,6 +164,8 @@ export default defineConfig({
                     extends: true,
                     test: {
                       name: "root",
+                      // The root project runs real CLI integration tests such as knip-check.
+                      testTimeout: 120_000,
                       exclude: [
                         ...TEST_EXCLUDE,
                         ...TEST_CONFIG_PACKAGES.map((dir) => `${dir}/**`),

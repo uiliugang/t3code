@@ -28,6 +28,7 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import { BrowserCookieReader } from "../preview/BrowserCookieReader.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
@@ -35,15 +36,18 @@ import * as Settings from "../serverSettings.ts";
 import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
 import { makeCliproxyApi } from "./cliproxyApi.ts";
 
-const decodeHttpQuotaJson = Schema.decodeUnknownEffect(Schema.fromJsonString(HttpQuotaResponse));
-const decodeHttpQuotaResponse = Effect.fn("UsageLimitSources.decodeHttpQuotaResponse")(function* (
+const MAX_RESPONSE_BYTES = 1024 * 1024;
+const MAX_OPENAI_COSTS_PAGES = 100;
+const USAGE_BROWSER_COOKIES_HEADER = "X-Usage-Browser-Cookies";
+
+const readBoundedText = Effect.fn("UsageLimitSources.readBoundedText")(function* (
   response: HttpClientResponse.HttpClientResponse,
 ) {
   let bytes = 0;
-  const text = yield* response.stream.pipe(
+  return yield* response.stream.pipe(
     Stream.mapEffect((chunk) => {
       bytes += chunk.byteLength;
-      return bytes > 1024 * 1024
+      return bytes > MAX_RESPONSE_BYTES
         ? Effect.fail(
             new HttpClientError.DecodeError({
               request: response.request,
@@ -59,7 +63,188 @@ const decodeHttpQuotaResponse = Effect.fn("UsageLimitSources.decodeHttpQuotaResp
       (text, chunk) => text + chunk,
     ),
   );
+});
+
+const decodeHttpQuotaJson = Schema.decodeUnknownEffect(Schema.fromJsonString(HttpQuotaResponse));
+const decodeHttpQuotaResponse = Effect.fn("UsageLimitSources.decodeHttpQuotaResponse")(function* (
+  response: HttpClientResponse.HttpClientResponse,
+) {
+  const text = yield* readBoundedText(response);
   return yield* decodeHttpQuotaJson(text);
+});
+
+const OpenAiCostsPage = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      results: Schema.Array(
+        Schema.Struct({
+          amount: Schema.Struct({
+            value: Schema.Union([Schema.Finite, Schema.String]),
+            currency: Schema.String,
+          }),
+        }),
+      ),
+    }),
+  ),
+  has_more: Schema.optional(Schema.Boolean),
+  next_page: Schema.optional(Schema.NullOr(Schema.String)),
+});
+const decodeOpenAiCostsJson = Schema.decodeUnknownEffect(Schema.fromJsonString(OpenAiCostsPage));
+const BrowserCookiesJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
+const encodeBrowserCookies = Schema.encodeSync(BrowserCookiesJson);
+
+const NANO_SCALE = 1_000_000_000n;
+
+function parseDecimalToNano(raw: string | number): bigint | null {
+  const text = typeof raw === "number" ? (Number.isFinite(raw) ? raw.toString() : "") : raw.trim();
+  if (text.length === 0) return null;
+  // Handle optional scientific notation from JSON numbers by converting cleanly.
+  const normalized = /[eE]/.test(text)
+    ? Number.isFinite(Number(text))
+      ? Number(text).toFixed(9)
+      : ""
+    : text;
+  const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(normalized);
+  if (!match) return null;
+  const sign = match[1] === "-" ? -1n : 1n;
+  const whole = BigInt(match[2]!);
+  const fracRaw = match[3] ?? "";
+  const frac = BigInt(fracRaw.slice(0, 9).padEnd(9, "0"));
+  return sign * (whole * NANO_SCALE + frac);
+}
+
+function computeUsedPercent(usedNano: bigint, budgetNano: bigint): number {
+  if (budgetNano <= 0n || usedNano <= 0n) return 0;
+  // Percentage scaled by 100 (two decimal places), rounded half-up.
+  const scaledHundredths = (usedNano * 10_000n + budgetNano / 2n) / budgetNano;
+  const clamped = scaledHundredths > 10_000n ? 10_000n : scaledHundredths;
+  return Number(clamped) / 100;
+}
+
+function normalizeCookieDomain(
+  raw: string,
+): { readonly host: string; readonly url: string } | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const parsed = trimmed.includes("://") ? URL.parse(trimmed) : URL.parse(`https://${trimmed}`);
+  if (
+    !parsed ||
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    !parsed.hostname
+  ) {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  return { host, url: `${parsed.protocol}//${parsed.host}/` };
+}
+
+function resolveOpenAiCostsEndpoint(url: URL): string {
+  const path =
+    url.pathname === "" || url.pathname === "/" ? "/v1/organization/costs" : url.pathname;
+  return `${url.origin}${path.replace(/\/+$/, "")}`;
+}
+
+/** Reads this UTC month's organization costs, following pagination up to the page cap. */
+const readOpenAiCosts = Effect.fn("UsageLimitSources.readOpenAiCosts")(function* (
+  httpClient: HttpClient.HttpClient,
+  url: URL,
+  managementKey: string,
+) {
+  const now = yield* DateTime.now;
+  const nowMs = DateTime.toEpochMillis(now);
+  const nowIso = DateTime.formatIso(now);
+  const year = Number(nowIso.slice(0, 4));
+  const monthIndex = Number(nowIso.slice(5, 7)) - 1;
+  const monthStartMs = Date.UTC(year, monthIndex, 1);
+  const nextMonthStartIso = DateTime.formatIso(
+    DateTime.makeUnsafe(Date.UTC(year, monthIndex + 1, 1)),
+  );
+  const startSec = Math.floor(monthStartMs / 1000);
+  // OpenAI rejects equal bounds when the first poll lands exactly at the UTC month start.
+  const endSec = Math.max(startSec + 1, Math.floor(nowMs / 1000));
+  const endpoint = resolveOpenAiCostsEndpoint(url);
+
+  let totalNano = 0n;
+  let nextPage: string | null = null;
+  for (let pageIndex = 0; pageIndex < MAX_OPENAI_COSTS_PAGES; pageIndex += 1) {
+    const pageUrl = new URL(endpoint);
+    pageUrl.searchParams.set("start_time", String(startSec));
+    pageUrl.searchParams.set("end_time", String(endSec));
+    pageUrl.searchParams.set("bucket_width", "1d");
+    pageUrl.searchParams.set("limit", "31");
+    if (nextPage) pageUrl.searchParams.set("page", nextPage);
+
+    const pageResult = yield* httpClient
+      .execute(
+        HttpClientRequest.get(pageUrl).pipe(
+          HttpClientRequest.setHeader("Accept", "application/json"),
+          HttpClientRequest.setHeader("Authorization", `Bearer ${managementKey}`),
+        ),
+      )
+      .pipe(
+        Effect.flatMap((response) =>
+          Effect.gen(function* () {
+            if (response.status === 401 || response.status === 403) {
+              return { _tag: "authError" as const };
+            }
+            const ok = yield* HttpClientResponse.filterStatusOk(response);
+            const text = yield* readBoundedText(ok);
+            const decoded = yield* decodeOpenAiCostsJson(text);
+            return { _tag: "ok" as const, page: decoded };
+          }),
+        ),
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+        Effect.timeout("10 seconds"),
+        Effect.result,
+      );
+
+    if (pageResult._tag === "Failure") {
+      return {
+        _tag: "error" as const,
+        message: "Could not read OpenAI organization costs.",
+      };
+    }
+    if (pageResult.success._tag === "authError") {
+      return {
+        _tag: "error" as const,
+        message:
+          "OpenAI billing requires an organization Admin API key with Usage/Costs read access.",
+      };
+    }
+    const page = pageResult.success.page;
+    for (const bucket of page.data) {
+      for (const entry of bucket.results) {
+        if (entry.amount.currency.trim().toLowerCase() !== "usd") {
+          return {
+            _tag: "error" as const,
+            message: "OpenAI costs API returned unreadable amount data.",
+          };
+        }
+        const parsed = parseDecimalToNano(entry.amount.value);
+        if (parsed === null) {
+          return {
+            _tag: "error" as const,
+            message: "OpenAI costs API returned unreadable amount data.",
+          };
+        }
+        totalNano += parsed;
+      }
+    }
+    if (!page.has_more) {
+      return { _tag: "ok" as const, usedNano: totalNano, resetsAt: nextMonthStartIso };
+    }
+    if (!page.next_page) {
+      return {
+        _tag: "error" as const,
+        message: "OpenAI costs API returned an incomplete page cursor.",
+      };
+    }
+    nextPage = page.next_page;
+  }
+  return {
+    _tag: "error" as const,
+    message: "Could not read OpenAI organization costs.",
+  };
 });
 
 export class UsageLimitSources extends Context.Service<
@@ -134,6 +319,7 @@ export const make = Effect.gen(function* () {
   const settingsService = yield* Settings.ServerSettingsService;
   const secrets = yield* SecretResolver.SecretResolver;
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+  const cookieReader = yield* BrowserCookieReader;
   const readManagementKey = Effect.fn("UsageLimitSources.readManagementKey")(function* (
     config: UsageLimitSourceConfig,
   ) {
@@ -172,15 +358,87 @@ export const make = Effect.gen(function* () {
       if (typeof config.managementKey !== "string" && !managementKey) {
         return { ...base, accounts: [], error: "Could not resolve the quota source token." };
       }
-      const request = HttpClientRequest.get(url).pipe(
+      if (config.format === "openaiCosts") {
+        if (!managementKey) {
+          return { ...base, accounts: [], error: "No OpenAI Admin API key configured." };
+        }
+        const budget = config.monthlyBudgetUsd;
+        const budgetNano = budget !== undefined ? parseDecimalToNano(budget) : null;
+        if (budgetNano === null || budgetNano <= 0n) {
+          return { ...base, accounts: [], error: "No valid monthly budget configured." };
+        }
+        const result = yield* readOpenAiCosts(http, url, managementKey).pipe(
+          Effect.timeout("15 seconds"),
+          Effect.result,
+        );
+        if (result._tag === "Failure") {
+          return { ...base, accounts: [], error: "Could not read OpenAI organization costs." };
+        }
+        if (result.success._tag === "error") {
+          return { ...base, accounts: [], error: result.success.message };
+        }
+        return {
+          ...base,
+          accounts: [],
+          quotaAccounts: [
+            {
+              id: "codex-api",
+              label: config.label?.trim() || "Codex API",
+              ...(config.providerInstanceId
+                ? { providerInstanceId: config.providerInstanceId }
+                : {}),
+              windows: [
+                {
+                  id: "codex_monthly",
+                  kind: "monthly" as const,
+                  label: "Monthly",
+                  labels: { en: "Monthly", "zh-CN": "月额度" },
+                  usedPercent: computeUsedPercent(result.success.usedNano, budgetNano),
+                  resetsAt: result.success.resetsAt,
+                },
+              ],
+            },
+          ],
+        };
+      }
+
+      let request = HttpClientRequest.get(url).pipe(
         HttpClientRequest.setHeader("Accept", "application/json"),
       );
+      if (managementKey) {
+        request = request.pipe(
+          HttpClientRequest.setHeader("Authorization", `Bearer ${managementKey}`),
+        );
+      }
+      if (config.cookieDomains && config.cookieDomains.length > 0) {
+        const targets = new Map<string, string>();
+        for (const domain of config.cookieDomains) {
+          const normalized = normalizeCookieDomain(domain);
+          if (normalized && !targets.has(normalized.host)) {
+            targets.set(normalized.host, normalized.url);
+          }
+        }
+        if (targets.size > 0) {
+          const byUrl = yield* cookieReader.readCookies([...targets.values()]);
+          const byHost: Record<string, string> = {};
+          for (const [host, targetUrl] of targets) {
+            const cookie = byUrl[targetUrl]?.trim();
+            if (cookie && !/[\r\n]/.test(cookie)) {
+              byHost[host] = cookie;
+            }
+          }
+          if (Object.keys(byHost).length > 0) {
+            request = request.pipe(
+              HttpClientRequest.setHeader(
+                USAGE_BROWSER_COOKIES_HEADER,
+                encodeBrowserCookies(byHost),
+              ),
+            );
+          }
+        }
+      }
       const result = yield* http
-        .execute(
-          managementKey
-            ? request.pipe(HttpClientRequest.setHeader("Authorization", `Bearer ${managementKey}`))
-            : request,
-        )
+        .execute(request)
         .pipe(
           Effect.flatMap(HttpClientResponse.filterStatusOk),
           Effect.flatMap(decodeHttpQuotaResponse),

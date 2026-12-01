@@ -2,7 +2,11 @@ import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { describe, expect, it } from "vite-plus/test";
 
-import { sourceIdFromUrl } from "./AddUsageLimitSourceDialog.logic";
+import {
+  parseCookieDomainsInput,
+  parseMonthlyBudgetInput,
+  sourceIdFromUrl,
+} from "./AddUsageLimitSourceDialog.logic";
 
 describe("adding usage limit sources", () => {
   it.each([
@@ -57,5 +61,18 @@ describe("adding usage limit sources", () => {
         enabled: true,
       },
     ]);
+  });
+
+  it("parses cookie domains and monthly budget inputs cleanly", () => {
+    expect(
+      parseCookieDomainsInput(
+        "console.catpaw.sankuai.com, friday.sankuai.com; console.catpaw.sankuai.com\n",
+      ),
+    ).toEqual(["console.catpaw.sankuai.com", "friday.sankuai.com"]);
+    expect(parseMonthlyBudgetInput("200")).toBe(200);
+    expect(parseMonthlyBudgetInput("19.5")).toBe(19.5);
+    expect(parseMonthlyBudgetInput("0")).toBeNull();
+    expect(parseMonthlyBudgetInput("-10")).toBeNull();
+    expect(parseMonthlyBudgetInput("abc")).toBeNull();
   });
 });

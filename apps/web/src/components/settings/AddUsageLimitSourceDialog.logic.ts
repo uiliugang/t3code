@@ -1,5 +1,29 @@
 import { type UnifiedSettings, UsageLimitSourceId } from "@t3tools/contracts";
 
+export const DEFAULT_OPENAI_COSTS_URL = "https://api.openai.com/v1/organization/costs";
+export const DEFAULT_OPENAI_MONTHLY_BUDGET_USD = "200";
+
+export function parseCookieDomainsInput(raw: string): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const domains: Array<string> = [];
+  for (const part of raw.split(/[\s,;]+/)) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    domains.push(trimmed);
+  }
+  return domains;
+}
+
+export function parseMonthlyBudgetInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
 export function sourceIdFromUrl(
   url: string,
   sources: UnifiedSettings["usageLimitSources"],

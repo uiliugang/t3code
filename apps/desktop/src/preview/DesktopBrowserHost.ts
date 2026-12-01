@@ -6,6 +6,7 @@ import {
   type DesktopBrowserEvent as DesktopBrowserEventType,
   type PreviewAutomationLoadError,
 } from "@t3tools/contracts";
+import { formatCookieHeader } from "@t3tools/shared/cookieHeader";
 import * as Context from "effect/Context";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
@@ -16,6 +17,7 @@ import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as BrowserSession from "./BrowserSession.ts";
 import { createCdpRelayConnection, type CdpRelayConnection } from "./CdpRelay.ts";
 import {
   type FrameDetachWatch,
@@ -200,6 +202,7 @@ export class DesktopBrowserHost extends Context.Service<
 >()("@t3tools/desktop/preview/DesktopBrowserHost") {}
 
 export const make = Effect.gen(function* () {
+  const browserSession = yield* Effect.serviceOption(BrowserSession.BrowserSession);
   const outbox = yield* PubSub.unbounded<DesktopBrowserEventType>();
   const pointers = yield* PubSub.sliding<{
     readonly key: DesktopBrowserTabKey;
@@ -815,6 +818,46 @@ export const make = Effect.gen(function* () {
     if (tabs.has(keyOf(key))) emit({ type: "loadFailed", ...key, ...failure });
   };
 
+  const readPartitionCookies = (
+    requestId: string,
+    environmentId: string,
+    urls: ReadonlyArray<string>,
+    profileId: string | undefined,
+  ) => {
+    if (Option.isNone(browserSession)) {
+      emit({ type: "cookies", requestId, cookies: {} });
+      return;
+    }
+    const partitionScope = BrowserSession.resolvePartitionScope(environmentId, profileId);
+    const service = browserSession.value;
+    runFork(
+      Effect.gen(function* () {
+        const electronSession = yield* service.getSession(
+          partitionScope.scope,
+          partitionScope.persistent,
+          partitionScope.namespace,
+        );
+        const cookies: Record<string, string> = {};
+        for (const rawUrl of urls) {
+          const parsed = URL.parse(rawUrl);
+          if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) continue;
+          const entries = yield* Effect.tryPromise({
+            try: () => electronSession.cookies.get({ url: parsed.href }),
+            catch: () => [],
+          }).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ name: string; value: string }>));
+          const header = formatCookieHeader(entries);
+          if (header.length > 0) cookies[rawUrl] = header;
+        }
+        return cookies;
+      }).pipe(
+        Effect.orElseSucceed((): Record<string, string> => ({})),
+        Effect.flatMap((cookies) =>
+          PubSub.publish(outbox, { type: "cookies", requestId, cookies }),
+        ),
+      ),
+    );
+  };
+
   const handleCommandLine = (line: string) =>
     Effect.sync(() => {
       const command = decodeCommand(line);
@@ -822,6 +865,15 @@ export const make = Effect.gen(function* () {
       if (command.value.type === "turn") {
         if (command.value.active) agentTurns.add(command.value.threadId);
         else endAgentTurn(command.value.threadId);
+        return;
+      }
+      if (command.value.type === "readCookies") {
+        readPartitionCookies(
+          command.value.requestId,
+          command.value.environmentId,
+          command.value.urls,
+          command.value.profileId,
+        );
         return;
       }
       const tab = tabs.get(keyOf(command.value));

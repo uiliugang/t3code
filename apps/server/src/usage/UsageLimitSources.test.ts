@@ -19,6 +19,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import { BrowserCookieReader } from "../preview/BrowserCookieReader.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as UsageLimitSources from "./UsageLimitSources.ts";
 
@@ -523,3 +524,206 @@ it.effect("the reset fallback refreshes its hub, and a stalled hub cannot hold t
     expect(yield* Fiber.join(stalled)).toBeNull();
   }),
 );
+
+it.effect("forwards built-in browser cookies for configured HTTP quota cookieDomains", () => {
+  const seenHeaders: Array<string | undefined> = [];
+  const client = HttpClient.make((request) =>
+    Effect.sync(() => {
+      seenHeaders.push(request.headers["x-usage-browser-cookies"]);
+      return HttpClientResponse.fromWeb(
+        request,
+        new Response(
+          JSON.stringify({
+            version: 1,
+            accounts: [
+              {
+                id: "catpaw-personal",
+                label: "Claude · Catpaw",
+                windows: [
+                  {
+                    id: "catpaw_daily",
+                    kind: "other",
+                    label: "Daily",
+                    labels: { en: "Daily", "zh-CN": "日额度" },
+                    usedPercent: 40,
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }),
+  );
+  return Effect.gen(function* () {
+    const sources = yield* UsageLimitSources.make;
+    yield* sources.refresh;
+    const snapshots = yield* sources.current;
+    expect(snapshots[0]?.quotaAccounts?.[0]?.id).toBe("catpaw-personal");
+    expect(JSON.parse(seenHeaders[0] ?? "{}")).toEqual({
+      "console.catpaw.sankuai.com": "518aba86d4_ssoid=catpaw-val",
+      "friday.sankuai.com": "12d702aa62_ssoid=friday-val",
+    });
+  }).pipe(
+    Effect.provide([
+      Layer.succeed(SecretResolver.SecretResolver, {
+        label: (provider) => Effect.succeed(provider),
+        read: (references) => Effect.succeed(references.map(() => undefined)),
+        invalidate: () => Effect.void,
+      }),
+      Layer.succeed(BrowserCookieReader, {
+        readCookies: (urls) =>
+          Effect.sync(() => {
+            expect(urls).toEqual([
+              "https://console.catpaw.sankuai.com/",
+              "https://friday.sankuai.com/",
+            ]);
+            return {
+              "https://console.catpaw.sankuai.com/": "518aba86d4_ssoid=catpaw-val",
+              "https://friday.sankuai.com/": "12d702aa62_ssoid=friday-val",
+            };
+          }),
+        registerFallback: () => Effect.void,
+      }),
+      ServerSettings.layerTest({
+        usageLimitSources: {
+          [UsageLimitSourceId.make("http-proxy")]: {
+            kind: "http",
+            url: "http://uiliugang.ide:8082/v1/usage",
+            managementKey: "usage-token",
+            cookieDomains: ["console.catpaw.sankuai.com", "https://friday.sankuai.com/aiCredit/"],
+            enabled: true,
+          },
+        },
+      }),
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunScopeWork: () => Effect.succeed(false),
+      }),
+      Layer.succeed(HttpClient.HttpClient, client),
+      NodeCrypto.layer,
+    ]),
+  );
+});
+
+it.effect("reads OpenAI organization costs directly with pagination and monthly budget", () => {
+  let requests = 0;
+  const client = HttpClient.make((request, url) =>
+    Effect.sync(() => {
+      requests += 1;
+      expect(request.headers.authorization).toBe("Bearer sk-admin-test");
+      expect(url.pathname).toBe("/v1/organization/costs");
+      expect(url.searchParams.get("bucket_width")).toBe("1d");
+      if (url.searchParams.get("page") === "page-2") {
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(
+            JSON.stringify({
+              data: [{ results: [{ amount: { value: "25.50", currency: "usd" } }] }],
+              has_more: false,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      return HttpClientResponse.fromWeb(
+        request,
+        new Response(
+          JSON.stringify({
+            data: [{ results: [{ amount: { value: 14.5, currency: "usd" } }] }],
+            has_more: true,
+            next_page: "page-2",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }),
+  );
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(Date.UTC(2026, 11, 1, 10, 0, 0));
+    const sources = yield* UsageLimitSources.make;
+    yield* sources.refresh;
+    const snapshots = yield* sources.current;
+    expect(requests).toBe(2);
+    expect(snapshots[0]?.error).toBeUndefined();
+    expect(snapshots[0]?.quotaAccounts).toEqual([
+      {
+        id: "codex-api",
+        label: "Codex API",
+        windows: [
+          {
+            id: "codex_monthly",
+            kind: "monthly",
+            label: "Monthly",
+            labels: { en: "Monthly", "zh-CN": "月额度" },
+            usedPercent: 20,
+            resetsAt: "2027-01-01T00:00:00.000Z",
+          },
+        ],
+      },
+    ]);
+  }).pipe(
+    Effect.provide([
+      Layer.succeed(SecretResolver.SecretResolver, {
+        label: (provider) => Effect.succeed(provider),
+        read: (references) => Effect.succeed(references.map(() => undefined)),
+        invalidate: () => Effect.void,
+      }),
+      ServerSettings.layerTest({
+        usageLimitSources: {
+          [UsageLimitSourceId.make("http-codex")]: {
+            kind: "http",
+            format: "openaiCosts",
+            label: "Codex API",
+            url: "https://api.openai.com/v1/organization/costs",
+            managementKey: "sk-admin-test",
+            monthlyBudgetUsd: 200,
+            enabled: true,
+          },
+        },
+      }),
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunScopeWork: () => Effect.succeed(false),
+      }),
+      Layer.succeed(HttpClient.HttpClient, client),
+      NodeCrypto.layer,
+    ]),
+  );
+});
+
+it.effect("reports Admin API key requirement when OpenAI costs returns 403", () => {
+  const client = HttpClient.make((request) =>
+    Effect.succeed(HttpClientResponse.fromWeb(request, new Response("forbidden", { status: 403 }))),
+  );
+  return Effect.gen(function* () {
+    const sources = yield* UsageLimitSources.make;
+    yield* sources.refresh;
+    const snapshots = yield* sources.current;
+    expect(snapshots[0]?.error).toContain("Admin API key");
+  }).pipe(
+    Effect.provide([
+      Layer.succeed(SecretResolver.SecretResolver, {
+        label: (provider) => Effect.succeed(provider),
+        read: (references) => Effect.succeed(references.map(() => undefined)),
+        invalidate: () => Effect.void,
+      }),
+      ServerSettings.layerTest({
+        usageLimitSources: {
+          [UsageLimitSourceId.make("http-codex-forbidden")]: {
+            kind: "http",
+            format: "openaiCosts",
+            url: "https://api.openai.com/v1/organization/costs",
+            managementKey: "sk-proj-not-admin",
+            monthlyBudgetUsd: 200,
+            enabled: true,
+          },
+        },
+      }),
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunScopeWork: () => Effect.succeed(false),
+      }),
+      Layer.succeed(HttpClient.HttpClient, client),
+      NodeCrypto.layer,
+    ]),
+  );
+});

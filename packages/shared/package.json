@@ -480,6 +480,10 @@
       "types": "./src/usageLimits.ts",
       "import": "./src/usageLimits.ts"
     },
+    "./cookieHeader": {
+      "types": "./src/cookieHeader.ts",
+      "import": "./src/cookieHeader.ts"
+    },
     "./desktopAppControl": {
       "types": "./src/desktopAppControl.ts",
       "import": "./src/desktopAppControl.ts"

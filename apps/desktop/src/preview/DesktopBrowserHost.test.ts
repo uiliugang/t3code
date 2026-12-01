@@ -3,12 +3,14 @@ import { describe, expect, it, vi } from "@effect/vitest";
 import { DesktopBrowserEvent } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeEvents from "node:events";
 
+import * as BrowserSession from "./BrowserSession.ts";
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
 
 const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(DesktopBrowserEvent));
@@ -1789,7 +1791,8 @@ describe("DesktopBrowserHost", () => {
       tabs[1]!.emit("Page.loadEventFired", { timestamp: 1 });
       const [detached, next] = yield* Queue.takeN(events, 2);
 
-      const { type, threadId, tabId } = detached!;
+      if (!detached || !("threadId" in detached)) throw new Error("expected a tab event");
+      const { type, threadId, tabId } = detached;
       expect({ type, threadId, tabId }).toEqual({ type: "detached", ...key });
       expect(send).toHaveBeenCalledWith("Target.setAutoAttach", {
         autoAttach: false,
@@ -1810,5 +1813,59 @@ describe("DesktopBrowserHost", () => {
         method: "Page.loadEventFired",
       });
     }),
+  );
+
+  it.effect("reads cookies for requested URLs from the environment's default BrowserSession", () =>
+    Effect.gen(function* () {
+      const getSession = vi.fn(() =>
+        Effect.succeed({
+          cookies: {
+            get: vi.fn(async ({ url }: { url: string }) =>
+              url === "https://console.catpaw.sankuai.com/"
+                ? [
+                    { name: "518aba86d4_ssoid", value: "catpaw-123" },
+                    { name: "moa_deviceId", value: "dev-1" },
+                  ]
+                : [],
+            ),
+          },
+        } as unknown as Electron.Session),
+      );
+      const host = yield* DesktopBrowserHost.make.pipe(
+        Effect.provide(
+          Layer.mock(BrowserSession.BrowserSession)({
+            getSession,
+            isPartition: () => true,
+          }),
+        ),
+      );
+      const events = yield* Queue.unbounded<DesktopBrowserEvent>();
+      yield* host.events.pipe(
+        Stream.runForEach((line) =>
+          Queue.offer(events, decodeEvent(new TextDecoder().decode(line))),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Effect.yieldNow;
+
+      yield* host.handleCommandLine(
+        encodeJson({
+          type: "readCookies",
+          requestId: "req-1",
+          environmentId: "env-local",
+          urls: ["https://console.catpaw.sankuai.com/", "https://friday.sankuai.com/"],
+        }),
+      );
+
+      const event = yield* Queue.take(events);
+      expect(getSession).toHaveBeenCalledWith("env-local", true, undefined);
+      expect(event).toEqual({
+        type: "cookies",
+        requestId: "req-1",
+        cookies: {
+          "https://console.catpaw.sankuai.com/": "518aba86d4_ssoid=catpaw-123; moa_deviceId=dev-1",
+        },
+      });
+    }).pipe(Effect.scoped),
   );
 });

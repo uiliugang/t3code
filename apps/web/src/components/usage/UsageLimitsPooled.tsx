@@ -8,6 +8,7 @@ import {
   type LimitPool,
   type LimitPoolMember,
   type LimitPoolWindow,
+  paceOf,
   paceRemainingPercent,
   remainingPercent,
   summarizeLimitNotice,
@@ -16,6 +17,7 @@ import {
 } from "@t3tools/shared/usageLimits";
 import { T, Var, useGT, useMessages } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
+import { ProviderDriverKind } from "@t3tools/contracts";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
   AlertTriangleIcon,
@@ -46,7 +48,14 @@ import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import { OpenAI } from "../Icons";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
+import {
+  PaceIcon,
+  ResetCreditDialog,
+  WindowBar,
+  barColor,
+  usePaceMark,
+  useResetCredit,
+} from "./UsageLimits";
 import {
   collectExternalUsageLinks,
   collectLimitNotices,
@@ -687,6 +696,88 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
   );
 }
 
+type HttpQuotaSource = ReturnType<typeof collectHttpQuotaSources>[number];
+type HttpQuotaAccount = NonNullable<HttpQuotaSource["quotaAccounts"]>[number];
+type HttpQuotaWindow = HttpQuotaAccount["windows"][number];
+
+/** One HTTP quota account, shown with the same card as a native provider window. */
+function QuotaAccountSection({
+  account,
+  now,
+  language,
+}: {
+  readonly account: HttpQuotaAccount;
+  readonly now: number;
+  readonly language: string;
+}) {
+  const driver = account.id.includes("codex")
+    ? ProviderDriverKind.make("codex")
+    : ProviderDriverKind.make("claudeAgent");
+  const color = barColor(driver);
+  return (
+    <section className="flex flex-col gap-3">
+      <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
+        <ProviderInstanceIcon
+          driverKind={driver}
+          displayName={account.label}
+          indicatorBackground="var(--background)"
+          className="size-5"
+          iconClassName="size-4 text-foreground/80"
+        />
+        {account.label}
+      </h2>
+      {account.windows.map((window) => (
+        <QuotaWindowCard
+          key={window.id}
+          window={window}
+          color={color}
+          now={now}
+          language={language}
+        />
+      ))}
+    </section>
+  );
+}
+
+function QuotaWindowCard({
+  window,
+  color,
+  now,
+  language,
+}: {
+  readonly window: HttpQuotaWindow;
+  readonly color: string;
+  readonly now: number;
+  readonly language: string;
+}) {
+  const m = useMessages();
+  const remaining = remainingPercent(window);
+  const pace = paceOf(window, now);
+  const resetsIn = formatResetsIn(window, now, m);
+  return (
+    <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
+      <div className="flex flex-col gap-1">
+        <span className="text-sm font-medium text-foreground">
+          {usageWindowLabel(window, language)}
+        </span>
+        <span className="flex items-baseline gap-2">
+          <span className="text-3xl font-semibold text-foreground tabular-nums">{remaining}%</span>
+          <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+            <T context="remaining usage percentage">left</T>
+            {pace ? <PaceIcon pace={pace} /> : null}
+          </span>
+        </span>
+      </div>
+      <div className="flex min-w-0 flex-col gap-2">
+        <WindowBar color={color} window={window} now={now} />
+        {resetsIn ? (
+          <span className="text-xs text-muted-foreground tabular-nums">{resetsIn}</span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export function UsageLimitsPooled({
   presentations,
   now,
@@ -733,31 +824,16 @@ export function UsageLimitsPooled({
           ) : null
         }
       </Popover>
-      {quotaSources.map((source) => (
-        <section key={source.key} className="space-y-3 rounded-xl border p-4">
-          <h2 className="text-sm font-medium">{source.label}</h2>
-          {source.quotaAccounts?.map((account) => (
-            <div key={account.id} className="space-y-1">
-              <h3 className="text-sm font-medium">{account.label}</h3>
-              {account.windows.map((window) => {
-                const reset = formatResetsIn(window, now, m);
-                return (
-                  <div
-                    key={window.id}
-                    className="flex justify-between gap-3 text-sm text-muted-foreground"
-                  >
-                    <span>{usageWindowLabel(window, language)}</span>
-                    <span>
-                      {t("{remaining}% left", { remaining: remainingPercent(window) })}
-                      {reset ? ` · ${reset}` : ""}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          ))}
-        </section>
-      ))}
+      {quotaSources.flatMap((source) =>
+        (source.quotaAccounts ?? []).map((account) => (
+          <QuotaAccountSection
+            key={`${source.key}:${account.id}`}
+            account={account}
+            now={now}
+            language={language}
+          />
+        )),
+      )}
       {externalLinks.map((link) => (
         <section
           key={link.url}

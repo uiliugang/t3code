@@ -52,6 +52,7 @@ import {
 } from "@t3tools/contracts";
 import { AgentScope, agentScopeLauncherScript } from "@t3tools/shared/AgentScope";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { formatCookieHeader } from "@t3tools/shared/cookieHeader";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { appLinkUrl } from "@t3tools/shared/appLinks";
 import { normalizePreviewUrl } from "@t3tools/shared/preview";
@@ -90,6 +91,7 @@ import * as ServerConfig from "../config.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
+import { BrowserCookieReader } from "./BrowserCookieReader.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as PreviewManager from "./Manager.ts";
@@ -4067,6 +4069,44 @@ const make = Effect.gen(function* () {
       return { threadId, tabId: tab.tabId, port };
     },
     Effect.mapError((cause) => new ServerBrowserLaunchError({ cause })),
+  );
+
+  const cookieReader = yield* BrowserCookieReader;
+  const readPlaywrightCookies = Effect.fn("ServerBrowser.readPlaywrightCookies")(function* (
+    urls: ReadonlyArray<string>,
+    profileId?: string,
+  ) {
+    if (urls.length === 0) return {};
+    const effectiveProfileId = profileId ?? DEFAULT_BROWSER_PROFILE_ID;
+    if (effectiveProfileId === INCOGNITO_BROWSER_PROFILE_ID) return {};
+    const installed = yield* previewBrowser.installed;
+    if (Option.isNone(installed)) return {};
+    const hasProfile = yield* Effect.promise(() => contexts.hasProfile(effectiveProfileId)).pipe(
+      Effect.orElseSucceed(() => false),
+    );
+    if (!hasProfile) return {};
+    return yield* Effect.tryPromise({
+      try: () =>
+        contexts.withContext(effectiveProfileId, undefined, async (context) => {
+          const result: Record<string, string> = {};
+          for (const rawUrl of urls) {
+            const parsed = URL.parse(rawUrl);
+            if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) continue;
+            const entries = await context.cookies([parsed.href]).catch(() => []);
+            const header = formatCookieHeader(entries);
+            if (header.length > 0) result[rawUrl] = header;
+          }
+          return result;
+        }),
+      catch: () => ({}),
+    }).pipe(
+      Effect.timeoutOption("5 seconds"),
+      Effect.map((value) => Option.getOrElse(value, () => ({}))),
+      Effect.orElseSucceed(() => ({})),
+    );
+  });
+  yield* Effect.acquireRelease(cookieReader.registerFallback(readPlaywrightCookies), () =>
+    cookieReader.registerFallback(null),
   );
 
   return ServerBrowser.of({

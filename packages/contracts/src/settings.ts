@@ -983,14 +983,29 @@ export const AntigravitySettings = makeProviderSettingsSchema(
 );
 export type AntigravitySettings = typeof AntigravitySettings.Type;
 
+export const HttpUsageLimitSourceFormat = Schema.Literals(["quota", "openaiCosts"]);
+export type HttpUsageLimitSourceFormat = typeof HttpUsageLimitSourceFormat.Type;
+
 export const UsageLimitSourceConfig = Schema.Struct({
   kind: Schema.Literals(["cliproxy", "http"]),
+  /**
+   * Optional HTTP source format:
+   * - `"quota"` (default): T3 HTTP quota contract (`version: 1, accounts: [...]`).
+   * - `"openaiCosts"`: OpenAI Organization Costs API (`/v1/organization/costs`) compared against `monthlyBudgetUsd`.
+   */
+  format: Schema.optional(HttpUsageLimitSourceFormat),
   label: Schema.optional(TrimmedNonEmptyString),
   url: TrimmedNonEmptyString,
   managementKey: SettingsSecretValue.pipe(
     Schema.withDecodingDefault(Effect.succeed("")),
     secretSetting,
   ),
+  /** Optional hostnames/URLs whose T3 built-in browser cookies are forwarded in `X-Usage-Browser-Cookies`. */
+  cookieDomains: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  /** Monthly USD budget for `openaiCosts` sources (e.g. 200). */
+  monthlyBudgetUsd: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
+  /** Optional provider instance ID to bind a synthesized `openaiCosts` account to. */
+  providerInstanceId: Schema.optional(ProviderInstanceId),
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 });
 export type UsageLimitSourceConfig = typeof UsageLimitSourceConfig.Type;

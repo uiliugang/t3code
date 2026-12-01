@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Exercises Node pipe backpressure and closure.
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -9,6 +9,8 @@ import * as NodeStream from "node:stream";
 import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as BrowserCookieReader from "./BrowserCookieReader.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 
 const openSocket = vi.hoisted(() => vi.fn());
@@ -85,6 +87,41 @@ it.effect("protects unknown desktop visibility until an explicit hidden report a
       channel.clearHumanInput(key);
       expect(channel.hasHumanInput(key)).toBe(false);
     }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(configLayer)),
+);
+
+it.effect("reads cookies from the desktop browser over the control pipe", () =>
+  Effect.gen(function* () {
+    const { peer, input, layer } = desktopPipes(yield* ServerConfig.ServerConfig);
+    const lines = NodeReadline.createInterface({ input: peer });
+    lines.on("line", (line) => {
+      const command = JSON.parse(line) as {
+        type: string;
+        requestId?: string;
+        urls?: Array<string>;
+      };
+      if (command.type === "readCookies" && command.requestId) {
+        input.write(
+          `${JSON.stringify({
+            type: "cookies",
+            requestId: command.requestId,
+            cookies: {
+              "https://console.catpaw.sankuai.com/": "ssoid=catpaw",
+            },
+          })}\n`,
+        );
+      }
+    });
+    yield* Effect.gen(function* () {
+      const channel = yield* DesktopBrowserChannel.DesktopBrowserChannel;
+      const cookies = yield* channel.readCookies({
+        environmentId: "env-local",
+        urls: ["https://console.catpaw.sankuai.com/"],
+      });
+      expect(cookies).toEqual({
+        "https://console.catpaw.sankuai.com/": "ssoid=catpaw",
+      });
+    }).pipe(Effect.ensuring(Effect.sync(() => lines.close())), Effect.provide(layer));
   }).pipe(Effect.provide(configLayer)),
 );
 
@@ -175,3 +212,57 @@ it.live.each([
     }).pipe(Effect.scoped, Effect.provide(layer));
   }).pipe(Effect.provide(configLayer)),
 );
+
+const cookieEnvironment = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+  getEnvironmentId: Effect.succeed("env-local"),
+  getDescriptor: Effect.die("unused"),
+} as never);
+
+const desktopWithCookies = (available: boolean, cookies: Readonly<Record<string, string>>) =>
+  Layer.succeed(DesktopBrowserChannel.DesktopBrowserChannel, {
+    available,
+    readCookies: () => Effect.succeed(cookies),
+  } as never);
+
+const cookieReaderLayer = (available: boolean, cookies: Readonly<Record<string, string>>) =>
+  BrowserCookieReader.layer.pipe(
+    Layer.provide(desktopWithCookies(available, cookies)),
+    Layer.provide(cookieEnvironment),
+  );
+
+describe("BrowserCookieReader", () => {
+  it.effect("does not launch the Playwright profile while the desktop browser is attached", () =>
+    Effect.gen(function* () {
+      const fallback = vi.fn(() => Effect.succeed({ "https://friday.example/": "f=1" }));
+      const reader = yield* BrowserCookieReader.BrowserCookieReader;
+      yield* reader.registerFallback(fallback);
+
+      const cookies = yield* reader.readCookies([
+        "https://catpaw.example/",
+        "https://friday.example/",
+      ]);
+
+      expect(cookies).toEqual({ "https://catpaw.example/": "c=1" });
+      expect(fallback).not.toHaveBeenCalled();
+    }).pipe(Effect.provide(cookieReaderLayer(true, { "https://catpaw.example/": "c=1" }))),
+  );
+
+  it.effect("uses the Playwright profile when no desktop browser is attached", () =>
+    Effect.gen(function* () {
+      const fallback = vi.fn((urls: ReadonlyArray<string>) =>
+        Effect.succeed(Object.fromEntries(urls.map((url) => [url, "server=1"]))),
+      );
+      const reader = yield* BrowserCookieReader.BrowserCookieReader;
+      yield* reader.registerFallback(fallback);
+
+      const urls = ["https://catpaw.example/", "https://friday.example/"];
+      const cookies = yield* reader.readCookies(urls);
+
+      expect(cookies).toEqual({
+        "https://catpaw.example/": "server=1",
+        "https://friday.example/": "server=1",
+      });
+      expect(fallback).toHaveBeenCalledWith(urls, undefined);
+    }).pipe(Effect.provide(cookieReaderLayer(false, {}))),
+  );
+});
