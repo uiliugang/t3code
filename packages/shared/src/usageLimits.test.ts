@@ -29,6 +29,7 @@ import {
   usesChatGptSharing,
   resolveNewThreadModelSelection,
   summarizeLimitNotice,
+  usageWindowLabel,
 } from "./usageLimits.ts";
 import { collectLimitNotices } from "./usageLimitsCopy.ts";
 
@@ -219,6 +220,17 @@ describe("pace", () => {
     expect(paceOf(window, now)).toBe("under");
     expect(paceOf({ ...window, usedPercent: 62 }, now)).toBe("on");
     expect(paceOf({ ...window, usedPercent: 80 }, now)).toBe("ahead");
+  });
+});
+
+describe("usageWindowLabel", () => {
+  const labels = { en: "Daily", "zh-CN": "日额度" };
+
+  it("picks the current UI language and falls back to the default label", () => {
+    expect(usageWindowLabel({ label: "Daily", labels }, "zh-CN")).toBe("日额度");
+    expect(usageWindowLabel({ label: "Daily", labels }, "en")).toBe("Daily");
+    expect(usageWindowLabel({ label: "Daily", labels }, "fr")).toBe("Daily");
+    expect(usageWindowLabel({ label: "Session" }, "zh-CN")).toBe("Session");
   });
 });
 

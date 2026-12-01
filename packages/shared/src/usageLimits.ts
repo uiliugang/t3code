@@ -795,6 +795,17 @@ export function remainingPercent(window: ServerProviderUsageWindow): number {
   return Math.round(100 - Math.max(0, Math.min(100, window.usedPercent)));
 }
 
+/** An HTTP quota window may carry labels for several UI languages. */
+export interface LocalizedUsageWindowLabel {
+  readonly label: string;
+  readonly labels?: Readonly<Record<string, string>> | undefined;
+}
+
+/** Picks the current UI language's label, falling back to the window's own label. */
+export function usageWindowLabel(window: LocalizedUsageWindowLabel, language: string): string {
+  return window.labels?.[language] ?? window.label;
+}
+
 function resetMillis(window: ServerProviderUsageWindow): number | null {
   if (window.resetsAt === undefined) return null;
   const at = Date.parse(window.resetsAt);

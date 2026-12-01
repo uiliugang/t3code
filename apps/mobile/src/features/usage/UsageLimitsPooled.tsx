@@ -1,4 +1,4 @@
-import { useUiTranslation } from "../../lib/useUiTranslation";
+import { useUiLanguage, useUiTranslation } from "../../lib/useUiTranslation";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { EnvironmentId } from "@t3tools/contracts";
@@ -12,6 +12,7 @@ import {
   paceRemainingPercent,
   remainingPercent,
   summarizeLimitNotice,
+  usageWindowLabel,
   type LimitAccount,
   type LimitPoolWindow,
 } from "@t3tools/shared/usageLimits";
@@ -481,6 +482,7 @@ export function UsageLimitsSection({
   readonly wide?: boolean;
 }) {
   const t = useUiTranslation();
+  const language = useUiLanguage();
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
   const selected =
     selectedEnvironmentIds === null
@@ -515,7 +517,9 @@ export function UsageLimitsSection({
                 const reset = resetLabels(window, now, m);
                 return (
                   <View key={window.id} className="flex-row justify-between gap-3">
-                    <Text className="shrink text-sm text-foreground-muted">{window.label}</Text>
+                    <Text className="shrink text-sm text-foreground-muted">
+                      {usageWindowLabel(window, language)}
+                    </Text>
                     <Text className="text-sm text-foreground-muted">
                       {t("{remaining}% left", { remaining: remainingPercent(window) })}
                       {reset ? ` · ${reset.compact}` : ""}

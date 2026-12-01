@@ -4,9 +4,13 @@ import { translateUi } from "@t3tools/shared/uiLocale";
 import { useCallback } from "react";
 import { mobilePreferencesAtom } from "../state/preferences";
 
-export function useUiTranslation() {
+export function useUiLanguage() {
   const result = useAtomValue(mobilePreferencesAtom);
-  const language = AsyncResult.isSuccess(result) ? (result.value.uiLanguage ?? "en") : "en";
+  return AsyncResult.isSuccess(result) ? (result.value.uiLanguage ?? "en") : "en";
+}
+
+export function useUiTranslation() {
+  const language = useUiLanguage();
   return useCallback(
     (message: string, values?: Parameters<typeof translateUi>[2]) =>
       translateUi(language, message, values),

@@ -93,6 +93,8 @@ export const HttpQuotaAccount = Schema.Struct({
       id: ServerProviderUsageWindow.fields.id,
       kind: ServerProviderUsageWindow.fields.kind,
       label: ServerProviderUsageWindow.fields.label,
+      /** Per-language labels an HTTP source can supply, keyed by UI locale. */
+      labels: Schema.optional(Schema.Record(Schema.String, TrimmedNonEmptyString)),
       usedPercent: ServerProviderUsageWindow.fields.usedPercent,
       resetsAt: ServerProviderUsageWindow.fields.resetsAt,
     }),

@@ -11,6 +11,7 @@ import {
   paceOf,
   paceRemainingPercent,
   remainingPercent,
+  usageWindowLabel,
 } from "@t3tools/shared/usageLimits";
 import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import { Link } from "@tanstack/react-router";
@@ -19,7 +20,7 @@ import type { ReactNode } from "react";
 
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
-import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { useUiLanguage, useUiTranslation } from "../../hooks/useUiTranslation";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
@@ -188,11 +189,15 @@ function LimitRow({
   now,
   accountLabel,
 }: {
-  readonly window: ServerProviderUsageWindow;
+  readonly window: ServerProviderUsageWindow & {
+    readonly labels?: Readonly<Record<string, string>> | undefined;
+  };
   readonly now: number;
   readonly accountLabel?: string;
 }) {
   const t = useUiTranslation();
+  const language = useUiLanguage();
+  const label = usageWindowLabel(window, language);
   const gt = useGT();
   const m = useMessages();
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
@@ -202,7 +207,7 @@ function LimitRow({
   const resetsAt = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN;
   return (
     <UsageRow
-      label={window.label}
+      label={label}
       fill={left}
       tone={limitTone(left)}
       tick={timeLeft}
@@ -212,7 +217,7 @@ function LimitRow({
       tooltip={
         <>
           <span className="text-foreground">
-            {t("{label}: {count}% left", { label: window.label, count: left })}
+            {t("{label}: {count}% left", { label, count: left })}
           </span>
           {accountLabel ? <span className="text-muted-foreground">{accountLabel}</span> : null}
           {pace && timeLeft !== null ? (
