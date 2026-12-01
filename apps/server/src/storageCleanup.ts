@@ -37,6 +37,7 @@ import * as Deferred from "effect/Deferred";
 import * as Layer from "effect/Layer";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
@@ -50,6 +51,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { parse as parseYaml } from "yaml";
 
+import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
@@ -137,6 +139,7 @@ const DAY_MS = 86_400_000;
 const SETTLE_SCRIPT_GRACE_MS = 60_000;
 // Worktree creation can precede its thread row, including review-guide checkouts.
 const ORPHAN_WORKTREE_GRACE_MS = 60 * 60 * 1_000;
+export const PERIODIC_SWEEP_INTERVAL = Duration.minutes(30);
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const REPORT_ENTRY_LIMIT = 200;
@@ -2539,12 +2542,49 @@ const make = Effect.gen(function* () {
             baseRefs.push(`refs/remotes/${remote}/${name}`);
           }
         }
-        const bases: string[] = [];
+        const baseSet = new Set<string>();
         for (const revision of baseRefs) {
           const resolved = yield* git.resolveCommit({ cwd, revision }).pipe(Effect.option);
-          if (Option.isSome(resolved)) bases.push(resolved.value.commitSha);
+          if (Option.isSome(resolved)) baseSet.add(resolved.value.commitSha);
         }
+        const bases = [...baseSet];
         if (bases.length === 0) return;
+        const mergedShasByBranch = new Map<string, Set<string>>();
+        const fallbackBases: string[] = [];
+        for (const base of bases) {
+          const mergedResult = yield* git
+            .execute({
+              operation: "StorageCleanup.mergedBranches",
+              cwd,
+              args: [
+                "for-each-ref",
+                `--merged=${base}`,
+                "--format=%(objectname)%00%(refname:strip=2)%00",
+                "refs/heads/",
+              ],
+              allowNonZeroExit: true,
+            })
+            .pipe(Effect.option);
+          if (
+            Option.isNone(mergedResult) ||
+            mergedResult.value.exitCode !== 0 ||
+            mergedResult.value.stdoutTruncated
+          ) {
+            fallbackBases.push(base);
+            continue;
+          }
+          // Pair each merged ref name with the exact commit SHA proven merged so a branch moved to
+          // an unmerged commit before `readBranches` can never inherit an earlier merge proof.
+          const fields = mergedResult.value.stdout.split("\0");
+          for (let index = 0; index + 1 < fields.length; index += 2) {
+            const sha = fields[index]!.trim();
+            const name = fields[index + 1]!.trim();
+            if (!sha || !name) continue;
+            const shas = mergedShasByBranch.get(name) ?? new Set<string>();
+            shas.add(sha);
+            mergedShasByBranch.set(name, shas);
+          }
+        }
         let changed = false;
         for (const branch of candidates) {
           const entry: StorageCleanupReportEntry = {
@@ -2562,19 +2602,21 @@ const make = Effect.gen(function* () {
               ))
             )
               return keep("contains a project checkout");
-            let merged = false;
-            for (const base of bases) {
-              const ancestor = yield* git.execute({
-                operation: "StorageCleanup.mergedBranch",
-                cwd,
-                args: ["merge-base", "--is-ancestor", branch.sha, base],
-                allowNonZeroExit: true,
-              });
-              if (ancestor.exitCode === 0) {
-                merged = true;
-                break;
+            let merged = mergedShasByBranch.get(branch.name)?.has(branch.sha) === true;
+            if (!merged) {
+              for (const base of fallbackBases) {
+                const ancestor = yield* git.execute({
+                  operation: "StorageCleanup.mergedBranch",
+                  cwd,
+                  args: ["merge-base", "--is-ancestor", branch.sha, base],
+                  allowNonZeroExit: true,
+                });
+                if (ancestor.exitCode === 0) {
+                  merged = true;
+                  break;
+                }
+                if (ancestor.exitCode !== 1) return keep("merge inspection failed");
               }
-              if (ancestor.exitCode !== 1) return keep("merge inspection failed");
             }
             if (!merged) {
               const pr = yield* gitManager.branchPullRequest(
@@ -3309,12 +3351,16 @@ const make = Effect.gen(function* () {
     const changes = yield* settingsService.subscribeChanges;
     const merges = yield* pullRequests.subscribeMerges;
     const events = engine.streamDomainEvents;
+    const backgroundPolicy = yield* Effect.serviceOption(BackgroundPolicy.BackgroundPolicy);
+    const periodicSweep = Option.isNone(backgroundPolicy)
+      ? requestSweep.pipe(Effect.andThen(worker.drain))
+      : backgroundPolicy.value.shouldRunHostWork.pipe(
+          Effect.flatMap((allowed) =>
+            allowed ? requestSweep.pipe(Effect.andThen(worker.drain)) : Effect.void,
+          ),
+        );
     yield* forkParked(
-      requestSweep.pipe(
-        Effect.andThen(worker.drain),
-        Effect.repeat(Schedule.spaced("5 minutes")),
-        Effect.asVoid,
-      ),
+      periodicSweep.pipe(Effect.repeat(Schedule.spaced(PERIODIC_SWEEP_INTERVAL)), Effect.asVoid),
     );
     yield* forkParked(
       Stream.runForEach(changes, (settings) => {

@@ -8,6 +8,7 @@ import {
   type OrchestrationV2StoredEvent,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Exit from "effect/Exit";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -16,6 +17,7 @@ import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -79,6 +81,12 @@ const make = Effect.gen(function* () {
   const scope = yield* Scope.Scope;
   const mutex = yield* Semaphore.make(1);
   const state = yield* SubscriptionRef.make<WechatState>(EMPTY);
+  const wakeupRef = yield* Ref.make(yield* Deferred.make<void>());
+  const wakeUp = Effect.gen(function* () {
+    const next = yield* Deferred.make<void>();
+    const previous = yield* Ref.getAndSet(wakeupRef, next);
+    yield* Deferred.succeed(previous, undefined);
+  });
   let qr:
     | { value: string; baseUrl: string; generation: string; code?: string | undefined }
     | undefined;
@@ -455,6 +463,7 @@ const make = Effect.gen(function* () {
             qr = undefined;
             runtimeStatus = "connected";
             error = null;
+            yield* wakeUp;
             break;
           }
           case "scaned_but_redirect":
@@ -678,9 +687,18 @@ const make = Effect.gen(function* () {
           }
         }
         yield* publish();
+        yield* wakeUp;
       }),
     );
   }, Effect.tapError(report));
+  const isCycleIdle = Effect.fnUntraced(function* () {
+    const current = yield* store.connection;
+    return !qr && (!current?.enabled || runtimeStatus === "reconnect_required");
+  });
+  const isReceiveIdle = Effect.fnUntraced(function* () {
+    const current = yield* store.connection;
+    return !current?.enabled || runtimeStatus === "reconnect_required";
+  });
   const cycle = Effect.fn("WechatBridge.cycle")(function* () {
     const current = yield* store.connection;
     if (!qr && (!current?.enabled || runtimeStatus === "reconnect_required")) return;
@@ -703,13 +721,31 @@ const make = Effect.gen(function* () {
     yield* publish().pipe(Effect.catchTags({ WechatError: report }));
     yield* Effect.addFinalizer(() => store.release(owner).pipe(Effect.ignore));
     yield* Effect.forever(
-      cycle().pipe(
-        Effect.catchTags({ WechatError: report }),
-        Effect.andThen(Effect.sleep("2 seconds")),
-      ),
+      Effect.gen(function* () {
+        const gate = yield* Ref.get(wakeupRef);
+        if (
+          yield* isCycleIdle().pipe(
+            Effect.catchTags({ WechatError: (cause) => report(cause).pipe(Effect.as(false)) }),
+          )
+        ) {
+          yield* Deferred.await(gate);
+          return;
+        }
+        yield* cycle().pipe(Effect.catchTags({ WechatError: report }));
+        yield* Effect.sleep("2 seconds");
+      }),
     ).pipe(Effect.forkScoped);
     yield* Effect.forever(
       Effect.gen(function* () {
+        const gate = yield* Ref.get(wakeupRef);
+        if (
+          yield* isReceiveIdle().pipe(
+            Effect.catchTags({ WechatError: (cause) => report(cause).pipe(Effect.as(false)) }),
+          )
+        ) {
+          yield* Deferred.await(gate);
+          return;
+        }
         polling = yield* receive().pipe(Effect.forkScoped);
         const result = yield* Fiber.await(polling);
         if (Exit.isFailure(result)) {

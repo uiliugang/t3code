@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 
+import * as EventLoopMonitor from "../observability/EventLoopMonitor.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BackgroundPolicy from "./BackgroundPolicy.ts";
 import * as HostPowerMonitor from "./HostPowerMonitor.ts";
@@ -260,5 +261,138 @@ describe("BackgroundPolicy", () => {
         ),
       ),
     ),
+  );
+
+  it.effect(
+    "fails closed when a real power telemetry source becomes stale while locked or suspended",
+    () =>
+      Effect.gen(function* () {
+        const lockedPolicy = yield* BackgroundPolicy.BackgroundPolicy.pipe(
+          Effect.provide(
+            layerFor({
+              ...nominalHostPower,
+              source: "electron-main",
+              locked: "true",
+              stale: true,
+            }),
+          ),
+        );
+        assert.equal(yield* lockedPolicy.shouldRunHostWork, false);
+
+        const suspendedPolicy = yield* BackgroundPolicy.BackgroundPolicy.pipe(
+          Effect.provide(
+            layerFor({
+              ...nominalHostPower,
+              source: "electron-main",
+              suspended: true,
+              stale: true,
+            }),
+          ),
+        );
+        assert.equal(yield* suspendedPolicy.shouldRunHostWork, false);
+      }),
+  );
+
+  it.effect("pauses host work after prolonged host idle unless a foreground client is active", () =>
+    Effect.gen(function* () {
+      const policy = yield* BackgroundPolicy.BackgroundPolicy;
+      assert.equal(yield* policy.shouldRunHostWork, false);
+
+      yield* policy.reportClientActivity(
+        AuthSessionId.make("session-1"),
+        RpcClientId.make(1),
+        makeReport(),
+      );
+      assert.equal(yield* policy.shouldRunHostWork, true);
+    }).pipe(
+      Effect.provide(
+        layerFor({
+          ...nominalHostPower,
+          source: "electron-main",
+          idle: "true",
+          idleSeconds: BackgroundPolicy.HOST_IDLE_PAUSE_SECONDS,
+          locked: "false",
+          stale: false,
+        }),
+      ),
+    ),
+  );
+
+  it.effect(
+    "keeps mobile foreground clients working remotely when host is locked or stale-suspended without waking locked desktop-only scopes",
+    () =>
+      Effect.gen(function* () {
+        const policy = yield* BackgroundPolicy.BackgroundPolicy;
+        assert.equal(yield* policy.shouldRunHostWork, false);
+        assert.equal(yield* policy.shouldRunOpportunisticWork, false);
+
+        // Locked local desktop renderer holds a lease on /repo-desktop.
+        yield* policy.reportClientActivity(
+          AuthSessionId.make("session-desktop"),
+          RpcClientId.make(1),
+          makeReport({
+            clientId: "desktop-1",
+            clientKind: "desktop-renderer",
+            scopes: [{ type: "vcs-status", cwd: "/repo-desktop" }],
+          }),
+        );
+        // Active mobile client connects remotely and views /repo-mobile.
+        yield* policy.reportClientActivity(
+          AuthSessionId.make("session-mobile"),
+          RpcClientId.make(2),
+          makeReport({
+            clientId: "mobile-1",
+            clientKind: "mobile",
+            scopes: [{ type: "vcs-status", cwd: "/repo-mobile" }],
+          }),
+        );
+        assert.equal(yield* policy.shouldRunHostWork, true);
+        assert.equal(yield* policy.shouldRunOpportunisticWork, true);
+        assert.equal(
+          yield* policy.shouldRunScopeWork({ type: "vcs-status", cwd: "/repo-mobile" }),
+          true,
+        );
+        assert.equal(
+          yield* policy.shouldRunScopeWork({ type: "vcs-status", cwd: "/repo-desktop" }),
+          false,
+        );
+      }).pipe(
+        Effect.provide(
+          layerFor({
+            ...nominalHostPower,
+            source: "electron-main",
+            locked: "true",
+            suspended: true,
+            stale: true,
+          }),
+        ),
+      ),
+  );
+
+  it.effect(
+    "pauses host maintenance work when EventLoopMonitor reports resource pressure while keeping foreground clients served",
+    () =>
+      Effect.gen(function* () {
+        const policy = yield* BackgroundPolicy.BackgroundPolicy;
+        yield* policy.reportClientActivity(
+          AuthSessionId.make("session-mobile"),
+          RpcClientId.make(3),
+          makeReport({ clientId: "mobile-2", clientKind: "mobile" }),
+        );
+        assert.equal(yield* policy.shouldRunHostWork, false);
+        assert.equal(yield* policy.shouldRunOpportunisticWork, true);
+        assert.equal(yield* policy.shouldRunScopeWork({ type: "vcs-status", cwd: "/repo" }), true);
+      }).pipe(
+        Effect.provide(
+          layerFor({ ...nominalHostPower, stale: false }).pipe(
+            Layer.provide(
+              Layer.succeed(EventLoopMonitor.EventLoopMonitor, {
+                latestNoticeableStall: Effect.undefined,
+                isUnderResourcePressure: Effect.succeed(true),
+              }),
+            ),
+          ),
+        ),
+      ),
   );
 });

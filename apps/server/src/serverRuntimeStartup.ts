@@ -1,6 +1,5 @@
 import {
   CommandId,
-  DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL,
   DEFAULT_MODEL,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_SERVER_SETTINGS,
@@ -152,6 +151,15 @@ const getAutoBootstrapThreadModelSelection = (): ModelSelection => ({
 interface AutoBootstrapWelcomeTargets {
   readonly bootstrapProjectId?: ProjectId;
   readonly bootstrapThreadId?: ThreadId;
+}
+
+export const MIN_AUTO_PULL_PROJECTS_INTERVAL = Duration.minutes(5);
+
+export function resolveAutoPullInterval(interval: Duration.Duration): Duration.Duration {
+  if (Duration.isZero(interval)) return Duration.zero;
+  return Duration.isGreaterThan(interval, MIN_AUTO_PULL_PROJECTS_INTERVAL)
+    ? interval
+    : MIN_AUTO_PULL_PROJECTS_INTERVAL;
 }
 
 export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
@@ -545,11 +553,11 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       ),
     );
     // Status subscriptions only poll roots someone views, so unviewed roots are pulled here.
+    // Clamp the periodic project-wide pull interval so background polling does not spawn
+    // full-repo git status/fetch checks across every project every 30 seconds.
     const autoPullOnFetchInterval = Effect.gen(function* () {
-      const interval = yield* automaticFetchInterval;
-      yield* Effect.sleep(
-        Duration.isZero(interval) ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL : interval,
-      );
+      const interval = resolveAutoPullInterval(yield* automaticFetchInterval);
+      yield* Effect.sleep(Duration.isZero(interval) ? MIN_AUTO_PULL_PROJECTS_INTERVAL : interval);
       if (!Duration.isZero(interval) && (yield* backgroundPolicy.shouldRunHostWork)) {
         yield* autoPullEnabledProjects;
       }

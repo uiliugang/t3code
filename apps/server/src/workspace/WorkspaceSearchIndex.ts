@@ -33,6 +33,7 @@ import type {
   ProjectSearchEntriesResult,
 } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import { routineSpan } from "@t3tools/shared/observability";
 import { PROJECT_FAVICON_EXTENSIONS, isProjectFaviconPath } from "@t3tools/shared/projectFavicon";
 import { scoreSubsequenceMatch } from "@t3tools/shared/searchRanking";
 
@@ -490,7 +491,9 @@ const joinEntryPath = (directory: string, name: string) =>
  * of the workspace. So links are read from the folders fff already indexed (ignore rules applied),
  * without descending into them, and kept only when they resolve inside the workspace.
  */
-const scanDirectory = Effect.fn("WorkspaceSearchIndex.scanDirectory")(function* (
+const scanDirectory = Effect.fn("WorkspaceSearchIndex.scanDirectory", {
+  attributes: routineSpan,
+})(function* (
   fileSystem: FileSystem.FileSystem,
   path: Path.Path,
   cwd: string,

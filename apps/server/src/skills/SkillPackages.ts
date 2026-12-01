@@ -11,6 +11,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as YAML from "yaml";
 import { SkillManagerError, type SkillSource } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { routineSpan } from "@t3tools/shared/observability";
 import { officialNpmRegistryArgs } from "@t3tools/shared/npmRegistry";
 import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
@@ -79,20 +80,22 @@ const make = Effect.gen(function* () {
   const skillInstallerNode = yield* makeSkillInstallerNode;
   const inside = (root: string, file: string) => file === root || file.startsWith(root + path.sep);
 
-  const readMetadata = Effect.fn("SkillPackages.readMetadata")(function* (directory: string) {
-    if (Number((yield* fs.stat(path.join(directory, "SKILL.md"))).size) > 1024 * 1024)
-      return yield* new SkillManagerError({ operation: "metadata", reason: "invalid-package" });
-    const contents = yield* fs.readFileString(path.join(directory, "SKILL.md"));
-    const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(contents);
-    if (!match?.[1])
-      return yield* new SkillManagerError({ operation: "metadata", reason: "invalid-package" });
-    const data = yield* Effect.try({
-      try: () => YAML.parse(match[1]!),
-      catch: (cause) =>
-        new SkillManagerError({ operation: "metadata", reason: "invalid-package", cause }),
-    });
-    return yield* decodeMetadata(data);
-  });
+  const readMetadata = Effect.fn("SkillPackages.readMetadata", { attributes: routineSpan })(
+    function* (directory: string) {
+      if (Number((yield* fs.stat(path.join(directory, "SKILL.md"))).size) > 1024 * 1024)
+        return yield* new SkillManagerError({ operation: "metadata", reason: "invalid-package" });
+      const contents = yield* fs.readFileString(path.join(directory, "SKILL.md"));
+      const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(contents);
+      if (!match?.[1])
+        return yield* new SkillManagerError({ operation: "metadata", reason: "invalid-package" });
+      const data = yield* Effect.try({
+        try: () => YAML.parse(match[1]!),
+        catch: (cause) =>
+          new SkillManagerError({ operation: "metadata", reason: "invalid-package", cause }),
+      });
+      return yield* decodeMetadata(data);
+    },
+  );
 
   const run = Effect.fn("SkillPackages.runInstaller")(
     function* (binary: string, args: string[], cwd: string, registry: string) {

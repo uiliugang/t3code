@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
+import * as EventLoopMonitor from "../observability/EventLoopMonitor.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as HostPowerMonitor from "./HostPowerMonitor.ts";
 
@@ -44,6 +45,7 @@ export class BackgroundPolicy extends Context.Service<
 const DEFAULT_LEASE_TTL_MS = 45_000;
 const MAX_LEASE_TTL_MS = 120_000;
 export const MAX_CLIENT_ACTIVITY_LEASES_PER_RPC_CLIENT = 16;
+export const HOST_IDLE_PAUSE_SECONDS = 300;
 
 function scopeKey(scope: BackgroundScope): string {
   switch (scope.type) {
@@ -127,17 +129,53 @@ function hasThermalPressure(hostPower: HostPowerSnapshot): boolean {
 function isHostConstrained(
   hostPower: HostPowerSnapshot,
   settings: ResolvedBackgroundActivitySettings,
+  options?: { readonly hasRemoteForegroundClient?: boolean },
 ): boolean {
-  if (hostPower.stale) return false;
+  // Only headless/unconfigured hosts with no telemetry source fail open when stale.
+  // Once a real power telemetry source has reported locked/suspended/thermal/low-power state,
+  // staleness must fail closed so background polling does not resume during lock/sleep stalls.
+  if (hostPower.stale && hostPower.source === "unknown") return false;
+  const hasRemoteForegroundClient = options?.hasRemoteForegroundClient === true;
+  // A live mobile client actively exchanging RPCs proves the host is awake even if desktop
+  // telemetry went stale while locked or suspended (e.g. DarkWake / closed Electron window).
+  const suspendedConstrained =
+    hostPower.suspended && !(hasRemoteForegroundClient && hostPower.stale);
   if (
-    hostPower.suspended ||
-    (settings.pauseWhenHostLocked && hostPower.locked === "true") ||
+    suspendedConstrained ||
+    (!hasRemoteForegroundClient && settings.pauseWhenHostLocked && hostPower.locked === "true") ||
     hasThermalPressure(hostPower)
   ) {
     return true;
   }
   if (settings.pauseWhenHostLowPower && hostPower.lowPowerMode === "true") return true;
   return settings.pauseWhenOnBattery && hostPower.onBattery === "true";
+}
+
+function hasActiveRemoteForegroundLease(
+  leases: ReadonlyArray<ClientActivityLease>,
+  now: DateTime.Utc,
+  settings: ResolvedBackgroundActivitySettings,
+): boolean {
+  return leases.some(
+    (lease) =>
+      lease.clientKind === "mobile" &&
+      isForegroundLease(lease, now) &&
+      !isClientConstrained(lease, settings),
+  );
+}
+
+function isHostIdleConstrained(
+  hostPower: HostPowerSnapshot,
+  settings: ResolvedBackgroundActivitySettings,
+): boolean {
+  if (!settings.pauseWhenHostLocked || hostPower.source === "unknown") {
+    return false;
+  }
+  return (
+    hostPower.idle === "true" &&
+    hostPower.idleSeconds !== null &&
+    hostPower.idleSeconds >= HOST_IDLE_PAUSE_SECONDS
+  );
 }
 
 function isClientConstrained(
@@ -181,6 +219,12 @@ function computeSnapshot(input: {
     }
   }
 
+  const hasRemoteForegroundClient = hasActiveRemoteForegroundLease(
+    activeLeases,
+    input.now,
+    input.settings,
+  );
+
   return {
     hostPower: input.hostPower,
     leases: activeLeases,
@@ -188,7 +232,7 @@ function computeSnapshot(input: {
     activeScopeKeys: [...activeScopeKeys].toSorted(),
     shouldRunOpportunisticWork:
       foregroundLeases.some((lease) => !isClientConstrained(lease, input.settings)) &&
-      !isHostConstrained(input.hostPower, input.settings),
+      !isHostConstrained(input.hostPower, input.settings, { hasRemoteForegroundClient }),
     updatedAt: input.updatedAt,
   };
 }
@@ -197,6 +241,7 @@ function computeSnapshot(input: {
 export const make = Effect.fn("background.policy.make")(function* () {
   const hostPowerMonitor = yield* HostPowerMonitor.HostPowerMonitor;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
   const leasesRef = yield* Ref.make(new Map<string, ClientActivityLease>());
 
   const backgroundActivitySettings = serverSettings.getSettings.pipe(
@@ -255,18 +300,48 @@ export const make = Effect.fn("background.policy.make")(function* () {
     "BackgroundPolicy.shouldRunScopeWork",
   )(function* (scope) {
     const [current, settings] = yield* Effect.all([snapshot, backgroundActivitySettings]);
-    if (isHostConstrained(current.hostPower, settings)) {
+    const hasRemoteForegroundClient = hasActiveRemoteForegroundLease(
+      current.leases,
+      current.updatedAt,
+      settings,
+    );
+    if (isHostConstrained(current.hostPower, settings, { hasRemoteForegroundClient })) {
       return false;
     }
-    return current.leases.some((lease) =>
-      leaseMayRunScopedWork(lease, scope, current.updatedAt, settings),
+    // When the local screen is locked, only honor scopes requested by remote mobile clients so
+    // an active mobile session does not resume background polling for locked desktop-only scopes.
+    const hostLocked =
+      !(current.hostPower.stale && current.hostPower.source === "unknown") &&
+      settings.pauseWhenHostLocked &&
+      current.hostPower.locked === "true";
+    return current.leases.some(
+      (lease) =>
+        (!hostLocked || lease.clientKind === "mobile") &&
+        leaseMayRunScopedWork(lease, scope, current.updatedAt, settings),
     );
   });
 
   const shouldRunHostWork = Effect.all([
-    hostPowerMonitor.snapshot,
+    snapshot,
     backgroundActivitySettings,
-  ]).pipe(Effect.map(([hostPower, settings]) => !isHostConstrained(hostPower, settings)));
+    eventLoopMonitor.isUnderResourcePressure,
+  ]).pipe(
+    Effect.map(([current, settings, underResourcePressure]) => {
+      if (underResourcePressure) return false;
+      const hasRemoteForegroundClient = hasActiveRemoteForegroundLease(
+        current.leases,
+        current.updatedAt,
+        settings,
+      );
+      return (
+        !isHostConstrained(current.hostPower, settings, { hasRemoteForegroundClient }) &&
+        !(
+          current.activeForegroundLeaseCount === 0 &&
+          isHostIdleConstrained(current.hostPower, settings)
+        )
+      );
+    }),
+  );
 
   const shouldRunOpportunisticWork = Effect.map(
     snapshot,

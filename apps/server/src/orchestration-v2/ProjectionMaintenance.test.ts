@@ -665,3 +665,134 @@ it.effect("an interrupted purge leaves a stream that still decodes", () =>
     assert.equal(Array.from(stream).at(-1)?.event.type, "thread.deleted");
   }).pipe(Effect.provide(layerTest)),
 );
+
+it("triggers early event-log pruning under volume pressure after 2 hours while keeping 24h default", () => {
+  const hourMs = 60 * 60 * 1_000;
+  assert.equal(
+    ProjectionMaintenance.isEventLogMarkDue({
+      markAgeMs: hourMs,
+      markedPayloadBytes: ProjectionMaintenance.EVENT_LOG_PRESSURE_BYTES * 2,
+    }),
+    false,
+  );
+  assert.equal(
+    ProjectionMaintenance.isEventLogMarkDue({
+      markAgeMs: 2 * hourMs,
+      markedPayloadBytes: ProjectionMaintenance.EVENT_LOG_PRESSURE_BYTES - 1,
+    }),
+    false,
+  );
+  assert.equal(
+    ProjectionMaintenance.isEventLogMarkDue({
+      markAgeMs: 2 * hourMs,
+      markedPayloadBytes: ProjectionMaintenance.EVENT_LOG_PRESSURE_BYTES,
+    }),
+    true,
+  );
+  assert.equal(
+    ProjectionMaintenance.isEventLogMarkDue({
+      markAgeMs: 24 * hourMs,
+      markedPayloadBytes: 0,
+    }),
+    true,
+  );
+});
+
+it.effect(
+  "compacts oversized turn items on cold and archived threads while leaving recent active threads intact",
+  () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+
+      const initialNow = yield* DateTime.now;
+      const coldThread = makeThread(ThreadId.make("thread:cold-compact"), initialNow);
+      const archivedThread: OrchestrationV2AppThread = {
+        ...makeThread(ThreadId.make("thread:archived-compact"), initialNow),
+        archivedAt: initialNow,
+      };
+      const hugeOutput = `HEADER\n${"x".repeat(60_000)}\nTAIL_SUMMARY`;
+      const makeBigCommand = (threadId: ThreadId, idSuffix: string, at: DateTime.Utc) =>
+        ({
+          id: EventId.make(`event:big-cmd:${idSuffix}`),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: at,
+          payload: {
+            id: TurnItemId.make(`turn-item:big-cmd:${idSuffix}`),
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed",
+            title: "big command",
+            type: "command_execution",
+            input: "pnpm test",
+            output: hugeOutput,
+            startedAt: at,
+            completedAt: at,
+            updatedAt: at,
+          },
+        }) satisfies OrchestrationV2DomainEvent;
+
+      yield* sink.write({
+        events: [
+          { ...threadCreated(coldThread, initialNow), id: EventId.make("event:cold:created") },
+          makeBigCommand(coldThread.id, "cold", initialNow),
+          { ...threadCreated(archivedThread, initialNow), id: EventId.make("event:arch:created") },
+          makeBigCommand(archivedThread.id, "arch", initialNow),
+        ],
+      });
+
+      // Advance 2 days: archived thread (>1d) is compacted, cold active thread (<7d) stays untouched.
+      yield* TestClock.adjust("2 days");
+      const afterTwoDays = yield* DateTime.now;
+      const freshThread = makeThread(ThreadId.make("thread:fresh-active"), afterTwoDays);
+      yield* sink.write({
+        events: [
+          { ...threadCreated(freshThread, afterTwoDays), id: EventId.make("event:fresh:created") },
+          makeBigCommand(freshThread.id, "fresh", afterTwoDays),
+        ],
+      });
+
+      const firstPass = yield* maintenance.pruneEventStore();
+      assert.equal(firstPass.compactedTurnItemCount, 1);
+
+      const archItem = (yield* projections.getThreadProjection(archivedThread.id)).turnItems[0];
+      assert.equal(archItem?.type, "command_execution");
+      if (archItem?.type === "command_execution") {
+        assert.include(archItem.output ?? "", "HEADER");
+        assert.include(archItem.output ?? "", "output compacted from history");
+        assert.include(archItem.output ?? "", "TAIL_SUMMARY");
+        assert.isBelow(Buffer.byteLength(archItem.output ?? "", "utf8"), 20_000);
+      }
+
+      const coldBefore7d = (yield* projections.getThreadProjection(coldThread.id)).turnItems[0];
+      assert.equal(
+        coldBefore7d?.type === "command_execution" ? coldBefore7d.output : null,
+        hugeOutput,
+      );
+
+      // Advance another 6 days (total 8 days for coldThread, 6 days for freshThread).
+      yield* TestClock.adjust("6 days");
+      const secondPass = yield* maintenance.pruneEventStore();
+      assert.equal(secondPass.compactedTurnItemCount, 1);
+
+      const coldAfter8d = (yield* projections.getThreadProjection(coldThread.id)).turnItems[0];
+      assert.equal(coldAfter8d?.type, "command_execution");
+      if (coldAfter8d?.type === "command_execution") {
+        assert.include(coldAfter8d.output ?? "", "output compacted from history");
+      }
+
+      const freshAfter6d = (yield* projections.getThreadProjection(freshThread.id)).turnItems[0];
+      assert.equal(
+        freshAfter6d?.type === "command_execution" ? freshAfter6d.output : null,
+        hugeOutput,
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
