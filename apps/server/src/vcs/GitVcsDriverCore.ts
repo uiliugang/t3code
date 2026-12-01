@@ -1603,18 +1603,25 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   );
 
   const sharedConfigLocks = new Map<string, Semaphore.Semaphore>();
+  const withSharedConfigLockForCommonDir = <A, E>(
+    gitCommonDir: string,
+    effect: Effect.Effect<A, E>,
+  ): Effect.Effect<A, E> => {
+    let lock = sharedConfigLocks.get(gitCommonDir);
+    if (lock === undefined) {
+      lock = Semaphore.makeUnsafe(1);
+      sharedConfigLocks.set(gitCommonDir, lock);
+    }
+    return lock.withPermit(effect);
+  };
   const withSharedConfigLock = <A, E>(cwd: string, effect: Effect.Effect<A, E>) =>
     resolveRepositoryPaths(cwd).pipe(
       Effect.orElseSucceed(() => null),
-      Effect.flatMap((repositoryPaths) => {
-        if (repositoryPaths === null) return effect;
-        let lock = sharedConfigLocks.get(repositoryPaths.gitCommonDir);
-        if (lock === undefined) {
-          lock = Semaphore.makeUnsafe(1);
-          sharedConfigLocks.set(repositoryPaths.gitCommonDir, lock);
-        }
-        return lock.withPermit(effect);
-      }),
+      Effect.flatMap((repositoryPaths) =>
+        repositoryPaths === null
+          ? effect
+          : withSharedConfigLockForCommonDir(repositoryPaths.gitCommonDir, effect),
+      ),
     );
 
   const execute: GitVcsDriver.GitVcsDriver["Service"]["execute"] = (input) =>
@@ -6183,6 +6190,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
   });
 
+  // A caller that already resolved the repository takes the shared config lock without
+  // reading its layout again, so worktree creation keeps the lookups it already made.
+  const writeConfigValueForCommonDir = (input: {
+    readonly cwd: string;
+    readonly gitCommonDir: string;
+    readonly key: string;
+    readonly value: string;
+  }): Effect.Effect<void, GitCommandError> =>
+    withSharedConfigLockForCommonDir(
+      input.gitCommonDir,
+      executeGitRetryingConfigLock("GitVcsDriver.writeConfigValue", input.cwd, [
+        "config",
+        input.key,
+        input.value,
+      ]),
+    );
+
   // `git branch` writes a remote start point's upstream itself and fails outright if the
   // config is locked, so tracking is recorded afterwards by a write that retries.
   const createBranchAt = Effect.fn("createBranchAt")(function* (
@@ -7137,11 +7161,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           "rev-parse",
           "HEAD",
         ]);
-        yield* writeConfigValue({
-          cwd: input.cwd,
-          key: worktreeStartShaConfigKey(newRefName),
-          value: trimAsciiWhitespace(head),
-        });
+        const key = worktreeStartShaConfigKey(newRefName);
+        const value = trimAsciiWhitespace(head);
+        yield* commonDir === null
+          ? writeConfigValue({ cwd: input.cwd, key, value })
+          : writeConfigValueForCommonDir({
+              cwd: input.cwd,
+              gitCommonDir: commonDir,
+              key,
+              value,
+            });
       }).pipe(
         Effect.catchTags({
           GitCommandError: () =>
