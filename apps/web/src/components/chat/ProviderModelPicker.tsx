@@ -127,11 +127,14 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   /** Composer shortcuts this trigger answers besides the picker's own. */
   triggerShortcuts?: string;
   /**
-   * Docks the selected model's settings under the list and a footer under both. The popup then
-   * stays open until Escape or an outside press, and picking a model moves focus to its levels.
+   * Docks the selected model's settings under the list, its footer under them and a heading under
+   * that. The popup then stays open until Escape or an outside press, and picking a model moves
+   * focus to its levels.
    */
   effortColumn?: ReactNode;
   footer?: ReactNode;
+  /** Names the settings and shows their usage, docked as the last row. */
+  effortHeader?: ReactNode;
 }) {
   const t = useUiTranslation();
   const composerFloatingLayerProps = useComposerMenuProps();
@@ -503,6 +506,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
                 {props.effortColumn}
               </div>
               {props.footer}
+              {props.effortHeader}
             </div>
           </DockedPickerContext>
         ) : (

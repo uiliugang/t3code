@@ -570,10 +570,10 @@ function OptionSwitchRow(props: {
 }
 
 /**
- * The model picker's settings: the selected model's reasoning levels under a heading that names
- * it, then its other options, such as an agent's session mode, one row each.
+ * The heading naming the model the settings below belong to and its remaining usage. It sits
+ * under the speed footer, so the levels stay directly under the model list.
  */
-export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | null }) {
+export function ComposerEffortHeader(props: { traits: TraitsSelectionInput | null }) {
   const gt = useGT();
   const messages = useMessages();
   const picker = use(DockedPickerContext);
@@ -585,27 +585,34 @@ export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | nul
       ? columnControls(visibility.selectDescriptors, visibility.booleanDescriptors)
       : null;
   return (
-    <>
-      <div className="flex shrink-0 items-center justify-between gap-2 px-3.5 pt-2.5 pb-2">
-        <div className="flex min-w-0 items-baseline gap-2 text-muted-foreground">
-          <span className="shrink-0 text-sm font-medium">
-            {controls?.effort?.descriptor.label ??
-              (controls?.others.length
-                ? gt("Options", { $context: "heading for model options" })
-                : gt("Model"))}
-          </span>
-          <span className="min-w-0 truncate text-xs">{picker.modelLabel}</span>
-        </div>
-        <div className="min-w-0 max-w-1/2 shrink-0">{picker.usage}</div>
+    <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border/70 px-3.5 py-2">
+      <div className="flex min-w-0 items-baseline gap-2 text-muted-foreground">
+        <span className="shrink-0 text-sm font-medium">
+          {controls?.effort?.descriptor.label ??
+            (controls?.others.length
+              ? gt("Options", { $context: "heading for model options" })
+              : gt("Model"))}
+        </span>
+        <span className="min-w-0 truncate text-xs">{picker.modelLabel}</span>
       </div>
-      <div
-        className="flex max-h-64 flex-col gap-2 overflow-y-auto overscroll-contain px-3.5 pb-2.5 empty:hidden"
-        // Capture, so Up and Down on an option row move rows instead of opening its menu.
-        onKeyDownCapture={moveBetweenRows}
-      >
-        {props.traits ? <EffortLevels traits={props.traits} /> : null}
-      </div>
-    </>
+      <div className="min-w-0 max-w-1/2 shrink-0">{picker.usage}</div>
+    </div>
+  );
+}
+
+/**
+ * The model picker's settings: the selected model's reasoning levels, then its other options,
+ * such as an agent's session mode, one row each.
+ */
+export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | null }) {
+  return (
+    <div
+      className="flex max-h-64 flex-col gap-2 overflow-y-auto overscroll-contain px-3.5 pt-2.5 pb-2.5 empty:hidden"
+      // Capture, so Up and Down on an option row move rows instead of opening its menu.
+      onKeyDownCapture={moveBetweenRows}
+    >
+      {props.traits ? <EffortLevels traits={props.traits} /> : null}
+    </div>
   );
 }
 
