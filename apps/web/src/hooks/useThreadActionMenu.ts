@@ -3,7 +3,6 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
 import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
-import { canOpenThreadHandoff, openThreadHandoff } from "../components/chat/ThreadHandoffDialog";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
@@ -33,6 +32,8 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { m } from "../i18n/messages";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
+import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
+import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
@@ -139,7 +140,8 @@ export function useThreadActionMenu(input: {
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
     const items = buildThreadActionMenuItems(
       {
-        canHandoffToMachine: canOpenThreadHandoff(threadRef.environmentId),
+        canContinueElsewhere:
+          threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
         canTriage: threadTriagePermitted(threadRef.environmentId),
         canFind: onFind !== undefined,
@@ -281,11 +283,11 @@ export function useThreadActionMenu(input: {
         case "mark-unread":
           markThreadUnread(threadRef);
           return;
+        case "continue-elsewhere":
+          openThreadHandoffDialog(threadRef);
+          return;
         case "share-guest":
           openGuestShareDialog(threadRef);
-          return;
-        case "handoff-to-machine":
-          openThreadHandoff(threadRef, thread.title);
           return;
         case "turn-into-project": {
           const result = await turnThreadIntoProject(threadRef);

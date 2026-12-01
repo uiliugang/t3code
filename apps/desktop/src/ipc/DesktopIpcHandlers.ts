@@ -34,6 +34,7 @@ import {
   fetchSshSessionState,
   getCloudSandboxConfig,
   resetCloudSandboxConfig,
+  releaseSshTunnelClaim,
   resolveSshHost,
   resolveSshPasswordPrompt,
   saveCloudSandboxConfig,
@@ -124,6 +125,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(clearCloudSandboxConfig);
   yield* ipc.handle(resetCloudSandboxConfig);
   yield* ipc.handle(disconnectSshEnvironment);
+  yield* ipc.handle(releaseSshTunnelClaim);
   yield* ipc.handle(fetchSshEnvironmentDescriptor);
   yield* ipc.handle(bootstrapSshBearerSession);
   yield* ipc.handle(fetchSshSessionState);

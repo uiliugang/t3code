@@ -14,6 +14,9 @@ export type UiTranslator = (
 ) => string;
 
 const zhCN: Readonly<Record<string, string>> = {
+  "{label} availability": "{label} 可用性",
+  "Show folder threads on two lines: the title, then the items you place on the sidebar thread card in Appearance.":
+    "将文件夹中的会话显示为两行：第一行是标题，第二行显示外观设置中选择的侧栏会话卡片项目。",
   "Page {number}": "第 {number} 页",
   "Move this command to the front of the queue": "将此命令移到队列最前面",
   "Virtual models": "虚拟模型",
@@ -1693,6 +1696,7 @@ const zhCN: Readonly<Record<string, string>> = {
   "Context handoff pending": "等待上下文移交",
   "Context handoff": "上下文移交",
   "Continue on another machine": "在另一台机器继续",
+  "Continue on another machine…": "在另一台机器继续…",
   "Open a new draft. Nothing is sent and the original thread stays on this machine.":
     "打开新草稿，不会发送消息，原线程保留在当前机器。",
   "Source thread": "来源线程",

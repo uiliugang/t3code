@@ -382,8 +382,9 @@ export const make = Effect.gen(function* () {
     function* (
       token: TokenStore.RemoteDpopAccessToken,
       timeoutMs?: number,
-      endpoint: { readonly httpBaseUrl: string; readonly wsBaseUrl: string } = token.endpoint,
+      directEndpoint?: { readonly httpBaseUrl: string; readonly wsBaseUrl: string },
     ) {
+      const endpoint = directEndpoint ?? token.endpoint;
       return yield* resolveRemoteDpopWebSocketConnectionUrl({
         wsBaseUrl: endpoint.wsBaseUrl,
         httpBaseUrl: endpoint.httpBaseUrl,

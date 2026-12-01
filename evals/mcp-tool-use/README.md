@@ -276,6 +276,7 @@ Runner support:
 - `shellMustNot` and `shellMust` read the scripts the agent wrote and ran in every case, not only in secret cases.
 - A `minCalls` or `maxCalls` key may list alternatives (`preview_status|preview_open`), and their calls count together.
 - A `{"$sequence": [...]}` mock answers its nth call with the nth result, then repeats the last.
+- A `{"$byArgs": [{"args": {...}, "result": ...}]}` mock answers with the first entry whose `args` match the call, as `expect` matches them (`null` matches a missing key); with no match, the runner's default answers.
 - `world.simulateBrowser` routes unmocked preview calls through the computer simulator with the same history as shell calls, including prior-turn and explicitly mocked preview calls. The two checkout-flow worlds define login, controls, payment validation, cancellation and success. Requests are validated against production input schemas, including each action's strict requirements; invalid requests return tool errors without calling the simulator. The simulator receives the current tool's description and advertised input schema. Responses must match its success schema; malformed observations are execution errors, not passing samples. Explicit mocks and browser-access denial still take precedence.
 
 From `evals/`:

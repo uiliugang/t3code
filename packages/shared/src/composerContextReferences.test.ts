@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   MessageId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -11,7 +12,10 @@ import { serializeAssistantCitation } from "./assistantCitations.ts";
 import {
   ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
   collectComposerContextReferences,
+  composerContextProviderTextForDisplay,
+  describeDraftContext,
   formatComposerContextHref,
+  formatComposerContextReference,
   isImageReferencesOnly,
   parseComposerContextHref,
   projectComposerContextForProvider,
@@ -25,6 +29,57 @@ import {
 } from "./composerContextReferences.ts";
 
 const ctx = (value: string) => value as ComposerContextId;
+
+it("recovers the selected terminal text without requiring the original context reference", () => {
+  const terminal = {
+    version: 1,
+    kind: "terminal",
+    contextId: ctx("terminal_recover"),
+    label: "Build output",
+    terminalId: "term-1",
+    terminalLabel: "Build",
+    lineStart: 7,
+    lineEnd: 7,
+    text: "Compilation stopped.",
+  } satisfies ComposerContextRecord;
+  expect(
+    describeDraftContext(`Check ${formatComposerContextReference(terminal)}`, [terminal]),
+  ).toBe("Check Build output\n\nBuild output\nterminal: Build\n7 | Compilation stopped.");
+});
+
+it("keeps the original response location and subagents in a recovered draft", () => {
+  const response = {
+    version: 1,
+    kind: "response",
+    contextId: ctx("response_recover"),
+    label: "Earlier answer",
+    itemId: TurnItemId.make("item-source"),
+    citation: {
+      version: 1,
+      environmentId: EnvironmentId.make("laptop"),
+      threadId: ThreadId.make("thread-source"),
+      messageId: MessageId.make("message-source"),
+      text: "Opening excerpt",
+      start: 0,
+      end: 15,
+      prefix: "",
+      suffix: "",
+    },
+    subagents: [
+      {
+        title: "Review child",
+        threadId: ThreadId.make("thread-review"),
+        environmentId: EnvironmentId.make("review-box"),
+      },
+    ],
+  } satisfies ComposerContextRecord;
+  const recovered = describeDraftContext(formatComposerContextReference(response), [response]);
+  expect(recovered).toContain(
+    't3_thread_read({"environmentId":"laptop","threadId":"thread-source","itemId":"item-source"})',
+  );
+  expect(recovered).toContain("[Review child]");
+  expect(recovered).toContain("review-box/thread-review");
+});
 
 describe("href codec", () => {
   it("round-trips kind and id", () => {
@@ -479,8 +534,34 @@ describe("provider projection", () => {
     expect(projected).toContain('<context kind="environment" id="env_vps">');
     expect(projected).toContain("label: vps");
     expect(projected).toContain("environmentId: environment-vps");
-    expect(projected).toContain("t3_environment_link with this environmentId");
+    expect(projected).toContain("pass this environmentId to t3_thread_handoff");
+    expect(projected).toContain("link it if needed with t3_environment_link");
     expect(projected).not.toMatch(/https?:/);
+  });
+
+  it("shows a context-tag label without its envelope in answer display text", () => {
+    const annotation: ComposerContextRecord = {
+      version: 1,
+      contextId: ctx("preview-annotation_a1"),
+      kind: "preview-annotation",
+      label: "Fix <CONTEXT> and </t3_context> parsing",
+      annotationId: "a1",
+      pageUrl: "http://localhost:3000/",
+      pageTitle: "Home",
+      comment: "Fix <CONTEXT> and </t3_context> parsing",
+      targetSummary: "Page",
+      styleChanges: [],
+      elements: [],
+    };
+    const projected = projectComposerContextForProvider({
+      text: `see ${formatComposerContextReference(annotation)}`,
+      records: [annotation],
+    });
+    expect(composerContextProviderTextForDisplay(projected)).toBe(
+      "see [Preview annotation: Fix <CONTEXT> and </t3_context> parsing]",
+    );
+    const literal = projected.replace("&lt;CONTEXT>", "&lt;div>");
+    expect(composerContextProviderTextForDisplay(literal)).toBe(literal);
   });
 
   it("marks duplicate identities unavailable instead of choosing one payload", () => {

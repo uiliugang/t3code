@@ -10,6 +10,10 @@ export interface LauncherSpawnRequest {
   readonly options: NodeChildProcess.SpawnOptions;
 }
 
+export type LauncherRequest =
+  | LauncherSpawnRequest
+  | { readonly type: "shutdown"; readonly retain: ReadonlyArray<number> };
+
 export interface LauncherError {
   readonly message: string;
   readonly code?: string | undefined;
@@ -60,10 +64,10 @@ export function runProcessLauncher(): void {
     channel(event, socket, undefined, () => {});
   const children = new Map<number, NodeChildProcess.ChildProcess>();
 
-  // Group signals target the server; this process exits when the server's channel closes.
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => {});
-  process.on("disconnect", () => {
-    for (const child of children.values()) {
+  const shutdown = (retain: ReadonlyArray<number>) => {
+    const retained = new Set(retain);
+    for (const [id, child] of children) {
+      if (retained.has(id)) continue;
       try {
         process.kill(-child.pid!, "SIGKILL");
       } catch {
@@ -71,9 +75,17 @@ export function runProcessLauncher(): void {
       }
     }
     process.exit(0);
-  });
+  };
 
-  process.on("message", (request: LauncherSpawnRequest) => {
+  // Group signals target the server; this process exits when the server's channel closes.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => {});
+  process.on("disconnect", () => shutdown([]));
+
+  process.on("message", (request: LauncherRequest) => {
+    if (request.type === "shutdown") {
+      shutdown(request.retain);
+      return;
+    }
     const { id } = request;
     let child: NodeChildProcess.ChildProcess;
     try {
@@ -82,6 +94,8 @@ export function runProcessLauncher(): void {
       send({ type: "error", id, error: toLauncherError(cause) });
       return;
     }
+    // A queued shutdown can reach the worker before Node emits the spawn event.
+    if (child.pid !== undefined) children.set(id, child);
     const stdio = child.stdio.map((socket) => socket as NodeNet.Socket | null);
     // The server reads and writes these pipes itself, so no byte may be consumed here.
     for (const socket of stdio) if (socket) stopReading(socket);
@@ -95,7 +109,6 @@ export function runProcessLauncher(): void {
       send({ type: "error", id, error: toLauncherError(cause) });
     });
     child.once("spawn", () => {
-      children.set(id, child);
       // First, so the server can kill the child if this process dies while handing over its pipes.
       send({ type: "pid", id, pid: child.pid! });
       stdio.forEach((socket, fd) => {

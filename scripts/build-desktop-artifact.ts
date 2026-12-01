@@ -2362,7 +2362,10 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     directories: {
       buildResources: "apps/desktop/resources",
     },
-    asarUnpack: ["**/node_modules/@transcribe-cpp/**/*.{dylib,so,so.*}"],
+    asarUnpack: [
+      "**/node_modules/@transcribe-cpp/**/*.{dylib,so,so.*}",
+      ...(platform === "mac" ? ["apps/server/dist/client/assets/*.{otf,ttf,woff,woff2,glb}"] : []),
+    ],
     extraResources: [
       ...DESKTOP_EXTRA_RESOURCES,
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),

@@ -83,6 +83,9 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
       : (currentBranch ?? "main"));
   const [worktreeBranchName, setWorktreeBranchName] = useState("");
 
+  const isThisCheckout = (branch: (typeof availableBranches)[number]) =>
+    branch.current || branch.worktreePath === currentWorktreePath;
+
   return (
     <FitSheet
       header={<SheetHeader title={t("Branches & worktrees")} onClose={() => navigation.goBack()} />}
@@ -171,7 +174,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
       >
         {availableBranches.map((branch, index) => {
           const subtitle = branch.worktreePath
-            ? branch.worktreePath === currentWorktreePath
+            ? isThisCheckout(branch)
               ? gt("Checked out in this thread")
               : gt("Checked out in another worktree")
             : branch.isDefault

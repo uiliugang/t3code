@@ -284,7 +284,7 @@ export function createIssueEnvironmentAtoms<R, E>(
     tag: WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes,
   });
   type ListRequest = ReturnType<typeof request<typeof WS_METHODS.issuesList>>;
-  const list = createEnvironmentQueryAtomFamily(runtime, {
+  const listQuery = createEnvironmentQueryAtomFamily(runtime, {
     label: "environment-data:issues:list",
     refreshTrigger: ({ environmentId }: IssueListTarget) => sourceChanges?.(environmentId),
     staleTimeMs: 30_000,
@@ -303,6 +303,12 @@ export function createIssueEnvironmentAtoms<R, E>(
       );
     }),
   });
+  // An issue must carry every label asked for, so their order is not part of the listing's key.
+  const list = ({ environmentId, input }: IssueListTarget) =>
+    listQuery({
+      environmentId,
+      input: input.labels === undefined ? input : { ...input, labels: [...input.labels].sort() },
+    });
   return {
     /** The threads an issue is linked to, reread when the server signals a link changed. */
     linkedThreads: createEnvironmentRpcQueryAtomFamily(runtime, {
