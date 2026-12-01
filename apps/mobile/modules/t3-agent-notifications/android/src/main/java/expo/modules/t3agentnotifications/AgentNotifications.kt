@@ -30,14 +30,22 @@ class AgentMessagingService : ExpoFirebaseMessagingService() {
       val type = intent.getStringExtra("message_type")
       if (type == null || type == "gcm") {
         val message = RemoteMessage(intent.extras ?: return)
-        if (message.notification != null || !ActivityWake.isWake(message.data)) return
+        if (message.notification != null ||
+          (!ActivityWake.isWake(message.data) && message.data["t3_kind"] != "agent_activity")
+        ) {
+          return
+        }
       }
     }
     super.handleIntent(intent)
   }
 
   override fun onMessageReceived(remoteMessage: RemoteMessage) {
-    if (remoteMessage.notification == null) ActivityWake.enqueue(this, remoteMessage.data)
+    if (remoteMessage.notification != null) return
+    when (remoteMessage.data["t3_kind"]) {
+      "agent_activity_wake" -> ActivityWake.enqueue(this, remoteMessage.data)
+      "agent_activity" -> AgentNotifications.receive(this, remoteMessage.data)
+    }
   }
 }
 
@@ -194,6 +202,7 @@ object AgentNotifications {
     ) {
       return
     }
+    retireActivity(context, null)
     val scope = Base64.encodeToString(
       MessageDigest.getInstance("SHA-256").digest(environmentId.toByteArray()),
       Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
@@ -223,6 +232,9 @@ object AgentNotifications {
       data["user_hash"] == userHash(userId, deviceId)
     val fresh = System.currentTimeMillis() - updatedAt in -MAX_MESSAGE_AGE_MS..MAX_MESSAGE_AGE_MS
     if (registered && fresh && NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+      prefs.getStringSet("wakeScopes", emptySet()).orEmpty().forEach { scope ->
+        retireActivity(context, scope)
+      }
       channels(context)
       val scheme = prefs.getString("scheme", "t3code") ?: "t3code"
       val alerted = showAlert(context, prefs, scheme, data)
@@ -491,6 +503,15 @@ object AgentNotifications {
       context.getSystemService(AlarmManager::class.java).cancel(expiryIntent(context, scope))
       state(context, scope).edit().remove("expiresAt").apply()
     }
+  }
+
+  private fun retireActivity(context: Context, scope: String?) {
+    val prefs = state(context, scope)
+    if (!prefs.contains("lastUpdate")) return
+    cancelActivity(context, scope)
+    // Delivery modes have separate cards; retain identity and alert replay history on a switch.
+    prefs.edit().remove("lastUpdate").remove("lastTerminal").remove("lastActive")
+      .remove("dismissed").remove("coveredTerminal").apply()
   }
 
   private fun manager(context: Context) = context.getSystemService(NotificationManager::class.java)

@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.google.firebase.messaging.RemoteMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -842,10 +843,80 @@ class AgentNotificationsCompletionTest : AgentNotificationsFixture() {
 }
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [24, 33, 36], manifest = Config.NONE)
+class ActivityDeliveryTransitionTest : AgentNotificationsFixture() {
+  @Test
+  fun encryptedWakeRetiresCompatibilityCardWithoutClearingRegistrationOrAlerts() {
+    val registration =
+      requireNotNull(AgentNotifications.wakeRegistration(context, "user", "device"))
+    val legacy = update("legacy-alert", true)
+    AgentNotifications.receive(context, legacy)
+    assertEquals(2, manager.activeNotifications.size)
+    val card = legacy.filterKeys { !it.startsWith("alert_") }
+    AgentNotifications.displayWake(context, "home", "old-registration", card, emptyList())
+    assertEquals(2, manager.activeNotifications.size)
+
+    AgentNotifications.displayWake(context, "home", registration, card, emptyList())
+    assertEquals(2, manager.activeNotifications.size)
+    assertFalse(manager.activeNotifications.any { it.tag == "t3-agent-activity" })
+    assertTrue(manager.activeNotifications.any { it.tag == "t3-agent-alert" })
+    assertEquals(registration, AgentNotifications.wakeRegistration(context, "user", "device"))
+
+    AgentNotifications.displayWake(context, "work", registration, card, emptyList())
+    assertEquals(3, manager.activeNotifications.size)
+    AgentNotifications.displayWake(
+      context,
+      "home",
+      registration,
+      mapOf("active" to "false", "activity_expires_at" to "0"),
+      emptyList()
+    )
+    assertEquals(2, manager.activeNotifications.size)
+  }
+
+  @Test
+  fun compatibilityAggregateRetiresEncryptedCardsAndResetsPresentationOnly() {
+    val registration =
+      requireNotNull(AgentNotifications.wakeRegistration(context, "user", "device"))
+    val card = update("unused", true).filterKeys { !it.startsWith("alert_") }
+    val legacy =
+      update("legacy-alert", true) +
+        ("updated_at" to (System.currentTimeMillis() + 1000).toString())
+    AgentNotifications.receive(context, legacy)
+    AgentNotifications.dismiss(context)
+    AgentNotifications.displayWake(context, "home", registration, card, emptyList())
+    AgentNotifications.displayWake(context, "work", registration, card, emptyList())
+    assertEquals(3, manager.activeNotifications.size)
+    AgentNotifications.receive(context, legacy + ("device_id" to "other-device"))
+    AgentNotifications.receive(context, legacy + ("updated_at" to "0"))
+    assertEquals(3, manager.activeNotifications.size)
+
+    AgentNotifications.receive(
+      context,
+      legacy + ("updated_at" to System.currentTimeMillis().toString())
+    )
+    assertEquals(2, manager.activeNotifications.size)
+    assertTrue(manager.activeNotifications.any { it.tag == "t3-agent-activity" })
+    assertFalse(
+      manager.activeNotifications.any {
+        it.tag?.startsWith("t3-agent-activity:") == true
+      }
+    )
+    assertEquals(registration, AgentNotifications.wakeRegistration(context, "user", "device"))
+
+    AgentNotifications.displayWake(context, "home", registration, card, emptyList())
+    assertEquals(2, manager.activeNotifications.size)
+    assertFalse(manager.activeNotifications.any { it.tag == "t3-agent-activity" })
+    AgentNotifications.clear(context)
+    assertTrue(manager.activeNotifications.isEmpty())
+  }
+}
+
+@RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], manifest = Config.NONE)
 class ActivityWakeTest : AgentNotificationsFixture() {
   @Test
-  fun serviceDropsLegacyAndNotificationPayloadsBeforeFirebasePresentation() {
+  fun serviceDropsMalformedWakeAndNotificationPayloadsBeforeFirebasePresentation() {
     val wake = mapOf(
       "t3_kind" to "agent_activity_wake",
       "user_id" to "user",
@@ -859,7 +930,7 @@ class ActivityWakeTest : AgentNotificationsFixture() {
     assertTrue(AgentNotifications.wakeRegistration(context, "other", "device") == null)
     val service = Robolectric.buildService(AgentMessagingService::class.java).get()
     listOf(
-      wake + ("t3_kind" to "agent_activity") + update("legacy", true),
+      wake + ("alert_body" to "untrusted"),
       wake + mapOf("gcm.n.e" to "1", "gcm.n.title" to "untrusted"),
     ).forEach { payload ->
       service.handleIntent(
@@ -868,6 +939,50 @@ class ActivityWakeTest : AgentNotificationsFixture() {
         }
       )
     }
+    assertTrue(manager.activeNotifications.isEmpty())
+  }
+
+  @Test
+  fun serviceAcceptsLegacyDataAndStillValidatesTheRecipient() {
+    val service = Robolectric.buildService(AgentMessagingService::class.java).create().get()
+    val legacy = update("legacy", false) + ("t3_kind" to "agent_activity")
+    fun deliver(data: Map<String, String>) {
+      service.onMessageReceived(RemoteMessage.Builder("relay").setData(data).build())
+    }
+    deliver(legacy + ("user_hash" to "another-account"))
+    deliver(legacy + ("device_id" to "another-device"))
+    deliver(legacy + ("updated_at" to "0"))
+    deliver(legacy + ("t3_kind" to "unknown"))
+    assertTrue(manager.activeNotifications.isEmpty())
+    service.handleIntent(
+      Intent("com.google.android.c2dm.intent.RECEIVE").apply {
+        legacy.forEach { (field, value) -> putExtra(field, value) }
+      }
+    )
+    assertEquals(
+      "Test thread",
+      manager.activeNotifications.single().notification.extras.getString(Notification.EXTRA_TITLE)
+    )
+    deliver(legacy)
+    assertEquals(1, manager.activeNotifications.size)
+    AgentNotifications.clear(context)
+    deliver(legacy + ("alert_id" to "after-sign-out"))
+    assertTrue(manager.activeNotifications.isEmpty())
+  }
+
+  @Test
+  fun legacyNotificationPayloadCannotBypassTheValidatedDataPresenter() {
+    val service = Robolectric.buildService(AgentMessagingService::class.java).create().get()
+    val data = update("legacy", false) + mapOf(
+      "t3_kind" to "agent_activity",
+      "gcm.n.e" to "1",
+      "gcm.n.title" to "untrusted"
+    )
+    service.handleIntent(
+      Intent("com.google.android.c2dm.intent.RECEIVE").apply {
+        data.forEach { (field, value) -> putExtra(field, value) }
+      }
+    )
     assertTrue(manager.activeNotifications.isEmpty())
   }
 

@@ -112,6 +112,10 @@
       "types": "./src/agentAwareness.ts",
       "import": "./src/agentAwareness.ts"
     },
+    "./agentAwarenessCopy": {
+      "types": "./src/agentAwarenessCopy.ts",
+      "import": "./src/agentAwarenessCopy.ts"
+    },
     "./git": {
       "types": "./src/git.ts",
       "import": "./src/git.ts"

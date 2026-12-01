@@ -1,5 +1,6 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg, useGT, useMessages } from "gt-react-native";
+import { agentActivityPrivacyDisclosure } from "@t3tools/shared/agentAwarenessCopy";
 import * as Dialog from "../../components/ui/Dialog";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import {
@@ -560,7 +561,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
           paddingBottom: Math.max(insets.bottom, 18) + 18,
         }}
       >
-        <SettingsSection title={gt("Agent activity")}>
+        <SettingsSection title={gt("Agent activity")} footer={m(agentActivityPrivacyDisclosure)}>
           <SettingsSwitchRow
             icon="bell.badge"
             label={t("Device Notifications")}
