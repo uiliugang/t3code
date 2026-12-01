@@ -3438,6 +3438,7 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
     yield* createThread({ name: "grandchild", parent: "child", root: "root" });
     yield* createThread({ name: "archived-child", parent: "root", root: "root", archived: true });
     yield* createThread({ name: "other", worktreePath: "/repo" });
+    yield* createThread({ name: "other-archived", parent: "other", root: "other", archived: true });
     yield* createThread({ name: "other-child", parent: "other", root: "other", worktreePath });
     yield* createThread({
       name: "aliased-child",
@@ -3457,6 +3458,20 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
     assert.sameMembers([...(yield* family(id("root")))], tree);
     assert.sameMembers([...(yield* family(id("grandchild")))], tree);
     assert.deepEqual([...(yield* family(id("missing")))], []);
+
+    for (const member of ["root", "grandchild", "archived-child"]) {
+      const archived = yield* store.getShellSnapshot({ location: "archive", familyOf: id(member) });
+      assert.deepEqual(archived.threads, []);
+      assert.deepEqual(
+        archived.archivedThreads.map((thread) => thread.id),
+        [id("archived-child")],
+      );
+    }
+    const allArchived = yield* store.getShellSnapshot({ location: "archive" });
+    assert.sameMembers(
+      allArchived.archivedThreads.map((thread) => thread.id),
+      [id("archived-child"), id("other-archived")],
+    );
 
     // Includes another root's idle child on the same path, which a shell may leave out, under any
     // spelling of that path. POSIX paths keep their case.

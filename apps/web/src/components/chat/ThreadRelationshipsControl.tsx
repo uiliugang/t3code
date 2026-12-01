@@ -532,16 +532,7 @@ export function ThreadRelationshipsPanel(props: {
   const hiddenKeys = useHiddenThreadKeys();
   const hidingAnywhere = useAnyEnvironmentHiding();
   const allProjects = useProjects();
-  // Archived shells only fill in lineage, so a thread without relationships never reads the whole
-  // archive; the sidebar's archived section reads it when the user expands that section.
-  const hasRelationships =
-    projection !== null &&
-    (projection.thread.lineage.parentThreadId !== null ||
-      projection.thread.forkedFrom !== null ||
-      projection.subagents.length > 0 ||
-      projection.contextTransfers.length > 0 ||
-      relationshipShells.some((thread) => thread.id !== props.threadId));
-  const archived = useArchivedThreadSnapshots(hasRelationships ? [props.environmentId] : []);
+  const archived = useArchivedThreadSnapshots([props.environmentId], props.threadId);
   const archivedShells = archived.snapshots.find(
     (entry) => entry.environmentId === props.environmentId,
   )?.snapshot.threads;

@@ -212,7 +212,7 @@ describe("threadRoutes", () => {
   });
 
   it.each(["missing", "deleted", "archived"] as const)(
-    "redirects an unlisted thread only after detail confirms it is %s",
+    "resolves an unlisted thread only after detail confirms it is %s",
     (outcome) => {
       const route = {
         bootstrapComplete: isThreadRouteSnapshotAuthoritative("live"),
@@ -251,7 +251,7 @@ describe("threadRoutes", () => {
                   }),
                 },
         }),
-      ).toBe("missing");
+      ).toBe(outcome === "archived" ? "ready" : "missing");
     },
   );
 

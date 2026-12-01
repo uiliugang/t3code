@@ -1175,6 +1175,48 @@ it("selecting a side-chat tab focuses that side chat's composer", async () => {
   await expect.element(mainEditor).toHaveTextContent("main draft");
 });
 
+it.each(["main", "panel"] as const)(
+  "opens archived history without a composer in the %s",
+  async (surface) => {
+    const parent = threadWithHistory("archive-parent", 1);
+    const archived = {
+      ...threadWithHistory("archive-child", 1),
+      archived: true as const,
+      ...(surface === "panel" ? { sideChatOf: parent.id } : {}),
+    };
+    using _environment = installFakeEnvironment([parent, archived]);
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    await page.viewport(1400, 900);
+    if (surface === "panel")
+      useRightPanelStore
+        .getState()
+        .openThread(scopeThreadRef(ENVIRONMENT_ID, parent.id), archived.id);
+    const routeId = surface === "panel" ? parent.id : archived.id;
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${routeId}`] }),
+    );
+    await router.load();
+    await using screen = await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    });
+    const history =
+      surface === "panel" ? screen.getByTestId("side-thread-pane") : screen.getByRole("main");
+    await expect.element(history.getByText("Archived", { exact: true })).toBeVisible();
+    await expect
+      .element(history.getByText("archive-child: question 0", { exact: true }))
+      .toBeVisible();
+    await expect.element(history.getByText("This side chat was deleted.")).not.toBeInTheDocument();
+    await expect
+      .element(history.getByRole("textbox", { name: `Message ${archived.title}`, exact: true }))
+      .not.toBeInTheDocument();
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${routeId}`);
+  },
+);
+
 it("a subagent tab shows its read-only bar under no header of its own", async () => {
   const parent = threadWithHistory("subagent-parent", 1);
   const subagent = {
