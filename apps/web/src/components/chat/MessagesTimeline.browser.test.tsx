@@ -1018,6 +1018,56 @@ describe("MessagesTimeline work rows", () => {
     expect(output!.closest('[role="button"]')).toBeNull();
     expect(document.getElementById(toggle.getAttribute("aria-controls") ?? "")).toContain(output);
   });
+  it("groups a failed run's earlier tools and leaves only its failure open", async () => {
+    setup();
+    const runId = RunId.make("failed-provider-run");
+    const ran = (id: string) =>
+      work(id, {
+        runId,
+        label: `Ran ${id}`,
+        tone: "tool",
+        itemType: "command_execution",
+        toolLifecycleStatus: "completed",
+        command: `echo ${id}`,
+      });
+    const failure = work("failure", {
+      runId,
+      label: "Provider error",
+      tone: "error",
+      itemType: "error",
+      toolLifecycleStatus: "failed",
+      projectedItem: v2Item("error", {
+        id: "failure",
+        runId,
+        status: "failed",
+        title: "Provider error",
+        failure: {
+          class: "provider_error",
+          message: "API Error: Connection refused",
+          code: null,
+          retryable: true,
+        },
+      }),
+    });
+    await using screen = await renderTimeline(
+      [message("Run checks"), ran("first"), ran("second"), ran("third"), failure],
+      {
+        latestRun: { runId, status: "failed", startedAt: CREATED_AT, completedAt: CREATED_AT },
+      },
+    );
+
+    expect(screen.text()).toContain("API Error: Connection refused");
+    expect(screen.container.querySelectorAll('[data-timeline-row-kind="work"]')).toHaveLength(1);
+    expect(screen.container.querySelector('[data-v2-item-type="error"]')).not.toBeNull();
+    const toggle = screen.container.querySelector<HTMLElement>(
+      '[data-timeline-row-kind="work-toggle"] button',
+    );
+    expect(toggle).not.toBeNull();
+    await click(toggle!);
+    expect(
+      screen.container.querySelector('[data-timeline-row-kind="work"]:not([data-v2-item-type])'),
+    ).not.toBeNull();
+  });
   it("opens a web search result in the thread's Browser when links open in T3 Code", async () => {
     setup();
     previewAccess.granted = true;

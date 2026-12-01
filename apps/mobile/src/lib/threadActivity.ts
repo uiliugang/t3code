@@ -373,10 +373,6 @@ const localMessageEntriesCache = new WeakMap<
   Extract<RawThreadFeedEntry, { readonly type: "message" }>
 >();
 const activityGroupsCache = new WeakMap<ThreadFeedActivity, ThreadFeedActivityGroup>();
-const failedActivityGroupsCache = new WeakMap<
-  ThreadFeedActivityGroup,
-  ReadonlyArray<ThreadFeedActivityGroup>
->();
 const presentedActivityGroupsCache = new WeakMap<
   ThreadFeedActivityGroup,
   {
@@ -1958,28 +1954,6 @@ export function deriveThreadFeedPresentation(
       continue;
     }
     if (!collapsedEntryIds.has(entry.id)) {
-      if (
-        entry.type === "activity-group" &&
-        entry.runId !== null &&
-        failedRunIds.has(entry.runId)
-      ) {
-        let rows = failedActivityGroupsCache.get(entry);
-        if (!rows) {
-          rows =
-            entry.activities.length === 1
-              ? [entry]
-              : entry.activities.map((activity) => ({
-                  type: "activity-group" as const,
-                  id: activity.id,
-                  createdAt: activity.createdAt,
-                  runId: activity.runId,
-                  activities: [activity],
-                }));
-          failedActivityGroupsCache.set(entry, rows);
-        }
-        result.push(...rows);
-        continue;
-      }
       appendPresentedFeedEntry(
         result,
         entry,
@@ -2201,11 +2175,14 @@ function appendPresentedFeedEntry(
   }
 
   let cached = presentedActivityGroupsCache.get(entry);
+  // Only the live group's rows change with the working state; a historical group keeps
+  // its identity when a later run starts or settles.
+  const activeNow = isWorking && entry.runId === activeRunId;
+  const wasActive = cached !== undefined && cached.isWorking && entry.runId === cached.activeRunId;
   if (
     !cached ||
-    cached.activeRunId !== activeRunId ||
-    cached.isWorking !== isWorking ||
-    cached.activeTail !== activeTail ||
+    wasActive !== activeNow ||
+    (activeNow && cached.activeTail !== activeTail) ||
     cached.locale !== locale ||
     cached.rows.some(
       (row) => row.type === "work-toggle" && expandedWorkGroupIds.has(row.groupId) !== row.expanded,
