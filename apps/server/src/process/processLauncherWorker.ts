@@ -12,7 +12,7 @@ export interface LauncherSpawnRequest {
 
 export type LauncherRequest =
   | LauncherSpawnRequest
-  | { readonly type: "retain"; readonly ids: ReadonlyArray<number> };
+  | { readonly type: "shutdown"; readonly retain: ReadonlyArray<number> };
 
 export interface LauncherError {
   readonly message: string;
@@ -63,11 +63,9 @@ export function runProcessLauncher(): void {
   const send = (event: LauncherEvent, socket?: NodeNet.Socket) =>
     channel(event, socket, undefined, () => {});
   const children = new Map<number, NodeChildProcess.ChildProcess>();
-  const retained = new Set<number>();
 
-  // Group signals target the server; this process exits when the server's channel closes.
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => {});
-  process.on("disconnect", () => {
+  const shutdown = (retain: ReadonlyArray<number>) => {
+    const retained = new Set(retain);
     for (const [id, child] of children) {
       if (retained.has(id)) continue;
       try {
@@ -77,11 +75,15 @@ export function runProcessLauncher(): void {
       }
     }
     process.exit(0);
-  });
+  };
+
+  // Group signals target the server; this process exits when the server's channel closes.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => {});
+  process.on("disconnect", () => shutdown([]));
 
   process.on("message", (request: LauncherRequest) => {
-    if (request.type === "retain") {
-      for (const id of request.ids) retained.add(id);
+    if (request.type === "shutdown") {
+      shutdown(request.retain);
       return;
     }
     const { id } = request;

@@ -92,6 +92,7 @@ class HostedChild
   lose(error: Error): void {
     this.lost = true;
     this.settled = true;
+    this.pid = undefined;
     for (const stream of this.stdio) stream?.destroy();
     this.emit("lost", error);
   }
@@ -131,6 +132,7 @@ interface Launcher {
   readonly worker: NodeChildProcess.ChildProcess;
   readonly children: Map<number, HostedChild>;
   readonly ready: Deferred.Deferred<boolean>;
+  readonly exited: Deferred.Deferred<void>;
   closed: boolean;
   /** Counts messages from the launcher, so a slow server is not mistaken for a hung launcher. */
   heard: number;
@@ -190,7 +192,7 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
   let nextId = 0;
 
   const close = (launcher: Launcher, hung = false) => {
-    if (launcher.closed) return;
+    if (launcher.closed) return false;
     launcher.closed = true;
     if (current === launcher) current = undefined;
     const ready = Deferred.isDoneUnsafe(launcher.ready);
@@ -218,12 +220,16 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
     launcher.children.clear();
     if (launcher.worker.connected) {
       if (retain.length > 0) {
-        launcher.worker.send({ type: "retain", ids: retain } satisfies LauncherRequest, () => {});
+        launcher.worker.send({ type: "shutdown", retain } satisfies LauncherRequest, (error) => {
+          if (error) launcher.worker.kill("SIGKILL");
+        });
+        return true;
       }
       launcher.worker.disconnect();
     }
     // A hung launcher may never notice the disconnect.
     if (hung || !ready) launcher.worker.kill("SIGKILL");
+    return false;
   };
 
   const onEvent = (
@@ -305,6 +311,7 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
       worker,
       children: new Map(),
       ready: Deferred.makeUnsafe(),
+      exited: Deferred.makeUnsafe(),
       closed: false,
       heard: 0,
     };
@@ -315,7 +322,10 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
     );
     worker.on("error", () => close(launcher));
     worker.once("disconnect", () => close(launcher));
-    worker.once("exit", () => close(launcher));
+    worker.once("exit", () => {
+      close(launcher);
+      Deferred.doneUnsafe(launcher.exited, Exit.void);
+    });
     current = launcher;
     return launcher;
   };
@@ -398,9 +408,14 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
   });
 
   yield* Effect.addFinalizer(() =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
       shutDown = true;
-      if (current) close(current);
+      const launcher = current;
+      if (launcher === undefined || !close(launcher)) return;
+      const exited = yield* Deferred.await(launcher.exited).pipe(
+        Effect.timeoutOption(replyTimeout),
+      );
+      if (Option.isNone(exited)) launcher.worker.kill("SIGKILL");
     }),
   );
   // Start while the server is still small; the launcher's own fork is the last full-size one.
