@@ -399,7 +399,7 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
       },
     });
     assert.equal(options.model, "CaseSensitive");
-    assert.deepEqual(options.settingSources, []);
+    assert.deepEqual(options.settingSources, ["user"]);
     assert.isUndefined(options.thinking);
     assert.equal(options.env?.ANTHROPIC_AUTH_TOKEN, "private-token");
     assert.isObject(options.settings);

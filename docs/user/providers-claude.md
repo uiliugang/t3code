@@ -128,11 +128,10 @@ leaves authentication unverified. **Test model & tools** beside each model sends
 credits, and checks streamed output and an echo tool round trip. Neither check proves
 that every Claude Code feature is supported by your service.
 
-BYOK does not load user or project settings files into Claude Code, so their environment
-overrides cannot replace the configured endpoint or credentials. Put required runtime
-options in this instance. Main and auxiliary model requests stay on your configured
-models. Removing a selected model requires choosing another before sending. Use a new
-instance for a different BA service rather than moving an existing conversation.
+BYOK chat sessions load user settings and skills from the instance's isolated Claude
+directory. Set the API endpoint, credentials, and models in the T3 provider instance.
+Main and auxiliary model requests use that configuration. Removing a selected model
+requires choosing another before sending. Use a new instance for a different API service.
 
 On mobile, **Settings > Providers** also supports creating, editing, disabling, and
 checking API connections. Choose the model to test beside its name.
