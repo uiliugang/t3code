@@ -142,7 +142,7 @@ const ConnectorConfigBody = Schema.Struct({
 // immediately. Keep that evidence across registrations and connector restarts.
 const QUIC_STALLS_BEFORE_HTTP2 = 30;
 const QUIC_STALL_WINDOW_MS = 5 * 60_000;
-const QUIC_WARNING_INTERVAL_MS = 30_000;
+const TRANSPORT_WARNING_INTERVAL_MS = 30_000;
 // Retry QUIC on a later startup after transient failures or network changes; reuse never renews this hint.
 const HTTP2_FALLBACK_TTL_MS = 24 * 60 * 60_000;
 const HTTP2_FALLBACK_STATE = "cloud-endpoint-http2-fallback";
@@ -174,6 +174,9 @@ export function classifyRelayClientOutput(
   // cloudflared logs a browser closing its request mid-stream as ERR; the tunnel itself is fine.
   if (
     /\bERR\s+(?:Request failed\s+)?error="Incoming request ended abruptly: context canceled"(?:\s|$)/u.test(
+      line,
+    ) ||
+    /\bERR failed to serve incoming request error="Error shutting down control stream: context canceled"(?:\s|$)/u.test(
       line,
     )
   ) {
@@ -643,19 +646,21 @@ export const make = Effect.gen(function* () {
 
   const observeConnectorOutput = (connector: ActiveConnector) => {
     let rejectedRegistrations = 0;
-    let lastQuicWarningAt: number | undefined;
-    let repeatedQuicTimeouts = 0;
-    const flushQuicWarnings = Effect.suspend(() => {
-      if (repeatedQuicTimeouts === 0) return Effect.void;
-      const occurrences = repeatedQuicTimeouts;
-      repeatedQuicTimeouts = 0;
-      return Effect.logWarning("Relay client repeated QUIC timeouts", {
+    const transportWarnings = new Map<
+      "QUIC timeouts" | "edge disconnects",
+      { at: number; repeated: number }
+    >();
+    const flushWarnings = (kind: string, warning: { repeated: number }) => {
+      if (warning.repeated === 0) return Effect.void;
+      const occurrences = warning.repeated;
+      warning.repeated = 0;
+      return Effect.logWarning(`Relay client repeated ${kind}`, {
         pid: Number(connector.child.pid),
         tunnelId: connector.config.tunnelId,
         tunnelName: connector.config.tunnelName,
         occurrences,
       });
-    });
+    };
 
     return connector.child.all.pipe(
       Stream.decodeText(),
@@ -703,22 +708,28 @@ export const make = Effect.gen(function* () {
           }
           case "unregistered":
             return Effect.logInfo("Relay client tunnel connection unregistered", attributes);
-          case "warning":
-            if (/\btimeout: no recent network activity\b/u.test(line)) {
+          case "warning": {
+            const repeatedKind = /\btimeout: no recent network activity\b/u.test(line)
+              ? "QUIC timeouts"
+              : /\berror="connection with edge closed"/u.test(line)
+                ? "edge disconnects"
+                : undefined;
+            if (repeatedKind !== undefined) {
               return Effect.gen(function* () {
                 const now = Number(yield* Clock.monotonicTimeNanos) / 1_000_000;
-                if (lastQuicWarningAt === undefined) {
-                  lastQuicWarningAt = now;
+                const warning = transportWarnings.get(repeatedKind);
+                if (warning === undefined) {
+                  transportWarnings.set(repeatedKind, { at: now, repeated: 0 });
                   yield* Effect.logWarning("Relay client reported a transport warning", attributes);
                 } else {
-                  repeatedQuicTimeouts++;
-                  if (now - lastQuicWarningAt >= QUIC_WARNING_INTERVAL_MS) {
-                    lastQuicWarningAt = now;
-                    yield* flushQuicWarnings;
+                  warning.repeated++;
+                  if (now - warning.at >= TRANSPORT_WARNING_INTERVAL_MS) {
+                    warning.at = now;
+                    yield* flushWarnings(repeatedKind, warning);
                   }
                 }
                 // Every timeout still counts toward transport recovery, including suppressed logs.
-                yield* noteQuicStall(connector);
+                if (repeatedKind === "QUIC timeouts") yield* noteQuicStall(connector);
               });
             }
             if (isRejectedRelayClientTunnelOutput(line)) {
@@ -735,6 +746,7 @@ export const make = Effect.gen(function* () {
               }
             }
             return Effect.logWarning("Relay client reported a transport warning", attributes);
+          }
           case "debug": {
             const metricsAddress = RELAY_CLIENT_METRICS_LINE.exec(line)?.[1];
             return metricsAddress
@@ -753,7 +765,11 @@ export const make = Effect.gen(function* () {
           tunnelName: connector.config.tunnelName,
         }),
       ),
-      Effect.ensuring(flushQuicWarnings),
+      Effect.ensuring(
+        Effect.forEach(transportWarnings, ([kind, warning]) => flushWarnings(kind, warning), {
+          discard: true,
+        }),
+      ),
     );
   };
 

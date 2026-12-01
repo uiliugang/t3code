@@ -45,6 +45,17 @@ describe("fitPictureInPictureContentSize", () => {
   });
 });
 
+it("includes the underlying failure in preview operation diagnostics", () => {
+  const error = new PreviewManager.PreviewOperationError({
+    operation: "initializeDebugger.defaultBackground",
+    webContentsId: 23,
+    cause: new Error("target closed while handling command"),
+  });
+  expect(error.message).toBe(
+    "Desktop preview operation failed: initializeDebugger.defaultBackground (WebContents 23): target closed while handling command",
+  );
+});
+
 describe("isPreviewEditingShortcut", () => {
   const input = (platform: NodeJS.Platform, key: string, overrides: Partial<Electron.Input> = {}) =>
     ({
@@ -1801,16 +1812,25 @@ describe("PreviewManager", () => {
     withManager((manager) =>
       Effect.gen(function* () {
         const guest = makeAttachingGuest(48);
+        const backgrounds = yield* Queue.unbounded<void>();
+        guest.sendCommand.mockImplementation(async (method) => {
+          if (method === "Emulation.setDefaultBackgroundColorOverride")
+            Queue.offerUnsafe(backgrounds, undefined);
+        });
         fromId.mockReturnValue(guest.wc);
         yield* manager.createTab("tab_detached");
         yield* manager.registerWebview("tab_detached", 48);
-        yield* Effect.yieldNow;
+        yield* Queue.take(backgrounds);
         expect(guest.attach).toHaveBeenCalledTimes(1);
 
         guest.chromiumDetach();
-        yield* Effect.yieldNow;
-        yield* Effect.yieldNow;
+        yield* Queue.take(backgrounds);
         expect(guest.attach).toHaveBeenCalledTimes(2);
+        expect(
+          guest.sendCommand.mock.calls.filter(
+            ([method]) => method === "Emulation.setDefaultBackgroundColorOverride",
+          ),
+        ).toHaveLength(2);
       }),
     ),
   );
