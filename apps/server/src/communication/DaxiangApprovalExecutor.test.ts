@@ -34,6 +34,7 @@ type Reply =
       readonly stderr?: string;
       readonly code?: number;
       readonly timedOut?: boolean;
+      readonly stdoutTruncated?: boolean;
     };
 
 function testLayer(
@@ -41,6 +42,7 @@ function testLayer(
   reply: (
     command: string,
     args: ReadonlyArray<string>,
+    input: ProcessRunner.ProcessRunInput,
   ) => Reply | Effect.Effect<Reply, ProcessRunner.ProcessRunError>,
   baseDir?: string,
 ) {
@@ -48,7 +50,7 @@ function testLayer(
     Effect.suspend(() => {
       const { command, args } = input;
       calls.push([command, ...args].join(" "));
-      const result = reply(command, args);
+      const result = reply(command, args, input);
       return Effect.isEffect(result) ? result : Effect.succeed(result);
     }).pipe(
       Effect.map((result) => {
@@ -58,7 +60,7 @@ function testLayer(
           stderr: normalized.stderr ?? "",
           code: ChildProcessSpawner.ExitCode(normalized.code ?? 0),
           timedOut: normalized.timedOut ?? false,
-          stdoutTruncated: false,
+          stdoutTruncated: normalized.stdoutTruncated ?? false,
           stderrTruncated: false,
           stdoutInvalidUtf8: false,
           stderrInvalidUtf8: false,
@@ -79,6 +81,120 @@ function testLayer(
 const prUrl = "https://dev.sankuai.com/code/repo-detail/group/repo/pr/123/diff";
 const planUrl = "https://mcm.mws.sankuai.com/#/mine/plan/detail/456";
 const eventUrl = "https://mcm.mws.sankuai.com/#/process-center/detail/789/info";
+
+it.effect.each([
+  { scenario: "refresh", refreshCode: 0, expected: "approved", attempts: 2 },
+  { scenario: "login fallback", refreshCode: 1, loginCode: 0, expected: "approved", attempts: 2 },
+  { scenario: "refresh denied", refreshCode: 42, expected: "failed", attempts: 1 },
+  {
+    scenario: "refresh timeout",
+    refreshCode: 0,
+    refreshTimedOut: true,
+    expected: "failed",
+    attempts: 1,
+  },
+  {
+    scenario: "refresh truncated",
+    refreshCode: 0,
+    refreshTruncated: true,
+    expected: "failed",
+    attempts: 1,
+  },
+  { scenario: "login denied", refreshCode: 1, loginCode: 42, expected: "failed", attempts: 1 },
+  { scenario: "login failed", refreshCode: 1, loginCode: 1, expected: "failed", attempts: 1 },
+  {
+    scenario: "retry rejected",
+    refreshCode: 0,
+    rejectRetry: true,
+    expected: "failed",
+    attempts: 2,
+  },
+  { scenario: "timeout", timedOut: true, expected: "failed", attempts: 1 },
+  { scenario: "truncated", stdoutTruncated: true, expected: "failed", attempts: 1 },
+  { scenario: "authorization required", code: 42, expected: "failed", attempts: 1 },
+  { scenario: "unrelated failure", stderr: "service unavailable", expected: "failed", attempts: 1 },
+])("recovers MCM viewer authentication with $scenario", (input) =>
+  Effect.gen(function* () {
+    const calls: string[] = [];
+    let attempts = 0;
+    const layer = testLayer(calls, (_command, args, invocation) => {
+      if (args[0] === "refresh")
+        return {
+          code: input.refreshCode ?? 0,
+          timedOut: input.refreshTimedOut ?? false,
+          stdoutTruncated: input.refreshTruncated ?? false,
+        };
+      if (args[0] === "login") {
+        assert.isNotEmpty(invocation.env?.SSH_CONNECTION ?? "");
+        assert.strictEqual(invocation.env?.MCODE_HOST, "http://git.sankuai.com");
+        return { code: input.loginCode ?? 0 };
+      }
+      if (args[0] === "user") {
+        attempts += 1;
+        if (attempts === 1 || input.rejectRetry)
+          return {
+            code: input.code ?? 1,
+            stderr:
+              input.stderr ??
+              "- 正在获取当前用户信息...\n认证失败 (403)\n请重新登录: mcm login\n或尝试: mcm refresh",
+            timedOut: input.timedOut ?? false,
+            stdoutTruncated: input.stdoutTruncated ?? false,
+          };
+        return JSON.stringify({ mis: "liugang59" });
+      }
+      if (args[0] === "plan" && args[1] === "detail")
+        return JSON.stringify({
+          status: 1,
+          approveLevel: 1,
+          planApproves: [{ level: 1, status: 0, user: { mis: "liugang59" } }],
+        });
+      return "{}";
+    });
+    const service = yield* Executor.DaxiangApprovalExecutor.pipe(Effect.provide(layer));
+    const result = yield* service.execute(target(planUrl), behavior);
+    assert.strictEqual(result.outcome, input.expected, result.detail ?? undefined);
+    assert.strictEqual(attempts, input.attempts);
+    assert.strictEqual(
+      calls.filter((call) => call === "mcm refresh").length,
+      input.refreshCode === undefined ? 0 : 1,
+    );
+    assert.strictEqual(
+      calls.filter((call) => call === "mcm login").length,
+      input.loginCode === undefined ? 0 : 1,
+    );
+    assert.strictEqual(
+      calls.filter((call) => call.startsWith("mcm plan approve")).length,
+      input.expected === "approved" ? 1 : 0,
+    );
+  }),
+);
+
+it.effect("does not replay MCM approval writes after an authentication failure", () =>
+  Effect.gen(function* () {
+    const calls: string[] = [];
+    const layer = testLayer(calls, (_command, args) => {
+      if (args[0] === "user") return JSON.stringify({ mis: "liugang59" });
+      if (args[1] === "detail")
+        return JSON.stringify({
+          status: 1,
+          approveLevel: 1,
+          planApproves: [{ level: 1, status: 0, user: { mis: "liugang59" } }],
+        });
+      return { code: 1, stderr: "认证失败 (403)" };
+    });
+    const service = yield* Executor.DaxiangApprovalExecutor.pipe(Effect.provide(layer));
+    assert.strictEqual(
+      (yield* service.execute(target(planUrl), behavior)).outcome,
+      "deliveryUnknown",
+    );
+    assert.strictEqual(
+      (yield* service.execute(target(planUrl), behavior)).outcome,
+      "deliveryUnknown",
+    );
+    assert.strictEqual(calls.filter((call) => call.startsWith("mcm plan approve")).length, 1);
+    assert.isFalse(calls.some((call) => /mcm (refresh|login)/u.test(call)));
+  }),
+);
 
 it.effect.each([planUrl, eventUrl])("reads MCM creation time from %s", (url) =>
   Effect.gen(function* () {

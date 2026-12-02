@@ -8,7 +8,10 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import { makeResolveMCodeCommand } from "../sourceControl/MCodeRuntime.ts";
+import {
+  makeRecoverMcmAuthentication,
+  makeResolveMCodeCommand,
+} from "../sourceControl/MCodeRuntime.ts";
 import { approvalTargetLabel, type ParsedApprovalTarget } from "./daxiangApprovalLinks.ts";
 import { boundedAdd, isProductionMcmTarget } from "./daxiangApprovalState.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -108,6 +111,7 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const resolveMCodeCommand = yield* makeResolveMCodeCommand;
+  const recoverMcmAuthentication = yield* makeRecoverMcmAuthentication;
   const commentedPrCommits = new Set<string>();
   const approvedPrCommits = new Set<string>();
   const unknownPrCommits = new Set<string>();
@@ -164,13 +168,18 @@ const make = Effect.gen(function* () {
     args: ReadonlyArray<string>,
     mutation?: { readonly kind: "pr" | "mcm"; readonly key: string },
   ) {
-    const invocation = yield* resolveMCodeCommand({
+    const input = {
       operation: "DaxiangApprovalExecutor.run",
       command,
       args,
       cwd: config.cwd,
       env: { MCODE_HOST: "http://git.sankuai.com" },
-    }).pipe(
+      timeout: "45 seconds" as const,
+      timeoutBehavior: "timedOutResult" as const,
+      maxOutputBytes: 2_000_000,
+      outputMode: "truncate" as const,
+    };
+    const invocation = yield* resolveMCodeCommand(input).pipe(
       Effect.mapError(
         () =>
           new DaxiangApprovalError({
@@ -191,15 +200,10 @@ const make = Effect.gen(function* () {
       pending.add(mutation.key);
       yield* persistPrCommits();
     }
-    const execution = yield* runner
-      .run({
-        ...invocation,
-        timeout: "45 seconds",
-        timeoutBehavior: "timedOutResult",
-        maxOutputBytes: 2_000_000,
-        outputMode: "truncate",
-      })
-      .pipe(Effect.result);
+    const execution = yield* runner.run({ ...input, ...invocation }).pipe(
+      Effect.flatMap((result) => recoverMcmAuthentication(input, result)),
+      Effect.result,
+    );
     if (execution._tag === "Failure") {
       const spawnFailed = execution.failure._tag === "ProcessSpawnError";
       if (mutation && spawnFailed) {
