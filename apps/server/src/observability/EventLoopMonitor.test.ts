@@ -50,11 +50,11 @@ describe("EventLoopMonitor", () => {
     assert.isTrue(EventLoopMonitor.isSuspectedSystemSleep(slept, 119_000));
     assert.isUndefined(EventLoopMonitor.stallMs(slept));
 
-    // App Nap throttled the process for thirteen seconds.
+    // App Nap throttled the process for over half a minute.
     const appNap: EventLoopMonitor.EventLoopReadings = {
       ...stalled,
-      delayMaxNs: ms(13_000),
-      activeMs: 13_000,
+      delayMaxNs: ms(36_000),
+      activeMs: 36_000,
       usage: {
         ...stalled.usage,
         userCPUTime: 429_000,
@@ -62,8 +62,26 @@ describe("EventLoopMonitor", () => {
         majorPageFault: 2,
       },
     };
-    assert.isTrue(EventLoopMonitor.isSuspectedSystemSleep(appNap, 12_000));
+    assert.isTrue(EventLoopMonitor.isSuspectedSystemSleep(appNap, 35_000));
     assert.isUndefined(EventLoopMonitor.stallMs(appNap));
+  });
+
+  it("does not mistake a real low-CPU synchronous block for suspension", () => {
+    // A blocking execFileSync, a slow fsyncSync or a lock wait burns almost no CPU and faults no
+    // pages, but the user felt it. Only gaps near a whole sample interval count as sleep.
+    const blocking: EventLoopMonitor.EventLoopReadings = {
+      ...stalled,
+      delayMaxNs: ms(9_000),
+      activeMs: 9_000,
+      usage: {
+        ...stalled.usage,
+        userCPUTime: 20_000,
+        systemCPUTime: 15_000,
+        majorPageFault: 0,
+      },
+    };
+    assert.isFalse(EventLoopMonitor.isSuspectedSystemSleep(blocking, 8_000));
+    assert.strictEqual(EventLoopMonitor.stallMs(blocking), 8_000);
   });
 
   it("still reports real high-CPU stalls that page", () => {
@@ -80,6 +98,21 @@ describe("EventLoopMonitor", () => {
     };
     assert.isFalse(EventLoopMonitor.isSuspectedSystemSleep(blocked, 8_500));
     assert.strictEqual(EventLoopMonitor.stallMs(blocked), 8_500);
+
+    // A long, paging stall stays reported too, not filtered as sleep.
+    const longBlocked: EventLoopMonitor.EventLoopReadings = {
+      ...stalled,
+      delayMaxNs: ms(45_000),
+      activeMs: 45_000,
+      usage: {
+        ...stalled.usage,
+        userCPUTime: 4_350_000,
+        systemCPUTime: 3_359_000,
+        majorPageFault: 81,
+      },
+    };
+    assert.isFalse(EventLoopMonitor.isSuspectedSystemSleep(longBlocked, 44_000));
+    assert.strictEqual(EventLoopMonitor.stallMs(longBlocked), 44_000);
   });
 
   it("flags server memory pressure based on RSS share of host RAM or heap ceiling", () => {

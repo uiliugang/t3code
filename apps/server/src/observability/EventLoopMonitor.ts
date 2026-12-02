@@ -25,6 +25,10 @@ const SAMPLE_INTERVAL = "30 seconds";
 const STALL_LOG_MAX_BYTES = 256 * 1024;
 // Long enough that users felt it. Shorter stalls stay in the log only.
 const NOTICEABLE_STALL_MS = 5000;
+// A suspended process shows almost no CPU over a gap of minutes. Real synchronous blocking (an
+// execFileSync, a slow fsyncSync, a lock wait) can likewise burn little CPU and fault no pages for
+// many seconds, so only a gap near a whole 30 s sample interval is treated as suspension.
+const SUSPECTED_SYSTEM_SLEEP_MIN_DELAY_MS = 30_000;
 // Clients show what they get, so an old stall must not explain a new drop.
 const NOTICEABLE_STALL_MAX_AGE_MS = 5 * 60_000;
 export const SERVER_RSS_PRESSURE_MIN_BYTES = 1.5 * 1024 ** 3;
@@ -136,7 +140,7 @@ const makeNodeSampler = Effect.gen(function* () {
  * in major page faults; near-zero of both means the process was suspended, not blocked.
  */
 export const isSuspectedSystemSleep = (readings: EventLoopReadings, delayMs: number): boolean => {
-  if (delayMs < NOTICEABLE_STALL_MS) return false;
+  if (delayMs < SUSPECTED_SYSTEM_SLEEP_MIN_DELAY_MS) return false;
   const cpuMs = (readings.usage.userCPUTime + readings.usage.systemCPUTime) / 1000;
   return cpuMs / delayMs < 0.08 && readings.usage.majorPageFault < 50;
 };

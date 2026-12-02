@@ -560,7 +560,7 @@ it.effect(
   },
 );
 
-it.effect.each(["not-found", "invalid-plan", "disabled"] as const)(
+it.effect.each(["not-found", "invalid-plan"] as const)(
   "stops polling a permanently failed MCM plan (%s) until the item version changes or refresh is requested",
   (reason) => {
     const test = setup("meituan", 2);
@@ -591,6 +591,45 @@ it.effect.each(["not-found", "invalid-plan", "disabled"] as const)(
       test.publish(2);
       yield* sync.refresh(test.item().id);
       expect(test.mcmReads()).toBe(3);
+      expect(test.closed()).toBe(1);
+      expect(test.item().delivery?.syncError).toBeNull();
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect(
+  "retries a disabled MCM integration after the normal backoff instead of parking that version",
+  () => {
+    const test = setup("meituan", 2);
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const item = test.item();
+      const json = yield* encodeItemJson(item);
+      yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      test.failMcm("disabled");
+
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(1);
+      expect(test.item().delivery?.syncError).toBeTruthy();
+
+      // Disabling the integration is a setting the user can turn back on; the same item
+      // version keeps retrying on the normal schedule instead of being parked at infinity.
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(1);
+
+      // After the first one-minute backoff window it probes again (and doubles the backoff).
+      yield* TestClock.adjust("60 seconds");
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(2);
+
+      // Re-enabling the integration resumes synchronisation without an edit or manual refresh.
+      // The background drain may probe alongside ours, so only require that it retried.
+      test.recoverMcm();
+      test.publish(2);
+      yield* TestClock.adjust("2 minutes");
+      yield* sync.drain();
+      expect(test.mcmReads()).toBeGreaterThanOrEqual(3);
       expect(test.closed()).toBe(1);
       expect(test.item().delivery?.syncError).toBeNull();
     }).pipe(Effect.provide(test.layer), Effect.scoped);

@@ -767,6 +767,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           WHERE rowid IN (
             SELECT rowid
             FROM orchestration_v2_effect_outbox
+              INDEXED BY orchestration_v2_effect_outbox_prune_idx
             WHERE status IN ('succeeded', 'cancelled')
               AND COALESCE(completed_at, updated_at) <= ${cutoff}
             LIMIT ${PURGE_BATCH_SIZE}

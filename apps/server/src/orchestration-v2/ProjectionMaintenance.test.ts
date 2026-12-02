@@ -679,6 +679,26 @@ it.effect("the maintenance pass prunes completed outbox rows older than a week",
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("prunes completed outbox rows through the completion-time partial index", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    // The prune names the index explicitly, because SQLite otherwise prefers the status-leading
+    // claim index, which still walks every settled row of a status.
+    const rows = yield* sql.unsafe<{ readonly detail: string }>(
+      `EXPLAIN QUERY PLAN SELECT rowid FROM orchestration_v2_effect_outbox INDEXED BY orchestration_v2_effect_outbox_prune_idx WHERE status IN ('succeeded', 'cancelled') AND COALESCE(completed_at, updated_at) <= '2026-01-01T00:00:00.000Z' LIMIT 50`,
+    );
+    const plan = rows.map((row) => row.detail);
+    assert.isTrue(
+      plan.some((detail) => detail.includes("orchestration_v2_effect_outbox_prune_idx")),
+      plan.join("\n"),
+    );
+    assert.isFalse(
+      plan.some((detail) => detail.includes("SCAN orchestration_v2_effect_outbox")),
+      plan.join("\n"),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("an interrupted purge leaves a stream that still decodes", () =>
   Effect.gen(function* () {
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;

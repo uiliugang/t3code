@@ -42,11 +42,11 @@ const sameDelivery = Schema.toEquivalence(WorkItemDelivery);
 const isIssueError = Schema.is(RequirementIssueError);
 const isMcmError = Schema.is(Mcm.McmReleaseError);
 
-// These failures describe the stored plan or configuration, not a transient outage.
-// Retrying the same item version only starts a subprocess again every backoff window.
+// Only a new item version can fix the plan id, so failures naming the stored plan stop polling.
+// A disabled integration is only a setting the user can re-enable without an edit, so it keeps the
+// normal backoff and resumes automatically once the integration is back on.
 const isNonRetryableForVersion = (cause: unknown): boolean =>
-  isMcmError(cause) &&
-  (cause.reason === "not-found" || cause.reason === "invalid-plan" || cause.reason === "disabled");
+  isMcmError(cause) && (cause.reason === "not-found" || cause.reason === "invalid-plan");
 
 const syncErrorMessage = (error: unknown): string => {
   if (isIssueError(error)) {
