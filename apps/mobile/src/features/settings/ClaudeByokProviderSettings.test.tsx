@@ -56,7 +56,22 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => true }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
-vi.mock("../../components/ui/Sheet", () => ({ Sheet: Children }));
+vi.mock("../../components/ui/Sheet", () => ({
+  Sheet: ({
+    children,
+    onClose,
+    onRequestClose,
+  }: {
+    children: ReactNode;
+    onClose: () => void;
+    onRequestClose?: (close: () => void) => void;
+  }) => (
+    <div>
+      <button aria-label="Request sheet close" onClick={() => onRequestClose?.(onClose)} />
+      {children}
+    </div>
+  ),
+}));
 vi.mock("../../components/ui/Dialog", () => ({ confirm }));
 vi.mock("../../components/ui/KeyboardSheetBody", () => ({ KeyboardSheetBody: Children }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
@@ -278,6 +293,7 @@ it.each(["codex", "claudeAgent"] as const)(
         input.value = value;
         input.dispatchEvent(new Event("input", { bubbles: true }));
       });
+    confirm.mockClear();
     try {
       act(() =>
         root.render(
@@ -298,8 +314,8 @@ it.each(["codex", "claudeAgent"] as const)(
       }
       press("Friendly name");
       fill("Model ID", "second");
-      press("Cancel");
-      expect(confirm).toHaveBeenCalled();
+      press("Request sheet close");
+      expect(confirm).toHaveBeenCalledTimes(1);
       expect(container.querySelector<HTMLInputElement>('input[aria-label="Model ID"]')?.value).toBe(
         "second",
       );

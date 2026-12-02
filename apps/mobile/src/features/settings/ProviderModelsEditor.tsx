@@ -47,18 +47,18 @@ export function ProviderModelsEditor({
     setDraft(null);
     onEditingChange(false);
   };
-  const requestClose = () => {
+  const requestClose = (dismiss = close) => {
     if (!draft || disabled) return;
     const dirty = draft.original
       ? draft.slug !== draft.original.slug || draft.name !== draft.original.name
       : draft.slug !== "" || draft.name !== "";
-    if (!dirty) return close();
+    if (!dirty) return dismiss();
     Dialog.confirm({
       title: t("Discard unsaved changes?"),
       cancelText: t("Keep editing"),
       confirmText: t("Discard changes"),
       destructive: true,
-      onConfirm: close,
+      onConfirm: dismiss,
     });
   };
   return (
@@ -111,7 +111,8 @@ export function ProviderModelsEditor({
       {draft ? (
         <Sheet
           title={t(draft.original ? "Edit model" : "Add model")}
-          onClose={requestClose}
+          onClose={close}
+          onRequestClose={requestClose}
           dismissDisabled={disabled}
           expanded
         >
@@ -175,7 +176,11 @@ export function ProviderModelsEditor({
                     close();
                   }}
                 />
-                <ControlPill label={t("Cancel")} disabled={disabled} onPress={requestClose} />
+                <ControlPill
+                  label={t("Cancel")}
+                  disabled={disabled}
+                  onPress={() => requestClose()}
+                />
               </View>
             </ScreenScrollView>
           </KeyboardSheetBody>

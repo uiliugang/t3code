@@ -20,7 +20,9 @@ export function Sheet(props: SheetProps) {
   const screenId = useId();
   const [isOpen, setIsOpen] = useState(true);
   const close = () => {
-    if (!props.dismissDisabled) setIsOpen(false);
+    if (props.dismissDisabled) return;
+    if (props.onRequestClose) props.onRequestClose(() => setIsOpen(false));
+    else setIsOpen(false);
   };
 
   return (
@@ -28,7 +30,8 @@ export function Sheet(props: SheetProps) {
       isOpen={isOpen}
       detents={props.expanded ? [1] : formSheetDetents(0.5, 0.9)}
       prefersGrabberVisible
-      preventNativeDismiss={props.dismissDisabled}
+      preventNativeDismiss={props.dismissDisabled || !!props.onRequestClose}
+      onNativeDismissPrevented={close}
       // The header holds the close button, so the Duo needs no rail inside this sheet.
       prefersHorizontalBars
       nativeContainerStyle={containerStyle}
