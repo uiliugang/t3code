@@ -13,7 +13,7 @@ import {
   type ProviderInstanceMutation,
   type ServerProvider,
 } from "@t3tools/contracts";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 import { m } from "../../i18n/messages";
 
@@ -220,7 +220,15 @@ export function ClaudeAccount({
   return renderRow(content, () => setExpanded(true));
 }
 
-export function AddClaudeAccount({ environment }: { readonly environment: SettingsTarget }) {
+export function AddClaudeAccount({
+  environment,
+  draftScope,
+  onEditingChange,
+}: {
+  readonly environment: SettingsTarget;
+  readonly draftScope?: string;
+  readonly onEditingChange?: (editing: boolean) => void;
+}) {
   const t = useUiTranslation();
   const [adding, setAdding] = useState(false);
   return (
@@ -229,15 +237,22 @@ export function AddClaudeAccount({ environment }: { readonly environment: Settin
         <ClaudeAccountForm
           environment={environment}
           instanceId={null}
+          draftScope={draftScope}
           initial={{ name: "", configDir: "" }}
-          onDone={() => setAdding(false)}
+          onDone={() => {
+            setAdding(false);
+            onEditingChange?.(false);
+          }}
         />
       ) : (
         <ListActionRow
           trailingIcon="plus"
           label={t("Add Claude account")}
           description={t("Use a Claude config folder that is already signed in on this server.")}
-          onPress={() => setAdding(true)}
+          onPress={() => {
+            setAdding(true);
+            onEditingChange?.(true);
+          }}
         />
       )}
     </View>
@@ -249,18 +264,21 @@ function ClaudeAccountForm({
   instanceId,
   initial,
   onDone,
+  draftScope,
 }: {
   readonly environment: SettingsTarget;
   readonly instanceId: ProviderInstanceId | null;
   readonly initial: ClaudeAccountDraft;
   readonly onDone: () => void;
+  readonly draftScope?: string;
 }) {
   const t = useUiTranslation();
   const gt = useGT();
   const [draft, setDraft] = useState(initial);
   const { run, pending, error, setError } = useProviderInstanceMutation(environment);
   const guard = useProviderDraftGuard();
-  const draftKey = `claude-account:${instanceId ?? "new"}`;
+  const localId = useId();
+  const draftKey = draftScope ?? instanceId ?? `new-claude-account:${localId}`;
   useRegisterProviderDraft(environment.environmentId, draftKey, {
     dirty: draft.name !== initial.name || draft.configDir !== initial.configDir,
     pending,

@@ -8,7 +8,7 @@ import {
   ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { Button } from "../../components/ui/Button";
@@ -47,6 +47,8 @@ export function AddProviderConnection({
   const [instanceId, setInstanceId] = useState<ProviderInstanceId | null>(null);
   const [mode, setMode] = useState<"account" | "api" | null>(null);
   const guard = useProviderDraftGuard();
+  const draftKey = `new-provider:${useId()}`;
+  const [legacyEditor, setLegacyEditor] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const pending = creating;
   const pendingRef = useRef(false);
@@ -122,15 +124,19 @@ export function AddProviderConnection({
     setInitialName("");
     setInstanceId(null);
     setMode(null);
+    setLegacyEditor(null);
   };
-  const draftKey = `new-provider-name:${instanceId ?? "none"}`;
-  useRegisterProviderDraft(environment.environmentId, draftKey, {
-    dirty: expanded && !!driver && mode !== "api" && name !== initialName,
-    pending: creating,
-    discard: () => setName(initialName),
-  });
+  useRegisterProviderDraft(
+    environment.environmentId,
+    mode === "api" || legacyEditor ? `${draftKey}:inactive` : draftKey,
+    {
+      dirty: expanded && !!driver && mode !== "api" && name !== initialName,
+      pending: creating,
+      discard: () => setName(initialName),
+    },
+  );
   const guarded = (action: () => void) => {
-    if (guard) guard.run(action, environment.environmentId);
+    if (guard) guard.run(action, environment.environmentId, draftKey);
     else if (!pendingRef.current) action();
   };
   const chooseDriver = (next: ProviderDriverKind, label: string) => {
@@ -209,6 +215,8 @@ export function AddProviderConnection({
                     driver={driver as "claudeAgent" | "codex"}
                     environment={environment}
                     instanceId={instanceId}
+                    draftScope={draftKey}
+                    hideNewRevert
                     onClose={() => setMode(null)}
                     onCreated={() => {
                       close();
@@ -255,16 +263,36 @@ export function AddProviderConnection({
                       <>
                         {canAddClaude ? (
                           <>
-                            <AddClaudeAccount environment={environment} />
-                            <ClaudeByokProviderSettings environment={environment} createOnly />
+                            {legacyEditor === null || legacyEditor === "account" ? (
+                              <AddClaudeAccount
+                                environment={environment}
+                                draftScope={draftKey}
+                                onEditingChange={(editing) =>
+                                  setLegacyEditor(editing ? "account" : null)
+                                }
+                              />
+                            ) : null}
+                            {legacyEditor === null || legacyEditor === "claude" ? (
+                              <ClaudeByokProviderSettings
+                                environment={environment}
+                                createOnly
+                                draftScope={draftKey}
+                                onAddingChange={(adding) =>
+                                  setLegacyEditor(adding ? "claude" : null)
+                                }
+                              />
+                            ) : null}
                           </>
                         ) : null}
                         {canAddCodex &&
+                        (legacyEditor === null || legacyEditor === "codex") &&
                         environment.serverConfig.environment.capabilities?.codexByok ? (
                           <ClaudeByokProviderSettings
                             environment={environment}
                             driver="codex"
                             createOnly
+                            draftScope={draftKey}
+                            onAddingChange={(adding) => setLegacyEditor(adding ? "codex" : null)}
                           />
                         ) : null}
                       </>

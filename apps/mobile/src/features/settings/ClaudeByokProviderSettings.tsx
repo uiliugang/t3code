@@ -53,6 +53,8 @@ export function ClaudeByokProviderSettings({
   createOnly = false,
   showDisabled = false,
   renderInstance,
+  draftScope,
+  onAddingChange,
 }: {
   readonly allowCreate?: boolean;
   readonly providers?: ReadonlyArray<ServerProvider>;
@@ -60,6 +62,8 @@ export function ClaudeByokProviderSettings({
   readonly showDisabled?: boolean;
   readonly driver?: "claudeAgent" | "codex";
   readonly environment: SettingsTarget;
+  readonly draftScope?: string;
+  readonly onAddingChange?: (adding: boolean) => void;
   readonly renderInstance?: (
     provider: Pick<ServerProvider, "instanceId" | "displayName" | "driver" | "enabled">,
     editor: ReactNode,
@@ -125,13 +129,20 @@ export function ClaudeByokProviderSettings({
           driver={driver}
           environment={environment}
           instanceId={ProviderInstanceId.make(id)}
-          onClose={() => setAdding(false)}
+          draftScope={draftScope}
+          onClose={() => {
+            setAdding(false);
+            onAddingChange?.(false);
+          }}
         />
       ) : allowCreate ? (
         <ListActionRow
           trailingIcon="plus"
           label={t("Add {name}", { name: label })}
-          onPress={() => setAdding(true)}
+          onPress={() => {
+            setAdding(true);
+            onAddingChange?.(true);
+          }}
         />
       ) : null}
     </View>
@@ -146,6 +157,8 @@ export function ClaudeByokEditor({
   provider,
   onClose,
   onCreated,
+  draftScope,
+  hideNewRevert = false,
   renderRow,
   expanded = true,
   onExpandedChange,
@@ -157,6 +170,8 @@ export function ClaudeByokEditor({
   readonly provider?: ServerProvider | undefined;
   readonly onClose?: () => void;
   readonly onCreated?: () => void;
+  readonly draftScope?: string;
+  readonly hideNewRevert?: boolean;
   readonly renderRow?: ProviderRowRenderer;
   readonly expanded?: boolean;
   readonly onExpandedChange?: (expanded: boolean) => void;
@@ -271,7 +286,7 @@ export function ClaudeByokEditor({
     setModelEditorRevision((value) => value + 1);
     setFeedback(null);
   };
-  useRegisterProviderDraft(environmentId, instanceId, {
+  useRegisterProviderDraft(environmentId, draftScope ?? instanceId, {
     dirty: dirty || modelEditing,
     pending,
     discard,
@@ -315,7 +330,16 @@ export function ClaudeByokEditor({
     </View>
   );
   const check = async (kind: "connection" | "model", model?: string) => {
-    if (pendingRef.current) return;
+    if (
+      !instance ||
+      pendingRef.current ||
+      disabled ||
+      dirty ||
+      modelEditing ||
+      !enabled ||
+      (kind === "connection" ? !canCheck : !canTest)
+    )
+      return;
     pendingRef.current = true;
     cancelRef.current = false;
     setChecking(true);
@@ -543,7 +567,7 @@ export function ClaudeByokEditor({
                 disabled={disabled || !dirty || !valid || modelEditing}
                 onPress={() => {
                   void (async () => {
-                    if (pendingRef.current) return;
+                    if (pendingRef.current || disabled || !dirty || !valid || modelEditing) return;
                     pendingRef.current = true;
                     setPending(true);
                     const result = await mutate({
@@ -614,25 +638,30 @@ export function ClaudeByokEditor({
                   })();
                 }}
               />
-              <ControlPill
-                label={t("Revert")}
-                variant="pill"
-                disabled={disabled || (!!instance && !dirty && !modelEditing)}
-                onPress={
-                  instance
-                    ? discard
-                    : () => {
-                        if (guard && onClose) guard.run(onClose, environmentId, instanceId);
-                        else onClose?.();
-                      }
-                }
-              />
-              <ControlPill
-                label={t("Check connection")}
-                variant="pill"
-                disabled={disabled || dirty || modelEditing || !enabled || !canCheck}
-                onPress={() => void check("connection")}
-              />
+              {instance || !hideNewRevert ? (
+                <ControlPill
+                  label={t("Revert")}
+                  variant="pill"
+                  disabled={disabled || (!!instance && !dirty && !modelEditing)}
+                  onPress={
+                    instance
+                      ? discard
+                      : () => {
+                          if (guard && onClose)
+                            guard.run(onClose, environmentId, draftScope ?? instanceId);
+                          else onClose?.();
+                        }
+                  }
+                />
+              ) : null}
+              {instance ? (
+                <ControlPill
+                  label={t("Check connection")}
+                  variant="pill"
+                  disabled={disabled || dirty || modelEditing || !enabled || !canCheck}
+                  onPress={() => void check("connection")}
+                />
+              ) : null}
               {checking ? (
                 <ControlPill
                   label={t("Cancel check")}
