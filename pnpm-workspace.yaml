@@ -278,6 +278,7 @@ packageExtensions:
       expo-image: "*"
 
 patchedDependencies:
+  "@alchemy.run/test@2.0.0-beta.85": patches/@alchemy.run__test@2.0.0-beta.85.patch
   # expo-updates must retain the real entry when Metro's URL root includes the global store.
   "@expo/cli@58.1.21": patches/@expo__cli@58.1.21.patch
   "@expo/image-utils@0.12.7": patches/@expo__image-utils@0.12.7.patch

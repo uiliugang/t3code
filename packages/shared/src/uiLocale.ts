@@ -362,6 +362,8 @@ const zhCN: Readonly<Record<string, string>> = {
   "Failed {command}": "运行失败 {command}",
   "Declined {command}": "已拒绝 {command}",
   "Stopped {command}": "已停止 {command}",
+  "Stopped after {duration}": "运行 {duration} 后停止",
+  "Response stopped": "回复已停止",
   "Editing {label}": "正在编辑 {label}",
   "Searching for {label}": "正在搜索 {label}",
   "Searching the web for {label}": "正在联网搜索 {label}",

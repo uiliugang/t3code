@@ -15,4 +15,19 @@ describe("resolveWebLocaleSelection", () => {
       formattingLocale: formatting,
     });
   });
+
+  it("system follows the desktop OS languages over the pinned browser list", () => {
+    expect(resolveWebLocaleSelection("system", ["en-US", "zh-CN"], ["zh-CN", "zh"])).toEqual({
+      catalogLocale: "zh",
+      formattingLocale: undefined,
+    });
+    expect(resolveWebLocaleSelection("system", ["en-US", "zh-CN"], [])).toEqual({
+      catalogLocale: "en",
+      formattingLocale: undefined,
+    });
+    expect(resolveWebLocaleSelection("zh", ["en-US"], ["en-US"])).toEqual({
+      catalogLocale: "zh",
+      formattingLocale: "zh",
+    });
+  });
 });

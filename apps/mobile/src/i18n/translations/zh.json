@@ -1348,7 +1348,7 @@
   "a46fa964b634eb5d": "服务器",
   "5535e67982c7367c": "云端虚拟机",
   "f48912705512b192": "Linux/WSL",
-  "3689737c892f50dd": "桌面",
+  "3689737c892f50dd": "台式机",
   "a5bfe044d751bffe": "笔记本电脑",
   "d91537cb9c815d62": "迷你电脑",
   "102025507f853a25": "工作站",
@@ -1760,17 +1760,18 @@
     "i": 1,
     "d": {
       "b": {
-        "singular": "One tab open",
+        "singular": "已打开 1 个标签页",
         "other": {
           "t": "C2",
           "i": 2,
           "c": [
+            "已打开 ",
             {
               "i": 3,
               "k": "_gt_value_3",
               "v": "v"
             },
-            " tabs open"
+            " 个标签页"
           ]
         }
       },
@@ -1941,17 +1942,18 @@
     "i": 1,
     "d": {
       "b": {
-        "singular": "One device open",
+        "singular": "已打开 1 台设备",
         "other": {
           "t": "C2",
           "i": 2,
           "c": [
+            "已打开 ",
             {
               "i": 3,
               "k": "_gt_value_3",
               "v": "v"
             },
-            " devices open"
+            " 台设备"
           ]
         }
       },
@@ -2111,9 +2113,9 @@
   "7eb81d05d7a16f84": "发表评论",
   "225329f7d2adc33c": "发表评论",
   "7bfcbdbcdd625603": "评论",
-  "f6cf1627f4acc5ef": "Comment audience",
-  "eb1fd384ad5919dd": "Internal note",
-  "b45f0b467e9406d0": "Reply to customer",
+  "f6cf1627f4acc5ef": "评论可见范围",
+  "eb1fd384ad5919dd": "内部备注",
+  "b45f0b467e9406d0": "回复客户",
   "a6eeff30440d26a2": "issue {key}",
   "c0e2d952114e7d59": "作者：{author}",
   "2195cdd7774c1c23": "未知作者",
@@ -3615,17 +3617,17 @@
   "d487bb91330d41b0": "执行智能体",
   "e9414ab5a3a83778": "跟随当前会话",
   "9a62f694ba5c35c5": "正在打开会话…",
-  "8b07116d3502d01d": "Environment not added",
-  "01b15b01b63e66c4": "Add it to open this thread.",
-  "8a9fd44539c96376": "{environment} is switched off",
-  "cc4f72bc59354e2e": "Thread not found",
-  "ef9ea9003dc0a8db": "Turn it on to open this thread.",
-  "7016fc23e61e3575": "It may be deleted or not on {environment}.",
+  "8b07116d3502d01d": "未添加环境",
+  "01b15b01b63e66c4": "添加后即可打开此会话。",
+  "8a9fd44539c96376": "{environment} 已关闭",
+  "cc4f72bc59354e2e": "未找到会话",
+  "ef9ea9003dc0a8db": "开启后即可打开此会话。",
+  "7016fc23e61e3575": "它可能已被删除，或不在 {environment} 上。",
   "1acc1aa4f6d58bd2": "启用",
   "e0cfab9ded209e81": "重新连接",
-  "64f95b70a04aef95": "Connecting to {environment}",
-  "d1c609a7014144ce": "Can't reach {environment}",
-  "e23ad820b25becae": "The thread opens once it connects.",
+  "64f95b70a04aef95": "正在连接到 {environment}",
+  "d1c609a7014144ce": "无法连接到 {environment}",
+  "e23ad820b25becae": "连接成功后将打开该会话。",
   "c8d660336f72b272": "正在重试…",
   "41ca8f475c481866": "{title} 的子智能体",
   "f3e00e6c416eab38": "来自 {origin}",
@@ -3686,7 +3688,7 @@
   "854ac9752dd178d6": "复制完整路径",
   "f37e7d36b51c5b28": "复制相对路径",
   "d412cf9242b79265": "在文件查看器中打开",
-  "ef04b61d1fb828c5": "{count, plural, one {Open queue, {count} message} other {Open queue, {count} messages}}",
+  "ef04b61d1fb828c5": "{count, plural, other {打开队列，{count} 条消息}}",
   "8b860386e64fd37e": "打开排队消息，可立即发送、编辑或移除",
   "9d95dabc4cf982ea": "{count, plural, other {{count} 条已排队}}",
   "9073907c0a93baa1": "滚动到底部",
@@ -3982,7 +3984,7 @@
   "08f867ac9eaa7508": "每日处理 Token",
   "212d974007cacf3f": "* 按完整 API 费率计算",
   "45340a7dc1f89d51": "{count, plural, other {共 {sessions} 个会话}}",
-  "1f72a25fddc7ab59": "{share} of cost · {tokens} {n, plural, one {token} other {tokens}}",
+  "1f72a25fddc7ab59": "占费用的 {share} · {tokens} token",
   "d8a6a99fbdda0d3e": "占总 Token {share} · {cost}",
   "19a3f4f2ba09e787": "总计",
   "ea4beda46b22b8b0": "已处理 Token",
@@ -3990,7 +3992,7 @@
   "758405bb33b33a0a": "每活跃日 {tokens}",
   "acdde9c11660b3e7": "{cost} 溢价",
   "0f806caee7d50d39": "占 token 的 {share} · 无已知费率",
-  "dcd7939cdfa2b1d1": "no known rates · {tokens} {n, plural, one {token} other {tokens}}",
+  "dcd7939cdfa2b1d1": "无已知费率 · {tokens} token",
   "ab4208cfa3aa2c7c": [
     "共享同一会话记录目录的环境仅统计一次：",
     {

@@ -407,6 +407,7 @@ packageExtensionsChecksum: sha256-c79QjwxADZo4uXJYs+25tEi3H0q7PbFYnwCu1+HgL7w=
 pnpmfileChecksum: sha256-GQA18gTClz4XS740ZxNkw/0IwmGWPucnkrTRd5bf1/w=
 
 patchedDependencies:
+  '@alchemy.run/test@2.0.0-beta.85': 29c0539ea71d9cc372f0b16558640599beb9bc609605feb2a493da268d72713e
   '@clerk/expo-native-components@0.4.8': 7a808b92da8460750b85818552e13be3fb73d111691c7db76965970351e124e4
   '@cursor/sdk@1.5.3': c2b863731d83da099cf48c95ad580e648156e3668833b58d6e49d816e1786cf4
   '@effect/platform-node-shared@4.1.6': f69023e6f64cbb9a67ac688f3b60d02e1384f2fab2c56e43341d1cc44c561d77
@@ -1458,7 +1459,7 @@ importers:
     devDependencies:
       '@alchemy.run/test':
         specifier: 'catalog:'
-        version: 2.0.0-beta.85(54f318875f258330b118b5ee480a440c)
+        version: 2.0.0-beta.85(patch_hash=29c0539ea71d9cc372f0b16558640599beb9bc609605feb2a493da268d72713e)(54f318875f258330b118b5ee480a440c)
       '@cloudflare/workers-types':
         specifier: ^4.20260601.1
         version: 4.20260604.1
@@ -15425,7 +15426,7 @@ snapshots:
       '@effect/sql-pg': 4.1.6(effect@4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1))
       pg: 8.23.0
 
-  '@alchemy.run/test@2.0.0-beta.85(54f318875f258330b118b5ee480a440c)':
+  '@alchemy.run/test@2.0.0-beta.85(patch_hash=29c0539ea71d9cc372f0b16558640599beb9bc609605feb2a493da268d72713e)(54f318875f258330b118b5ee480a440c)':
     dependencies:
       '@effect/platform-bun': 4.1.6(bufferutil@4.1.0)(effect@4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1))(utf-8-validate@6.0.6)
       effect: 4.1.6(patch_hash=c13237f64561426c002130285a9832acc5bb6ab42fd81e020b306429757ddda1)

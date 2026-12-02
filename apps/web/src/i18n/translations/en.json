@@ -8220,5 +8220,6 @@
   "0ab16faca23d31b4": "Attach to chat",
   "efd9775f35548e44": "Copied!",
   "a71b4e5963ed76b1": "{total, plural, one {removed code, showing {shown} of {total} diff line} other {removed code, showing {shown} of {total} diff lines}}",
-  "64d9fbe4f194dd7b": "{total, plural, one {showing {shown} of {total} diff line} other {showing {shown} of {total} diff lines}}"
+  "64d9fbe4f194dd7b": "{total, plural, one {showing {shown} of {total} diff line} other {showing {shown} of {total} diff lines}}",
+  "6402ef271989506f": "Rotate"
 }
