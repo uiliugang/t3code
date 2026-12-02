@@ -4421,7 +4421,7 @@ function claudeRuntimeQueryPolicyKey(policy: ClaudeRuntimeQueryPolicy): string {
 }
 
 // Only Claude's own fields matter here, so a Codex-only field cannot reopen a live query.
-export function claudeNativeSubagentPolicyKey(
+function claudeNativeSubagentPolicyKey(
   policy: NativeSubagentPolicy | undefined,
 ): { readonly mode: "override"; readonly model: string; readonly forceAll: boolean } | null {
   const model = policy?.mode === "override" ? policy.model?.trim() : undefined;

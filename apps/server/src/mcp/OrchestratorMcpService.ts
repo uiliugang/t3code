@@ -522,13 +522,17 @@ function availableDelegationProfileProvider(
   return provider;
 }
 
-/** Older persisted selections or providers without descriptors can still hold options a model does not declare. */
+/**
+ * Older persisted selections, or a profile inherited onto another model, can still hold an option
+ * the model no longer declares or a value it no longer accepts. Inherited values are advisory and
+ * dropped; explicit values stay strict in `validateModelOptions`.
+ */
 function knownOptions(
   options: ReadonlyArray<ProviderOptionSelection> | undefined,
   descriptors: ReadonlyArray<ProviderOptionDescriptor> | undefined,
 ): ReadonlyArray<ProviderOptionSelection> | undefined {
   if (options === undefined || descriptors === undefined) return options;
-  return options.filter((option) => descriptors.some((descriptor) => descriptor.id === option.id));
+  return options.filter((option) => invalidOptionSelections([option], descriptors).length === 0);
 }
 
 /** Skip checks without descriptors; reject duplicate IDs because consumers disagree on precedence. */
@@ -2927,6 +2931,9 @@ const make = Effect.gen(function* () {
         Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
       );
       const inherited = parent?.thread.modelSelection;
+      const inheritedDescriptors = providers
+        .find((provider) => provider.instanceId === inherited?.instanceId)
+        ?.models.find((model) => model.slug === inherited?.model)?.capabilities?.optionDescriptors;
       const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
       return {
         parentThreadId: parent?.thread.id ?? null,
@@ -2934,11 +2941,8 @@ const make = Effect.gen(function* () {
         inheritedModel: inherited?.model ?? null,
         inheritedOptions:
           knownOptions(
-            inherited?.options,
-            providers
-              .find((provider) => provider.instanceId === inherited?.instanceId)
-              ?.models.find((model) => model.slug === inherited?.model)?.capabilities
-              ?.optionDescriptors,
+            withLegacyUltracodeEffort(inheritedDescriptors, inherited?.options),
+            inheritedDescriptors,
           ) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
@@ -3178,12 +3182,12 @@ const make = Effect.gen(function* () {
               ? []
               : explicitOptions !== undefined
                 ? [
-                    ...new Map(
-                      [...(baseOptions ?? []), ...explicitOptions].map((option) => [
-                        option.id,
-                        option,
-                      ]),
-                    ).values(),
+                    // Keep the explicit list verbatim so a duplicate still reaches validation and
+                    // fails loudly; drop the inherited selections it overrides.
+                    ...explicitOptions,
+                    ...(baseOptions ?? []).filter(
+                      (option) => !explicitOptions.some((explicit) => explicit.id === option.id),
+                    ),
                   ]
                 : baseOptions === undefined || baseOptions.length === 0
                   ? undefined

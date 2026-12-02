@@ -1883,11 +1883,29 @@ describe("OrchestratorMcpService provider resolution", () => {
               { id: "serviceTier", value: "default" },
             ],
           });
+          // Overriding a profile option must not hide a duplicate the caller passed twice.
+          const dispatched = commands.length;
+          const duplicate = yield* service
+            .delegateTask(scope, {
+              profile: "review",
+              task: "Inspect",
+              target: {
+                options: [
+                  { id: "reasoningEffort", value: "low" },
+                  { id: "reasoningEffort", value: "high" },
+                ],
+              },
+              clientRequestId: "duplicate-options",
+            })
+            .pipe(Effect.flip);
+          assert.equal(duplicate.code, "invalid_request");
+          assert.include(duplicate.message, "specified more than once");
+          assert.lengthOf(commands, dispatched);
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
       }),
   );
 
-  it.effect("drops profile options the overridden target model does not declare", () =>
+  it.effect("drops profile options the overridden target model does not declare or accept", () =>
     Effect.gen(function* () {
       const commands: Array<unknown> = [];
       const task = {
@@ -1934,7 +1952,13 @@ describe("OrchestratorMcpService provider resolution", () => {
             slug: "gpt-6.1-sol",
             name: "gpt-6.1-sol",
             isCustom: false,
-            capabilities: { optionDescriptors: [reasoningEffort] },
+            // It declares the same option but no longer accepts the profile's value.
+            capabilities: {
+              optionDescriptors: [
+                reasoningEffort,
+                { ...serviceTier, options: [{ id: "standard", label: "Standard" }] },
+              ],
+            },
           },
         ],
       };
@@ -2001,119 +2025,19 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
-  it.effect(
-    "drops a stale persisted profile option but still rejects explicit invalid options",
-    () =>
-      Effect.gen(function* () {
-        const commands: Array<unknown> = [];
-        const task = {
-          id: taskId,
-          threadId: parentThreadId,
-          origin: "app_owned",
-          childThreadId,
-          providerInstanceId: codexInstanceId,
-          model: "gpt-6.2-sol",
-          status: "running",
-          result: null,
-        };
-        const reasoningEffort = {
-          id: "reasoningEffort",
-          label: "Reasoning",
-          type: "select" as const,
-          options: [
-            { id: "high", label: "High" },
-            { id: "low", label: "Low" },
-          ],
-        };
-        const provider = {
-          ...providerSnapshot({
-            instanceId: codexInstanceId,
-            driver: ProviderDriverKind.make("codex"),
-          }),
-          models: [
-            {
-              slug: "gpt-6.2-sol",
-              name: "gpt-6.2-sol",
-              isCustom: false,
-              capabilities: { optionDescriptors: [reasoningEffort] },
-            },
-          ],
-        };
-        const dependencies = Layer.mergeAll(
-          NodeServices.layer,
-          NodeCrypto.layer,
-          Layer.mock(ThreadManagementService.ThreadManagementService)({
-            hasReceipt: () => Effect.succeed(false),
-            getThreadRecords: (id) =>
-              Effect.succeed(
-                id === parentThreadId
-                  ? parentProjection(commands.length > 0 ? [task] : [])
-                  : childProjection,
-              ),
-            dispatch: (command) =>
-              Effect.sync(() => {
-                commands.push(command);
-                return {
-                  sequence: 1,
-                  storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
-                } as never;
-              }),
-          }),
-          ServerSettings.layerTest({
-            delegationProfiles: [
-              {
-                id: "stale-profile",
-                name: "Stale Reviewer",
-                slug: "stale",
-                prompt: "Review carefully.",
-                modelSelection: {
-                  instanceId: codexInstanceId,
-                  model: "gpt-6.2-sol",
-                  options: [
-                    { id: "reasoningEffort", value: "high" },
-                    { id: "retiredTier", value: "legacy" },
-                  ],
-                },
-              },
-            ],
-          }),
-          providerRegistryLayer([provider]),
-          adapterRegistryLayer([codexInstanceId]),
-          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
-          Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-        );
-        yield* Effect.gen(function* () {
-          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          yield* service.delegateTask(scope, {
-            profile: "stale",
-            task: "Quick check.",
-            clientRequestId: "stale-option",
-          });
-          assert.deepEqual((commands.at(-1) as { modelSelection: unknown }).modelSelection, {
-            instanceId: codexInstanceId,
-            model: "gpt-6.2-sol",
-            options: [{ id: "reasoningEffort", value: "high" }],
-          });
-          // Explicit options are the caller's own mistake; they must still fail loudly.
-          const error = yield* service
-            .delegateTask(scope, {
-              profile: "stale",
-              task: "Quick check.",
-              target: { options: [{ id: "bogus", value: "x" }] },
-              clientRequestId: "explicit-invalid",
-            })
-            .pipe(Effect.flip);
-          assert.equal(error.code, "invalid_request");
-          assert.include(error.message, "Unknown option bogus");
-          assert.lengthOf(commands, 1);
-        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
-      }),
-  );
-
-  it.effect("reports only the profile options its model still declares", () =>
+  it.effect("drops stale profile option values but still rejects explicit invalid options", () =>
     Effect.gen(function* () {
+      const commands: Array<unknown> = [];
+      const task = {
+        id: taskId,
+        threadId: parentThreadId,
+        origin: "app_owned",
+        childThreadId,
+        providerInstanceId: codexInstanceId,
+        model: "gpt-6.2-sol",
+        status: "running",
+        result: null,
+      };
       const reasoningEffort = {
         id: "reasoningEffort",
         label: "Reasoning",
@@ -2123,6 +2047,13 @@ describe("OrchestratorMcpService provider resolution", () => {
           { id: "low", label: "Low" },
         ],
       };
+      const serviceTier = {
+        id: "serviceTier",
+        label: "Speed",
+        type: "select" as const,
+        options: [{ id: "standard", label: "Standard" }],
+      };
+      const fastMode = { id: "fastMode", label: "Fast", type: "boolean" as const };
       const provider = {
         ...providerSnapshot({
           instanceId: codexInstanceId,
@@ -2133,7 +2064,124 @@ describe("OrchestratorMcpService provider resolution", () => {
             slug: "gpt-6.2-sol",
             name: "gpt-6.2-sol",
             isCustom: false,
-            capabilities: { optionDescriptors: [reasoningEffort] },
+            capabilities: { optionDescriptors: [reasoningEffort, serviceTier, fastMode] },
+          },
+        ],
+      };
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: () => Effect.succeed(false),
+          getThreadRecords: (id) =>
+            Effect.succeed(
+              id === parentThreadId
+                ? parentProjection(commands.length > 0 ? [task] : [])
+                : childProjection,
+            ),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return {
+                sequence: 1,
+                storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+              } as never;
+            }),
+        }),
+        ServerSettings.layerTest({
+          delegationProfiles: [
+            {
+              id: "stale-profile",
+              name: "Stale Reviewer",
+              slug: "stale",
+              prompt: "Review carefully.",
+              modelSelection: {
+                instanceId: codexInstanceId,
+                model: "gpt-6.2-sol",
+                options: [
+                  { id: "reasoningEffort", value: "high" },
+                  { id: "retiredTier", value: "legacy" },
+                  { id: "serviceTier", value: "ultrafast" },
+                  { id: "fastMode", value: "yes" },
+                ],
+              },
+            },
+          ],
+        }),
+        providerRegistryLayer([provider]),
+        adapterRegistryLayer([codexInstanceId]),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* service.delegateTask(scope, {
+          profile: "stale",
+          task: "Quick check.",
+          clientRequestId: "stale-option",
+        });
+        assert.deepEqual((commands.at(-1) as { modelSelection: unknown }).modelSelection, {
+          instanceId: codexInstanceId,
+          model: "gpt-6.2-sol",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        });
+        // Explicit options are the caller's own mistake; they must still fail loudly.
+        const unknown = yield* service
+          .delegateTask(scope, {
+            profile: "stale",
+            task: "Quick check.",
+            target: { options: [{ id: "bogus", value: "x" }] },
+            clientRequestId: "explicit-invalid",
+          })
+          .pipe(Effect.flip);
+        assert.equal(unknown.code, "invalid_request");
+        assert.include(unknown.message, "Unknown option bogus");
+        const unsupportedValue = yield* service
+          .delegateTask(scope, {
+            profile: "stale",
+            task: "Quick check.",
+            target: { options: [{ id: "serviceTier", value: "ultrafast" }] },
+            clientRequestId: "explicit-invalid-value",
+          })
+          .pipe(Effect.flip);
+        assert.equal(unsupportedValue.code, "invalid_request");
+        assert.include(unsupportedValue.message, "must be one of: standard");
+        assert.lengthOf(commands, 1);
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
+  it.effect("reports only the profile option values its model still accepts", () =>
+    Effect.gen(function* () {
+      const reasoningEffort = {
+        id: "reasoningEffort",
+        label: "Reasoning",
+        type: "select" as const,
+        options: [
+          { id: "high", label: "High" },
+          { id: "low", label: "Low" },
+        ],
+      };
+      const serviceTier = {
+        id: "serviceTier",
+        label: "Speed",
+        type: "select" as const,
+        options: [{ id: "standard", label: "Standard" }],
+      };
+      const fastMode = { id: "fastMode", label: "Fast", type: "boolean" as const };
+      const provider = {
+        ...providerSnapshot({
+          instanceId: codexInstanceId,
+          driver: ProviderDriverKind.make("codex"),
+        }),
+        models: [
+          {
+            slug: "gpt-6.2-sol",
+            name: "gpt-6.2-sol",
+            isCustom: false,
+            capabilities: { optionDescriptors: [reasoningEffort, serviceTier, fastMode] },
           },
         ],
       };
@@ -2158,6 +2206,8 @@ describe("OrchestratorMcpService provider resolution", () => {
                 options: [
                   { id: "reasoningEffort", value: "high" },
                   { id: "retiredTier", value: "legacy" },
+                  { id: "serviceTier", value: "ultrafast" },
+                  { id: "fastMode", value: "yes" },
                 ],
               },
             },
