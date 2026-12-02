@@ -2,6 +2,7 @@ import {
   DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
   HttpQuotaResponse,
   UsageLimitSourceError,
+  type HttpQuotaAccount,
   type UsageLimitSourceConsumeResetCreditInput,
   type ProviderConsumeResetCreditResult,
   type ProviderDriverKind,
@@ -35,6 +36,8 @@ import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
 import * as Settings from "../serverSettings.ts";
 import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
 import { makeCliproxyApi } from "./cliproxyApi.ts";
+
+import { usageLimitLoginProfile, usageLimitLoginUrls } from "./usageLimitLoginTargets.ts";
 
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_OPENAI_COSTS_PAGES = 100;
@@ -253,6 +256,7 @@ export class UsageLimitSources extends Context.Service<
     readonly current: Effect.Effect<ReadonlyArray<UsageLimitSourceSnapshot>>;
     readonly streamChanges: Stream.Stream<ReadonlyArray<UsageLimitSourceSnapshot>>;
     readonly refresh: Effect.Effect<void>;
+    readonly refreshSource: (id: UsageLimitSourceId) => Effect.Effect<void>;
     readonly consumeResetCredit: (
       input: UsageLimitSourceConsumeResetCreditInput,
     ) => Effect.Effect<ProviderConsumeResetCreditResult, UsageLimitSourceError>;
@@ -327,6 +331,30 @@ export const make = Effect.gen(function* () {
     return settingsSecretLiteral(resolved.managementKey);
   });
   const stateRef = yield* Ref.make<ReadonlyArray<UsageLimitSourceSnapshot>>([]);
+  // A transient read failure keeps the accounts a client is signing in through, but only for the
+  // exact config that last read them successfully; a changed or removed config must not revive them.
+  const lastHttpQuotaReadings = yield* Ref.make<
+    ReadonlyMap<
+      string,
+      {
+        readonly config: UsageLimitSourceConfig;
+        readonly quotaAccounts: ReadonlyArray<HttpQuotaAccount>;
+      }
+    >
+  >(new Map());
+  const pruneLastHttpQuotaReadings = Effect.fn("UsageLimitSources.pruneLastHttpQuotaReadings")(
+    function* (configs: Readonly<Record<string, UsageLimitSourceConfig | undefined>>) {
+      yield* Ref.update(lastHttpQuotaReadings, (current) => {
+        const next = new Map(
+          [...current].filter(([id, reading]) => {
+            const config = configs[id];
+            return config?.enabled === true && Equal.equals(config, reading.config);
+          }),
+        );
+        return next.size === current.size ? current : next;
+      });
+    },
+  );
   const changes = yield* Effect.acquireRelease(
     PubSub.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>(),
     PubSub.shutdown,
@@ -335,7 +363,9 @@ export const make = Effect.gen(function* () {
   const readSource = Effect.fn("UsageLimitSources.readSource")(function* (
     id: UsageLimitSourceId,
     config: UsageLimitSourceConfig,
+    options?: { readonly keepLastQuotaAccounts?: boolean },
   ) {
+    const keepLastQuotaAccounts = options?.keepLastQuotaAccounts ?? false;
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     const url = URL.parse(config.url);
     const base = {
@@ -349,57 +379,71 @@ export const make = Effect.gen(function* () {
           }
         : {}),
       checkedAt,
+      ...(usageLimitLoginUrls(config).length > 0 ? { loginUrls: usageLimitLoginUrls(config) } : {}),
     } as const;
+    const httpFailure = Effect.fn("UsageLimitSources.httpFailure")(function* (message: string) {
+      if (keepLastQuotaAccounts) {
+        const last = (yield* Ref.get(lastHttpQuotaReadings)).get(id);
+        if (last && Equal.equals(last.config, config)) {
+          return { ...base, accounts: [], error: message, quotaAccounts: last.quotaAccounts };
+        }
+      }
+      yield* Ref.update(lastHttpQuotaReadings, (current) => {
+        if (!current.has(id)) return current;
+        const next = new Map(current);
+        next.delete(id);
+        return next;
+      });
+      return { ...base, accounts: [], error: message };
+    });
     const managementKey = yield* readManagementKey(config);
     if (config.kind === "http") {
       if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password) {
-        return { ...base, accounts: [], error: "Invalid HTTP quota source URL." };
+        return yield* httpFailure("Invalid HTTP quota source URL.");
       }
       if (typeof config.managementKey !== "string" && !managementKey) {
-        return { ...base, accounts: [], error: "Could not resolve the quota source token." };
+        return yield* httpFailure("Could not resolve the quota source token.");
       }
       if (config.format === "openaiCosts") {
         if (!managementKey) {
-          return { ...base, accounts: [], error: "No OpenAI Admin API key configured." };
+          return yield* httpFailure("No OpenAI Admin API key configured.");
         }
         const budget = config.monthlyBudgetUsd;
         const budgetNano = budget !== undefined ? parseDecimalToNano(budget) : null;
         if (budgetNano === null || budgetNano <= 0n) {
-          return { ...base, accounts: [], error: "No valid monthly budget configured." };
+          return yield* httpFailure("No valid monthly budget configured.");
         }
         const result = yield* readOpenAiCosts(http, url, managementKey).pipe(
           Effect.timeout("15 seconds"),
           Effect.result,
         );
         if (result._tag === "Failure") {
-          return { ...base, accounts: [], error: "Could not read OpenAI organization costs." };
+          return yield* httpFailure("Could not read OpenAI organization costs.");
         }
         if (result.success._tag === "error") {
-          return { ...base, accounts: [], error: result.success.message };
+          return yield* httpFailure(result.success.message);
         }
-        return {
-          ...base,
-          accounts: [],
-          quotaAccounts: [
-            {
-              id: "codex-api",
-              label: config.label?.trim() || "Codex API",
-              ...(config.providerInstanceId
-                ? { providerInstanceId: config.providerInstanceId }
-                : {}),
-              windows: [
-                {
-                  id: "codex_monthly",
-                  kind: "monthly" as const,
-                  label: "Monthly",
-                  labels: { en: "Monthly", "zh-CN": "月额度" },
-                  usedPercent: computeUsedPercent(result.success.usedNano, budgetNano),
-                  resetsAt: result.success.resetsAt,
-                },
-              ],
-            },
-          ],
-        };
+        const quotaAccounts: ReadonlyArray<HttpQuotaAccount> = [
+          {
+            id: "codex-api",
+            label: config.label?.trim() || "Codex API",
+            ...(config.providerInstanceId ? { providerInstanceId: config.providerInstanceId } : {}),
+            windows: [
+              {
+                id: "codex_monthly",
+                kind: "monthly" as const,
+                label: "Monthly",
+                labels: { en: "Monthly", "zh-CN": "月额度" },
+                usedPercent: computeUsedPercent(result.success.usedNano, budgetNano),
+                resetsAt: result.success.resetsAt,
+              },
+            ],
+          },
+        ];
+        yield* Ref.update(lastHttpQuotaReadings, (current) =>
+          new Map(current).set(id, { config, quotaAccounts }),
+        );
+        return { ...base, accounts: [], quotaAccounts };
       }
 
       let request = HttpClientRequest.get(url).pipe(
@@ -419,7 +463,17 @@ export const make = Effect.gen(function* () {
           }
         }
         if (targets.size > 0) {
-          const byUrl = yield* cookieReader.readCookies([...targets.values()]);
+          const urls = [...targets.values()];
+          const dedicated = yield* cookieReader.readCookies(
+            urls,
+            usageLimitLoginProfile(id, config),
+            "server",
+          );
+          const missing = urls.filter((url) => !dedicated[url]);
+          const byUrl = {
+            ...(missing.length > 0 ? yield* cookieReader.readCookies(missing) : {}),
+            ...dedicated,
+          };
           const byHost: Record<string, string> = {};
           for (const [host, targetUrl] of targets) {
             const cookie = byUrl[targetUrl]?.trim();
@@ -446,21 +500,22 @@ export const make = Effect.gen(function* () {
           Effect.timeout("10 seconds"),
           Effect.result,
         );
-      return result._tag === "Success"
-        ? {
-            ...base,
-            accounts: [],
-            quotaAccounts: result.success.accounts.map((account) => {
-              const binding =
-                config.accountBindings && Object.hasOwn(config.accountBindings, account.id)
-                  ? config.accountBindings[account.id]
-                  : undefined;
-              if (binding === undefined) return account;
-              const { providerInstanceId: _providerInstanceId, ...unbound } = account;
-              return binding === null ? unbound : { ...unbound, providerInstanceId: binding };
-            }),
-          }
-        : { ...base, accounts: [], error: "Could not read the HTTP quota source." };
+      if (result._tag === "Failure") {
+        return yield* httpFailure("Could not read the HTTP quota source.");
+      }
+      const quotaAccounts = result.success.accounts.map((account) => {
+        const binding =
+          config.accountBindings && Object.hasOwn(config.accountBindings, account.id)
+            ? config.accountBindings[account.id]
+            : undefined;
+        if (binding === undefined) return account;
+        const { providerInstanceId: _providerInstanceId, ...unbound } = account;
+        return binding === null ? unbound : { ...unbound, providerInstanceId: binding };
+      });
+      yield* Ref.update(lastHttpQuotaReadings, (current) =>
+        new Map(current).set(id, { config, quotaAccounts }),
+      );
+      return { ...base, accounts: [], quotaAccounts };
     }
     if (managementKey.length === 0) {
       return { ...base, accounts: [], error: missingManagementKey(config) };
@@ -498,13 +553,29 @@ export const make = Effect.gen(function* () {
     const entries = Object.entries(settings?.usageLimitSources ?? {}).filter(
       ([, config]) => config.enabled,
     );
+    yield* pruneLastHttpQuotaReadings(Object.fromEntries(entries));
     const snapshots = yield* Effect.forEach(
       entries,
-      ([id, config]) => readSource(id as UsageLimitSourceId, config),
+      ([id, config]) =>
+        readSource(id as UsageLimitSourceId, config, { keepLastQuotaAccounts: true }),
       { concurrency: "unbounded" },
     );
     yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots));
   }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
+
+  const refreshSource = Effect.fn("UsageLimitSources.refreshSource")(
+    function* (id: UsageLimitSourceId) {
+      const settings = yield* settingsService.getSettings;
+      const config = settings.usageLimitSources[id];
+      if (!config?.enabled) return;
+      yield* pruneLastHttpQuotaReadings(settings.usageLimitSources);
+      const snapshot = yield* readSource(id, config, { keepLastQuotaAccounts: true });
+      const previous = yield* Ref.get(stateRef);
+      yield* publish([...previous.filter((source) => source.id !== id), snapshot]);
+    },
+    refreshLock.withPermits(1),
+    Effect.ignoreCause({ log: true }),
+  );
 
   // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.
   const consumeResetCredit = Effect.fn("UsageLimitSources.consumeResetCredit")(function* (
@@ -568,6 +639,7 @@ export const make = Effect.gen(function* () {
     current: Ref.get(stateRef),
     consumeResetCredit,
     refresh,
+    refreshSource,
     get streamChanges() {
       return Stream.unwrap(
         Effect.gen(function* () {

@@ -4,6 +4,7 @@ import { defineConfig, normalizePath } from "vite-plus";
 import "vite-plus/test/config";
 
 const reactTests = [
+  "src/state/assets.lifecycle.test.tsx",
   "src/features/browser/LocalPreviewRouteScreen.test.tsx",
   "src/features/threads/LinkedThreadSheet.test.tsx",
   "src/features/workflows/WorkflowStepCard.test.tsx",
@@ -59,6 +60,7 @@ const reactTests = [
   "src/components/ui/FilePreviewSession.test.tsx",
   "src/components/ComposerContextSheet.test.tsx",
   "src/features/threads/UsageLimitRecoveryCard.test.tsx",
+  "src/features/usage/UsageQuotaLogin.test.tsx",
   "src/features/threads/PendingUserInputCard.test.tsx",
   "src/features/threads/HtmlRenderWebView.test.tsx",
   "src/features/threads/NewTaskDraftRouteScreen.test.tsx",

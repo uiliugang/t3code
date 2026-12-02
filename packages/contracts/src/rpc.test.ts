@@ -19,6 +19,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthPreviewOperateScope,
+  AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
 } from "./auth.ts";
@@ -31,6 +32,15 @@ const decodeReadRange = Schema.decodeSync(AttachmentReadChunkInput);
 const decodeWorkspaceRange = Schema.decodeUnknownExit(WorkspaceFileReadChunkInput);
 
 describe("WebSocket RPC contracts", () => {
+  it("requires provider management and browser control for quota sign-in", () => {
+    expect(clientRpcRequiredScopes(WS_METHODS.usageLimitLogin, undefined)).toEqual([
+      AuthProvidersManageScope,
+      AuthSettingsWriteScope,
+      AuthOrchestrationReadScope,
+      AuthPreviewOperateScope,
+    ]);
+  });
+
   it("preserves the private DaXiang login tab while accepting legacy void responses", () => {
     const schema = WsRpcGroup.requests.get(WS_METHODS.daxiangApprovalMutate)!.successSchema;
     const tab = { threadId: "private-browser:login", tabId: "tab" };

@@ -34,7 +34,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("react", () => ({
-  useEffect: (create: () => unknown) => {
+  useLayoutEffect: (create: () => unknown) => {
     create();
   },
   useRef: <A>(current: A) => ({ current }),

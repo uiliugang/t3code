@@ -1,4 +1,5 @@
 import type {
+  HttpQuotaAccount,
   ProviderConsumeResetCreditInput,
   ServerProviderResetCredits,
   ServerProviderUsageLimits,
@@ -63,6 +64,20 @@ export function collectExternalUsageLinks(
   return collectExternalUsageLinksWith(presentations, (provider, environment) =>
     resolve(msg("{provider} on {environment}", { provider, environment })),
   );
+}
+
+/** @public */
+export function httpQuotaAccountNotice(
+  account: HttpQuotaAccount,
+  resolve: MFunctionType = mFallback,
+): string | null {
+  if (account.status === "needs_auth" || account.error?.code === "auth_required") {
+    return resolve(msg("Sign in again to the quota provider, then refresh limits."));
+  }
+  if (account.error || (account.status !== undefined && account.status !== "ok")) {
+    return account.error?.message ?? resolve(msg("Could not read limits."));
+  }
+  return account.windows.length === 0 ? resolve(msg("No limits reported.")) : null;
 }
 
 /** @public */

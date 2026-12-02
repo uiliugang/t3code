@@ -1,3 +1,4 @@
+import { UsageQuotaLogin } from "./UsageQuotaLogin";
 import {
   CHATGPT_USAGE_URL,
   collectHttpQuotaSources,
@@ -60,6 +61,7 @@ import {
   collectExternalUsageLinks,
   collectLimitNotices,
   cursorUsageWindowDetails,
+  httpQuotaAccountNotice,
   formatDuration,
   formatResetsIn,
   resetCreditChoices,
@@ -702,14 +704,18 @@ type HttpQuotaWindow = HttpQuotaAccount["windows"][number];
 
 /** One HTTP quota account, shown with the same card as a native provider window. */
 function QuotaAccountSection({
+  source,
   account,
   now,
   language,
 }: {
+  readonly source: HttpQuotaSource;
   readonly account: HttpQuotaAccount;
   readonly now: number;
   readonly language: string;
 }) {
+  const m = useMessages();
+  const notice = httpQuotaAccountNotice(account, m);
   const driver = account.id.includes("codex")
     ? ProviderDriverKind.make("codex")
     : ProviderDriverKind.make("claudeAgent");
@@ -726,6 +732,8 @@ function QuotaAccountSection({
         />
         {account.label}
       </h2>
+      {notice ? <p className="text-sm text-muted-foreground">{notice}</p> : null}
+      <UsageQuotaLogin environmentId={source.environmentId} source={source} account={account} />
       {account.windows.map((window) => (
         <QuotaWindowCard
           key={window.id}
@@ -828,6 +836,7 @@ export function UsageLimitsPooled({
         (source.quotaAccounts ?? []).map((account) => (
           <QuotaAccountSection
             key={`${source.key}:${account.id}`}
+            source={source}
             account={account}
             now={now}
             language={language}
