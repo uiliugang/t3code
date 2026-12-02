@@ -1665,6 +1665,67 @@ describe("post-merge local base synchronization", () => {
 });
 
 describe("merged local branch cleanup", () => {
+  it.live.each(["active", "archived", "deleted", "unrelated", "missing"] as const)(
+    "protects only active workspace references in SQLite (%s)",
+    (owner) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const fixture = yield* cleanupFixture(undefined, {}, sql);
+          fixture.disable();
+          fixture.setSettings({ autoDeleteMergedBranches: true });
+          fixture.setThreads([]);
+          yield* fixture.command(fixture.repo, ["worktree", "remove", fixture.worktree]);
+          const timestamp = DateTime.formatIso(at(0));
+          for (const id of ["owner", "without-workspace"]) {
+            yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+              thread_id: id,
+              project_id: "project-1",
+              title: id,
+              default_provider: "codex",
+              runtime_mode: "full-access",
+              interaction_mode: "default",
+              created_at: timestamp,
+              updated_at: timestamp,
+              archived_at: owner === "archived" ? timestamp : null,
+              deleted_at: owner === "deleted" ? timestamp : null,
+              payload_json: JSON.stringify(
+                id === "without-workspace" || owner === "missing"
+                  ? {}
+                  : { workspace: { id: owner === "unrelated" ? "other" : "workspace" } },
+              ),
+            })}`;
+          }
+          const payload = JSON.stringify({
+            id: "workspace",
+            resources: [
+              {
+                id: "repository",
+                checkoutRoot: `${fixture.repo}/old-checkout`,
+                identity: { commonDir: `${fixture.repo}/.git` },
+              },
+            ],
+            bindings: [{ resourceId: "repository", launchBranch: "feature" }],
+          });
+          yield* sql`INSERT INTO orchestration_v2_projection_workspace_revisions VALUES ('revision', ${payload})`;
+          const report = yield* fixture.service.runNow;
+          expect(report.counts.failed).toBe(0);
+          const branch = (yield* fixture.command(fixture.repo, ["branch", "--list", "feature"]))
+            .stdout;
+          if (owner === "active") {
+            expect(branch).toContain("feature");
+            expect(report.entries).toContainEqual(
+              expect.objectContaining({
+                kind: "branch",
+                outcome: "kept",
+                reason: "Branch is retained by a multi-repository workspace",
+              }),
+            );
+          } else expect(branch).toBe("");
+        }).pipe(Effect.provide(Sqlite.layerMemory)),
+      ),
+  );
+
   it.effect("skips remote inspection when there are no candidate branches", () =>
     runCleanupTest(
       Effect.gen(function* () {

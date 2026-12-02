@@ -835,6 +835,8 @@ export const isHeadSha = (head: string, expected: string) => {
   return /^[0-9a-f]{7,}$/.test(wanted) ? head.toLowerCase().startsWith(wanted) : head === expected;
 };
 
+const encodeListCacheKey = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
 // Capture before the provider read so a slow response keeps its original freshness through caches.
 const observeRead = Effect.fnUntraced(function* <A, E, R>(read: Effect.Effect<A, E, R>) {
   const observedAt = yield* Clock.currentTimeMillis;
@@ -1660,11 +1662,79 @@ export const make = Effect.gen(function* () {
     };
   };
 
-  const listUncached: PullRequestService["Service"]["list"] = Effect.fn(
-    "PullRequestService.listUncached",
-  )(function* (input, workspaceRoot) {
+  // Share host pages across project selections; assembled lists inherit their earliest expiry.
+  const makeListReadCache = Effect.fnUntraced(function* <I extends { readonly host: string }, A>(
+    read: (api: PullRequestProviderApi, input: I) => Effect.Effect<A, PullRequestProviderError>,
+  ) {
+    const cache = yield* Cache.makeWith(
+      (key: string) => {
+        const [, kind, origin, inferredOrigin, , input] = JSON.parse(key) as [
+          number,
+          SourceControlProviderKind,
+          string,
+          boolean,
+          string | null,
+          I,
+        ];
+        const registered = registry.get(kind);
+        if (registered === null)
+          return Effect.die(new Error(`Missing pull request provider: ${kind}`));
+        const api = withRateLimitBackoff(registered, input.host, rateLimits, {
+          origin,
+          inferredOrigin: inferredOrigin ? true : undefined,
+        });
+        return Effect.suspend(() => {
+          const epoch = epochCounter;
+          return read(api, input).pipe(
+            observeRead,
+            Effect.map((reading) => ({
+              ...reading,
+              epoch,
+              expiresAt: clock.currentTimeMillisUnsafe() + Duration.toMillis(LIST_CACHE_TTL),
+            })),
+          );
+        });
+      },
+      {
+        capacity: LIST_CACHE_CAPACITY,
+        timeToLive: (exit) => (Exit.isSuccess(exit) ? LIST_CACHE_TTL : Duration.zero),
+        requireServicesAt: "lookup",
+      },
+    );
+    return Effect.fnUntraced(function* (project: SupportedProject, input: I) {
+      const credential = yield* routingCredential;
+      const key = yield* encodeListCacheKey([
+        listingsEpoch,
+        project.api.kind,
+        project.origin,
+        project.inferredOrigin === true,
+        credential?.credentialFingerprint ?? null,
+        input,
+      ]).pipe(Effect.orDie);
+      return yield* Cache.get(cache, key).pipe(
+        Effect.catchCauseIf(
+          (cause) => Cause.hasInterruptsOnly(cause),
+          () => Cache.get(cache, key),
+        ),
+      );
+    });
+  });
+  const readRepositoryPage = yield* makeListReadCache(
+    (api, input: Parameters<PullRequestProviderApi["listChangeRequests"]>[0]) =>
+      api.listChangeRequests(input),
+  );
+  const readAcrossPage = yield* makeListReadCache(
+    (api, input: Parameters<NonNullable<PullRequestProviderApi["listChangeRequestsAcross"]>>[0]) =>
+      api.listChangeRequestsAcross!(input),
+  );
+
+  const listUncached = Effect.fn("PullRequestService.listUncached")(function* (
+    input: PullRequestListInput,
+    workspaceRoot?: string,
+  ) {
+    let expiresAt = Infinity;
     const involvement = input.involvement ?? "all";
-    const epochAtStart = epochCounter;
+    let previewEpoch = epochCounter;
     const continuation = yield* decodeCursors(input.cursors);
     const {
       supported: projects,
@@ -1768,7 +1838,7 @@ export const make = Effect.gen(function* () {
           ? new PullRequestUnavailableError({ ...error, listResult })
           : new PullRequestOperationError({ ...error, listResult });
       }
-      return listResult;
+      return { result: listResult, expiresAt };
     }
 
     const limit = input.limit ?? DEFAULT_REPOSITORY_LIST_LIMIT;
@@ -1779,31 +1849,31 @@ export const make = Effect.gen(function* () {
       {
         const viewer = viewerOfSource(project)!;
         const key = project.cursorKey;
-        return project.api
-          .listChangeRequests({
-            cwd: project.project.workspaceRoot,
-            repository: project.repository,
-            host: project.host,
-            state: input.state,
-            involvement,
-            viewer,
-            limit,
-            query: input.query,
-            filters: input.filters,
-            ...(cursor === undefined
-              ? {}
-              : {
-                  cursor: {
-                    updatedBefore: cursor.updatedBefore,
-                    delivered: cursor.delivered,
-                    seenAt: cursor.seenAt,
-                    resumeAfter: cursor.resumeAfter,
-                  },
-                }),
-          })
-          .pipe(
-            observeRead,
-            Effect.map(({ value: page, observedAt }): RepositoryBatch => {
+        return readRepositoryPage(project, {
+          cwd: project.project.workspaceRoot,
+          repository: project.repository,
+          host: project.host,
+          state: input.state,
+          involvement,
+          viewer,
+          limit,
+          query: input.query,
+          filters: input.filters,
+          ...(cursor === undefined
+            ? {}
+            : {
+                cursor: {
+                  updatedBefore: cursor.updatedBefore,
+                  delivered: cursor.delivered,
+                  seenAt: cursor.seenAt,
+                  resumeAfter: cursor.resumeAfter,
+                },
+              }),
+        }).pipe(
+          Effect.map(
+            ({ value: page, observedAt, epoch, expiresAt: pageExpiresAt }): RepositoryBatch => {
+              expiresAt = Math.min(expiresAt, pageExpiresAt);
+              previewEpoch = Math.min(previewEpoch, epoch);
               // The boundary instant was asked for inclusively, so the rows already sent at it
               // come back with the slice. Dropping them here rather than asking for strictly
               // older is what keeps their neighbours at the same instant from being skipped.
@@ -1833,29 +1903,30 @@ export const make = Effect.gen(function* () {
                       )
                     : null,
               };
+            },
+          ),
+          Effect.catch((error): Effect.Effect<RepositoryBatch> =>
+            Effect.succeed({
+              key,
+              entries: [],
+              errors: [
+                {
+                  projectId: project.project.id,
+                  projectTitle: project.project.title,
+                  ...(error.meituanSignIn === undefined
+                    ? {}
+                    : { meituanSignIn: error.meituanSignIn }),
+                  message:
+                    error.accessHint === undefined
+                      ? `${project.repository} could not be read.`
+                      : `${project.repository} could not be read. ${error.accessHint}`,
+                },
+              ],
+              truncated: false,
+              nextCursor: null,
             }),
-            Effect.catch((error): Effect.Effect<RepositoryBatch> =>
-              Effect.succeed({
-                key,
-                entries: [],
-                errors: [
-                  {
-                    projectId: project.project.id,
-                    projectTitle: project.project.title,
-                    ...(error.meituanSignIn === undefined
-                      ? {}
-                      : { meituanSignIn: error.meituanSignIn }),
-                    message:
-                      error.accessHint === undefined
-                        ? `${project.repository} could not be read.`
-                        : `${project.repository} could not be read. ${error.accessHint}`,
-                  },
-                ],
-                truncated: false,
-                nextCursor: null,
-              }),
-            ),
-          );
+          ),
+        );
       }
     };
 
@@ -1900,7 +1971,7 @@ export const make = Effect.gen(function* () {
       if (readAcross === undefined) return separately();
       const viewer = viewerOfSource(first)!;
       const cursor = cursorOf(first);
-      return readAcross({
+      return readAcrossPage(first, {
         cwd: first.project.workspaceRoot,
         host: first.host,
         repositories: chunk.map((project) => project.repository),
@@ -1925,8 +1996,9 @@ export const make = Effect.gen(function* () {
               },
             }),
       }).pipe(
-        observeRead,
-        Effect.flatMap(({ value: page, observedAt }) => {
+        Effect.flatMap(({ value: page, observedAt, epoch, expiresAt: pageExpiresAt }) => {
+          expiresAt = Math.min(expiresAt, pageExpiresAt);
+          previewEpoch = Math.min(previewEpoch, epoch);
           const rows = new Map<string, Array<ProviderChangeRequest>>();
           for (const item of page.items) {
             const key = item.repository.trim().toLowerCase();
@@ -2006,9 +2078,9 @@ export const make = Effect.gen(function* () {
     const entries = batches
       .flatMap((batch) => batch.entries)
       .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-    // Hover cards on listed rows read from here. A pinned account or a mid-read refresh is another
-    // scope; half the cache stays free for previews read directly.
-    if ((yield* routingCredential) === null && epochCounter === epochAtStart) {
+    // Pages read before a refresh cannot refill the new preview scope; pinned accounts stay separate.
+    // Half the cache stays free for previews read directly.
+    if ((yield* routingCredential) === null && epochCounter === previewEpoch) {
       const seeds = entries
         .slice(0, DETAIL_CACHE_CAPACITY / 2)
         .map((entry) => [refCacheKey(entry), previewFields(entry)] as const)
@@ -2019,12 +2091,15 @@ export const make = Effect.gen(function* () {
     }
 
     return {
-      viewers: viewers as PullRequestListResult["viewers"],
-      providers,
-      entries,
-      errors: [...unreadable, ...batches.flatMap((batch) => batch.errors)],
-      truncated: batches.some((batch) => batch.truncated),
-      nextCursors,
+      result: {
+        viewers: viewers as PullRequestListResult["viewers"],
+        providers,
+        entries,
+        errors: [...unreadable, ...batches.flatMap((batch) => batch.errors)],
+        truncated: batches.some((batch) => batch.truncated),
+        nextCursors,
+      },
+      expiresAt,
     };
   });
 
@@ -3661,43 +3736,59 @@ export const make = Effect.gen(function* () {
     },
     {
       capacity: LIST_CACHE_CAPACITY,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? LIST_CACHE_TTL : Duration.zero),
+      timeToLive: (exit) =>
+        Exit.isSuccess(exit) && exit.value.result.errors.length === 0
+          ? Duration.millis(
+              Math.max(
+                0,
+                Math.min(
+                  Duration.toMillis(LIST_CACHE_TTL),
+                  exit.value.expiresAt - clock.currentTimeMillisUnsafe(),
+                ),
+              ),
+            )
+          : Duration.zero,
+      requireServicesAt: "lookup",
     },
   );
-  const list: PullRequestService["Service"]["list"] = (input, workspaceRoot) => {
-    const key = JSON.stringify([
-      listingsEpoch,
-      input.state,
-      input.involvement ?? null,
-      input.filters === undefined
-        ? null
-        : [
-            input.filters.draft ?? null,
-            input.filters.review ?? null,
-            input.filters.checks ?? null,
-            input.filters.author ?? null,
-            input.filters.labels ?? null,
-            input.filters.excludedLabels ?? null,
-          ],
-      input.projectId ?? null,
-      input.projectIds === undefined ? null : [...input.projectIds].sort(),
-      input.host ?? null,
-      input.limit ?? null,
-      // Hosts' search answers canonically equivalent text differently (GitHub: "café" vs NFD).
-      input.query?.normalize("NFC") ?? null,
-      input.cursors === undefined
-        ? null
-        : Object.entries(input.cursors).toSorted(([left], [right]) => left.localeCompare(right)),
-      workspaceRoot ?? null,
-    ]);
-    // A replacement reader can join a lookup still finishing its previous reader's cancellation.
-    return Cache.get(listCache, key).pipe(
-      Effect.catchCauseIf(
-        (cause) => Cause.hasInterruptsOnly(cause),
-        (_cause) => Cache.get(listCache, key),
-      ),
-    );
-  };
+  const list: PullRequestService["Service"]["list"] = Effect.fnUntraced(
+    function* (input, workspaceRoot) {
+      const credential = yield* routingCredential;
+      const key = yield* encodeListCacheKey([
+        listingsEpoch,
+        input.state,
+        input.involvement ?? null,
+        input.filters === undefined
+          ? null
+          : [
+              input.filters.draft ?? null,
+              input.filters.review ?? null,
+              input.filters.checks ?? null,
+              input.filters.author ?? null,
+              input.filters.labels ?? null,
+              input.filters.excludedLabels ?? null,
+            ],
+        input.projectId ?? null,
+        input.projectIds === undefined ? null : [...input.projectIds].sort(),
+        input.host ?? null,
+        input.limit ?? null,
+        input.query?.normalize("NFC") ?? null,
+        input.cursors === undefined
+          ? null
+          : Object.entries(input.cursors).toSorted(([left], [right]) => left.localeCompare(right)),
+        workspaceRoot ?? null,
+        credential?.credentialFingerprint ?? null,
+      ]).pipe(Effect.orDie);
+      // A replacement reader can join a lookup still finishing its previous reader's cancellation.
+      return yield* Cache.get(listCache, key).pipe(
+        Effect.catchCauseIf(
+          (cause) => Cause.hasInterruptsOnly(cause),
+          (_cause) => Cache.get(listCache, key),
+        ),
+        Effect.map(({ result }) => result),
+      );
+    },
+  );
 
   const checksCache = yield* Cache.makeWith(
     (key: string) => {
