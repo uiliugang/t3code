@@ -461,9 +461,7 @@ const make = Effect.fn("makeHostResources")(function* () {
         : null;
     const cpuSome = psiAverage(cpuPsi, "some", "avg60");
     const loadPerCpu =
-      cpuSome === null && platform !== "win32"
-        ? NodeOS.loadavg()[0]! / Math.max(1, NodeOS.availableParallelism())
-        : null;
+      cpuSome === null ? NodeOS.loadavg()[0]! / Math.max(1, NodeOS.availableParallelism()) : null;
     const previous = yield* Ref.get(levels);
     // Host PSI also counts tasks a cgroup outside T3 holds back at its own cpu.max, so a level it
     // would raise is checked against the CPUs and the quotas the server itself has.

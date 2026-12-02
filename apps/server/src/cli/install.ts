@@ -178,9 +178,7 @@ const reportInstalled = Effect.fn("cli.install.report")(function* (
 ) {
   yield* Console.log(`Installed t3 ${packageJson.version} at ${installed.link}.`);
   if (installed.shadowedBy !== undefined) {
-    const platform = yield* HostProcess.Platform;
-    // Command Prompt and PowerShell share no quoted form, so Windows keeps the bare path.
-    const launcher = platform === "win32" ? installed.link : hostShellWord(installed.link);
+    const launcher = hostShellWord(installed.link);
     return yield* Console.log(
       `Another t3 at ${installed.shadowedBy} runs first, so run ${launcher} to use this one.`,
     );

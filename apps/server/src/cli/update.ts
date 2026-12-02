@@ -651,8 +651,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   if (Option.isSome(repointed)) {
     yield* Console.log("  Run t3 to get started.\n");
   } else {
-    // Command Prompt and PowerShell share no quoted form, so Windows keeps the bare path.
-    const entry = platform === "win32" ? runtime.entryPath : hostShellWord(runtime.entryPath);
+    const entry = hostShellWord(runtime.entryPath);
     yield* Console.log(`  Run ${entry}\n`);
   }
   if (servicePlan?.handedOff === true) {

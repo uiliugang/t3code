@@ -346,9 +346,8 @@ const make = Effect.gen(function* () {
   // Looks up the command readTailscaleExitNode runs, so a machine without Tailscale does not
   // log a failed spawn on every unreachable check.
   const hasTailscaleCli = Effect.promise(async () => {
-    const command = hostPlatform === "win32" ? "tailscale.exe" : "tailscale";
     try {
-      return (await resolveExecutable(command, hostPlatform, hostEnv)) !== undefined;
+      return (await resolveExecutable("tailscale", hostPlatform, hostEnv)) !== undefined;
     } catch {
       return false;
     }
