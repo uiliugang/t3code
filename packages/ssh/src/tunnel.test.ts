@@ -1712,6 +1712,63 @@ test ! -e "$PARTIAL"
     }),
   );
 
+  it("classifies only clear transport failures as an unreachable host", () => {
+    const failure = (input: {
+      readonly exitCode: number | null;
+      readonly stderr: string;
+      readonly stdout?: string;
+      readonly message: string;
+    }) =>
+      new SshCommandError({
+        command: ["ssh", "devbox"],
+        exitCode: input.exitCode,
+        ...(input.stdout === undefined ? {} : { stdout: input.stdout }),
+        stderr: input.stderr,
+        message: input.message,
+      });
+
+    // OpenSSH transport failures.
+    assert.isTrue(
+      SshTunnel.isSshHostUnreachableError(
+        failure({
+          exitCode: 255,
+          stderr: "ssh: connect to host devbox port 22: Connection refused",
+          message: "SSH command failed",
+        }),
+      ),
+    );
+    // A silent local timeout can mean the transport never came up.
+    assert.isTrue(
+      SshTunnel.isSshHostUnreachableError(
+        failure({
+          exitCode: null,
+          stderr: "",
+          message: "SSH command timed out after 90000ms.",
+        }),
+      ),
+    );
+    // A remote command that already answered (install progress) proves the host is reachable.
+    assert.isFalse(
+      SshTunnel.isSshHostUnreachableError(
+        failure({
+          exitCode: null,
+          stderr: "T3_INSTALL_PROGRESS:installing\n",
+          message: "SSH command timed out after 960000ms.",
+        }),
+      ),
+    );
+    // A remote command's own exit code is not a transport failure.
+    assert.isFalse(
+      SshTunnel.isSshHostUnreachableError(
+        failure({
+          exitCode: 7,
+          stderr: "curl: (7) Failed to connect to example.test port 443: Connection refused",
+          message: "SSH command failed (exit 7).",
+        }),
+      ),
+    );
+  });
+
   it.effect.each([
     {
       name: "a refused connection",

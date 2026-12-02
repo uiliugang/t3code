@@ -145,6 +145,8 @@ export const PERIODIC_SWEEP_INTERVAL = Duration.minutes(30);
 // capped, so a slow background sweep cannot run back to back at full load.
 const AUTOMATIC_SWEEP_COOLDOWN_TRIGGER_MS = 5_000;
 const AUTOMATIC_SWEEP_MAX_COOLDOWN_MS = 60_000;
+/** Millisecond delay for a non-negative monotonic-clock difference (well inside Number's range). */
+const nanosToMillis = (nanos: bigint): number => Number(nanos) / 1_000_000;
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const REPORT_ENTRY_LIMIT = 200;
@@ -3374,7 +3376,8 @@ const make = Effect.gen(function* () {
 
   const automaticSweepQueued = yield* Ref.make(false);
   // A slow automatic sweep defers the next one, so background sweeps never run back to back.
-  let nextAutomaticSweepAllowedAt = 0;
+  // Monotonic time keeps the deadline independent of wall-clock steps in either direction.
+  let nextAutomaticSweepAllowedAtNanos = 0n;
   type SweepRequest = {
     completion?: Deferred.Deferred<StorageCleanupReport, ServerSettingsError>;
     merge?: MergedBase;
@@ -3392,11 +3395,11 @@ const make = Effect.gen(function* () {
         );
       }
       return Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        if (now < nextAutomaticSweepAllowedAt) {
+        const now = yield* Clock.monotonicTimeNanos;
+        if (now < nextAutomaticSweepAllowedAtNanos) {
           // The cooldown moved past this item after it was queued. Wait outside the queue:
           // sleeping here would hold the worker and block a manual sweep behind it.
-          yield* scheduleAutomaticSweep(nextAutomaticSweepAllowedAt - now);
+          yield* scheduleAutomaticSweep(nanosToMillis(nextAutomaticSweepAllowedAtNanos - now));
           return;
         }
         // Queued stays set through the cooldown, so triggers arriving meanwhile coalesce.
@@ -3405,10 +3408,12 @@ const make = Effect.gen(function* () {
         // otherwise produce a nonsense duration and cooldown.
         const startedAt = yield* Clock.monotonicTimeNanos;
         const exit = yield* sweep("automatic").pipe(Effect.exit);
-        const elapsedMs = Number((yield* Clock.monotonicTimeNanos) - startedAt) / 1_000_000;
+        const finishedAt = yield* Clock.monotonicTimeNanos;
+        const elapsedMs = nanosToMillis(finishedAt - startedAt);
         if (elapsedMs >= AUTOMATIC_SWEEP_COOLDOWN_TRIGGER_MS)
-          nextAutomaticSweepAllowedAt =
-            (yield* Clock.currentTimeMillis) + Math.min(AUTOMATIC_SWEEP_MAX_COOLDOWN_MS, elapsedMs);
+          nextAutomaticSweepAllowedAtNanos =
+            finishedAt +
+            BigInt(Math.round(Math.min(AUTOMATIC_SWEEP_MAX_COOLDOWN_MS, elapsedMs) * 1_000_000));
         yield* exit.pipe(
           Effect.asVoid,
           Effect.catchCause((cause) => Effect.logWarning("storage cleanup failed", { cause })),
@@ -3433,12 +3438,12 @@ const make = Effect.gen(function* () {
       queued
         ? Effect.void
         : Effect.gen(function* () {
-            const now = yield* Clock.currentTimeMillis;
-            if (now >= nextAutomaticSweepAllowedAt) {
+            const now = yield* Clock.monotonicTimeNanos;
+            if (now >= nextAutomaticSweepAllowedAtNanos) {
               yield* worker.enqueue({});
               return;
             }
-            yield* scheduleAutomaticSweep(nextAutomaticSweepAllowedAt - now);
+            yield* scheduleAutomaticSweep(nanosToMillis(nextAutomaticSweepAllowedAtNanos - now));
           }),
     ),
   );

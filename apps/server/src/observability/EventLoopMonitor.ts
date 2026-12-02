@@ -5,6 +5,7 @@ import * as NodePerfHooks from "node:perf_hooks";
 import type { ServerEventLoopStall } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { RotatingFileSink, RotatingFileSinkError } from "@t3tools/shared/logging";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -83,6 +84,8 @@ export interface EventLoopReadings {
   readonly heapUsedBytes: number;
   /** Wall time the readings cover. */
   readonly elapsedMs: number;
+  /** Wall-clock time the readings cover; exceeds `elapsedMs` across a system sleep. */
+  readonly wallElapsedMs: number;
   /** One-minute load average, undefined on Windows. */
   readonly loadAverage: number | undefined;
   readonly cpuCount: number;
@@ -104,11 +107,13 @@ const makeNodeSampler = Effect.gen(function* () {
   let elu = NodePerfHooks.performance.eventLoopUtilization();
   let usage = process.resourceUsage();
   let sampledAt = NodePerfHooks.performance.now();
+  let wallSampledAt = yield* Clock.currentTimeMillis;
 
-  return Effect.sync(() => {
+  return Effect.gen(function* () {
     const nextElu = NodePerfHooks.performance.eventLoopUtilization();
     const nextUsage = process.resourceUsage();
     const nextSampledAt = NodePerfHooks.performance.now();
+    const nextWallSampledAt = yield* Clock.currentTimeMillis;
     const memory = process.memoryUsage();
     const loop = NodePerfHooks.performance.eventLoopUtilization(nextElu, elu);
     const readings: EventLoopReadings = {
@@ -126,6 +131,8 @@ const makeNodeSampler = Effect.gen(function* () {
       rssBytes: memory.rss,
       heapUsedBytes: memory.heapUsed,
       elapsedMs: nextSampledAt - sampledAt,
+      // The monotonic clock stops while the machine sleeps; the wall clock does not.
+      wallElapsedMs: nextWallSampledAt - wallSampledAt,
       // Windows has no load average and reports 0, which a running process never sees elsewhere.
       loadAverage: NodeOS.loadavg()[0] || undefined,
       cpuCount: NodeOS.availableParallelism(),
@@ -135,6 +142,7 @@ const makeNodeSampler = Effect.gen(function* () {
     elu = nextElu;
     usage = nextUsage;
     sampledAt = nextSampledAt;
+    wallSampledAt = nextWallSampledAt;
     return readings;
   });
 });
@@ -146,6 +154,10 @@ const makeNodeSampler = Effect.gen(function* () {
  */
 export const isSuspectedSystemSleep = (readings: EventLoopReadings, delayMs: number): boolean => {
   if (delayMs < SUSPECTED_SYSTEM_SLEEP_MIN_DELAY_MS) return false;
+  // Only a wall clock that advanced much further than the monotonic clock proves the process was
+  // suspended. A synchronous block advances both together, so it must still be reported.
+  const suspendedMs = readings.wallElapsedMs - readings.elapsedMs;
+  if (suspendedMs < Math.max(2_000, delayMs / 2)) return false;
   const cpuMs = (readings.usage.userCPUTime + readings.usage.systemCPUTime) / 1000;
   // Only macOS sleep and App Nap are recovered here, and only there does `majorPageFault`
   // distinguish suspension from a real low-CPU stall. Elsewhere report the stall instead of

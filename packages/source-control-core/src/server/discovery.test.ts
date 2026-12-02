@@ -8,7 +8,9 @@ import { TestClock } from "effect/testing";
 import { ChildProcessSpawner } from "effect/process";
 
 import { parseGitRemoteHost, unknownRemoteProvider } from "../shared/definition.ts";
+import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import {
+  probeSourceControlProvider,
   providerAuth,
   refineUnknownRemoteProvider,
   type SourceControlCliDiscoverySpec,
@@ -79,28 +81,20 @@ const refine = (
   }).pipe(Effect.provideService(HostProcess.Environment, { PATH: path }));
 
 describe("refineUnknownRemoteProvider", () => {
-  it.effect("skips every CLI probe for a loopback remote", () =>
+  it.effect("probes a loopback remote so a locally forwarded GitLab is identified", () =>
     Effect.gen(function* () {
-      const scenarios = [
-        ["127.0.0.1:49941", undefined],
-        ["localhost:3000", undefined],
-        ["self-hosted.example.test", "[::1]:8080"],
-        ["self-hosted.example.test", "[::1]"],
-        ["self-hosted.example.test", "::1"],
-        ["self-hosted.example.test", "user@localhost:3000"],
-      ] as const;
-      for (const [host, requestedHost] of scenarios) {
-        let calls = 0;
-        const process: ProcessService = {
-          run: () => {
-            calls += 1;
-            return Effect.succeed(processOutput());
-          },
-        };
-        const verdict = yield* refine(process, contextFor(host, requestedHost));
-        assert.deepEqual(verdict, { provider: null, settled: true }, `${host} is local`);
-        assert.equal(calls, 0, `${host} spawns no host CLI`);
-      }
+      // `localhost:8080` may front a self-hosted service through a port forward, and the CLI's
+      // host-specific auth status is what identifies it.
+      let calls = 0;
+      const process: ProcessService = {
+        run: () => {
+          calls += 1;
+          return Effect.succeed(processOutput());
+        },
+      };
+      const verdict = yield* refine(process, contextFor("localhost:8080"));
+      assert.deepEqual(verdict, { provider: null, settled: true });
+      assert.equal(calls, 1, "a loopback host still asks the CLI");
     }),
   );
 
@@ -179,6 +173,44 @@ describe("refineUnknownRemoteProvider", () => {
       const second = yield* refine(process, context);
       assert.deepEqual(second, { provider: null, settled: false });
       assert.equal(calls, 2, "only a missing executable is cached");
+    });
+  });
+
+  it.effect("clears a cached missing CLI when an explicit probe finds it", () => {
+    let installed = false;
+    let refineCalls = 0;
+    const process: ProcessService = {
+      run: ({ operation, command }) => {
+        if (operation === "source-control.discovery.refine-unknown-remote") {
+          refineCalls += 1;
+          return installed
+            ? Effect.succeed(processOutput("glab 1.0"))
+            : Effect.fail(missingExecutableError(command));
+        }
+        return Effect.succeed(processOutput("glab 1.0"));
+      },
+    };
+    return Effect.gen(function* () {
+      const context = contextFor("self-hosted.example.test");
+      // Identification records the CLI as missing.
+      assert.deepEqual(yield* refine(process, context), { provider: null, settled: true });
+      assert.equal(refineCalls, 1);
+
+      // The user installs glab; the settings probe resolves and runs it successfully.
+      installed = true;
+      const probe = yield* probeSourceControlProvider({
+        spec: discoverySpec,
+        process,
+        cwd: "/repo",
+      }).pipe(
+        Effect.provideService(SpawnExecutableResolution, () => Promise.resolve("/usr/bin/glab")),
+        Effect.provideService(HostProcess.Environment, { PATH: "/usr/bin" }),
+      );
+      assert.equal(probe.status, "available");
+
+      // Identification probes again instead of serving the stale five-minute miss.
+      assert.deepEqual(yield* refine(process, context), { provider: null, settled: true });
+      assert.equal(refineCalls, 2);
     });
   });
 });

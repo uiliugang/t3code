@@ -9,7 +9,6 @@ import {
   type SourceControlProviderKind,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import type * as Cause from "effect/Cause";
@@ -327,6 +326,14 @@ export function probeSourceControlProvider(input: {
   // version command (`az --version` takes seconds) would otherwise hold the whole answer. A `gt`
   // on PATH may be Graphite, so its auth waits until the version probe says which CLI it is.
   return isExecutableOnPath(spec.executable).pipe(
+    Effect.tap((found) =>
+      found
+        ? Effect.gen(function* () {
+            const environment = yield* HostProcess.Environment;
+            forgetMissingExecutable(input.process, spec.executable, environment);
+          })
+        : Effect.void,
+    ),
     Effect.flatMap((found): Effect.Effect<SourceControlProviderDiscoveryItem> => {
       if (!found) {
         return Effect.succeed(
@@ -447,31 +454,16 @@ function missingExecutableCacheKey(executable: string, environment: NodeJS.Proce
   return `${executable}\0${environment.PATH ?? ""}`;
 }
 
-/** The host of a `host`, `host:port`, or `[ipv6]:port` value, without credentials. */
-function hostnameFromHostLike(value: string): string {
-  const trimmed = value.trim();
-  if (trimmed.length === 0) return "";
-  const at = trimmed.lastIndexOf("@");
-  const withoutUser = at === -1 ? trimmed : trimmed.slice(at + 1);
-  if (withoutUser.startsWith("[")) {
-    const end = withoutUser.indexOf("]");
-    return end === -1 ? withoutUser.slice(1) : withoutUser.slice(1, end);
-  }
-  // One colon separates a port; a bare IPv6 address has more and no port.
-  const firstColon = withoutUser.indexOf(":");
-  return firstColon !== -1 && firstColon === withoutUser.lastIndexOf(":")
-    ? withoutUser.slice(0, firstColon)
-    : withoutUser;
-}
-
-function isLoopbackRemoteContext(
-  context: SourceControlProvider.SourceControlProviderContext,
-): boolean {
-  const requestedHost = context.requestedHost?.trim();
-  const host = hostnameFromHostLike(
-    requestedHost !== undefined && requestedHost.length > 0 ? requestedHost : context.provider.name,
-  );
-  return isLocalLoopbackHost(host);
+/**
+ * An explicit probe that found the CLI proves the cached miss is stale, so a later repository
+ * identification in the same PATH must probe instead of serving the miss for five more minutes.
+ */
+function forgetMissingExecutable(
+  process: SourceControlHost.SourceControlHost["Service"]["process"],
+  executable: string,
+  environment: NodeJS.ProcessEnv,
+): void {
+  missingExecutableCache.get(process)?.delete(missingExecutableCacheKey(executable, environment));
 }
 
 function refineWithSpec(input: {
@@ -532,11 +524,9 @@ export const refineUnknownRemoteProvider = Effect.fn("refineUnknownRemoteProvide
     readonly cwd: string;
     readonly context: SourceControlProvider.SourceControlProviderContext;
   }): Effect.fn.Return<UnknownRemoteVerdict> {
-    // A scratch test remote on this machine belongs to no hosting service; asking every host CLI
-    // about it spawns processes that can only time out, and the answer never changes.
-    if (isLoopbackRemoteContext(input.context)) {
-      return { provider: null, settled: true };
-    }
+    // A loopback remote can still be a real self-hosted GitLab reached through a local port or a
+    // forward, and `glab auth status --hostname localhost:8080` identifies it. The missing-CLI
+    // negative cache keeps a scratch test remote from spawning CLIs more than once per PATH change.
     const results = yield* Effect.forEach(input.specs, (spec) =>
       refineWithSpec({ ...input, spec }).pipe(Effect.result),
     );

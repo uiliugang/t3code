@@ -70,6 +70,27 @@ it.effect("coalesces concurrent availability probes and caches a positive answer
   }),
 );
 
+it.effect("lets a later read probe again after the first caller is cancelled", () =>
+  Effect.gen(function* () {
+    const available = Promise.withResolvers<boolean>();
+    safeStorage.isAsyncEncryptionAvailable
+      .mockReset()
+      .mockReturnValueOnce(available.promise)
+      .mockResolvedValueOnce(true);
+    const storage = yield* ElectronSafeStorage.make.pipe(
+      Effect.provideService(HostProcess.Platform, "darwin"),
+    );
+    const first = yield* storage.isEncryptionAvailable.pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    assert.equal(safeStorage.isAsyncEncryptionAvailable.mock.calls.length, 1);
+    yield* Fiber.interrupt(first);
+    // The cancelled owner must have released the shared probe, so this read runs its own.
+    assert.isTrue(yield* storage.isEncryptionAvailable);
+    assert.equal(safeStorage.isAsyncEncryptionAvailable.mock.calls.length, 2);
+  }),
+);
+
 it.effect.each(["false", "error"] as const)("does not cache an unavailable probe (%s)", (kind) =>
   Effect.gen(function* () {
     safeStorage.isAsyncEncryptionAvailable.mockReset();

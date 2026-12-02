@@ -3866,6 +3866,53 @@ describe("automatic sweep cooldown", () => {
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
+  it.effect("keeps the automatic cooldown after the wall clock steps backwards", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture();
+      fixture.setThreads([]);
+      let slowed = false;
+      fixture.setOnSnapshotRead(
+        Effect.suspend(() => {
+          if (slowed) return Effect.void;
+          slowed = true;
+          return TestClock.setTime(NOW_MS + SLOW_SWEEP_MS);
+        }),
+      );
+      const send = yield* Deferred.make<void>();
+      const delivered = yield* Deferred.make<void>();
+      yield* fixture.activate(
+        Stream.fromEffect(Deferred.await(send)).pipe(
+          Stream.flatMap(() => Stream.make(deletedEvent("rollback"))),
+          Stream.concat(
+            Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+          ),
+        ),
+      );
+      // The startup automatic sweep is slow and arms a five-second monotonic cooldown.
+      yield* fixture.service.reports.pipe(
+        Stream.filter((report) => report !== null),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(1);
+
+      // The wall clock steps an hour backwards after the deadline was set. The delay a later
+      // trigger computes must still come from the monotonic deadline, not an hour of wall time.
+      yield* TestClock.setTime(NOW_MS - 60 * 60_000);
+      yield* Deferred.succeed(send, undefined);
+      yield* Deferred.await(delivered);
+      yield* Effect.yieldNow;
+      expect(fixture.snapshotReads()).toBe(1);
+
+      // Five seconds of monotonic time (and wall time here) release the queued sweep.
+      yield* TestClock.setTime(NOW_MS - 60 * 60_000 + SLOW_SWEEP_MS);
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(2);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
   it.effect("runs a manual sweep immediately during the cooldown", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);

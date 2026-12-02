@@ -560,9 +560,10 @@ it.effect(
   },
 );
 
-it.effect.each(["not-found", "invalid-plan"] as const)(
-  "stops polling a permanently failed MCM plan (%s) until the item version changes or refresh is requested",
-  (reason) => {
+it.effect(
+  "stops polling a locally invalid MCM plan until the item version changes or refresh is requested",
+  () => {
+    const reason = "invalid-plan" as const;
     const test = setup("meituan", 2);
     return Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -591,6 +592,42 @@ it.effect.each(["not-found", "invalid-plan"] as const)(
       test.publish(2);
       yield* sync.refresh(test.item().id);
       expect(test.mcmReads()).toBe(3);
+      expect(test.closed()).toBe(1);
+      expect(test.item().delivery?.syncError).toBeNull();
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect(
+  "retries a remote MCM not-found on the bounded backoff instead of parking the version",
+  () => {
+    const test = setup("meituan", 2);
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const item = test.item();
+      const json = yield* encodeItemJson(item);
+      yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      test.failMcm("not-found");
+
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(1);
+      expect(test.item().delivery?.syncError).toBeTruthy();
+
+      // A remote "not found" may be a transient lookup or a missing dependency, so the same item
+      // version probes again once the one-minute backoff elapses instead of parking forever.
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(1);
+      yield* TestClock.adjust("60 seconds");
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(2);
+
+      // Recovery needs no edit or refresh.
+      test.recoverMcm();
+      test.publish(2);
+      yield* TestClock.adjust("2 minutes");
+      yield* sync.drain();
+      expect(test.mcmReads()).toBeGreaterThanOrEqual(3);
       expect(test.closed()).toBe(1);
       expect(test.item().delivery?.syncError).toBeNull();
     }).pipe(Effect.provide(test.layer), Effect.scoped);

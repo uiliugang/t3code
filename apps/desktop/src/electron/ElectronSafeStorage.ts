@@ -115,18 +115,27 @@ export const make = Effect.gen(function* () {
       if (!owned) {
         return yield* Deferred.await(Option.getOrThrow(current));
       }
-      const exit = yield* Effect.exit(
-        probeEncryptionAvailability.pipe(
-          Effect.tap((available) =>
-            Effect.sync(() => {
-              if (available) encryptionAvailableCached = true;
-            }),
-          ),
-        ),
+      // The caller that claimed the probe may itself be interrupted while it waits on the
+      // Keychain. Always complete the Deferred and clear the shared reference, so every waiter
+      // wakes and the next call can probe again instead of awaiting a probe nobody runs.
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const exit = yield* Effect.exit(
+            restore(
+              probeEncryptionAvailability.pipe(
+                Effect.tap((available) =>
+                  Effect.sync(() => {
+                    if (available) encryptionAvailableCached = true;
+                  }),
+                ),
+              ),
+            ),
+          );
+          yield* Ref.set(probeInFlight, Option.none());
+          yield* Deferred.done(deferred, exit);
+          return yield* exit;
+        }),
       );
-      yield* Ref.set(probeInFlight, Option.none());
-      yield* Deferred.done(deferred, exit);
-      return yield* exit;
     }),
     encryptString: Effect.fn("ElectronSafeStorage.encryptString")(function (value) {
       if (!useAsync)

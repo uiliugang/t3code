@@ -85,12 +85,20 @@ const SSH_HOST_UNREACHABLE_PATTERNS: ReadonlyArray<string> = [
 ];
 
 /** A failed ssh run that means the host cannot be reached, rather than that the user was rejected. */
-function isSshHostUnreachableError(error: unknown): error is SshCommandError {
+export function isSshHostUnreachableError(error: unknown): error is SshCommandError {
   if (!isSshCommandError(error) || SshAuth.isSshAuthFailure(error)) return false;
   // OpenSSH exits 255 (or reports null on a local timeout) when the transport fails. A remote
   // command that exits with its own code can still print network-like text (for example
   // `curl: (7) ... Connection refused`), and that proves the host was reachable.
   if (error.exitCode !== 255 && error.exitCode !== null) return false;
+  // A local timeout after the remote already answered means the connection was up and the remote
+  // command (an install or launch) merely ran long. Only a silent local timeout could mean the
+  // transport never came up.
+  if (
+    error.exitCode === null &&
+    ((error.stdout ?? "").trim().length > 0 || error.stderr.trim().length > 0)
+  )
+    return false;
   const text = `${error.message}\n${error.stderr}`.toLowerCase();
   return SSH_HOST_UNREACHABLE_PATTERNS.some((pattern) => text.includes(pattern));
 }

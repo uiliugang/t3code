@@ -19,6 +19,7 @@ const stalled: EventLoopMonitor.EventLoopReadings = {
   rssBytes: 1536 * 1024 * 1024,
   heapUsedBytes: 512 * 1024 * 1024,
   elapsedMs: 30_000,
+  wallElapsedMs: 30_000,
   loadAverage: 219.43,
   cpuCount: 18,
   platform: "darwin",
@@ -41,6 +42,8 @@ describe("EventLoopMonitor", () => {
       ...stalled,
       delayMaxNs: ms(120_000),
       activeMs: 120_000,
+      // The wall clock advanced two minutes while the monotonic clock advanced only the sample.
+      wallElapsedMs: 150_000,
       usage: {
         ...stalled.usage,
         userCPUTime: 84_000,
@@ -56,6 +59,7 @@ describe("EventLoopMonitor", () => {
       ...stalled,
       delayMaxNs: ms(36_000),
       activeMs: 36_000,
+      wallElapsedMs: 60_000,
       usage: {
         ...stalled.usage,
         userCPUTime: 429_000,
@@ -83,6 +87,26 @@ describe("EventLoopMonitor", () => {
     };
     assert.isFalse(EventLoopMonitor.isSuspectedSystemSleep(blocking, 8_000));
     assert.strictEqual(EventLoopMonitor.stallMs(blocking), 8_000);
+  });
+
+  it("reports a real 32-second macOS block instead of discarding it as sleep", () => {
+    // A synchronous wait blocks the loop with almost no CPU and no page faults, but the wall and
+    // monotonic clocks advance together, so it is not a sleep and must be logged.
+    const syncBlock: EventLoopMonitor.EventLoopReadings = {
+      ...stalled,
+      delayMaxNs: ms(33_403),
+      activeMs: 32_505,
+      elapsedMs: 33_403,
+      wallElapsedMs: 33_403,
+      usage: {
+        ...stalled.usage,
+        userCPUTime: 1_917,
+        systemCPUTime: 0,
+        majorPageFault: 0,
+      },
+    };
+    assert.isFalse(EventLoopMonitor.isSuspectedSystemSleep(syncBlock, 32_403));
+    assert.strictEqual(EventLoopMonitor.stallMs(syncBlock), 32_403);
   });
 
   it("reports a low-CPU long stall on platforms without macOS sleep detection", () => {

@@ -42,11 +42,10 @@ const sameDelivery = Schema.toEquivalence(WorkItemDelivery);
 const isIssueError = Schema.is(RequirementIssueError);
 const isMcmError = Schema.is(Mcm.McmReleaseError);
 
-// Only a new item version can fix the plan id, so failures naming the stored plan stop polling.
-// A disabled integration is only a setting the user can re-enable without an edit, so it keeps the
-// normal backoff and resumes automatically once the integration is back on.
+// Only a locally invalid plan id is unfixable at this version. A remote "not found" may be a
+// missing dependency, so it keeps the bounded backoff, as does a disabled integration.
 const isNonRetryableForVersion = (cause: unknown): boolean =>
-  isMcmError(cause) && (cause.reason === "not-found" || cause.reason === "invalid-plan");
+  isMcmError(cause) && cause.reason === "invalid-plan";
 
 const syncErrorMessage = (error: unknown): string => {
   if (isIssueError(error)) {
