@@ -214,12 +214,14 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
         Effect.sync(() => threadWriteOrder.beginSave(environmentId, threadId)),
         (claimWrite) =>
           Effect.gen(function* () {
+            yield* waitUntilScrollIdle;
             const payload = yield* encodeStoredThreadSnapshot({
               environmentId,
               threadId,
               snapshot,
             }).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
             if (!claimWrite()) return;
+            yield* waitUntilScrollIdle;
             // An older copy of a thread now too large to keep would paint stale on reopen.
             yield* Option.match(payload, {
               onNone: () => database.removeCache(environmentId, "thread", threadId),

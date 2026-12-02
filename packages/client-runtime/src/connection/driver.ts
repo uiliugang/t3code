@@ -321,7 +321,7 @@ export const make = Effect.gen(function* () {
       ...(mediaOrigins ? { mediaOrigins } : {}),
       noiseHttpClient: makeNoiseHttpClient(session.client),
     };
-    yield* reportProgress({ stage: "synchronizing", prepared: connected });
+    yield* reportProgress({ stage: "synchronizing", prepared: connected, session });
     yield* session.ready;
     return { prepared: connected, session } satisfies RouteConnection;
   });

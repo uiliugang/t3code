@@ -80,7 +80,7 @@ function ArchivedThreadsHeader(props: {
               title: t("Environment"),
               items: [
                 {
-                  id: "environment:all",
+                  id: "all-environments",
                   title: t("All environments"),
                   selected: props.selectedEnvironmentId === null,
                   onPress: () => props.onEnvironmentChange(null),
