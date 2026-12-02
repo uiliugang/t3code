@@ -31,7 +31,7 @@ export const en = {
     sourceLink: "Steal our code (legally)",
     alsoOnPhone: "Also on your phone:",
     screenshotAlt: "T3 Code running Claude, Codex, Muse, and Gemini subagents in one thread",
-    endorsementsTitle: "Tolerated by over {users} devs",
+    endorsementsTitle: "What developers say",
     endorsementsSub: "Some of them even tweeted about it.",
     endorsementsLabel: "Developer endorsements",
     readPost: "Read {handle}'s post on X",
