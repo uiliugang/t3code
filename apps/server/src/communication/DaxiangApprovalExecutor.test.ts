@@ -83,8 +83,8 @@ const planUrl = "https://mcm.mws.sankuai.com/#/mine/plan/detail/456";
 const eventUrl = "https://mcm.mws.sankuai.com/#/process-center/detail/789/info";
 
 it.effect.each([
-  { scenario: "refresh", refreshCode: 0, expected: "approved", attempts: 2 },
-  { scenario: "login fallback", refreshCode: 1, loginCode: 0, expected: "approved", attempts: 2 },
+  { scenario: "refresh", refreshCode: 0, expected: "approved", attempts: 3 },
+  { scenario: "login fallback", refreshCode: 1, loginCode: 0, expected: "approved", attempts: 3 },
   { scenario: "refresh denied", refreshCode: 42, expected: "failed", attempts: 1 },
   {
     scenario: "refresh timeout",
@@ -193,6 +193,91 @@ it.effect("does not replay MCM approval writes after an authentication failure",
     );
     assert.strictEqual(calls.filter((call) => call.startsWith("mcm plan approve")).length, 1);
     assert.isFalse(calls.some((call) => /mcm (refresh|login)/u.test(call)));
+  }),
+);
+
+it.effect.each([
+  { scenario: "plan detail login", url: planUrl, recoverAt: "plan detail", loginViewer: "other01" },
+  { scenario: "event list login", url: eventUrl, recoverAt: "event list", loginViewer: "other01" },
+  { scenario: "event detail login", url: eventUrl, recoverAt: "event get", loginViewer: "other01" },
+  {
+    scenario: "identity lookup failure",
+    url: planUrl,
+    recoverAt: "user my",
+    loginViewer: "liugang59",
+    failureCode: 42,
+  },
+  {
+    scenario: "identity lookup login",
+    url: planUrl,
+    recoverAt: "user my",
+    loginViewer: "other01",
+  },
+  {
+    scenario: "same account login",
+    url: planUrl,
+    recoverAt: "plan detail",
+    loginViewer: "LIUGANG59",
+  },
+])("revalidates the MCM approval account after $scenario", (input) =>
+  Effect.gen(function* () {
+    const calls: string[] = [];
+    const approvingViewers: string[] = [];
+    let viewer = "liugang59";
+    let recoveryAttempted = false;
+    let viewerReads = 0;
+    const layer = testLayer(calls, (_command, args) => {
+      const operation = args.slice(0, 2).join(" ");
+      if (operation === "user my") viewerReads += 1;
+      if (
+        !recoveryAttempted &&
+        operation === input.recoverAt &&
+        (operation !== "user my" || viewerReads === 2)
+      ) {
+        recoveryAttempted = true;
+        return { code: input.failureCode ?? 1, stderr: "认证失败 (403)" };
+      }
+      if (args[0] === "refresh") return { code: 1 };
+      if (args[0] === "login") {
+        viewer = input.loginViewer;
+        return "{}";
+      }
+      if (operation === "user my") return JSON.stringify({ mis: viewer });
+      if (operation === "plan detail")
+        return JSON.stringify({
+          status: 1,
+          approveLevel: 1,
+          planApproves: ["liugang59", "other01"].map((mis) => ({
+            level: 1,
+            status: 0,
+            user: { mis },
+          })),
+        });
+      if (operation === "event list") return JSON.stringify({ items: [{ id: 789 }] });
+      if (operation === "event get")
+        return JSON.stringify({ changeDetail: { status: "AUDITING" } });
+      if (operation === "plan approve" || operation === "event accept")
+        approvingViewers.push(viewer.toLowerCase());
+      return "{}";
+    });
+    const service = yield* Executor.DaxiangApprovalExecutor.pipe(Effect.provide(layer));
+    const sameAccount = input.scenario === "same account login";
+    const first = yield* service.execute(target(input.url), behavior);
+    assert.strictEqual(
+      first.outcome,
+      sameAccount ? "approved" : "failed",
+      first.detail ?? undefined,
+    );
+    assert.deepStrictEqual(approvingViewers, sameAccount ? ["liugang59"] : []);
+    assert.isTrue(recoveryAttempted);
+    viewer = "liugang59";
+    const second = yield* service.execute(target(input.url), behavior);
+    assert.strictEqual(
+      second.outcome,
+      sameAccount ? "skipped" : "approved",
+      second.detail ?? undefined,
+    );
+    assert.deepStrictEqual(approvingViewers, ["liugang59"]);
   }),
 );
 

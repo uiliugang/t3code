@@ -237,6 +237,18 @@ const make = Effect.gen(function* () {
     return (yield* decodeJson(McmUser, output)).mis;
   });
 
+  const verifyMcmViewer = Effect.fn("DaxiangApprovalExecutor.verifyMcmViewer")(function* (
+    expectedViewer: string,
+  ) {
+    if ((yield* mcmViewer()).toLowerCase() !== expectedViewer.toLowerCase()) {
+      return yield* new DaxiangApprovalError({
+        reason: "process_failed",
+        detail:
+          "The MCM account changed during approval. Verify the current account before retrying.",
+      });
+    }
+  });
+
   const getMcmCreatedAt = Effect.fn("DaxiangApprovalExecutor.getMcmCreatedAt")(function* (
     target: ParsedApprovalTarget,
   ) {
@@ -457,6 +469,7 @@ const make = Effect.gen(function* () {
         detail: `The current MCM approval level ${plan.approveLevel} is not assigned to ${viewer}.`,
       };
     }
+    yield* verifyMcmViewer(viewer);
     yield* run(
       "mcm",
       [
@@ -543,6 +556,7 @@ const make = Effect.gen(function* () {
         detail: `The MCM event is ${event.changeDetail.status}, not AUDITING.`,
       };
     }
+    yield* verifyMcmViewer(viewer);
     yield* run(
       "mcm",
       [
