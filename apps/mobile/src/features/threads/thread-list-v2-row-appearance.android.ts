@@ -1,5 +1,5 @@
 import { msg } from "gt-react-native";
-import type { ViewStyle } from "react-native";
+import { StyleSheet, type ViewStyle } from "react-native";
 import { m, type MessageResolver } from "../../i18n/messages";
 import type { MobileThemeVariables } from "../../lib/mobileTheme";
 
@@ -38,6 +38,13 @@ export function getThreadListV2RowAppearance(
   const style: ViewStyle = {
     backgroundColor: selected ? selectedBackgroundColor : backgroundColor,
     borderRadius: THREAD_LIST_V2_SIDEBAR_ROW_STYLE.borderRadius,
+    // Keep the selected row visible when the fill is only a hair lighter than the drawer.
+    ...(selected
+      ? {
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: theme["--color-drawer-border"],
+        }
+      : {}),
   };
   const swipeContainerStyle = THREAD_LIST_V2_SIDEBAR_ROW_CONTAINER_STYLE;
 

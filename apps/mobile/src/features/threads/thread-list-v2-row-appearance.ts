@@ -1,5 +1,5 @@
 import { msg } from "gt-react-native";
-import type { ViewStyle } from "react-native";
+import { StyleSheet, type ViewStyle } from "react-native";
 import { m, type MessageResolver } from "../../i18n/messages";
 import type { MobileThemeVariables } from "../../lib/mobileTheme";
 
@@ -36,6 +36,14 @@ export function getThreadListV2RowAppearance(
     ? {
         backgroundColor: selected ? selectedBackgroundColor : theme["--color-drawer"],
         borderRadius: THREAD_LIST_V2_SIDEBAR_ROW_STYLE.borderRadius,
+        // Light themes pick a selected fill only a hair lighter than the drawer, so web draws an
+        // inset ring around it; the same outline keeps the row visible in the split-view sidebar.
+        ...(selected
+          ? {
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: theme["--color-drawer-border"],
+            }
+          : {}),
       }
     : undefined;
   const swipeContainerStyle: ViewStyle | undefined = sidebarPane
