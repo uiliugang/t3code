@@ -150,8 +150,11 @@ function DelegationProfilesEditor(props: {
   const selectedProvider = entries.find(
     (entry) => entry.instanceId === draft?.modelSelection?.instanceId,
   );
+  // Only queued message delegation needs read-only providers; MCP-only profiles may use any provider.
+  const queuedDelegateEnabled = draft?.capabilities?.queuedDelegate !== false;
   const pickerEntries = entries.filter(
     (entry) =>
+      !queuedDelegateEnabled ||
       entry.snapshot.supportsReadOnly !== false ||
       entry.instanceId === draft?.modelSelection?.instanceId,
   );
@@ -165,7 +168,9 @@ function DelegationProfilesEditor(props: {
     }
   }
   const readOnlySupported =
-    selectedProvider === undefined || selectedProvider.snapshot.supportsReadOnly !== false;
+    selectedProvider === undefined ||
+    !queuedDelegateEnabled ||
+    selectedProvider.snapshot.supportsReadOnly !== false;
   const modelAvailable =
     selectedProvider !== undefined &&
     isProviderInstancePickerReady(selectedProvider) &&
@@ -211,7 +216,7 @@ function DelegationProfilesEditor(props: {
   const effort = describeComposerEffort(traits, "label", "sm", messages);
   const first = entries.find(
     (entry) =>
-      entry.snapshot.supportsReadOnly !== false &&
+      (!queuedDelegateEnabled || entry.snapshot.supportsReadOnly !== false) &&
       isProviderInstancePickerReady(entry) &&
       modelOptions.get(entry.instanceId)?.some((model) => !model.isUnavailable),
   );
@@ -294,14 +299,17 @@ function DelegationProfilesEditor(props: {
                       {profile.description}
                     </p>
                   ) : null}
-                  <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-                    {profile.capabilities?.queuedDelegate !== false ? (
-                      <Badge variant="outline">{gt("Queue")}</Badge>
-                    ) : null}
-                    {profile.capabilities?.mcpDelegate !== false ? (
-                      <Badge variant="outline">{gt("MCP delegate_task")}</Badge>
-                    ) : null}
-                  </div>
+                  {profile.capabilities?.queuedDelegate !== false ||
+                  profile.capabilities?.mcpDelegate !== false ? (
+                    <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+                      {profile.capabilities?.queuedDelegate !== false ? (
+                        <Badge variant="outline">{gt("Queue")}</Badge>
+                      ) : null}
+                      {profile.capabilities?.mcpDelegate !== false ? (
+                        <Badge variant="outline">{gt("MCP delegate_task")}</Badge>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <p className="wrap-anywhere text-sm text-muted-foreground">
                     {[
                       entries.find(
@@ -491,6 +499,7 @@ function DelegationProfilesEditor(props: {
                       footer={<ComposerPickerFooter traits={traits} />}
                       disabled={saving || !permitted}
                       getModelDisabledReason={(instanceId) =>
+                        queuedDelegateEnabled &&
                         entries.find((entry) => entry.instanceId === instanceId)?.snapshot
                           .supportsReadOnly === false
                           ? gt("This provider does not support read-only delegation.")

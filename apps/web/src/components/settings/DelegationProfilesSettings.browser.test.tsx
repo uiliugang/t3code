@@ -447,6 +447,107 @@ it("saves profile routing metadata and independent delegation scopes", async () 
   );
 });
 
+it("saves an MCP-only profile on a provider without read-only support", async () => {
+  setup();
+  const unsupportedProvider: ServerProvider = {
+    instanceId: ProviderInstanceId.make("cursor"),
+    driver: ProviderDriverKind.make("cursor"),
+    displayName: "Cursor",
+    supportsReadOnly: false,
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-11-30T00:00:00.000Z",
+    models: [{ slug: "cursor-model", name: "Cursor model", isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+  };
+  state.providers = [{ ...state.providers[0]!, supportsReadOnly: true }, unsupportedProvider];
+  state.profiles = [
+    {
+      id: "mcp-only",
+      name: "MCP only",
+      capabilities: { queuedDelegate: false },
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("cursor"),
+        model: "cursor-model",
+      },
+    },
+  ];
+  await using screen = await render(<Editor />);
+  await screen.getByRole("button", { name: "Actions for MCP only" }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  const save = page.getByRole("button", { name: "Save changes", exact: true });
+  await expect.element(save).toBeEnabled();
+  await save.click();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  expect(state.update).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "remote",
+    input: {
+      patch: {
+        updateDelegationProfile: {
+          type: "save",
+          profile: {
+            id: "mcp-only",
+            name: "MCP only",
+            capabilities: { queuedDelegate: false },
+            modelSelection: { instanceId: "cursor", model: "cursor-model" },
+          },
+        },
+      },
+    },
+  });
+});
+
+it("alerts on an out-of-range max concurrent threads value", async () => {
+  setup();
+  state.providers = [
+    {
+      ...state.providers[0]!,
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Example Codex",
+    },
+  ];
+  state.settings = {
+    ...DEFAULT_UNIFIED_SETTINGS,
+    nativeSubagentDefaults: {
+      [ProviderInstanceId.make("codex")]: { mode: "override", model: "test-model" },
+    },
+  };
+  await using screen = await render(<Editor />);
+  await userEvent.fill(screen.getByRole("spinbutton", { name: "Max concurrent threads" }), "40");
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("Max concurrent threads must be a whole number between 1 and 32.");
+  await expect
+    .element(screen.getByRole("button", { name: "Save changes", exact: true }))
+    .toBeDisabled();
+});
+
+it("resets local edits without an RPC when the server already stores the default", async () => {
+  setup();
+  state.providers = [
+    {
+      ...state.providers[0]!,
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Example Codex",
+    },
+  ];
+  state.settings = null;
+  await using screen = await render(<Editor />);
+  const maxConcurrent = screen.getByRole("spinbutton", { name: "Max concurrent threads" });
+  await userEvent.fill(maxConcurrent, "4");
+  expect(state.update).not.toHaveBeenCalled();
+  await screen.getByRole("button", { name: "Reset", exact: true }).click();
+  await expect.element(maxConcurrent).toHaveValue(null);
+  expect(state.update).not.toHaveBeenCalled();
+});
+
 it("saves native model and effort from the instance catalog and Codex runtime controls", async () => {
   setup();
   state.providers = [

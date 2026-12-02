@@ -1826,6 +1826,8 @@ describe("OrchestratorMcpService provider resolution", () => {
               .pipe(Effect.flip);
             assert.equal(error.code, "invalid_request");
             assert.include(error.message, "review");
+            // The project disables this profile's provider, so it must not be advertised.
+            assert.notInclude(error.message, "disabled");
           }
           const remote = yield* service
             .delegateTask(scope, {
@@ -1863,8 +1865,121 @@ describe("OrchestratorMcpService provider resolution", () => {
               { id: "serviceTier", value: "default" },
             ],
           });
+          // Naming the profile's own instance and its driver must not count as a provider switch.
+          yield* service.delegateTask(scope, {
+            profile: "review",
+            task: "Inspect",
+            target: {
+              providerInstanceId: codexInstanceId,
+              driverKind: ProviderDriverKind.make("codex"),
+            },
+            clientRequestId: "same-instance-and-driver",
+          });
+          assert.deepEqual((commands.at(-1) as { modelSelection: unknown }).modelSelection, {
+            instanceId: codexInstanceId,
+            model: "gpt-5.4",
+            options: [
+              { id: "reasoningEffort", value: "high" },
+              { id: "serviceTier", value: "default" },
+            ],
+          });
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
       }),
+  );
+
+  it.effect("replays an accepted delegation after its profile is deleted", () =>
+    Effect.gen(function* () {
+      const commands: Array<unknown> = [];
+      const task = {
+        id: taskId,
+        threadId: parentThreadId,
+        origin: "app_owned",
+        childThreadId,
+        providerInstanceId: codexInstanceId,
+        model: "gpt-5.4",
+        status: "running",
+        result: null,
+      };
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: () => Effect.succeed(true),
+          getThreadRecords: (id) =>
+            Effect.succeed(id === parentThreadId ? parentProjection([task]) : childProjection),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return {
+                sequence: 1,
+                storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+              } as never;
+            }),
+          getThreadShell: () => Effect.succeed(null),
+        }),
+        ServerSettings.layerTest({ delegationProfiles: [] }),
+        providerRegistryLayer([
+          providerSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          }),
+        ]),
+        adapterRegistryLayer([codexInstanceId]),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* service.delegateTask(scope, {
+          profile: "review",
+          task: "Inspect",
+          clientRequestId: "retry-after-delete",
+        });
+        assert.lengthOf(commands, 1);
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
+  );
+
+  it.effect("rejects an inactive parent before reporting an unknown profile", () =>
+    Effect.gen(function* () {
+      const inactiveParent = {
+        ...parentProjection([]),
+        runs: [],
+      } as unknown as OrchestrationV2ThreadProjection;
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          hasReceipt: () => Effect.succeed(false),
+          getThreadRecords: (id) =>
+            Effect.succeed(id === parentThreadId ? inactiveParent : childProjection),
+          getThreadShell: () => Effect.succeed(null),
+        }),
+        ServerSettings.layerTest({ delegationProfiles: [] }),
+        providerRegistryLayer([
+          providerSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          }),
+        ]),
+        adapterRegistryLayer([codexInstanceId]),
+        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const error = yield* service
+          .delegateTask(scope, { profile: "missing", task: "Inspect" })
+          .pipe(Effect.flip);
+        assert.equal(error.code, "parent_not_active");
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }),
   );
 
   it.effect.each([

@@ -15960,5 +15960,9 @@ describe("Codex native subagent policy", () => {
     assert.equal(custom["agents.default_subagent_reasoning_effort"], "low");
     assert.equal(custom["agents.enabled"], true);
     assert.isUndefined(params({ mode: "override" })["agents.default_subagent_model"]);
+    assert.equal(
+      params({ mode: "override", model: "  example-model  " })["agents.default_subagent_model"],
+      "example-model",
+    );
   });
 });

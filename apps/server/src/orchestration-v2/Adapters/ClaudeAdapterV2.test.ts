@@ -452,6 +452,26 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     assert.equal(options.env?.CLAUDE_CODE_SUBAGENT_MODEL_FORCE, "1");
   });
 
+  it("trims a native subagent model before applying it", () => {
+    const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: "MainModel" },
+      nativeThreadId: "policy-trim-thread",
+      resume: false,
+      cwd: "/workspace",
+      settings: {
+        ...DEFAULT_CLAUDE_SETTINGS,
+        customModelsOnly: false,
+        customModels: ["MainModel", "ChildModel"],
+      },
+      nativeSubagentPolicy: { mode: "override", model: "  ChildModel  ", forceAll: false },
+      sdkSettings: { env: {} },
+    });
+    assert.isObject(options.settings);
+    if (typeof options.settings === "object" && options.settings !== null) {
+      assert.equal(options.settings.env?.CLAUDE_CODE_SUBAGENT_MODEL, "ChildModel");
+    }
+  });
+
   it("keeps BYOK model IDs opaque and credentials out of flag settings", () => {
     const options = ClaudeAdapterV2.makeClaudeQueryOptions({
       modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: "CaseSensitive" },

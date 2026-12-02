@@ -1792,6 +1792,7 @@ export function codexThreadRuntimeParams(input: {
   const subagentReasoning = policy?.options?.find(
     (option) => option.id === "reasoningEffort",
   )?.value;
+  const subagentModel = policy?.mode === "override" ? policy.model?.trim() : undefined;
   const t3Server =
     mcpSession === undefined
       ? undefined
@@ -1810,9 +1811,9 @@ export function codexThreadRuntimeParams(input: {
       ...(policy?.maxConcurrent === undefined
         ? {}
         : { "agents.max_concurrent_threads_per_session": policy.maxConcurrent }),
-      ...(policy?.mode === "override" && policy.model?.trim()
+      ...(subagentModel
         ? {
-            "agents.default_subagent_model": policy.model,
+            "agents.default_subagent_model": subagentModel,
             ...(typeof subagentReasoning === "string"
               ? { "agents.default_subagent_reasoning_effort": subagentReasoning }
               : {}),
@@ -2302,6 +2303,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
   const nativeSubagentPolicy = Option.isSome(nativeSettings)
     ? nativeSettings.value.getSettings.pipe(
         Effect.map((settings) => settings.nativeSubagentDefaults[adapterOptions.instanceId]),
+        Effect.orElseSucceed(() => undefined),
       )
     : Effect.undefined;
   const continuationRequests = adapterOptions.continuationRequests;

@@ -8219,5 +8219,7 @@
   "6c4f7783de289207": "Enable native subagents",
   "b56f9868746f64ba": "Max concurrent threads",
   "abaacba7b0f79fe8": "Reset",
-  "feca4fb236607ff4": "native subagent model override codex claude reasoning effort concurrency"
+  "feca4fb236607ff4": "native subagent model override codex claude reasoning effort concurrency",
+  "62108de49504e884": "Max {count}",
+  "1a542b88ee155072": "Max concurrent threads must be a whole number between 1 and 32."
 }

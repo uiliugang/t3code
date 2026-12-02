@@ -14971,9 +14971,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             mcpOverrides.sdkSettings,
           );
           const nativeSubagentPolicy = Option.isSome(serverSettings)
-            ? (yield* serverSettings.value.getSettings).nativeSubagentDefaults[
-                adapterOptions.instanceId
-              ]
+            ? yield* serverSettings.value.getSettings.pipe(
+                Effect.map(
+                  (settings) => settings.nativeSubagentDefaults[adapterOptions.instanceId],
+                ),
+                Effect.orElseSucceed(() => undefined),
+              )
             : undefined;
           const queryOptions = makeClaudeQueryOptions({
             ...(nativeSubagentPolicy === undefined ? {} : { nativeSubagentPolicy }),

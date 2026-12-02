@@ -145,6 +145,12 @@ function NativeSubagentRow({
   const modelOptions = new Map(
     getCustomModelOptionsByInstance(settings, [entry.snapshot], entry.instanceId, draft.model),
   );
+  if (model) {
+    const options = modelOptions.get(entry.instanceId) ?? [];
+    if (!options.some((option) => option.slug === model.slug)) {
+      modelOptions.set(entry.instanceId, [model, ...options]);
+    }
+  }
   const normalizedDraft = normalizeNativeSubagentPolicy(draft, entry.driverKind);
   const normalizedPolicy = normalizeNativeSubagentPolicy(policy, entry.driverKind);
   const isDirty = JSON.stringify(normalizedDraft) !== JSON.stringify(normalizedPolicy);
@@ -154,6 +160,9 @@ function NativeSubagentRow({
     normalizedPolicy.maxConcurrent === undefined &&
     normalizedPolicy.forceAll === undefined;
   const valid = draft.mode === "inherit" || model !== undefined;
+  const maxConcurrentInvalid =
+    draft.maxConcurrent !== undefined &&
+    (!Number.isInteger(draft.maxConcurrent) || draft.maxConcurrent < 1 || draft.maxConcurrent > 32);
   const savedModelName =
     entry.models.find((candidate) => candidate.slug === policy.model)?.name ?? policy.model;
   const driverLabel = entry.driverKind === "codex" ? "Codex" : "Claude";
@@ -170,16 +179,24 @@ function NativeSubagentRow({
         ) : null}
         <Badge variant="outline" className="max-w-full">
           <span className="truncate">
-            {policy.mode === "override"
-              ? [
-                  savedModelName,
-                  ...(entry.driverKind === "codex"
-                    ? (policy.options?.map((option) => option.value) ?? [])
-                    : []),
-                ]
-                  .filter(Boolean)
-                  .join(" · ")
-              : gt("Inherit parent model")}
+            {[
+              policy.mode === "override"
+                ? [
+                    savedModelName,
+                    ...(entry.driverKind === "codex"
+                      ? (policy.options?.map((option) => option.value) ?? [])
+                      : []),
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                : gt("Inherit parent model"),
+              ...(entry.driverKind === "codex" && policy.enabled === false ? [gt("Disabled")] : []),
+              ...(entry.driverKind === "codex" && policy.maxConcurrent !== undefined
+                ? [gt("Max {count}", { count: policy.maxConcurrent })]
+                : []),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </span>
         </Badge>
       </div>
@@ -247,49 +264,50 @@ function NativeSubagentRow({
           ) : null}
         </>
       ) : (
-        <div className="flex flex-wrap items-center gap-4">
-          <Label className="flex items-center">
-            <Checkbox
-              checked={draft.enabled ?? true}
-              disabled={saving || !permitted}
-              onCheckedChange={(enabled) => setDraft({ ...draft, enabled })}
-            />
-            {gt("Enable native subagents")}
-          </Label>
-          <div className="flex items-center gap-2">
-            <Label htmlFor={id}>{gt("Max concurrent threads")}</Label>
-            <div className="w-20">
-              <Input
-                id={id}
-                type="number"
-                min={1}
-                max={32}
-                placeholder="1-32"
-                value={draft.maxConcurrent ?? ""}
+        <>
+          <div className="flex flex-wrap items-center gap-4">
+            <Label className="flex items-center">
+              <Checkbox
+                checked={draft.enabled ?? true}
                 disabled={saving || !permitted}
-                onChange={(event) => {
-                  const { maxConcurrent: _max, ...rest } = draft;
-                  const value = event.target.value;
-                  setDraft({ ...rest, ...(value === "" ? {} : { maxConcurrent: Number(value) }) });
-                }}
+                onCheckedChange={(enabled) => setDraft({ ...draft, enabled })}
               />
+              {gt("Enable native subagents")}
+            </Label>
+            <div className="flex items-center gap-2">
+              <Label htmlFor={id}>{gt("Max concurrent threads")}</Label>
+              <div className="w-20">
+                <Input
+                  id={id}
+                  type="number"
+                  min={1}
+                  max={32}
+                  placeholder="1-32"
+                  value={draft.maxConcurrent ?? ""}
+                  disabled={saving || !permitted}
+                  onChange={(event) => {
+                    const { maxConcurrent: _max, ...rest } = draft;
+                    const value = event.target.value;
+                    setDraft({
+                      ...rest,
+                      ...(value === "" ? {} : { maxConcurrent: Number(value) }),
+                    });
+                  }}
+                />
+              </div>
             </div>
           </div>
-        </div>
+          {maxConcurrentInvalid ? (
+            <p role="alert" className="text-sm text-destructive">
+              {gt("Max concurrent threads must be a whole number between 1 and 32.")}
+            </p>
+          ) : null}
+        </>
       )}
       <div className="flex gap-2">
         <Button
           size="sm"
-          disabled={
-            saving ||
-            !permitted ||
-            !valid ||
-            !isDirty ||
-            (draft.maxConcurrent !== undefined &&
-              (!Number.isInteger(draft.maxConcurrent) ||
-                draft.maxConcurrent < 1 ||
-                draft.maxConcurrent > 32))
-          }
+          disabled={saving || !permitted || !valid || !isDirty || maxConcurrentInvalid}
           onClick={async () => {
             setSaving(true);
             await update({
@@ -308,6 +326,11 @@ function NativeSubagentRow({
           variant="ghost-muted"
           disabled={saving || !permitted || (isDefault && !isDirty)}
           onClick={async () => {
+            // The server already stores the default; only the draft needs resetting.
+            if (isDefault) {
+              setDraft(policy);
+              return;
+            }
             setSaving(true);
             const result = await update({
               environmentId,
