@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => ({
   recordingRuntimeTabId: null as string | null,
   recordVisitForThread: vi.fn(),
   captureScreenshot: vi.fn(),
+  copyArtifactToClipboard: vi.fn(async () => {}),
   stopBrowserRecording: vi.fn(),
   readArtifact: vi.fn(async (_path: string) => new Uint8Array([1, 2, 3])),
 }));
@@ -61,6 +62,7 @@ vi.mock(import("./previewBridge"), async (original) => ({
     navigate: mocks.navigate,
     pickElement: mocks.pickElement,
     captureScreenshot: mocks.captureScreenshot,
+    copyArtifactToClipboard: mocks.copyArtifactToClipboard,
     readArtifact: mocks.readArtifact,
     revealArtifact: vi.fn(async () => undefined),
     annotationVoice: { onEvent: () => () => {}, update: async () => {} },
@@ -320,7 +322,13 @@ describe("PreviewView", () => {
     await userEvent.click(page.getByRole("button", { name: capture.capture }));
     await expect.element(page.getByText(capture.saved)).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Copy path" })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Copy image" })).not.toBeInTheDocument();
+    const copyImage = page.getByRole("button", { name: "Copy image" });
+    if (capture.kind === "screenshot") {
+      await copyImage.click();
+      expect(mocks.copyArtifactToClipboard).toHaveBeenCalledWith(artifact.path);
+    } else {
+      await expect.element(copyImage).not.toBeInTheDocument();
+    }
     await userEvent.click(page.getByRole("button", { name: "Attach to chat" }));
 
     await vi.waitFor(() => expect(attachFilesToThread).toHaveBeenCalledOnce());

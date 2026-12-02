@@ -182,6 +182,7 @@ function ExcerptDiff({
   onOpenFile: (path: string) => void;
 }) {
   const t = useUiTranslation();
+  const gt = useGT();
   const resolvedTheme = useRenderedAppearance();
   const codeTheme = useCodeTheme();
   const loadExcerptFiles = excerptLoader(excerpt, file, slice.rows, loadDiffFiles);
@@ -295,11 +296,21 @@ function ExcerptDiff({
         renderHeaderMetadata={() => (
           <span className="flex items-center gap-2 text-xs text-muted-foreground">
             <span className="tabular-nums">
-              {excerpt.side === "old" ? t("removed code, ") : ""}
-              {t("showing {count} of {total} diff lines", {
-                count: slice.shown,
-                total: slice.total,
-              })}
+              {excerpt.side === "old"
+                ? gt(
+                    "{total, plural, one {removed code, showing {shown} of {total} diff line} other {removed code, showing {shown} of {total} diff lines}}",
+                    {
+                      shown: slice.shown,
+                      total: slice.total,
+                    },
+                  )
+                : gt(
+                    "{total, plural, one {showing {shown} of {total} diff line} other {showing {shown} of {total} diff lines}}",
+                    {
+                      shown: slice.shown,
+                      total: slice.total,
+                    },
+                  )}
             </span>
             <Button
               size="icon-xs"

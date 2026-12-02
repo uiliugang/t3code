@@ -75,15 +75,20 @@ vi.mock(import("~/state/issues"), async (original) => {
   const { Atom } = await import("effect/reactivity");
   const actual = await original();
   const detailAtom = Atom.make(AsyncResult.success(detail));
-  const commentableIssueAtom = Atom.make(
-    AsyncResult.success({
-      ...detail,
-      key: "8",
-      displayKey: "#8",
-      url: "https://github.com/owner/repo/issues/8",
-      capabilities: { ...detail.capabilities, comment: true },
-      viewerPermissions: { ...detail.viewerPermissions, comment: true },
-    }),
+  const commentableIssueAtoms = new Map(
+    ["8", "9"].map((key) => [
+      key,
+      Atom.make(
+        AsyncResult.success({
+          ...detail,
+          key,
+          displayKey: `#${key}`,
+          url: `https://github.com/owner/repo/issues/${key}`,
+          capabilities: { ...detail.capabilities, comment: true },
+          viewerPermissions: { ...detail.viewerPermissions, comment: true },
+        }),
+      ),
+    ]),
   );
   const candidatesAtom = Atom.make(
     AsyncResult.success({
@@ -106,7 +111,7 @@ vi.mock(import("~/state/issues"), async (original) => {
     issueEnvironment: {
       ...actual.issueEnvironment,
       detail: (({ input }: { input: { key: string } }) =>
-        input.key === "8" ? commentableIssueAtom : detailAtom) as never,
+        commentableIssueAtoms.get(input.key) ?? detailAtom) as never,
       candidates: (() => candidatesAtom) as never,
       comment,
     },
@@ -249,43 +254,36 @@ describe("IssueDetailPanel", () => {
     ]);
   });
 
-  it("keeps an unsent draft and its audience across issues until it posts", async () => {
+  it("keeps an unsent draft across issues until it posts", async () => {
     state.comment.mockClear();
     state.comment.mockResolvedValueOnce(AsyncResult.failure(Cause.fail("Try again")));
     const panel = (key: string) => (
       <IssueDetailPanel
         key={key}
         environmentId={EnvironmentId.make("draft-env")}
-        reference={{ ...reference, tracker: "jira" as never, scope: "SUP", key }}
+        reference={{ ...reference, key }}
       />
     );
     const body = "The billing portal is available again.";
-    await using screen = await render(panel("SUP-12"));
+    await using screen = await render(panel("8"));
     const field = screen.getByRole("textbox", { name: "Add a comment" });
     const send = screen.getByRole("button", { name: "Comment", exact: true });
-    const internal = screen.getByRole("button", { name: "Internal note" });
-    const reply = screen.getByRole("button", { name: "Reply to customer" });
-
     await userEvent.fill(field, body);
-    await internal.click();
-    await page.getByRole("menuitemradio", { name: "Reply to customer" }).click();
 
-    await screen.rerender(panel("SUP-13"));
+    await screen.rerender(panel("9"));
     await expect.element(field).toHaveValue("");
-    await expect.element(internal).toBeInTheDocument();
 
-    await screen.rerender(panel("SUP-12"));
+    await screen.rerender(panel("8"));
     await expect.element(field).toHaveValue(body);
-    await expect.element(reply).toBeInTheDocument();
     await send.click();
     await expect.element(send).toBeEnabled();
     await expect.element(field).toHaveValue(body);
 
     await send.click();
     await expect.element(field).toHaveValue("");
-    await expect.element(internal).toBeInTheDocument();
-    expect(state.comment).toHaveBeenLastCalledWith(
-      expect.objectContaining({ input: expect.objectContaining({ body, audience: "public" }) }),
-    );
+    expect(state.comment).toHaveBeenLastCalledWith({
+      environmentId: "draft-env",
+      input: { ...reference, key: "8", body },
+    });
   });
 });

@@ -8210,5 +8210,15 @@
   "27d76249d09eb69f": "Review guide ready",
   "faa3bb26abb39c93": "Review guide failed",
   "b7df38b7d8792d78": "Open guide",
-  "9e91e9a77b664e4e": "Could not start a review guide"
+  "9e91e9a77b664e4e": "Could not start a review guide",
+  "2f011c299e8b8542": "Restore this prompt after the agent's question is answered.",
+  "850da199488a3ccb": "Stashed machines can't go in an answer",
+  "fe58cbefbe807434": "Retry or remove failed file uploads before stashing this prompt",
+  "5fa1bf9356566f49": "Open the chat this capture came from and try again.",
+  "a271b4b0bc0bba8e": "Screenshot saved",
+  "f1307c250974b2ba": "Recording saved",
+  "0ab16faca23d31b4": "Attach to chat",
+  "efd9775f35548e44": "Copied!",
+  "a71b4e5963ed76b1": "{total, plural, one {removed code, showing {shown} of {total} diff line} other {removed code, showing {shown} of {total} diff lines}}",
+  "64d9fbe4f194dd7b": "{total, plural, one {showing {shown} of {total} diff line} other {showing {shown} of {total} diff lines}}"
 }

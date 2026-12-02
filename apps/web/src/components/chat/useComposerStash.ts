@@ -190,11 +190,19 @@ export function useComposerStash(input: {
   // Stable, so the check after the verify await sees a question that opened during it.
   const refuseRestoreDuringQuestion = useStableCallback((menuEntry: PromptStashEntry) => {
     if (pendingUserInputs.length === 0 && activePendingProgress === null) return false;
+    const restoreAfterQuestion = m(
+      msg("Restore this prompt after the agent's question is answered."),
+    );
     if (menuEntry.records?.some((record) => record.kind === "environment")) {
       toastManager.add({
         type: "error",
-        title: t("Stashed machines can't go in an answer"),
-        description: t("Restore this prompt after the agent's question is answered."),
+        title: m(msg("Stashed machines can't go in an answer")),
+        description: restoreAfterQuestion,
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: restoreAfterQuestion,
       });
     }
     return true;
@@ -620,9 +628,8 @@ export function useComposerStash(input: {
       })
     ) {
       toastManager.add({
-        type: "info",
-        title: t("Still compressing a pasted image."),
-        description: t("Stash again once it finishes compressing."),
+        type: "error",
+        title: m(msg("Retry or remove failed file uploads before stashing this prompt")),
       });
       return;
     }

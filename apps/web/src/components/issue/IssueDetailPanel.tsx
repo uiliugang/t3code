@@ -1089,6 +1089,7 @@ function IssueDetailContent({
         <IssueCommentComposer
           environmentId={environmentId}
           reference={reference}
+          issueUrl={detail.url}
           blocked={canComment ? null : (blocked ?? t("You cannot comment here."))}
         />
       ) : null}

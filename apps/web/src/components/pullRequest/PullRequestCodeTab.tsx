@@ -1225,6 +1225,7 @@ function PullRequestCodeTab({
       <Button
         size="icon-micro"
         variant="ghost"
+        data-diff-file-key={item.id}
         aria-expanded={!collapsed}
         aria-label={collapsed ? t("Expand diff") : t("Collapse diff")}
         className="-ms-0.5"

@@ -318,29 +318,39 @@ it("folds only the diff whose title has a leading space", async () => {
   setup({ paged: false });
   mocks.withLeadingSpaceFile = true;
   const container = document.createElement("div");
-  container.className = "flex h-[700px] w-[900px]";
+  container.className = "h-[700px] w-[900px]";
   await using screen = await render(tab(0), { container });
   await screen.getByRole("button", { name: "Expand all files", exact: true }).click();
 
-  const toggles = screen.getByRole("button", { name: /^(Expand|Collapse) diff$/ });
-  await expect.element(toggles.nth(0)).toHaveAttribute("aria-expanded", "true");
-  await expect.element(toggles.nth(1)).toHaveAttribute("aria-expanded", "true");
-  const titles = await vi.waitFor(() => {
-    const elements = toggles
-      .elements()
-      .map((toggle) =>
-        toggle.closest("diffs-container")?.shadowRoot?.querySelector<HTMLElement>("[data-title]"),
-      );
-    expect(elements.map((title) => title?.textContent)).toEqual([" note.txt", "note.txt"]);
-    return elements;
+  const toggle = screen.getByRole("button", { name: /^(Expand|Collapse) diff$/ });
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  const title = await vi.waitFor(() => {
+    const element = toggle
+      .element()
+      .closest("diffs-container")
+      ?.shadowRoot?.querySelector<HTMLElement>("[data-title]");
+    expect(element?.textContent).toBe(" note.txt");
+    return element!;
   });
 
   await act(() => {
-    titles[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+    title.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
   });
 
-  await expect.element(toggles.nth(0)).toHaveAttribute("aria-expanded", "false");
-  await expect.element(toggles.nth(1)).toHaveAttribute("aria-expanded", "true");
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  // The fork previews one file at a time. The bulk action still reflects both fold states.
+  await expect
+    .element(screen.getByRole("button", { name: "Collapse all files", exact: true }))
+    .toBeEnabled();
+  await screen.getByRole("treeitem", { name: "note.txt", exact: true }).last().click();
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  await vi.waitFor(() => {
+    const nextTitle = toggle
+      .element()
+      .closest("diffs-container")
+      ?.shadowRoot?.querySelector<HTMLElement>("[data-title]");
+    expect(nextTitle?.textContent).toBe("note.txt");
+  });
 });
 
 it("restores saved Viewed folds, follows cleared marks, and allows explicit expansion", async () => {
