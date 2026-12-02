@@ -600,6 +600,34 @@ describe("device targeting across hosts", () => {
     },
   );
 
+  it.effect("does not report a claim retired before its cleanup could release it", () => {
+    const retired = ThreadId.make("thread-retired");
+    let claimReads = 0;
+    return run(
+      [],
+      ({ call }) =>
+        Effect.gen(function* () {
+          const result = yield* call("device_open", { deviceId: "MAC-UDID" });
+          expect(result.isError).toBe(false);
+          const { quickStart } = result.structuredContent as { quickStart: string };
+          expect(quickStart).not.toContain("thread-retired");
+          expect(quickStart).not.toContain("also has this device open");
+          expect(quickStart).not.toContain("also have this device open");
+        }),
+      {
+        // The first read hands the claim to the release; by the recheck it has retired.
+        agentClaims: (opened) =>
+          Effect.sync(() =>
+            claimReads++ === 0
+              ? [{ ...session(opened.hostId, opened.deviceId, "ios"), threadId: retired }]
+              : [],
+          ),
+      },
+      (id) => ({ ...McpToolAccessTestkit.liveThreadShell(id), title: "Retired holder" }),
+      () => Effect.succeed(false),
+    );
+  });
+
   it.effect("binds the launcher to the id the device booted with", () => {
     const targets: Array<string> = [];
     return run(

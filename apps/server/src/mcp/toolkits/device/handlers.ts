@@ -243,6 +243,15 @@ const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
         ),
       );
     if (!released) {
+      // A claim retired while the release waited for the lifecycle lock also reports false,
+      // so only a claim still held by a thread after the release counts as a holder.
+      const stillHeld = (yield* devices.agentClaims(opened)).some(
+        (live) =>
+          live.threadId === claim.threadId &&
+          live.hostId === claim.hostId &&
+          live.deviceId === claim.deviceId,
+      );
+      if (!stillHeld) continue;
       const shell = yield* threads.getThreadShell(claim.threadId).pipe(Effect.option);
       const thread = Option.getOrUndefined(shell);
       holders.push(thread ? `'${slicePrefix(thread.title, 64)}' (${thread.id})` : claim.threadId);

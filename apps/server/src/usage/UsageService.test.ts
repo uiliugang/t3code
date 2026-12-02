@@ -2676,6 +2676,7 @@ describe("UsageService", () => {
       const codexHome = NodePath.join(home, "codex-account");
       const alias = NodePath.join(home, "codex-alias");
       const claudeHome = NodePath.join(home, "claude-account");
+      const grokHome = NodePath.join(home, "grok-account");
       yield* Effect.promise(async () => {
         await NodeFSP.writeFile(transcript, claudeLine(1, 5));
         await NodeFSP.mkdir(NodePath.join(claudeHome, "projects"), { recursive: true });
@@ -2701,6 +2702,22 @@ describe("UsageService", () => {
           ]
             .map((line) => encodeUnknownJsonString(line))
             .join("\n") + "\n",
+        );
+        await NodeFSP.mkdir(NodePath.join(grokHome, "sessions", "session"), { recursive: true });
+        await NodeFSP.writeFile(
+          NodePath.join(grokHome, "sessions", "session", "updates.jsonl"),
+          encodeUnknownJsonString({
+            timestamp: Date.parse("2026-08-01T10:00:00Z") / 1000,
+            method: "_x.ai/session/update",
+            params: {
+              sessionId: "grok-account-session",
+              update: {
+                sessionUpdate: "turn_completed",
+                prompt_id: "prompt-1",
+                usage: { inputTokens: 10, outputTokens: 13 },
+              },
+            },
+          }) + "\n",
         );
       });
       const service = yield* UsageService.make.pipe(
@@ -2737,13 +2754,20 @@ describe("UsageService", () => {
                     },
                   ],
                 },
+                [ProviderInstanceId.make("grok-work")]: {
+                  driver: ProviderDriverKind.make("grok"),
+                  // The retired driver only reads an instance the user enabled.
+                  enabled: true,
+                  config: { customModels: "not-a-list" },
+                  environment: [{ name: "GROK_HOME", value: grokHome, sensitive: false }],
+                },
               },
             },
           }),
         ),
       );
       const summary = yield* service.readSummary(WINDOW);
-      assert.strictEqual(totalOutputTokens(summary), 46);
+      assert.strictEqual(totalOutputTokens(summary), 59);
       yield* Effect.promise(() =>
         NodeFSP.rename(
           NodePath.join(codexHome, "sessions", "rollout.jsonl"),
@@ -2759,10 +2783,10 @@ describe("UsageService", () => {
       assert.deepStrictEqual(removed.buckets, summary.buckets);
 
       const sources = summary.sources.filter((source) => source.status === "ok");
-      assert.strictEqual(sources.length, 3);
+      assert.strictEqual(sources.length, 4);
       assert.strictEqual(
         sources.reduce((sum, source) => sum + source.scannedFiles, 0),
-        3,
+        4,
       );
       assert.strictEqual(
         sources.filter((source) => source.fingerprint.provider === "codex").length,
@@ -2908,6 +2932,12 @@ describe("UsageService", () => {
                     driver: ProviderDriverKind.make("claudeAgent"),
                     config: {},
                   },
+                  // The retired ACP driver reads its default home from GROK_HOME.
+                  [ProviderInstanceId.make("grok")]: {
+                    driver: ProviderDriverKind.make("grok"),
+                    enabled: true,
+                    config: {},
+                  },
                 },
               },
             }),
@@ -2924,6 +2954,11 @@ describe("UsageService", () => {
           summary.sources.find((source) => source.fingerprint.provider === "claude")?.fingerprint
             .resolvedHomePath,
           yield* Effect.promise(() => NodeFSP.realpath(NodePath.join(home, "claude", "projects"))),
+        );
+        assert.strictEqual(
+          summary.sources.find((source) => source.fingerprint.provider === "grok")?.fingerprint
+            .resolvedHomePath,
+          NodePath.join(home, "grok", "sessions"),
         );
       }),
   );
