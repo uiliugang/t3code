@@ -2499,11 +2499,10 @@ const make = Effect.gen(function* () {
             json_each(w.payload_json, '$.resources') r
           LEFT JOIN json_each(w.payload_json, '$.bindings') b
             ON json_extract(b.value, '$.resourceId') = json_extract(r.value, '$.id')
-          WHERE EXISTS (
-            SELECT 1 FROM orchestration_v2_projection_threads t
+          WHERE json_extract(w.payload_json, '$.id') IN (
+            SELECT json_extract(t.payload_json, '$.workspace.id')
+            FROM orchestration_v2_projection_threads t
             WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
-              AND json_extract(t.payload_json, '$.workspace.id') =
-                json_extract(w.payload_json, '$.id')
           )
           UNION SELECT json_extract(r.value, '$.path'),
             json_extract(r.value, '$.source.identity.commonDir'),
