@@ -31,7 +31,7 @@ export function Button(props: ButtonProps) {
       : tone === "primary"
         ? colors["--color-primary"]
         : tone === "danger"
-          ? colors["--color-danger-foreground"]
+          ? colors["--color-danger"]
           : tone === "text"
             ? "#00000000"
             : colors["--color-secondary"];
@@ -41,7 +41,7 @@ export function Button(props: ButtonProps) {
       : tone === "primary"
         ? colors["--color-primary-foreground"]
         : tone === "danger"
-          ? colors["--color-screen"]
+          ? colors["--color-danger-foreground"]
           : tone === "text"
             ? colors["--color-primary-text"]
             : colors["--color-secondary-foreground"];
