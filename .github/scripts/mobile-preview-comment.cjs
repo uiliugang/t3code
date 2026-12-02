@@ -9,7 +9,7 @@ function readState(body) {
     const state = match[1] ? { [match[1]]: parsed } : parsed;
     const text = (value) => (typeof value === "string" ? value : "");
     return Object.fromEntries(
-      ["android", "ios"]
+      ["android"]
         .filter((platform) => state?.[platform])
         .map((platform) => [
           platform,
@@ -51,14 +51,14 @@ function mergeState(previous, next) {
 }
 
 function render(state, runUrl) {
-  const platforms = ["android", "ios"];
+  const platforms = ["android"];
   const cells = (value) => platforms.map((platform) => value(state[platform]));
   const rows = [
-    `<!-- mobile-preview ${JSON.stringify(state)} -->`,
+    `<!-- mobile-preview ${JSON.stringify({ android: state.android })} -->`,
     "🚀 Mobile preview",
     "",
-    "&nbsp; | 🤖 Android | 🍎 iOS",
-    "--- | --- | ---",
+    "&nbsp; | 🤖 Android",
+    "--- | ---",
     `Fingerprint | ${cells((entry) => entry?.fingerprint || "n/a").join(" | ")}`,
     `Dev client | ${cells((entry) => (entry?.client ? `[Install](${entry.client})` : entry?.fingerprint ? `Client unavailable ([build run](${runUrl}))` : "n/a")).join(" | ")}`,
     `Update Details | ${cells((entry) => (entry?.group ? `[Update Permalink](https://expo.dev/projects/${PROJECT_ID}/updates/${entry.group})` : "n/a")).join(" | ")}`,
@@ -95,7 +95,7 @@ async function main({ env = process.env, request = github } = {}) {
   if (!repository || !pr || !env.GH_TOKEN) {
     throw new Error("GITHUB_REPOSITORY, PR and GH_TOKEN are required.");
   }
-  if (!env.ANDROID_FINGERPRINT && !env.IOS_FINGERPRINT) return;
+  if (!env.ANDROID_FINGERPRINT) return;
   if (env.PR_HEAD_SHA) {
     const pull = await request(`/repos/${repository}/pulls/${pr}`);
     if (pull.head.sha !== env.PR_HEAD_SHA) return;
@@ -125,7 +125,7 @@ async function main({ env = process.env, request = github } = {}) {
     ...previews.map((comment) => readState(comment.body)),
     readState(existing?.body),
   );
-  for (const platform of ["android", "ios"]) {
+  for (const platform of ["android"]) {
     const prefix = platform.toUpperCase();
     const next = {
       fingerprint: env[`${prefix}_FINGERPRINT`] ?? "",

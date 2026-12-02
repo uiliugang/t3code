@@ -12,14 +12,13 @@ test("the comment round-trips its state", () => {
     ios: { fingerprint: "ios-fingerprint", client: "https://expo.dev/ios", group: "ios-group" },
   };
   const body = render(state, run);
-  assert.deepEqual(readState(body), state);
+  assert.deepEqual(readState(body), { android: state.android });
   assert.match(body, /Client unavailable/);
   assert.match(
     body,
     /qr\.expo\.dev\/eas-update\?appScheme=t3-code&projectId=[0-9a-f-]+&groupId=8e413a0a/,
   );
-  assert.match(body, /groupId=ios-group/);
-  assert.match(body, /\[Install\]\(https:\/\/expo.dev\/ios\)/);
+  assert.doesNotMatch(body, /iOS|ios-group|expo.dev\/ios/);
   assert.equal(readState("🚀 Expo continuous deployment is ready!"), null);
 });
 
@@ -127,8 +126,8 @@ test("publishing consolidates platform comments and preserves unrelated comments
   assert.equal(comments.size, 2);
   assert.deepEqual(readState(comments.get(1).body), {
     android: { ...android, group: "new-group" },
-    ios,
   });
+  assert.doesNotMatch(comments.get(1).body, /iOS|ios-group|expo.dev\/ios/);
   assert.equal(comments.has(2), false);
   assert.equal(comments.has(4), false);
   assert.equal(comments.get(3).user.login, "contributor");
