@@ -8,7 +8,7 @@ import type { SettingsTarget } from "./settings-environment-filter";
 
 const { mutate, confirm, access, Children } = vi.hoisted(() => ({
   mutate: vi.fn(),
-  access: { update: true, discover: true },
+  access: { update: true, discover: true, settings: undefined as unknown },
   confirm: vi.fn(),
   Children: ({ children }: { children?: ReactNode }) => children,
 }));
@@ -49,8 +49,10 @@ vi.mock("react-native", () => ({
   ),
 }));
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: (atom: "update" | "discover") => access[atom],
+  useAtomValue: (atom: "update" | "discover" | "settings") => access[atom],
 }));
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "test-id" }));
+vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/Sheet", () => ({
   Sheet: ({
@@ -157,6 +159,7 @@ vi.mock("../../lib/useUiTranslation", () => ({
 }));
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
+    settingsValueAtom: () => "settings",
     updateSettings: { permissionAtom: () => "update" },
     listTextGeneratorModels: { permissionAtom: () => "discover" },
     validateProviderEndpoint: { permissionAtom: () => null },
@@ -187,6 +190,12 @@ vi.mock("./components/SettingsAddButton", () => ({
 }));
 
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
+import { VirtualModelSections } from "./VirtualModelSections";
+import {
+  ProviderDraftGuard,
+  useProviderDraftGuard,
+  useRegisterProviderDraft,
+} from "./ProviderDraftGuard";
 
 it("preserves the stored credential while editing, confirms discard and deletion, and retains failed drafts", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -565,3 +574,187 @@ it("requires keys for hosted presets while allowing an unauthenticated custom en
     act(() => root.unmount());
   }
 });
+
+it("protects generator drafts through VirtualModelSections while keeping other drafts isolated", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  access.update = true;
+  access.discover = true;
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    virtualModels: {},
+    textGenerators: {
+      work: {
+        kind: "openaiCompatible" as const,
+        label: "Work",
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: "••••••",
+        enabled: true,
+      },
+    },
+  };
+  const environment = {
+    environmentId: EnvironmentId.make("local"),
+    serverConfig: { settings },
+  } as unknown as SettingsTarget;
+  const otherDiscard = vi.fn();
+  const navigate = vi.fn();
+  let guard!: NonNullable<ReturnType<typeof useProviderDraftGuard>>;
+  function OtherDraft() {
+    guard = useProviderDraftGuard()!;
+    useRegisterProviderDraft("local", "work", {
+      dirty: true,
+      pending: false,
+      discard: otherDiscard,
+    });
+    return null;
+  }
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const press = (label: string) =>
+    act(() =>
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent === label || b.getAttribute("aria-label") === label)!
+        .click(),
+    );
+  const change = (value: string) =>
+    act(() => {
+      const input = container.querySelector(
+        'input[aria-label="Display name"]',
+      )! as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  mutate.mockReset();
+  confirm.mockReset();
+  try {
+    act(() =>
+      root.render(
+        <ProviderDraftGuard>
+          <OtherDraft />
+          <VirtualModelSections environment={environment} providers={[]} canManage />
+        </ProviderDraftGuard>,
+      ),
+    );
+    press("Work");
+    change("Draft");
+    press("Request sheet close");
+    act(() => confirm.mock.lastCall![0].onCancel());
+    expect(
+      (container.querySelector('input[aria-label="Display name"]') as HTMLInputElement).value,
+    ).toBe("Draft");
+    press("Cancel");
+    act(() => confirm.mock.lastCall![0].onConfirm());
+    expect(container.querySelector('input[aria-label="Display name"]')).toBeNull();
+    expect(otherDiscard).not.toHaveBeenCalled();
+    press("Work");
+    change("Again");
+    act(() => guard.run(navigate));
+    const prompt = confirm.mock.lastCall![0];
+    act(() => {
+      prompt.onConfirm();
+      prompt.onConfirm();
+    });
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(otherDiscard).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it.each(["Find models", "Save", "Remove"])(
+  "blocks page and sheet actions while %s is pending, then retains failed drafts",
+  async (operation) => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    access.update = true;
+    access.discover = true;
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      textGenerators: {
+        work: {
+          kind: "openaiCompatible" as const,
+          label: "Work",
+          baseUrl: "https://api.openai.com/v1",
+          apiKey: "••••••",
+          enabled: true,
+        },
+      },
+    };
+    const environment = {
+      environmentId: EnvironmentId.make("local"),
+      serverConfig: { settings },
+    } as unknown as SettingsTarget;
+    let guard!: NonNullable<ReturnType<typeof useProviderDraftGuard>>;
+    function Capture() {
+      guard = useProviderDraftGuard()!;
+      return null;
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const press = (label: string) =>
+      act(() =>
+        [...container.querySelectorAll("button")]
+          .find((b) => b.textContent === label || b.getAttribute("aria-label") === label)!
+          .click(),
+      );
+    let resolve!: (value: unknown) => void;
+    const action = vi.fn();
+    mutate.mockReset();
+    confirm.mockReset();
+    mutate.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    try {
+      act(() =>
+        root.render(
+          <ProviderDraftGuard>
+            <Capture />
+            <TextGeneratorsSettings
+              environment={environment}
+              settings={settings}
+              providers={[]}
+              canManage
+            />
+          </ProviderDraftGuard>,
+        ),
+      );
+      press("Work");
+      act(() => {
+        const input = container.querySelector(
+          'input[aria-label="Display name"]',
+        )! as HTMLInputElement;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          "Draft",
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      press(operation);
+      if (operation === "Remove") act(() => confirm.mock.lastCall![0].onConfirm());
+      confirm.mockClear();
+      act(() => {
+        guard.run(action);
+        guard.run(action);
+      });
+      press("Request sheet close");
+      expect(action).not.toHaveBeenCalled();
+      expect(confirm).not.toHaveBeenCalled();
+      await act(async () => resolve({ _tag: "Failure", cause: "failed" }));
+      expect(
+        (container.querySelector('input[aria-label="Display name"]') as HTMLInputElement).value,
+      ).toBe("Draft");
+      act(() => guard.run(action));
+      expect(confirm).toHaveBeenCalledTimes(1);
+      act(() => confirm.mock.lastCall![0].onCancel());
+      mutate.mockResolvedValueOnce({ _tag: "Success", value: {} });
+      await act(async () => press("Save"));
+      expect(container.querySelector('input[aria-label="Display name"]')).toBeNull();
+      expect(guard.protected).toBe(false);
+      act(() => guard.run(action));
+      expect(action).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => root.unmount());
+    }
+  },
+);

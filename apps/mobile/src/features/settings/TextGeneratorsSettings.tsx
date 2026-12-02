@@ -27,6 +27,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsAddButton } from "./components/SettingsAddButton";
 import { SettingsSection } from "./components/SettingsSection";
 import type { SettingsTarget } from "./settings-environment-filter";
+import { useProviderDraftGuard, useRegisterProviderDraft } from "./ProviderDraftGuard";
 
 const presets = [
   { id: "openai", label: "OpenAI", kind: "openaiCompatible", url: "https://api.openai.com/v1" },
@@ -206,8 +207,12 @@ function Editor({
         key !== "" ||
         model !== (original?.model ?? "") ||
         enabled !== original?.enabled;
+  const guard = useProviderDraftGuard();
+  const scope = JSON.stringify(["text-generator", editing === "new" ? null : editing.id]);
+  useRegisterProviderDraft(environment.environmentId, scope, { dirty, pending, discard: onClose });
   const requestClose = (close = onClose) => {
     if (busy.current) return;
+    if (guard) return guard.run(close, environment.environmentId, scope);
     if (!dirty) return close();
     Dialog.confirm({
       title: t("Discard unsaved changes?"),
