@@ -239,9 +239,10 @@ function Editor({
     if (operation === "discover" && Option.isSome(decoded)) {
       invalidateModels();
       const version = discoveryVersion.current;
+      const { model: _model, ...config } = decoded.value;
       const result = await discover({
         environmentId: environment.environmentId,
-        input: { id, config: decoded.value, refresh: true },
+        input: { id, config, refresh: true },
       });
       if (
         version === discoveryVersion.current &&

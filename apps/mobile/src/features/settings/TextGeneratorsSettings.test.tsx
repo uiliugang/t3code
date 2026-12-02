@@ -460,6 +460,81 @@ it("respects managed locks and preserves secret references", async () => {
   }
 });
 
+it("discovers a catalog without the current model while preserving credentials and edits", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  access.update = true;
+  access.discover = true;
+  const reference = { provider: "vault", reference: "path/key" };
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    textGenerators: {
+      work: {
+        kind: "openaiCompatible" as const,
+        label: "Work",
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: reference,
+        model: "current-model",
+        enabled: true,
+      },
+    },
+  } as unknown as typeof DEFAULT_SERVER_SETTINGS;
+  const environment = {
+    environmentId: EnvironmentId.make("local"),
+    serverConfig: { settings },
+  } as unknown as SettingsTarget;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const press = (label: string) =>
+    act(() =>
+      [...container.querySelectorAll("button")]
+        .find(
+          (button) => button.textContent === label || button.getAttribute("aria-label") === label,
+        )!
+        .click(),
+    );
+  const model = () => container.querySelector('input[aria-label="Model ID"]') as HTMLInputElement;
+  mutate.mockReset();
+  try {
+    act(() =>
+      root.render(
+        <TextGeneratorsSettings
+          environment={environment}
+          settings={settings}
+          providers={[]}
+          canManage
+        />,
+      ),
+    );
+    press("Work");
+    mutate.mockResolvedValueOnce({ _tag: "Failure", cause: "failed" });
+    await act(async () => press("Find models"));
+    expect(mutate.mock.lastCall![0].input).toMatchObject({
+      refresh: true,
+      config: { apiKey: reference },
+    });
+    expect(mutate.mock.lastCall![0].input.config).not.toHaveProperty("model");
+    expect(mutate.mock.lastCall![0].input).not.toHaveProperty("test");
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("Failed");
+    expect(model().value).toBe("current-model");
+    mutate.mockResolvedValueOnce({
+      _tag: "Success",
+      value: { models: [{ id: "other-model", name: "Other model" }] },
+    });
+    await act(async () => press("Find models"));
+    expect(model().value).toBe("current-model");
+    press("Select other-model");
+    expect(model().value).toBe("other-model");
+    mutate.mockResolvedValueOnce({ _tag: "Success", value: {} });
+    await act(async () => press("Save"));
+    expect(mutate.mock.lastCall![0].input.patch.textGenerators.work).toMatchObject({
+      model: "other-model",
+      apiKey: reference,
+    });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it("ignores discovery that resolves after the editor is replaced", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   access.update = true;
