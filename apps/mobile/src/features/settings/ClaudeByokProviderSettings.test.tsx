@@ -454,6 +454,30 @@ it.each(["codex", "claudeAgent"] as const)(
       const refreshed = { ...instance, displayName: "Updated" };
       act(() => render(refreshed));
       expect(value("Display name")).toBe("Updated");
+      press("model");
+      const duringEdit = {
+        ...refreshed,
+        displayName: "During edit",
+        environment: refreshed.environment!.map((entry) =>
+          entry.sensitive ? entry : { ...entry, value: "https://edit.example" },
+        ),
+      };
+      act(() => render(duringEdit));
+      press("Request sheet close");
+      expect(value("Display name")).toBe("During edit");
+      expect(value("API base URL")).toBe("https://edit.example");
+      let finishCheck!: (result: unknown) => void;
+      mutate.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finishCheck = resolve;
+          }),
+      );
+      press("Check connection");
+      const duringCheck = { ...duringEdit, displayName: "During check" };
+      act(() => render(duringCheck));
+      await act(async () => finishCheck({ _tag: "Success", value: { message: "OK" } }));
+      expect(value("Display name")).toBe("During check");
       fill("Display name", "Draft");
       const latest = {
         ...refreshed,
@@ -464,7 +488,7 @@ it.each(["codex", "claudeAgent"] as const)(
       };
       act(() => render(latest));
       expect(value("Display name")).toBe("Draft");
-      expect(value("API base URL")).toBe("https://old.example");
+      expect(value("API base URL")).toBe("https://edit.example");
       press("Revert");
       expect(value("Display name")).toBe("Latest");
       expect(value("API base URL")).toBe("https://new.example");
@@ -476,18 +500,27 @@ it.each(["codex", "claudeAgent"] as const)(
       expect(value("Model ID")).toBeUndefined();
       expect(value("Display name")).toBe("External");
       fill("Display name", "Saved");
-      mutate.mockImplementation(async ({ input }) => ({
-        _tag: "Success",
-        value: { providerInstances: { [instanceId]: input.providerInstanceMutation.instance } },
-      }));
-      await act(async () => {
-        [...container.querySelectorAll("button")]
-          .find((button) => button.textContent === "Save")!
-          .click();
-      });
+      let finishSave!: () => void;
+      mutate.mockImplementation(
+        ({ input }) =>
+          new Promise((resolve) => {
+            finishSave = () =>
+              resolve({
+                _tag: "Success",
+                value: {
+                  providerInstances: { [instanceId]: input.providerInstanceMutation.instance },
+                },
+              });
+          }),
+      );
+      press("Save");
+      act(() => render({ ...latest, displayName: "While saving" }));
+      await act(async () => finishSave());
       expect(value("Display name")).toBe("Saved");
-      act(() => render({ ...latest, displayName: "External" }));
+      act(() => render({ ...latest, displayName: "While saving" }));
       expect(value("Display name")).toBe("Saved");
+      act(() => render({ ...latest, displayName: "New event" }));
+      expect(value("Display name")).toBe("New event");
     } finally {
       act(() => root.unmount());
     }

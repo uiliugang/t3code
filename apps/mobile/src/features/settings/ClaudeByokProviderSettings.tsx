@@ -6,7 +6,7 @@ import {
   CODEX_BYOK_LABEL,
 } from "@t3tools/shared/codexByok";
 import { useAtomValue } from "@effect/atom-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { TextInput, View } from "react-native";
 import {
   ProviderDriverKind,
@@ -161,7 +161,8 @@ function ClaudeByokEditor({
   const variable = codex ? withCodexByokVariable : withClaudeByokVariable;
   const environmentId = environment.environmentId;
   const [baseline, setBaseline] = useState(instance);
-  const [observedProps, setObservedProps] = useState(JSON.stringify(instance));
+  const observedProps = useRef(JSON.stringify(instance));
+  const [appliedProps, setAppliedProps] = useState(JSON.stringify(instance));
   const [draft, setDraft] = useState(instance?.environment ?? []);
   const [name, setName] = useState(instance?.displayName ?? label);
   const config =
@@ -213,15 +214,17 @@ function ClaudeByokEditor({
     enabled !== (baseline.enabled ?? true) ||
     JSON.stringify(draft) !== JSON.stringify(baseline.environment ?? []) ||
     JSON.stringify(modelDrafts) !== JSON.stringify(baselineModels);
-  if (fingerprint !== observedProps) {
-    setObservedProps(fingerprint);
-    if (!dirty && !modelEditing && !pending && instance) {
-      setBaseline(instance);
-      setDraft(instance.environment ?? []);
-      setName(instance.displayName ?? label);
-      setEnabled(instance.enabled ?? true);
-      setModelDrafts(models);
-    }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep the pending RPC callback in sync with committed props.
+  useEffect(() => {
+    observedProps.current = fingerprint;
+  }, [fingerprint]);
+  if (fingerprint !== appliedProps && !dirty && !modelEditing && !pending && instance) {
+    setAppliedProps(fingerprint);
+    setBaseline(instance);
+    setDraft(instance.environment ?? []);
+    setName(instance.displayName ?? label);
+    setEnabled(instance.enabled ?? true);
+    setModelDrafts(models);
   }
   const valid =
     !(codex ? codexByokUrlError(url.trim()) : claudeByokUrlError(url.trim())) &&
@@ -465,6 +468,7 @@ function ClaudeByokEditor({
                     if (result._tag === "Success") {
                       const saved = result.value.providerInstances[instanceId];
                       if (saved) {
+                        setAppliedProps(observedProps.current);
                         setBaseline(saved);
                         setDraft(saved.environment ?? []);
                         setName(saved.displayName ?? label);
@@ -501,6 +505,7 @@ function ClaudeByokEditor({
                     onClose?.();
                     return;
                   }
+                  setAppliedProps(fingerprint);
                   setBaseline(instance);
                   setDraft(instance.environment ?? []);
                   setName(instance.displayName ?? label);
