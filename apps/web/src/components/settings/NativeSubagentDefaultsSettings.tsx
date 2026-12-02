@@ -159,7 +159,10 @@ function NativeSubagentRow({
     normalizedPolicy.enabled === undefined &&
     normalizedPolicy.maxConcurrent === undefined &&
     normalizedPolicy.forceAll === undefined;
-  const valid = draft.mode === "inherit" || model !== undefined;
+  // A saved model can be missing from entry.models while its CLI is offline or refreshing; the
+  // other runtime controls must stay saveable without clearing it.
+  const keepsUnavailableSavedModel = Boolean(draft.model?.trim()) && draft.model === policy.model;
+  const valid = draft.mode === "inherit" || model !== undefined || keepsUnavailableSavedModel;
   const maxConcurrentInvalid =
     draft.maxConcurrent !== undefined &&
     (!Number.isInteger(draft.maxConcurrent) || draft.maxConcurrent < 1 || draft.maxConcurrent > 32);
@@ -226,7 +229,11 @@ function NativeSubagentRow({
             activeInstanceId={entry.instanceId}
             model={draft.model ?? ""}
             triggerAriaLabel={gt("Native subagent model")}
-            {...(draft.model ? {} : { triggerLabel: gt("Choose model") })}
+            {...(draft.model
+              ? model === undefined
+                ? { triggerLabel: draft.model }
+                : {}
+              : { triggerLabel: gt("Choose model") })}
             triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME + " h-8 w-full sm:max-w-none"}
             lockedProvider={entry.driverKind}
             instanceEntries={[entry]}

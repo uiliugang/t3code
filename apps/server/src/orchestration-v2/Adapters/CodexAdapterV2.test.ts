@@ -3502,6 +3502,208 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  // A loaded Codex thread keeps its agents.* overrides, so a changed policy must reload it.
+  it.effect("reloads a loaded thread when the native subagent defaults change", () =>
+    Effect.gen(function* () {
+      const scenario = "native-subagent-change";
+      const nativeThreadId = `native-${scenario}`;
+      const threadId = ThreadId.make(`thread-${scenario}`);
+      const input = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+      const emit = (frame: unknown) =>
+        Queue.offer(input, new TextEncoder().encode(JSON.stringify(frame) + "\n"));
+
+      let loaded = false;
+      let loadedConfig: Record<string, unknown> = {};
+      let turnSeq = 0;
+      let unsubscribeCount = 0;
+      const resumeConfigs: Array<Record<string, unknown>> = [];
+      const preamble = codexReplayPreamble({
+        nativeThreadId,
+        nativeTurnId: "unused",
+        prompt: "unused",
+      });
+      const threadPayload =
+        preamble[4]?.type === "emit_inbound" &&
+        Predicate.isObject(preamble[4].frame) &&
+        Predicate.isObject(preamble[4].frame["result"])
+          ? preamble[4].frame["result"]
+          : {};
+      const loadConfig = (params: Record<string, unknown>) => {
+        loaded = true;
+        loadedConfig = Predicate.isObject(params["config"]) ? { ...params["config"] } : {};
+      };
+
+      const client = yield* CodexClient.make(
+        Stdio.make({
+          args: Effect.succeed([]),
+          stdin: Stream.fromQueue(input),
+          stdout: () =>
+            Sink.forEach((chunk: string | Uint8Array) =>
+              Effect.gen(function* () {
+                const frame = JSON.parse(
+                  typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk),
+                ) as {
+                  readonly id?: number;
+                  readonly method: string;
+                  readonly params?: Record<string, unknown>;
+                };
+                if (frame.id === undefined) return;
+                const params = frame.params ?? {};
+                switch (frame.method) {
+                  case "initialize":
+                    return yield* emit({
+                      id: frame.id,
+                      result: {
+                        userAgent: "T3 Code/0.172.0",
+                        codexHome: "/tmp/codex-home",
+                        platformFamily: "unix",
+                        platformOs: "linux",
+                      },
+                    });
+                  case "config/read":
+                    return yield* emit({
+                      id: frame.id,
+                      result: { config: { mcp_servers: {} }, origins: {} },
+                    });
+                  case "thread/start":
+                    loadConfig(params);
+                    return yield* emit({ id: frame.id, result: threadPayload });
+                  case "thread/unsubscribe":
+                    unsubscribeCount += 1;
+                    loaded = false;
+                    loadedConfig = {};
+                    return yield* emit({ id: frame.id, result: { status: "unsubscribed" } });
+                  case "thread/resume":
+                    // Codex keeps a loaded thread's config overrides on an in-place resume.
+                    if (!loaded) loadConfig(params);
+                    resumeConfigs.push({ ...params });
+                    return yield* emit({
+                      id: frame.id,
+                      result: { thread: { id: nativeThreadId, updatedAt: 1782622441 } },
+                    });
+                  case "turn/start": {
+                    turnSeq += 1;
+                    const turnId = `turn-${turnSeq}`;
+                    yield* emit({
+                      id: frame.id,
+                      result: { turn: makeCodexReplayTurn({ id: turnId, status: "inProgress" }) },
+                    });
+                    return yield* emit({
+                      method: "turn/completed",
+                      params: {
+                        threadId: nativeThreadId,
+                        turn: makeCodexReplayTurn({ id: turnId, status: "completed" }),
+                      },
+                    });
+                  }
+                  default:
+                    return yield* emit({ id: frame.id, result: {} });
+                }
+              }),
+            ),
+          stderr: () => Sink.drain,
+        }),
+        {},
+        Effect.never,
+      );
+
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+        instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+        settings: DEFAULT_CODEX_SETTINGS,
+        environment: {},
+        clientFactory: { open: () => Effect.succeed(client) },
+        digest: yield* Digest.Digest,
+        fileSystem: yield* FileSystem.FileSystem,
+        idAllocator: yield* IdAllocator.IdAllocatorV2,
+        serverConfig: yield* ProviderReplayHarness.makeReplayServerConfig(scenario).pipe(
+          Effect.orDie,
+        ),
+      });
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make(`session-${scenario}`),
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      });
+      const turn = (attempt: string) =>
+        Effect.gen(function* () {
+          return yield* runtime.startTurn(
+            makeCodexTestTurnInput({
+              threadId,
+              providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make(attempt),
+              text: attempt,
+            }),
+          );
+        });
+      const applyNativeSubagentDefaults = (
+        policy: import("@t3tools/contracts").NativeSubagentPolicy | null,
+      ) =>
+        settings.updateSettings({
+          nativeSubagentDefaults: { [CODEX_TEST_MODEL_SELECTION.instanceId]: policy },
+        });
+
+      yield* turn("attempt-1");
+      // The override from the settings layer was applied at thread/start, so it stays loaded.
+      assert.equal(unsubscribeCount, 0);
+      assert.lengthOf(resumeConfigs, 0);
+      assert.equal(loadedConfig["agents.default_subagent_model"], "example-child");
+
+      yield* applyNativeSubagentDefaults({ mode: "inherit" });
+      yield* turn("attempt-2");
+      assert.equal(unsubscribeCount, 1);
+      assert.lengthOf(resumeConfigs, 1);
+      assert.isUndefined(resumeConfigs[0]?.["agents.default_subagent_model"]);
+      assert.isUndefined(resumeConfigs[0]?.["agents.default_subagent_reasoning_effort"]);
+
+      yield* applyNativeSubagentDefaults({
+        mode: "override",
+        model: "other-child",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      });
+      yield* turn("attempt-3");
+      assert.equal(unsubscribeCount, 2);
+      assert.lengthOf(resumeConfigs, 2);
+      const reloadedConfig = (
+        Predicate.isObject(resumeConfigs[1]?.["config"]) ? resumeConfigs[1]?.["config"] : {}
+      ) as Record<string, unknown>;
+      assert.equal(reloadedConfig["agents.default_subagent_model"], "other-child");
+      assert.equal(reloadedConfig["agents.default_subagent_reasoning_effort"], "high");
+
+      yield* turn("attempt-4");
+      // An unchanged policy leaves the loaded thread alone.
+      assert.equal(unsubscribeCount, 2);
+      assert.lengthOf(resumeConfigs, 2);
+      assert.equal(turnSeq, 4);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          ServerSettings.layerTest({
+            nativeSubagentDefaults: {
+              [CODEX_TEST_MODEL_SELECTION.instanceId]: {
+                mode: "override",
+                model: "example-child",
+                options: [{ id: "reasoningEffort", value: "low" }],
+              },
+            },
+          }),
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   // regression: #36520 MCP servers can tell a delegate_task child from a user thread
   it.effect("sets the thread source for user threads and delegate_task children", () =>
     Effect.gen(function* () {
@@ -15963,6 +16165,33 @@ describe("Codex native subagent policy", () => {
     assert.equal(
       params({ mode: "override", model: "  example-model  " })["agents.default_subagent_model"],
       "example-model",
+    );
+  });
+
+  it("keys only the effective agents.* overrides so a reload is not spurious", () => {
+    const key = CodexAdapterV2.codexNativeSubagentPolicyKey;
+    const inherit = key(undefined);
+    assert.equal(key({ mode: "inherit", model: "ignored" }), inherit);
+    // Codex applies these regardless of the mode.
+    const enabled = key({ mode: "inherit", enabled: false, maxConcurrent: 3 });
+    assert.notEqual(enabled, inherit);
+    assert.notEqual(key({ mode: "inherit", enabled: false }), enabled);
+    assert.notEqual(key({ mode: "inherit", maxConcurrent: 4 }), enabled);
+    const override = key({ mode: "override", model: "  example-model  " });
+    assert.notEqual(override, enabled);
+    assert.notEqual(key({ mode: "override", model: "other-model" }), override);
+    // The reasoning effort only counts when it is actually sent, i.e. with a model.
+    assert.notEqual(
+      key({
+        mode: "override",
+        model: "example-model",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      }),
+      override,
+    );
+    assert.equal(
+      key({ mode: "override", options: [{ id: "reasoningEffort", value: "high" }] }),
+      key({ mode: "override" }),
     );
   });
 });

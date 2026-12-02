@@ -528,6 +528,50 @@ it("alerts on an out-of-range max concurrent threads value", async () => {
     .toBeDisabled();
 });
 
+it("keeps runtime controls saveable when the saved model is missing from the catalog", async () => {
+  setup();
+  state.providers = [
+    {
+      ...state.providers[0]!,
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Example Codex",
+      models: [{ slug: "other-model", name: "Other model", isCustom: false, capabilities: null }],
+    },
+  ];
+  state.settings = {
+    ...DEFAULT_UNIFIED_SETTINGS,
+    nativeSubagentDefaults: {
+      [ProviderInstanceId.make("codex")]: { mode: "override", model: "missing-model" },
+    },
+  };
+  await using screen = await render(<Editor />);
+  // A saved model the catalog no longer lists still shows, so the other controls stay saveable.
+  await expect
+    .element(screen.getByRole("button", { name: /^Native subagent model/ }))
+    .toHaveTextContent("missing-model");
+  await screen.getByRole("checkbox", { name: "Enable native subagents" }).click();
+  await userEvent.fill(screen.getByRole("spinbutton", { name: "Max concurrent threads" }), "4");
+  const save = screen.getByRole("button", { name: "Save changes", exact: true });
+  await expect.element(save).toBeEnabled();
+  await save.click();
+  expect(state.update).toHaveBeenCalledWith({
+    environmentId: "remote",
+    input: {
+      patch: {
+        nativeSubagentDefaults: {
+          codex: {
+            mode: "override",
+            model: "missing-model",
+            enabled: false,
+            maxConcurrent: 4,
+          },
+        },
+      },
+    },
+  });
+});
+
 it("resets local edits without an RPC when the server already stores the default", async () => {
   setup();
   state.providers = [

@@ -4420,6 +4420,16 @@ function claudeRuntimeQueryPolicyKey(policy: ClaudeRuntimeQueryPolicy): string {
   });
 }
 
+// Only Claude's own fields matter here, so a Codex-only field cannot reopen a live query.
+export function claudeNativeSubagentPolicyKey(
+  policy: NativeSubagentPolicy | undefined,
+): { readonly mode: "override"; readonly model: string; readonly forceAll: boolean } | null {
+  const model = policy?.mode === "override" ? policy.model?.trim() : undefined;
+  return policy?.mode === "override" && model
+    ? { mode: "override", model, forceAll: policy.forceAll === true }
+    : null;
+}
+
 // Live-query reuse must include MCP pre-approvals, which can differ for the same policy key.
 export function claudeEffectiveQueryPolicyKey(
   queryPolicy: ClaudeRuntimeQueryPolicy,
@@ -4431,6 +4441,7 @@ export function claudeEffectiveQueryPolicyKey(
   workspaceRevisionId?: string,
   environment?: Readonly<Record<string, string>>,
   workspaceFolders?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspaceFolders"],
+  nativeSubagentPolicy?: NativeSubagentPolicy,
 ): string {
   return JSON.stringify({
     workspaceRevisionId,
@@ -4445,6 +4456,8 @@ export function claudeEffectiveQueryPolicyKey(
     mcpServers: mcpOverrides.mcpServers,
     // Skill switches load at process start, so a change reopens the query.
     sdkSettings: mcpOverrides.sdkSettings,
+    // The subagent env vars also load at process start, so a change reopens the query.
+    nativeSubagentPolicy: claudeNativeSubagentPolicyKey(nativeSubagentPolicy),
   });
 }
 
@@ -14769,12 +14782,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
+          const nativeSubagentPolicy = Option.isSome(serverSettings)
+            ? yield* serverSettings.value.getSettings.pipe(
+                Effect.map(
+                  (settings) => settings.nativeSubagentDefaults[adapterOptions.instanceId],
+                ),
+                Effect.orElseSucceed(() => undefined),
+              )
+            : undefined;
           const queryPolicyKey = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverrides,
             turnInput.runtimePolicy.workspace?.id,
             turnInput.runtimePolicy.environment,
             turnInput.runtimePolicy.workspaceFolders,
+            nativeSubagentPolicy,
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
@@ -14970,14 +14992,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : claudeSdkLaunchArgSettings(launchArgSettings),
             mcpOverrides.sdkSettings,
           );
-          const nativeSubagentPolicy = Option.isSome(serverSettings)
-            ? yield* serverSettings.value.getSettings.pipe(
-                Effect.map(
-                  (settings) => settings.nativeSubagentDefaults[adapterOptions.instanceId],
-                ),
-                Effect.orElseSucceed(() => undefined),
-              )
-            : undefined;
           const queryOptions = makeClaudeQueryOptions({
             ...(nativeSubagentPolicy === undefined ? {} : { nativeSubagentPolicy }),
             ...(turnInput.runtimePolicy.workspace === undefined
