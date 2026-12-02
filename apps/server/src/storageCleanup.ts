@@ -3401,12 +3401,14 @@ const make = Effect.gen(function* () {
         }
         // Queued stays set through the cooldown, so triggers arriving meanwhile coalesce.
         yield* Ref.set(automaticSweepQueued, false);
-        const startedAt = yield* Clock.currentTimeMillis;
+        // Measure the sweep with the monotonic clock: a wall-clock step while it runs would
+        // otherwise produce a nonsense duration and cooldown.
+        const startedAt = yield* Clock.monotonicTimeNanos;
         const exit = yield* sweep("automatic").pipe(Effect.exit);
-        const finishedAt = yield* Clock.currentTimeMillis;
-        if (finishedAt - startedAt >= AUTOMATIC_SWEEP_COOLDOWN_TRIGGER_MS)
+        const elapsedMs = Number((yield* Clock.monotonicTimeNanos) - startedAt) / 1_000_000;
+        if (elapsedMs >= AUTOMATIC_SWEEP_COOLDOWN_TRIGGER_MS)
           nextAutomaticSweepAllowedAt =
-            finishedAt + Math.min(AUTOMATIC_SWEEP_MAX_COOLDOWN_MS, finishedAt - startedAt);
+            (yield* Clock.currentTimeMillis) + Math.min(AUTOMATIC_SWEEP_MAX_COOLDOWN_MS, elapsedMs);
         yield* exit.pipe(
           Effect.asVoid,
           Effect.catchCause((cause) => Effect.logWarning("storage cleanup failed", { cause })),
@@ -3419,7 +3421,11 @@ const make = Effect.gen(function* () {
   const sweepScope = yield* Effect.scope;
   const scheduleAutomaticSweep = (delayMs: number) =>
     Effect.forkIn(
-      Effect.sleep(Duration.millis(delayMs)).pipe(Effect.andThen(worker.enqueue({}))),
+      // Cap the wait: a wall-clock step backwards could otherwise push the deadline hours out and
+      // wedge every automatic sweep behind it.
+      Effect.sleep(Duration.millis(Math.min(delayMs, AUTOMATIC_SWEEP_MAX_COOLDOWN_MS))).pipe(
+        Effect.andThen(worker.enqueue({})),
+      ),
       sweepScope,
     );
   const requestSweep = Ref.getAndSet(automaticSweepQueued, true).pipe(

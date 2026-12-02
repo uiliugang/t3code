@@ -1,9 +1,10 @@
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 
 import * as Electron from "electron";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -52,6 +53,8 @@ export const ElectronSafeStorageError = Schema.Union([
 ]);
 export type ElectronSafeStorageError = typeof ElectronSafeStorageError.Type;
 
+type AvailabilityProbe = Deferred.Deferred<boolean, ElectronSafeStorageAvailabilityError>;
+
 export class ElectronSafeStorage extends Context.Service<
   ElectronSafeStorage,
   {
@@ -72,9 +75,10 @@ export const make = Effect.gen(function* () {
   // Linux's async encryptor permits a fixed-key fallback unsuitable for credentials.
   const useAsync = platform === "darwin";
   // The probe can block on a macOS Keychain round trip, and every credential read and write asks
-  // for it. Serialize concurrent probes and remember a positive answer for the life of this
-  // service. A negative answer is not cached, so callers recover once the keychain unlocks.
-  const probePermit = yield* Semaphore.make(1);
+  // for it. Concurrent callers share one in-flight probe and remember a positive answer for the
+  // life of this service. A negative answer is not cached, so callers recover once the keychain
+  // unlocks.
+  const probeInFlight = yield* Ref.make(Option.none<AvailabilityProbe>());
   let encryptionAvailableCached = false;
   const probeEncryptionAvailability = (
     useAsync
@@ -93,18 +97,36 @@ export const make = Effect.gen(function* () {
       if (encryptionAvailableCached) {
         return true;
       }
-      return yield* probePermit.withPermits(1)(
-        Effect.gen(function* () {
-          if (encryptionAvailableCached) {
-            return true;
-          }
-          const available = yield* probeEncryptionAvailability;
-          if (available) {
-            encryptionAvailableCached = true;
-          }
-          return available;
-        }),
+      const deferred = yield* Deferred.make<boolean, ElectronSafeStorageAvailabilityError>();
+      // Only the first caller claims the probe; the rest await its outcome instead of running a
+      // second Keychain round trip when the first answers `false` or rejects.
+      const [owned, current] = yield* Ref.modify(
+        probeInFlight,
+        (
+          current,
+        ): readonly [
+          readonly [boolean, Option.Option<AvailabilityProbe>],
+          Option.Option<AvailabilityProbe>,
+        ] =>
+          Option.isSome(current)
+            ? [[false, current], current]
+            : [[true, Option.some(deferred)], Option.some(deferred)],
       );
+      if (!owned) {
+        return yield* Deferred.await(Option.getOrThrow(current));
+      }
+      const exit = yield* Effect.exit(
+        probeEncryptionAvailability.pipe(
+          Effect.tap((available) =>
+            Effect.sync(() => {
+              if (available) encryptionAvailableCached = true;
+            }),
+          ),
+        ),
+      );
+      yield* Ref.set(probeInFlight, Option.none());
+      yield* Deferred.done(deferred, exit);
+      return yield* exit;
     }),
     encryptString: Effect.fn("ElectronSafeStorage.encryptString")(function (value) {
       if (!useAsync)

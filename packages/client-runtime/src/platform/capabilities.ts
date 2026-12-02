@@ -83,6 +83,8 @@ export class SshEnvironmentGateway extends Context.Service<
       readonly expectedEnvironmentId: EnvironmentId;
       readonly target: DesktopSshEnvironmentTarget;
       readonly bearerToken?: string;
+      /** Set for an explicit user retry, so a stale unreachable breaker is skipped. */
+      readonly bypassUnreachableBackoff?: boolean;
     }) => Effect.Effect<PreparedSshEnvironment, ConnectionAttemptError>;
     readonly disconnect: (
       target: DesktopSshEnvironmentTarget,

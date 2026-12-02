@@ -31,6 +31,28 @@ it("falls back to the cause tag when it has no message", () => {
   );
 });
 
+it("uses the tag when an Effect tagged error has an empty message", () => {
+  const error = new AssetWorkspaceContextResolutionError({
+    resource: workspaceFile,
+    cause: { message: "", _tag: "SomeTaggedError" },
+  });
+  assert.equal(
+    error.message,
+    "Failed to resolve workspace context (workspace-file): SomeTaggedError",
+  );
+});
+
+it("summarizes a string cause on its first line", () => {
+  const error = new AssetWorkspaceContextResolutionError({
+    resource: workspaceFile,
+    cause: "database is locked\nretrying",
+  });
+  assert.equal(
+    error.message,
+    "Failed to resolve workspace context (workspace-file): database is locked",
+  );
+});
+
 it("truncates a long cause summary to 160 characters", () => {
   const error = new AssetWorkspaceContextResolutionError({
     resource: workspaceFile,

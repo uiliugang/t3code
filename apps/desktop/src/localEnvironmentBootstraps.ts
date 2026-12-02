@@ -22,11 +22,20 @@ export function createLocalEnvironmentBootstrapsReader(input: {
     refreshedAt = input.now();
     refreshing = false;
   };
+  // The URLs appear while the backend is still booting, but the renderer cannot connect until the
+  // ready state supplies a bootstrap token. Waiting for the token avoids caching a tokenless
+  // snapshot for the ready cadence and stalling startup authentication behind it.
   const refreshInterval = () =>
     !lastRefreshFailed &&
     snapshot !== undefined &&
     snapshot.length > 0 &&
-    snapshot.every((entry) => entry.httpBaseUrl !== null && entry.wsBaseUrl !== null)
+    snapshot.every(
+      (entry) =>
+        entry.httpBaseUrl !== null &&
+        entry.wsBaseUrl !== null &&
+        typeof entry.bootstrapToken === "string" &&
+        entry.bootstrapToken.length > 0,
+    )
       ? READY_REFRESH_INTERVAL_MS
       : PENDING_REFRESH_INTERVAL_MS;
 

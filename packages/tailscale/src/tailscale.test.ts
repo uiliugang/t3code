@@ -412,12 +412,12 @@ describe("tailscale", () => {
         Effect.provide(layer),
       );
       assert.instanceOf(serve, TailscaleCommandSpawnError);
-      assert.equal(spawns, 1, "a cached miss spawns nothing");
+      assert.equal(spawns, 2, "an explicit command bypasses the cached miss");
 
       yield* TestClock.adjust(Duration.minutes(5));
       const expired = yield* readTailscaleStatus.pipe(Effect.flip, Effect.provide(layer));
       assert.instanceOf(expired, TailscaleCommandSpawnError);
-      assert.equal(spawns, 2, "the cache expires after five minutes");
+      assert.equal(spawns, 3, "the cache expires after five minutes");
 
       // The cache follows the environment's PATH, not whatever the spawner keeps.
       const otherPath = yield* readTailscaleStatus.pipe(
@@ -426,7 +426,7 @@ describe("tailscale", () => {
         Effect.provide(layer),
       );
       assert.instanceOf(otherPath, TailscaleCommandSpawnError);
-      assert.equal(spawns, 3, "a new PATH probes again");
+      assert.equal(spawns, 4, "a new PATH probes again");
     });
   });
 

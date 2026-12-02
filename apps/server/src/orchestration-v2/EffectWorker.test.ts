@@ -488,7 +488,7 @@ it.effect("keeps requeueing a failed claim while the database is locked", () =>
     assert.isTrue(yield* Ref.get(requeued));
     assert.include(
       yield* Ref.get(retryError),
-      `Failed to execute provider-runtime.continue (${effectId}).`,
+      `Failed to execute provider-runtime.continue (${effectId}): simulated database is locked`,
     );
   }),
 );

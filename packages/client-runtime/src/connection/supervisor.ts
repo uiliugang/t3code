@@ -573,12 +573,16 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     nextGeneration: number,
     lastFailure: ConnectionAttemptError | null,
     progressEvents: Queue.Queue<EstablishmentProgress>,
+    bypassSshUnreachableBackoff: boolean,
   ) {
-    return yield* driver.connect(yield* attemptEntry, (progress) =>
-      Effect.gen(function* () {
-        yield* Queue.offer(progressEvents, { progress, at: yield* Clock.monotonicTimeNanos });
-        yield* reportProgress(attempt, nextGeneration, lastFailure, progress);
-      }),
+    return yield* driver.connect(
+      yield* attemptEntry,
+      (progress) =>
+        Effect.gen(function* () {
+          yield* Queue.offer(progressEvents, { progress, at: yield* Clock.monotonicTimeNanos });
+          yield* reportProgress(attempt, nextGeneration, lastFailure, progress);
+        }),
+      { bypassSshUnreachableBackoff },
     );
   });
 
@@ -660,16 +664,29 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     lastFailure: ConnectionAttemptError | null,
     pendingRetry: Option.Option<PendingRetryTrace>,
     progressEvents: Queue.Queue<EstablishmentProgress>,
+    bypassSshUnreachableBackoff: boolean,
   ) {
     if (usesRelay) {
       return yield* traceRelayEstablishment(
-        establishConnection(attempt, nextGeneration, lastFailure, progressEvents),
+        establishConnection(
+          attempt,
+          nextGeneration,
+          lastFailure,
+          progressEvents,
+          bypassSshUnreachableBackoff,
+        ),
         attempt,
         nextGeneration,
         pendingRetry,
       );
     }
-    return yield* establishConnection(attempt, nextGeneration, lastFailure, progressEvents).pipe(
+    return yield* establishConnection(
+      attempt,
+      nextGeneration,
+      lastFailure,
+      progressEvents,
+      bypassSshUnreachableBackoff,
+    ).pipe(
       Effect.map((lease) => ({
         attemptSpan: Option.none<Tracer.Span>(),
         lease,
@@ -1034,6 +1051,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     lastFailure: ConnectionAttemptError | null,
     pendingRetry: Option.Option<PendingRetryTrace>,
     ignoreOffline: boolean,
+    bypassSshUnreachableBackoff: boolean,
   ) {
     const switchingTo = yield* Ref.get(preferredRouteId);
     yield* SubscriptionRef.set(prepared, Option.none());
@@ -1046,6 +1064,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           lastFailure,
           pendingRetry,
           progressEvents,
+          bypassSshUnreachableBackoff,
         ),
       ).pipe(
         Effect.map((exit): EstablishmentEvent => ({
@@ -1303,7 +1322,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       const outcome: AttemptOutcome = yield* Effect.acquireUseRelease(
         Scope.make(),
         (scope) =>
-          runAttempt(attempt, nextGeneration, latestFailure, pendingRetry, ignoreOffline).pipe(
+          runAttempt(
+            attempt,
+            nextGeneration,
+            latestFailure,
+            pendingRetry,
+            ignoreOffline,
+            retryRequested,
+          ).pipe(
             Scope.provide(scope),
             Effect.catchCause((cause) =>
               logUnexpectedFailure("attempt", cause).pipe(

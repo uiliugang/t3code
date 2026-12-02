@@ -3,6 +3,7 @@ import * as NodeOS from "node:os";
 import * as NodePerfHooks from "node:perf_hooks";
 
 import type { ServerEventLoopStall } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { RotatingFileSink, RotatingFileSinkError } from "@t3tools/shared/logging";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -85,10 +86,13 @@ export interface EventLoopReadings {
   /** One-minute load average, undefined on Windows. */
   readonly loadAverage: number | undefined;
   readonly cpuCount: number;
+  /** Platform that produced the readings; `process.resourceUsage().majorPageFault` is 0 on Windows. */
+  readonly platform: NodeJS.Platform;
 }
 
 // Node skips the first gap after a reset, so a stall right at a sample boundary can be missed.
 const makeNodeSampler = Effect.gen(function* () {
+  const platform = yield* HostProcess.Platform;
   const histogram = yield* Effect.acquireRelease(
     Effect.sync(() => {
       const histogram = NodePerfHooks.monitorEventLoopDelay({ resolution: RESOLUTION_MS });
@@ -125,6 +129,7 @@ const makeNodeSampler = Effect.gen(function* () {
       // Windows has no load average and reports 0, which a running process never sees elsewhere.
       loadAverage: NodeOS.loadavg()[0] || undefined,
       cpuCount: NodeOS.availableParallelism(),
+      platform,
     };
     histogram.reset();
     elu = nextElu;
@@ -142,7 +147,11 @@ const makeNodeSampler = Effect.gen(function* () {
 export const isSuspectedSystemSleep = (readings: EventLoopReadings, delayMs: number): boolean => {
   if (delayMs < SUSPECTED_SYSTEM_SLEEP_MIN_DELAY_MS) return false;
   const cpuMs = (readings.usage.userCPUTime + readings.usage.systemCPUTime) / 1000;
-  return cpuMs / delayMs < 0.08 && readings.usage.majorPageFault < 50;
+  // Node always reports `majorPageFault: 0` on Windows, so that reading cannot distinguish a
+  // genuine stall from sleep there and must not suppress the stall report.
+  const pageFaultsPointToSleep =
+    readings.platform !== "win32" && readings.usage.majorPageFault < 50;
+  return cpuMs / delayMs < 0.08 && pageFaultsPointToSleep;
 };
 
 export const stallMs = (readings: EventLoopReadings) => {

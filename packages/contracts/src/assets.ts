@@ -238,20 +238,31 @@ const CAUSE_SUMMARY_MAX_LENGTH = 160;
  * why instead of only that resolution failed. Never throws: a malformed cause just yields nothing.
  */
 export function summarizeErrorCause(cause: unknown, maxLength: number): string | undefined {
-  const message =
-    cause instanceof Error
-      ? cause.message
-      : typeof cause === "object" && cause !== null
-        ? typeof (cause as { readonly message?: unknown }).message === "string"
-          ? (cause as { readonly message: string }).message
-          : typeof (cause as { readonly _tag?: unknown })._tag === "string"
-            ? (cause as { readonly _tag: string })._tag
-            : undefined
+  const firstLine = (value: unknown): string | undefined => {
+    if (typeof value !== "string") return undefined;
+    const line = value.split(/\r?\n/, 1)[0]?.replace(/\s+/g, " ").trim();
+    return line === undefined || line.length === 0 ? undefined : line;
+  };
+  // A cause is untrusted: property reads can throw on a host object or a throwing getter.
+  const read = (key: string): unknown => {
+    try {
+      return typeof cause === "object" && cause !== null
+        ? (cause as Record<string, unknown>)[key]
         : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  // Effect TaggedErrors have an empty `message` unless overridden, so fall back to `_tag`, then to
+  // a specific `name`, before giving up.
+  const name = firstLine(read("name"));
+  const message =
+    firstLine(cause) ??
+    firstLine(read("message")) ??
+    firstLine(read("_tag")) ??
+    (name === undefined || name === "Error" ? undefined : name);
   if (message === undefined) return undefined;
-  const firstLine = message.split(/\r?\n/, 1)[0]?.replace(/\s+/g, " ").trim();
-  if (firstLine === undefined || firstLine.length === 0) return undefined;
-  return firstLine.length > maxLength ? firstLine.slice(0, maxLength) : firstLine;
+  return message.length > maxLength ? message.slice(0, maxLength) : message;
 }
 
 export class AssetWorkspaceContextResolutionError extends Schema.TaggedError<

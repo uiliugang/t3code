@@ -237,6 +237,7 @@ function recordSpawnFailure(spawner: object, pathEnv: string, cause: unknown, no
 const spawnTailscale = Effect.fnUntraced(function* (
   subcommand: "status" | "serve" | "debug",
   args: readonly string[],
+  options?: { readonly bypassMissingExecutableCache?: boolean },
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const commandContext = {
@@ -247,7 +248,13 @@ const spawnTailscale = Effect.fnUntraced(function* (
   const environment = yield* HostProcess.Environment;
   const pathEnv = environment.PATH ?? "";
   const now = yield* Clock.currentTimeMillis;
-  const cached = readMissingExecutableCache(spawner, pathEnv, now);
+  // The negative cache only protects background read probes. A user-triggered command must dial
+  // again: installing the binary into an existing PATH directory does not change PATH, so the
+  // cache key cannot notice the install and would otherwise fail for the full 5 minutes.
+  const cached =
+    options?.bypassMissingExecutableCache === true
+      ? undefined
+      : readMissingExecutableCache(spawner, pathEnv, now);
   if (cached !== undefined) {
     return yield* new TailscaleCommandSpawnError({ ...commandContext, cause: cached.cause });
   }
@@ -467,7 +474,7 @@ const runTailscaleCommand = Effect.fn("tailscale.runTailscaleCommand")(function*
   };
   const timeout = Duration.fromInputUnsafe(timeoutInput);
   return yield* Effect.gen(function* () {
-    const child = yield* spawnTailscale("serve", args);
+    const child = yield* spawnTailscale("serve", args, { bypassMissingExecutableCache: true });
     // An unread stdout pipe fills on a long success summary and blocks the child before it exits.
     const [, stderr, exitCode] = yield* Effect.all(
       [

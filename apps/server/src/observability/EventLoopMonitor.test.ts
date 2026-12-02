@@ -21,6 +21,7 @@ const stalled: EventLoopMonitor.EventLoopReadings = {
   elapsedMs: 30_000,
   loadAverage: 219.43,
   cpuCount: 18,
+  platform: "darwin",
 };
 
 describe("EventLoopMonitor", () => {
@@ -82,6 +83,23 @@ describe("EventLoopMonitor", () => {
     };
     assert.isFalse(EventLoopMonitor.isSuspectedSystemSleep(blocking, 8_000));
     assert.strictEqual(EventLoopMonitor.stallMs(blocking), 8_000);
+  });
+
+  it("does not treat a stalled Windows loop as sleep, where page faults always read zero", () => {
+    const windowsStall: EventLoopMonitor.EventLoopReadings = {
+      ...stalled,
+      platform: "win32",
+      delayMaxNs: ms(41_000),
+      activeMs: 41_000,
+      usage: {
+        ...stalled.usage,
+        userCPUTime: 20_000,
+        systemCPUTime: 15_000,
+        majorPageFault: 0,
+      },
+    };
+    assert.isFalse(EventLoopMonitor.isSuspectedSystemSleep(windowsStall, 40_000));
+    assert.strictEqual(EventLoopMonitor.stallMs(windowsStall), 40_000);
   });
 
   it("still reports real high-CPU stalls that page", () => {

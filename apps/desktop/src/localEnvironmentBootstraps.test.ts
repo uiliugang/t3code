@@ -73,6 +73,7 @@ describe("local environment bootstrap cache", () => {
       ...pending,
       httpBaseUrl: "http://localhost:1234",
       wsBaseUrl: "ws://localhost:1234",
+      bootstrapToken: "token",
     };
     let now = 0;
     const response = Promise.withResolvers<unknown>();
@@ -106,6 +107,34 @@ describe("local environment bootstrap cache", () => {
     pendingNow += 1;
     expect(readPending()).toEqual([pending]);
     expect(pendingAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the pending cadence until a ready snapshot carries a bootstrap token", async () => {
+    const urlsWithoutToken = {
+      ...pending,
+      httpBaseUrl: "http://localhost:1234",
+      wsBaseUrl: "ws://localhost:1234",
+    };
+    let now = 0;
+    const response = Promise.withResolvers<unknown>();
+    const readAsync = vi.fn(() => response.promise);
+    const read = createLocalEnvironmentBootstrapsReader({
+      readSync: () => [urlsWithoutToken],
+      readAsync,
+      now: () => now,
+    });
+    expect(read()).toEqual([urlsWithoutToken]);
+    now += 1_000;
+    expect(read()).toEqual([urlsWithoutToken]);
+    expect(readAsync).toHaveBeenCalledTimes(1);
+
+    // The backend is up, but the renderer cannot authenticate without the token, so keep polling.
+    const ready = { ...urlsWithoutToken, bootstrapToken: "token" };
+    response.resolve([ready]);
+    await response.promise;
+    now += 14_999;
+    expect(read()).toEqual([ready]);
+    expect(readAsync).toHaveBeenCalledTimes(1);
   });
 
   it("retains the snapshot on failed or invalid refresh and retries after the freshness window", async () => {

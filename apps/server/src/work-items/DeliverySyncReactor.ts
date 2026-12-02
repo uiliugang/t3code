@@ -70,7 +70,12 @@ export const layer = Layer.effect(
     const serial = yield* Semaphore.make(1);
     const drainSerial = yield* Semaphore.make(1);
 
-    const refresh = Effect.fn("DeliverySyncReactor.refresh")(function* (initial: WorkItem) {
+    const refresh = Effect.fn("DeliverySyncReactor.refresh")(function* (
+      initial: WorkItem,
+      // Reports each version this attempt wrote, so a failure handler can tell its own update from
+      // a concurrent external edit without stamping a stale error on the newer version.
+      onWritten?: (item: WorkItem) => void,
+    ) {
       let item = initial;
       if (item.delivery === undefined || item.archived) return;
       if (
@@ -167,6 +172,7 @@ export const layer = Layer.effect(
       if (!sameDelivery(updated, delivery)) {
         delivery = { ...updated, lastSyncedAt: DateTime.formatIso(yield* DateTime.now) };
         item = yield* items.recordDelivery(item.id, item.version, delivery);
+        onWritten?.(item);
       }
       if (decision.nextAction === "create_mcm") {
         const source = pullRequests.find((thread) => thread !== null);
@@ -292,7 +298,12 @@ export const layer = Layer.effect(
                         return;
                       }
                       failureBackoffByItemId.delete(item.id);
-                      yield* refresh(item).pipe(
+                      // Track the latest version this attempt itself wrote. A version beyond it
+                      // can only come from a concurrent external edit.
+                      const attempt = { item };
+                      yield* refresh(item, (written) => {
+                        attempt.item = written;
+                      }).pipe(
                         Effect.catch((cause) =>
                           Effect.gen(function* () {
                             yield* Effect.logWarning("delivery.sync-failed", {
@@ -301,6 +312,10 @@ export const layer = Layer.effect(
                             });
                             const syncError = syncErrorMessage(cause);
                             let current = yield* items.get(WorkItemId.make(item.id));
+                            // The user may have fixed the item while this attempt was in flight.
+                            // A newer version owns its own state, so never stamp this failure on it
+                            // or park it behind the old version's backoff.
+                            if (current.version !== attempt.item.version) return;
                             if (
                               current.delivery !== undefined &&
                               current.delivery.syncError !== syncError
