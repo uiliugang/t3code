@@ -120,23 +120,20 @@ datasets and the source-map bucket should be `orphaned`, not deleted. The deploy
 write tokens and stops managing those resources. Existing data keeps its configured retention; the
 stage operator can archive or delete the remaining objects separately. New stages do not create them.
 
-### Deployment CI
+### Deployment configuration
 
-The relay is versioned separately from client releases. `.github/workflows/deploy-relay.yml` deploys
-the shared Alchemy `prod` stage on every push to `main`. Stable and nightly release builds both
-resolve their static public config from the same
-`production` GitHub environment. Labeling a same-repository PR `relay:preview` deploys a `pr-<number>`
-stage, and the cleanup workflow tears it down; see
-[`relay-preview.yml`](../../.github/workflows/relay-preview.yml). Developers can
-deploy personal non-production stages locally with any stage name other than `prod`.
+The relay is versioned separately from client releases. This fork does not automatically deploy
+production or PR relay stages. Operators can deploy their own Alchemy stage locally using the
+configuration below. Stable and nightly release builds resolve public client config from the
+`production` GitHub environment.
 
-The repository must define these Actions variables shared by relay deployments:
+Relay deployments require these variables:
 
 - `CLOUDFLARE_ACCOUNT_ID`
 - `PLANETSCALE_ORGANIZATION`
 - `AXIOM_ORG_ID`
 
-The repository must define these Actions secrets shared by relay deployments:
+Relay deployments require these secrets:
 
 - `CLOUDFLARE_API_TOKEN`
 - `PLANETSCALE_API_TOKEN_ID`

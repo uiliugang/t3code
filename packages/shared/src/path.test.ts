@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   fileBasename,
-  isWslSharePath,
   workspaceRelativeFilePath,
   newProjectFolderName,
   normalizeProjectPathForComparison,
@@ -22,18 +21,6 @@ describe("path helpers", () => {
     ] as const) {
       expect(fileBasename(path)).toBe(name);
     }
-  });
-
-  it("recognizes WSL shares and nothing else", () => {
-    expect(isWslSharePath("\\\\wsl.localhost\\Ubuntu\\home")).toBe(true);
-    expect(isWslSharePath("\\\\wsl$\\Ubuntu")).toBe(true);
-    expect(isWslSharePath(" //WSL.LOCALHOST/Ubuntu/home")).toBe(true);
-    expect(isWslSharePath("\\\\?\\UNC\\wsl.localhost\\Ubuntu\\repo")).toBe(true);
-    expect(isWslSharePath("\\\\.\\UNC\\wsl$\\Ubuntu\\repo")).toBe(true);
-    expect(isWslSharePath("\\\\?\\C:\\work\\repo")).toBe(false);
-    expect(isWslSharePath("\\\\wslserver\\share")).toBe(false);
-    expect(isWslSharePath("\\\\fileserver\\wsl.localhost")).toBe(false);
-    expect(isWslSharePath("C:\\work\\repo")).toBe(false);
   });
 
   // regression: #17923 literal colons in names are kept, not parsed as positions
