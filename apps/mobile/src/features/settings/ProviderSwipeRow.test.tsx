@@ -371,9 +371,10 @@ it("requires both draft and disable confirmation before one mutation", () => {
     enabled: true,
   } as ServerProvider;
   const discard = vi.fn();
+  let pending = false;
   function GuardedRow() {
     const guard = useProviderDraftGuard()!;
-    useRegisterProviderDraft("local", "guarded", { dirty: true, pending: false, discard });
+    useRegisterProviderDraft("local", "guarded", { dirty: true, pending, discard });
     return (
       <ProviderSwipeRow
         environment={environment}
@@ -389,6 +390,28 @@ it("requires both draft and disable confirmation before one mutation", () => {
   const container = document.createElement("div");
   const root = createRoot(container);
   try {
+    act(() =>
+      root.render(
+        <ProviderDraftGuard>
+          <GuardedRow />
+        </ProviderDraftGuard>,
+      ),
+    );
+    pending = true;
+    act(() =>
+      root.render(
+        <ProviderDraftGuard>
+          <GuardedRow />
+        </ProviderDraftGuard>,
+      ),
+    );
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Disable: Guarded"]')!.click(),
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    expect(alert).not.toHaveBeenCalled();
+    expect(mutate).not.toHaveBeenCalled();
+    pending = false;
     act(() =>
       root.render(
         <ProviderDraftGuard>
