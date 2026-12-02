@@ -3,6 +3,7 @@ import * as NodeOS from "node:os";
 import * as NodePerfHooks from "node:perf_hooks";
 
 import type { ServerEventLoopStall } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { RotatingFileSink, RotatingFileSinkError } from "@t3tools/shared/logging";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -25,6 +26,10 @@ const SAMPLE_INTERVAL = "30 seconds";
 const STALL_LOG_MAX_BYTES = 256 * 1024;
 // Long enough that users felt it. Shorter stalls stay in the log only.
 const NOTICEABLE_STALL_MS = 5000;
+// A suspended process shows almost no CPU and faults no pages, but so can a long synchronous block.
+// Node's sleep and delay clocks advance together, so only a gap longer than any plausible blocking
+// call is treated as suspension; 30–120 s freezes stay reported.
+const SUSPECTED_SYSTEM_SLEEP_MIN_DELAY_MS = 120_000;
 // Clients show what they get, so an old stall must not explain a new drop.
 const NOTICEABLE_STALL_MAX_AGE_MS = 5 * 60_000;
 export const SERVER_RSS_PRESSURE_MIN_BYTES = 1.5 * 1024 ** 3;
@@ -81,10 +86,13 @@ export interface EventLoopReadings {
   /** One-minute load average, undefined on Windows. */
   readonly loadAverage: number | undefined;
   readonly cpuCount: number;
+  /** Platform that produced the readings; `process.resourceUsage().majorPageFault` is 0 on Windows. */
+  readonly platform: NodeJS.Platform;
 }
 
 // Node skips the first gap after a reset, so a stall right at a sample boundary can be missed.
 const makeNodeSampler = Effect.gen(function* () {
+  const platform = yield* HostProcess.Platform;
   const histogram = yield* Effect.acquireRelease(
     Effect.sync(() => {
       const histogram = NodePerfHooks.monitorEventLoopDelay({ resolution: RESOLUTION_MS });
@@ -121,6 +129,7 @@ const makeNodeSampler = Effect.gen(function* () {
       // Windows has no load average and reports 0, which a running process never sees elsewhere.
       loadAverage: NodeOS.loadavg()[0] || undefined,
       cpuCount: NodeOS.availableParallelism(),
+      platform,
     };
     histogram.reset();
     elu = nextElu;
@@ -130,10 +139,28 @@ const makeNodeSampler = Effect.gen(function* () {
   });
 });
 
-export const stallMs = ({ delayMaxNs, activeMs }: EventLoopReadings) => {
+/**
+ * macOS sleep and App Nap inflate both the delay and the active time, so those readings can
+ * look like multi-minute stalls. Real work over that span burns CPU, and real paging shows up
+ * in major page faults; near-zero of both means the process was suspended, not blocked.
+ */
+export const isSuspectedSystemSleep = (readings: EventLoopReadings, delayMs: number): boolean => {
+  if (delayMs < SUSPECTED_SYSTEM_SLEEP_MIN_DELAY_MS) return false;
+  const cpuMs = (readings.usage.userCPUTime + readings.usage.systemCPUTime) / 1000;
+  // Only macOS sleep and App Nap are recovered here, and only there does `majorPageFault`
+  // distinguish suspension from a real low-CPU stall. Elsewhere report the stall instead of
+  // guessing sleep from a reading the OS may not populate.
+  const pageFaultsPointToSleep =
+    readings.platform === "darwin" && readings.usage.majorPageFault < 50;
+  return cpuMs / delayMs < 0.08 && pageFaultsPointToSleep;
+};
+
+export const stallMs = (readings: EventLoopReadings) => {
+  const { delayMaxNs, activeMs } = readings;
   const delayMs = Math.round(delayMaxNs / 1e6) - RESOLUTION_MS;
   // libuv clocks run during macOS/Windows sleep; idle poll time distinguishes it from stalls.
   if (delayMs <= STALL_THRESHOLD_MS || activeMs < delayMs) return undefined;
+  if (isSuspectedSystemSleep(readings, delayMs)) return undefined;
   return delayMs;
 };
 

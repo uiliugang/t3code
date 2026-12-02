@@ -231,6 +231,40 @@ export class AssetWorkspaceContextNotFoundError extends Schema.TaggedError<
   }
 }
 
+const CAUSE_SUMMARY_MAX_LENGTH = 160;
+
+/**
+ * A single line that names the underlying failure, so a trace line says which resource failed and
+ * why instead of only that resolution failed. Never throws: a malformed cause just yields nothing.
+ */
+export function summarizeErrorCause(cause: unknown, maxLength: number): string | undefined {
+  const firstLine = (value: unknown): string | undefined => {
+    if (typeof value !== "string") return undefined;
+    const line = value.split(/\r?\n/, 1)[0]?.replace(/\s+/g, " ").trim();
+    return line === undefined || line.length === 0 ? undefined : line;
+  };
+  // A cause is untrusted: property reads can throw on a host object or a throwing getter.
+  const read = (key: string): unknown => {
+    try {
+      return typeof cause === "object" && cause !== null
+        ? (cause as Record<string, unknown>)[key]
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  // Effect TaggedErrors have an empty `message` unless overridden, so fall back to `_tag`, then to
+  // a specific `name`, before giving up.
+  const name = firstLine(read("name"));
+  const message =
+    firstLine(cause) ??
+    firstLine(read("message")) ??
+    firstLine(read("_tag")) ??
+    (name === undefined || name === "Error" ? undefined : name);
+  if (message === undefined) return undefined;
+  return message.length > maxLength ? message.slice(0, maxLength) : message;
+}
+
 export class AssetWorkspaceContextResolutionError extends Schema.TaggedError<
   AssetWorkspaceContextResolutionError,
   { readonly brand: unique symbol }
@@ -239,7 +273,10 @@ export class AssetWorkspaceContextResolutionError extends Schema.TaggedError<
   cause: Schema.Defect(),
 }) {
   override get message(): string {
-    return "Failed to resolve workspace context.";
+    const summary = summarizeErrorCause(this.cause, CAUSE_SUMMARY_MAX_LENGTH);
+    return summary === undefined
+      ? `Failed to resolve workspace context (${this.resource._tag}).`
+      : `Failed to resolve workspace context (${this.resource._tag}): ${summary}`;
   }
 }
 

@@ -62,7 +62,10 @@ export const updateServerOverSsh = Effect.fn("web.ssh.updateServer")(function* (
   if (denial !== undefined) return yield* new ServerSelfUpdateError({ reason: denial });
   yield* Effect.tryPromise({
     try: async () => {
-      const current = await bridge.ensureSshEnvironment(target, { issuePairingToken: false });
+      const current = await bridge.ensureSshEnvironment(target, {
+        issuePairingToken: false,
+        bypassUnreachableBackoff: true,
+      });
       const descriptor = await bridge.fetchSshEnvironmentDescriptor(current.httpBaseUrl);
       if (descriptor.environmentId !== input.environmentId) {
         throw new Error("The SSH host reaches a different environment. Reconnect before updating.");

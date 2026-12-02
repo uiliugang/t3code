@@ -3456,6 +3456,9 @@ export const layerWsRpc = (
         [WS_METHODS.assetsCreateUrl]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* (input) {
+            // The RPC span otherwise says only that resolution failed; name the resource kind so a
+            // trace distinguishes a favicon from a workspace or media file.
+            yield* Effect.annotateCurrentSpan({ "asset.resource_tag": input.resource._tag });
             const path = yield* Path.Path;
             if (
               input.resource._tag === "attachment" ||

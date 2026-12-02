@@ -79,6 +79,7 @@ export type DesktopIpcError = typeof DesktopIpcError.Type;
 
 export interface DesktopIpcMethod<E, R> {
   readonly channel: string;
+  readonly traced?: boolean;
   readonly handler: (raw: unknown, event?: DesktopIpcInvokeEvent) => Effect.Effect<unknown, E, R>;
 }
 
@@ -108,6 +109,7 @@ export const make = (
   DesktopIpc.of({
     handle: Effect.fn("desktop.ipc.registerInvoke")(function* <E, R>({
       channel,
+      traced = true,
       handler,
     }: DesktopIpcMethod<E, R>) {
       yield* Effect.annotateCurrentSpan({ channel });
@@ -118,17 +120,20 @@ export const make = (
         Effect.try({
           try: () => {
             ipcMain.removeHandler(channel);
-            ipcMain.handle(channel, (event, raw) =>
-              runPromise(
-                Effect.gen(function* () {
+            ipcMain.handle(channel, (event, raw) => {
+              const execution = Effect.gen(function* () {
+                if (traced) {
                   yield* Effect.annotateCurrentSpan({ channel });
-                  if (!(yield* isTrustedSender(event))) {
-                    return yield* new DesktopIpcUntrustedSenderError({ channel });
-                  }
-                  return yield* handler(raw, event);
-                }).pipe(Effect.annotateLogs({ channel }), Effect.withSpan("desktop.ipc.invoke")),
-              ),
-            );
+                }
+                if (!(yield* isTrustedSender(event))) {
+                  return yield* new DesktopIpcUntrustedSenderError({ channel });
+                }
+                return yield* handler(raw, event);
+              }).pipe(Effect.annotateLogs({ channel }));
+              return runPromise(
+                traced ? execution.pipe(Effect.withSpan("desktop.ipc.invoke")) : execution,
+              );
+            });
           },
           catch: (cause) =>
             new DesktopIpcRegistrationError({ handlerKind: "invoke", channel, cause }),
@@ -221,6 +226,7 @@ export interface DesktopIpcMethodRegistration<
   ResultEncodingServices = never,
 > {
   readonly channel: string;
+  readonly traced?: boolean;
   readonly payload: Schema.Codec<
     Payload,
     EncodedPayload,
@@ -266,15 +272,22 @@ export const makeIpcMethod = <
 > => {
   const decode = Schema.decodeUnknownEffect(method.payload);
   const encode = Schema.encodeUnknownEffect(method.result);
+  const traced = method.traced ?? true;
 
   return {
     channel: method.channel,
-    handler: (raw, event) =>
-      decode(raw).pipe(
+    traced,
+    handler: (raw, event) => {
+      const effect = decode(raw).pipe(
         Effect.flatMap((input) => method.handler(input, event)),
         Effect.flatMap(encode),
-        Effect.withSpan("desktop.ipc.method", { attributes: { channel: method.channel } }),
-      ),
+      );
+      return traced
+        ? effect.pipe(
+            Effect.withSpan("desktop.ipc.method", { attributes: { channel: method.channel } }),
+          )
+        : effect;
+    },
   };
 };
 

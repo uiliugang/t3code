@@ -8,7 +8,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -23,6 +22,8 @@ import { forkParked } from "../serverActivation.ts";
 // Bound each reclaim pass to one minute of churn.
 const RECLAIM_PAGES_PER_PASS = 1024;
 const COMPACTION_INTERVAL = Duration.hours(6);
+// A gated pass must retry soon after the host frees up, not skip a whole six-hour interval.
+const COMPACTION_DEFERRED_RETRY_INTERVAL = Duration.minutes(10);
 const RECLAIM_ACTIVE_INTERVAL = Duration.minutes(1);
 const RECLAIM_IDLE_INTERVAL = Duration.minutes(10);
 
@@ -191,14 +192,20 @@ const make = Effect.gen(function* () {
     Math.min(intervalMs, Math.max(Duration.toMillis(Duration.minutes(1)), untilDueMs)),
   );
 
-  const gatedCompact = canRunHostMaintenance.pipe(
-    Effect.flatMap((allowed) =>
-      allowed ? compact.pipe(Effect.andThen(publishStatus)) : Effect.void,
-    ),
-  );
   yield* forkParked(
     Effect.sleep(firstCompactionDelay).pipe(
-      Effect.andThen(gatedCompact.pipe(Effect.repeat(Schedule.spaced(COMPACTION_INTERVAL)))),
+      Effect.andThen(
+        Effect.gen(function* () {
+          if (yield* canRunHostMaintenance) {
+            yield* compact.pipe(Effect.andThen(publishStatus));
+            yield* Effect.sleep(COMPACTION_INTERVAL);
+          } else {
+            // Locked screens and resource pressure pass; retry soon instead of starving
+            // compaction for the whole interval.
+            yield* Effect.sleep(COMPACTION_DEFERRED_RETRY_INTERVAL);
+          }
+        }).pipe(Effect.forever),
+      ),
     ),
   );
   yield* forkParked(

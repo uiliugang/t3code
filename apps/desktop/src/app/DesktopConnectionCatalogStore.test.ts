@@ -31,13 +31,20 @@ const encodeLegacySavedEnvironments = Schema.encodeEffect(
     Schema.Struct({ version: Schema.Literal(1), records: Schema.Array(Schema.Unknown) }),
   ),
 );
+type EncryptionAvailabilityProbe = boolean | (() => Effect.Effect<boolean>);
+
 // `key` models Electron's os_crypt key: replacing it orphans everything encrypted before.
-function layerSafeStorageFor(available: boolean, key: Ref.Ref<string> | null = null) {
+function layerSafeStorageFor(
+  available: EncryptionAvailabilityProbe,
+  key: Ref.Ref<string> | null = null,
+) {
   const prefix = Effect.gen(function* () {
     return key === null ? "encrypted:" : `encrypted:${yield* Ref.get(key)}:`;
   });
+  const isEncryptionAvailable =
+    typeof available === "boolean" ? Effect.succeed(available) : Effect.suspend(available);
   return Layer.succeed(ElectronSafeStorage.ElectronSafeStorage, {
-    isEncryptionAvailable: Effect.succeed(available),
+    isEncryptionAvailable,
     encryptString: (value) =>
       prefix.pipe(Effect.map((current) => textEncoder.encode(`${current}${value}`))),
     decryptString: (value) => {
@@ -58,7 +65,7 @@ function layerSafeStorageFor(available: boolean, key: Ref.Ref<string> | null = n
 
 function layerFor(
   baseDir: string,
-  encryptionAvailable = true,
+  encryptionAvailable: EncryptionAvailabilityProbe = true,
   key: Ref.Ref<string> | null = null,
   fileSystemLayer: Layer.Layer<FileSystem.FileSystem> = NodeServices.layer,
 ) {
@@ -97,7 +104,7 @@ function layerFor(
 
 const withStore = <A, E, R>(
   effect: Effect.Effect<A, E, R | DesktopConnectionCatalogStore.DesktopConnectionCatalogStore>,
-  encryptionAvailable = true,
+  encryptionAvailable: EncryptionAvailabilityProbe = true,
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -133,6 +140,53 @@ describe("DesktopConnectionCatalogStore", () => {
       false,
     ),
   );
+
+  // The store delegates the probe to ElectronSafeStorage, which owns coalescing and caching, so
+  // every catalog operation must reach the service instead of short-circuiting locally.
+  it.effect("asks the shared safe-storage service for availability on every operation", () => {
+    let probes = 0;
+    return withStore(
+      Effect.gen(function* () {
+        const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
+        const catalog = '{"schemaVersion":1,"targets":[]}';
+
+        assert.isTrue(yield* store.set(catalog));
+        assert.deepStrictEqual(yield* store.get, Option.some(catalog));
+        const concurrent = yield* Effect.all([store.get, store.set(catalog), store.get], {
+          concurrency: "unbounded",
+        });
+        assert.deepStrictEqual(concurrent, [Option.some(catalog), true, Option.some(catalog)]);
+        assert.strictEqual(probes, 5);
+      }),
+      () => {
+        probes += 1;
+        return Effect.succeed(true);
+      },
+    );
+  });
+
+  it.effect("proceeds when the shared availability probe recovers", () => {
+    let probes = 0;
+    let available = false;
+    return withStore(
+      Effect.gen(function* () {
+        const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
+        const catalog = '{"schemaVersion":1,"targets":[]}';
+
+        assert.isFalse(yield* store.set(catalog));
+        assert.deepStrictEqual(yield* store.get, Option.none());
+
+        available = true;
+        assert.isTrue(yield* store.set(catalog));
+        assert.deepStrictEqual(yield* store.get, Option.some(catalog));
+        assert.strictEqual(probes, 4);
+      }),
+      () => {
+        probes += 1;
+        return Effect.succeed(available);
+      },
+    );
+  });
 
   it.effect("migrates legacy relay, SSH, bearer profile, and credential data", () =>
     withStore(

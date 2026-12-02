@@ -436,6 +436,18 @@ interface BrowserControlSession {
   ) => void;
 }
 
+// Chromium also forgets the debugger when its target closes or when a user takes the
+// session over. Reattaching then races teardown or fights the user for the target.
+const isUnrecoverableDetachReason = (reason: string | undefined): boolean => {
+  if (reason === undefined) return false;
+  const normalized = reason.trim().toLowerCase();
+  return (
+    normalized === "target closed" ||
+    normalized === "canceled_by_user" ||
+    normalized === "replaced_with_devtools"
+  );
+};
+
 const isRecordingInput = Schema.is(DesktopPreviewRecordingInputSchema);
 
 type RecordingInputListener = (event: DesktopPreviewRecordingInputEvent) => Effect.Effect<void>;
@@ -1111,9 +1123,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           // own. The cached session would then fail every command until the webview
           // is replaced.
           let dropped = false;
-          const onDetach = () => {
+          const onDetach = (_event: Electron.Event, reason?: string) => {
             dropped = true;
-            runFork(recoverDetachedControlSession(wc, control));
+            runFork(recoverDetachedControlSession(wc, control, reason));
           };
           // The listener comes off before detach() so a detach this manager requested
           // never looks like a dropped one. A dropped session has nothing left to
@@ -2641,7 +2653,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   // Only the session that saw the detach is replaced: by the time the event is
   // handled the guest may already hold a newer one, which must stay.
   const recoverDetachedControlSession = Effect.fn("PreviewManager.recoverDetachedControlSession")(
-    function* (wc: Electron.WebContents, detached: BrowserControlSession) {
+    function* (wc: Electron.WebContents, detached: BrowserControlSession, reason?: string) {
       const removed = yield* SynchronizedRef.modify(controlSessionsRef, (sessions) =>
         sessions.get(wc.id) === detached
           ? ([
@@ -2654,6 +2666,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       );
       if (!removed) return;
       yield* releaseControlSession(detached);
+      // The target is closing, or the user took the session over. Reattaching here
+      // fails against a dying WebContents or steals DevTools back from the user.
+      if (isUnrecoverableDetachReason(reason)) return;
       if (wc.isDestroyed()) return;
       const tabId = yield* tabIdForWebContents(wc.id);
       if (tabId === null) return;

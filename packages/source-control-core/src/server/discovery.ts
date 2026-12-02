@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
+import * as Clock from "effect/Clock";
 import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -325,6 +326,18 @@ export function probeSourceControlProvider(input: {
   // version command (`az --version` takes seconds) would otherwise hold the whole answer. A `gt`
   // on PATH may be Graphite, so its auth waits until the version probe says which CLI it is.
   return isExecutableOnPath(spec.executable).pipe(
+    Effect.tap((found) =>
+      found
+        ? Effect.gen(function* () {
+            const environment = yield* HostProcess.Environment;
+            forgetMissingExecutable(
+              input.process,
+              spec.executable,
+              cliSearchPathKey(environment, input.cwd),
+            );
+          })
+        : Effect.void,
+    ),
     Effect.flatMap((found): Effect.Effect<SourceControlProviderDiscoveryItem> => {
       if (!found) {
         return Effect.succeed(
@@ -436,6 +449,38 @@ export interface UnknownRemoteVerdict {
   readonly settled: boolean;
 }
 
+/** An optional CLI that is not installed stays uninstalled for a while; retry later or after PATH moves. */
+const MISSING_EXECUTABLE_NEGATIVE_CACHE_MS = 5 * 60_000;
+
+interface MissingExecutable {
+  readonly searchPath: string;
+  readonly expiresAt: number;
+}
+
+const missingExecutableCache = new WeakMap<object, Map<string, MissingExecutable>>();
+
+/** Relative and empty PATH entries search from the spawned CLI's working directory. */
+export function cliSearchPathKey(environment: NodeJS.ProcessEnv, cwd: string): string {
+  const path = environment.PATH;
+  if (path === undefined) return "";
+  return path.split(":").some((entry) => !entry.startsWith("/")) ? `${path}\0${cwd}` : path;
+}
+
+/**
+ * An explicit probe that found the CLI proves the cached miss is stale, so a later repository
+ * identification in the same PATH must probe instead of serving the miss for five more minutes.
+ */
+function forgetMissingExecutable(
+  process: SourceControlHost.SourceControlHost["Service"]["process"],
+  executable: string,
+  searchPath: string,
+): void {
+  const cache = missingExecutableCache.get(process);
+  if (cache?.get(executable)?.searchPath === searchPath) {
+    cache.delete(executable);
+  }
+}
+
 function refineWithSpec(input: {
   readonly spec: SourceControlProviderDiscoverySpec;
   readonly process: SourceControlHost.SourceControlHost["Service"]["process"];
@@ -448,9 +493,16 @@ function refineWithSpec(input: {
   }
   if (!isCliRemoteRefinementSpec(spec)) return Effect.succeed(null);
   const args = spec.remoteRefinementArgs?.(context) ?? spec.authArgs;
-  return Effect.service(HostProcess.Environment).pipe(
-    Effect.flatMap((environment) =>
-      input.process.run({
+  return Effect.gen(function* () {
+    const environment = yield* HostProcess.Environment;
+    const searchPath = cliSearchPathKey(environment, input.cwd);
+    const now = yield* Clock.currentTimeMillis;
+    const cache = missingExecutableCache.get(input.process) ?? new Map<string, MissingExecutable>();
+    missingExecutableCache.set(input.process, cache);
+    const miss = cache.get(spec.executable);
+    if (miss?.searchPath === searchPath && now < miss.expiresAt) return null;
+    const probe = yield* input.process
+      .run({
         operation: "source-control.discovery.refine-unknown-remote",
         command: spec.executable,
         args,
@@ -460,17 +512,24 @@ function refineWithSpec(input: {
         timeoutMs: probeTimeoutMs(spec),
         maxOutputBytes: 8_000,
         appendTruncationMarker: true,
-      }),
-    ),
-    Effect.catchIf(isMissingExecutable, () => Effect.void),
-    Effect.flatMap((auth) => {
-      const provider =
-        auth === undefined ? null : spec.refineUnknownRemote({ cwd: input.cwd, context, auth });
-      return provider === undefined
-        ? Effect.fail(new UnknownRemoteUnanswered())
-        : Effect.succeed(provider);
-    }),
-  );
+      })
+      .pipe(Effect.result);
+    if (Result.isFailure(probe)) {
+      if (!isMissingExecutable(probe.failure)) return yield* probe.failure;
+      cache.set(spec.executable, {
+        searchPath,
+        expiresAt: now + MISSING_EXECUTABLE_NEGATIVE_CACHE_MS,
+      });
+      return null;
+    }
+    forgetMissingExecutable(input.process, spec.executable, searchPath);
+    const provider = spec.refineUnknownRemote({
+      cwd: input.cwd,
+      context,
+      auth: probe.success,
+    });
+    return provider === undefined ? yield* new UnknownRemoteUnanswered() : provider;
+  });
 }
 
 export const refineUnknownRemoteProvider = Effect.fn("refineUnknownRemoteProvider")(
@@ -480,6 +539,9 @@ export const refineUnknownRemoteProvider = Effect.fn("refineUnknownRemoteProvide
     readonly cwd: string;
     readonly context: SourceControlProvider.SourceControlProviderContext;
   }): Effect.fn.Return<UnknownRemoteVerdict> {
+    // A loopback remote can still be a real self-hosted GitLab reached through a local port or a
+    // forward, and `glab auth status --hostname localhost:8080` identifies it. The missing-CLI
+    // negative cache keeps a scratch test remote from spawning CLIs more than once per PATH change.
     const results = yield* Effect.forEach(input.specs, (spec) =>
       refineWithSpec({ ...input, spec }).pipe(Effect.result),
     );

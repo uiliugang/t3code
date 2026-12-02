@@ -282,7 +282,9 @@ export function nudgeReconnectDuringUpdateRestart(input: {
         (state.phase === "blocked" && state.lastFailure?.reason === "authentication"),
     ),
     Stream.runForEach(() =>
-      Effect.sleep(input.interval ?? Duration.seconds(1)).pipe(Effect.andThen(input.retryNow)),
+      Effect.sleep(input.interval ?? Duration.seconds(1)).pipe(
+        Effect.andThen(input.retryNow.pipe(EnvironmentSupervisor.asAutomaticRetry)),
+      ),
     ),
     Effect.timeoutOption(SERVER_UPDATE_RESUME_TIMEOUT),
     Effect.ignore,

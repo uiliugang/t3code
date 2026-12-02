@@ -1101,8 +1101,6 @@ const layerMakeServer = Layer.unwrap(
           );
       }),
     );
-    const tailscaleServeRootHolder = (target: { readonly host: string; readonly port: number }) =>
-      readTailscaleServeRootHolder(config.tailscaleServePort, target);
     const layerTailscaleServe = config.tailscaleServeEnabled
       ? Layer.effectDiscard(
           Effect.acquireRelease(
@@ -1123,10 +1121,11 @@ const layerMakeServer = Layer.unwrap(
                 localHost: localHost.replace(/^\[|\]$/gu, ""),
                 servePort: config.tailscaleServePort,
               };
-              const holder = yield* tailscaleServeRootHolder({
-                host: route.localHost,
-                port: localPort,
-              }).pipe(Effect.orElseSucceed(() => "unreadable" as const));
+              const holder = yield* readTailscaleServeRootHolder(
+                config.tailscaleServePort,
+                { host: route.localHost, port: localPort },
+                { bypassMissingExecutableCache: true },
+              ).pipe(Effect.orElseSucceed(() => "unreadable" as const));
               if (holder === "other" || holder === "unreadable") {
                 yield* Effect.logWarning(
                   holder === "other"
@@ -1216,7 +1215,7 @@ const layerMakeServer = Layer.unwrap(
                 ? Effect.void
                 : Effect.sleep("30 seconds").pipe(
                     Effect.andThen(
-                      tailscaleServeRootHolder({
+                      readTailscaleServeRootHolder(config.tailscaleServePort, {
                         host: configured.localHost,
                         port: configured.localPort,
                       }),

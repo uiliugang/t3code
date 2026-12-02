@@ -1728,7 +1728,7 @@ describe("PreviewManager", () => {
     const sendCommand = vi.fn<(method: string, params?: unknown) => Promise<unknown>>(
       async () => undefined,
     );
-    const detachListeners = new Set<() => void>();
+    const detachListeners = new Set<(event: Electron.Event, reason?: string) => void>();
     let chromiumDetaches = 0;
     let destroyed = false;
     const wc = {
@@ -1761,19 +1761,19 @@ describe("PreviewManager", () => {
         attach,
         detach,
         sendCommand,
-        on: (event: string, listener: () => void) => {
+        on: (event: string, listener: (event: Electron.Event, reason?: string) => void) => {
           if (event === "detach") detachListeners.add(listener);
         },
-        off: (event: string, listener: () => void) => {
+        off: (event: string, listener: (event: Electron.Event, reason?: string) => void) => {
           if (event === "detach") detachListeners.delete(listener);
         },
       },
     };
     /** Chromium dropping the debugger without a detach() call. */
-    const chromiumDetach = () => {
+    const chromiumDetach = (reason?: string) => {
       chromiumDetaches += 1;
       // Snapshot like an EventEmitter, so a listener added during emit waits for the next one.
-      for (const listener of Array.from(detachListeners)) listener();
+      for (const listener of Array.from(detachListeners)) listener({} as Electron.Event, reason);
     };
     return {
       wc: wc as unknown as Electron.WebContents,
@@ -1781,6 +1781,7 @@ describe("PreviewManager", () => {
       detach,
       sendCommand,
       chromiumDetach,
+      detachListenerCount: () => detachListeners.size,
       destroy: () => {
         destroyed = true;
         listeners.get("destroyed")?.();
@@ -1833,6 +1834,76 @@ describe("PreviewManager", () => {
         ).toHaveLength(2);
       }),
     ),
+  );
+
+  effectIt.effect(
+    "releases a session Chromium reports as closed before the webview is destroyed without reattaching",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          const guest = makeAttachingGuest(48);
+          const backgrounds = yield* Queue.unbounded<void>();
+          guest.sendCommand.mockImplementation(async (method) => {
+            if (method === "Emulation.setDefaultBackgroundColorOverride")
+              Queue.offerUnsafe(backgrounds, undefined);
+          });
+          fromId.mockReturnValue(guest.wc);
+          yield* manager.createTab("tab_closing");
+          yield* manager.registerWebview("tab_closing", 48);
+          yield* Queue.take(backgrounds);
+          expect(guest.attach).toHaveBeenCalledTimes(1);
+
+          // Chromium emits `target closed` about a frame before `destroyed`.
+          expect(guest.wc.isDestroyed()).toBe(false);
+          guest.chromiumDetach("target closed");
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          // The old session is gone; reattaching here would race the closing target.
+          expect(guest.attach).toHaveBeenCalledTimes(1);
+          expect(
+            guest.sendCommand.mock.calls.filter(
+              ([method]) => method === "Emulation.setDefaultBackgroundColorOverride",
+            ),
+          ).toHaveLength(1);
+          expect(guest.detachListenerCount()).toBe(0);
+        }),
+      ),
+  );
+
+  effectIt.effect(
+    "releases a session Chromium hands to the user without fighting for the debugger",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          for (const [index, reason] of ["replaced_with_devtools", "canceled_by_user"].entries()) {
+            const id = 60 + index;
+            const guest = makeAttachingGuest(id);
+            const backgrounds = yield* Queue.unbounded<void>();
+            guest.sendCommand.mockImplementation(async (method) => {
+              if (method === "Emulation.setDefaultBackgroundColorOverride")
+                Queue.offerUnsafe(backgrounds, undefined);
+            });
+            fromId.mockReturnValue(guest.wc);
+            yield* manager.createTab(`tab_user_${id}`);
+            yield* manager.registerWebview(`tab_user_${id}`, id);
+            yield* Queue.take(backgrounds);
+            expect(guest.attach).toHaveBeenCalledTimes(1);
+
+            guest.chromiumDetach(reason);
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+
+            expect(guest.attach).toHaveBeenCalledTimes(1);
+            expect(
+              guest.sendCommand.mock.calls.filter(
+                ([method]) => method === "Emulation.setDefaultBackgroundColorOverride",
+              ),
+            ).toHaveLength(1);
+            expect(guest.detachListenerCount()).toBe(0);
+          }
+        }),
+      ),
   );
 
   effectIt.effect(

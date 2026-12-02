@@ -296,3 +296,39 @@ it.effect("gates scheduled compaction on BackgroundPolicy host constraints", () 
     );
   }).pipe(Effect.provide(testConfig.pipe(Layer.provideMerge(NodeServices.layer)))),
 );
+
+it.effect("retries a gated compaction within ten minutes instead of a whole interval", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(startupTime);
+    let allowHostWork = false;
+    let compactCalls = 0;
+    const hostPolicy = {
+      shouldRunHostWork: Effect.sync(() => allowHostWork),
+    } as unknown as BackgroundPolicy.BackgroundPolicy["Service"];
+    const compact = () =>
+      Effect.sync(() => {
+        compactCalls += 1;
+        return emptyCompaction;
+      });
+    yield* Effect.gen(function* () {
+      // First due at one minute, but the host is locked, so the pass is skipped.
+      yield* TestClock.adjust(minute);
+      assert.equal(compactCalls, 0);
+
+      // The host frees up; the ten-minute retry fires the overdue pass without waiting six hours.
+      allowHostWork = true;
+      yield* TestClock.adjust(10 * minute);
+      assert.equal(compactCalls, 1);
+
+      // A successful pass then keeps the normal six-hour cadence.
+      yield* TestClock.adjust(10 * minute);
+      assert.equal(compactCalls, 1);
+    }).pipe(
+      Effect.provide(
+        compactionLayer(compact).pipe(
+          Layer.provide(Layer.succeed(BackgroundPolicy.BackgroundPolicy, hostPolicy)),
+        ),
+      ),
+    );
+  }).pipe(Effect.provide(testConfig.pipe(Layer.provideMerge(NodeServices.layer)))),
+);
