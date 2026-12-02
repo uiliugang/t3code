@@ -97,6 +97,15 @@ describe("threadPullRequestKeysEqual", () => {
         url: "https://forge.test:443/acme/app/-/merge_requests/7",
       }),
     ).toBe(true);
+    expect(
+      legacyThreadPullRequestKey({
+        ...mr,
+        url: "https://forge.test:8443/acme/app/-/merge_requests/7",
+      }),
+    ).toMatchObject({
+      host: "forge.test:8443",
+      target: { provider: "gitlab", origin: "https://forge.test:8443" },
+    });
   });
 
   it("recovers Forgejo ports from old stored URLs and keeps separate servers distinct", () => {

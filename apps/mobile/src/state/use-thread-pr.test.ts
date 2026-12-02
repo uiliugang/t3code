@@ -97,7 +97,7 @@ describe("linked pull requests reconciled with host answers", () => {
     };
     const environmentId = EnvironmentId.make("pr-detail");
     const link = saved[0]!;
-    observePullRequestSummary(observationRegistry, environmentId, {
+    const answer: PullRequestSummary = {
       ...merged,
       provider: SourceControlProviderKind.make("github"),
       projectId: ProjectId.make("project"),
@@ -106,7 +106,21 @@ describe("linked pull requests reconciled with host answers", () => {
       url: link.url,
       headBranch: "change-3",
       baseBranch: "main",
+    };
+    observePullRequestSummary(observationRegistry, environmentId, {
+      ...answer,
+      state: "closed",
+      observedAt: 200,
     });
+    observePullRequestSummary(observationRegistry, environmentId, {
+      ...answer,
+      state: "open",
+      observedAt: 100,
+    });
+    expect(useReconciledThreadPullRequests(environmentId, saved)[0]?.snapshot?.state).toBe(
+      "closed",
+    );
+    observePullRequestSummary(observationRegistry, environmentId, answer);
     const reconciled = useReconciledThreadPullRequests(environmentId, saved);
     expect(useReconciledThreadPullRequests(EnvironmentId.make("other-environment"), saved)).toBe(
       saved,

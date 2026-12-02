@@ -481,7 +481,7 @@ export function newestPullRequestSummary(
 
 export type ObservedPullRequestStatus = Pick<
   PullRequestSummary,
-  "state" | "isDraft" | "title" | "updatedAt"
+  "state" | "isDraft" | "title" | "updatedAt" | "observedAt"
 >;
 
 /**

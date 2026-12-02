@@ -1,5 +1,4 @@
 import { changeRequestTermKind, type ChangeRequestTermKind } from "./pullRequest/changeRequestTerm";
-import { changeRequestWebTarget } from "@t3tools/client-runtime/change-request-links";
 import {
   scopeProjectRef,
   scopedThreadKey,
@@ -28,6 +27,7 @@ import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { useProject } from "../state/entities";
 import {
   isThreadPullRequestDismissed,
+  legacyThreadPullRequestKey,
   pullRequestListLines,
   resolveThreadCurrentPullRequestLink,
   resolveThreadPullRequestChains,
@@ -191,13 +191,8 @@ export function useThreadDisplayedPullRequest(
 }
 
 function linkedPullRequestReference(fallback: ThreadLinkedPullRequest) {
-  const host = sourceControlClients.parseChangeRequestUrl(fallback.url)?.link.host;
-  const target = changeRequestWebTarget(fallback, fallback.url);
-  return {
-    ...fallback,
-    ...(host === undefined ? {} : { host }),
-    ...(target === undefined ? {} : { target }),
-  };
+  const key = legacyThreadPullRequestKey(fallback);
+  return key.host === "unknown" ? fallback : { ...fallback, ...key };
 }
 
 function changeRequestTerminologyForUrl(url: string | undefined) {
