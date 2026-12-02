@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 import { useEffect, useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { ControlPill } from "../../components/ui/ControlPill";
 import * as Dialog from "../../components/ui/Dialog";
 import { KeyboardSheetBody } from "../../components/ui/KeyboardSheetBody";
@@ -24,6 +25,7 @@ import { useUiTranslation } from "../../lib/useUiTranslation";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { FormAction, FormActionRow } from "./components/FormActionRow";
 import { SettingsAddButton } from "./components/SettingsAddButton";
 import { SettingsSection } from "./components/SettingsSection";
 import type { SettingsTarget } from "./settings-environment-filter";
@@ -271,21 +273,18 @@ function Editor({
     setPending(false);
   };
   const field = (title: string, value: string, change: (value: string) => void, secret = false) => (
-    <View className="gap-1">
-      <Text className="text-sm text-foreground-muted">{t(title)}</Text>
-      <TextInput
-        accessibilityLabel={t(title)}
-        value={value}
-        onChangeText={change}
-        editable={!pending && allowed}
-        secureTextEntry={secret}
-        autoCapitalize="none"
-        autoCorrect={false}
-        placeholder={secret && original?.apiKey ? t("Stored credential") : undefined}
-        placeholderTextColorClassName="accent-foreground-muted"
-        className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
-      />
-    </View>
+    <TextInput
+      accessibilityLabel={t(title)}
+      value={value}
+      onChangeText={change}
+      editable={!pending && allowed}
+      secureTextEntry={secret}
+      autoCapitalize="none"
+      autoCorrect={false}
+      placeholder={t(secret && original?.apiKey ? "Stored credential" : title)}
+      placeholderTextColorClassName="accent-foreground-muted"
+      className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
+    />
   );
   return (
     <Sheet
@@ -298,7 +297,7 @@ function Editor({
       <KeyboardSheetBody>
         <ScreenScrollView
           className="flex-1"
-          contentContainerClassName="gap-3 p-4"
+          contentContainerClassName="gap-3 py-4"
           keyboardShouldPersistTaps="handled"
           contentInsetAdjustmentBehavior="never"
         >
@@ -319,42 +318,42 @@ function Editor({
               }
             }}
           >
-            <ControlPill label={t(preset.label)} variant="pill" disabled={pending || !allowed} />
+            <ControlPill
+              label={t(preset.label)}
+              variant="pill"
+              disabled={pending || !allowed}
+              className="w-full"
+            />
           </Menu>
-          <View className="gap-1">
-            <Text className="text-sm text-foreground-muted">{t("API base URL")}</Text>
-            <TextInput
-              accessibilityLabel={t("API base URL")}
-              value={url}
-              onChangeText={(value) => {
-                setUrl(value);
-                invalidateModels();
-              }}
-              editable={!pending && allowed}
-              autoCapitalize="none"
-              autoCorrect={false}
-              placeholderTextColorClassName="accent-foreground-muted"
-              className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
-            />
-          </View>
-          <View className="gap-1">
-            <Text className="text-sm text-foreground-muted">{t("API Key")}</Text>
-            <TextInput
-              accessibilityLabel={t("API Key")}
-              value={key}
-              onChangeText={(value) => {
-                setKey(value);
-                invalidateModels();
-              }}
-              editable={!pending && allowed}
-              secureTextEntry
-              autoCapitalize="none"
-              autoCorrect={false}
-              placeholder={original?.apiKey ? t("Stored credential") : undefined}
-              placeholderTextColorClassName="accent-foreground-muted"
-              className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
-            />
-          </View>
+          <TextInput
+            accessibilityLabel={t("API base URL")}
+            placeholder={t("API base URL")}
+            placeholderTextColorClassName="accent-foreground-muted"
+            value={url}
+            onChangeText={(value) => {
+              setUrl(value);
+              invalidateModels();
+            }}
+            editable={!pending && allowed}
+            autoCapitalize="none"
+            autoCorrect={false}
+            className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
+          />
+          <TextInput
+            accessibilityLabel={t("API Key")}
+            placeholder={t(original?.apiKey ? "Stored credential" : "API Key")}
+            placeholderTextColorClassName="accent-foreground-muted"
+            value={key}
+            onChangeText={(value) => {
+              setKey(value);
+              invalidateModels();
+            }}
+            editable={!pending && allowed}
+            secureTextEntry
+            autoCapitalize="none"
+            autoCorrect={false}
+            className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
+          />
           {field("Model ID", model, setModel)}
           <View className="flex-row flex-wrap gap-2">
             <ControlPill
@@ -395,16 +394,31 @@ function Editor({
               {error}
             </Text>
           ) : null}
-          <View className="flex-row flex-wrap gap-2">
-            <ControlPill
-              label={t("Save")}
-              variant="primary"
-              disabled={pending || !allowed}
-              onPress={() => void run("save")}
-            />
-            <ControlPill label={t("Cancel")} disabled={pending} onPress={() => requestClose()} />
+          <View className="mt-3 gap-3">
+            <FormActionRow>
+              <FormAction>
+                <Button
+                  fullWidth
+                  tone="secondary"
+                  label={t("Cancel")}
+                  disabled={pending}
+                  onPress={() => requestClose()}
+                />
+              </FormAction>
+              <FormAction>
+                <Button
+                  fullWidth
+                  tone="primary"
+                  label={t("Save")}
+                  disabled={pending || !allowed}
+                  onPress={() => void run("save")}
+                />
+              </FormAction>
+            </FormActionRow>
             {editing !== "new" ? (
-              <ControlPill
+              <Button
+                fullWidth
+                tone="danger"
                 label={t("Remove")}
                 disabled={pending || !allowed}
                 onPress={() =>

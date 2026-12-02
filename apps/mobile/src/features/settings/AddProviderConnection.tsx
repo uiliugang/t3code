@@ -12,6 +12,7 @@ import { useId, useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { Button } from "../../components/ui/Button";
+import { FormAction, FormActionRow } from "./components/FormActionRow";
 import { SettingsAddButton } from "./components/SettingsAddButton";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { KeyboardSheetBody } from "../../components/ui/KeyboardSheetBody";
@@ -210,52 +211,58 @@ export function AddProviderConnection({
                   />
                 </>
               ) : driver && mode === "api" && instanceId ? (
-                <>
-                  <ClaudeByokEditor
-                    driver={driver as "claudeAgent" | "codex"}
-                    environment={environment}
-                    instanceId={instanceId}
-                    draftScope={draftKey}
-                    hideNewRevert
-                    onClose={() => setMode(null)}
-                    onCreated={() => {
-                      close();
-                      onCreated?.();
-                    }}
-                  />
-                  <ControlPill label={t("Cancel")} onPress={() => guarded(() => setMode(null))} />
-                </>
+                <ClaudeByokEditor
+                  driver={driver as "claudeAgent" | "codex"}
+                  environment={environment}
+                  instanceId={instanceId}
+                  draftScope={draftKey}
+                  embeddedInSheet
+                  onCancel={() => setMode(null)}
+                  onCreated={() => {
+                    close();
+                    onCreated?.();
+                  }}
+                />
               ) : driver ? (
-                <>
+                <View className="gap-3">
                   <TextInput
                     accessibilityLabel={t("Display name")}
+                    placeholder={t("Display name")}
+                    placeholderTextColorClassName="accent-foreground-muted"
                     value={name}
                     onChangeText={setName}
                     editable={!pending}
                     className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
                   />
-                  <View className="flex-row gap-2">
-                    <ControlPill
-                      label={t("Add")}
-                      variant="primary"
-                      disabled={!allowed || pending || locked}
-                      onPress={() => void create()}
-                    />
-                    <ControlPill
-                      label={t("Cancel")}
-                      disabled={pending}
-                      onPress={() =>
-                        guarded(() => {
-                          if (mode) setMode(null);
-                          else {
-                            setDriver(null);
-                            setInstanceId(null);
-                          }
-                        })
-                      }
-                    />
-                  </View>
-                </>
+                  <FormActionRow>
+                    <FormAction>
+                      <Button
+                        fullWidth
+                        tone="secondary"
+                        label={t("Cancel")}
+                        disabled={pending}
+                        onPress={() =>
+                          guarded(() => {
+                            if (mode) setMode(null);
+                            else {
+                              setDriver(null);
+                              setInstanceId(null);
+                            }
+                          })
+                        }
+                      />
+                    </FormAction>
+                    <FormAction>
+                      <Button
+                        fullWidth
+                        tone="primary"
+                        label={t("Add")}
+                        disabled={!allowed || pending || locked}
+                        onPress={() => void create()}
+                      />
+                    </FormAction>
+                  </FormActionRow>
+                </View>
               ) : (
                 <>
                   <ListSection>
@@ -276,6 +283,7 @@ export function AddProviderConnection({
                               <ClaudeByokProviderSettings
                                 environment={environment}
                                 createOnly
+                                embeddedInSheet
                                 draftScope={draftKey}
                                 onAddingChange={(adding) =>
                                   setLegacyEditor(adding ? "claude" : null)
@@ -291,6 +299,7 @@ export function AddProviderConnection({
                             environment={environment}
                             driver="codex"
                             createOnly
+                            embeddedInSheet
                             draftScope={draftKey}
                             onAddingChange={(adding) => setLegacyEditor(adding ? "codex" : null)}
                           />

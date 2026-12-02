@@ -32,11 +32,13 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { ListRow } from "../../components/ui/ListRow";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { Menu } from "../../components/ui/Menu";
+import { FormAction, FormActionRow } from "./components/FormActionRow";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useUiTranslation } from "../../lib/useUiTranslation";
@@ -54,6 +56,7 @@ export function ClaudeByokProviderSettings({
   showDisabled = false,
   renderInstance,
   draftScope,
+  embeddedInSheet = false,
   onAddingChange,
 }: {
   readonly allowCreate?: boolean;
@@ -63,6 +66,7 @@ export function ClaudeByokProviderSettings({
   readonly driver?: "claudeAgent" | "codex";
   readonly environment: SettingsTarget;
   readonly draftScope?: string;
+  readonly embeddedInSheet?: boolean;
   readonly onAddingChange?: (adding: boolean) => void;
   readonly renderInstance?: (
     provider: Pick<ServerProvider, "instanceId" | "displayName" | "driver" | "enabled">,
@@ -106,6 +110,7 @@ export function ClaudeByokProviderSettings({
               )
             }
             provider={providers.find((provider) => provider.instanceId === instanceId)}
+            embeddedInSheet={embeddedInSheet}
             renderRow={
               renderInstance
                 ? (content, onEdit) =>
@@ -130,6 +135,7 @@ export function ClaudeByokProviderSettings({
           environment={environment}
           instanceId={ProviderInstanceId.make(id)}
           draftScope={draftScope}
+          embeddedInSheet={embeddedInSheet}
           onClose={() => {
             setAdding(false);
             onAddingChange?.(false);
@@ -156,9 +162,10 @@ export function ClaudeByokEditor({
   instance,
   provider,
   onClose,
+  onCancel,
   onCreated,
   draftScope,
-  hideNewRevert = false,
+  embeddedInSheet = false,
   renderRow,
   expanded = true,
   onExpandedChange,
@@ -169,9 +176,12 @@ export function ClaudeByokEditor({
   readonly instance?: ProviderInstanceConfig;
   readonly provider?: ServerProvider | undefined;
   readonly onClose?: () => void;
+  /** Closes a new draft from the form's own action row, through the scoped draft guard. */
+  readonly onCancel?: () => void;
   readonly onCreated?: () => void;
   readonly draftScope?: string;
-  readonly hideNewRevert?: boolean;
+  /** The parent sheet already supplies horizontal padding; keep the form's controls on its edges. */
+  readonly embeddedInSheet?: boolean;
   readonly renderRow?: ProviderRowRenderer;
   readonly expanded?: boolean;
   readonly onExpandedChange?: (expanded: boolean) => void;
@@ -310,25 +320,96 @@ export function ClaudeByokEditor({
     onChange: (text: string) => void,
     secret = false,
   ) => (
-    <View className="gap-1">
-      <Text className="text-sm text-foreground-muted">{t(label)}</Text>
-      <TextInput
-        accessibilityLabel={t(label)}
-        className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
-        placeholderTextColorClassName="accent-foreground-muted"
-        placeholder={t(secret && credential?.valueRedacted ? "Stored credential" : label)}
-        value={value}
-        onChangeText={(text) => {
-          onChange(text);
-          setFeedback(null);
-        }}
-        secureTextEntry={secret}
-        autoCapitalize="none"
-        autoCorrect={false}
-        editable={!disabled}
-      />
-    </View>
+    <TextInput
+      accessibilityLabel={t(label)}
+      className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
+      placeholderTextColorClassName="accent-foreground-muted"
+      placeholder={t(secret && credential?.valueRedacted ? "Stored credential" : label)}
+      value={value}
+      onChangeText={(text) => {
+        onChange(text);
+        setFeedback(null);
+      }}
+      secureTextEntry={secret}
+      autoCapitalize="none"
+      autoCorrect={false}
+      editable={!disabled}
+    />
   );
+  const cancelDraft = () => {
+    const action = onCancel ?? onClose;
+    if (!action) return;
+    if (guard) guard.run(action, environmentId, draftScope ?? instanceId);
+    else action();
+  };
+  const save = () => {
+    void (async () => {
+      if (pendingRef.current || disabled || !dirty || !valid || modelEditing) return;
+      pendingRef.current = true;
+      setPending(true);
+      const result = await mutate({
+        environmentId,
+        input: {
+          patch: {},
+          providerInstanceMutation: {
+            operation: instance ? "upsert" : "create",
+            instanceId,
+            instance: {
+              ...instance,
+              driver: ProviderDriverKind.make(driver),
+              displayName: name,
+              enabled,
+              config: {
+                ...config,
+                ...(codex
+                  ? {
+                      connectionMode: "byok",
+                      setupMode: "existing",
+                      runtimeSource: codexRuntimeSource(
+                        instance?.config ?? { runtimeSource: "managed" },
+                      ),
+                    }
+                  : {
+                      customModelsOnly: true,
+                      ...(!instance ? { homePath: `~/.claude-t3/${instanceId}` } : {}),
+                    }),
+                customModels: modelDrafts.map(toCustomModelSetting),
+              },
+              environment: draft,
+            },
+          },
+        },
+      });
+      pendingRef.current = false;
+      setPending(false);
+      if (result._tag === "Success") {
+        const saved = result.value.providerInstances[instanceId];
+        if (saved) {
+          setAppliedProps(observedProps.current);
+          setBaseline(saved);
+          setDraft(saved.environment ?? []);
+          setName(saved.displayName ?? label);
+          setEnabled(saved.enabled ?? true);
+          const savedConfig = saved.config;
+          setModelDrafts(
+            readCustomModelEntries(
+              savedConfig && typeof savedConfig === "object" && "customModels" in savedConfig
+                ? savedConfig.customModels
+                : [],
+            ),
+          );
+          setFeedback(null);
+        }
+        if (onCreated) onCreated();
+        else onClose?.();
+      } else if (!isAtomCommandInterrupted(result)) {
+        setFeedback({
+          fingerprint,
+          message: t("Save failed. Try again."),
+        });
+      }
+    })();
+  };
   const check = async (kind: "connection" | "model", model?: string) => {
     if (
       !instance ||
@@ -399,7 +480,7 @@ export function ClaudeByokEditor({
               connectionDisabled={dirty || modelEditing || pending}
             />
           ) : null}
-          <View className="gap-3 p-4">
+          <View className={embeddedInSheet ? "gap-3 py-4" : "gap-3 p-4"}>
             {provider && dirty ? (
               <Text textRole="footnote" className="text-foreground-muted">
                 {t("Save or revert your changes before switching connections.")}
@@ -434,6 +515,7 @@ export function ClaudeByokEditor({
                   }
                   variant="pill"
                   disabled={disabled}
+                  className="w-full"
                 />
               </Menu>
             ) : null}
@@ -470,6 +552,7 @@ export function ClaudeByokEditor({
                   }
                   variant="pill"
                   disabled={disabled}
+                  className="w-full"
                 />
               </Menu>
             ) : null}
@@ -479,64 +562,66 @@ export function ClaudeByokEditor({
               (value) => setDraft(variable(draft, credentialName, value)),
               true,
             )}
-            <ProviderModelsEditor
-              key={modelEditorRevision}
-              models={modelDrafts}
-              driver={driver}
-              builtInModels={catalog ?? provider?.models ?? []}
-              syncing={syncing}
-              syncError={syncError}
-              onSync={
-                codex &&
-                instance &&
-                !("setupMode" in config && config.setupMode === "managed") &&
-                provider?.enabled &&
-                provider.installed &&
-                canRefresh
-                  ? () => {
-                      if (syncingRef.current) return;
-                      syncingRef.current = true;
-                      const generation = syncGeneration.current;
-                      setSyncing(true);
-                      setSyncError(null);
-                      void refresh({
-                        environmentId,
-                        input: { instanceId, refreshModels: true },
-                      })
-                        .then((result) => {
-                          if (!activeRef.current || generation !== syncGeneration.current) return;
-                          if (result._tag === "Success") {
-                            const refreshed = result.value.providers.find(
-                              (entry) => entry.instanceId === instanceId,
-                            );
-                            if (refreshed?.status !== "ready" && refreshed?.message)
-                              setSyncError(refreshed.message);
-                            else setCatalog(refreshed?.models ?? []);
-                          } else setSyncError(t("Could not sync models"));
+            <View className="mt-3">
+              <ProviderModelsEditor
+                key={modelEditorRevision}
+                models={modelDrafts}
+                driver={driver}
+                builtInModels={catalog ?? provider?.models ?? []}
+                syncing={syncing}
+                syncError={syncError}
+                onSync={
+                  codex &&
+                  instance &&
+                  !("setupMode" in config && config.setupMode === "managed") &&
+                  provider?.enabled &&
+                  provider.installed &&
+                  canRefresh
+                    ? () => {
+                        if (syncingRef.current) return;
+                        syncingRef.current = true;
+                        const generation = syncGeneration.current;
+                        setSyncing(true);
+                        setSyncError(null);
+                        void refresh({
+                          environmentId,
+                          input: { instanceId, refreshModels: true },
                         })
-                        .catch(() => {
-                          if (activeRef.current && generation === syncGeneration.current)
-                            setSyncError(t("Could not sync models"));
-                        })
-                        .then(() => {
-                          syncingRef.current = false;
-                          if (activeRef.current) setSyncing(false);
-                        });
-                    }
-                  : undefined
-              }
-              disabled={disabled}
-              onTest={instance ? (slug) => void check("model", slug) : undefined}
-              canTest={!dirty && enabled && valid && canTest}
-              onEditingChange={(editing) => {
-                if (!editing) syncGeneration.current++;
-                setModelEditing(editing);
-              }}
-              onChange={(next) => {
-                setModelDrafts(next);
-                setFeedback(null);
-              }}
-            />
+                          .then((result) => {
+                            if (!activeRef.current || generation !== syncGeneration.current) return;
+                            if (result._tag === "Success") {
+                              const refreshed = result.value.providers.find(
+                                (entry) => entry.instanceId === instanceId,
+                              );
+                              if (refreshed?.status !== "ready" && refreshed?.message)
+                                setSyncError(refreshed.message);
+                              else setCatalog(refreshed?.models ?? []);
+                            } else setSyncError(t("Could not sync models"));
+                          })
+                          .catch(() => {
+                            if (activeRef.current && generation === syncGeneration.current)
+                              setSyncError(t("Could not sync models"));
+                          })
+                          .then(() => {
+                            syncingRef.current = false;
+                            if (activeRef.current) setSyncing(false);
+                          });
+                      }
+                    : undefined
+                }
+                disabled={disabled}
+                onTest={instance ? (slug) => void check("model", slug) : undefined}
+                canTest={!dirty && enabled && valid && canTest}
+                onEditingChange={(editing) => {
+                  if (!editing) syncGeneration.current++;
+                  setModelEditing(editing);
+                }}
+                onChange={(next) => {
+                  setModelDrafts(next);
+                  setFeedback(null);
+                }}
+              />
+            </View>
             {instance ? (
               <View className="gap-2">
                 <Text textRole="footnote" className="text-foreground-muted">
@@ -560,125 +645,56 @@ export function ClaudeByokEditor({
                 {t("Enter a base URL, credential, and at least one model ID.")}
               </Text>
             ) : null}
-            <View className="flex-row flex-wrap gap-2">
-              <ControlPill
-                label={t("Save")}
-                variant="primary"
-                disabled={disabled || !dirty || !valid || modelEditing}
-                onPress={() => {
-                  void (async () => {
-                    if (pendingRef.current || disabled || !dirty || !valid || modelEditing) return;
-                    pendingRef.current = true;
-                    setPending(true);
-                    const result = await mutate({
-                      environmentId,
-                      input: {
-                        patch: {},
-                        providerInstanceMutation: {
-                          operation: instance ? "upsert" : "create",
-                          instanceId,
-                          instance: {
-                            ...instance,
-                            driver: ProviderDriverKind.make(driver),
-                            displayName: name,
-                            enabled,
-                            config: {
-                              ...config,
-                              ...(codex
-                                ? {
-                                    connectionMode: "byok",
-                                    setupMode: "existing",
-                                    runtimeSource: codexRuntimeSource(
-                                      instance?.config ?? { runtimeSource: "managed" },
-                                    ),
-                                  }
-                                : {
-                                    customModelsOnly: true,
-                                    ...(!instance
-                                      ? { homePath: `~/.claude-t3/${instanceId}` }
-                                      : {}),
-                                  }),
-                              customModels: modelDrafts.map(toCustomModelSetting),
-                            },
-                            environment: draft,
-                          },
-                        },
-                      },
-                    });
-                    pendingRef.current = false;
-                    setPending(false);
-                    if (result._tag === "Success") {
-                      const saved = result.value.providerInstances[instanceId];
-                      if (saved) {
-                        setAppliedProps(observedProps.current);
-                        setBaseline(saved);
-                        setDraft(saved.environment ?? []);
-                        setName(saved.displayName ?? label);
-                        setEnabled(saved.enabled ?? true);
-                        const savedConfig = saved.config;
-                        setModelDrafts(
-                          readCustomModelEntries(
-                            savedConfig &&
-                              typeof savedConfig === "object" &&
-                              "customModels" in savedConfig
-                              ? savedConfig.customModels
-                              : [],
-                          ),
-                        );
-                        setFeedback(null);
-                      }
-                      if (onCreated) onCreated();
-                      else onClose?.();
-                    } else if (!isAtomCommandInterrupted(result)) {
-                      setFeedback({
-                        fingerprint,
-                        message: t("Save failed. Try again."),
-                      });
-                    }
-                  })();
-                }}
-              />
-              {instance || !hideNewRevert ? (
-                <ControlPill
-                  label={t("Revert")}
-                  variant="pill"
-                  disabled={disabled || (!!instance && !dirty && !modelEditing)}
-                  onPress={
-                    instance
-                      ? discard
-                      : () => {
-                          if (guard && onClose)
-                            guard.run(onClose, environmentId, draftScope ?? instanceId);
-                          else onClose?.();
-                        }
-                  }
-                />
-              ) : null}
+            <View className="mt-3 gap-3">
+              <FormActionRow>
+                <FormAction>
+                  <Button
+                    fullWidth
+                    tone="secondary"
+                    label={t(instance ? "Revert" : "Cancel")}
+                    disabled={instance ? disabled || (!dirty && !modelEditing) : pending}
+                    onPress={instance ? discard : cancelDraft}
+                  />
+                </FormAction>
+                <FormAction>
+                  <Button
+                    fullWidth
+                    tone="primary"
+                    label={t("Save")}
+                    disabled={disabled || !dirty || !valid || modelEditing}
+                    onPress={save}
+                  />
+                </FormAction>
+              </FormActionRow>
               {instance ? (
-                <ControlPill
-                  label={t("Check connection")}
-                  variant="pill"
-                  disabled={disabled || dirty || modelEditing || !enabled || !canCheck}
-                  onPress={() => void check("connection")}
-                />
+                <View className="gap-2">
+                  <Button
+                    fullWidth
+                    tone="secondary"
+                    label={t("Check connection")}
+                    disabled={disabled || dirty || modelEditing || !enabled || !canCheck}
+                    onPress={() => void check("connection")}
+                  />
+                  {checking ? (
+                    <Button
+                      fullWidth
+                      tone="secondary"
+                      label={t("Cancel check")}
+                      onPress={() => {
+                        if (cancelRef.current) return;
+                        cancelRef.current = true;
+                        void validate({ environmentId, input: { instanceId, check: "cancel" } });
+                      }}
+                    />
+                  ) : null}
+                </View>
               ) : null}
-              {checking ? (
-                <ControlPill
-                  label={t("Cancel check")}
-                  variant="pill"
-                  onPress={() => {
-                    if (cancelRef.current) return;
-                    cancelRef.current = true;
-                    void validate({ environmentId, input: { instanceId, check: "cancel" } });
-                  }}
-                />
+              {feedback && feedback.fingerprint === fingerprint ? (
+                <Text accessibilityRole="alert" className="text-sm text-foreground-muted">
+                  {t(feedback.message)}
+                </Text>
               ) : null}
             </View>
-            {feedback && feedback.fingerprint === fingerprint ? (
-              <Text accessibilityRole="alert" className="text-sm text-foreground-muted">
-                {t(feedback.message)}
-              </Text>
-            ) : null}
           </View>
         </>
       ) : null}

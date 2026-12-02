@@ -25,6 +25,7 @@ const { mutate, refresh, confirm, permission, locale, Children } = vi.hoisted(()
 }));
 
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
   View: Children,
   Switch: () => null,
   Pressable: ({
@@ -256,10 +257,10 @@ it("opens and closes a new BYOK provider before any validation feedback exists",
     expect(container.querySelector('button[aria-label="Add model"]')).not.toBeNull();
     expect(container.querySelector('[role="alert"]')).toBeNull();
 
-    const revert = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Revert",
+    const cancel = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Cancel",
     );
-    act(() => revert!.click());
+    act(() => cancel!.click());
 
     expect(container.querySelector('button[aria-label="Add model"]')).toBeNull();
     expect(container.querySelector("button")?.textContent).toMatch(/^Add /u);

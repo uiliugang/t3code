@@ -4,6 +4,7 @@ import type { ProviderOptionDescriptor, ServerProviderModel } from "@t3tools/con
 import { catalogModelCapabilities, modelParameterPresets } from "./model-parameters";
 import type { CustomModelDefinition } from "@t3tools/shared/model";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { Sheet } from "../../components/ui/Sheet";
 import { KeyboardSheetBody } from "../../components/ui/KeyboardSheetBody";
@@ -12,6 +13,7 @@ import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { ListRow } from "../../components/ui/ListRow";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { SettingsAddButton } from "./components/SettingsAddButton";
+import { FormAction, FormActionRow } from "./components/FormActionRow";
 import * as Dialog from "../../components/ui/Dialog";
 
 export function ProviderModelsEditor({
@@ -119,7 +121,7 @@ export function ProviderModelsEditor({
         />
       </View>
       {models.map((model) => (
-        <View key={model.slug} className="flex-row items-center">
+        <View key={model.slug} className="-ml-4 flex-row items-center">
           <View className="min-w-0 flex-1">
             <ListRow
               label={model.name}
@@ -168,38 +170,32 @@ export function ProviderModelsEditor({
           <KeyboardSheetBody>
             <ScreenScrollView
               className="flex-1"
-              contentContainerClassName="gap-3 p-4"
+              contentContainerClassName="gap-3 py-4"
               keyboardShouldPersistTaps="handled"
               contentInsetAdjustmentBehavior="never"
             >
-              <View className="gap-1">
-                <Text className="text-sm text-foreground-muted">{t("Model ID")}</Text>
-                <TextInput
-                  accessibilityLabel={t("Model ID")}
-                  autoFocus
-                  value={draft.slug}
-                  onChangeText={(value) => setDraft({ ...draft, slug: value })}
-                  editable={!disabled}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  maxLength={256}
-                  className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
-                />
-              </View>
-              <View className="gap-1">
-                <Text className="text-sm text-foreground-muted">
-                  {t("Display name (optional)")}
-                </Text>
-                <TextInput
-                  accessibilityLabel={t("Display name (optional)")}
-                  placeholder={slug}
-                  placeholderTextColorClassName="accent-foreground-muted"
-                  value={draft.name}
-                  onChangeText={(value) => setDraft({ ...draft, name: value })}
-                  editable={!disabled}
-                  className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
-                />
-              </View>
+              <TextInput
+                accessibilityLabel={t("Model ID")}
+                placeholder={t("Model ID")}
+                placeholderTextColorClassName="accent-foreground-muted"
+                autoFocus
+                value={draft.slug}
+                onChangeText={(value) => setDraft({ ...draft, slug: value })}
+                editable={!disabled}
+                autoCapitalize="none"
+                autoCorrect={false}
+                maxLength={256}
+                className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
+              />
+              <TextInput
+                accessibilityLabel={t("Display name (optional)")}
+                placeholder={t("Display name (optional)")}
+                placeholderTextColorClassName="accent-foreground-muted"
+                value={draft.name}
+                onChangeText={(value) => setDraft({ ...draft, name: value })}
+                editable={!disabled}
+                className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
+              />
               {!draft.original ? (
                 <View className="gap-2">
                   <ControlPill
@@ -298,6 +294,8 @@ export function ProviderModelsEditor({
                             <View key={optionIndex} className="flex-row items-center gap-2">
                               <TextInput
                                 accessibilityLabel={t("Choice value")}
+                                placeholder={t("Choice value")}
+                                placeholderTextColorClassName="accent-foreground-muted"
                                 value={option.id}
                                 editable={!disabled}
                                 onChangeText={(value) => {
@@ -381,67 +379,76 @@ export function ProviderModelsEditor({
                   {error}
                 </Text>
               ) : null}
-              <View className="flex-row gap-2">
-                <ControlPill
-                  label={t("Done")}
-                  variant="primary"
-                  disabled={disabled || !!error}
-                  onPress={() => {
-                    if (disabled || error) return;
-                    const next = {
-                      ...draft.original,
-                      slug,
-                      name: draft.name.trim() || slug,
-                      capabilities: draft.capabilities?.optionDescriptors
-                        ? {
-                            ...draft.capabilities,
-                            optionDescriptors: draft.capabilities.optionDescriptors
-                              .filter(
-                                (descriptor) =>
-                                  driver !== "claudeAgent" ||
-                                  !draft.original ||
-                                  slug === draft.original.slug ||
-                                  descriptor.id !== "contextWindow",
-                              )
-                              .map((descriptor) => {
-                                if (descriptor.type !== "select") return descriptor;
-                                const options = descriptor.options.map((option, index) => {
-                                  if (!editedChoices.current.has(`${descriptor.id}:${index}`))
-                                    return option;
-                                  const id = option.id.trim();
-                                  return {
-                                    ...option,
-                                    id,
-                                    label: option.label === option.id ? id : option.label,
-                                  };
-                                });
-                                const selectedIndex = descriptor.options.findIndex(
-                                  (option) => option.id === descriptor.currentValue,
-                                );
-                                return {
-                                  ...descriptor,
-                                  options,
-                                  ...(selectedIndex >= 0
-                                    ? { currentValue: options[selectedIndex]!.id }
-                                    : {}),
-                                };
-                              }),
-                          }
-                        : draft.capabilities,
-                    };
-                    onChange(
-                      draft.original
-                        ? models.map((model) => (model === draft.original ? next : model))
-                        : [...models, next],
-                    );
-                    close();
-                  }}
-                />
-                <ControlPill
-                  label={t("Cancel")}
-                  disabled={disabled}
-                  onPress={() => requestClose()}
-                />
+              <View className="mt-3">
+                <FormActionRow>
+                  <FormAction>
+                    <Button
+                      fullWidth
+                      tone="secondary"
+                      label={t("Cancel")}
+                      disabled={disabled}
+                      onPress={() => requestClose()}
+                    />
+                  </FormAction>
+                  <FormAction>
+                    <Button
+                      fullWidth
+                      tone="primary"
+                      label={t("Done")}
+                      disabled={disabled || !!error}
+                      onPress={() => {
+                        if (disabled || error) return;
+                        const next = {
+                          ...draft.original,
+                          slug,
+                          name: draft.name.trim() || slug,
+                          capabilities: draft.capabilities?.optionDescriptors
+                            ? {
+                                ...draft.capabilities,
+                                optionDescriptors: draft.capabilities.optionDescriptors
+                                  .filter(
+                                    (descriptor) =>
+                                      driver !== "claudeAgent" ||
+                                      !draft.original ||
+                                      slug === draft.original.slug ||
+                                      descriptor.id !== "contextWindow",
+                                  )
+                                  .map((descriptor) => {
+                                    if (descriptor.type !== "select") return descriptor;
+                                    const options = descriptor.options.map((option, index) => {
+                                      if (!editedChoices.current.has(`${descriptor.id}:${index}`))
+                                        return option;
+                                      const id = option.id.trim();
+                                      return {
+                                        ...option,
+                                        id,
+                                        label: option.label === option.id ? id : option.label,
+                                      };
+                                    });
+                                    const selectedIndex = descriptor.options.findIndex(
+                                      (option) => option.id === descriptor.currentValue,
+                                    );
+                                    return {
+                                      ...descriptor,
+                                      options,
+                                      ...(selectedIndex >= 0
+                                        ? { currentValue: options[selectedIndex]!.id }
+                                        : {}),
+                                    };
+                                  }),
+                              }
+                            : draft.capabilities,
+                        };
+                        onChange(
+                          draft.original
+                            ? models.map((model) => (model === draft.original ? next : model))
+                            : [...models, next],
+                        );
+                        close();
+                      }}
+                    />
+                  </FormAction>
+                </FormActionRow>
               </View>
             </ScreenScrollView>
           </KeyboardSheetBody>

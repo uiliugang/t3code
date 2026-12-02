@@ -20,6 +20,7 @@ import { m } from "../../i18n/messages";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import * as Dialog from "../../components/ui/Dialog";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListRow } from "../../components/ui/ListRow";
@@ -34,6 +35,7 @@ import {
 } from "./claude-accounts";
 import type { SettingsTarget } from "./settings-environment-filter";
 import { ClaudeInstallationControls } from "./ClaudeInstallationControls";
+import { FormAction, FormActionRow } from "./components/FormActionRow";
 import type { ProviderRowRenderer } from "./ProviderSwipeRow";
 
 function useProviderInstanceMutation(environment: SettingsTarget) {
@@ -337,15 +339,26 @@ function ClaudeAccountForm({
           {error}
         </Text>
       ) : null}
-      <View className="flex-row justify-end gap-2">
-        <ControlPill variant="pill" label={t("Cancel")} disabled={pending} onPress={cancel} />
-        <ControlPill
-          variant="primary"
-          label={t(instanceId === null ? "Add" : "Save")}
-          disabled={pending}
-          onPress={save}
-        />
-      </View>
+      <FormActionRow>
+        <FormAction>
+          <Button
+            fullWidth
+            tone="secondary"
+            label={t("Cancel")}
+            disabled={pending}
+            onPress={cancel}
+          />
+        </FormAction>
+        <FormAction>
+          <Button
+            fullWidth
+            tone="primary"
+            label={t(instanceId === null ? "Add" : "Save")}
+            disabled={pending}
+            onPress={save}
+          />
+        </FormAction>
+      </FormActionRow>
     </View>
   );
 }

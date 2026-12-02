@@ -14,6 +14,7 @@ const { mutate, confirm, access, Children } = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
   View: Children,
   Switch: () => null,
   Pressable: ({
