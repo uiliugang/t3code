@@ -1,7 +1,7 @@
 import { useUiTranslation } from "../../../lib/useUiTranslation";
 import { useNavigation, useRoute } from "@react-navigation/native";
 import { use, type ComponentProps } from "react";
-import { Platform } from "react-native";
+import { Platform, View } from "react-native";
 
 import { ListRow } from "../../../components/ui/ListRow";
 import { ListRowLayout } from "../../../components/ui/ListRowLayout";
@@ -20,6 +20,8 @@ export function SettingsRow(props: {
   readonly target?: SettingsPageTarget;
   readonly fullScreenTarget?: SettingsLegalDocumentTarget;
   readonly onPress?: () => void;
+  /** Draws the hairline that separates this row from the next one in its card. */
+  readonly separated?: boolean;
 }) {
   const t = useUiTranslation();
   const navigation = useNavigation();
@@ -61,5 +63,10 @@ export function SettingsRow(props: {
       </RowPressable>
     );
   }
-  return <ListRow {...content} onPress={onPress} />;
+  return (
+    <>
+      <ListRow {...content} onPress={onPress} />
+      {props.separated ? <View className="ml-[52px] border-b border-border-subtle" /> : null}
+    </>
+  );
 }

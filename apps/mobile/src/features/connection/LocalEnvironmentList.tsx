@@ -49,8 +49,12 @@ export function LocalEnvironmentList({
 
   return (
     <View collapsable={false} className="overflow-hidden rounded-[24px] bg-grouped-card">
-      {environments.map((environment) => (
-        <View key={environment.environmentId} collapsable={false}>
+      {environments.map((environment, index) => (
+        <View
+          key={environment.environmentId}
+          collapsable={false}
+          className={index < environments.length - 1 ? "border-b border-border-subtle" : undefined}
+        >
           <ConnectionEnvironmentRow
             environment={environment}
             expanded={expandedId === environment.environmentId}

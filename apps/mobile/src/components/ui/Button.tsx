@@ -21,7 +21,7 @@ const TONE_CLASS_NAMES = {
   contrast: ["bg-foreground", "text-screen"],
   primary: ["bg-primary", "text-primary-foreground"],
   secondary: ["bg-secondary", "text-secondary-foreground"],
-  danger: ["bg-danger", "text-danger-foreground"],
+  danger: ["bg-danger-foreground", "text-screen"],
   text: ["bg-transparent", "text-primary-text"],
 } as const;
 

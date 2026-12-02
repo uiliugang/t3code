@@ -112,6 +112,7 @@ type SettingsListRow = ComponentProps<typeof SettingsRow> & { readonly id: strin
 
 interface SettingsListSection {
   readonly title?: string;
+  readonly footer?: string;
   readonly rows: readonly SettingsListRow[];
 }
 
@@ -233,15 +234,20 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
       >
         {sections.length ? (
           sections.map((section, index) => (
-            <SettingsSection key={section.title ?? `untitled-${index}`} title={section.title}>
-              {section.rows.map(({ id, ...row }) => (
-                <SettingsRow key={id} {...row} />
+            <SettingsSection
+              key={section.title ?? `untitled-${index}`}
+              title={section.title}
+              footer={section.footer}
+            >
+              {section.rows.map(({ id, ...row }, rowIndex) => (
+                <SettingsRow key={id} {...row} separated={rowIndex < section.rows.length - 1} />
               ))}
             </SettingsSection>
           ))
         ) : (
           <EmptyState
             variant="plain"
+            icon="magnifyingglass"
             title={gt("No results")}
             detail={gt("No settings match “{query}”.", { query: query.trim() })}
           />
@@ -253,8 +259,12 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
 
 function useSettingsIndexSections(): SettingsListSection[] {
   const gt = useGT();
+  const t = useUiTranslation();
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
   const noServerTargets = selectedTargets.length === 0;
+  const serverSettingsUnavailable = noServerTargets
+    ? t("Some settings need a connected environment.")
+    : undefined;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const scopedProjectMembers =
     selectedProject?.members
@@ -295,6 +305,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
     },
     {
       title: gt("Agents"),
+      footer: serverSettingsUnavailable,
       rows: [
         serverPage("SettingsProviderAccounts", "person.crop.circle", "Providers"),
         serverPage("SettingsSkills", "doc.text", "Skills"),
@@ -304,6 +315,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
     },
     {
       title: gt("Code"),
+      footer: serverSettingsUnavailable,
       rows: [
         page(
           "SettingsProjectOverview",

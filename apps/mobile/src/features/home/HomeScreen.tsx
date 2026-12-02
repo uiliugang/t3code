@@ -670,6 +670,13 @@ export function HomeScreen(props: HomeScreenProps) {
           >
             <View className="w-full max-w-[430px]">
               <EmptyState
+                icon={
+                  emptyState.loading
+                    ? undefined
+                    : emptyState.showsAddEnvironment
+                      ? "server.rack"
+                      : "bubble.left.and.bubble.right"
+                }
                 title={emptyState.title}
                 detail={emptyState.detail}
                 actionLabel={emptyState.showsAddEnvironment ? t("Add environment") : undefined}
@@ -731,12 +738,14 @@ export function HomeScreen(props: HomeScreenProps) {
   const v2ListEmpty =
     hasSearchQuery && threadSearch.isPending ? (
       <EmptyState
+        icon="magnifyingglass"
         title={t("Searching thread messages…")}
         detail={t('Looking for "{query}" in messages.', { query: props.searchQuery })}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : hasSearchQuery && threadSearch.failed ? (
       <EmptyState
+        icon="exclamationmark.triangle"
         title={gt("Search failed")}
         detail={gt('Couldn\'t search messages for "{query}". Change the search to try again.', {
           query: props.searchQuery,
@@ -745,18 +754,21 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     ) : hasSearchQuery ? (
       <EmptyState
+        icon="magnifyingglass"
         title={t("No results")}
         detail={t('No threads matching "{query}".', { query: props.searchQuery })}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : v2ScopedProjectGroup !== null ? (
       <EmptyState
+        icon="bubble.left.and.bubble.right"
         title={t("No threads in {name}", { name: v2ScopedProjectGroup.title })}
         detail={t("Choose another project or create a new task.")}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
     ) : selectedEnvironmentLabel ? (
       <EmptyState
+        icon="bubble.left.and.bubble.right"
         title={t("No threads in {name}", { name: selectedEnvironmentLabel })}
         detail={t("Choose another environment or create a new task.")}
         variant={Platform.OS === "android" ? "plain" : undefined}

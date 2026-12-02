@@ -1156,6 +1156,7 @@ export const mobileUiMessages: Readonly<Record<string, string>> = {
   Sun: "周日",
   "Connect an environment to view and create scheduled tasks.":
     "连接环境后即可查看和创建定时任务。",
+  "Some settings need a connected environment.": "部分设置需要先连接环境。",
   "No environments match these filters. Change the filter above.":
     "没有环境符合当前筛选条件，请调整上方筛选器。",
   "Connect an environment to create a scheduled task.": "请先连接环境以创建定时任务。",
