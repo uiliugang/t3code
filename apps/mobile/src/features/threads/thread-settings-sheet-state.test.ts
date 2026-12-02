@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 
-import { ProviderInstanceId, type ProviderOptionSelection } from "@t3tools/contracts";
+import {
+  ProviderInstanceId,
+  type ProviderOptionSelection,
+  type ServerConfig,
+} from "@t3tools/contracts";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 
 import type { ModelOption } from "../../lib/modelOptions";
@@ -15,6 +19,7 @@ import {
   canCommitPendingModel,
   favoriteCatalogModels,
   pendingModelAfterPress,
+  providerUsageByKey,
   visibleCatalogModels,
 } from "./thread-settings-sheet-state";
 
@@ -226,5 +231,95 @@ describe("thread settings sheet state", () => {
       claudeFav.key,
     ]);
     expect(favoriteCatalogModels(providerGroups, new Set())).toEqual([]);
+  });
+});
+
+describe("provider header usage", () => {
+  const checkedAt = "2026-10-28T00:00:00.000Z";
+  const configWith = (input: {
+    readonly providers: ReadonlyArray<unknown>;
+    readonly usageLimitSources?: ReadonlyArray<unknown>;
+  }) =>
+    ({
+      providers: input.providers,
+      usageLimitSources: input.usageLimitSources ?? [],
+    }) as unknown as ServerConfig;
+
+  it("collects native and bound HTTP usage, skipping unusable providers and errored sources", () => {
+    const config = configWith({
+      providers: [
+        {
+          instanceId: "codex",
+          usageLimits: {
+            checkedAt,
+            windows: [{ id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 32 }],
+          },
+        },
+        {
+          instanceId: "claude",
+          usageLimits: { checkedAt, windows: [], unavailable: { reason: "unsupported" } },
+        },
+        { instanceId: "gemini" },
+        { instanceId: "pi" },
+      ],
+      usageLimitSources: [
+        {
+          id: "http-quota",
+          kind: "http",
+          label: "Quotas",
+          checkedAt,
+          accounts: [],
+          quotaAccounts: [
+            {
+              id: "bound",
+              label: "Claude",
+              providerInstanceId: "claude",
+              windows: [
+                {
+                  id: "daily",
+                  kind: "other",
+                  label: "Daily",
+                  labels: { "zh-CN": "日额度" },
+                  usedPercent: 20,
+                },
+              ],
+            },
+            {
+              id: "unbound",
+              label: "Other",
+              windows: [{ id: "daily", kind: "other", label: "Daily", usedPercent: 99 }],
+            },
+          ],
+        },
+        {
+          id: "http-broken",
+          kind: "http",
+          label: "Broken",
+          checkedAt,
+          error: "Offline",
+          accounts: [],
+          quotaAccounts: [
+            {
+              id: "failed-bound",
+              label: "Pi",
+              providerInstanceId: "pi",
+              windows: [{ id: "daily", kind: "other", label: "Daily", usedPercent: 5 }],
+            },
+          ],
+        },
+      ],
+    });
+
+    const usage = providerUsageByKey(config);
+    expect([...usage.keys()]).toEqual(["codex", "claude"]);
+    expect(usage.get("codex")).toEqual({ remaining: 68 });
+    expect(usage.get("claude")).toMatchObject({
+      remaining: 80,
+      quotaWindow: { id: "daily", kind: "other", label: "Daily" },
+    });
+  });
+
+  it("returns no readings without a server config", () => {
+    expect(providerUsageByKey(undefined).size).toBe(0);
   });
 });

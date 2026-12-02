@@ -59,6 +59,7 @@ const reactTests = [
   "src/features/settings/components/ProjectRepositoriesEditor.test.tsx",
   "src/features/settings/components/SettingsDragHandle.test.tsx",
   "src/features/settings/components/SourceControlToolsSection.test.tsx",
+  "src/features/threads/ProviderHeaderUsageBadge.test.tsx",
   "src/features/threads/ThreadMarkdownImage.test.tsx",
   "src/components/ui/FilePreviewSession.test.tsx",
   "src/components/ComposerContextSheet.test.tsx",

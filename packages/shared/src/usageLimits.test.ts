@@ -4,8 +4,10 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
+  type ServerProviderUsageWindow,
   type UsageLimitSourceAccount,
   UsageLimitSourceId,
+  type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import { translateUi } from "./uiLocale.ts";
@@ -27,6 +29,7 @@ import {
   paceOf,
   paceRemainingPercent,
   usesChatGptSharing,
+  providerUsageSummary,
   resolveNewThreadModelSelection,
   summarizeLimitNotice,
   usageWindowLabel,
@@ -2129,6 +2132,146 @@ describe("ChatGPT sharing presentation", () => {
         auth: { status: "unauthenticated", subscriptionSharing: true },
       }),
     ).toBe(false);
+  });
+});
+
+describe("provider usage summary", () => {
+  const checkedAt = "2026-10-28T00:00:00.000Z";
+  const codex = ProviderInstanceId.make("codex");
+  const weekly: ServerProviderUsageWindow = {
+    id: "secondary",
+    kind: "weekly",
+    label: "Weekly",
+    usedPercent: 32,
+  };
+  const daily = {
+    id: "daily",
+    kind: "other" as const,
+    label: "Daily",
+    labels: { "zh-CN": "日额度" },
+    usedPercent: 68.3,
+  };
+  type UsageLimitsValue = NonNullable<ServerProvider["usageLimits"]>;
+  const limits = (
+    windows: ReadonlyArray<ServerProviderUsageWindow>,
+    unavailable?: UsageLimitsValue["unavailable"],
+  ): ServerProvider["usageLimits"] => ({
+    checkedAt,
+    windows,
+    ...(unavailable ? { unavailable } : {}),
+  });
+  const httpSources = (
+    quotaAccounts: NonNullable<UsageLimitSourceSnapshots[number]["quotaAccounts"]>,
+    overrides: { readonly error?: string } = {},
+  ): UsageLimitSourceSnapshots => [
+    {
+      id: UsageLimitSourceId.make("http-quota"),
+      kind: "http",
+      label: "Quotas",
+      checkedAt,
+      accounts: [],
+      quotaAccounts,
+      ...overrides,
+    },
+  ];
+
+  it("prefers a bound HTTP quota and keeps the most constrained window", () => {
+    const monthly = {
+      ...daily,
+      id: "monthly",
+      kind: "monthly" as const,
+      label: "Monthly",
+      usedPercent: 20,
+    };
+    const summary = providerUsageSummary(
+      codex,
+      limits([{ ...weekly, usedPercent: 10 }]),
+      httpSources([
+        { id: "unbound", label: "Codex", windows: [{ ...daily, usedPercent: 99 }] },
+        {
+          id: "other",
+          label: "Codex",
+          providerInstanceId: ProviderInstanceId.make("other"),
+          windows: [{ ...daily, usedPercent: 99 }],
+        },
+        {
+          id: "bound",
+          label: "API account",
+          providerInstanceId: codex,
+          windows: [daily, monthly],
+        },
+      ]),
+    );
+    expect(summary).toEqual({ remaining: 32, quotaWindow: daily });
+  });
+
+  it("ignores errored HTTP sources and falls back to the native allowance", () => {
+    expect(
+      providerUsageSummary(
+        codex,
+        limits([weekly]),
+        httpSources(
+          [{ id: "bound", label: "API account", providerInstanceId: codex, windows: [daily] }],
+          { error: "Offline" },
+        ),
+      ),
+    ).toEqual({ remaining: 68 });
+  });
+
+  it("prefers overall weekly allowances to model-specific ones", () => {
+    for (const id of ["seven_day", "secondary"]) {
+      const summary = providerUsageSummary(
+        codex,
+        limits([
+          { ...weekly, id: "primary", kind: "session", usedPercent: 99 },
+          { ...weekly, id: "seven_day_fable", usedPercent: 90 },
+          { ...weekly, id, usedPercent: 32 },
+        ]),
+        [],
+      );
+      expect(summary.remaining).toBe(68);
+    }
+  });
+
+  it("uses the most constrained weekly allowance without an overall window", () => {
+    expect(
+      providerUsageSummary(
+        codex,
+        limits([
+          { ...weekly, id: "model-a", usedPercent: 12.5 },
+          { ...weekly, id: "model-b", usedPercent: 83.6 },
+        ]),
+        [],
+      ).remaining,
+    ).toBe(16);
+  });
+
+  it("keeps unavailable and non-weekly allowances unknown", () => {
+    for (const usageLimits of [
+      undefined,
+      limits([]),
+      limits([{ ...weekly, kind: "session" }]),
+      limits([{ ...weekly, kind: "monthly" }]),
+      limits([weekly], { reason: "unsupported" }),
+      limits([weekly], { reason: "probeFailed" }),
+    ]) {
+      expect(providerUsageSummary(codex, usageLimits, []).remaining).toBeNull();
+    }
+  });
+
+  it("keeps zero and fully remaining quotas after a successful probe", () => {
+    for (const usedPercent of [0, 100]) {
+      const window = { ...daily, usedPercent };
+      expect(
+        providerUsageSummary(
+          codex,
+          undefined,
+          httpSources([
+            { id: "bound", label: "API account", providerInstanceId: codex, windows: [window] },
+          ]),
+        ),
+      ).toEqual({ remaining: 100 - usedPercent, quotaWindow: window });
+    }
   });
 });
 

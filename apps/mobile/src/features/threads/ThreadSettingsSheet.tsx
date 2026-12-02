@@ -1,4 +1,4 @@
-import { useUiTranslation } from "../../lib/useUiTranslation";
+import { useUiLanguage, useUiTranslation } from "../../lib/useUiTranslation";
 import {
   getPromptControlledTraits,
   getTraitSelectChange,
@@ -125,8 +125,16 @@ import {
   modelFavoriteKey,
   pendingModelAfterPress,
   providerSectionIsCollapsed,
+  providerUsageByKey,
   visibleCatalogModels,
 } from "./thread-settings-sheet-state";
+import {
+  ProviderHeaderUsageBadge,
+  clampedProviderUsageRemaining,
+  formatProviderHeaderUsageAccessibility,
+} from "./ProviderHeaderUsageBadge";
+import type { ProviderUsageSummary } from "@t3tools/shared/usageLimits";
+import { refreshEnvironmentLimits } from "../usage/usageLimitsRefresh";
 import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import type { MessageResolver } from "../../i18n/messages";
 
@@ -155,12 +163,26 @@ function ProviderHeader(props: {
   readonly nested?: boolean;
   /** Why the section has no usable models, such as a signed-out backend. */
   readonly detail?: string | undefined;
+  /** The provider's current usage, shown after its name. */
+  readonly usage?: ProviderUsageSummary | undefined;
   readonly collapsible: boolean;
   readonly collapsed: boolean;
   readonly modelCount: number;
   readonly onToggle: () => void;
 }) {
   const gt = useGT();
+  const t = useUiTranslation();
+  const language = useUiLanguage();
+  const usageAccessibility =
+    props.usage && props.usage.remaining !== null
+      ? formatProviderHeaderUsageAccessibility({
+          usage: props.usage,
+          language,
+          remainingText: t("{percent}% left", {
+            percent: clampedProviderUsageRemaining(props.usage),
+          }),
+        })
+      : null;
   const content = (
     <>
       {props.nested ? null : props.icon !== undefined ? (
@@ -174,11 +196,20 @@ function ProviderHeader(props: {
           <Text className="text-xs text-foreground-muted">{props.detail}</Text>
         </View>
       ) : (
-        <Text className="text-sm font-t3-medium text-foreground-muted">{props.label}</Text>
+        <View className="min-w-0 flex-1 flex-row items-center gap-2">
+          <Text
+            numberOfLines={1}
+            className="min-w-0 shrink text-sm font-t3-medium text-foreground-muted"
+          >
+            {props.label}
+          </Text>
+          {props.usage ? (
+            <ProviderHeaderUsageBadge usage={props.usage} accessibilityHidden={props.collapsible} />
+          ) : null}
+        </View>
       )}
       {props.collapsible ? (
         <>
-          <View className="flex-1" />
           {props.collapsed ? (
             <Text className="text-2xs font-t3-medium text-foreground-muted">
               {props.modelCount}
@@ -196,15 +227,18 @@ function ProviderHeader(props: {
   );
 
   if (props.collapsible) {
+    const countLabel = gt(
+      "{provider}, {count, plural, one {{count} model} other {{count} models}}",
+      {
+        provider: props.label,
+        count: props.modelCount,
+      },
+    );
     return (
       <Pressable
-        accessibilityLabel={gt(
-          "{provider}, {count, plural, one {{count} model} other {{count} models}}",
-          {
-            provider: props.label,
-            count: props.modelCount,
-          },
-        )}
+        accessibilityLabel={
+          usageAccessibility === null ? countLabel : `${countLabel}, ${usageAccessibility}`
+        }
         accessibilityRole="button"
         accessibilityState={{ expanded: !props.collapsed }}
         className="mx-4 mt-1 flex-row items-center gap-2 rounded-xl px-1 pt-2 active:opacity-60"
@@ -332,6 +366,7 @@ type ThreadSettingsSessionValue = {
   readonly promptTraits: ReturnType<typeof getPromptControlledTraits>;
   readonly displayedModelSelection: ModelSelection | null;
   readonly reportedModelSelection: ModelSelection | null;
+  readonly providerUsageByKey: ReadonlyMap<string, ProviderUsageSummary>;
   readonly providerExpansionOverrides: ReadonlySet<string>;
   readonly hasLegacyModels: boolean;
   readonly pendingModel: ModelOption | null;
@@ -364,6 +399,7 @@ function ThreadSettingsSessionProvider(
   const preferences = useAtomValue(mobilePreferencesAtom);
   const configs = useAtomValue(environmentServerConfigsAtom);
   const config = props.environmentId ? configs.get(props.environmentId) : undefined;
+  const usageByProviderKey = providerUsageByKey(config);
   const settings = config?.settings;
   const connection = useEnvironmentQuery(
     props.environmentId ? environmentCatalog.stateAtom(props.environmentId) : null,
@@ -668,6 +704,7 @@ function ThreadSettingsSessionProvider(
     promptTraits,
     displayedModelSelection: pendingModel?.selection ?? props.selectedModel,
     reportedModelSelection: pendingModel ? null : (props.reportedModelSelection ?? null),
+    providerUsageByKey: usageByProviderKey,
     favoriteKeys,
     favoritesLoaded,
     providerExpansionOverrides,
@@ -729,6 +766,7 @@ type ThreadSettingsProviderCatalog = {
   readonly driver: string | undefined;
   readonly iconUrl: string | undefined;
   readonly label: string;
+  readonly usage?: ProviderUsageSummary | undefined;
   readonly collapsible: boolean;
   readonly collapsed: boolean;
   readonly modelCount: number;
@@ -843,6 +881,7 @@ function ThreadSettingsProviderListHeader(props: {
       driver={props.provider.driver}
       iconUrl={props.provider.iconUrl}
       label={props.provider.label}
+      usage={props.provider.usage}
       modelCount={props.provider.modelCount}
       onToggle={onToggle}
     />
@@ -1015,6 +1054,7 @@ function buildThreadSettingsCatalogItems(
         driver,
         iconUrl: group.models[0]?.providerIconUrl,
         label: group.providerLabel,
+        usage: session.providerUsageByKey.get(group.providerKey),
         collapsible,
         collapsed,
         modelCount: visibleModels.length,
@@ -1163,8 +1203,12 @@ function ThreadSettingsMainContent(props: {
   const refreshModelCatalog = useEffectEvent(() => {
     const environmentId = session.environmentId;
     if (!environmentId) return;
-    // An older server drops the field and probes every provider.
     const config = registry.get(environmentServerConfigsAtom).get(environmentId);
+    // The provider headers show usage beside each name, so ask for a fresh reading too.
+    if (config?.environment.capabilities.usageLimitSources === true) {
+      void refreshEnvironmentLimits(registry, environmentId, { automatic: true });
+    }
+    // An older server drops the field and probes every provider.
     if (config?.environment.capabilities.modelCatalogRefresh !== true) return;
     void refreshProvidersCommand({ environmentId, input: { modelCatalogOnly: true } });
   });
