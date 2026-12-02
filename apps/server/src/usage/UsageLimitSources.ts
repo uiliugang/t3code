@@ -447,7 +447,19 @@ export const make = Effect.gen(function* () {
           Effect.result,
         );
       return result._tag === "Success"
-        ? { ...base, accounts: [], quotaAccounts: result.success.accounts }
+        ? {
+            ...base,
+            accounts: [],
+            quotaAccounts: result.success.accounts.map((account) => {
+              const binding =
+                config.accountBindings && Object.hasOwn(config.accountBindings, account.id)
+                  ? config.accountBindings[account.id]
+                  : undefined;
+              if (binding === undefined) return account;
+              const { providerInstanceId: _providerInstanceId, ...unbound } = account;
+              return binding === null ? unbound : { ...unbound, providerInstanceId: binding };
+            }),
+          }
         : { ...base, accounts: [], error: "Could not read the HTTP quota source." };
     }
     if (managementKey.length === 0) {

@@ -24,15 +24,17 @@ vi.mock("react-native", () => ({
   ScrollView: Slot,
   View: Slot,
   Pressable: ({
+    accessibilityLabel,
     children,
     disabled,
     onPress,
   }: {
+    accessibilityLabel?: string;
     children?: ReactNode;
     disabled?: boolean;
     onPress?: () => void;
   }) => (
-    <button disabled={disabled} onClick={onPress}>
+    <button type="button" aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
       {children}
     </button>
   ),
@@ -51,20 +53,24 @@ vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: () => null
 vi.mock("../../lib/assetImageSource", () => ({ assetImageSource: () => ({ uri: "" }) }));
 vi.mock("gt-react-native", () => ({
   msg: (text: string) => text,
-  useGT: () => (text: string) => text,
+  useGT: () => (text: string, params?: Record<string, string | number>) =>
+    params
+      ? text.replace(/\{(\w+)\}/g, (_, key: string) => String(params[key] ?? `{${key}}`))
+      : text,
   useMessages: () => (text: string) => text,
 }));
 vi.mock("../../lib/useUiTranslation", () => ({
   useUiTranslation: () => (text: string) => text,
 }));
 vi.mock("../../lib/useUniwindTheme", () => ({
-  useUniwindTheme: () => ({ "--color-sheet": "#000000" }),
+  useUniwindTheme: () => ({ "--color-sheet": "#000000", "--color-sheet-solid": "#000000" }),
 }));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: { kind?: string; value?: unknown }) => {
     if (atom.kind === "config") {
       return {
         environment: { capabilities: { queuedRunDelegation: true } },
+        providers: [{ instanceId: ProviderInstanceId.make("codex"), displayName: "Codex" }],
         settings: { delegationProfiles: state.profiles },
       };
     }
@@ -131,7 +137,18 @@ vi.mock("../../state/threads", () => {
         },
       }),
       pendingRequestsAtom: () => ({ value: { userInputs: [] } }),
-      quietThreadAtom: () => ({ value: null }),
+      quietThreadAtom: () => ({
+        value: {
+          projection: {
+            thread: {
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-5.4",
+              },
+            },
+          },
+        },
+      }),
       statusAtom: () => ({ value: "ready" }),
       queuedCountAtom: () => ({ value: 1 }),
     },
@@ -152,6 +169,9 @@ vi.mock("../../state/queued-run-edit", () => ({
 vi.mock("../../state/entities", () => ({ useQuietThreadShell: () => null }));
 vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => ({ data: null }) }));
 vi.mock("../../state/assets", () => ({ useAssetUrl: () => null }));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({
+  AppActivityIndicator: () => <span data-activity-indicator="true" />,
+}));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
@@ -183,7 +203,7 @@ vi.mock("../../components/ui/Menu", () => ({
     children,
   }: {
     accessibilityLabel?: string;
-    actions: ReadonlyArray<{ id: string; title: string }>;
+    actions: ReadonlyArray<{ id: string; title: string; subtitle?: string }>;
     onPressAction: (event: { nativeEvent: { event: string } }) => void;
     children?: ReactNode;
   }) => (
@@ -194,6 +214,7 @@ vi.mock("../../components/ui/Menu", () => ({
           key={action.id}
           type="button"
           data-menu-action={action.id}
+          data-menu-subtitle={action.subtitle}
           onClick={() => onPressAction({ nativeEvent: { event: action.id } })}
         >
           {action.title}
@@ -205,7 +226,46 @@ vi.mock("../../components/ui/Menu", () => ({
 
 import { ThreadQueueSheet } from "./ThreadQueueControl";
 
-it("disables queued delegation when the selected agent profile is deleted", async () => {
+it("hides the agent picker menu when no delegation profiles are configured", async () => {
+  state.delegate.mockClear();
+  state.profiles = [];
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const route = {
+    params: {
+      environmentId: EnvironmentId.make("env:mobile"),
+      threadId: ThreadId.make("thread:main"),
+    },
+  } as never;
+
+  try {
+    await act(async () => {
+      root.render(<ThreadQueueSheet route={route} />);
+    });
+
+    const delegateButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Delegate to new agent"]',
+    )!;
+    expect(delegateButton).not.toBeNull();
+    expect(delegateButton.textContent).toBe("Delegate to new agent");
+    expect(delegateButton.disabled).toBe(false);
+    expect(container.querySelector('[data-menu="Delegation agent"]')).toBeNull();
+
+    await act(async () => {
+      delegateButton.click();
+    });
+    expect(state.delegate).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  }
+});
+
+it("updates the split delegation button label and disables delegation when the selected agent profile is deleted", async () => {
   state.delegate.mockClear();
   state.profiles = [
     {
@@ -233,36 +293,59 @@ it("disables queued delegation when the selected agent profile is deleted", asyn
   try {
     await renderSheet();
 
+    const defaultDelegateButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Delegate to new agent"]',
+    )!;
+    expect(defaultDelegateButton.textContent).toBe("Delegate");
+
+    const currentMenuItem = container.querySelector<HTMLButtonElement>(
+      '[data-menu="Delegation agent"] [data-menu-action="current"]',
+    )!;
+    expect(currentMenuItem.dataset.menuSubtitle).toBe("Codex · gpt-5.4");
+
     const selectReviewer = container.querySelector<HTMLButtonElement>(
       '[data-menu="Delegation agent"] [data-menu-action="profile:reviewer"]',
     )!;
+    expect(selectReviewer.dataset.menuSubtitle).toBe("Codex · gpt-5.4");
     await act(async () => {
       selectReviewer.click();
     });
 
-    const delegateButton = () =>
-      container.querySelector<HTMLButtonElement>('[data-button-label="Delegate to new agent"]')!;
-    expect(delegateButton().disabled).toBe(false);
+    const reviewerDelegateButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Delegate · Reviewer"]',
+    )!;
+    expect(reviewerDelegateButton).not.toBeNull();
+    expect(reviewerDelegateButton.textContent).toBe("Delegate · Reviewer");
+    expect(reviewerDelegateButton.disabled).toBe(false);
 
     // Delete the chosen profile on the server and re-render.
     state.profiles = [];
     await renderSheet();
 
-    expect(container.textContent).toContain("Unavailable agent");
-    expect(delegateButton().disabled).toBe(true);
+    const unavailableDelegateButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Unavailable agent"]',
+    )!;
+    expect(unavailableDelegateButton).not.toBeNull();
+    expect(unavailableDelegateButton.textContent).toBe("Unavailable agent");
+    expect(unavailableDelegateButton.disabled).toBe(true);
     await act(async () => {
-      delegateButton().click();
+      unavailableDelegateButton.click();
     });
     expect(state.delegate).not.toHaveBeenCalled();
 
-    // Switching back to Follow current thread re-enables delegation.
+    // Switching back to Follow current thread re-enables delegation and hides the empty menu.
     const selectCurrent = container.querySelector<HTMLButtonElement>(
       '[data-menu="Delegation agent"] [data-menu-action="current"]',
     )!;
     await act(async () => {
       selectCurrent.click();
     });
-    expect(delegateButton().disabled).toBe(false);
+    const restoredDelegateButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Delegate to new agent"]',
+    )!;
+    expect(restoredDelegateButton.disabled).toBe(false);
+    expect(restoredDelegateButton.textContent).toBe("Delegate to new agent");
+    expect(container.querySelector('[data-menu="Delegation agent"]')).toBeNull();
   } finally {
     await act(async () => {
       root.unmount();

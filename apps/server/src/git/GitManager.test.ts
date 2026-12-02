@@ -6308,10 +6308,12 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           { manager }: { readonly manager: GitManager.GitManager["Service"] },
           headBranch: string,
           cwd = repoDir,
+          checkoutOnly = false,
         ) =>
           manager.createPullRequest({
             cwd,
             headBranch,
+            checkoutOnly,
             projectId: ProjectId.make("project-1"),
             title: "Feature",
             body: "Body",
@@ -6321,6 +6323,12 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         NodeFS.mkdirSync(NodePath.join(repoDir, "packages", "app"), { recursive: true });
         const linkedDir = NodePath.join(yield* makeTempDir("t3code-git-manager-link-"), "app");
         NodeFS.symlinkSync(NodePath.join(repoDir, "packages", "app"), linkedDir);
+        const restricted = yield* makeManager();
+        expect(
+          (yield* open(restricted, "feature/sibling", repoDir, true).pipe(Effect.flip)).message,
+        ).toContain("is not checked out in the selected workspace repository");
+        expect(yield* remoteHead("feature/sibling")).toBe("");
+
         const sibling = yield* makeManager({ providerScenario: { prListSequence: [[], []] } });
         yield* open(sibling, "feature/sibling", linkedDir);
         expect(yield* remoteHead("feature/sibling")).toBe(

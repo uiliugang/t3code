@@ -340,11 +340,23 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       Option.isNone(pullRequests) || Option.isNone(projections)
         ? Effect.undefined
         : projections.value.getThreadShell(threadId).pipe(
-            Effect.flatMap((thread) =>
-              thread === null
-                ? Effect.undefined
-                : pullRequests.value.servesProject(thread.projectId, thread.projectWorkspaceRoot),
-            ),
+            Effect.flatMap((thread) => {
+              if (thread === null) return Effect.undefined;
+              const service = pullRequests.value;
+              const resources = thread.workspace?.resources ?? [];
+              return service.servesProject(thread.projectId, thread.projectWorkspaceRoot).pipe(
+                Effect.filterOrElse(
+                  (served) => served || resources.length === 0,
+                  () =>
+                    Effect.forEach(
+                      resources,
+                      (repository) =>
+                        service.servesProject(thread.projectId, repository.checkoutRoot),
+                      { concurrency: 4 },
+                    ).pipe(Effect.map((results) => results.some(Boolean))),
+                ),
+              );
+            }),
             Effect.orElseSucceed(() => undefined),
           ),
   });

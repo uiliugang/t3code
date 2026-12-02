@@ -46,6 +46,7 @@ import {
 } from "../../../sourceControl/threadPullRequests.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as TaskFolders from "../../../workspace/TaskFolders.ts";
+import * as WorkspaceAccess from "../../../workspace/WorkspaceAccess.ts";
 import * as McpClientInput from "../../McpClientInput.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -91,6 +92,7 @@ const encodeReadCursorJson = Schema.encodeSync(ReadCursorJson);
 const encodeListCursorsJson = Schema.encodeSync(ListCursorsJson);
 const decodeReadCursorJson = Schema.decodeUnknownEffect(ReadCursorJson);
 const decodeListCursorsJson = Schema.decodeUnknownEffect(ListCursorsJson);
+const encodeRepositoryAlias = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 
 const decodeCursorText = (cursor: string) =>
   Effect.fromResult(Base64Url.decodeString(cursor)).pipe(
@@ -250,27 +252,56 @@ export function listThreadPullRequests(
   };
 }
 
+function isProjectPullRequest(
+  project: OrchestrationProjectShell,
+  target: { readonly host: string; readonly repository: string },
+): boolean {
+  const own = pullRequestSyncKey(
+    { projectId: project.id, host: target.host, repository: target.repository, number: 1 },
+    project.repositoryIdentity,
+  );
+  return (
+    own !== null &&
+    ownPullRequestRepositories(project.repositoryIdentity).some(
+      ({ key }) => own.host === key.host && own.repository === key.repository,
+    )
+  );
+}
+
 function projectForPullRequest(
   projects: ReadonlyArray<OrchestrationProjectShell>,
   target: { readonly host: string; readonly repository: string },
   preferred: OrchestrationProjectShell | undefined,
 ): OrchestrationProjectShell | undefined {
-  // Match the guide service's host-level repository key, including Azure DevOps org/project/_git/repo.
-  const matches = (project: OrchestrationProjectShell) => {
-    const own = pullRequestSyncKey(
-      { projectId: project.id, host: target.host, repository: target.repository, number: 1 },
-      project.repositoryIdentity ?? undefined,
-    );
-    return (
-      own !== null &&
-      ownPullRequestRepositories(project.repositoryIdentity).some(
-        ({ key }) => own.host === key.host && own.repository === key.repository,
-      )
-    );
-  };
-  if (preferred !== undefined && matches(preferred)) return preferred;
-  return projects.find(matches);
+  if (preferred !== undefined && isProjectPullRequest(preferred, target)) return preferred;
+  return projects.find((project) => isProjectPullRequest(project, target));
 }
+
+function boundRepository(thread: OrchestrationV2ThreadShell, alias?: string) {
+  const workspace = thread.workspace;
+  if (workspace === undefined) return undefined;
+  const binding = workspace.bindings.find((entry) =>
+    alias === undefined ? entry.rootId === workspace.primaryRootId : entry.alias === alias,
+  );
+  const resource = workspace.resources.find((entry) => entry.id === binding?.resourceId);
+  return binding && resource ? { workspace, binding, resource } : undefined;
+}
+
+const selectBoundRepository = Effect.fn("PullRequestsToolkit.selectBoundRepository")(function* (
+  thread: OrchestrationV2ThreadShell,
+  alias?: string,
+) {
+  const selected = boundRepository(thread, alias);
+  if (selected !== undefined || (thread.workspace === undefined && alias === undefined)) {
+    return selected;
+  }
+  const aliases = thread.workspace?.bindings.map((entry) => entry.alias).join(", ");
+  return yield* new PullRequestForgeError({
+    detail: aliases
+      ? `Select a workspace repository by alias: ${aliases}.`
+      : "This thread has no workspace repository aliases.",
+  });
+});
 
 const isPushHooksUnapproved = Schema.is(GitManager.GitPushHooksUnapprovedError);
 const isPullRequestNotOpened = Schema.is(GitManager.GitPullRequestNotOpenedError);
@@ -312,7 +343,9 @@ const pushHooksApprovalKey = (hooks: GitManager.GitPushHooksUnapprovedError) => 
 const pushHooksNamed = (
   cwd: string,
   hooks: GitManager.GitPushHooksUnapprovedError,
+  repositoryAlias?: string,
 ): ProviderApprovalPushHooks => ({
+  ...(repositoryAlias === undefined ? {} : { repositoryAlias }),
   branch: hooks.branch,
   // Hooks kept in the checkout read as the person knows them, such as `.husky/pre-push`.
   files: hooks.files.map((file) =>
@@ -325,7 +358,7 @@ const pushHooksNamed = (
 
 /** What the person approves: the push, the hooks named, and the start of the approval's key. */
 const pushHooksQuestion = (
-  { branch, files, commands: configured }: ProviderApprovalPushHooks,
+  { repositoryAlias, branch, files, commands: configured }: ProviderApprovalPushHooks,
   hooks: GitManager.GitPushHooksUnapprovedError,
 ) => {
   const list = (one: string, many: string, items: ReadonlyArray<string>) =>
@@ -343,7 +376,8 @@ const pushHooksQuestion = (
   const key = pushHooksApprovalKey(hooks)
     .map((part) => part.slice(0, 8))
     .join(" ");
-  return `Push ${branch} and run this repository's ${named} (contents ${key})?`;
+  const repository = repositoryAlias === undefined ? "" : ` in ${JSON.stringify(repositoryAlias)}`;
+  return `Push ${branch}${repository} and run this repository's ${named} (contents ${key})?`;
 };
 
 const make = Effect.gen(function* () {
@@ -352,6 +386,7 @@ const make = Effect.gen(function* () {
   const watches = yield* PullRequestWatchService.PullRequestWatchService;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const git = yield* GitManager.GitManager;
+  const workspaceAccess = yield* WorkspaceAccess.WorkspaceAccess;
 
   const projects = yield* ProjectService.ProjectService;
   const random = yield* SecureRandom.SecureRandom;
@@ -394,9 +429,10 @@ const make = Effect.gen(function* () {
       | typeof PullRequestLinkFailedError
       | typeof PullRequestUnlinkFailedError
       | typeof PullRequestForgeError,
+    workspaceRoot = thread.projectWorkspaceRoot,
   ) =>
     pullRequests
-      .addressedProject(thread.projectId)
+      .addressedProject(thread.projectId, workspaceRoot)
       .pipe(Effect.mapError((cause) => new Failure({ cause })));
 
   const dispatchFailure =
@@ -606,18 +642,21 @@ const make = Effect.gen(function* () {
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
   const locate = Effect.fn("PullRequestsToolkit.locate")(function* (input: ThreadPullRequestInput) {
     const thread = yield* requireThread(PullRequestForgeError, undefined);
-    const project = yield* projectOf(thread, PullRequestForgeError);
+    const checkoutRoot =
+      (input.number === undefined ? boundRepository(thread)?.resource.checkoutRoot : undefined) ??
+      thread.projectWorkspaceRoot;
+    const project = yield* projectOf(thread, PullRequestForgeError, checkoutRoot);
     if (project === undefined) {
       return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
     }
-    // Status sync sets branchPullRequest later, so a PR this thread just opened counts too,
-    // unless it is another branch's.
+    // Status sync sets branchPullRequest later. Workspace branches can share a name across repos.
     const opened =
       thread.branchPullRequest === null || thread.branchPullRequest === undefined
         ? threadPullRequestsOf(thread).findLast(
             (link) =>
               link.source === "created" &&
-              (link.snapshot === null || link.snapshot.headBranch === thread.branch),
+              (link.snapshot === null || link.snapshot.headBranch === thread.branch) &&
+              isProjectPullRequest(project, link),
           )
         : undefined;
     const branchPullRequest = thread.branchPullRequest ?? opened ?? null;
@@ -630,14 +669,15 @@ const make = Effect.gen(function* () {
         ? { number: input.number, repository: input.repository ?? branchRepository }
         : branchPullRequest === null
           ? null
-          : { number: branchPullRequest.number, repository: branchPullRequest.repository };
+          : { url: branchPullRequest.url };
     if (named === null) return yield* new PullRequestBranchHasNoneError();
     const target = yield* resolveTarget(named, project);
-    const ref: PullRequestRef = {
+    const ref: PullRequestService.CheckoutRef = {
       projectId: project.id,
       host: target.host,
       repository: target.repository,
       number: target.number,
+      ...(checkoutRoot === undefined ? {} : { [PullRequestService.checkoutRoot]: checkoutRoot }),
     };
     if (input.number === undefined && opened !== undefined && opened.snapshot === null) {
       // Not synced yet, so only the host knows which branch it was opened from.
@@ -1098,7 +1138,9 @@ const make = Effect.gen(function* () {
           ...identityOf(target),
           ...(yield* readSections(
             ref,
-            thread.worktreePath ?? project.workspaceRoot,
+            (input.number === undefined ? boundRepository(thread)?.resource.checkoutRoot : null) ??
+              thread.worktreePath ??
+              project.workspaceRoot,
             sections,
             includeResolved,
             cursor,
@@ -1109,17 +1151,24 @@ const make = Effect.gen(function* () {
     pull_request_list: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestForgeError, undefined);
+        const selected =
+          input.repositoryAlias === undefined
+            ? undefined
+            : yield* selectBoundRepository(thread, input.repositoryAlias);
         const listed = yield* pullRequests
-          .list({
-            projectId: thread.projectId,
-            state: input.state ?? "open",
-            involvement: input.involvement ?? "all",
-            limit: input.limit ?? 30,
-            ...(input.query === undefined ? {} : { query: input.query }),
-            ...(input.cursor === undefined
-              ? {}
-              : { cursors: yield* listCursors.decode(input.cursor) }),
-          })
+          .list(
+            {
+              projectId: thread.projectId,
+              state: input.state ?? "open",
+              involvement: input.involvement ?? "all",
+              limit: input.limit ?? 30,
+              ...(input.query === undefined ? {} : { query: input.query }),
+              ...(input.cursor === undefined
+                ? {}
+                : { cursors: yield* listCursors.decode(input.cursor) }),
+            },
+            selected?.resource.checkoutRoot ?? thread.projectWorkspaceRoot,
+          )
           .pipe(Effect.mapError(forgeFailure));
         const failure = listed.errors[0];
         if (listed.entries.length === 0 && failure !== undefined) {
@@ -1154,37 +1203,59 @@ const make = Effect.gen(function* () {
         if (project === undefined) {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
-        const cwd = thread.worktreePath ?? project.workspaceRoot;
+        const selected = yield* selectBoundRepository(thread, input.repositoryAlias);
+        const cwd =
+          selected?.resource.checkoutRoot ??
+          thread.worktreePath ??
+          thread.projectWorkspaceRoot ??
+          project.workspaceRoot;
+        const repositoryTarget =
+          selected !== undefined
+            ? {
+                threadId: thread.id,
+                workspaceRevisionId: selected.workspace.id,
+                resourceId: selected.resource.id,
+              }
+            : undefined;
         const create = (
           pushHooks?: Parameters<
             GitManager.GitManager["Service"]["createPullRequest"]
           >[0]["pushHooks"],
-        ) =>
-          git
-            .createPullRequest({
-              cwd,
-              headBranch: input.head,
-              projectId: project.id,
-              title: input.title,
-              body: input.body,
-              baseBranch: input.base,
-              draft: input.draft,
-              private: input.private,
-              labels: input.labels,
-              pushHooks,
-            })
-            .pipe(
-              Effect.mapError((error) =>
-                isPushHooksUnapproved(error)
-                  ? error
-                  : isPullRequestNotOpened(error)
-                    ? new PullRequestForgeError({
-                        detail: `${error.message} ${error.cause.message}`,
-                        cause: error,
-                      })
-                    : forgeFailure(error),
-              ),
-            );
+        ) => {
+          const opening = git.createPullRequest({
+            cwd,
+            headBranch: input.head,
+            checkoutOnly: selected !== undefined,
+            projectId: project.id,
+            title: input.title,
+            body: input.body,
+            baseBranch: input.base,
+            draft: input.draft,
+            private: input.private,
+            labels: input.labels,
+            pushHooks,
+          });
+          return (
+            repositoryTarget === undefined
+              ? opening
+              : workspaceAccess.run(
+                  { cwd, threadId: thread.id, repositoryTarget },
+                  opening,
+                  "agent",
+                )
+          ).pipe(
+            Effect.mapError((error) =>
+              isPushHooksUnapproved(error)
+                ? error
+                : isPullRequestNotOpened(error)
+                  ? new PullRequestForgeError({
+                      detail: `${error.message} ${error.cause.message}`,
+                      cause: error,
+                    })
+                  : forgeFailure(error),
+            ),
+          );
+        };
         // The repository's push hooks are its owner's code. Below Full access the agent's own
         // commands wait for a person, so these do too: by the rule a worktree's commands follow.
         const fullAccess =
@@ -1216,7 +1287,7 @@ const make = Effect.gen(function* () {
             if (requests >= PUSH_HOOKS_MAX_REQUESTS) {
               return yield* new PullRequestForgeError({ detail: PUSH_HOOKS_KEPT_CHANGING });
             }
-            const pushHooks = pushHooksNamed(cwd, outcome);
+            const pushHooks = pushHooksNamed(cwd, outcome, selected?.binding.alias);
             const answer = yield* McpClientInput.askApproval({
               key: "push-hooks",
               state: pushHooksRequestState(outcome, requests + 1),
@@ -1248,8 +1319,12 @@ const make = Effect.gen(function* () {
           ? create().pipe(Effect.catchTags({ GitPushHooksUnapprovedError: forgeFailure }))
           : createOnceApproved;
         if (created.url === undefined) {
+          const target =
+            selected === undefined
+              ? ""
+              : ` with repositoryAlias ${encodeRepositoryAlias(selected.binding.alias)}`;
           return yield* new PullRequestForgeError({
-            detail: `The host accepted the PR but does not list it yet. Find it with pull_request_list.${created.notDrafted === undefined ? "" : " It was not made a draft."}`,
+            detail: `The host accepted the PR but does not list it yet. Find it with pull_request_list${target}.${created.notDrafted === undefined ? "" : " It was not made a draft."}`,
           });
         }
         const target = yield* resolveTarget({ url: created.url }, project);

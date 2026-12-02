@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
   ProviderDriverKind,
+  ProviderInstanceId,
   SecretProviderId,
   ServerConfigStreamEvent,
   UsageLimitSourceId,
@@ -114,6 +115,10 @@ it.effect("publishes validated HTTP quotas as display-only accounts", () => {
   const window = { id: "monthly", kind: "monthly", label: "Monthly", usedPercent: 35 };
   const accounts = [
     { id: "account", label: "External plan", providerInstanceId: "work-codex", windows: [window] },
+    { id: "unbound", label: "Unbound plan", windows: [window] },
+    { id: "override", label: "Override plan", providerInstanceId: "old-codex", windows: [window] },
+    { id: "disabled", label: "Unlinked plan", providerInstanceId: "old-codex", windows: [window] },
+    { id: "constructor", label: "Unbound special ID", windows: [window] },
   ];
   let usedPercent = 35;
   let oversized = false;
@@ -130,7 +135,10 @@ it.effect("publishes validated HTTP quotas as display-only accounts", () => {
                 new TextEncoder().encode(
                   JSON.stringify({
                     version: 1,
-                    accounts: [{ ...accounts[0], windows: [{ ...window, usedPercent }] }],
+                    accounts: accounts.map((account) => ({
+                      ...account,
+                      windows: [{ ...window, usedPercent }],
+                    })),
                   }),
                 ),
               );
@@ -146,8 +154,31 @@ it.effect("publishes validated HTTP quotas as display-only accounts", () => {
     const sources = yield* UsageLimitSources.make;
     yield* sources.refresh;
     const [snapshot] = yield* sources.current;
-    expect(snapshot).toMatchObject({ kind: "http", accounts: [], quotaAccounts: accounts });
+    expect(snapshot).toMatchObject({
+      kind: "http",
+      accounts: [],
+      quotaAccounts: [
+        accounts[0],
+        { ...accounts[1], providerInstanceId: "personal-codex" },
+        { ...accounts[2], providerInstanceId: "work-codex" },
+        { id: "disabled", label: "Unlinked plan", windows: [window] },
+        accounts[4],
+      ],
+    });
+    expect(snapshot?.quotaAccounts?.[3]?.providerInstanceId).toBeUndefined();
     expect(snapshot?.origin).toBeUndefined();
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const current = yield* settings.getSettings;
+    yield* settings.updateSettings({
+      usageLimitSources: {
+        [UsageLimitSourceId.make("quota")]: {
+          ...current.usageLimitSources[UsageLimitSourceId.make("quota")]!,
+          accountBindings: {},
+        },
+      },
+    });
+    yield* sources.refresh;
+    expect((yield* sources.current)[0]?.quotaAccounts).toEqual(accounts);
     usedPercent = 101;
     yield* sources.refresh;
     const [failed] = yield* sources.current;
@@ -173,6 +204,11 @@ it.effect("publishes validated HTTP quotas as display-only accounts", () => {
             kind: "http",
             url: "https://quota.test/v1",
             managementKey: "test-token",
+            accountBindings: {
+              unbound: ProviderInstanceId.make("personal-codex"),
+              override: ProviderInstanceId.make("work-codex"),
+              disabled: null,
+            },
             enabled: true,
           },
         },

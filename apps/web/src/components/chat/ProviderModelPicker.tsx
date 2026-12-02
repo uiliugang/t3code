@@ -7,6 +7,7 @@ import {
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
 import { RegistryContext } from "@effect/atom-react";
+import { refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
 import { useGT } from "gt-react";
 import {
   createContext,
@@ -149,10 +150,17 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     if (environmentId === null) return;
     // An older server drops the field and probes every provider.
     const config = registry.get(serverEnvironment.configValueAtom(environmentId));
+    if (config?.environment.capabilities.usageLimitSources === true) {
+      void refreshUsageLimits(
+        environmentId,
+        () => refreshProviders({ environmentId, input: { limitsOnly: true } }),
+        true,
+      );
+    }
     if (config?.environment.capabilities.modelCatalogRefresh !== true) return;
     void refreshProviders({ environmentId, input: { modelCatalogOnly: true } });
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the server for newly released models on every open; a parent, a keybinding or the palette can open the picker, so no one handler sees them all
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes server models and quotas on open, including when a parent, keybinding or palette opens the picker
   useEffect(() => {
     if (isMenuOpen) refreshModelCatalog();
   }, [isMenuOpen]);
@@ -485,7 +493,12 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           <DockedPickerContext
             value={{
               modelLabel: triggerTitle,
-              usage: <ProviderWeeklyUsage providers={activeEntry ? [activeEntry] : []} />,
+              usage: (
+                <ProviderWeeklyUsage
+                  environmentId={props.environmentId}
+                  providers={activeEntry ? [activeEntry] : []}
+                />
+              ),
             }}
           >
             <div className="flex max-h-(--available-height) flex-col sm:w-104">

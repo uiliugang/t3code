@@ -42,6 +42,7 @@ import {
 } from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
+import * as WorkspaceAccess from "../../../workspace/WorkspaceAccess.ts";
 
 const dependencies = [
   McpInvocationContext.McpInvocationContext,
@@ -659,10 +660,13 @@ const ReadPullRequestTool = Tool.make("pull_request_read", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
 
+const RepositoryAlias = Schema.optional(TrimmedNonEmptyString);
+
 const ListPullRequestsTool = Tool.make("pull_request_list", {
-  description: "List PRs in this thread's repository, recently updated first.",
+  description: "List PRs by workspace alias.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
+    repositoryAlias: RepositoryAlias,
     state: Schema.optional(PullRequestListState.annotate({ description: "Default: open." })),
     involvement: Schema.optional(PullRequestInvolvement),
     query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
@@ -687,22 +691,23 @@ const UpdateNames = Schema.Array(TrimmedNonEmptyString).check(
 
 const CreatePullRequestTool = Tool.make("pull_request_create", {
   description:
-    "Push this thread's branch, or `head` when you work in another worktree, then open its PR and link it, or return its open PR.",
+    "Push a branch, open or reuse its PR, and link it. Use repositoryAlias to select a workspace checkout or head to name a branch.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
+    repositoryAlias: RepositoryAlias,
     head: Schema.optional(TrimmedNonEmptyString),
     title: TrimmedNonEmptyString,
     body: Schema.String,
     base: Schema.optional(TrimmedNonEmptyString),
     draft: Schema.optional(Schema.Boolean),
     private: Schema.optional(Schema.Boolean).annotate({
-      description: "Push only to the private companion. Unsupported hosts fail without pushing.",
+      description: "Use the private companion. Unsupported hosts fail.",
     }),
     labels: Schema.optional(UpdateNames),
   }),
   success: CreatePullRequestResult,
   failure: PullRequestToolError,
-  dependencies: [...forgeDependencies, GitManager.GitManager],
+  dependencies: [...forgeDependencies, GitManager.GitManager, WorkspaceAccess.WorkspaceAccess],
 })
   .annotate(Tool.Title, "Create pull request")
   .annotate(Tool.Readonly, false)

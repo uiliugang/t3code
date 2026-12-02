@@ -2733,10 +2733,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "on the computer that opened this page"
-      ]
+      "c": [" ", "on the computer that opened this page"]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -2748,10 +2745,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "· whoever runs it gets this access"
-      ]
+      "c": [" ", "· whoever runs it gets this access"]
     }
   ],
   "49e3cf16b3ac3e5f": "Access",
@@ -3573,7 +3567,6 @@
   "0830bd81f19bb753": "Send approval feedback without attachments or added context.",
   "011c20a125487efc": "Clipboard API is unavailable while copying failed message.",
   "9a168d906165c9c8": "Failed to copy failed message to the clipboard.",
-  "2f011c299e8b8542": "Restore this prompt after the agent's question is answered.",
   "1a4bc01f0ca772c2": "{names} exceeded the stash size limit when this prompt was saved.",
   "bb3b4ad32b596e11": "{names} could not be read when this prompt was saved.",
   "cfc4f3582964bf84": "Still compressing a pasted image.",
@@ -8109,20 +8102,21 @@
   "f25af5332ffc3734": "Nothing waits on you.",
   "c3f0119b8d6231f8": "Nothing is running.",
   "33028dfc1229eaa6": "No runs yet.",
-  "5459bf696a187c26": "Could not load workflow runs",
   "d57c35d43b0f163a": "This run is not here",
-  "b9aae2f7cdb1a379": "No workflow runs yet",
   "45a94c724845ec1d": "Other",
+  "987dc6b9898eff50": "Workflow run",
+  "5459bf696a187c26": "Could not load workflow runs",
+  "b9aae2f7cdb1a379": "No workflow runs yet",
   "8f15f66e545af7c0": "Which runs",
   "b6409289e0c9a4dd": "Workflow",
   "035cb02ca1ae4952": "All {count} workflows",
   "8eeb9cb07d7c59e1": "Kind of question",
   "e2131cbec8accfe3": "All kinds",
+  "38705c4188d2be27": "Questions by kind",
   "1c635faa2fb45b8b": "Has not run yet.",
   "e4d1316c85ed7066": "No questions of this kind wait on you.",
   "156ff7b625287a1e": "Hide skipped",
   "69b985b97ab45e6b": "Show {count} skipped",
-  "2400254d362de84d": "Loading workflow runs…",
   "cae5c3205c01d062": [
     {
       "t": "span",
@@ -8142,6 +8136,7 @@
       "c": "Back to the runs"
     }
   ],
+  "2400254d362de84d": "Loading workflow runs…",
   "783e616cb0476c17": [
     "A workflow ties agents, code, schedules and questions to you into one run that survives restarts. Write one under",
     " ",
@@ -8166,6 +8161,7 @@
   "ed169d23683fb6ac": "Loading the thread…",
   "290e0ab40b87dc17": "Workflows breadcrumb",
   "683dd9831e54edc0": "Environment",
+  "cc33fdbe7deb587e": "Select a run first",
   "34ad53646f06ed80": "Workflows are off",
   "8f6589c9e0ac5d4e": "No environment connected",
   "744127f8dfad7d22": "Connect an environment to see its workflow runs.",

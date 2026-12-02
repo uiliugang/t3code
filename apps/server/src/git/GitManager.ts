@@ -292,6 +292,7 @@ export class GitManager extends Context.Service<
        * Fails when no worktree has the branch checked out.
        */
       readonly headBranch?: string | undefined;
+      readonly checkoutOnly?: boolean | undefined;
       readonly projectId: ProjectId;
       readonly title: string;
       readonly body: string;
@@ -3661,6 +3662,7 @@ export const make = Effect.gen(function* () {
   const worktreeOfBranch = Effect.fn("GitManager.worktreeOfBranch")(function* (
     cwd: string,
     branch: string,
+    checkoutOnly: boolean,
   ) {
     const fail = (detail: string) =>
       new GitManagerError({ operation: "createPullRequest", cwd, detail });
@@ -3681,6 +3683,18 @@ export const make = Effect.gen(function* () {
       return yield* fail(
         `${branch} is not checked out in any worktree of this repository. Nothing was pushed. Check it out in a worktree, then try again.`,
       );
+    }
+    if (checkoutOnly) {
+      const selected = yield* fileSystem.realPath(cwd).pipe(Effect.option);
+      const requested = yield* fileSystem.realPath(worktree).pipe(Effect.option);
+      if (
+        Option.isNone(selected) ||
+        Option.isNone(requested) ||
+        selected.value !== requested.value
+      ) {
+        return yield* fail(`${branch} is not checked out in the selected workspace repository.`);
+      }
+      return cwd;
     }
     // Git keeps the path of a worktree that was moved by hand, and anything may be there now.
     const commonDir = Effect.fn("GitManager.worktreeOfBranch.commonDir")(
@@ -3713,7 +3727,14 @@ export const make = Effect.gen(function* () {
     const input =
       request.headBranch === undefined
         ? request
-        : { ...request, cwd: yield* worktreeOfBranch(request.cwd, request.headBranch) };
+        : {
+            ...request,
+            cwd: yield* worktreeOfBranch(
+              request.cwd,
+              request.headBranch,
+              request.checkoutOnly === true,
+            ),
+          };
     const opening =
       input.private === true ? openPrivatePullRequest(input) : pushAndOpenPullRequest(input);
     const { result: opened, openedAsDraft } = yield* input.pushHooks === undefined
@@ -3736,18 +3757,17 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => undefined),
     );
     const key = createdPullRequestKey({ pr: result }, project?.repositoryIdentity);
+    const ref = { projectId: input.projectId, [PullRequestService.checkoutRoot]: input.cwd };
     const labelsAdded =
       key !== null &&
-      (yield* pullRequests
-        .setLabels({ projectId: input.projectId, ...key, labels: input.labels, applied: true })
-        .pipe(
-          Effect.as(true),
-          Effect.catch((cause) =>
-            Effect.logWarning("GitManager.createPullRequest labels failed", {
-              errorTag: cause._tag,
-            }).pipe(Effect.as(false)),
-          ),
-        ));
+      (yield* pullRequests.setLabels({ ...ref, ...key, labels: input.labels, applied: true }).pipe(
+        Effect.as(true),
+        Effect.catch((cause) =>
+          Effect.logWarning("GitManager.createPullRequest labels failed", {
+            errorTag: cause._tag,
+          }).pipe(Effect.as(false)),
+        ),
+      ));
     return { ...result, labelsAdded };
   });
 
@@ -3766,7 +3786,11 @@ export const make = Effect.gen(function* () {
       );
       const key = createdPullRequestKey({ pr: result }, project?.repositoryIdentity);
       if (key === null) return "The host does not list it yet.";
-      const ref = { projectId: input.projectId, ...key };
+      const ref = {
+        projectId: input.projectId,
+        ...key,
+        [PullRequestService.checkoutRoot]: input.cwd,
+      };
       const isDraft =
         result.status === "opened_existing" &&
         (yield* pullRequests.summary({ ...ref, allowStale: false })).isDraft;

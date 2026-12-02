@@ -3,8 +3,10 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  UsageLimitSourceId,
   type ServerProvider,
   type ServerProviderUsageWindow,
+  type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -45,6 +47,80 @@ function summarize(...providers: ServerProvider[]) {
 }
 
 describe("provider weekly usage", () => {
+  it("uses only explicitly bound HTTP quotas, including daily and monthly windows", () => {
+    const daily = {
+      id: "daily",
+      kind: "other" as const,
+      label: "Daily",
+      labels: { "zh-CN": "日额度" },
+      usedPercent: 68.3,
+    };
+    const sources: UsageLimitSourceSnapshots = [
+      {
+        id: UsageLimitSourceId.make("http-quota"),
+        kind: "http",
+        label: "Quotas",
+        checkedAt,
+        accounts: [],
+        quotaAccounts: [
+          { id: "unbound", label: "Codex", windows: [{ ...daily, usedPercent: 99 }] },
+          {
+            id: "other",
+            label: "Codex",
+            providerInstanceId: ProviderInstanceId.make("other"),
+            windows: [{ ...daily, usedPercent: 99 }],
+          },
+          {
+            id: "bound",
+            label: "API account",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            windows: [
+              daily,
+              { ...daily, id: "monthly", kind: "monthly", label: "Monthly", usedPercent: 20 },
+            ],
+          },
+        ],
+      },
+    ];
+    const entries = deriveProviderInstanceEntries([provider({ usageLimits: undefined })]);
+    expect(collectProviderWeeklyUsage(entries, sources)[0]).toMatchObject({
+      remaining: 32,
+      quotaWindow: daily,
+    });
+    expect(
+      collectProviderWeeklyUsage(entries, [{ ...sources[0]!, error: "Offline" }])[0]?.remaining,
+    ).toBeNull();
+    expect(
+      collectProviderWeeklyUsage(entries, [
+        { ...sources[0]!, quotaAccounts: sources[0]!.quotaAccounts!.slice(0, 2) },
+      ])[0]?.remaining,
+    ).toBeNull();
+    for (const usedPercent of [0, 100]) {
+      const monthly = {
+        ...daily,
+        id: "monthly",
+        kind: "monthly" as const,
+        label: "Monthly",
+        usedPercent,
+      };
+      expect(
+        collectProviderWeeklyUsage(entries, [
+          {
+            ...sources[0]!,
+            quotaAccounts: [
+              {
+                id: "bound",
+                label: "API account",
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                windows: [monthly],
+              },
+            ],
+          },
+        ])[0],
+      ).toMatchObject({ remaining: 100 - usedPercent, quotaWindow: monthly });
+    }
+  });
+
   it("keeps enabled instances and their display names separate", () => {
     const items = summarize(
       provider({ displayName: "Work Codex", accentColor: "#506ad6" }),
