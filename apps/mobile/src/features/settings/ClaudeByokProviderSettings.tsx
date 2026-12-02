@@ -650,6 +650,7 @@ export function ClaudeByokEditor({
                 <FormAction>
                   <Button
                     fullWidth
+                    stretch
                     tone="secondary"
                     label={t(instance ? "Revert" : "Cancel")}
                     disabled={instance ? disabled || (!dirty && !modelEditing) : pending}
@@ -659,6 +660,7 @@ export function ClaudeByokEditor({
                 <FormAction>
                   <Button
                     fullWidth
+                    stretch
                     tone="primary"
                     label={t("Save")}
                     disabled={disabled || !dirty || !valid || modelEditing}

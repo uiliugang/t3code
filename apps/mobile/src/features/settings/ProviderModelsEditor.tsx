@@ -384,6 +384,7 @@ export function ProviderModelsEditor({
                   <FormAction>
                     <Button
                       fullWidth
+                      stretch
                       tone="secondary"
                       label={t("Cancel")}
                       disabled={disabled}
@@ -393,6 +394,7 @@ export function ProviderModelsEditor({
                   <FormAction>
                     <Button
                       fullWidth
+                      stretch
                       tone="primary"
                       label={t("Done")}
                       disabled={disabled || !!error}

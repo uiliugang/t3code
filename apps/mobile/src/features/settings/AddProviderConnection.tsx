@@ -238,6 +238,7 @@ export function AddProviderConnection({
                     <FormAction>
                       <Button
                         fullWidth
+                        stretch
                         tone="secondary"
                         label={t("Cancel")}
                         disabled={pending}
@@ -255,6 +256,7 @@ export function AddProviderConnection({
                     <FormAction>
                       <Button
                         fullWidth
+                        stretch
                         tone="primary"
                         label={t("Add")}
                         disabled={!allowed || pending || locked}

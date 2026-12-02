@@ -343,6 +343,7 @@ function ClaudeAccountForm({
         <FormAction>
           <Button
             fullWidth
+            stretch
             tone="secondary"
             label={t("Cancel")}
             disabled={pending}
@@ -352,6 +353,7 @@ function ClaudeAccountForm({
         <FormAction>
           <Button
             fullWidth
+            stretch
             tone="primary"
             label={t(instanceId === null ? "Add" : "Save")}
             disabled={pending}

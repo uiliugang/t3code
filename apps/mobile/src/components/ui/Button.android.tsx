@@ -23,6 +23,7 @@ export function Button(props: ButtonProps) {
   const typography = useScaledTextRole("footnote");
   const { scale, mediumIconSize } = useAndroidControlSizing();
   const tone = props.tone ?? "secondary";
+  const fillsWidth = props.fullWidth || props.stretch;
   const Component =
     tone === "text" ? TextButton : tone === "secondary" ? FilledTonalButton : ComposeButton;
   const containerColor =
@@ -59,22 +60,30 @@ export function Button(props: ButtonProps) {
       onAccessibilityAction={() => {
         if (!props.disabled && !props.loading) props.onPress();
       }}
-      style={props.fullWidth ? { width: "100%" } : { alignSelf: "flex-start" }}
+      style={
+        fillsWidth
+          ? { width: "100%", ...(props.stretch ? { flexGrow: 1 } : {}) }
+          : { alignSelf: "flex-start" }
+      }
     >
-      <View importantForAccessibility="no-hide-descendants">
+      <View
+        importantForAccessibility="no-hide-descendants"
+        style={props.stretch ? { flexGrow: 1 } : undefined}
+      >
         <NativeThemeHost
-          matchContents={props.fullWidth ? { vertical: true } : true}
+          matchContents={props.stretch ? false : props.fullWidth ? { vertical: true } : true}
           ignoreSafeAreaKeyboardInsets
-          style={props.fullWidth ? { width: "100%" } : { alignSelf: "flex-start" }}
+          style={
+            fillsWidth
+              ? { width: "100%", ...(props.stretch ? { flexGrow: 1 } : {}) }
+              : { alignSelf: "flex-start" }
+          }
         >
           <Component
             enabled={!props.disabled && !props.loading}
             onClick={props.onPress}
             {...(props.size === "inline" ? { contentPadding: { start: 8, end: 8 } } : {})}
-            modifiers={[
-              defaultMinSize({ minHeight: 48 }),
-              ...(props.fullWidth ? [fillMaxWidth()] : []),
-            ]}
+            modifiers={[defaultMinSize({ minHeight: 48 }), ...(fillsWidth ? [fillMaxWidth()] : [])]}
             colors={{
               containerColor,
               contentColor,

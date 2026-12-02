@@ -14,6 +14,8 @@ export interface ButtonProps {
   readonly loading?: boolean;
   readonly tone?: "primary" | "secondary" | "danger" | "text" | "contrast";
   readonly fullWidth?: boolean;
+  /** Fills a stretched row slot so siblings keep one height while wrapped labels grow it. */
+  readonly stretch?: boolean;
   readonly size?: "default" | "compact" | "inline";
 }
 
@@ -46,6 +48,7 @@ export function Button(props: ButtonProps) {
         "flex-row items-center justify-center gap-2 rounded-full active:opacity-70",
         SIZE_CLASS_NAMES[props.size ?? "default"],
         props.fullWidth ? "w-full" : "self-start",
+        props.stretch && "grow",
         disabled ? "bg-subtle-strong" : containerClassName,
       )}
     >

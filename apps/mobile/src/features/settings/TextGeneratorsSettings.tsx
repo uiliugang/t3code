@@ -399,6 +399,7 @@ function Editor({
               <FormAction>
                 <Button
                   fullWidth
+                  stretch
                   tone="secondary"
                   label={t("Cancel")}
                   disabled={pending}
@@ -408,6 +409,7 @@ function Editor({
               <FormAction>
                 <Button
                   fullWidth
+                  stretch
                   tone="primary"
                   label={t("Save")}
                   disabled={pending || !allowed}
@@ -416,9 +418,7 @@ function Editor({
               </FormAction>
             </FormActionRow>
             {editing !== "new" ? (
-              <Button
-                fullWidth
-                tone="danger"
+              <ControlPill
                 label={t("Remove")}
                 disabled={pending || !allowed}
                 onPress={() =>
