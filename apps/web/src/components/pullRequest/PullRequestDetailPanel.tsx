@@ -1103,6 +1103,9 @@ export function PullRequestDetailPanel({
     const toastId = toastManager.add({
       type: "loading",
       title: t("Preparing the {term} checkout...", { term: t(terminology.singular) }),
+      onClose: () => {
+        cancelled = true;
+      },
     });
     const projectRef = scopeProjectRef(
       actingEnvironmentId,
@@ -1137,6 +1140,10 @@ export function PullRequestDetailPanel({
       () => cancelled,
     );
     setHandoff(null);
+    if (cancelled || (prepared._tag as string) === "Cancelled") {
+      if (!cancelled) toastManager.close(toastId);
+      return;
+    }
     if (prepared._tag === "Failure") {
       toastManager.update(toastId, {
         type: "error",

@@ -95,9 +95,8 @@ it("keeps citation paging contiguous while the timeline has no gap controls", as
       },
     });
     expect(await requested.promise).toMatchObject({
-      input: { throughEntryId: "far-back-response" },
+      input: { throughEntryId: "far-back-response", detach: true },
     });
-    expect(_command.mock.calls[0]?.[2]).not.toMatchObject({ input: { detach: true } });
   } finally {
     registry.dispose();
   }

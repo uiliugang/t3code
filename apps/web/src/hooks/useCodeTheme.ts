@@ -1,6 +1,16 @@
 import { useSyncExternalStore } from "react";
 import { DIFF_THEME_NAMES, resolveDiffThemeName } from "../lib/diffRendering";
+import { subscribeToThemeSyntax } from "../themePalette";
 import { getRenderedAppearance, subscribeRenderedAppearance } from "./useTheme";
+
+function subscribeCodeTheme(listener: () => void): () => void {
+  const unsubscribeAppearance = subscribeRenderedAppearance(listener);
+  const unsubscribeSyntax = subscribeToThemeSyntax(listener);
+  return () => {
+    unsubscribeAppearance();
+    unsubscribeSyntax();
+  };
+}
 
 export function getRenderedCodeTheme() {
   return resolveDiffThemeName(
@@ -14,11 +24,7 @@ function getServerCodeTheme() {
 }
 
 export function useCodeTheme(appearance?: "light" | "dark") {
-  const theme = useSyncExternalStore(
-    subscribeRenderedAppearance,
-    getRenderedCodeTheme,
-    getServerCodeTheme,
-  );
+  const theme = useSyncExternalStore(subscribeCodeTheme, getRenderedCodeTheme, getServerCodeTheme);
   return appearance === undefined
     ? theme
     : resolveDiffThemeName(

@@ -17,9 +17,11 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { isThreadPullRequestDismissed } from "@t3tools/client-runtime/thread-pull-requests";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
+  trimAsciiWhitespace,
   type ContextMenuItem,
   type EnvironmentId,
   type VcsRef,
@@ -336,7 +338,7 @@ export function BranchToolbarBranchSelector({
       : vcsEnvironment.status({ environmentId, input: { cwd: activeProjectCwd } }),
   );
   const activeProjectCheckoutRoot = projectStatusQuery.data?.workingTree.rootPath;
-  const trimmedBranchQuery = branchQuery.trim();
+  const trimmedBranchQuery = trimAsciiWhitespace(branchQuery);
   const branchRefState = usePaginatedBranches(
     {
       environmentId,
@@ -871,8 +873,11 @@ export function BranchToolbarBranchSelector({
     resolvedActiveBranch,
   });
   const branchPr =
-    branchPrBranch !== null && branchStatusQuery.data?.refName === branchPrBranch
-      ? (branchStatusQuery.data.pr ?? null)
+    branchPrBranch !== null &&
+    branchStatusQuery.data?.refName === branchPrBranch &&
+    branchStatusQuery.data.pr !== null &&
+    !isThreadPullRequestDismissed(serverThread?.pullRequests ?? [], branchStatusQuery.data.pr.url)
+      ? branchStatusQuery.data.pr
       : null;
   const repositoryLink = branchPr?.url
     ? sourceControlClients.parseChangeRequestUrl(branchPr.url)?.link
