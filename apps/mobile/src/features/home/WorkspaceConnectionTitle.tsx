@@ -109,7 +109,7 @@ export function WorkspaceConnectionTitle(props: {
   const size = props.size ?? "navbar";
   const { scale } = useAndroidControlSizing();
 
-  if (status === null) {
+  if (status === null && !props.keepBrand) {
     return props.grow ? (
       <View style={{ alignItems: "center", flex: 1, flexDirection: "row", minWidth: 0 }}>
         {props.brand}
@@ -119,55 +119,56 @@ export function WorkspaceConnectionTitle(props: {
     );
   }
 
-  const indicator = (
-    <StatusFadeIn
-      animate={status.fadeIn}
-      grow={props.keepBrand ? false : props.grow}
-      maxWidth={props.maxWidth}
-    >
-      <Pressable
-        accessibilityHint={t("Opens environment settings")}
-        accessibilityLabel={status.label}
-        accessibilityRole="button"
-        disabled={props.onPress === undefined}
-        hitSlop={8}
-        onPress={props.onPress}
-        className="flex-row items-center gap-2"
-        style={[
-          { flexShrink: 1, marginLeft: props.statusOffset ?? 0 },
-          props.keepBrand && {
-            minWidth: 48,
-            minHeight: Platform.OS === "android" ? 48 : 44,
-            justifyContent: "center",
-          },
-          Platform.OS === "android" && { gap: 7 * scale },
-        ]}
+  const indicator =
+    status === null ? null : (
+      <StatusFadeIn
+        animate={status.fadeIn}
+        grow={props.keepBrand ? false : props.grow}
+        maxWidth={props.maxWidth}
       >
-        {status.showsProgress ? (
-          <AppActivityIndicator
-            colorClassName={"accent-icon-muted"}
-            size={Platform.OS === "android" ? Math.round(20 * scale) : "small"}
-          />
-        ) : (
-          <SymbolView
-            name="wifi.slash"
-            size={Math.round((size === "pageTitle" ? 17 : 15) * scale)}
-            tintColorClassName={"accent-icon-muted"}
-            type="monochrome"
-          />
-        )}
-        {props.keepBrand ? null : (
-          <Text
-            className="font-t3-bold text-foreground-muted"
-            numberOfLines={1}
-            style={{ flexShrink: 1, fontSize: (size === "pageTitle" ? 20 : 16) * scale }}
-          >
-            {status.label}
-          </Text>
-        )}
-      </Pressable>
-    </StatusFadeIn>
-  );
+        <Pressable
+          accessibilityHint={t("Opens environment settings")}
+          accessibilityLabel={status.label}
+          accessibilityRole="button"
+          disabled={props.onPress === undefined}
+          hitSlop={8}
+          onPress={props.onPress}
+          className="flex-row items-center gap-2"
+          style={[
+            { flexShrink: 1, marginLeft: props.statusOffset ?? 0 },
+            props.keepBrand && {
+              minWidth: 48,
+              minHeight: Platform.OS === "android" ? 48 : 44,
+              justifyContent: "center",
+            },
+            Platform.OS === "android" && { gap: 7 * scale },
+          ]}
+        >
+          {status.showsProgress ? (
+            <AppActivityIndicator
+              colorClassName={"accent-icon-muted"}
+              size={Platform.OS === "android" ? Math.round(20 * scale) : "small"}
+            />
+          ) : (
+            <SymbolView
+              name="wifi.slash"
+              size={Math.round((size === "pageTitle" ? 17 : 15) * scale)}
+              tintColorClassName={"accent-icon-muted"}
+              type="monochrome"
+            />
+          )}
+          {props.keepBrand ? null : (
+            <Text
+              className="font-t3-bold text-foreground-muted"
+              numberOfLines={1}
+              style={{ flexShrink: 1, fontSize: (size === "pageTitle" ? 20 : 16) * scale }}
+            >
+              {status.label}
+            </Text>
+          )}
+        </Pressable>
+      </StatusFadeIn>
+    );
   return props.keepBrand ? (
     <View
       style={{
