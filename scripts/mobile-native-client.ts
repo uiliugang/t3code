@@ -852,12 +852,10 @@ const remoteBuildTimeoutMs = 25 * 60_000;
 const remoteBuildJoinMs = 30 * 60_000;
 
 /**
- * Build the client for HEAD in the `mobile-dev-client.yml` workflow (GitHub Actions runners with warm
- * Gradle and ccache state) and download it from the shared cache. False means "build here
- * instead": no `gh`, no permission to dispatch, HEAD not on GitHub, native edits that HEAD does
- * not have (the workflow rejects a fingerprint it does not compute), or a failed run.
+ * Build Android ARM64 for HEAD on GitHub Actions and fetch it from the shared cache.
+ * False falls back locally for unsupported targets, unavailable dispatch, native edits, or failed runs.
  */
-const buildOnGitHubActions = Effect.fn("nativeClient.buildOnGitHubActions")(
+export const buildOnGitHubActions = Effect.fn("nativeClient.buildOnGitHubActions")(
   function* (
     remote: RemoteCache,
     platform: NativePlatform,
@@ -866,6 +864,7 @@ const buildOnGitHubActions = Effect.fn("nativeClient.buildOnGitHubActions")(
     key: string,
     directory: string,
   ) {
+    if (platform !== "android" || abi !== "arm64-v8a") return false;
     const environment = yield* HostProcess.Environment;
     // The workflow itself runs this script: it must build, never dispatch.
     if (environment.GITHUB_ACTIONS === "true" || environment.T3_NATIVE_CLIENT_BUILD === "local")
@@ -931,7 +930,7 @@ const buildOnGitHubActions = Effect.fn("nativeClient.buildOnGitHubActions")(
           "-f",
           `platform=${platform}`,
           "-f",
-          `abi=${abi ?? "x86_64"}`,
+          `abi=${abi}`,
           "-f",
           `fingerprint=${fingerprint}`,
         ],
