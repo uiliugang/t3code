@@ -382,3 +382,114 @@ it.each(["codex", "claudeAgent"] as const)(
     }
   },
 );
+
+it.each(["codex", "claudeAgent"] as const)(
+  "preserves %s drafts across refresh and synchronizes clean and saved values",
+  async (driver) => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    mutate.mockReset();
+    const instanceId = ProviderInstanceId.make("refresh_api");
+    const instance: ProviderInstanceConfig = {
+      driver: ProviderDriverKind.make(driver),
+      displayName: "API",
+      config: {
+        ...(driver === "codex" ? { connectionMode: "byok" } : { customModelsOnly: true }),
+        customModels: ["model"],
+      },
+      environment:
+        driver === "codex"
+          ? [
+              { name: "T3_CODEX_BASE_URL", value: "https://old.example", sensitive: false },
+              { name: "T3_CODEX_API_KEY", value: "key", sensitive: true },
+            ]
+          : [
+              { name: "ANTHROPIC_BASE_URL", value: "https://old.example", sensitive: false },
+              { name: "ANTHROPIC_AUTH_TOKEN", value: "key", sensitive: true },
+            ],
+    };
+    const environment = {
+      environmentId: EnvironmentId.make("local"),
+      serverConfig: {
+        settings: { ...DEFAULT_SERVER_SETTINGS, providerInstances: { [instanceId]: instance } },
+      },
+    } as SettingsTarget;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const render = (value: ProviderInstanceConfig) =>
+      root.render(
+        <ClaudeByokProviderSettings
+          environment={{
+            ...environment,
+            serverConfig: {
+              ...environment.serverConfig,
+              settings: {
+                ...environment.serverConfig.settings,
+                providerInstances: { [instanceId]: value },
+              },
+            },
+          }}
+          driver={driver}
+          allowCreate={false}
+        />,
+      );
+    const press = (label: string) =>
+      act(() =>
+        [...container.querySelectorAll("button")]
+          .find(
+            (button) => button.getAttribute("aria-label") === label || button.textContent === label,
+          )!
+          .click(),
+      );
+    const fill = (label: string, value: string) =>
+      act(() => {
+        const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    const value = (label: string) =>
+      container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)?.value;
+    try {
+      act(() => render(instance));
+      press("API");
+      const refreshed = { ...instance, displayName: "Updated" };
+      act(() => render(refreshed));
+      expect(value("Display name")).toBe("Updated");
+      fill("Display name", "Draft");
+      const latest = {
+        ...refreshed,
+        displayName: "Latest",
+        environment: refreshed.environment!.map((entry) =>
+          entry.sensitive ? entry : { ...entry, value: "https://new.example" },
+        ),
+      };
+      act(() => render(latest));
+      expect(value("Display name")).toBe("Draft");
+      expect(value("API base URL")).toBe("https://old.example");
+      press("Revert");
+      expect(value("Display name")).toBe("Latest");
+      expect(value("API base URL")).toBe("https://new.example");
+      press("model");
+      fill("Model ID", "editing");
+      act(() => render({ ...latest, displayName: "External" }));
+      expect(value("Model ID")).toBe("editing");
+      press("Revert");
+      expect(value("Model ID")).toBeUndefined();
+      expect(value("Display name")).toBe("External");
+      fill("Display name", "Saved");
+      mutate.mockImplementation(async ({ input }) => ({
+        _tag: "Success",
+        value: { providerInstances: { [instanceId]: input.providerInstanceMutation.instance } },
+      }));
+      await act(async () => {
+        [...container.querySelectorAll("button")]
+          .find((button) => button.textContent === "Save")!
+          .click();
+      });
+      expect(value("Display name")).toBe("Saved");
+      act(() => render({ ...latest, displayName: "External" }));
+      expect(value("Display name")).toBe("Saved");
+    } finally {
+      act(() => root.unmount());
+    }
+  },
+);

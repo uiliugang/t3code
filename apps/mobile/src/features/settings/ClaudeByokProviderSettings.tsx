@@ -84,7 +84,7 @@ export function ClaudeByokProviderSettings({
         const id = ProviderInstanceId.make(instanceId);
         return (
           <ClaudeByokEditor
-            key={`${instanceId}:${JSON.stringify(instance.environment)}`}
+            key={`${environment.environmentId}:${instanceId}`}
             driver={driver}
             environment={environment}
             instanceId={id}
@@ -160,6 +160,8 @@ function ClaudeByokEditor({
   const label = codex ? CODEX_BYOK_LABEL : CLAUDE_BYOK_LABEL;
   const variable = codex ? withCodexByokVariable : withClaudeByokVariable;
   const environmentId = environment.environmentId;
+  const [baseline, setBaseline] = useState(instance);
+  const [observedProps, setObservedProps] = useState(JSON.stringify(instance));
   const [draft, setDraft] = useState(instance?.environment ?? []);
   const [name, setName] = useState(instance?.displayName ?? label);
   const config =
@@ -199,12 +201,28 @@ function ClaudeByokEditor({
   const urlValue = draft.find((entry) => entry.name === baseName)?.value;
   const url = typeof urlValue === "string" ? urlValue : "";
   const fingerprint = JSON.stringify(instance);
+  const baselineConfig = baseline?.config;
+  const baselineModels = readCustomModelEntries(
+    baselineConfig && typeof baselineConfig === "object" && "customModels" in baselineConfig
+      ? baselineConfig.customModels
+      : [],
+  );
   const dirty =
-    !instance ||
-    name !== (instance.displayName ?? label) ||
-    enabled !== (instance.enabled ?? true) ||
-    JSON.stringify(draft) !== JSON.stringify(instance.environment ?? []) ||
-    JSON.stringify(modelDrafts) !== JSON.stringify(models);
+    !baseline ||
+    name !== (baseline.displayName ?? label) ||
+    enabled !== (baseline.enabled ?? true) ||
+    JSON.stringify(draft) !== JSON.stringify(baseline.environment ?? []) ||
+    JSON.stringify(modelDrafts) !== JSON.stringify(baselineModels);
+  if (fingerprint !== observedProps) {
+    setObservedProps(fingerprint);
+    if (!dirty && !modelEditing && !pending && instance) {
+      setBaseline(instance);
+      setDraft(instance.environment ?? []);
+      setName(instance.displayName ?? label);
+      setEnabled(instance.enabled ?? true);
+      setModelDrafts(models);
+    }
+  }
   const valid =
     !(codex ? codexByokUrlError(url.trim()) : claudeByokUrlError(url.trim())) &&
     modelDrafts.length > 0 &&
@@ -447,7 +465,20 @@ function ClaudeByokEditor({
                     if (result._tag === "Success") {
                       const saved = result.value.providerInstances[instanceId];
                       if (saved) {
+                        setBaseline(saved);
                         setDraft(saved.environment ?? []);
+                        setName(saved.displayName ?? label);
+                        setEnabled(saved.enabled ?? true);
+                        const savedConfig = saved.config;
+                        setModelDrafts(
+                          readCustomModelEntries(
+                            savedConfig &&
+                              typeof savedConfig === "object" &&
+                              "customModels" in savedConfig
+                              ? savedConfig.customModels
+                              : [],
+                          ),
+                        );
                         setFeedback(null);
                       }
                       onClose?.();
@@ -470,6 +501,7 @@ function ClaudeByokEditor({
                     onClose?.();
                     return;
                   }
+                  setBaseline(instance);
                   setDraft(instance.environment ?? []);
                   setName(instance.displayName ?? label);
                   setEnabled(instance.enabled ?? true);
