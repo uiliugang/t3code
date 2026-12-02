@@ -59,11 +59,8 @@ import { ThreadDetailsPrRows } from "./chat/ThreadDetailsPrRows";
 import { ThreadDetailsIssueRows } from "./chat/ThreadDetailsIssueRows";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
-import {
-  prStatusIndicator,
-  resolveThreadPullRequestBadge,
-  useLinkedThreadPullRequest,
-} from "./ThreadStatusIndicators";
+import { prStatusIndicator, useLinkedThreadPullRequest } from "./ThreadStatusIndicators";
+import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { parsePullRequestReference } from "@t3tools/client-runtime/pull-request-link-input";
 import { getSourceControlPresentation } from "../sourceControlPresentation";
 import { changeRequestTermKind } from "./pullRequest/changeRequestTerm";
@@ -898,13 +895,16 @@ export function BranchToolbarBranchSelector({
     true,
     repository === undefined ? serverThread?.pullRequests : undefined,
     repository === undefined ? serverThread?.branchPullRequest : undefined,
+    serverThread?.projectId,
   );
   const currentLinkedPr = supportsMultiplePullRequests
     ? resolveThreadCurrentPullRequestLink(repositoryLinks)
     : null;
-  const prBadge = supportsMultiplePullRequests
-    ? resolveThreadPullRequestBadge(repositoryLinks)
-    : null;
+  const prBadge = useSharedThreadPullRequestBadge(
+    environmentId,
+    serverThread?.projectId,
+    supportsMultiplePullRequests ? repositoryLinks : undefined,
+  );
   const displayedPr = linkedStatus?.pr ?? (currentLinkedPr === null ? branchPr : null);
   const displayedPrStatus = prStatusIndicator(
     displayedPr,
@@ -1046,6 +1046,8 @@ export function BranchToolbarBranchSelector({
           <ThreadPullRequestBadgeControl
             render={<ComposerControl size="xs" />}
             badge={prBadge}
+            environmentId={environmentId}
+            projectId={serverThread?.projectId ?? null}
             pullRequests={repositoryLinks}
             number={prNumber}
             url={prUrl}

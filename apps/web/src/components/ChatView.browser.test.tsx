@@ -144,11 +144,15 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
-it("opens a linked Linear issue from an inactive thread's sidebar badge", async () => {
+function installLayoutStyles() {
   const style = document.createElement("style");
   style.textContent = stylesheet;
   document.head.append(style);
-  using _style = { [Symbol.dispose]: () => style.remove() };
+  return { [Symbol.dispose]: () => style.remove() };
+}
+
+it("opens a linked Linear issue from an inactive thread's sidebar badge", async () => {
+  using _style = installLayoutStyles();
   const first = threadWithHistory("issue-first", 1);
   const linked = threadWithHistory("issue-linked", 1);
   const issueRef = {
@@ -1035,6 +1039,7 @@ it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel"
 });
 
 it("opens branch shortcuts in inline details and restores composer controls when details are hidden", async () => {
+  using _style = installLayoutStyles();
   await page.viewport(1440, 900);
   const thread = threadWithHistory("thread-branch-shortcut", 0);
   using _environment = installFakeEnvironment([thread], {

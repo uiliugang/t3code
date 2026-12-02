@@ -1177,3 +1177,57 @@ it("keeps unsupported advanced filters out of an ONES workflow query", async () 
     .toBeChecked();
   await expect.element(page.getByRole("menuitemcheckbox", { name: "Newest" })).toBeDisabled();
 });
+
+it("ignores right-panel shortcuts while a menu or context menu is open", async () => {
+  using fixture = setup();
+  await page.viewport(1280, 800);
+  await using screen = await render(
+    fixture.board({
+      detailEnvironmentId: EnvironmentId.make("local"),
+      issueProjectId: ProjectId.make("project"),
+      issueTracker: "github",
+      issueScope: "acme/app",
+      issueId: "42",
+    }),
+  );
+  await expect.element(screen.getByTestId("tracker-detail:42")).toBeVisible();
+
+  await screen.getByRole("button", { name: "Filters" }).click();
+  await expect.element(page.getByRole("menu")).toBeVisible();
+  await act(() => {
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "w", altKey: true, bubbles: true, cancelable: true }),
+    );
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "b", altKey: true, bubbles: true, cancelable: true }),
+    );
+  });
+  await expect.element(screen.getByTestId("tracker-detail:42")).toBeVisible();
+
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+
+  const contextMenu = document.createElement("div");
+  contextMenu.setAttribute("data-context-menu", "true");
+  document.body.append(contextMenu);
+  try {
+    await act(() => {
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "w", altKey: true, bubbles: true, cancelable: true }),
+      );
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "b", altKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    await expect.element(screen.getByTestId("tracker-detail:42")).toBeVisible();
+  } finally {
+    contextMenu.remove();
+  }
+
+  await act(() => {
+    document.body.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "w", altKey: true, bubbles: true, cancelable: true }),
+    );
+  });
+  await expect.element(screen.getByTestId("tracker-detail:42")).not.toBeInTheDocument();
+});

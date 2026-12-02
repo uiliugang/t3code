@@ -24,6 +24,7 @@ const prPageState = vi.hoisted(() => ({
     error: null,
     isPending: false,
     observations: [],
+    meituanSignIns: [],
     refresh: () => {},
     retry: () => {},
   },

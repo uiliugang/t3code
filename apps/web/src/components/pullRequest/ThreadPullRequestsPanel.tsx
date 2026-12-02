@@ -1,5 +1,14 @@
+import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
-import type { ProjectId, ScopedThreadRef, ThreadPullRequestLink } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProjectId,
+  PullRequestRef,
+  PullRequestSummary,
+  ScopedThreadRef,
+  ThreadPullRequestLink,
+} from "@t3tools/contracts";
 import {
   sourceControlClients,
   UNKNOWN_SOURCE_CONTROL_CLIENT,
@@ -34,6 +43,11 @@ import { findProjectOnChangeRequestHost } from "@t3tools/client-runtime/change-r
 import { pullRequestLinkPanelTarget, useOpenPrLink } from "~/lib/openPullRequestLink";
 import { useClientSettings } from "~/hooks/useSettings";
 import { usePrimaryEnvironmentId } from "~/state/environments";
+import {
+  linkedThreadPullRequestReference,
+  sharedPullRequestSummaryAtom,
+  useSharedPullRequestSummary,
+} from "~/state/pullRequests";
 import { usePullRequestIntentPrefetch } from "./usePullRequestIntentPrefetch";
 import { cn } from "~/lib/utils";
 import { useShortcutModifierState } from "~/shortcutModifierState";
@@ -101,6 +115,7 @@ function LinkRowImpl({
   line,
   threadRef,
   projectId,
+  summaryReference,
   mergePreferenceProjectId,
   speedMode,
   onUnlink,
@@ -110,6 +125,7 @@ function LinkRowImpl({
   line: PullRequestListLine;
   threadRef: ScopedThreadRef;
   projectId: ProjectId | null;
+  summaryReference: PullRequestRef | null;
   mergePreferenceProjectId: ProjectId | null;
   speedMode: boolean;
   onUnlink: (link: ThreadPullRequestLink) => void;
@@ -126,7 +142,12 @@ function LinkRowImpl({
     : undefined;
   const { link, depth, stack } = line;
   const snapshot = link.snapshot;
-  const open = snapshot === null || snapshot.state === "open";
+  const summary = useSharedPullRequestSummary(threadRef.environmentId, summaryReference, {
+    restoreDetail: true,
+  });
+  const status = summary ?? snapshot;
+  const isDraft = status?.isDraft ?? snapshot?.isDraft ?? false;
+  const open = status === null || status.state === "open";
   const watching = link.watch !== undefined;
   const linkHost =
     sourceControlClients.findByChangeRequestUrl(link.url) ?? UNKNOWN_SOURCE_CONTROL_CLIENT;
@@ -134,12 +155,12 @@ function LinkRowImpl({
   const reference =
     projectId === null ? null : { projectId, ...normalizeThreadPullRequestKey(link) };
   const actionEntry =
-    reference !== null && snapshot !== null && snapshot.state !== "merged"
+    reference !== null && status !== null && status.state !== "merged"
       ? {
           ...reference,
           environmentId: threadRef.environmentId,
-          state: snapshot.state,
-          isDraft: snapshot.isDraft,
+          state: status.state,
+          isDraft,
           ...(link.stack === null ? {} : { stack: link.stack }),
         }
       : null;
@@ -165,17 +186,17 @@ function LinkRowImpl({
       style={{ paddingLeft: `${0.5 + Math.min(depth, 3) * 1.25}rem` }}
     >
       {depth > 0 ? <span aria-hidden className="-ml-2 h-6 w-px shrink-0 bg-border/70" /> : null}
-      {snapshot === null ? (
+      {status === null ? (
         <PullRequestGlyph.pullRequest
           aria-label={t("Waiting for host state")}
           className="size-4 shrink-0 text-muted-foreground"
         />
       ) : (
         <PullRequestRowGlyph
-          state={snapshot.state}
-          isDraft={snapshot.isDraft}
-          mergeability={snapshot.mergeability}
-          baseBranch={snapshot.baseBranch}
+          state={status.state}
+          isDraft={isDraft}
+          mergeability={status.mergeability ?? snapshot?.mergeability}
+          baseBranch={status.baseBranch}
         />
       )}
       <a
@@ -194,8 +215,8 @@ function LinkRowImpl({
                     url: link.url,
                     headBranch: snapshot.headBranch,
                     baseBranch: snapshot.baseBranch,
-                    state: snapshot.state,
-                    isDraft: snapshot.isDraft,
+                    state: status?.state ?? snapshot.state,
+                    isDraft,
                   }),
                 )
         }
@@ -418,6 +439,21 @@ export function ThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
   return <EnabledThreadPullRequestsPanel threadRef={threadRef} />;
 }
 
+const linkedOpenCountAtom = Atom.family((key: string) => {
+  const [environmentId, entries] = JSON.parse(key) as [
+    EnvironmentId,
+    ReadonlyArray<readonly [PullRequestRef | null, PullRequestSummary["state"]]>,
+  ];
+  return Atom.make(
+    (get) =>
+      entries.filter(
+        ([reference, fallback]) =>
+          (get(sharedPullRequestSummaryAtom(environmentId, reference, true))?.state ?? fallback) ===
+          "open",
+      ).length,
+  );
+});
+
 function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThreadRef }) {
   const t = useUiTranslation();
   const gt = useGT();
@@ -432,9 +468,6 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
   // Derive lines before later hooks to preserve compiler caching and avoid LegendList renders.
   const links = visibleThreadPullRequests(thread?.pullRequests ?? []);
   const lines = pullRequestListLines(resolveThreadPullRequestChains(links));
-  const openCount = links.filter(
-    (link) => link.snapshot === null || link.snapshot.state === "open",
-  ).length;
   const lastSynced = latestSyncedAt(links);
   const linkCount = links.length;
   const modifiers = useShortcutModifierState(true);
@@ -444,6 +477,29 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
   const unlink = useAtomCommand(threadEnvironment.unlinkPullRequest, { reportFailure: true });
   const watch = useAtomCommand(threadEnvironment.watchPullRequest, { reportFailure: true });
   const capabilities = useServerConfigs().get(threadRef.environmentId)?.environment.capabilities;
+  const supportsWebTargets = capabilities?.pullRequestWebTargets === true;
+  const summaryReferences = new Map(
+    links.map((link) => [
+      link,
+      capabilities === undefined
+        ? null
+        : linkedThreadPullRequestReference(
+            projects,
+            threadRef.environmentId,
+            thread?.projectId ?? null,
+            link,
+            () => supportsWebTargets,
+          ),
+    ]),
+  );
+  const openCount = useAtomValue(
+    linkedOpenCountAtom(
+      JSON.stringify([
+        threadRef.environmentId,
+        links.map((link) => [summaryReferences.get(link) ?? null, link.snapshot?.state ?? "open"]),
+      ]),
+    ),
+  );
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const opensInApp = useClientSettings((settings) => settings.pullRequestLinksOpenInApp);
   const prefetch = usePullRequestIntentPrefetch((target) => {
@@ -502,6 +558,7 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
   const rowInputs = {
     speedMode,
     environmentProjects,
+    summaryReferences,
     capabilities,
     thread,
     opensInApp,
@@ -564,6 +621,7 @@ function EnabledThreadPullRequestsPanel({ threadRef }: { threadRef: ScopedThread
                 line={line}
                 threadRef={threadRef}
                 mergePreferenceProjectId={thread?.projectId ?? null}
+                summaryReference={summaryReferences.get(line.link) ?? null}
                 projectId={
                   capabilities !== undefined && parsed !== null
                     ? (findProjectOnChangeRequestHost(
