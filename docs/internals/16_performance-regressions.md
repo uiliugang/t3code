@@ -37,8 +37,9 @@ Core wire invariants:
   seconds on a long thread, so a client that sends `detach` gets the page around the entry and
   records the rows it skipped as a gap
   ([`threadHistoryMerge.ts`](../../packages/client-runtime/src/state/threadHistoryMerge.ts)). Only a
-  timeline that draws gaps may ask: the web chat view and the mobile thread feed do. Pages beside a
-  gap are placed by turn-item ordinal, so the server never detaches a thread that shows a fork's
+  timeline that renders and loads gaps may ask; the fork's web chat view and mobile thread feed
+  request contiguous history. Pages beside a gap are placed by turn-item ordinal, so the server
+  never detaches a thread that shows a fork's
   ancestry. Rows below a gap can start mid-run, with their prompt unloaded.
 - **No raw tool bodies on thread snapshots.** Raw command output, dynamic-tool result bodies, and
   inline file-change bodies are omitted at the wire boundary (diffs and explicit transcript exports

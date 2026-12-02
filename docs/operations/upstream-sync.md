@@ -120,7 +120,7 @@
    保持删除。同步升级 Cursor SDK 至 `1.5.3` 并重命名 patch。
 2. **本地 SQLite 迁移**：上游 `121_AgentFeedbackErrorCode.ts` 依赖 `agent_feedback` 表，本 fork 已在
    `126_RemoveAgentFeedback.ts` 删除该表，因此 **跳过**；上游 `122_WorkflowOpenedRunReceipts.ts`
-   重编号为 `140_WorkflowOpenedRunReceipts.ts`，并同步更新
+   重编号为 `141_WorkflowOpenedRunReceipts.ts`，并同步更新
    `apps/server/src/persistence/Migrations.ts` 的 import 与注册数组。
 3. **智能体反馈提交**（`257baaafe5`）：整条跳过，避免重新引入已删除的 `apps/server/src/feedback/*`。
 4. **平台 provider 清理**：合并后重新删除第一节列出的包及其引用。
