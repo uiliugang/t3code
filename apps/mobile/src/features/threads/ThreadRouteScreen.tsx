@@ -684,8 +684,8 @@ function ThreadRouteContent(
       onLoadThrough: (throughEntryId: string) => {
         void loadEarlierHistory({
           environmentId: selectedThread.environmentId,
-          // The feed draws gaps, so a message far back loads as the page around it.
-          input: { threadId: selectedThread.id, throughEntryId, detach: true },
+          // This feed does not render detached history gaps.
+          input: { threadId: selectedThread.id, throughEntryId },
         });
       },
     };

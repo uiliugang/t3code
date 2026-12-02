@@ -4,6 +4,7 @@ import {
   ThreadId,
   ProjectId,
   ProviderInstanceId,
+  RunId,
   type OrchestrationV2AppThread,
   DeviceOperationError,
 } from "@t3tools/contracts";
@@ -21,6 +22,71 @@ import * as Tasks from "../scheduledTasks/ScheduledTaskService.ts";
 import * as Terminals from "../terminal/Manager.ts";
 import * as Projections from "./ProjectionStore.ts";
 import * as Cleanup from "./ResourceCleanupService.ts";
+import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+
+it.effect.each(["idle", "deleted", "running", "waking", "command", "unreadable"] as const)(
+  "releases only an idle device claim (%s)",
+  (state) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("claim-owner");
+      const shell = liveThreadShell(threadId, {
+        activeRunId: state === "running" ? RunId.make("running") : null,
+      });
+      const cleanup = yield* Cleanup.ResourceCleanupService.pipe(
+        Effect.provide(
+          Cleanup.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                FileSystem.layerNoop({}),
+                ServerConfig.layerTest("/test", { prefix: "t3-claim-cleanup-" }).pipe(
+                  Layer.provide(NodeServices.layer),
+                ),
+                Layer.mock(Devices.DeviceService)({ releaseIdleClaim: (_claim, idle) => idle }),
+                Layer.mock(Previews.PreviewManager)({}),
+                Layer.mock(Tasks.ScheduledTaskService)({}),
+                Layer.mock(Terminals.TerminalManager)({}),
+                Layer.mock(Ports.PortDiscovery)({ trackAgent: () => () => undefined }),
+                Layer.mock(Projections.ProjectionStoreV2)({
+                  getThreadShell: () =>
+                    state === "unreadable"
+                      ? Effect.fail(
+                          new Projections.ProjectionStoreThreadNotFoundError({ threadId }),
+                        )
+                      : Effect.succeed(
+                          state === "deleted"
+                            ? null
+                            : {
+                                ...shell,
+                                pendingBackgroundTasks:
+                                  state === "waking" || state === "command"
+                                    ? [
+                                        {
+                                          kind: state === "waking" ? "background_task" : "command",
+                                          taskId: "pending",
+                                        },
+                                      ]
+                                    : [],
+                              },
+                        ),
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+      const released = yield* cleanup.cleanupRuntime({
+        mode: "idle-device-claim",
+        claim: {
+          threadId,
+          hostId: "local",
+          deviceId: "phone",
+          platform: "android",
+          openedAt: "2026-11-14T00:00:00Z",
+        },
+      });
+      expect(released).toBe(state === "idle" || state === "deleted" || state === "command");
+    }).pipe(Effect.scoped),
+);
 
 it.effect("preserves services reactivated while archive cleanup waits for discovery", () =>
   Effect.gen(function* () {

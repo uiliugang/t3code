@@ -217,7 +217,8 @@ const citedHistoryAtom = Atom.family(
           const result = await runAtomCommand(
             get.registry,
             threadEnvironment.loadEarlierHistory,
-            { environmentId, input: { threadId, throughEntryId: messageId, detach: true } },
+            // This timeline does not render detached history gaps.
+            { environmentId, input: { threadId, throughEntryId: messageId } },
             { label: HISTORY_COMMAND_LABEL, reportFailure: false },
           );
           return result._tag === "Success"

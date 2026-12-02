@@ -1,13 +1,27 @@
-import { MessageId, RunId } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { EnvironmentId, ThreadId, MessageId, RunId } from "@t3tools/contracts";
+import * as AtomReact from "@effect/atom-react";
+import * as CommandRuntime from "@t3tools/client-runtime/state/runtime";
+import {
+  createEnvironmentThreadDetailAtoms,
+  EMPTY_ENVIRONMENT_THREAD_STATE,
+} from "@t3tools/client-runtime/state/threads";
+import * as Option from "effect/Option";
+import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { makeThreadProjectionFixture } from "../../test-fixtures";
+import { environmentThreadDetails } from "../../state/threads";
 import type { TimelineEntry } from "../../session-logic";
 import {
   type CitedThreadSnapshot,
   citedThreadSnapshot,
   loadCitedHistory,
   resolveCitationPhase,
+  useCitedHistory,
 } from "./citationProcedure";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
+
+vi.mock("@effect/atom-react", { spy: true });
+vi.mock("@t3tools/client-runtime/state/runtime", { spy: true });
 
 function scriptedHistory(snapshots: ReadonlyArray<CitedThreadSnapshot | null>) {
   const controller = new AbortController();
@@ -31,6 +45,63 @@ function scriptedHistory(snapshots: ReadonlyArray<CitedThreadSnapshot | null>) {
 }
 
 const notLoaded = { message: null, hasMoreHistory: true } satisfies CitedThreadSnapshot;
+
+it("keeps citation paging contiguous while the timeline has no gap controls", async () => {
+  const registry = AtomRegistry.make();
+  const state = Atom.make(
+    AsyncResult.success({
+      ...EMPTY_ENVIRONMENT_THREAD_STATE,
+      data: Option.some(makeThreadProjectionFixture()),
+      history: { ...EMPTY_ENVIRONMENT_THREAD_STATE.history, hasMoreHistory: true },
+    }),
+  );
+  const details = createEnvironmentThreadDetailAtoms(() => state);
+  using _thread = vi
+    .spyOn(environmentThreadDetails, "quietThreadAtom")
+    .mockImplementation(details.quietThreadAtom);
+  using _history = vi
+    .spyOn(environmentThreadDetails, "historyAtom")
+    .mockImplementation(details.historyAtom);
+  using _status = vi
+    .spyOn(environmentThreadDetails, "statusAtom")
+    .mockImplementation(details.statusAtom);
+  using _error = vi
+    .spyOn(environmentThreadDetails, "errorAtom")
+    .mockImplementation(details.errorAtom);
+  using _read = vi.spyOn(AtomReact, "useAtomValue").mockImplementation((atom) => {
+    registry.mount(atom);
+    return registry.get(atom);
+  });
+  const requested = Promise.withResolvers<unknown>();
+  using _command = vi
+    .spyOn(CommandRuntime, "runAtomCommand")
+    .mockImplementation(async (_registry, _command, input) => {
+      requested.resolve(input);
+      return AsyncResult.success({ _tag: "noop" });
+    });
+  try {
+    useCitedHistory({
+      key: "contiguous-citation",
+      citation: {
+        version: 1,
+        environmentId: EnvironmentId.make("test-environment"),
+        threadId: ThreadId.make("test-thread"),
+        messageId: MessageId.make("far-back-response"),
+        text: "quote",
+        start: 0,
+        end: 5,
+        prefix: "",
+        suffix: "",
+      },
+    });
+    expect(await requested.promise).toMatchObject({
+      input: { throughEntryId: "far-back-response" },
+    });
+    expect(_command.mock.calls[0]?.[2]).not.toMatchObject({ input: { detach: true } });
+  } finally {
+    registry.dispose();
+  }
+});
 
 describe("loadCitedHistory", () => {
   it("finds a cited response that is already loaded without paging", async () => {

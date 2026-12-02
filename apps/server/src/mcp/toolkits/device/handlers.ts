@@ -11,11 +11,11 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as DeviceService from "../../../device/DeviceService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ResourceCleanupService from "../../../orchestration-v2/ResourceCleanupService.ts";
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -230,27 +230,11 @@ const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
 }) {
   const devices = yield* DeviceService.DeviceService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const cleanup = yield* ResourceCleanupService.ResourceCleanupService;
   const holders: Array<string> = [];
   for (const claim of yield* devices.agentClaims(opened)) {
-    let holder: string | undefined;
-    // Read once the device lifecycle lock is held, so a holder that resumed while the release
-    // queued for the lock keeps its session. An unreadable thread is treated as running.
-    const idle = threads.getThreadShell(claim.threadId).pipe(
-      Effect.option,
-      Effect.map((shell) => {
-        const thread = Option.getOrUndefined(shell);
-        holder = thread ? `'${slicePrefix(thread.title, 64)}' (${thread.id})` : claim.threadId;
-        return (
-          Option.isSome(shell) &&
-          (!thread ||
-            // Work the thread resumes after keeps the device; a dev server left running does not.
-            (thread.activeRunId === null &&
-              !backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])))
-        );
-      }),
-    );
-    const released = yield* devices
-      .releaseIdleClaim(claim, idle)
+    const released = yield* cleanup
+      .cleanupRuntime({ mode: "idle-device-claim", claim })
       .pipe(
         Effect.catch((cause) =>
           Effect.logWarning("Could not release an idle thread's device claim", { cause }).pipe(
@@ -258,8 +242,11 @@ const settleClaims = Effect.fn("handlers.settleClaims")(function* (opened: {
           ),
         ),
       );
-    // No holder means the claim had already retired before the check.
-    if (!released && holder) holders.push(holder);
+    if (!released) {
+      const shell = yield* threads.getThreadShell(claim.threadId).pipe(Effect.option);
+      const thread = Option.getOrUndefined(shell);
+      holders.push(thread ? `'${slicePrefix(thread.title, 64)}' (${thread.id})` : claim.threadId);
+    }
   }
   return holders;
 });

@@ -16,6 +16,7 @@ import { McpSchema, McpServer } from "effect/ai";
 import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ResourceCleanupService from "../orchestration-v2/ResourceCleanupService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -406,6 +407,8 @@ describe("device targeting across hosts", () => {
     shell: (
       id: ThreadId,
     ) => OrchestrationV2ThreadShell | null = McpToolAccessTestkit.liveThreadShell,
+    cleanupRuntime: typeof ResourceCleanupService.ResourceCleanupService.Service.cleanupRuntime = () =>
+      Effect.succeed(true),
   ) => {
     const opened: Array<{ hostId: string; deviceId: string }> = [];
     const closed: Array<{ hostId?: string | undefined; deviceId?: string | undefined }> = [];
@@ -478,6 +481,9 @@ describe("device targeting across hosts", () => {
             }),
           ),
           Layer.provide(layerDevices),
+          Layer.provide(
+            Layer.mock(ResourceCleanupService.ResourceCleanupService)({ cleanupRuntime }),
+          ),
           Layer.provide(layerProjectsMock),
           Layer.provide(
             ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-device-toolkit-test-" }),
@@ -559,14 +565,6 @@ describe("device targeting across hosts", () => {
                 threadId: holder,
               })),
             ),
-          releaseIdleClaim: (claim, idle) =>
-            idle.pipe(
-              Effect.tap((isIdle) =>
-                Effect.sync(() => {
-                  if (isIdle) released.push(claim.threadId);
-                }),
-              ),
-            ),
         },
         (id) =>
           id === gone
@@ -591,6 +589,13 @@ describe("device targeting across hosts", () => {
                     ],
                   }
                 : { ...McpToolAccessTestkit.liveThreadShell(id), title: "Fix login" },
+        (input) =>
+          Effect.sync(() => {
+            if (input.mode !== "idle-device-claim") throw new Error("Unexpected cleanup mode");
+            const isIdle = input.claim.threadId === idle || input.claim.threadId === gone;
+            if (isIdle) released.push(input.claim.threadId);
+            return isIdle;
+          }),
       );
     },
   );

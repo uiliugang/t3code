@@ -1374,15 +1374,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         // Identity, not thread/host/device: a reopened session is a new claim.
         if (!state.sessions.includes(claim)) return false;
         if (!(yield* idle)) return false;
-        const host = yield* resolveHost(claim.hostId);
-        const ready = yield* host.current;
-        if (!ready && (yield* host.summary).kind === "ssh") return false;
-        if (ready?.releaseAgentSession) {
-          const name = yield* agentDeviceSession(claim.threadId, claim.hostId, claim.deviceId).pipe(
-            Effect.provideService(Digest.Digest, digest),
-          );
-          yield* ready.releaseAgentSession(name, claim.deviceId);
-        }
+        if (!(yield* releaseAgentSession(claim, idle))) return false;
+        if (!(yield* idle)) return false;
         yield* publish((current) => ({
           ...current,
           sessions: current.sessions.filter((session) => session !== claim),
