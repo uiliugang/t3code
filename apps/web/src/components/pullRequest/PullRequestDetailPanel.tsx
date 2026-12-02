@@ -1140,10 +1140,7 @@ export function PullRequestDetailPanel({
       () => cancelled,
     );
     setHandoff(null);
-    if (cancelled || (prepared._tag as string) === "Cancelled") {
-      if (!cancelled) toastManager.close(toastId);
-      return;
-    }
+    if (cancelled) return;
     if (prepared._tag === "Failure") {
       toastManager.update(toastId, {
         type: "error",

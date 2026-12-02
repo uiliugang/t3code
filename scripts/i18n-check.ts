@@ -38,7 +38,7 @@ const problems: string[] = [];
 // and `context=` on `<T>`. Each variant gets its own key and upstream's own Chinese translation, so
 // the shared dictionary's single translation cannot decide them; only enforce it for plain messages.
 const CONTEXT_PATTERNS = [
-  /\bmsg\(\s*("(?:[^"\\]|\\.)*")\s*,\s*\{[^}]*\$context\s*:/g,
+  /\b(?:msg|gt)\(\s*("(?:[^"\\]|\\.)*")\s*,\s*\{[^}]*\$context\s*:/g,
   /<T\b[^>]*\bcontext\s*=\s*"[^"]*"[^>]*>([^<]*)<\/T>/g,
 ];
 const sourceFilesIn = (baseDir: string, globs: ReadonlyArray<string>): string[] => {

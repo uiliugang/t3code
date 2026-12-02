@@ -220,8 +220,8 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
               threadId,
               snapshot,
             }).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
-            if (!claimWrite()) return;
             yield* waitUntilScrollIdle;
+            if (!claimWrite()) return;
             // An older copy of a thread now too large to keep would paint stale on reopen.
             yield* Option.match(payload, {
               onNone: () => database.removeCache(environmentId, "thread", threadId),

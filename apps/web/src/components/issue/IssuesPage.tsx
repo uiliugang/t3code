@@ -9,7 +9,6 @@ import {
   createIssuePageRereader,
   type HeldIssuePage,
 } from "@t3tools/client-runtime/issue-list";
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { issueTrackerDetailText } from "@t3tools/client-runtime/state/issue-trackers";
 import { issueEntryKey } from "@t3tools/client-runtime/state/issues";
 import {
@@ -205,11 +204,7 @@ function surfaceMatchesRow(
       : null;
     const surfaceHost = surface.host?.toLowerCase();
     const rowHost = row.host.toLowerCase();
-    // A link without a host names the issue on its tracker's public host.
-    const hostMatches =
-      surfaceHost === undefined
-        ? sourceControlClients.find(row.tracker)?.publicHost?.toLowerCase() === rowHost
-        : surfaceHost === rowHost;
+    const hostMatches = surfaceHost === undefined || surfaceHost === rowHost;
     return (
       surface.projectId === row.projectId &&
       hostMatches &&

@@ -6,7 +6,7 @@ import { useEnvironmentQuery } from "~/state/query";
 
 import type { IssueRowTarget } from "./IssueRow";
 
-export function issuePanelReference(
+function issuePanelReference(
   target: Omit<IssueRef, "host"> & { readonly host?: string | undefined },
 ): IssueRef {
   return {
