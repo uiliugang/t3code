@@ -4012,45 +4012,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     () => threadFeedCompactionLabels(props.feed, m),
     [props.feed, m],
   );
-  // LegendList does not invalidate visible rows when only the renderItem closure changes.
-  // Include turn completion so unchanged message rows reveal their footer and spacing
-  // even when the final message update arrives before the turn settles.
   // One sheet for the setup's card, chip, and summary row, so it stays open as setup moves between them.
   const [setupDetailsThreadId, setSetupDetailsThreadId] = useState<string | null>(null);
   const setupDetailsOpen = setupDetailsThreadId === props.threadId && !!props.worktreeSetup;
   const openSetupDetails = () => setSetupDetailsThreadId(props.threadId);
-  const listAppearanceData = {
-    t,
-    gt,
-    m,
-    onQuote: props.onQuote,
-    setupDetailsOpen,
-    disclosureLayout,
-    reduceMotion,
-    onCiteAssistantText: props.onCiteAssistantText,
-    formatMessageTime,
-    worktreeSetup: props.worktreeSetup,
-    preparingWorktree: props.preparingWorktree,
-    dispatchingMessageId: props.dispatchingMessageId,
-    runRetry: props.runRetry,
-    unsettledTurnId,
-    copiedRowId,
-    expandedWorkGroups,
-    expandedWorkRows,
-    workRowSizing,
-    iconSubtleColor,
-    markdownStyles,
-    reviewCommentColors,
-    themeAppearance,
-    userBubbleColor,
-    viewportWidth,
-    contentWidth,
-    skills: props.skills,
-    canForkThread: props.canForkThread,
-    forkSettings: props.forkSettings,
-    forkDestinationMenu: props.forkDestinationMenu,
-    workflowOpening,
-  };
   const reportHeaderMaterialVisibility = (visible: boolean) => {
     if (headerMaterialVisibleRef.current === visible) {
       return;
@@ -4175,8 +4140,51 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       ? undefined
       : feedEntryHistoryEndOrdinal(row),
   );
-  const gapRowsKey = gapSeamsByRow.size === 0 ? "" : JSON.stringify([...gapSeamsByRow]);
-  const listExtraData = { appearance: listAppearanceData, gapRowsKey };
+  // Build the key a piece at a time: spreading the map into an array makes the React Compiler
+  // fold this into the surrounding scope, which would leave listAppearanceData unmemoized.
+  const gapRowsKey = (() => {
+    let key = "";
+    for (const [rowId, seams] of gapSeamsByRow) {
+      key += JSON.stringify([rowId, seams]);
+    }
+    return key;
+  })();
+  // LegendList does not invalidate visible rows when only the renderItem closure changes.
+  // Include turn completion and the gap rows so unchanged message rows reveal their footer
+  // and spacing even when the final message update arrives before the turn settles.
+  const listAppearanceData = {
+    t,
+    gt,
+    m,
+    onQuote: props.onQuote,
+    setupDetailsOpen,
+    disclosureLayout,
+    reduceMotion,
+    onCiteAssistantText: props.onCiteAssistantText,
+    formatMessageTime,
+    worktreeSetup: props.worktreeSetup,
+    preparingWorktree: props.preparingWorktree,
+    dispatchingMessageId: props.dispatchingMessageId,
+    runRetry: props.runRetry,
+    unsettledTurnId,
+    copiedRowId,
+    expandedWorkGroups,
+    expandedWorkRows,
+    workRowSizing,
+    iconSubtleColor,
+    markdownStyles,
+    reviewCommentColors,
+    themeAppearance,
+    userBubbleColor,
+    viewportWidth,
+    contentWidth,
+    skills: props.skills,
+    canForkThread: props.canForkThread,
+    forkSettings: props.forkSettings,
+    forkDestinationMenu: props.forkDestinationMenu,
+    workflowOpening,
+    gapRowsKey,
+  };
   const onLoadGap = props.historyControls?.onLoadGap;
   const gapControls = (rowId: string | null) =>
     onLoadGap
@@ -4184,6 +4192,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           .get(rowId)
           ?.map((seam) => <ThreadFeedGapControl key={seam} onLoad={() => onLoadGap(seam)} />)
       : null;
+  const footerGapControls = gapControls(null);
+  const hasFooterGap = gapSeamsByRow.has(null);
   const { contentInsetEndAdjustment } = props;
   const attachList = (list: LegendListRef | null) => {
     listRef.current = list;
@@ -4666,7 +4676,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             maintainScrollAtEndThreshold={THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD}
             maintainVisibleContentPosition
             data={groupedFeed}
-            extraData={listExtraData}
+            extraData={listAppearanceData}
             renderItem={renderItem}
             viewabilityConfig={THREAD_MEDIA_VIEWABILITY_CONFIG}
             keyExtractor={(entry) => entry.id}
@@ -4735,9 +4745,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               props.pendingHandoff ||
               props.statusLines?.length ||
               showFallbackSpeed ||
-              gapSeamsByRow.has(null) ? (
+              hasFooterGap ? (
                 <>
-                  {gapControls(null)}
+                  {footerGapControls}
                   {showFallbackSpeed ? (
                     <Text className="py-1 text-xs tabular-nums text-foreground-muted">
                       {t("Turn average: {rate} tokens/s", {
