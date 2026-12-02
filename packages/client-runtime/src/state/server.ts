@@ -1998,6 +1998,10 @@ export function createServerEnvironmentAtoms<R, E>(
           ),
         ),
     }),
+    usageLimitLogin: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:usage-limit-login",
+      tag: WS_METHODS.usageLimitLogin,
+    }),
     consumeResetCredit: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:consume-reset-credit",
       tag: WS_METHODS.providerConsumeResetCredit,

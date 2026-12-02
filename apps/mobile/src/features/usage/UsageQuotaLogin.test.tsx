@@ -1,0 +1,186 @@
+import {
+  EnvironmentId,
+  type HttpQuotaAccount,
+  type UsageLimitSourceSnapshot,
+} from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vite-plus/test";
+
+const { mutate, ui } = vi.hoisted(() => ({
+  mutate: vi.fn(),
+  ui: { allowed: true, configs: new Map<unknown, unknown>() },
+}));
+
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: (atom: string) => (atom === "env-configs" ? ui.configs : ui.allowed),
+}));
+vi.mock("react-native", () => ({
+  Modal: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  SafeAreaView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({
+    label,
+    disabled,
+    onPress,
+  }: {
+    label: string;
+    disabled?: boolean;
+    onPress: () => void;
+  }) => (
+    <button disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+}));
+vi.mock("../../state/server", () => ({
+  environmentServerConfigsAtom: "env-configs",
+  serverEnvironment: { usageLimitLogin: { permissionAtom: () => "permission" } },
+}));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mutate }));
+vi.mock("../../lib/useUiTranslation", () => ({ useUiTranslation: () => (text: string) => text }));
+vi.mock("../browser/PreviewStreamWebView", () => ({
+  PreviewStreamWebView: () => <div>browser</div>,
+}));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeVariables: {} }),
+}));
+
+import { UsageQuotaLogin } from "./UsageQuotaLogin";
+
+const environment = EnvironmentId.make("environment");
+const otherEnvironment = EnvironmentId.make("other-environment");
+
+const account = {
+  id: "account",
+  label: "Plan",
+  status: "needs_auth",
+  windows: [],
+} as HttpQuotaAccount;
+const source = {
+  id: "source",
+  kind: "http",
+  label: "Quota",
+  checkedAt: "2026-12-03T00:00:00.000Z",
+  accounts: [],
+  loginUrls: ["https://login.test/"],
+} as unknown as UsageLimitSourceSnapshot;
+
+function setup() {
+  mutate.mockReset();
+  ui.allowed = true;
+  ui.configs = new Map([
+    [environment, { environment: { capabilities: { usageLimitBrowserLogin: true } } }],
+    [otherEnvironment, { environment: { capabilities: { usageLimitBrowserLogin: true } } }],
+  ]);
+}
+
+async function render(element: ReactNode) {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const rerender = (next: ReactNode) => act(async () => root.render(next));
+  await rerender(element);
+  return { container, rerender, unmount: () => act(async () => root.unmount()) };
+}
+
+function startSignIn(container: HTMLElement) {
+  const button = container.querySelector<HTMLButtonElement>("button");
+  expect(button).not.toBeNull();
+  return act(async () => button!.click());
+}
+
+function pendingStart() {
+  let finish!: (result: AsyncResult.AsyncResult<{ threadId: string; tabId: string }>) => void;
+  mutate.mockImplementation(({ input }: { input: { action: string } }) =>
+    input.action === "start"
+      ? new Promise((resolve) => {
+          finish = resolve;
+        })
+      : Promise.resolve(null),
+  );
+  return (result: AsyncResult.AsyncResult<{ threadId: string; tabId: string }>) => finish(result);
+}
+
+function loginView(overrides: { environmentId?: EnvironmentId; accountId?: string } = {}) {
+  return (
+    <UsageQuotaLogin
+      environmentId={overrides.environmentId ?? environment}
+      source={source}
+      account={{ ...account, id: overrides.accountId ?? account.id }}
+    />
+  );
+}
+
+const success = (threadId: string) => AsyncResult.success({ threadId, tabId: `tab-${threadId}` });
+
+it("cancels a sign-in that succeeds after the account view unmounted", async () => {
+  setup();
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const finish = pendingStart();
+  const view = await render(loginView());
+  await startSignIn(view.container);
+  expect(mutate).toHaveBeenCalledTimes(1);
+
+  await view.unmount();
+  await act(async () => finish(success("thread-1")));
+  await act(async () => {});
+
+  expect(mutate).toHaveBeenCalledTimes(2);
+  expect(mutate).toHaveBeenLastCalledWith({
+    environmentId: environment,
+    input: { action: "cancel", threadId: "thread-1" },
+  });
+});
+
+it("cancels a sign-in that succeeds after the view switched accounts", async () => {
+  setup();
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const finish = pendingStart();
+  const view = await render(loginView());
+  await startSignIn(view.container);
+
+  await view.rerender(loginView({ environmentId: otherEnvironment, accountId: "other-account" }));
+  await act(async () => finish(success("thread-2")));
+  await act(async () => {});
+
+  expect(view.container.textContent).not.toContain("Quota sign-in");
+  expect(mutate).toHaveBeenLastCalledWith({
+    environmentId: environment,
+    input: { action: "cancel", threadId: "thread-2" },
+  });
+});
+
+it("adopts a sign-in that succeeds while its account view is current, and cancels it on close", async () => {
+  setup();
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const finish = pendingStart();
+  const view = await render(loginView());
+  await startSignIn(view.container);
+
+  await act(async () => finish(success("thread-3")));
+  await act(async () => {});
+
+  expect(mutate).toHaveBeenCalledTimes(1);
+  expect(view.container.textContent).toContain("Quota sign-in");
+
+  const cancelButton = [...view.container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Cancel",
+  );
+  expect(cancelButton).toBeDefined();
+  await act(async () => cancelButton!.click());
+  await act(async () => {});
+
+  expect(mutate).toHaveBeenLastCalledWith({
+    environmentId: environment,
+    input: { action: "cancel", threadId: "thread-3" },
+  });
+  await view.unmount();
+});

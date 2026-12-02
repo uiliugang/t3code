@@ -1,10 +1,11 @@
 import type { AppBarMenuItem } from "../../../components/ui/AppBar.types";
+import type { HomeListSelection } from "../../home/home-list-filter-menu";
 
 /** The header of the workspace thread list, on Home and in the sidebar column. */
 export interface WorkspaceListHeaderProps {
   /** Spoken for the brand title, such as "T3 Code, Threads". */
   readonly accessibilityLabel: string;
-  /** The connection status beside the brand opens environment settings. */
+  /** The connection status beside the title opens environment settings. */
   readonly onOpenEnvironments: () => void;
   readonly search: {
     readonly value: string;
@@ -12,7 +13,13 @@ export interface WorkspaceListHeaderProps {
     readonly placeholder: string;
     readonly accessibilityLabel: string;
   };
-  readonly filter: {
+  /**
+   * The home list's environment and project menus, shown in place of the brand title. Without it
+   * the header keeps the brand.
+   */
+  readonly selection?: HomeListSelection;
+  /** Any filters left besides the scope menus. Nothing renders when it is empty. */
+  readonly filter?: {
     readonly customized: boolean;
     readonly items: ReadonlyArray<AppBarMenuItem>;
   };
