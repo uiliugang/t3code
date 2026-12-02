@@ -252,16 +252,13 @@ function ClaudeByokEditor({
     });
     setPending(false);
     setChecking(false);
-    const failure = result._tag === "Failure" ? squashAtomCommandFailure(result) : null;
     setFeedback({
       fingerprint,
       message:
         (model ? `${model}: ` : "") +
         (result._tag === "Success"
           ? result.value.message
-          : failure instanceof Error
-            ? failure.message
-            : t("Check failed.")),
+          : t("Check failed. Check the address, authentication, and protocol.")),
     });
   };
   const content = (
@@ -363,7 +360,7 @@ function ClaudeByokEditor({
               </Menu>
             ) : null}
             {field(
-              codex ? "API Key" : "BA credential",
+              codex || mode === "apiKey" ? "API Key" : "Bearer Token",
               typeof credential?.value === "string" ? credential.value : "",
               (value) => setDraft(variable(draft, credentialName, value)),
               true,

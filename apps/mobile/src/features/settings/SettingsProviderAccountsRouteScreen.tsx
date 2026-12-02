@@ -128,6 +128,9 @@ function EnvironmentProviders({
   const t = useUiTranslation();
   const [removalError, setRemovalError] = useState<string | null>(null);
   const [providerState, setProviderState] = useState<"enabled" | "disabled">("enabled");
+  const canMutate = useAtomValue(
+    serverEnvironment.mutateProviderInstance.permissionAtom(environment.environmentId),
+  );
   const showDisabled = providerState === "disabled";
   const openSwipeable = useRef<SwipeableMethods | null>(null);
   const renderProvider = (
@@ -311,6 +314,10 @@ function EnvironmentProviders({
                 </View>
               )}
             </View>
+          ) : canMutate ? (
+            <Text className="px-4 pb-3 pt-2 text-sm text-foreground-muted">
+              {t("Swipe left for provider actions.")}
+            </Text>
           ) : null}
         </>
       )}

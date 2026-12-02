@@ -46,6 +46,9 @@ const zhCN: Readonly<Record<string, string>> = {
   "Specific model": "指定模型",
   "Model parameters": "模型参数",
   "Discard unsaved changes?": "放弃未保存的更改？",
+  "Check failed. Check the address, authentication, and protocol.":
+    "检查失败，请检查地址、认证和协议。",
+  "Swipe left for provider actions.": "向左滑动可操作提供商。",
   "Discard changes": "放弃更改",
   "Keep editing": "继续编辑",
   "Add virtual model": "添加虚拟模型",

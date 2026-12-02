@@ -9,6 +9,7 @@ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { ListRow } from "../../components/ui/ListRow";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { SettingsAddButton } from "./components/SettingsAddButton";
+import * as Dialog from "../../components/ui/Dialog";
 
 export function ProviderModelsEditor({
   models,
@@ -45,6 +46,20 @@ export function ProviderModelsEditor({
   const close = () => {
     setDraft(null);
     onEditingChange(false);
+  };
+  const requestClose = () => {
+    if (!draft || disabled) return;
+    const dirty = draft.original
+      ? draft.slug !== draft.original.slug || draft.name !== draft.original.name
+      : draft.slug !== "" || draft.name !== "";
+    if (!dirty) return close();
+    Dialog.confirm({
+      title: t("Discard unsaved changes?"),
+      cancelText: t("Keep editing"),
+      confirmText: t("Discard changes"),
+      destructive: true,
+      onConfirm: close,
+    });
   };
   return (
     <View className="gap-3">
@@ -96,7 +111,7 @@ export function ProviderModelsEditor({
       {draft ? (
         <Sheet
           title={t(draft.original ? "Edit model" : "Add model")}
-          onClose={close}
+          onClose={requestClose}
           dismissDisabled={disabled}
           expanded
         >
@@ -160,7 +175,7 @@ export function ProviderModelsEditor({
                     close();
                   }}
                 />
-                <ControlPill label={t("Cancel")} disabled={disabled} onPress={close} />
+                <ControlPill label={t("Cancel")} disabled={disabled} onPress={requestClose} />
               </View>
             </ScreenScrollView>
           </KeyboardSheetBody>

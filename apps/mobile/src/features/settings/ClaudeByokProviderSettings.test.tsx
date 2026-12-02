@@ -13,8 +13,9 @@ import { expect, it, vi } from "vite-plus/test";
 
 import type { SettingsTarget } from "./settings-environment-filter";
 
-const { mutate, Children } = vi.hoisted(() => ({
+const { mutate, confirm, Children } = vi.hoisted(() => ({
   mutate: vi.fn(),
+  confirm: vi.fn(),
   Children: ({ children }: { children?: ReactNode }) => children,
 }));
 
@@ -56,6 +57,7 @@ vi.mock("react-native", () => ({
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => true }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/Sheet", () => ({ Sheet: Children }));
+vi.mock("../../components/ui/Dialog", () => ({ confirm }));
 vi.mock("../../components/ui/KeyboardSheetBody", () => ({ KeyboardSheetBody: Children }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
 vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
@@ -290,12 +292,17 @@ it.each(["codex", "claudeAgent"] as const)(
       if (driver === "claudeAgent") {
         press("Select bearer");
         expect(
-          container.querySelector<HTMLInputElement>('input[aria-label="BA credential"]')?.value,
+          container.querySelector<HTMLInputElement>('input[aria-label="Bearer Token"]')?.value,
         ).toBe("test-key");
         expect(button("Revert").disabled).toBe(true);
       }
       press("Friendly name");
       fill("Model ID", "second");
+      press("Cancel");
+      expect(confirm).toHaveBeenCalled();
+      expect(container.querySelector<HTMLInputElement>('input[aria-label="Model ID"]')?.value).toBe(
+        "second",
+      );
       expect(button("Done").disabled).toBe(true);
       expect(container.textContent).toContain("This model ID is already in use.");
       expect(button("Save").disabled).toBe(true);
@@ -316,6 +323,7 @@ it.each(["codex", "claudeAgent"] as const)(
       expect(button("Done").disabled).toBe(true);
       fill("Model ID", "third");
       press("Cancel");
+      act(() => confirm.mock.lastCall?.[0].onConfirm());
       expect(container.textContent).not.toContain("third");
       press("Remove second");
       await act(async () => button("Save").click());
