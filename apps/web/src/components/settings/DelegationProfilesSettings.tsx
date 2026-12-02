@@ -296,10 +296,10 @@ function DelegationProfilesEditor(props: {
                   ) : null}
                   <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
                     {profile.capabilities?.queuedDelegate !== false ? (
-                      <Badge variant="secondary">{gt("Queue")}</Badge>
+                      <Badge variant="outline">{gt("Queue")}</Badge>
                     ) : null}
                     {profile.capabilities?.mcpDelegate !== false ? (
-                      <Badge variant="secondary">{gt("MCP delegate_task")}</Badge>
+                      <Badge variant="outline">{gt("MCP delegate_task")}</Badge>
                     ) : null}
                   </div>
                   <p className="wrap-anywhere text-sm text-muted-foreground">

@@ -3035,28 +3035,36 @@ const make = Effect.gen(function* () {
         const requested = input.profile.toLowerCase();
         profile =
           profiles.find((entry) => entry.id === input.profile) ??
-          profiles.find(
-            (entry) =>
-              delegationProfileSlug(entry).toLowerCase() === requested ||
-              entry.name.toLowerCase() === requested,
-          );
+          profiles.find((entry) => entry.slug?.toLowerCase() === requested) ??
+          profiles.find((entry) => delegationProfileSlug(entry).toLowerCase() === requested) ??
+          profiles.find((entry) => entry.name.toLowerCase() === requested);
         if (profile === undefined) {
           return yield* failure(
             "invalid_request",
             `Unknown agent profile "${input.profile}". Available: ${profiles.map((entry) => `${entry.name} (${delegationProfileSlug(entry) || entry.id})`).join(", ") || "none"}.`,
           );
         }
+        const switchesProvider =
+          (input.target?.providerInstanceId !== undefined &&
+            input.target.providerInstanceId !== profile.modelSelection.instanceId) ||
+          input.target?.driverKind !== undefined;
         const explicitOptions = input.target?.options;
+        const baseOptions = switchesProvider ? undefined : profile.modelSelection.options;
         const options =
           explicitOptions?.length === 0
             ? []
-            : [
-                ...new Map(
-                  [...(profile.modelSelection.options ?? []), ...(explicitOptions ?? [])].map(
-                    (option) => [option.id, option],
-                  ),
-                ).values(),
-              ];
+            : explicitOptions !== undefined
+              ? [
+                  ...new Map(
+                    [...(baseOptions ?? []), ...explicitOptions].map((option) => [
+                      option.id,
+                      option,
+                    ]),
+                  ).values(),
+                ]
+              : baseOptions;
+        const resolvedModel =
+          input.target?.model ?? (switchesProvider ? undefined : profile.modelSelection.model);
         input = {
           ...input,
           task: composeDelegatedTaskPrompt(profile.prompt, { text: input.task, attachments: [] }),
@@ -3068,8 +3076,8 @@ const make = Effect.gen(function* () {
               : input.target?.driverKind === undefined
                 ? { providerInstanceId: profile.modelSelection.instanceId }
                 : {}),
-            model: input.target?.model ?? profile.modelSelection.model,
-            options,
+            ...(resolvedModel === undefined ? {} : { model: resolvedModel }),
+            ...(options === undefined ? {} : { options }),
           },
         };
       }

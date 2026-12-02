@@ -2856,6 +2856,10 @@ export function makeClaudeQueryOptions(input: {
         ...(nativePolicy?.forceAll === true ? { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1" } : {}),
       }
     : undefined;
+  const fallbackNativeEnv =
+    !input.settings?.customModelsOnly && typeof toolSearchQuerySettings === "string"
+      ? nativeEnv
+      : undefined;
   // The runner pins BYOK routing in a private settings file to keep credentials out of argv.
   const effectiveQuerySettings = input.settings?.customModelsOnly
     ? ({
@@ -2881,7 +2885,7 @@ export function makeClaudeQueryOptions(input: {
           ...nativeEnv,
         },
       } as ClaudeSdkSettings)
-    : nativeEnv === undefined
+    : nativeEnv === undefined || typeof toolSearchQuerySettings === "string"
       ? toolSearchQuerySettings
       : {
           ...(typeof toolSearchQuerySettings === "object" ? toolSearchQuerySettings : {}),
@@ -2891,7 +2895,13 @@ export function makeClaudeQueryOptions(input: {
           },
         };
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
-  const environment = input.environment;
+  const environment =
+    fallbackNativeEnv === undefined
+      ? input.environment
+      : {
+          ...input.environment,
+          ...fallbackNativeEnv,
+        };
   const disableProxyThinking =
     input.settings?.customModelsOnly &&
     environment?.[CLAUDE_BYOK_PROTOCOL_VARIABLE] === "openai" &&

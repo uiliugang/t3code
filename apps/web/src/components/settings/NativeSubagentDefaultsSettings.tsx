@@ -28,6 +28,33 @@ import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SettingsSection, SETTINGS_PICKER_TRIGGER_CLASSNAME } from "./settingsLayout";
 
+function normalizeNativeSubagentPolicy(
+  policy: NativeSubagentPolicy,
+  driverKind: ProviderInstanceEntry["driverKind"],
+): NativeSubagentPolicy {
+  const mode = policy.mode;
+  const model = mode === "override" ? policy.model?.trim() : undefined;
+  const options =
+    mode === "override" && driverKind === "codex" && policy.options?.length
+      ? policy.options
+      : undefined;
+  const forceAll =
+    mode === "override" && driverKind === "claudeAgent" && policy.forceAll === true
+      ? true
+      : undefined;
+  const enabled = driverKind === "codex" && policy.enabled === false ? false : undefined;
+  const maxConcurrent =
+    driverKind === "codex" && policy.maxConcurrent !== undefined ? policy.maxConcurrent : undefined;
+  return {
+    mode,
+    ...(model ? { model } : {}),
+    ...(options ? { options } : {}),
+    ...(forceAll !== undefined ? { forceAll } : {}),
+    ...(enabled !== undefined ? { enabled } : {}),
+    ...(maxConcurrent !== undefined ? { maxConcurrent } : {}),
+  };
+}
+
 export function NativeSubagentDefaultsSettings({
   environmentId,
 }: {
@@ -48,9 +75,9 @@ export function NativeSubagentDefaultsSettings({
       variant="plain"
       title={gt("Native subagent defaults")}
     >
-      <div className="grid gap-8 px-4 py-6">
+      <div className="divide-y divide-border px-4">
         {entries.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
+          <p className="py-6 text-sm text-muted-foreground">
             {gt("Enable a Codex or Claude provider to configure native subagents.")}
           </p>
         ) : (
@@ -89,50 +116,74 @@ function NativeSubagentRow({
   const update = useAtomCommand(serverEnvironment.updateSettings, "native subagent defaults");
   const permitted = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
   const model = entry.models.find((candidate) => candidate.slug === draft.model);
+  // Only Codex exposes a dedicated native subagent reasoning override (`agents.default_subagent_reasoning_effort`).
   const descriptors =
-    model?.capabilities?.optionDescriptors?.filter(
-      (descriptor): descriptor is SelectProviderOptionDescriptor =>
-        descriptor.type === "select" &&
-        descriptor.id === (entry.driverKind === "codex" ? "reasoningEffort" : "effort"),
-    ) ?? [];
-  const traits: TraitsSelectionInput | null = model
-    ? {
-        provider: entry.driverKind,
-        instanceId: entry.instanceId,
-        models: [
-          { ...model, capabilities: { ...model.capabilities, optionDescriptors: descriptors } },
-        ],
-        model: model.slug,
-        modelOptions: draft.options,
-        allowPromptInjectedEffort: false,
-        onModelOptionsChange: (options) => {
-          const { options: _options, ...rest } = draft;
-          setDraft({ ...rest, ...(options ? { options } : {}) });
-        },
-      }
-    : null;
+    entry.driverKind === "codex"
+      ? (model?.capabilities?.optionDescriptors?.filter(
+          (descriptor): descriptor is SelectProviderOptionDescriptor =>
+            descriptor.type === "select" && descriptor.id === "reasoningEffort",
+        ) ?? [])
+      : [];
+  const traits: TraitsSelectionInput | null =
+    model && descriptors.length > 0
+      ? {
+          provider: entry.driverKind,
+          instanceId: entry.instanceId,
+          models: [
+            { ...model, capabilities: { ...model.capabilities, optionDescriptors: descriptors } },
+          ],
+          model: model.slug,
+          modelOptions: draft.options,
+          allowPromptInjectedEffort: false,
+          onModelOptionsChange: (options) => {
+            const { options: _options, ...rest } = draft;
+            setDraft({ ...rest, ...(options ? { options } : {}) });
+          },
+        }
+      : null;
   const effort = describeComposerEffort(traits, "label", "sm", messages);
   const modelOptions = new Map(
     getCustomModelOptionsByInstance(settings, [entry.snapshot], entry.instanceId, draft.model),
   );
+  const normalizedDraft = normalizeNativeSubagentPolicy(draft, entry.driverKind);
+  const normalizedPolicy = normalizeNativeSubagentPolicy(policy, entry.driverKind);
+  const isDirty = JSON.stringify(normalizedDraft) !== JSON.stringify(normalizedPolicy);
+  const isDefault =
+    normalizedPolicy.mode === "inherit" &&
+    normalizedPolicy.enabled === undefined &&
+    normalizedPolicy.maxConcurrent === undefined &&
+    normalizedPolicy.forceAll === undefined;
   const valid = draft.mode === "inherit" || model !== undefined;
+  const savedModelName =
+    entry.models.find((candidate) => candidate.slug === policy.model)?.name ?? policy.model;
+  const driverLabel = entry.driverKind === "codex" ? "Codex" : "Claude";
+  const showDriverBadge =
+    entry.snapshot.customModelsOnly ||
+    entry.displayName.trim().toLowerCase() !== driverLabel.toLowerCase();
   return (
-    <div className="grid gap-4">
+    <div className="grid gap-4 py-6">
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <ProviderInstanceIcon driverKind={entry.driverKind} displayName={entry.displayName} />
         <span className="font-medium">{entry.displayName}</span>
-        <Badge variant="outline">
-          {entry.snapshot.customModelsOnly ? "BYOK" : entry.driverKind}
-        </Badge>
-        <Badge variant="secondary" className="max-w-full">
+        {showDriverBadge ? (
+          <Badge variant="outline">{entry.snapshot.customModelsOnly ? "BYOK" : driverLabel}</Badge>
+        ) : null}
+        <Badge variant="outline" className="max-w-full">
           <span className="truncate">
             {policy.mode === "override"
-              ? [policy.model, ...(policy.options?.map((option) => option.value) ?? [])].join(" · ")
+              ? [
+                  savedModelName,
+                  ...(entry.driverKind === "codex"
+                    ? (policy.options?.map((option) => option.value) ?? [])
+                    : []),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
               : gt("Inherit parent model")}
           </span>
         </Badge>
       </div>
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid items-center gap-4 sm:grid-cols-2">
         <Select
           value={draft.mode}
           onValueChange={(mode) => {
@@ -159,7 +210,7 @@ function NativeSubagentRow({
             model={draft.model ?? ""}
             triggerAriaLabel={gt("Native subagent model")}
             {...(draft.model ? {} : { triggerLabel: gt("Choose model") })}
-            triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+            triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME + " h-8 w-full sm:max-w-none"}
             lockedProvider={entry.driverKind}
             instanceEntries={[entry]}
             modelOptionsByInstance={modelOptions}
@@ -213,6 +264,7 @@ function NativeSubagentRow({
                 type="number"
                 min={1}
                 max={32}
+                placeholder="1-32"
                 value={draft.maxConcurrent ?? ""}
                 disabled={saving || !permitted}
                 onChange={(event) => {
@@ -232,6 +284,7 @@ function NativeSubagentRow({
             saving ||
             !permitted ||
             !valid ||
+            !isDirty ||
             (draft.maxConcurrent !== undefined &&
               (!Number.isInteger(draft.maxConcurrent) ||
                 draft.maxConcurrent < 1 ||
@@ -241,7 +294,9 @@ function NativeSubagentRow({
             setSaving(true);
             await update({
               environmentId,
-              input: { patch: { nativeSubagentDefaults: { [entry.instanceId]: draft } } },
+              input: {
+                patch: { nativeSubagentDefaults: { [entry.instanceId]: normalizedDraft } },
+              },
             });
             setSaving(false);
           }}
@@ -251,7 +306,7 @@ function NativeSubagentRow({
         <Button
           size="sm"
           variant="ghost-muted"
-          disabled={saving || !permitted}
+          disabled={saving || !permitted || (isDefault && !isDirty)}
           onClick={async () => {
             setSaving(true);
             const result = await update({
