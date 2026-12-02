@@ -67,7 +67,7 @@ export interface WorkflowsSearch extends WorkflowPaneState {
   readonly env?: string | undefined;
   readonly run?: string | undefined;
   /** Show the definition files instead of the runs: all of them, or `file` in the editor. */
-  readonly definitions?: boolean;
+  readonly definitions?: boolean | undefined;
   readonly file?: string | undefined;
 }
 

@@ -11,19 +11,14 @@ const sliceParam = (value: unknown) => {
 };
 
 export const Route = createFileRoute("/_chat/workflows")({
-  validateSearch: (raw: Record<string, unknown>): WorkflowsSearch => {
-    const env = sliceParam(raw.env);
-    const run = sliceParam(raw.run);
-    const file = typeof raw.file === "string" && raw.file.trim() ? raw.file : undefined;
-    return {
-      // Always set so a number or blank in the URL cannot fall through from the unvalidated search.
-      ...(env === undefined ? {} : { env }),
-      ...(run === undefined ? {} : { run }),
-      ...readWorkflowPane(raw.pane, raw.tab),
-      ...(raw.definitions === true || raw.definitions === "true" ? { definitions: true } : {}),
-      // Kept whole: a cut name would open, and save over, a different file.
-      ...(file === undefined ? {} : { file }),
-    };
-  },
+  validateSearch: (raw: Record<string, unknown>): WorkflowsSearch => ({
+    // Always set so a number or blank in the URL cannot fall through from the unvalidated search.
+    env: sliceParam(raw.env),
+    run: sliceParam(raw.run),
+    ...readWorkflowPane(raw.pane, raw.tab),
+    definitions: raw.definitions === true || raw.definitions === "true" ? true : undefined,
+    // Kept whole: a cut name would open, and save over, a different file.
+    file: typeof raw.file === "string" && raw.file.trim() ? raw.file : undefined,
+  }),
   component: WorkflowsPage,
 });

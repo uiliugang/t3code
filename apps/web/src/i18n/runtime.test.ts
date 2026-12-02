@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-const settings = vi.hoisted(() => ({ language: "system" }));
+const settings = vi.hoisted(() => ({ uiLanguage: "en" }));
 
 vi.mock("gt-react", () => ({
   getTranslationsSnapshot: async (locale: string) => ({ [locale]: { greeting: locale } }),
@@ -32,24 +32,23 @@ describe("startI18n", () => {
     vi.unstubAllGlobals();
   });
 
-  // A fixed language keeps its catalog, but its formatting locale still follows the browser.
   it.each([
-    ["system", "fr", undefined],
-    ["en", "en", "en"],
+    { uiLanguage: "en", locale: "en", initiallyFormatting: undefined },
+    { uiLanguage: "zh-CN", locale: "zh", initiallyFormatting: "zh" },
   ])(
-    "with language %s, browser languagechange selects %s",
-    async (language, locale, formatting) => {
-      settings.language = language;
+    "with language $uiLanguage, keeps the $locale catalog after a browser languagechange",
+    async ({ uiLanguage, locale, initiallyFormatting }) => {
+      settings.uiLanguage = uiLanguage;
       const { getI18nSnapshot, startI18n, whenLocaleReady } = await import("./runtime");
       startI18n();
       await whenLocaleReady();
-      expect(getI18nSnapshot()).toMatchObject({ locale: "en", formattingLocale: undefined });
+      expect(getI18nSnapshot()).toMatchObject({ locale, formattingLocale: initiallyFormatting });
 
       languages = ["fr-CA", "en-US"];
       window.dispatchEvent(new Event("languagechange"));
       await whenLocaleReady();
 
-      expect(getI18nSnapshot()).toMatchObject({ locale, formattingLocale: formatting });
+      expect(getI18nSnapshot()).toMatchObject({ locale, formattingLocale: locale });
       expect(document.documentElement.lang).toBe(locale);
     },
   );

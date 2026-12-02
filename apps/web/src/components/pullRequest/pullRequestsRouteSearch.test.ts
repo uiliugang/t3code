@@ -64,9 +64,9 @@ describe("pull requests route search", () => {
     ).toMatchObject({ author, labels: [label] });
   });
 
-  it("drops invalid filter, sort, number, selectedUrl, and id params instead of leaking raw search values", () => {
+  it("clears invalid filters, identifiers and PR selection params", () => {
     const matched = matchedSearch(
-      "/pull-requests?draft=bogus&review=bogus&checks=bogus&sort=bogus&number=abc&selectedUrl=123&host=%20&projectId=123&environmentId=true&selectedProjectId=%20&selectedEnvironmentId=456",
+      "/pull-requests?draft=bogus&review=bogus&checks=bogus&sort=bogus&number=abc&selectedUrl=123&selectedTarget=42&selectedReveal=ignored&host=%20&projectId=123&environmentId=true&selectedProjectId=%20&selectedEnvironmentId=456",
     );
     expect(matched).toMatchObject({
       involvement: "all",
@@ -77,6 +77,8 @@ describe("pull requests route search", () => {
       sort: undefined,
       number: undefined,
       selectedUrl: undefined,
+      selectedTarget: undefined,
+      selectedReveal: undefined,
       host: undefined,
       projectId: undefined,
       environmentId: undefined,

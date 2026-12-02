@@ -34,15 +34,16 @@ describe("workflows route search", () => {
     ).toMatchObject({ env, run });
   });
 
-  it("drops a blank or numeric env, run and file instead of keeping the raw search value", () => {
+  it("clears invalid env, run, file and definitions params", () => {
     for (const url of [
-      "/workflows?env=123&run=456&file=789",
-      "/workflows?env=%20&run=%20&file=%20",
+      "/workflows?env=123&run=456&file=789&definitions=123",
+      "/workflows?env=%20&run=%20&file=%20&definitions=false",
     ]) {
       const search = matchedSearch(url);
       expect(search?.env).toBeUndefined();
       expect(search?.run).toBeUndefined();
       expect(search?.file).toBeUndefined();
+      expect(search?.definitions).toBeUndefined();
     }
     const blankUntilTheLimit = `${"%20".repeat(200)}x`;
     const search = matchedSearch(`/workflows?env=${blankUntilTheLimit}&run=${blankUntilTheLimit}`);
