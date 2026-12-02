@@ -102,6 +102,7 @@ export function WorkspaceConnectionTitle(props: {
   readonly size?: "navbar" | "pageTitle";
   readonly statusOffset?: number;
   readonly maxWidth?: number;
+  readonly keepBrand?: boolean;
 }) {
   const t = useUiTranslation();
   const status = use(ConnectionStatusContext);
@@ -118,8 +119,12 @@ export function WorkspaceConnectionTitle(props: {
     );
   }
 
-  return (
-    <StatusFadeIn animate={status.fadeIn} grow={props.grow} maxWidth={props.maxWidth}>
+  const indicator = (
+    <StatusFadeIn
+      animate={status.fadeIn}
+      grow={props.keepBrand ? false : props.grow}
+      maxWidth={props.maxWidth}
+    >
       <Pressable
         accessibilityHint={t("Opens environment settings")}
         accessibilityLabel={status.label}
@@ -130,6 +135,11 @@ export function WorkspaceConnectionTitle(props: {
         className="flex-row items-center gap-2"
         style={[
           { flexShrink: 1, marginLeft: props.statusOffset ?? 0 },
+          props.keepBrand && {
+            minWidth: 48,
+            minHeight: Platform.OS === "android" ? 48 : 44,
+            justifyContent: "center",
+          },
           Platform.OS === "android" && { gap: 7 * scale },
         ]}
       >
@@ -146,14 +156,32 @@ export function WorkspaceConnectionTitle(props: {
             type="monochrome"
           />
         )}
-        <Text
-          className="font-t3-bold text-foreground-muted"
-          numberOfLines={1}
-          style={{ flexShrink: 1, fontSize: (size === "pageTitle" ? 20 : 16) * scale }}
-        >
-          {status.label}
-        </Text>
+        {props.keepBrand ? null : (
+          <Text
+            className="font-t3-bold text-foreground-muted"
+            numberOfLines={1}
+            style={{ flexShrink: 1, fontSize: (size === "pageTitle" ? 20 : 16) * scale }}
+          >
+            {status.label}
+          </Text>
+        )}
       </Pressable>
     </StatusFadeIn>
+  );
+  return props.keepBrand ? (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        minWidth: 0,
+        maxWidth: props.maxWidth,
+        flex: props.grow ? 1 : undefined,
+      }}
+    >
+      {props.brand}
+      {indicator}
+    </View>
+  ) : (
+    indicator
   );
 }

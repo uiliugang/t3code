@@ -245,7 +245,10 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
                     </View>
                   </RNHostView>
                 ) : null}
-                <Box contentAlignment="center" modifiers={[size(ACTION_SIZE, ACTION_SIZE)]}>
+                <Box
+                  contentAlignment="center"
+                  modifiers={[size(filter ? ACTION_SIZE : 0, ACTION_SIZE)]}
+                >
                   <Icon
                     source={filter?.customized ? FILTER_FILLED_ICON : FILTER_ICON}
                     size={24}

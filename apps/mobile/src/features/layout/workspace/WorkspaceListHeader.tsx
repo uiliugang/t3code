@@ -4,6 +4,7 @@ import { useRef } from "react";
 import type { SearchBarCommands } from "react-native-screens";
 
 import { NativeStackScreenOptions } from "../../../native/StackHeader";
+import { HomeListFilterMenus } from "../../home/HomeListFilterMenus";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
 import { getConnectionAwareBrandHeaderOptions } from "./brand-header-options";
 import { createWorkspaceListHeaderItems } from "./workspace-list-header-items";
@@ -38,19 +39,23 @@ function SidebarColumnHeader(
     return true;
   });
   const items = createWorkspaceListHeaderItems({
-    filter: {
-      accessibilityLabel: t("Filter threads"),
-      icon: workspaceListFilterIcon(props.filter.customized),
-      title: t("Thread list options"),
-      items: props.filter.items,
-    },
+    ...(props.filter && props.filter.items.length > 0
+      ? {
+          filter: {
+            accessibilityLabel: t("Filter threads"),
+            icon: workspaceListFilterIcon(props.filter.customized),
+            title: t("Thread list options"),
+            items: props.filter.items,
+          },
+        }
+      : undefined),
     onOpenSettings: props.onOpenSettings,
     resolve: m,
   });
 
   return (
     <NativeStackScreenOptions
-      optionsVersion={[items, sidebar.width]}
+      optionsVersion={[items, sidebar.width, props.selection]}
       options={{
         ...getConnectionAwareBrandHeaderOptions({
           headerWidth: sidebar.width,
@@ -58,6 +63,12 @@ function SidebarColumnHeader(
           onOpenEnvironments: props.onOpenEnvironments,
           fallbackTitleStyle: { fontSize: 18, fontWeight: "800" },
           resolve: m,
+          brand: props.selection ? (
+            <HomeListFilterMenus
+              {...props.selection}
+              onOpenEnvironments={props.onOpenEnvironments}
+            />
+          ) : undefined,
         }),
         headerSearchBarOptions: {
           ref: searchBarRef,

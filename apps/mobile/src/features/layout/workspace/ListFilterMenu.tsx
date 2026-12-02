@@ -1,4 +1,4 @@
-import { Pressable } from "react-native";
+import { Platform, Pressable } from "react-native";
 import { Chip } from "../../../components/ui/Chip";
 import { Menu } from "../../../components/ui/Menu";
 import type { MenuProps } from "../../../components/ui/Menu.types";
@@ -9,12 +9,15 @@ export function ListFilterMenu(props: {
   readonly accessibilityLabel: string;
   readonly active?: boolean;
   readonly icon?: boolean;
+  /** Lets the chip shrink inside a header title, truncating a long label. */
+  readonly flexible?: boolean;
   readonly actions: MenuProps["actions"];
   readonly onSelect: (id: string) => void;
 }) {
   const { themeAppearance } = useAppearancePreferences();
   return (
     <Menu
+      style={props.flexible ? { flexShrink: 1, minWidth: 0 } : undefined}
       title={props.accessibilityLabel}
       actions={props.actions}
       onPressAction={({ nativeEvent }) => props.onSelect(nativeEvent.event)}
@@ -23,6 +26,11 @@ export function ListFilterMenu(props: {
         accessibilityRole="button"
         accessibilityLabel={props.accessibilityLabel}
         accessibilityState={{ selected: Boolean(props.active) }}
+        style={
+          props.flexible
+            ? { minHeight: Platform.OS === "android" ? 48 : 44, justifyContent: "center" }
+            : undefined
+        }
         hitSlop={6}
       >
         <Chip
@@ -30,6 +38,7 @@ export function ListFilterMenu(props: {
           selected={props.active}
           icon={props.icon ? "line.3.horizontal.decrease" : undefined}
           trailingIcon={props.icon ? undefined : "chevron.down"}
+          flexible={props.flexible}
           glass
           colorScheme={themeAppearance}
         />
