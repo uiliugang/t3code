@@ -170,10 +170,17 @@ vi.mock("../../lib/useUiTranslation", () => ({
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
     mutateProviderInstance: { permissionAtom: () => null },
+    refreshProviders: { permissionAtom: () => null },
     validateProviderEndpoint: { permissionAtom: () => null },
   },
 }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mutate }));
+vi.mock("../../state/use-atom-command", async () => {
+  const { serverEnvironment } = await import("../../state/server");
+  return {
+    useAtomCommand: (command: unknown) =>
+      command === serverEnvironment.refreshProviders ? vi.fn() : mutate,
+  };
+});
 
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ dispatch: harness.dispatch }),

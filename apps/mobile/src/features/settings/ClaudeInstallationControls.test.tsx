@@ -200,6 +200,7 @@ vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => ({ data: null }
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
     mutateProviderInstance: { permissionAtom: () => null },
+    refreshProviders: { permissionAtom: () => null },
     startProviderInstall: { permissionAtom: () => null },
     cancelProviderInstall: { permissionAtom: () => null },
     removeProviderInstallation: { permissionAtom: () => null },
@@ -207,7 +208,13 @@ vi.mock("../../state/server", () => ({
     validateProviderEndpoint: { permissionAtom: () => null },
   },
 }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mutate }));
+vi.mock("../../state/use-atom-command", async () => {
+  const { serverEnvironment } = await import("../../state/server");
+  return {
+    useAtomCommand: (command: unknown) =>
+      command === serverEnvironment.refreshProviders ? vi.fn() : mutate,
+  };
+});
 
 import * as Dialog from "../../components/ui/Dialog";
 import {
