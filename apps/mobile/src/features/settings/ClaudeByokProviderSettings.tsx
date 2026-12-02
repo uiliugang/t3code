@@ -515,6 +515,7 @@ export function ClaudeByokEditor({
                   }
                   variant="pill"
                   disabled={disabled}
+                  autoHeight
                   className="w-full"
                 />
               </Menu>
@@ -552,6 +553,7 @@ export function ClaudeByokEditor({
                   }
                   variant="pill"
                   disabled={disabled}
+                  autoHeight
                   className="w-full"
                 />
               </Menu>

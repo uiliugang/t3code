@@ -322,6 +322,7 @@ function Editor({
               label={t(preset.label)}
               variant="pill"
               disabled={pending || !allowed}
+              autoHeight
               className="w-full"
             />
           </Menu>

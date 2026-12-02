@@ -16,14 +16,17 @@ import { View } from "react-native";
 import { useControlTheme } from "./useControlTheme";
 import { useScaledTextRole } from "../../features/settings/appearance/useScaledTextRole";
 import type { ButtonProps } from "./Button";
+import { PressableButton } from "./PressableButton";
 import { useAndroidControlSizing } from "./useAndroidControlSizing";
 
 export function Button(props: ButtonProps) {
   const { colors } = useControlTheme();
   const typography = useScaledTextRole("footnote");
   const { scale, mediumIconSize } = useAndroidControlSizing();
+  if (props.stretch) {
+    return <PressableButton {...props} />;
+  }
   const tone = props.tone ?? "secondary";
-  const fillsWidth = props.fullWidth || props.stretch;
   const Component =
     tone === "text" ? TextButton : tone === "secondary" ? FilledTonalButton : ComposeButton;
   const containerColor =
@@ -60,30 +63,22 @@ export function Button(props: ButtonProps) {
       onAccessibilityAction={() => {
         if (!props.disabled && !props.loading) props.onPress();
       }}
-      style={
-        fillsWidth
-          ? { width: "100%", ...(props.stretch ? { flexGrow: 1 } : {}) }
-          : { alignSelf: "flex-start" }
-      }
+      style={props.fullWidth ? { width: "100%" } : { alignSelf: "flex-start" }}
     >
-      <View
-        importantForAccessibility="no-hide-descendants"
-        style={props.stretch ? { flexGrow: 1 } : undefined}
-      >
+      <View importantForAccessibility="no-hide-descendants">
         <NativeThemeHost
-          matchContents={props.stretch ? false : props.fullWidth ? { vertical: true } : true}
+          matchContents={props.fullWidth ? { vertical: true } : true}
           ignoreSafeAreaKeyboardInsets
-          style={
-            fillsWidth
-              ? { width: "100%", ...(props.stretch ? { flexGrow: 1 } : {}) }
-              : { alignSelf: "flex-start" }
-          }
+          style={props.fullWidth ? { width: "100%" } : { alignSelf: "flex-start" }}
         >
           <Component
             enabled={!props.disabled && !props.loading}
             onClick={props.onPress}
             {...(props.size === "inline" ? { contentPadding: { start: 8, end: 8 } } : {})}
-            modifiers={[defaultMinSize({ minHeight: 48 }), ...(fillsWidth ? [fillMaxWidth()] : [])]}
+            modifiers={[
+              defaultMinSize({ minHeight: 48 }),
+              ...(props.fullWidth ? [fillMaxWidth()] : []),
+            ]}
             colors={{
               containerColor,
               contentColor,
