@@ -499,12 +499,11 @@ export function ClaudeByokEditor({
                       const generation = syncGeneration.current;
                       setSyncing(true);
                       setSyncError(null);
-                      void (async () => {
-                        try {
-                          const result = await refresh({
-                            environmentId,
-                            input: { instanceId, refreshModels: true },
-                          });
+                      void refresh({
+                        environmentId,
+                        input: { instanceId, refreshModels: true },
+                      })
+                        .then((result) => {
                           if (!activeRef.current || generation !== syncGeneration.current) return;
                           if (result._tag === "Success") {
                             const refreshed = result.value.providers.find(
@@ -514,14 +513,15 @@ export function ClaudeByokEditor({
                               setSyncError(refreshed.message);
                             else setCatalog(refreshed?.models ?? []);
                           } else setSyncError(t("Could not sync models"));
-                        } catch {
+                        })
+                        .catch(() => {
                           if (activeRef.current && generation === syncGeneration.current)
                             setSyncError(t("Could not sync models"));
-                        } finally {
+                        })
+                        .then(() => {
                           syncingRef.current = false;
                           if (activeRef.current) setSyncing(false);
-                        }
-                      })();
+                        });
                     }
                   : undefined
               }

@@ -320,21 +320,40 @@ function Editor({
           >
             <ControlPill label={t(preset.label)} variant="pill" disabled={pending || !allowed} />
           </Menu>
-          {/* oxlint-disable-next-line react/refs -- the ref is accessed only by the input event handler. */}
-          {field("API base URL", url, (value) => {
-            setUrl(value);
-            invalidateModels();
-          })}
-          {field(
-            "API Key",
-            key,
-            // oxlint-disable-next-line react/refs -- the ref is accessed only by the input event handler.
-            (value) => {
-              setKey(value);
-              invalidateModels();
-            },
-            true,
-          )}
+          <View className="gap-1">
+            <Text className="text-sm text-foreground-muted">{t("API base URL")}</Text>
+            <TextInput
+              accessibilityLabel={t("API base URL")}
+              value={url}
+              onChangeText={(value) => {
+                setUrl(value);
+                invalidateModels();
+              }}
+              editable={!pending && allowed}
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholderTextColorClassName="accent-foreground-muted"
+              className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
+            />
+          </View>
+          <View className="gap-1">
+            <Text className="text-sm text-foreground-muted">{t("API Key")}</Text>
+            <TextInput
+              accessibilityLabel={t("API Key")}
+              value={key}
+              onChangeText={(value) => {
+                setKey(value);
+                invalidateModels();
+              }}
+              editable={!pending && allowed}
+              secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder={original?.apiKey ? t("Stored credential") : undefined}
+              placeholderTextColorClassName="accent-foreground-muted"
+              className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
+            />
+          </View>
           {field("Model ID", model, setModel)}
           <View className="flex-row flex-wrap gap-2">
             <ControlPill
