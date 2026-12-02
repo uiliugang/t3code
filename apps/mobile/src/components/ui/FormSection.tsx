@@ -1,15 +1,14 @@
 import { View } from "react-native";
 
-import { AppText as Text, AppTextInput as TextInput } from "./AppText";
+import { AppTextInput as TextInput } from "./AppText";
+import { Eyebrow } from "./Eyebrow";
 import type { FormFieldProps, FormSectionProps } from "./FormSection.types";
 export type { FormFieldProps, FormSectionProps } from "./FormSection.types";
 
 export function FormSection(props: FormSectionProps) {
   return (
     <View className="gap-2 rounded-[18px] border border-border bg-card p-4">
-      <Text className="text-2xs font-t3-bold tracking-[1px] uppercase text-foreground-secondary">
-        {props.title}
-      </Text>
+      <Eyebrow tone="secondary">{props.title}</Eyebrow>
       {props.children}
     </View>
   );

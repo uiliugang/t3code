@@ -1,6 +1,7 @@
 import { View } from "react-native";
 
-import { AppText, AppTextInput, type AppTextInputProps } from "../../components/ui/AppText";
+import { AppTextInput, type AppTextInputProps } from "../../components/ui/AppText";
+import { Eyebrow } from "../../components/ui/Eyebrow";
 import { cn } from "../../lib/cn";
 
 type ConnectionFormFieldProps = Omit<AppTextInputProps, "accessibilityLabel" | "className"> & {
@@ -11,13 +12,9 @@ type ConnectionFormFieldProps = Omit<AppTextInputProps, "accessibilityLabel" | "
 export function ConnectionFormField({ label, className, ...inputProps }: ConnectionFormFieldProps) {
   return (
     <View collapsable={false} className={cn("gap-1.5", className)}>
-      <AppText
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        className="text-2xs font-t3-bold tracking-[0.8px] uppercase text-foreground-muted"
-      >
+      <Eyebrow accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
         {label}
-      </AppText>
+      </Eyebrow>
       <AppTextInput
         {...inputProps}
         accessibilityLabel={label}

@@ -46,6 +46,7 @@ import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspace
 import { WorkspaceListEmptyDetail } from "../layout/workspace/WorkspaceListEmptyDetail";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { buildHomeListFilterMenuItems, homeListFilterEnvironments } from "./home-list-filter-menu";
+import { useRetryEnvironment } from "../connection/useRetryEnvironment";
 
 export function HomeRouteScreen() {
   const { capitalizeProjectNames } = useProjectPresentation();
@@ -115,6 +116,16 @@ export function HomeRouteScreen() {
   const { openPendingTask, confirmDeletePendingTask } =
     usePendingTaskListActions(selectThreadRoute);
   const environments = homeListFilterEnvironments(workspaceEnvironments);
+  const retryEnvironment = useRetryEnvironment();
+  // The list streams from connected environments, so pulling refreshes the connections that
+  // dropped instead of fetching rows again.
+  const refreshThreads = async () => {
+    await Promise.all(
+      environments
+        .filter((environment) => environment.connectionState !== "connected")
+        .map((environment) => retryEnvironment(environment.environmentId)),
+    );
+  };
   const availableEnvironmentIds = useMemo(
     () => new Set(environments.map((environment) => environment.environmentId)),
     [environments],
@@ -219,6 +230,7 @@ export function HomeRouteScreen() {
           onSelectPendingTask={openPendingTask}
           onDeletePendingTask={confirmDeletePendingTask}
           onNewThreadOnBranch={handleNewThreadOnBranch}
+          onRefresh={refreshThreads}
           onNewThreadInProject={(project) => {
             selectThreadRoute({
               draft: {

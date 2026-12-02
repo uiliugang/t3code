@@ -16,11 +16,13 @@ import { ListRow } from "../../components/ui/ListRow";
 import { ListSection } from "../../components/ui/ListSection";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { Button } from "../../components/ui/Button";
+import { Eyebrow } from "../../components/ui/Eyebrow";
 import { IconButton } from "../../components/ui/IconButton";
 import { FloatingActionButton } from "../../components/ui/FloatingActionButton";
 import { SearchField } from "../../components/ui/SearchField";
 import { Notice } from "../../components/ui/Notice";
 import { NumberField } from "../../components/ui/NumberField";
+import { Skeleton } from "../../components/ui/Skeleton";
 import { AppBar } from "../../components/ui/AppBar";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
@@ -217,6 +219,16 @@ export function ComponentCatalogScreen() {
           <View className="gap-3">
             <AppText className="text-lg font-t3-semibold">Feedback and presentation</AppText>
             <Notice message="This action could not finish. Try again." tone="danger" />
+            <Notice
+              message="The file changed on disk. Reload to see the latest version."
+              tone="warning"
+              icon="exclamationmark.triangle"
+            />
+            <View className="gap-2 rounded-2xl border border-border bg-card p-4">
+              <Eyebrow>Loading placeholder</Eyebrow>
+              <Skeleton className="h-4 w-3/4" />
+              <Skeleton className="h-3 w-1/2" />
+            </View>
             <Button label="Show notice" onPress={announceAction} />
             <View className="flex-row flex-wrap gap-2">
               <Button label="Sheet" onPress={() => setSheet(true)} />
