@@ -491,7 +491,7 @@ const make = Effect.gen(function* () {
       callerThread === undefined
         ? undefined
         : yield* pullRequests
-            .addressedProject(callerThread.projectId)
+            .addressedProject(callerThread.projectId, callerThread.projectWorkspaceRoot)
             .pipe(Effect.mapError((cause) => new PullRequestListFailedError({ cause })));
     // A pull request named by host and repository builds its URL through the project that holds
     // it, which need not be the caller's.

@@ -839,6 +839,32 @@ describe("pull request guide tools", () => {
         });
       }),
   );
+
+  it.effect("resolves a named guide through the thread's pinned checkout", () =>
+    Effect.gen(function* () {
+      const workspaceRoot = "/workspace/previous";
+      const harness = yield* makeHarness({
+        thread: { ...makeThread([]), projectWorkspaceRoot: workspaceRoot },
+        checkoutProject: {
+          ...makeProject({
+            canonicalKey: "gitlab.test/t3tools/t3code",
+            locator: {
+              source: "git-remote",
+              remoteName: "origin",
+              remoteUrl: "https://gitlab.test/t3tools/t3code.git",
+            },
+            provider: SourceControlProviderKind.make("gitlab"),
+          }),
+          workspaceRoot,
+        },
+      });
+      const result = yield* harness.call("read_pull_request_guide", {
+        repository: "t3tools/t3code",
+        number: 7,
+      });
+      expect(result.url).toBe("https://gitlab.test/t3tools/t3code/-/merge_requests/7");
+    }),
+  );
 });
 
 describe("source control tools", () => {
