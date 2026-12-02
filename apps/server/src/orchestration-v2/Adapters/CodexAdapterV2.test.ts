@@ -3660,8 +3660,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       yield* turn("attempt-2");
       assert.equal(unsubscribeCount, 1);
       assert.lengthOf(resumeConfigs, 1);
-      assert.isUndefined(resumeConfigs[0]?.["agents.default_subagent_model"]);
-      assert.isUndefined(resumeConfigs[0]?.["agents.default_subagent_reasoning_effort"]);
+      // The override travels under `config`, not at the top level of the resume params.
+      const revertedConfig = (
+        Predicate.isObject(resumeConfigs[0]?.["config"]) ? resumeConfigs[0]?.["config"] : {}
+      ) as Record<string, unknown>;
+      assert.isUndefined(revertedConfig["agents.default_subagent_model"]);
+      assert.isUndefined(revertedConfig["agents.default_subagent_reasoning_effort"]);
+      assert.isUndefined(loadedConfig["agents.default_subagent_model"]);
 
       yield* applyNativeSubagentDefaults({
         mode: "override",
@@ -16192,6 +16197,11 @@ describe("Codex native subagent policy", () => {
     assert.equal(
       key({ mode: "override", options: [{ id: "reasoningEffort", value: "high" }] }),
       key({ mode: "override" }),
+    );
+    // A whitespace-only model is no override, matching `codexThreadRuntimeParams`.
+    assert.equal(
+      key({ mode: "override", model: "   ", options: [{ id: "reasoningEffort", value: "high" }] }),
+      inherit,
     );
   });
 });

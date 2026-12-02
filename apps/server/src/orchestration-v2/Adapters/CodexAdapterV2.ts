@@ -1779,7 +1779,7 @@ function codexStdioMcpServerNames(mcpServers: unknown): ReadonlyArray<string> {
  * `codexThreadRuntimeParams` actually sets take part, so no other field forces a reload.
  */
 export function codexNativeSubagentPolicyKey(policy: NativeSubagentPolicy | undefined): string {
-  const model = policy?.mode === "override" ? policy.model?.trim() : undefined;
+  const model = policy?.mode === "override" ? policy.model?.trim() || undefined : undefined;
   const reasoningEffort =
     model === undefined
       ? undefined
@@ -8452,6 +8452,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // Only a fresh load drops the removed server's override or replaces agents.*
               // config. Like withLoadedThread, resume with the thread's saved model and cwd.
               yield* unsubscribeNativeThread(threadId);
+              // If the resume below fails before `thread/closed`, no stale policy key may survive
+              // and make the next turn think the loaded config already matches.
+              appliedNativeSubagentPolicyKeys.delete(threadId);
               if (removedStdioMcpServers) pinnedStdioMcpServers.delete(threadId);
               yield* resumeNativeThread(
                 threadId,
