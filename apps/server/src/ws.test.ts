@@ -84,6 +84,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 import {
   Headers,
   HttpRouter,
@@ -218,6 +219,7 @@ import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
+import { RpcInstrumentation, rpcInstrumentationLayer } from "./observability/RpcInstrumentation.ts";
 
 import * as EventStore from "./orchestration-v2/EventStore.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
@@ -1254,23 +1256,35 @@ it.effect("project favicon RPC resolves shared roots by ID and retains legacy re
       Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({}),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
     );
-    const client = yield* RpcTest.makeClient(WsRpcGroup).pipe(
+    // Capture the instrumented RPC span so the failure's resource kind is observable.
+    const spans: Array<Tracer.NativeSpan> = [];
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        spans.push(span);
+        return span;
+      },
+    });
+    const client = yield* RpcTest.makeClient(WsRpcGroup.middleware(RpcInstrumentation)).pipe(
       Effect.provide(
-        layerWsRpc(
-          {
-            sessionId: AuthSessionId.make("favicon-test"),
-            subject: "favicon-test",
-            method: "browser-session-cookie",
-            scopes: [AuthFilesystemReadScope, AuthOrchestrationReadScope],
-          },
-          yield* ServerBrowser.ServerBrowser,
-          () => Effect.void,
-          { secretReferences: true },
-        ).pipe(
-          Layer.provide(services),
-          Layer.merge(
-            RpcAuthorization.layer([AuthFilesystemReadScope, AuthOrchestrationReadScope]),
+        Layer.merge(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("favicon-test"),
+              subject: "favicon-test",
+              method: "browser-session-cookie",
+              scopes: [AuthFilesystemReadScope, AuthOrchestrationReadScope],
+            },
+            yield* ServerBrowser.ServerBrowser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(
+            Layer.provide(services),
+            Layer.merge(
+              RpcAuthorization.layer([AuthFilesystemReadScope, AuthOrchestrationReadScope]),
+            ),
           ),
+          rpcInstrumentationLayer,
         ),
       ),
     );
@@ -1296,8 +1310,16 @@ it.effect("project favicon RPC resolves shared roots by ID and retains legacy re
     assert.equal(missing._tag, "AssetWorkspaceContextNotFoundError");
     const ambiguous = yield* client[WS_METHODS.assetsCreateUrl]({
       resource: { _tag: "project-favicon", cwd: root },
-    }).pipe(Effect.flip);
+    }).pipe(Effect.flip, Effect.withTracer(tracer));
     assert.equal(ambiguous._tag, "AssetWorkspaceContextResolutionError");
+    assert.include(ambiguous.message, "(project-favicon)");
+    assert.include(ambiguous.message, "Project store operation 'findActiveByWorkspaceRoot'");
+    const rpcSpan = spans.find(
+      (span) =>
+        span.name === `ws.rpc.${WS_METHODS.assetsCreateUrl}` &&
+        span.attributes.get("asset.resource_tag") !== undefined,
+    );
+    assert.equal(rpcSpan?.attributes.get("asset.resource_tag"), "project-favicon");
   }).pipe(
     Effect.scoped,
     Effect.provide(

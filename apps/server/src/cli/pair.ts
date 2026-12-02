@@ -16,7 +16,7 @@ import {
   DEFAULT_TAILSCALE_SERVE_PORT,
   ensureTailscaleServe,
   readTailscaleServeRootHolder,
-  readTailscaleStatus,
+  readFreshTailscaleStatus,
 } from "@t3tools/tailscale";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
@@ -397,7 +397,7 @@ const awaitEnvironmentDescriptor = Effect.fn(function* (baseUrl: string) {
 const resolveTailscalePairingBase = Effect.fn("pair.resolveTailscalePairingBase")(
   function* (input: { readonly target: DiscoveredPairTarget; readonly servePort: number }) {
     const notes: Array<string> = [];
-    const status = yield* readTailscaleStatus.pipe(
+    const status = yield* readFreshTailscaleStatus.pipe(
       Effect.mapError((cause) => new TailscaleUnavailableError({ cause })),
     );
     if (status.magicDnsName === null) {
@@ -435,10 +435,14 @@ const resolveTailscalePairingBase = Effect.fn("pair.resolveTailscalePairingBase"
     // The probe above fails whenever this host cannot reach its own MagicDNS name, so the Serve
     // config, not the probe, decides whether the port is free.
     const platform = yield* HostProcess.Platform;
-    const holder = yield* readTailscaleServeRootHolder(input.servePort, {
-      host: (localTarget.localHost ?? "127.0.0.1").replace(/^\[|\]$/gu, ""),
-      port: localTarget.localPort,
-    }).pipe(Effect.mapError((cause) => new TailscaleUnavailableError({ cause })));
+    const holder = yield* readTailscaleServeRootHolder(
+      input.servePort,
+      {
+        host: (localTarget.localHost ?? "127.0.0.1").replace(/^\[|\]$/gu, ""),
+        port: localTarget.localPort,
+      },
+      { bypassMissingExecutableCache: true },
+    ).pipe(Effect.mapError((cause) => new TailscaleUnavailableError({ cause })));
     if (holder === "other") {
       return yield* new ServePortOccupiedError({ servePort: input.servePort });
     }

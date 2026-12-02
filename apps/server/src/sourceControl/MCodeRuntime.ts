@@ -8,6 +8,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import { makeSkillInstallerNode } from "../skills/skillInstallerNode.ts";
+import * as ProcessRunner from "../processRunner.ts";
 
 // Keep refresh inside the installed CLI runtime so its SDK and encrypted token store stay aligned.
 const oidcRefreshBootstrap = `
@@ -98,4 +99,65 @@ export const makeResolveMCodeCommand = Effect.gen(function* () {
         ),
       ),
   );
+});
+
+export const makeRecoverMcmAuthentication = Effect.gen(function* () {
+  const runner = yield* ProcessRunner.ProcessRunner;
+  const resolveCommand = yield* makeResolveMCodeCommand;
+  const environment = yield* HostProcess.Environment;
+  return Effect.fn("MCodeRuntime.recoverMcmAuthentication")(function* (
+    input: ProcessRunner.ProcessRunInput & { readonly operation: string; readonly cwd: string },
+    result: ProcessRunner.ProcessRunOutput,
+  ) {
+    const readable =
+      (input.args[0] === "user" && input.args[1] === "my") ||
+      (input.args[0] === "plan" && input.args[1] === "detail") ||
+      (input.args[0] === "event" && ["get", "list"].includes(input.args[1] ?? ""));
+    if (
+      input.command !== "mcm" ||
+      !readable ||
+      result.code === 0 ||
+      result.code === null ||
+      result.code === 42 ||
+      result.timedOut ||
+      result.stdoutTruncated ||
+      result.stderrTruncated ||
+      !/认证失败|无法获取 SSO|not authenticated|unauthori[sz]ed|auth[^\r\n]*(?:expired|failed)|token[^\r\n]*(?:expired|invalid)|\b40[13]\b/iu.test(
+        `${result.stderr}\n${result.stdout}`,
+      )
+    )
+      return result;
+
+    const run = Effect.fn("MCodeRuntime.recoverMcmAuthentication.run")(function* (
+      args: ReadonlyArray<string>,
+    ) {
+      const invocation = yield* resolveCommand({
+        operation: input.operation,
+        command: input.command,
+        cwd: input.cwd,
+        args,
+        // MCM uses SSH_CONNECTION to disable browser fallback after its silent MOA attempt.
+        env: {
+          ...input.env,
+          SSH_CONNECTION:
+            input.env?.SSH_CONNECTION || environment.SSH_CONNECTION || "t3code-noninteractive",
+        },
+      });
+      return yield* runner.run({ ...input, ...invocation });
+    });
+    const refreshed = yield* run(["refresh"]);
+    if (
+      refreshed.code === 42 ||
+      refreshed.timedOut ||
+      refreshed.stdoutTruncated ||
+      refreshed.stderrTruncated
+    )
+      return refreshed;
+    if (refreshed.code !== 0) {
+      const login = yield* run(["login"]);
+      if (login.code !== 0 || login.timedOut || login.stdoutTruncated || login.stderrTruncated)
+        return login;
+    }
+    return yield* run(input.args);
+  });
 });

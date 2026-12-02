@@ -268,6 +268,7 @@ export const make = Effect.gen(function* () {
       hostPressure: true,
       environmentThemes: true,
       usageLimitSources: true,
+      httpQuotaAccountBindings: true,
       providerWorkspaceSnapshotsOnDemand: true,
       modelCatalogRefresh: true,
       usagePriceOverrides: true,

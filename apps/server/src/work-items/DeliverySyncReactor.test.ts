@@ -89,6 +89,8 @@ function setup(
   };
   let closed = 0;
   let reads = 0;
+  let mcmReads = 0;
+  let mcmFailure: Mcm.McmReleaseError["reason"] | undefined;
   let failWrite = false;
   let enabled = true;
   let detail: RequirementIssueDetail = {
@@ -158,12 +160,21 @@ function setup(
                 }),
         }),
         Layer.mock(Mcm.McmReleaseService)({
-          read: () =>
-            Effect.succeed(
-              (item.delivery?.scope.changedServices ?? [])
-                .slice(0, published)
-                .map((service) => ({ ...service, planId: "123", completed: true })),
-            ),
+          read: () => {
+            mcmReads++;
+            return mcmFailure === undefined
+              ? Effect.succeed(
+                  (item.delivery?.scope.changedServices ?? [])
+                    .slice(0, published)
+                    .map((service) => ({ ...service, planId: "123", completed: true })),
+                )
+              : Effect.fail(
+                  new Mcm.McmReleaseError({
+                    reason: mcmFailure,
+                    cause: new Error("MCM plan unavailable"),
+                  }),
+                );
+          },
         }),
         Layer.mock(WorkItems.WorkItemService)({
           get: () => Effect.succeed(item),
@@ -197,6 +208,13 @@ function setup(
     detail: () => detail,
     closed: () => closed,
     reads: () => reads,
+    mcmReads: () => mcmReads,
+    failMcm: (reason: Mcm.McmReleaseError["reason"]) => {
+      mcmFailure = reason;
+    },
+    recoverMcm: () => {
+      mcmFailure = undefined;
+    },
     edit: () =>
       Effect.gen(function* () {
         item = { ...item, title: "Changed title", version: item.version + 1 };
@@ -538,6 +556,119 @@ it.effect(
       yield* sync.refresh(item.id);
       expect(test.closed()).toBe(1);
       expect(test.item().delivery?.syncedRevision).toBe(1);
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect(
+  "stops polling a locally invalid MCM plan until the item version changes or refresh is requested",
+  () => {
+    const reason = "invalid-plan" as const;
+    const test = setup("meituan", 2);
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const item = test.item();
+      const json = yield* encodeItemJson(item);
+      yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      test.failMcm(reason);
+
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(1);
+      expect(test.item().delivery?.syncError).toBeTruthy();
+
+      // The same item version cannot fix a permanently invalid plan, so stop polling it.
+      yield* TestClock.adjust("1 hour");
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(1);
+
+      // Editing the item bumps its version, which makes the parked backoff stale.
+      yield* test.edit();
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(2);
+
+      // Explicit refresh clears the parked backoff; a repaired plan converges again.
+      test.recoverMcm();
+      test.publish(2);
+      yield* sync.refresh(test.item().id);
+      expect(test.mcmReads()).toBe(3);
+      expect(test.closed()).toBe(1);
+      expect(test.item().delivery?.syncError).toBeNull();
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect(
+  "retries a remote MCM not-found on the bounded backoff instead of parking the version",
+  () => {
+    const test = setup("meituan", 2);
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const item = test.item();
+      const json = yield* encodeItemJson(item);
+      yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      test.failMcm("not-found");
+
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(1);
+      expect(test.item().delivery?.syncError).toBeTruthy();
+
+      // A remote "not found" may be a transient lookup or a missing dependency, so the same item
+      // version probes again once the one-minute backoff elapses instead of parking forever.
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(1);
+      yield* TestClock.adjust("60 seconds");
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(2);
+
+      // Recovery needs no edit or refresh.
+      test.recoverMcm();
+      test.publish(2);
+      yield* TestClock.adjust("2 minutes");
+      yield* sync.drain();
+      expect(test.mcmReads()).toBeGreaterThanOrEqual(3);
+      expect(test.closed()).toBe(1);
+      expect(test.item().delivery?.syncError).toBeNull();
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect(
+  "retries a disabled MCM integration after the normal backoff instead of parking that version",
+  () => {
+    const test = setup("meituan", 2);
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const item = test.item();
+      const json = yield* encodeItemJson(item);
+      yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      test.failMcm("disabled");
+
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(1);
+      expect(test.item().delivery?.syncError).toBeTruthy();
+
+      // Disabling the integration is a setting the user can turn back on; the same item
+      // version keeps retrying on the normal schedule instead of being parked at infinity.
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(1);
+
+      // After the first one-minute backoff window it probes again (and doubles the backoff).
+      yield* TestClock.adjust("60 seconds");
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(2);
+
+      // Re-enabling the integration resumes synchronisation without an edit or manual refresh.
+      // The background drain may probe alongside ours, so only require that it retried.
+      test.recoverMcm();
+      test.publish(2);
+      yield* TestClock.adjust("2 minutes");
+      yield* sync.drain();
+      expect(test.mcmReads()).toBeGreaterThanOrEqual(3);
+      expect(test.closed()).toBe(1);
+      expect(test.item().delivery?.syncError).toBeNull();
     }).pipe(Effect.provide(test.layer), Effect.scoped);
   },
 );

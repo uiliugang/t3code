@@ -20,7 +20,7 @@ export class WorkspaceAccess extends Context.Service<
         readonly repositoryTarget?: ThreadRepositoryTarget | undefined;
       },
       operation: Effect.Effect<A, E, R>,
-      write?: boolean,
+      write?: boolean | "agent",
     ) => Effect.Effect<A, E | GitCommandError, R>;
     readonly validate: (
       input: {
@@ -41,8 +41,14 @@ export const layer = Layer.effect(
     const resolver = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const validate: WorkspaceAccess["Service"]["validate"] = Effect.fn("WorkspaceAccess.validate")(
-      function* (input, write = true) {
+    const validate: (
+      input: Parameters<WorkspaceAccess["Service"]["validate"]>[0],
+      write?: boolean | "agent",
+    ) => Effect.Effect<void, GitCommandError> = Effect.fn("WorkspaceAccess.validate")(
+      function* (
+        input: Parameters<WorkspaceAccess["Service"]["validate"]>[0],
+        write: boolean | "agent" = true,
+      ) {
         const reject = (detail: string) =>
           new GitCommandError({
             operation: "WorkspaceAccess.validate",
@@ -59,6 +65,8 @@ export const layer = Layer.effect(
           return yield* reject("The repository action belongs to a different task.");
         if (target === undefined) {
           if (!write) return;
+          if (write === "agent")
+            return yield* reject("Select a repository from the task workspace.");
           const shell = yield* threads.getShellSnapshot();
           const cwd = yield* fs.realPath(input.cwd);
           const containingResources = [...shell.threads, ...shell.archivedThreads]
@@ -84,7 +92,10 @@ export const layer = Layer.effect(
           }
           return;
         }
-        const projection = yield* threads.getThreadRecords(target.threadId, ["runs"]);
+        const projection = yield* threads.getThreadRecords(
+          target.threadId,
+          write === true ? ["runs"] : [],
+        );
         const workspace = projection.thread.workspace;
         const resource = workspace?.resources.find((entry) => entry.id === target.resourceId);
         if (
@@ -99,12 +110,17 @@ export const layer = Layer.effect(
           );
         if (
           write &&
-          (workspace.bindings.some(
+          workspace.bindings.some(
             (binding) => binding.resourceId === resource.id && binding.accessIntent !== "write",
-          ) ||
-            projection.runs.some((run) =>
-              ["preparing", "starting", "running", "waiting"].includes(run.status),
-            ))
+          )
+        )
+          return yield* reject("The selected workspace repository is read-only.");
+        // Client writes wait for a turn to stop. The turn's own MCP write runs during that turn.
+        if (
+          write === true &&
+          projection.runs.some((run) =>
+            ["preparing", "starting", "running", "waiting"].includes(run.status),
+          )
         )
           return yield* reject("Wait for this task to stop before changing its repository.");
         if (write && Option.isSome(recovery))

@@ -393,6 +393,7 @@ const cleanupFixture = (
       commonDir: string | null;
       branch: string | null;
     }> = [];
+    let workspaceReferenceQueries = 0;
     // The real query only returns references owned by unarchived, undeleted threads.
     let workspaceReferencesOwnedByActiveThreads = true;
     let projectRoots = [repo];
@@ -606,9 +607,8 @@ const cleanupFixture = (
               strings.join("").includes("retained_checkpoint_threads")
                 ? []
                 : strings.join("").includes('AS "workspacePath"')
-                  ? workspaceReferencesOwnedByActiveThreads
-                    ? workspaceReferences
-                    : []
+                  ? ((workspaceReferenceQueries += 1),
+                    workspaceReferencesOwnedByActiveThreads ? workspaceReferences : [])
                   : openSessionCwd !== null &&
                       strings.join("").includes("projection_provider_sessions")
                     ? [
@@ -764,6 +764,7 @@ const cleanupFixture = (
       setWorkspaceReferences: (references: typeof workspaceReferences) => {
         workspaceReferences = references;
       },
+      workspaceReferenceQueries: () => workspaceReferenceQueries,
       setWorkspaceReferencesOwnedByActiveThreads: (owned: boolean) => {
         workspaceReferencesOwnedByActiveThreads = owned;
       },
@@ -1010,6 +1011,55 @@ it.live.each([
     ].includes(scenario);
     expect(fixture.workspaceRemovals()).toBe(expected ? 1 : 0);
     if (expected) expect(report.entries.some((entry) => entry.outcome === "removed")).toBe(true);
+  }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+);
+
+it.effect("keeps a workspace checkout that lost its worktree metadata", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW_MS);
+    const fixture = yield* cleanupFixture({ ...disabledCleanup, worktreeUnchanged: true });
+    const second = `${fixture.config.worktreesDir}/second`;
+    yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
+    // A checkout that git still resolves to the parent repository, but which is not a
+    // linked worktree of its own, used to turn `git status` into a `not_a_repository` failure.
+    const nested = `${fixture.worktree}/nested`;
+    yield* fixture.fs.makeDirectory(nested);
+    const base = workspaceFixture();
+    const workspace = {
+      ...base,
+      projectId: ProjectId.make("project-1"),
+      resources: base.resources.map((resource, index) => ({
+        ...resource,
+        checkoutRoot: index === 0 ? nested : second,
+      })),
+      bindings: base.bindings.map((binding, index) => ({
+        ...binding,
+        sourcePathAtBind: fixture.repo,
+        executionPath: index === 0 ? nested : second,
+        launchBranch: index === 0 ? "feature" : "second",
+      })),
+    };
+    fixture.setThreads([
+      shell({
+        branch: "feature",
+        worktreePath: nested,
+        workspace,
+        status: "completed",
+        settledAt: at(-2 * DAY_MS),
+      }),
+    ]);
+    const report = yield* fixture.service.runNow;
+    expect(fixture.workspaceRemovals()).toBe(0);
+    expect(report.counts.failed).toBe(0);
+    expect(report.entries).toContainEqual(
+      expect.objectContaining({
+        kind: "worktree",
+        path: nested,
+        outcome: "kept",
+        reason: "Worktree metadata is missing; files were retained",
+      }),
+    );
+    expect(yield* fixture.fs.exists(nested)).toBe(true);
   }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
 );
 
@@ -1615,6 +1665,67 @@ describe("post-merge local base synchronization", () => {
 });
 
 describe("merged local branch cleanup", () => {
+  it.live.each(["active", "archived", "deleted", "unrelated", "missing"] as const)(
+    "protects only active workspace references in SQLite (%s)",
+    (owner) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const fixture = yield* cleanupFixture(undefined, {}, sql);
+          fixture.disable();
+          fixture.setSettings({ autoDeleteMergedBranches: true });
+          fixture.setThreads([]);
+          yield* fixture.command(fixture.repo, ["worktree", "remove", fixture.worktree]);
+          const timestamp = DateTime.formatIso(at(0));
+          for (const id of ["owner", "without-workspace"]) {
+            yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+              thread_id: id,
+              project_id: "project-1",
+              title: id,
+              default_provider: "codex",
+              runtime_mode: "full-access",
+              interaction_mode: "default",
+              created_at: timestamp,
+              updated_at: timestamp,
+              archived_at: owner === "archived" ? timestamp : null,
+              deleted_at: owner === "deleted" ? timestamp : null,
+              payload_json: JSON.stringify(
+                id === "without-workspace" || owner === "missing"
+                  ? {}
+                  : { workspace: { id: owner === "unrelated" ? "other" : "workspace" } },
+              ),
+            })}`;
+          }
+          const payload = JSON.stringify({
+            id: "workspace",
+            resources: [
+              {
+                id: "repository",
+                checkoutRoot: `${fixture.repo}/old-checkout`,
+                identity: { commonDir: `${fixture.repo}/.git` },
+              },
+            ],
+            bindings: [{ resourceId: "repository", launchBranch: "feature" }],
+          });
+          yield* sql`INSERT INTO orchestration_v2_projection_workspace_revisions VALUES ('revision', ${payload})`;
+          const report = yield* fixture.service.runNow;
+          expect(report.counts.failed).toBe(0);
+          const branch = (yield* fixture.command(fixture.repo, ["branch", "--list", "feature"]))
+            .stdout;
+          if (owner === "active") {
+            expect(branch).toContain("feature");
+            expect(report.entries).toContainEqual(
+              expect.objectContaining({
+                kind: "branch",
+                outcome: "kept",
+                reason: "Branch is retained by a multi-repository workspace",
+              }),
+            );
+          } else expect(branch).toBe("");
+        }).pipe(Effect.provide(Sqlite.layerMemory)),
+      ),
+  );
+
   it.effect("skips remote inspection when there are no candidate branches", () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -1636,6 +1747,32 @@ describe("merged local branch cleanup", () => {
         expect(fixture.fetchCalls()).toBe(0);
         yield* fixture.command(fixture.repo, ["branch", "new-candidate"]);
         expect((yield* fixture.service.runNow).counts.failed).toBe(1);
+      }),
+    ),
+  );
+
+  it.effect("reads workspace references once for many protected merged branches", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        fixture.disable();
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        fixture.setThreads([]);
+        for (const name of ["one", "two", "three"]) {
+          const worktree = `${fixture.config.worktreesDir}/${name}`;
+          yield* fixture.command(fixture.repo, ["worktree", "add", "-b", name, worktree]);
+          yield* fixture.fs.writeFileString(`${worktree}/local.txt`, "local work\n");
+          yield* fixture.command(fixture.repo, ["merge", "--no-ff", name, "-m", `merge ${name}`]);
+        }
+
+        const report = yield* fixture.service.runNow;
+        expect(report.counts.failed).toBe(0);
+        expect(fixture.workspaceReferenceQueries()).toBe(1);
+        for (const name of ["one", "two", "three"])
+          expect(
+            (yield* fixture.command(fixture.repo, ["branch", "--list", name])).stdout,
+          ).toContain(name);
       }),
     ),
   );
@@ -3235,6 +3372,74 @@ describe("deleted thread worktrees", () => {
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
+  it.effect.each(["borrowed", "missing"] as const)(
+    "skips a deleted workspace group it cannot remove: %s",
+    (scenario) => {
+      // A failed `WorkspaceCleanup.remove` would report the same kept outcome, so install the
+      // tracer before constructing the worker to observe spans inside the sweep fiber itself.
+      const spans: Tracer.NativeSpan[] = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeAfterDays: null,
+          worktreeOnDelete: true,
+        });
+        const second = `${fixture.config.worktreesDir}/second`;
+        yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
+        const gone = `${fixture.config.worktreesDir}/gone-0`;
+        const base = workspaceFixture();
+        const workspace = {
+          ...base,
+          projectId: ProjectId.make("project-1"),
+          resources: base.resources.map((resource, index) => ({
+            ...resource,
+            ownership:
+              scenario === "borrowed" && index === 0 ? ("borrowed" as const) : ("managed" as const),
+            checkoutRoot: scenario === "missing" ? gone : index === 0 ? fixture.worktree : second,
+          })),
+          bindings: base.bindings.map((binding, index) => ({
+            ...binding,
+            sourcePathAtBind: fixture.repo,
+            executionPath: index === 0 ? fixture.worktree : second,
+            launchBranch: index === 0 ? "feature" : "second",
+          })),
+        };
+        const owner = shell({
+          branch: "feature",
+          worktreePath: scenario === "missing" ? gone : fixture.worktree,
+          workspace,
+          deletedAt: at(-DAY_MS),
+        });
+        fixture.setDeletedThreads([owner]);
+        fixture.setThreads([]);
+        const report = yield* fixture.service.runNow;
+        expect(spans.some((span) => span.name === "StorageCleanup.sweep")).toBe(true);
+        expect(spans.filter((span) => span.name === "WorkspaceCleanup.remove")).toHaveLength(0);
+        expect(report.counts.failed).toBe(0);
+        if (scenario === "borrowed") {
+          expect(report.entries).toContainEqual(
+            expect.objectContaining({
+              threadId: owner.id,
+              outcome: "kept",
+              reason: "Borrowed repositories cannot be removed.",
+            }),
+          );
+          expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+        } else {
+          expect(report.entries.some((entry) => entry.threadId === owner.id)).toBe(false);
+        }
+      }).pipe(Effect.withTracer(tracer), Effect.provide(cleanupTestLayer));
+    },
+  );
+
   it.effect("leaves a deleted owner's subagent on the owner's saved branch", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
@@ -3645,6 +3850,207 @@ describe("deleted thread worktrees", () => {
         reason: "Settled moments ago",
       });
       expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+});
+
+describe("automatic sweep cooldown", () => {
+  const SLOW_SWEEP_MS = 5_000;
+  const deletedEvent = (id: string): OrchestrationV2DomainEvent =>
+    ({
+      id: EventId.make(`event:${id}`),
+      type: "thread.deleted",
+      threadId: ThreadId.make(`thread-${id}`),
+      occurredAt: at(0),
+      payload: shell({ id: ThreadId.make(`thread-${id}`) }),
+    }) as unknown as OrchestrationV2DomainEvent;
+
+  it.effect("delays the next automatic sweep after a slow one and coalesces triggers", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture();
+      fixture.setThreads([]);
+      const sendFirst = yield* Deferred.make<void>();
+      const sendRest = yield* Deferred.make<void>();
+      const firstDelivered = yield* Deferred.make<void>();
+      const restDelivered = yield* Deferred.make<void>();
+      yield* fixture.activate(
+        Stream.fromEffect(Deferred.await(sendFirst)).pipe(
+          Stream.flatMap(() => Stream.make(deletedEvent("first"))),
+          Stream.concat(
+            Stream.fromEffect(Deferred.succeed(firstDelivered, undefined)).pipe(Stream.drain),
+          ),
+          Stream.concat(
+            Stream.fromEffect(Deferred.await(sendRest)).pipe(
+              Stream.flatMap(() => Stream.make(deletedEvent("second"), deletedEvent("third"))),
+            ),
+          ),
+          Stream.concat(
+            Stream.fromEffect(Deferred.succeed(restDelivered, undefined)).pipe(Stream.drain),
+          ),
+        ),
+      );
+      // Let the startup sweep finish before any sweep is slowed.
+      yield* fixture.service.reports.pipe(
+        Stream.filter((report) => report !== null),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(1);
+
+      // The next automatic sweep takes five seconds, so it arms a five second cooldown.
+      let slowed = false;
+      fixture.setOnSnapshotRead(
+        Effect.suspend(() => {
+          if (slowed) return Effect.void;
+          slowed = true;
+          return TestClock.setTime(NOW_MS + SLOW_SWEEP_MS);
+        }),
+      );
+      yield* Deferred.succeed(sendFirst, undefined);
+      yield* Deferred.await(firstDelivered);
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(2);
+
+      // Two triggers during the cooldown coalesce into one sweep that waits it out.
+      yield* Deferred.succeed(sendRest, undefined);
+      yield* Deferred.await(restDelivered);
+      yield* Effect.yieldNow;
+      expect(fixture.snapshotReads()).toBe(2);
+      yield* TestClock.setTime(NOW_MS + SLOW_SWEEP_MS * 2 - 1);
+      yield* Effect.yieldNow;
+      expect(fixture.snapshotReads()).toBe(2);
+      yield* TestClock.setTime(NOW_MS + SLOW_SWEEP_MS * 2);
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(3);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("keeps the automatic cooldown after the wall clock steps backwards", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture();
+      fixture.setThreads([]);
+      let slowed = false;
+      fixture.setOnSnapshotRead(
+        Effect.suspend(() => {
+          if (slowed) return Effect.void;
+          slowed = true;
+          return TestClock.setTime(NOW_MS + SLOW_SWEEP_MS);
+        }),
+      );
+      const send = yield* Deferred.make<void>();
+      const delivered = yield* Deferred.make<void>();
+      yield* fixture.activate(
+        Stream.fromEffect(Deferred.await(send)).pipe(
+          Stream.flatMap(() => Stream.make(deletedEvent("rollback"))),
+          Stream.concat(
+            Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+          ),
+        ),
+      );
+      // The startup automatic sweep is slow and arms a five-second monotonic cooldown.
+      yield* fixture.service.reports.pipe(
+        Stream.filter((report) => report !== null),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(1);
+
+      // The wall clock steps an hour backwards after the deadline was set. The delay a later
+      // trigger computes must still come from the monotonic deadline, not an hour of wall time.
+      yield* TestClock.setTime(NOW_MS - 60 * 60_000);
+      yield* Deferred.succeed(send, undefined);
+      yield* Deferred.await(delivered);
+      yield* Effect.yieldNow;
+      expect(fixture.snapshotReads()).toBe(1);
+
+      // Five seconds of monotonic time (and wall time here) release the queued sweep.
+      yield* TestClock.setTime(NOW_MS - 60 * 60_000 + SLOW_SWEEP_MS);
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(2);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("runs a manual sweep immediately during the cooldown", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture();
+      fixture.setThreads([]);
+      let slowed = false;
+      fixture.setOnSnapshotRead(
+        Effect.suspend(() => {
+          if (slowed) return Effect.void;
+          slowed = true;
+          return TestClock.setTime(NOW_MS + SLOW_SWEEP_MS);
+        }),
+      );
+      yield* fixture.activate(Stream.empty);
+      // The startup automatic sweep is slow and arms the cooldown.
+      yield* fixture.service.reports.pipe(
+        Stream.filter((report) => report !== null),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(1);
+      // Manual sweeps ignore the cooldown and run at the current virtual time.
+      const report = yield* fixture.service.runNow;
+      expect(report.trigger).toBe("manual");
+      expect(fixture.snapshotReads()).toBe(2);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("keeps the worker free for a manual sweep while an automatic one waits", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture();
+      fixture.setThreads([]);
+      let slowed = false;
+      fixture.setOnSnapshotRead(
+        Effect.suspend(() => {
+          if (slowed) return Effect.void;
+          slowed = true;
+          return TestClock.setTime(NOW_MS + SLOW_SWEEP_MS);
+        }),
+      );
+      const send = yield* Deferred.make<void>();
+      const delivered = yield* Deferred.make<void>();
+      yield* fixture.activate(
+        Stream.fromEffect(Deferred.await(send)).pipe(
+          Stream.flatMap(() => Stream.make(deletedEvent("cooldown"))),
+          Stream.concat(
+            Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+          ),
+        ),
+      );
+      // The startup automatic sweep is slow and arms the cooldown.
+      yield* fixture.service.reports.pipe(
+        Stream.filter((report) => report !== null),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(1);
+
+      // A deletion during the cooldown only schedules the next automatic sweep.
+      yield* Deferred.succeed(send, undefined);
+      yield* Deferred.await(delivered);
+      yield* Effect.yieldNow;
+      expect(fixture.snapshotReads()).toBe(1);
+
+      // The manual sweep runs now instead of queueing behind the parked automatic one.
+      const report = yield* fixture.service.runNow;
+      expect(report.trigger).toBe("manual");
+      expect(fixture.snapshotReads()).toBe(2);
+
+      // The automatic sweep still runs once the cooldown ends.
+      yield* TestClock.setTime(NOW_MS + SLOW_SWEEP_MS * 2);
+      yield* Effect.yieldNow;
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(3);
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 });

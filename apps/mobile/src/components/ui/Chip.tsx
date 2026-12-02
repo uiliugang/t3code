@@ -23,11 +23,15 @@ export function Chip(props: {
   readonly onPress?: () => void;
   readonly accessibilityLabel?: string;
   readonly disabled?: boolean;
+  /** Shrinks below its content, so a header can fit it beside another chip. */
+  readonly flexible?: boolean;
 }) {
   const small = props.size === "small";
   const layout = cn(
     "flex-row items-center gap-1.5 rounded-2xl px-3",
     small ? "py-1" : "min-h-8 py-1.5",
+    // 36pt plus the hit slop is a 48pt touch target.
+    props.flexible && "min-h-9 min-w-0 max-w-full px-2",
   );
   const iconColor = props.selected ? "accent-primary-foreground" : "accent-icon-muted";
   const content = (
@@ -79,6 +83,7 @@ export function Chip(props: {
       accessibilityState={{ selected: props.selected, disabled: Boolean(props.disabled) }}
       disabled={props.disabled}
       onPress={props.onPress}
+      style={props.flexible ? { flexShrink: 1, minWidth: 0 } : undefined}
       hitSlop={6}
       className={props.disabled ? "opacity-45" : "active:opacity-70"}
     >

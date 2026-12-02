@@ -3595,18 +3595,17 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => undefined),
     );
     const key = createdPullRequestKey({ pr: result }, project?.repositoryIdentity);
+    const ref = { projectId: input.projectId, [PullRequestService.checkoutRoot]: input.cwd };
     const labelsAdded =
       key !== null &&
-      (yield* pullRequests
-        .setLabels({ projectId: input.projectId, ...key, labels: input.labels, applied: true })
-        .pipe(
-          Effect.as(true),
-          Effect.catch((cause) =>
-            Effect.logWarning("GitManager.createPullRequest labels failed", {
-              errorTag: cause._tag,
-            }).pipe(Effect.as(false)),
-          ),
-        ));
+      (yield* pullRequests.setLabels({ ...ref, ...key, labels: input.labels, applied: true }).pipe(
+        Effect.as(true),
+        Effect.catch((cause) =>
+          Effect.logWarning("GitManager.createPullRequest labels failed", {
+            errorTag: cause._tag,
+          }).pipe(Effect.as(false)),
+        ),
+      ));
     return { ...result, labelsAdded };
   });
 
@@ -3622,7 +3621,11 @@ export const make = Effect.gen(function* () {
       );
       const key = createdPullRequestKey({ pr: result }, project?.repositoryIdentity);
       if (key === null) return false;
-      const ref = { projectId: input.projectId, ...key };
+      const ref = {
+        projectId: input.projectId,
+        ...key,
+        [PullRequestService.checkoutRoot]: input.cwd,
+      };
       const isDraft =
         result.status === "opened_existing" &&
         (yield* pullRequests.summary({ ...ref, allowStale: false })).isDraft;

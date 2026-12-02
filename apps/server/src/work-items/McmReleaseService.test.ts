@@ -9,6 +9,48 @@ import { ProcessRunner } from "../processRunner.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { layer, McmReleaseError, McmReleaseService, readMcmCoverage } from "./McmReleaseService.ts";
 
+it.effect("refreshes expired MCM authentication before verifying release coverage", () =>
+  Effect.gen(function* () {
+    const calls: ReadonlyArray<string>[] = [];
+    const testLayer = layer.pipe(
+      Layer.provide([
+        NodeServices.layer,
+        Layer.succeed(HostProcess.Environment, { PATH: "" }),
+        Layer.mock(ServerSettingsService)({
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            meituanIntegrationEnabled: true,
+            meituanRequirementsEnabled: true,
+          }),
+        }),
+        Layer.succeed(ProcessRunner, {
+          run: ({ args }) =>
+            Effect.sync(() => {
+              calls.push(args);
+              return {
+                code: ExitCode(calls.length === 1 ? 1 : 0),
+                stdout: calls.length === 3 ? JSON.stringify({ id: 123, status: 8, steps: [] }) : "",
+                stderr: calls.length === 1 ? "认证失败 (401)" : "",
+                timedOut: false,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              };
+            }),
+        }),
+      ]),
+    );
+    const service = yield* McmReleaseService.pipe(Effect.provide(testLayer));
+    expect(yield* service.read("123", [])).toEqual([]);
+    expect(calls).toEqual([
+      ["plan", "detail", "123", "--format", "json"],
+      ["refresh"],
+      ["plan", "detail", "123", "--format", "json"],
+    ]);
+  }).pipe(Effect.scoped),
+);
+
 it.effect.each([
   {
     stderr: "\u001b[32mLoading...\u001b[0m\r\nauth expired token=private-value",

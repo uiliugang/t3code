@@ -764,14 +764,17 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           DateTime.subtractDuration(yield* DateTime.now, SETTLED_EFFECT_RETENTION),
         );
         // Live continuations retain their preceding intent's cumulative crash budget.
-        // Separate batch statements release the write lock between batches.
-        const deleteBatch = sql<{ readonly effect_id: string }>`
-          DELETE FROM orchestration_v2_effect_outbox
-          WHERE rowid IN (
-            SELECT rowid
+        // Discover expired rows on the reader (hitting the partial prune index), then delete only
+        // by primary key on the writer, releasing the write lock between batches instead of
+        // walking every settled row there.
+        let pruned = 0;
+        for (;;) {
+          const rows = yield* sql<{ readonly effect_id: string }>`
+            SELECT effect_id
             FROM orchestration_v2_effect_outbox
+              INDEXED BY orchestration_v2_effect_outbox_prune_idx
             WHERE status IN ('succeeded', 'cancelled')
-              AND completed_at < ${cutoff}
+              AND COALESCE(completed_at, updated_at) <= ${cutoff}
               AND NOT (
                 effect_type = 'provider-runtime.continue'
                 AND EXISTS (
@@ -783,14 +786,17 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 )
               )
             LIMIT ${PRUNE_BATCH_SIZE}
-          )
-          RETURNING effect_id
-        `;
-        let pruned = 0;
-        while (true) {
-          const deleted = (yield* deleteBatch).length;
-          pruned += deleted;
-          if (deleted < PRUNE_BATCH_SIZE) return pruned;
+          `.pipe(NodeSqliteClient.readOnly);
+          if (rows.length === 0) return pruned;
+          yield* Effect.yieldNow;
+          const deleted = yield* sql<{ readonly effect_id: string }>`
+            DELETE FROM orchestration_v2_effect_outbox
+            WHERE effect_id IN ${sql.in(rows.map((row) => row.effect_id))}
+              AND status IN ('succeeded', 'cancelled')
+            RETURNING effect_id
+          `;
+          pruned += deleted.length;
+          if (rows.length < PRUNE_BATCH_SIZE) return pruned;
           yield* Effect.yieldNow;
         }
       }).pipe(

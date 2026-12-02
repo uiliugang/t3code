@@ -1006,6 +1006,10 @@ export const UsageLimitSourceConfig = Schema.Struct({
   monthlyBudgetUsd: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
   /** Optional provider instance ID to bind a synthesized `openaiCosts` account to. */
   providerInstanceId: Schema.optional(ProviderInstanceId),
+  /** HTTP account overrides; null explicitly leaves an account unbound. */
+  accountBindings: Schema.optional(
+    Schema.Record(TrimmedNonEmptyString, Schema.NullOr(ProviderInstanceId)),
+  ),
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
 });
 export type UsageLimitSourceConfig = typeof UsageLimitSourceConfig.Type;

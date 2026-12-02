@@ -1,4 +1,6 @@
 import { SourceControlProviderKind, isMeituanServiceEnabled } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { routineSpan } from "@t3tools/shared/observability";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -18,6 +20,7 @@ import * as BuiltInDrivers from "./builtInDrivers.ts";
 import { selectRequirementRemote, sourceControlDefinitions } from "./sourceControlDefinitions.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import {
+  cliSearchPathKey,
   probeSourceControlProvider,
   refineUnknownRemoteProvider,
   type SourceControlProviderDiscoverySpec,
@@ -172,17 +175,19 @@ function selectProviderContext(
   );
 }
 
-// Failed probes are not cached, so cwd is irrelevant; equality ignores lookup, unlike Data.Class.
+// Cache equivalent probes across checkouts only when their CLI search paths are equivalent.
 class UnknownRemoteLookup {
   readonly key: string;
   readonly lookup: Effect.Effect<UnknownRemoteVerdict>;
 
   constructor(
     context: SourceControlProvider.SourceControlProviderContext,
+    cliPath: string,
     lookup: Effect.Effect<UnknownRemoteVerdict>,
   ) {
     this.lookup = lookup;
     this.key = [
+      cliPath,
       context.provider.name,
       context.provider.baseUrl,
       context.remoteUrl.trim().replace(/(?<!\/\/[^/]*)[^/:]+\/[^/:]+\/?$/u, ""),
@@ -284,7 +289,7 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
     >(registrations.map((registration) => [registration.kind, registration.provider]));
     const discoverySpecs = registrations.map((registration) => registration.discovery);
 
-    const get = Effect.fn("SourceControlProviderRegistry.get")(
+    const get = Effect.fn("SourceControlProviderRegistry.get", { attributes: routineSpan })(
       function* (kind: SourceControlProviderKind) {
         const provider = providers.get(kind) ?? unsupportedProvider(kind);
         if (kind !== "meituan") return provider;
@@ -340,13 +345,17 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
     > =>
       context === null || context.provider.kind !== "unknown"
         ? Effect.succeed(context)
-        : Cache.get(
-            unknownRemoteCache,
-            new UnknownRemoteLookup(
-              context,
-              refineUnknownRemoteProvider({ specs: discoverySpecs, process, cwd, context }),
+        : HostProcess.Environment.pipe(
+            Effect.flatMap((environment) =>
+              Cache.get(
+                unknownRemoteCache,
+                new UnknownRemoteLookup(
+                  context,
+                  cliSearchPathKey(environment, cwd),
+                  refineUnknownRemoteProvider({ specs: discoverySpecs, process, cwd, context }),
+                ),
+              ),
             ),
-          ).pipe(
             Effect.flatMap(({ provider, settled }) =>
               requireSettled && !settled
                 ? Effect.fail(

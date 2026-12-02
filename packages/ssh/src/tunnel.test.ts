@@ -1712,6 +1712,391 @@ test ! -e "$PARTIAL"
     }),
   );
 
+  it("classifies only clear transport failures as an unreachable host", () => {
+    const failure = (input: {
+      readonly exitCode: number | null;
+      readonly stderr: string;
+      readonly stdout?: string;
+      readonly message: string;
+    }) =>
+      new SshCommandError({
+        command: ["ssh", "devbox"],
+        exitCode: input.exitCode,
+        ...(input.stdout === undefined ? {} : { stdout: input.stdout }),
+        stderr: input.stderr,
+        message: input.message,
+      });
+
+    // OpenSSH transport failures.
+    assert.isTrue(
+      SshTunnel.isSshHostUnreachableError(
+        failure({
+          exitCode: 255,
+          stderr: "ssh: connect to host devbox port 22: Connection refused",
+          message: "SSH command failed",
+        }),
+      ),
+    );
+    // A silent local timeout can mean the transport never came up.
+    assert.isTrue(
+      SshTunnel.isSshHostUnreachableError(
+        failure({
+          exitCode: null,
+          stderr: "",
+          message: "SSH command timed out after 90000ms.",
+        }),
+      ),
+    );
+    // A remote command that already answered (install progress) proves the host is reachable.
+    assert.isFalse(
+      SshTunnel.isSshHostUnreachableError(
+        failure({
+          exitCode: null,
+          stderr: "T3_INSTALL_PROGRESS:installing\n",
+          message: "SSH command timed out after 960000ms.",
+        }),
+      ),
+    );
+    // A remote command's own exit code is not a transport failure.
+    assert.isFalse(
+      SshTunnel.isSshHostUnreachableError(
+        failure({
+          exitCode: 7,
+          stderr: "curl: (7) Failed to connect to example.test port 443: Connection refused",
+          message: "SSH command failed (exit 7).",
+        }),
+      ),
+    );
+  });
+
+  it.effect.each([
+    {
+      name: "a refused connection",
+      diagnostic: "ssh: connect to host devbox port 22: Connection refused",
+    },
+    {
+      name: "an unresolvable host",
+      diagnostic:
+        "ssh: Could not resolve hostname devbox: nodename nor servname provided, or not known",
+    },
+  ] as const)("fails fast while a target stays unreachable ($name)", (scenario) => {
+    let reachable = false;
+    let tunnelSpawns = 0;
+    const spawner = ChildProcessSpawner.make((command) => {
+      const args = commandArgs(command);
+      if (args.includes("-G")) return Effect.succeed(makeSuccessfulProcess(""));
+      if (args.includes("-N")) {
+        tunnelSpawns += 1;
+        if (!reachable) {
+          return Effect.succeed({
+            ...makeSuccessfulProcess(""),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+            stderr: Stream.make(new TextEncoder().encode(scenario.diagnostic)),
+          });
+        }
+        return Effect.succeed(makeRunningProcess(() => undefined));
+      }
+      return Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n'));
+    });
+    // Never answer readiness while the host is unreachable, so the ssh exit is what decides.
+    const httpClient = HttpClient.make((request) =>
+      reachable ? testHttpClient.execute(request) : Effect.never,
+    );
+    const layer = Layer.mergeAll(
+      NodeServices.layer,
+      NodeCrypto.layer,
+      Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Layer.succeed(HttpClient.HttpClient, httpClient),
+      Layer.succeed(NetService.NetService, testNetService),
+      SshAuth.SshPasswordPrompt.disabledLayer,
+      SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+    );
+    return Effect.gen(function* () {
+      const manager = yield* SshTunnel.SshEnvironmentManager;
+      const target = { alias: "devbox", hostname: "devbox", username: null, port: null };
+      const first = yield* Effect.result(manager.ensureEnvironment(target));
+      assert.isTrue(Result.isFailure(first));
+      assert.equal(tunnelSpawns, 1);
+
+      const blocked = yield* Effect.result(manager.ensureEnvironment(target));
+      assert.isTrue(Result.isFailure(blocked));
+      assert.equal(tunnelSpawns, 1, "the breaker skips the second dial");
+      if (Result.isFailure(first) && Result.isFailure(blocked)) {
+        assert.strictEqual(blocked.failure, first.failure);
+      }
+
+      yield* TestClock.setTime((yield* Clock.currentTimeMillis) - 3_600_000);
+      yield* TestClock.adjust(Duration.seconds(6));
+      reachable = true;
+      const recovered = yield* manager.ensureEnvironment(target);
+      assert.equal(recovered.remotePort, 3773);
+      assert.equal(tunnelSpawns, 2, "the breaker probes again after its backoff");
+      yield* manager.disconnectEnvironment(target);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  });
+
+  it.effect("drops old unreachable hosts while retaining recent failures", () => {
+    let launches = 0;
+    const spawner = ChildProcessSpawner.make((command) => {
+      if (commandArgs(command).includes("-G")) return Effect.succeed(makeSuccessfulProcess(""));
+      launches += 1;
+      return Effect.succeed({
+        ...makeSuccessfulProcess(""),
+        exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+        stderr: Stream.make(new TextEncoder().encode("ssh: Connection refused")),
+      });
+    });
+    const layer = Layer.mergeAll(
+      NodeServices.layer,
+      NodeCrypto.layer,
+      Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Layer.succeed(HttpClient.HttpClient, hangingHttpClient),
+      Layer.succeed(NetService.NetService, testNetService),
+      SshAuth.SshPasswordPrompt.disabledLayer,
+      SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+    );
+    return Effect.gen(function* () {
+      const manager = yield* SshTunnel.SshEnvironmentManager;
+      const dial = (hostname: string) =>
+        Effect.flip(
+          manager.ensureEnvironment({
+            alias: hostname,
+            hostname,
+            username: null,
+            port: null,
+          }),
+        );
+      for (let i = 0; i <= 128; i++) yield* dial(`host-${i}`);
+      const before = launches;
+      yield* dial("host-128");
+      assert.equal(launches, before);
+      yield* dial("host-0");
+      assert.isAbove(launches, before);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  });
+
+  it.effect("fails a queued reconnect without dialing the unreachable host again", () =>
+    Effect.gen(function* () {
+      const firstTunnelStarted = yield* Deferred.make<void>();
+      const secondResolved = yield* Deferred.make<void>();
+      const releaseFirst = yield* Deferred.make<void>();
+      let tunnelSpawns = 0;
+      let resolutions = 0;
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.gen(function* () {
+          const args = commandArgs(command);
+          if (args.includes("-G")) {
+            resolutions += 1;
+            if (resolutions === 2) yield* Deferred.succeed(secondResolved, undefined);
+            return makeSuccessfulProcess("");
+          }
+          if (args.includes("-N")) {
+            tunnelSpawns += 1;
+            yield* Deferred.succeed(firstTunnelStarted, undefined);
+            yield* Deferred.await(releaseFirst);
+            return {
+              ...makeSuccessfulProcess(""),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+              stderr: Stream.make(
+                new TextEncoder().encode("ssh: connect to host devbox port 22: Connection refused"),
+              ),
+            };
+          }
+          return makeSuccessfulProcess('{"remotePort":3773}\n');
+        }),
+      );
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, hangingHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        SshAuth.SshPasswordPrompt.disabledLayer,
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      return yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const target = { alias: "devbox", hostname: "devbox", username: null, port: null };
+        const first = yield* Effect.forkChild(Effect.result(manager.ensureEnvironment(target)));
+        yield* Deferred.await(firstTunnelStarted);
+        const second = yield* Effect.forkChild(Effect.result(manager.ensureEnvironment(target)));
+        yield* Deferred.await(secondResolved);
+        yield* Deferred.succeed(releaseFirst, undefined);
+        const firstResult = yield* Fiber.join(first);
+        const secondResult = yield* Fiber.join(second);
+        assert.isTrue(Result.isFailure(firstResult));
+        assert.isTrue(Result.isFailure(secondResult));
+        assert.equal(tunnelSpawns, 1, "the queued caller does not dial");
+        if (Result.isFailure(firstResult) && Result.isFailure(secondResult)) {
+          assert.strictEqual(secondResult.failure, firstResult.failure);
+        }
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
+  it.effect.each([
+    {
+      name: "no password",
+      password: undefined,
+      retryRequested: false,
+      redials: false,
+    },
+    {
+      name: "a cloud-sandbox password",
+      password: { value: Redacted.make("secret"), source: "cloud-sandbox" as const },
+      retryRequested: false,
+      redials: false,
+    },
+    {
+      name: "an explicit retry with a manual password",
+      password: { value: Redacted.make("secret"), source: "manual" as const },
+      retryRequested: true,
+      redials: true,
+    },
+  ] as const)(
+    "keys the unreachable breaker off an explicit retry ($name)",
+    // A resolved password alone must not disable the breaker; only a caller declaring an explicit
+    // retry (a user-typed password) asks for a fresh attempt.
+    (scenario) =>
+      Effect.gen(function* () {
+        let tunnelSpawns = 0;
+        let passwordResolutions = 0;
+        const spawner = ChildProcessSpawner.make((command) => {
+          const args = commandArgs(command);
+          if (args.includes("-G")) return Effect.succeed(makeSuccessfulProcess(""));
+          if (args.includes("-N")) {
+            tunnelSpawns += 1;
+            return Effect.succeed({
+              ...makeSuccessfulProcess(""),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+              stderr: Stream.make(
+                new TextEncoder().encode("ssh: connect to host devbox port 22: Connection refused"),
+              ),
+            });
+          }
+          return Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n'));
+        });
+        const layer = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.never),
+          ),
+          Layer.succeed(NetService.NetService, testNetService),
+          SshAuth.SshPasswordPrompt.disabledLayer,
+          SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+        );
+        return yield* Effect.gen(function* () {
+          const manager = yield* SshTunnel.SshEnvironmentManager;
+          const target = { alias: "devbox", hostname: "devbox", username: null, port: null };
+          const options = {
+            passwordForTarget: () =>
+              Effect.sync(() => {
+                passwordResolutions += 1;
+                return scenario.password;
+              }),
+            ...(scenario.retryRequested ? { bypassUnreachableBackoff: true } : {}),
+          };
+          const first = yield* Effect.result(manager.ensureEnvironment(target, options));
+          assert.isTrue(Result.isFailure(first));
+          assert.equal(tunnelSpawns, 1);
+          assert.equal(passwordResolutions, 1);
+
+          const second = yield* Effect.result(manager.ensureEnvironment(target, options));
+          assert.isTrue(Result.isFailure(second));
+          assert.equal(
+            tunnelSpawns,
+            scenario.redials ? 2 : 1,
+            scenario.redials
+              ? "an explicit retry dials immediately"
+              : "the breaker skips the second dial",
+          );
+          assert.equal(
+            passwordResolutions,
+            scenario.redials ? 2 : 1,
+            "a blocked attempt never resolves the password callback",
+          );
+        }).pipe(Effect.provide(layer), Effect.scoped);
+      }),
+  );
+
+  it.effect("clears a stale unreachable breaker once a retry reaches the host", () =>
+    Effect.gen(function* () {
+      let launches = 0;
+      let outcome: "unreachable" | "rejected" | "reachable" = "unreachable";
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        if (args.includes("-G")) return Effect.succeed(makeSuccessfulProcess(""));
+        if (args.includes("-N")) return Effect.succeed(makeRunningProcess(() => undefined));
+        launches += 1;
+        if (outcome === "unreachable") {
+          return Effect.succeed({
+            ...makeSuccessfulProcess(""),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+            stderr: Stream.make(
+              new TextEncoder().encode("ssh: connect to host devbox port 22: Connection refused"),
+            ),
+          });
+        }
+        if (outcome === "rejected") {
+          return Effect.succeed({
+            ...makeSuccessfulProcess(""),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+            stderr: Stream.make(
+              new TextEncoder().encode("Permission denied (publickey,password)."),
+            ),
+          });
+        }
+        return Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n'));
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        SshAuth.SshPasswordPrompt.disabledLayer,
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      return yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const target = { alias: "devbox", hostname: "devbox", username: null, port: null };
+        const first = yield* Effect.result(manager.ensureEnvironment(target));
+        assert.isTrue(Result.isFailure(first));
+        assert.equal(launches, 1);
+
+        const blocked = yield* Effect.result(manager.ensureEnvironment(target));
+        assert.isTrue(Result.isFailure(blocked));
+        assert.equal(launches, 1, "the breaker skips the dial while the backoff holds");
+
+        // A user retry reaches the host and is rejected for authentication. That rejection proves
+        // the host answers, so the stale "connection refused" breaker must not survive it.
+        outcome = "rejected";
+        const rejected = yield* Effect.result(
+          manager.ensureEnvironment(target, {
+            bypassUnreachableBackoff: true,
+            passwordForTarget: () =>
+              Effect.succeed({ value: Redacted.make("secret"), source: "manual" as const }),
+          }),
+        );
+        assert.isTrue(Result.isFailure(rejected));
+        if (Result.isFailure(rejected)) {
+          assert.instanceOf(rejected.failure, SshPasswordPromptError);
+          assert.include(rejected.failure.message, "ssh_manual_password_rejected");
+        }
+        assert.equal(launches, 2);
+
+        outcome = "reachable";
+        const recovered = yield* manager.ensureEnvironment(target);
+        assert.equal(recovered.remotePort, 3773);
+        assert.equal(launches, 3, "the stale breaker no longer blocks the next attempt");
+        yield* manager.disconnectEnvironment(target);
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
   it.effect("waits for a tunnel whose ssh connection outlasts the readiness timeout", () =>
     Effect.gen(function* () {
       const LOCAL_PORT = 41_773;

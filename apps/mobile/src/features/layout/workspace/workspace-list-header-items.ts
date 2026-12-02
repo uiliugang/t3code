@@ -35,7 +35,7 @@ function toNativeHeaderMenuItems(items: ReadonlyArray<AppBarMenuItem>): NativeHe
 
 /** The sidebar column's bar items, as native header items so the title can size around them. */
 export function createWorkspaceListHeaderItems(input: {
-  readonly filter: {
+  readonly filter?: {
     readonly accessibilityLabel: string;
     readonly icon: string;
     readonly title: string;
@@ -46,17 +46,21 @@ export function createWorkspaceListHeaderItems(input: {
 }): NativeStackHeaderItem[] {
   const resolve = input.resolve ?? m;
   return [
-    withNativeGlassHeaderItem({
-      type: "menu",
-      axisBehavior: "horizontalOnly",
-      label: "",
-      accessibilityLabel: input.filter.accessibilityLabel,
-      icon: sfSymbolIcon(input.filter.icon),
-      menu: {
-        title: input.filter.title,
-        items: toNativeHeaderMenuItems(input.filter.items),
-      },
-    }),
+    ...(input.filter
+      ? [
+          withNativeGlassHeaderItem({
+            type: "menu",
+            axisBehavior: "horizontalOnly",
+            label: "",
+            accessibilityLabel: input.filter.accessibilityLabel,
+            icon: sfSymbolIcon(input.filter.icon),
+            menu: {
+              title: input.filter.title,
+              items: toNativeHeaderMenuItems(input.filter.items),
+            },
+          }),
+        ]
+      : []),
     ...(input.onOpenSettings
       ? [
           withNativeGlassHeaderItem({

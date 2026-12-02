@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  EventId,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -16,11 +17,13 @@ import {
   type PullRequestReviewGuideResult,
   type ThreadPullRequestLink,
   type RuntimeMode,
+  type ThreadWorkspaceRevision,
   SourceControlProviderKind,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -31,15 +34,24 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 
 import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
+import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import {
   type PullRequestTestThread,
   v2PullRequestThread,
 } from "../../../orchestration-v2/testkit/pullRequestFixtures.ts";
+import {
+  workspaceFixture,
+  workspaceThreadFixture,
+} from "../../../orchestration-v2/testkit/workspaceFixtures.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
+import * as WorkspaceAccess from "../../../workspace/WorkspaceAccess.ts";
+import * as WorkspaceRepositoryResolver from "../../../workspace/WorkspaceRepositoryResolver.ts";
+import * as NodePath from "@effect/platform-node/NodePath";
 import * as McpClientInput from "../../McpClientInput.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -148,6 +160,7 @@ function makeLink(
 
 interface HarnessOptions {
   readonly thread?: PullRequestTestThread | null;
+  readonly workspace?: ThreadWorkspaceRevision;
   readonly project?: OrchestrationProjectShell | null;
   readonly checkoutProject?: OrchestrationProjectShell;
   readonly reject?: (command: OrchestrationCommand) => string | null;
@@ -172,6 +185,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
   const guideRequests = yield* Ref.make<ReadonlyArray<PullRequestRef>>([]);
   const thread = options.thread === undefined ? makeThread([]) : options.thread;
   const project = options.project === undefined ? makeProject() : options.project;
+  const workspaceThread = { ...workspaceThreadFixture(options.workspace), id: THREAD_ID };
   const dispatch: Orchestrator.OrchestratorV2Shape["dispatch"] = (command) =>
     Effect.gen(function* () {
       const rejection = options.reject?.(command) ?? null;
@@ -217,7 +231,14 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     }),
     Layer.mock(Orchestrator.OrchestratorV2)({
       getThreadShell: (id) =>
-        Effect.succeed(id === thread?.id ? v2PullRequestThread(thread) : null),
+        Effect.succeed(
+          id === thread?.id
+            ? {
+                ...v2PullRequestThread(thread),
+                ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
+              }
+            : null,
+        ),
       dispatch,
     }),
     Layer.mock(PullRequestService.PullRequestService)({
@@ -230,6 +251,29 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       ...options.pullRequests,
     }),
     Layer.mock(GitManager.GitManager)(options.git ?? {}),
+    WorkspaceAccess.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          NodePath.layer,
+          Layer.succeed(FileSystem.FileSystem, FileSystem.makeNoop({ realPath: Effect.succeed })),
+          Layer.mock(WorkspaceRepositoryResolver.WorkspaceRepositoryResolver)({
+            verify: () => Effect.void,
+          }),
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadRecords: () =>
+              Effect.succeed(
+                emptyProjection({
+                  type: "thread.created",
+                  id: EventId.make("created"),
+                  threadId: THREAD_ID,
+                  occurredAt: workspaceThread.createdAt,
+                  payload: workspaceThread,
+                }),
+              ),
+          }),
+        ),
+      ),
+    ),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
     ServerSettings.layerTest({}, options.managedPolicy),
     McpToolAccessTestkit.liveThreadsLayer,
@@ -1136,6 +1180,35 @@ describe("source control tools", () => {
     }),
   );
 
+  it.effect(
+    "defaults to the primary repository's PR when a newer secondary PR uses the same branch",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          thread: {
+            ...makeThread([
+              makeLink(43, { source: "created", headBranch: "tools" }),
+              makeLink(44, {
+                source: "created",
+                headBranch: "tools",
+                repository: "acme/backend",
+                url: "https://github.com/acme/backend/pull/44",
+              }),
+            ]),
+            branch: "tools",
+          },
+          workspace: workspaceFixture({ projectId: PROJECT_ID }),
+          pullRequests: {
+            update: (ref) =>
+              Effect.sync(() => {
+                expect(ref).toMatchObject({ repository: "t3tools/t3code", number: 43 });
+              }),
+          },
+        });
+        yield* harness.call("pull_request_update", { title: "Primary PR" });
+      }),
+  );
+
   it.effect("merges pinned to the head the agent checked", () =>
     Effect.gen(function* () {
       const actions: Array<PullRequestActionInput> = [];
@@ -1316,6 +1389,87 @@ describe("source control tools", () => {
       }),
   );
 
+  it.effect("creates and links a PR from the named workspace repository", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        workspace: workspaceFixture({ projectId: PROJECT_ID }),
+        thread: { ...makeThread([]), worktreePath: "/tasks/frontend", branch: "feature/frontend" },
+        git: {
+          createPullRequest: ({ cwd }) =>
+            Effect.sync(() => {
+              expect(cwd).toBe("/tasks/backend");
+              return {
+                status: "created" as const,
+                url: "https://github.com/acme/backend/pull/43",
+                number: 43,
+                baseBranch: "main",
+                headBranch: "feature/backend",
+                title: "Add tools",
+              };
+            }),
+        },
+      });
+      const input = { repositoryAlias: "backend", title: "Add tools", body: "Adds tools." };
+      yield* harness.call("pull_request_create", { ...input, repositoryAlias: "missing" }).pipe(
+        Effect.flip,
+        Effect.map((error) => expect(error.message).toContain("workspace repository")),
+      );
+      expect(yield* Ref.get(harness.commands)).toEqual([]);
+      expect(yield* harness.call("pull_request_create", input)).toMatchObject({
+        repository: "acme/backend",
+        number: 43,
+        created: true,
+      });
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { type: "thread.pull-request.link", threadId: THREAD_ID, repository: "acme/backend" },
+      ]);
+    }),
+  );
+
+  it.effect("refuses a read-only workspace repository before opening a PR", () =>
+    Effect.gen(function* () {
+      const workspace = workspaceFixture({ projectId: PROJECT_ID });
+      const harness = yield* makeHarness({
+        workspace: {
+          ...workspace,
+          bindings: workspace.bindings.map((binding) =>
+            binding.alias === "backend" ? { ...binding, accessIntent: "read_only" } : binding,
+          ),
+        },
+      });
+      const error = yield* harness
+        .call("pull_request_create", { repositoryAlias: "backend", title: "Add tools", body: "" })
+        .pipe(Effect.flip);
+      expect(error.message).toContain("read-only");
+      expect(yield* Ref.get(harness.commands)).toEqual([]);
+    }),
+  );
+
+  it.effect(
+    "lists the selected repository when the forge has yet to return a created PR's URL",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          workspace: workspaceFixture({ projectId: PROJECT_ID }),
+          git: {
+            createPullRequest: ({ title }) =>
+              Effect.succeed({ status: "created", headBranch: "tools", baseBranch: "main", title }),
+          },
+          pullRequests: {
+            list: (_input, checkout) =>
+              Effect.sync(() => {
+                expect(checkout).toBe("/tasks/backend");
+                return { entries: [], errors: [], truncated: false, nextCursors: {} } as never;
+              }),
+          },
+        });
+        const input = { repositoryAlias: "backend", title: "Add tools", body: "" };
+        const error = yield* harness.call("pull_request_create", input).pipe(Effect.flip);
+        expect(error.message).toContain('pull_request_list with repositoryAlias "backend"');
+        yield* harness.call("pull_request_list", input);
+      }),
+  );
+
   it.effect("links the PR it opened and says when its labels were not added", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({
@@ -1422,6 +1576,23 @@ describe("source control tools", () => {
         expect(result).toMatchObject({ number: 43, created: true });
         expect(git.attempts).toEqual([undefined]);
         expect(Ref.getUnsafe(client.request)).toBeUndefined();
+      }),
+    );
+
+    it.effect("names the bound repository in the push hooks approval", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          thread: lowerThread(),
+          workspace: workspaceFixture({ projectId: PROJECT_ID }),
+          git: hooked(() => "digest-1"),
+        });
+        const client = asClient(true);
+        yield* harness
+          .call("pull_request_create", { ...args, repositoryAlias: "backend" })
+          .pipe(client.provide, Effect.flip);
+        expect(Ref.getUnsafe(client.request)?.inputRequests?.["push-hooks"]).toMatchObject({
+          params: { message: expect.stringContaining('in "backend"') },
+        });
       }),
     );
 

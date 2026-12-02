@@ -1,4 +1,4 @@
-import { CommandId, type RunId } from "@t3tools/contracts";
+import { CommandId, summarizeErrorCause, type RunId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -36,6 +36,10 @@ import { continueRestartedRun } from "./RestartContinuation.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
+// The outbox stores `last_error` verbatim, so the message carries a single line naming the
+// underlying failure instead of only the effect that failed.
+const CAUSE_SUMMARY_MAX_LENGTH = 200;
+
 export class OrchestrationEffectExecutionError extends Schema.TaggedError<
   OrchestrationEffectExecutionError,
   { readonly brand: unique symbol }
@@ -45,7 +49,10 @@ export class OrchestrationEffectExecutionError extends Schema.TaggedError<
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
-    return `Failed to execute ${this.effectType} (${this.effectId}).`;
+    const summary = summarizeErrorCause(this.cause, CAUSE_SUMMARY_MAX_LENGTH);
+    return summary === undefined
+      ? `Failed to execute ${this.effectType} (${this.effectId}).`
+      : `Failed to execute ${this.effectType} (${this.effectId}): ${summary}`;
   }
 }
 

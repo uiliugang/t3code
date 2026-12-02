@@ -1,7 +1,10 @@
 import type { DeliveryScope, DeliveryEvidence } from "@t3tools/contracts";
 import { isMeituanServiceEnabled } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { makeResolveMCodeCommand } from "../sourceControl/MCodeRuntime.ts";
+import {
+  makeRecoverMcmAuthentication,
+  makeResolveMCodeCommand,
+} from "../sourceControl/MCodeRuntime.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -139,6 +142,7 @@ export const layer = Layer.effect(
     const runner = yield* ProcessRunner.ProcessRunner;
     const settings = yield* Settings.ServerSettingsService;
     const resolveMCodeCommand = yield* makeResolveMCodeCommand;
+    const recoverMcmAuthentication = yield* makeRecoverMcmAuthentication;
     const cwd = yield* HostProcess.WorkingDirectory;
     const read = Effect.fn("McmReleaseService.read")(
       function* (planId: string, services: DeliveryScope["changedServices"]) {
@@ -152,13 +156,17 @@ export const layer = Layer.effect(
             reason: "invalid-plan",
             cause: new Error("Invalid MCM plan identifier"),
           });
-        const invocation = yield* resolveMCodeCommand({
+        const input = {
           operation: "McmReleaseService.read",
           cwd,
           command: "mcm",
           args: ["plan", "detail", planId, "--format", "json"],
-        });
-        const result = yield* runner.run({ ...invocation, timeout: "30 seconds" });
+          timeout: "30 seconds" as const,
+        };
+        const invocation = yield* resolveMCodeCommand(input);
+        const result = yield* runner
+          .run({ ...input, ...invocation })
+          .pipe(Effect.flatMap((result) => recoverMcmAuthentication(input, result)));
         if (result.code !== 0 || result.timedOut || result.stdoutTruncated)
           return yield* new McmReleaseError({
             reason: classifyMcmCommandFailure(result),

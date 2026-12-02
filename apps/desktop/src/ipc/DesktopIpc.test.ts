@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Tracer from "effect/Tracer";
 import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 
@@ -77,3 +78,54 @@ it.effect("answers only the main window's top frame", () =>
     assert.strictEqual(untracedEvent.returnValue, true);
   }),
 );
+
+it.effect("spans invokes by default but not for methods that opt out of tracing", () => {
+  const spans: Array<Tracer.Span> = [];
+  const tracer = Tracer.make({
+    span: (options) => {
+      const span = new Tracer.NativeSpan(options);
+      spans.push(span);
+      return span;
+    },
+  });
+  return Effect.gen(function* () {
+    const mainFrame = {};
+    const invoke = new Map<string, DesktopIpc.DesktopIpcHandleListener>();
+    const ipc = yield* DesktopIpc.DesktopIpc.pipe(
+      Effect.provide(
+        DesktopIpc.layer({
+          removeHandler: (channel) => void invoke.delete(channel),
+          handle: (channel, listener) => void invoke.set(channel, listener),
+          removeAllListeners: () => {},
+          on: () => {},
+        }).pipe(
+          Layer.provide(
+            Layer.mock(ElectronWindow.ElectronWindow, {
+              main: Effect.succeedSome({
+                webContents: { id: 1, mainFrame },
+              } as unknown as Electron.BrowserWindow),
+            }),
+          ),
+        ),
+      ),
+    );
+    yield* ipc.handle({ channel: "traced", handler: () => Effect.succeed("traced") });
+    yield* ipc.handle({
+      channel: "untraced",
+      traced: false,
+      handler: () => Effect.succeed("untraced"),
+    });
+
+    const event = { sender: { id: 1 }, senderFrame: mainFrame };
+    for (const channel of ["traced", "untraced"]) {
+      assert.strictEqual(
+        yield* Effect.promise(() => Promise.resolve(invoke.get(channel)!(event, undefined))),
+        channel,
+      );
+    }
+
+    const invokeSpans = spans.filter((span) => span.name === "desktop.ipc.invoke");
+    assert.lengthOf(invokeSpans, 1);
+    assert.strictEqual(invokeSpans[0]?.attributes.get("channel"), "traced");
+  }).pipe(Effect.provideService(Tracer.Tracer, tracer));
+});
