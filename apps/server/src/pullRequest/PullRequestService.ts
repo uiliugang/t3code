@@ -1683,13 +1683,17 @@ export const make = Effect.gen(function* () {
           origin,
           inferredOrigin: inferredOrigin ? true : undefined,
         });
-        return read(api, input).pipe(
-          observeRead,
-          Effect.map((reading) => ({
-            ...reading,
-            expiresAt: clock.currentTimeMillisUnsafe() + Duration.toMillis(LIST_CACHE_TTL),
-          })),
-        );
+        return Effect.suspend(() => {
+          const epoch = epochCounter;
+          return read(api, input).pipe(
+            observeRead,
+            Effect.map((reading) => ({
+              ...reading,
+              epoch,
+              expiresAt: clock.currentTimeMillisUnsafe() + Duration.toMillis(LIST_CACHE_TTL),
+            })),
+          );
+        });
       },
       {
         capacity: LIST_CACHE_CAPACITY,
@@ -1730,7 +1734,7 @@ export const make = Effect.gen(function* () {
   ) {
     let expiresAt = Infinity;
     const involvement = input.involvement ?? "all";
-    const epochAtStart = epochCounter;
+    let previewEpoch = epochCounter;
     const continuation = yield* decodeCursors(input.cursors);
     const {
       supported: projects,
@@ -1866,32 +1870,41 @@ export const make = Effect.gen(function* () {
                 },
               }),
         }).pipe(
-          Effect.map(({ value: page, observedAt, expiresAt: pageExpiresAt }): RepositoryBatch => {
-            expiresAt = Math.min(expiresAt, pageExpiresAt);
-            // The boundary instant was asked for inclusively, so the rows already sent at it
-            // come back with the slice. Dropping them here rather than asking for strictly
-            // older is what keeps their neighbours at the same instant from being skipped.
-            const items =
-              cursor === undefined
-                ? page.items
-                : page.items.filter(
-                    (item) =>
-                      item.updatedAt !== cursor.updatedBefore ||
-                      !cursor.seenAt.includes(item.number),
-                  );
-            return {
-              key,
-              entries: items
-                .filter((item) => matchesRowFilters(item, input.filters, viewer))
-                .map((item) => toEntry({ project, item, viewer, observedAt })),
-              errors: [],
-              truncated: page.truncated,
-              nextCursor:
-                page.continues && page.truncated
-                  ? nextListCursor(cursor, page.items, items, page.cursorAdvance, page.resumeAfter)
-                  : null,
-            };
-          }),
+          Effect.map(
+            ({ value: page, observedAt, epoch, expiresAt: pageExpiresAt }): RepositoryBatch => {
+              expiresAt = Math.min(expiresAt, pageExpiresAt);
+              previewEpoch = Math.min(previewEpoch, epoch);
+              // The boundary instant was asked for inclusively, so the rows already sent at it
+              // come back with the slice. Dropping them here rather than asking for strictly
+              // older is what keeps their neighbours at the same instant from being skipped.
+              const items =
+                cursor === undefined
+                  ? page.items
+                  : page.items.filter(
+                      (item) =>
+                        item.updatedAt !== cursor.updatedBefore ||
+                        !cursor.seenAt.includes(item.number),
+                    );
+              return {
+                key,
+                entries: items
+                  .filter((item) => matchesRowFilters(item, input.filters, viewer))
+                  .map((item) => toEntry({ project, item, viewer, observedAt })),
+                errors: [],
+                truncated: page.truncated,
+                nextCursor:
+                  page.continues && page.truncated
+                    ? nextListCursor(
+                        cursor,
+                        page.items,
+                        items,
+                        page.cursorAdvance,
+                        page.resumeAfter,
+                      )
+                    : null,
+              };
+            },
+          ),
           Effect.catch((error): Effect.Effect<RepositoryBatch> =>
             Effect.succeed({
               key,
@@ -1983,8 +1996,9 @@ export const make = Effect.gen(function* () {
               },
             }),
       }).pipe(
-        Effect.flatMap(({ value: page, observedAt, expiresAt: pageExpiresAt }) => {
+        Effect.flatMap(({ value: page, observedAt, epoch, expiresAt: pageExpiresAt }) => {
           expiresAt = Math.min(expiresAt, pageExpiresAt);
+          previewEpoch = Math.min(previewEpoch, epoch);
           const rows = new Map<string, Array<ProviderChangeRequest>>();
           for (const item of page.items) {
             const key = item.repository.trim().toLowerCase();
@@ -2064,9 +2078,9 @@ export const make = Effect.gen(function* () {
     const entries = batches
       .flatMap((batch) => batch.entries)
       .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-    // Hover cards on listed rows read from here. A pinned account or a mid-read refresh is another
-    // scope; half the cache stays free for previews read directly.
-    if ((yield* routingCredential) === null && epochCounter === epochAtStart) {
+    // Pages read before a refresh cannot refill the new preview scope; pinned accounts stay separate.
+    // Half the cache stays free for previews read directly.
+    if ((yield* routingCredential) === null && epochCounter === previewEpoch) {
       const seeds = entries
         .slice(0, DETAIL_CACHE_CAPACITY / 2)
         .map((entry) => [refCacheKey(entry), previewFields(entry)] as const)

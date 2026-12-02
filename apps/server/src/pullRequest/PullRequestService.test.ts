@@ -206,37 +206,55 @@ it.effect("does not wait for an in-flight detail read to display a preview", () 
   }),
 );
 
-it.effect("shows a listed pull request's preview without asking the host again", () =>
-  Effect.gen(function* () {
-    let previewReads = 0;
-    const service = yield* makeService({
-      projects: [project({ id: "p1", title: "web", workspaceRoot: "/w", repository: "acme/web" })],
-      providers: [
-        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
-          listChangeRequests: () =>
-            Effect.succeed({
-              items: [changeRequest(1, "2026-07-02T00:00:00Z")],
-              truncated: false,
-              continues: false,
-            }),
-          getChangeRequestPreview: () =>
-            Effect.sync(() => {
-              previewReads++;
-              return { ...changeRequest(1, "2026-07-02T00:00:00Z"), title: "Renamed" };
-            }),
-        }),
-      ],
-    });
-    const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
-    yield* service.list({ state: "open" });
-    assert.strictEqual((yield* service.preview(ref)).title, "Change request 1");
-    assert.strictEqual(previewReads, 0);
-    yield* service.refreshAfterTurn(ref.projectId);
-    assert.strictEqual((yield* service.preview(ref)).title, "Renamed");
-    assert.strictEqual(previewReads, 1);
-    yield* service.list({ state: "open", limit: 1 });
-    assert.strictEqual((yield* service.preview(ref)).title, "Renamed");
-  }),
+it.effect.each([false, true])(
+  "does not reseed refreshed previews from cached repository pages (batched=%s)",
+  (batched) =>
+    Effect.gen(function* () {
+      let previewReads = 0;
+      let listReads = 0;
+      let title = "Change request 1";
+      const readPage = Effect.sync(() => {
+        listReads++;
+        return {
+          items: [{ ...changeRequest(1, "2026-07-02T00:00:00Z"), title, repository: "acme/web" }],
+          truncated: false,
+          continues: false,
+        };
+      });
+      const service = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/w", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            listChangeRequests: () => readPage,
+            ...(batched ? { listChangeRequestsAcross: () => readPage } : {}),
+            getChangeRequestPreview: () =>
+              Effect.sync(() => {
+                previewReads++;
+                return { ...changeRequest(1, "2026-07-02T00:00:00Z"), title };
+              }),
+          }),
+        ],
+      });
+      const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+      yield* service.list({ state: "open" });
+      assert.strictEqual((yield* service.preview(ref)).title, "Change request 1");
+      assert.strictEqual(previewReads, 0);
+      title = "Renamed after refresh";
+      yield* service.invalidate({ reference: ref });
+      yield* service.list({ state: "open", projectId: ref.projectId });
+      assert.strictEqual((yield* service.preview(ref)).title, title);
+      assert.strictEqual(previewReads, 1);
+      title = "Renamed after turn";
+      yield* service.refreshAfterTurn(ref.projectId);
+      yield* service.list({ state: "open", projectIds: [ref.projectId] });
+      assert.strictEqual((yield* service.preview(ref)).title, title);
+      assert.strictEqual(previewReads, 2);
+      assert.strictEqual(listReads, 1);
+      yield* service.list({ state: "open", limit: 1 });
+      assert.strictEqual((yield* service.preview(ref)).title, title);
+    }),
 );
 
 it.effect("a list read under a pinned account leaves the shared preview to the host", () =>
