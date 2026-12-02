@@ -1,6 +1,6 @@
 import { msg } from "gt-react-native";
 import { m } from "../../i18n/messages";
-import type { ProviderOptionDescriptor } from "@t3tools/contracts";
+import type { ModelCapabilities, ProviderOptionDescriptor } from "@t3tools/contracts";
 
 const effort = (defaultId: string, includeMax = false) =>
   ["low", "medium", "high", "xhigh", ...(includeMax ? ["max"] : [])].map((id) => ({
@@ -41,4 +41,33 @@ export function modelParameterPresets(driver: "codex" | "claudeAgent"): Provider
         { id: "fastMode", label: m(msg("Fast Mode")), type: "boolean" },
         { id: "thinking", label: m(msg("Thinking intensity")), type: "boolean" },
       ];
+}
+
+export function catalogModelCapabilities(
+  capabilities: ModelCapabilities | null | undefined,
+  driver: "codex" | "claudeAgent",
+) {
+  if (!capabilities?.optionDescriptors) return capabilities ?? null;
+  return {
+    ...capabilities,
+    optionDescriptors: capabilities.optionDescriptors.flatMap((descriptor) => {
+      if (driver === "claudeAgent" && descriptor.id === "contextWindow") return [];
+      if (descriptor.type !== "select" || !descriptor.promptInjectedValues?.length)
+        return [descriptor];
+      const injected = new Set(descriptor.promptInjectedValues);
+      const options = descriptor.options.filter((option) => !injected.has(option.id));
+      if (!options.length) return [];
+      const selected =
+        options.find((option) => option.id === descriptor.currentValue) ??
+        options.find((option) => option.isDefault);
+      const { promptInjectedValues: _, currentValue: _current, ...rest } = descriptor;
+      return [
+        {
+          ...rest,
+          options: options.map((option) => ({ ...option, isDefault: option === selected })),
+          ...(selected ? { currentValue: selected.id } : {}),
+        },
+      ];
+    }),
+  };
 }

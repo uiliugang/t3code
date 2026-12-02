@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 import type { ProviderOptionDescriptor, ServerProviderModel } from "@t3tools/contracts";
-import { modelParameterPresets } from "./model-parameters";
+import { catalogModelCapabilities, modelParameterPresets } from "./model-parameters";
 import type { CustomModelDefinition } from "@t3tools/shared/model";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
@@ -46,6 +46,7 @@ export function ProviderModelsEditor({
     name: string;
     capabilities: CustomModelDefinition["capabilities"];
   } | null>(null);
+  const editedChoices = useRef(new Set<string>());
   const [parametersOpen, setParametersOpen] = useState(false);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -76,6 +77,7 @@ export function ProviderModelsEditor({
             : null
     : null;
   const close = () => {
+    editedChoices.current.clear();
     setDraft(null);
     setParametersOpen(false);
     setCatalogOpen(false);
@@ -241,15 +243,7 @@ export function ProviderModelsEditor({
                                 name: draft.name || model.name,
                                 capabilities:
                                   draft.capabilities ??
-                                  (driver === "claudeAgent" && model.capabilities?.optionDescriptors
-                                    ? {
-                                        ...model.capabilities,
-                                        optionDescriptors:
-                                          model.capabilities.optionDescriptors.filter(
-                                            (descriptor) => descriptor.id !== "contextWindow",
-                                          ),
-                                      }
-                                    : model.capabilities),
+                                  catalogModelCapabilities(model.capabilities, driver),
                               });
                               setCatalogOpen(false);
                             }}
@@ -299,7 +293,8 @@ export function ProviderModelsEditor({
                                 accessibilityLabel={t("Choice value")}
                                 value={option.id}
                                 editable={!disabled}
-                                onChangeText={(value) =>
+                                onChangeText={(value) => {
+                                  editedChoices.current.add(`${descriptor.id}:${optionIndex}`);
                                   setDescriptors(
                                     descriptors.map((item, i) =>
                                       i === index
@@ -310,13 +305,22 @@ export function ProviderModelsEditor({
                                                 ? value
                                                 : descriptor.currentValue,
                                             options: descriptor.options.map((entry, j) =>
-                                              j === optionIndex ? { ...entry, id: value } : entry,
+                                              j === optionIndex
+                                                ? {
+                                                    ...entry,
+                                                    id: value,
+                                                    label:
+                                                      entry.label === entry.id
+                                                        ? value
+                                                        : entry.label,
+                                                  }
+                                                : entry,
                                             ),
                                           }
                                         : item,
                                     ),
-                                  )
-                                }
+                                  );
+                                }}
                                 className="min-w-0 flex-1 rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
                               />
                               <ControlPill
@@ -381,18 +385,36 @@ export function ProviderModelsEditor({
                       ...draft.original,
                       slug,
                       name: draft.name.trim() || slug,
-                      capabilities:
-                        driver === "claudeAgent" &&
-                        draft.original &&
-                        slug !== draft.original.slug &&
-                        draft.capabilities?.optionDescriptors
-                          ? {
-                              ...draft.capabilities,
-                              optionDescriptors: draft.capabilities.optionDescriptors.filter(
-                                (descriptor) => descriptor.id !== "contextWindow",
-                              ),
-                            }
-                          : draft.capabilities,
+                      capabilities: draft.capabilities?.optionDescriptors
+                        ? {
+                            ...draft.capabilities,
+                            optionDescriptors: draft.capabilities.optionDescriptors.map(
+                              (descriptor) => {
+                                if (descriptor.type !== "select") return descriptor;
+                                const options = descriptor.options.map((option, index) => {
+                                  if (!editedChoices.current.has(`${descriptor.id}:${index}`))
+                                    return option;
+                                  const id = option.id.trim();
+                                  return {
+                                    ...option,
+                                    id,
+                                    label: option.label === option.id ? id : option.label,
+                                  };
+                                });
+                                const selectedIndex = descriptor.options.findIndex(
+                                  (option) => option.id === descriptor.currentValue,
+                                );
+                                return {
+                                  ...descriptor,
+                                  options,
+                                  ...(selectedIndex >= 0
+                                    ? { currentValue: options[selectedIndex]!.id }
+                                    : {}),
+                                };
+                              },
+                            ),
+                          }
+                        : draft.capabilities,
                     };
                     onChange(
                       draft.original
