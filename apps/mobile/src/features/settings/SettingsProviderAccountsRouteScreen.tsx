@@ -1,3 +1,6 @@
+import { useNavigation, usePreventRemove } from "@react-navigation/native";
+import { ProviderDraftGuard, useProviderDraftGuard } from "./ProviderDraftGuard";
+import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import { codexConnectionMode } from "@t3tools/shared/codexByok";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -60,15 +63,41 @@ import {
 } from "./provider-accounts.logic";
 
 export function SettingsProviderAccountsRouteScreen() {
+  return (
+    <ProviderDraftGuard>
+      <ProviderAccountsScreen />
+    </ProviderDraftGuard>
+  );
+}
+
+function ProviderAccountsScreen() {
+  const guard = useProviderDraftGuard()!;
+  const navigation = useNavigation();
+  usePreventRemove(guard.protected, ({ data }) => {
+    guard.run(() => navigation.dispatch(data.action));
+  });
   const t = useUiTranslation();
   const gt = useGT();
-  const environmentMenu = useSettingsEnvironmentMenu();
+  const menu = useSettingsEnvironmentMenu();
+  const wrapItems = (items: ReadonlyArray<AppBarMenuItem>): ReadonlyArray<AppBarMenuItem> =>
+    items.map((item) =>
+      "items" in item
+        ? { ...item, items: wrapItems(item.items) }
+        : {
+            ...item,
+            onPress: () => {
+              if (item.selected && (item.id === "all" || item.id.startsWith("project:"))) return;
+              guard.run(item.onPress);
+            },
+          },
+    );
+  const environmentMenu = { ...menu, items: wrapItems(menu.items) };
   const { selectedTargets } = useSettingsEnvironmentFilter();
   const permittedEnvironments = useEnvironmentsWithScope(selectedTargets, AuthProvidersManageScope);
   const providersByEnvironment = useAtomValue(environmentPresentations.providersByEnvironmentAtom);
   const insets = useSafeAreaInsets();
   return (
-    <SettingsScreen title={t("Providers")} menus={[environmentMenu]}>
+    <SettingsScreen title={t("Providers")} menus={[environmentMenu]} guardBack={guard.protected}>
       <ScreenScrollView
         className="flex-1"
         keyboardShouldPersistTaps="handled"
@@ -127,6 +156,7 @@ function EnvironmentProviders({
 }) {
   const t = useUiTranslation();
   const [removalError, setRemovalError] = useState<string | null>(null);
+  const guard = useProviderDraftGuard();
   const [providerState, setProviderState] = useState<"enabled" | "disabled">("enabled");
   const canMutate = useAtomValue(
     serverEnvironment.mutateProviderInstance.permissionAtom(environment.environmentId),
@@ -148,6 +178,9 @@ function EnvironmentProviders({
           provider.enabled,
       }}
       onError={setRemovalError}
+      beforeMutation={(action) =>
+        guard ? guard.run(action, environment.environmentId, provider.instanceId) : action()
+      }
       onEdit={onEdit}
       onSwipeableClose={(methods) => {
         if (openSwipeable.current === methods) openSwipeable.current = null;
@@ -204,9 +237,14 @@ function EnvironmentProviders({
           ]}
           selected={providerState}
           onSelect={(value) => {
-            openSwipeable.current?.close();
-            setProviderState(value);
-            setRemovalError(null);
+            if (value === providerState) return;
+            const change = () => {
+              openSwipeable.current?.close();
+              setProviderState(value);
+              setRemovalError(null);
+            };
+            if (guard) guard.run(change, environment.environmentId);
+            else change();
           }}
           size="compact"
           role="tab"

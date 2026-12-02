@@ -1,3 +1,4 @@
+import { useRegisterProviderDraft } from "./ProviderDraftGuard";
 import {
   codexConnectionMode,
   codexRuntimeSource,
@@ -226,6 +227,26 @@ function ClaudeByokEditor({
     setEnabled(instance.enabled ?? true);
     setModelDrafts(models);
   }
+  const discard = () => {
+    if (!instance) {
+      onClose?.();
+      return;
+    }
+    setAppliedProps(fingerprint);
+    setBaseline(instance);
+    setDraft(instance.environment ?? []);
+    setName(instance.displayName ?? label);
+    setEnabled(instance.enabled ?? true);
+    setModelDrafts(models);
+    setModelEditing(false);
+    setModelEditorRevision((value) => value + 1);
+    setFeedback(null);
+  };
+  useRegisterProviderDraft(environmentId, instanceId, {
+    dirty: dirty || modelEditing,
+    pending,
+    discard,
+  });
   const valid =
     !(codex ? codexByokUrlError(url.trim()) : claudeByokUrlError(url.trim())) &&
     modelDrafts.length > 0 &&
@@ -500,21 +521,7 @@ function ClaudeByokEditor({
                 label={t("Revert")}
                 variant="pill"
                 disabled={disabled || (!dirty && !modelEditing)}
-                onPress={() => {
-                  if (!instance) {
-                    onClose?.();
-                    return;
-                  }
-                  setAppliedProps(fingerprint);
-                  setBaseline(instance);
-                  setDraft(instance.environment ?? []);
-                  setName(instance.displayName ?? label);
-                  setEnabled(instance.enabled ?? true);
-                  setModelDrafts(models);
-                  setModelEditing(false);
-                  setModelEditorRevision((value) => value + 1);
-                  setFeedback(null);
-                }}
+                onPress={discard}
               />
               <ControlPill
                 label={t("Check connection")}

@@ -1,3 +1,4 @@
+import { ProviderDraftGuard, useProviderDraftGuard } from "./ProviderDraftGuard";
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -526,3 +527,63 @@ it.each(["codex", "claudeAgent"] as const)(
     }
   },
 );
+
+it("registers a real BYOK editor draft with its page guard", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const id = ProviderInstanceId.make("guarded");
+  const environment = {
+    environmentId: EnvironmentId.make("local"),
+    serverConfig: {
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: {
+          [id]: {
+            driver: ProviderDriverKind.make("codex"),
+            displayName: "Guarded",
+            config: { connectionMode: "byok", customModels: ["one"] },
+          },
+        },
+      },
+    },
+  } as SettingsTarget;
+  let guard: ReturnType<typeof useProviderDraftGuard>;
+  function Reader() {
+    guard = useProviderDraftGuard();
+    return null;
+  }
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const action = vi.fn();
+  confirm.mockClear();
+  try {
+    act(() =>
+      root.render(
+        <ProviderDraftGuard>
+          <Reader />
+          <ClaudeByokProviderSettings
+            environment={environment}
+            driver="codex"
+            allowCreate={false}
+          />
+        </ProviderDraftGuard>,
+      ),
+    );
+    const press = (label: string) =>
+      act(() =>
+        [...container.querySelectorAll("button")]
+          .find(
+            (button) => button.getAttribute("aria-label") === label || button.textContent === label,
+          )!
+          .click(),
+      );
+    press("Guarded");
+    press("one");
+    act(() => guard!.run(action));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(action).not.toHaveBeenCalled();
+    act(() => confirm.mock.lastCall![0].onConfirm());
+    expect(action).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+  }
+});

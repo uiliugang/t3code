@@ -20,6 +20,7 @@ export function ProviderSwipeRow({
   environment,
   provider,
   onError,
+  beforeMutation,
   onEdit,
   onSwipeableClose,
   onSwipeableWillOpen,
@@ -27,6 +28,7 @@ export function ProviderSwipeRow({
 }: {
   readonly environment: SettingsTarget;
   readonly provider: Pick<ServerProvider, "instanceId" | "displayName" | "driver" | "enabled">;
+  readonly beforeMutation?: (action: () => void) => void;
   readonly onError: (error: string | null) => void;
   readonly onEdit?: () => void;
   readonly onSwipeableClose?: (methods: SwipeableMethods) => void;
@@ -94,7 +96,7 @@ export function ProviderSwipeRow({
     accessibilityLabel: `${provider.enabled ? t("Disable") : t("Enable")}: ${name}`,
     icon: provider.enabled ? ("pause" as const) : ("play" as const),
     disabled: !canToggle,
-    onPress: toggle,
+    onPress: () => (beforeMutation ? beforeMutation(toggle) : toggle()),
   };
   const remove = () => {
     if (!allowed || pendingRef.current) return;
@@ -149,7 +151,7 @@ export function ProviderSwipeRow({
       enabled={allowed && !pending}
       fullSwipeAction="delete"
       fullSwipeWidth={width - 40}
-      onDelete={remove}
+      onDelete={() => (beforeMutation ? beforeMutation(remove) : remove())}
       onSwipeableClose={onSwipeableClose}
       onSwipeableWillOpen={onSwipeableWillOpen}
       primaryAction={
@@ -162,7 +164,7 @@ export function ProviderSwipeRow({
         accessibilityLabel: `${t("Remove provider")}: ${name}`,
         destructive: true,
         icon: "trash",
-        onPress: remove,
+        onPress: () => (beforeMutation ? beforeMutation(remove) : remove()),
       }}
       threadKey={`${environment.environmentId}:${provider.instanceId}`}
       threadTitle={name}
