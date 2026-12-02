@@ -8,11 +8,11 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { useRef, useState } from "react";
-import { Pressable, TextInput, View } from "react-native";
+import { TextInput, View } from "react-native";
 import { ProviderIcon } from "../../components/ProviderIcon";
-import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { SettingsAddButton } from "./components/SettingsAddButton";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { KeyboardSheetBody } from "../../components/ui/KeyboardSheetBody";
 import { ListActionRow } from "../../components/ui/ListActionRow";
@@ -126,26 +126,11 @@ export function AddProviderConnection({
           onPress={() => setExpanded(true)}
         />
       ) : (
-        <Pressable
+        <SettingsAddButton
           accessibilityLabel={t("Add provider")}
-          accessibilityRole="button"
-          accessibilityState={{ disabled: !allowed || pending }}
           disabled={!allowed || pending}
           onPress={() => setExpanded(true)}
-          className="size-[44px] items-center justify-center active:opacity-70"
-        >
-          <View
-            className={`size-8 items-center justify-center rounded-full ${!allowed || pending ? "bg-subtle-strong" : "bg-primary"}`}
-          >
-            <SymbolView
-              name="plus"
-              size={18}
-              tintColorClassName={
-                !allowed || pending ? "accent-icon-subtle" : "accent-primary-foreground"
-              }
-            />
-          </View>
-        </Pressable>
+        />
       )}
       {expanded ? (
         <Sheet

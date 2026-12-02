@@ -38,6 +38,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import type { SettingsTarget } from "./settings-environment-filter";
 import { ClaudeInstallationControls } from "./ClaudeInstallationControls";
+import { ProviderModelsEditor } from "./ProviderModelsEditor";
 import type { ProviderRowRenderer } from "./ProviderSwipeRow";
 
 export function ClaudeByokProviderSettings({
@@ -64,13 +65,12 @@ export function ClaudeByokProviderSettings({
   const t = useUiTranslation();
   const label = driver === "codex" ? CODEX_BYOK_LABEL : CLAUDE_BYOK_LABEL;
   const [adding, setAdding] = useState(false);
+  const [expandedInstances, setExpandedInstances] = useState<ReadonlyArray<string>>([]);
   const instances = Object.entries(environment.serverConfig.settings.providerInstances).filter(
-    ([instanceId, instance]) =>
+    ([, instance]) =>
       !createOnly &&
       instance.driver === driver &&
-      (providers.find((provider) => provider.instanceId === instanceId)?.enabled ??
-        instance.enabled ??
-        true) !== showDisabled &&
+      (instance.enabled ?? true) !== showDisabled &&
       (driver === "codex"
         ? codexConnectionMode(instance.config) === "byok"
         : isClaudeByok(instance.config)),
@@ -89,6 +89,14 @@ export function ClaudeByokProviderSettings({
             environment={environment}
             instanceId={id}
             instance={instance}
+            expanded={expandedInstances.includes(instanceId)}
+            onExpandedChange={(expanded) =>
+              setExpandedInstances((current) =>
+                expanded
+                  ? [...current.filter((id) => id !== instanceId), instanceId]
+                  : current.filter((id) => id !== instanceId),
+              )
+            }
             provider={providers.find((provider) => provider.instanceId === instanceId)}
             renderRow={
               renderInstance
@@ -134,6 +142,8 @@ function ClaudeByokEditor({
   provider,
   onClose,
   renderRow,
+  expanded = true,
+  onExpandedChange,
 }: {
   readonly environment: SettingsTarget;
   readonly driver: "claudeAgent" | "codex";
@@ -142,19 +152,22 @@ function ClaudeByokEditor({
   readonly provider?: ServerProvider | undefined;
   readonly onClose?: () => void;
   readonly renderRow?: ProviderRowRenderer;
+  readonly expanded?: boolean;
+  readonly onExpandedChange?: (expanded: boolean) => void;
 }) {
   const t = useUiTranslation();
   const codex = driver === "codex";
   const label = codex ? CODEX_BYOK_LABEL : CLAUDE_BYOK_LABEL;
   const variable = codex ? withCodexByokVariable : withClaudeByokVariable;
   const environmentId = environment.environmentId;
-  const [expanded, setExpanded] = useState(!instance);
   const [draft, setDraft] = useState(instance?.environment ?? []);
   const [name, setName] = useState(instance?.displayName ?? label);
   const config =
     typeof instance?.config === "object" && instance.config !== null ? instance.config : {};
   const models = readCustomModelEntries("customModels" in config ? config.customModels : []);
-  const [modelIds, setModelIds] = useState(models.map((model) => model.slug).join(", "));
+  const [modelDrafts, setModelDrafts] = useState(models);
+  const [modelEditing, setModelEditing] = useState(false);
+  const [modelEditorRevision, setModelEditorRevision] = useState(0);
   const [enabled, setEnabled] = useState(instance?.enabled ?? true);
   const [pending, setPending] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -185,24 +198,16 @@ function ClaudeByokEditor({
   const credential = draft.find((entry) => entry.name === credentialName);
   const urlValue = draft.find((entry) => entry.name === baseName)?.value;
   const url = typeof urlValue === "string" ? urlValue : "";
-  const ids = [
-    ...new Set(
-      modelIds
-        .split(",")
-        .map((value) => value.trim())
-        .filter(Boolean),
-    ),
-  ];
   const fingerprint = JSON.stringify(instance);
   const dirty =
     !instance ||
     name !== (instance.displayName ?? label) ||
     enabled !== (instance.enabled ?? true) ||
     JSON.stringify(draft) !== JSON.stringify(instance.environment ?? []) ||
-    ids.join(",") !== models.map((model) => model.slug).join(",");
+    JSON.stringify(modelDrafts) !== JSON.stringify(models);
   const valid =
     !(codex ? codexByokUrlError(url.trim()) : claudeByokUrlError(url.trim())) &&
-    ids.length > 0 &&
+    modelDrafts.length > 0 &&
     !!credential &&
     (credential.valueRedacted ||
       typeof credential.value !== "string" ||
@@ -271,7 +276,7 @@ function ClaudeByokEditor({
           disclosure="expand"
           expanded={expanded}
           disabled={pending}
-          onPress={() => setExpanded(!expanded)}
+          onPress={() => onExpandedChange?.(!expanded)}
         />
       ) : null}
       {expanded ? (
@@ -280,7 +285,7 @@ function ClaudeByokEditor({
             <ClaudeInstallationControls
               environment={environment}
               provider={provider}
-              connectionDisabled={dirty || pending}
+              connectionDisabled={dirty || modelEditing || pending}
             />
           ) : null}
           <View className="gap-3 p-4">
@@ -338,7 +343,7 @@ function ClaudeByokEditor({
                 ]}
                 onPressAction={(event) => {
                   const value = event.nativeEvent.event;
-                  if (!disabled && (value === "bearer" || value === "apiKey")) {
+                  if (!disabled && value !== mode && (value === "bearer" || value === "apiKey")) {
                     setDraft(withClaudeByokVariable(draft, claudeByokAuthVariable(value), ""));
                     setFeedback(null);
                   }
@@ -363,30 +368,23 @@ function ClaudeByokEditor({
               (value) => setDraft(variable(draft, credentialName, value)),
               true,
             )}
-            {field("Model IDs", modelIds, setModelIds)}
+            <ProviderModelsEditor
+              key={modelEditorRevision}
+              models={modelDrafts}
+              disabled={disabled}
+              onTest={instance ? (slug) => void check("model", slug) : undefined}
+              canTest={!dirty && enabled && valid && canTest}
+              onEditingChange={setModelEditing}
+              onChange={(next) => {
+                setModelDrafts(next);
+                setFeedback(null);
+              }}
+            />
             {instance ? (
               <View className="gap-2">
                 <Text textRole="footnote" className="text-foreground-muted">
                   {t("Test this model and its tools. Sends two requests and uses API credits.")}
                 </Text>
-                {models.map((model) => (
-                  <View
-                    key={model.slug}
-                    className="flex-row flex-wrap items-center justify-between gap-2"
-                  >
-                    <Text className="shrink text-foreground">{model.name}</Text>
-                    <ControlPill
-                      label={t("Test model & tools")}
-                      accessibilityLabel={t("{action}: {model}", {
-                        action: t("Test model & tools"),
-                        model: model.slug,
-                      })}
-                      variant="pill"
-                      disabled={disabled || dirty || !enabled || !valid || !canTest}
-                      onPress={() => void check("model", model.slug)}
-                    />
-                  </View>
-                ))}
               </View>
             ) : null}
             <View className="-mx-4">
@@ -409,7 +407,7 @@ function ClaudeByokEditor({
               <ControlPill
                 label={t("Save")}
                 variant="primary"
-                disabled={disabled || !dirty || !valid}
+                disabled={disabled || !dirty || !valid || modelEditing}
                 onPress={() => {
                   void (async () => {
                     setPending(true);
@@ -441,15 +439,7 @@ function ClaudeByokEditor({
                                       ? { homePath: `~/.claude-t3/${instanceId}` }
                                       : {}),
                                   }),
-                              customModels: ids.map((slug) =>
-                                toCustomModelSetting(
-                                  models.find((model) => model.slug === slug) ?? {
-                                    slug,
-                                    name: slug,
-                                    capabilities: null,
-                                  },
-                                ),
-                              ),
+                              customModels: modelDrafts.map(toCustomModelSetting),
                             },
                             environment: draft,
                           },
@@ -477,7 +467,7 @@ function ClaudeByokEditor({
               <ControlPill
                 label={t("Revert")}
                 variant="pill"
-                disabled={disabled || !dirty}
+                disabled={disabled || (!dirty && !modelEditing)}
                 onPress={() => {
                   if (!instance) {
                     onClose?.();
@@ -486,14 +476,16 @@ function ClaudeByokEditor({
                   setDraft(instance.environment ?? []);
                   setName(instance.displayName ?? label);
                   setEnabled(instance.enabled ?? true);
-                  setModelIds(models.map((model) => model.slug).join(", "));
+                  setModelDrafts(models);
+                  setModelEditing(false);
+                  setModelEditorRevision((value) => value + 1);
                   setFeedback(null);
                 }}
               />
               <ControlPill
                 label={t("Check connection")}
                 variant="pill"
-                disabled={disabled || dirty || !enabled || !canCheck}
+                disabled={disabled || dirty || modelEditing || !enabled || !canCheck}
                 onPress={() => void check("connection")}
               />
               {checking ? (
@@ -516,5 +508,5 @@ function ClaudeByokEditor({
       ) : null}
     </View>
   );
-  return renderRow ? renderRow(content, () => setExpanded(true)) : content;
+  return renderRow ? renderRow(content, () => onExpandedChange?.(true)) : content;
 }

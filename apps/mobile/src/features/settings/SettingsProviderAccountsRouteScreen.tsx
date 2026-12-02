@@ -71,6 +71,7 @@ export function SettingsProviderAccountsRouteScreen() {
     <SettingsScreen title={t("Providers")} menus={[environmentMenu]}>
       <ScreenScrollView
         className="flex-1"
+        keyboardShouldPersistTaps="handled"
         contentInsetAdjustmentBehavior="automatic"
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
@@ -137,7 +138,12 @@ function EnvironmentProviders({
     <ProviderSwipeRow
       key={provider.instanceId}
       environment={environment}
-      provider={provider}
+      provider={{
+        ...provider,
+        enabled:
+          environment.serverConfig.settings.providerInstances[provider.instanceId]?.enabled ??
+          provider.enabled,
+      }}
       onError={setRemovalError}
       onEdit={onEdit}
       onSwipeableClose={(methods) => {
@@ -151,7 +157,11 @@ function EnvironmentProviders({
       {content}
     </ProviderSwipeRow>
   );
-  const visibleProviders = providers.filter((provider) => provider.enabled !== showDisabled);
+  const visibleProviders = providers.filter(
+    (provider) =>
+      (environment.serverConfig.settings.providerInstances[provider.instanceId]?.enabled ??
+        provider.enabled) !== showDisabled,
+  );
   const isByok = (provider: ServerProvider) =>
     provider.driver === "codex"
       ? codexConnectionMode(

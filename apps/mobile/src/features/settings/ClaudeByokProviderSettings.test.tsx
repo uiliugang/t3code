@@ -3,6 +3,8 @@ import {
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ProviderInstanceConfig,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import type { ReactNode } from "react";
 import { act } from "react";
@@ -11,18 +13,51 @@ import { expect, it, vi } from "vite-plus/test";
 
 import type { SettingsTarget } from "./settings-environment-filter";
 
-const { Children } = vi.hoisted(() => ({
+const { mutate, Children } = vi.hoisted(() => ({
+  mutate: vi.fn(),
   Children: ({ children }: { children?: ReactNode }) => children,
 }));
 
 vi.mock("react-native", () => ({
   View: Children,
   Switch: () => null,
-  TextInput: ({ accessibilityLabel, value }: { accessibilityLabel: string; value: string }) => (
-    <input aria-label={accessibilityLabel} value={value} readOnly />
+  Pressable: ({
+    children,
+    accessibilityLabel,
+    disabled,
+    onPress,
+  }: {
+    children?: ReactNode;
+    accessibilityLabel?: string;
+    disabled?: boolean;
+    onPress: () => void;
+  }) => (
+    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
+      {children}
+    </button>
+  ),
+  TextInput: ({
+    accessibilityLabel,
+    value,
+    onChangeText,
+  }: {
+    accessibilityLabel: string;
+    value: string;
+    onChangeText: (value: string) => void;
+  }) => (
+    <input
+      aria-label={accessibilityLabel}
+      value={value}
+      onInput={(event) => onChangeText(event.currentTarget.value)}
+      readOnly
+    />
   ),
 }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => true }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/Sheet", () => ({ Sheet: Children }));
+vi.mock("../../components/ui/KeyboardSheetBody", () => ({ KeyboardSheetBody: Children }));
+vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
 vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({
@@ -36,20 +71,34 @@ vi.mock("../../components/ui/AppText", () => ({
 vi.mock("../../components/ui/ControlPill", () => ({
   ControlPill: ({
     label,
+    accessibilityLabel,
     disabled,
     onPress,
   }: {
-    label: string;
+    label?: string;
+    accessibilityLabel?: string;
     disabled?: boolean;
     onPress?: () => void;
   }) => (
-    <button disabled={disabled} onClick={onPress}>
+    <button aria-label={accessibilityLabel ?? label} disabled={disabled} onClick={onPress}>
       {label}
     </button>
   ),
 }));
 vi.mock("../../components/ui/ListRow", () => ({
-  ListRow: ({ label }: { label: string }) => <span>{label}</span>,
+  ListRow: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress: () => void;
+    disabled?: boolean;
+  }) => (
+    <button disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
+  ),
 }));
 vi.mock("../../components/ui/ListToggleRow", () => ({ ListToggleRow: () => null }));
 vi.mock("../../components/ui/ListActionRow", () => ({
@@ -57,7 +106,30 @@ vi.mock("../../components/ui/ListActionRow", () => ({
     <button onClick={onPress}>{label}</button>
   ),
 }));
-vi.mock("../../components/ui/Menu", () => ({ Menu: Children }));
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: ({
+    children,
+    actions,
+    onPressAction,
+  }: {
+    children?: ReactNode;
+    actions: ReadonlyArray<{ id: string; title: string }>;
+    onPressAction: (event: { nativeEvent: { event: string } }) => void;
+  }) => (
+    <div>
+      {children}
+      {actions.map((action) => (
+        <button
+          key={action.id}
+          aria-label={`Select ${action.id}`}
+          onClick={() => onPressAction({ nativeEvent: { event: action.id } })}
+        >
+          {action.title}
+        </button>
+      ))}
+    </div>
+  ),
+}));
 vi.mock("../../lib/useUiTranslation", () => ({
   useUiTranslation: () => (message: string, values?: Record<string, string>) =>
     message.replace(/\{(\w+)\}/gu, (match, key: string) => values?.[key] ?? match),
@@ -68,7 +140,7 @@ vi.mock("../../state/server", () => ({
     validateProviderEndpoint: { permissionAtom: () => null },
   },
 }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mutate }));
 
 import { ClaudeByokProviderSettings } from "./ClaudeByokProviderSettings";
 
@@ -85,7 +157,7 @@ it("opens and closes a new BYOK provider before any validation feedback exists",
     act(() => root.render(<ClaudeByokProviderSettings environment={environment} />));
     act(() => container.querySelector("button")!.click());
 
-    expect(container.querySelector('input[aria-label="Model IDs"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Add model"]')).not.toBeNull();
     expect(container.querySelector('[role="alert"]')).toBeNull();
 
     const revert = [...container.querySelectorAll("button")].find(
@@ -93,7 +165,7 @@ it("opens and closes a new BYOK provider before any validation feedback exists",
     );
     act(() => revert!.click());
 
-    expect(container.querySelector('input[aria-label="Model IDs"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Add model"]')).toBeNull();
     expect(container.querySelector("button")?.textContent).toMatch(/^Add /u);
   } finally {
     act(() => root.unmount());
@@ -128,6 +200,7 @@ it.each(["codex", "claudeAgent"] as const)(
         <ClaudeByokProviderSettings
           environment={environment}
           driver={driver}
+          providers={[{ instanceId, enabled: true } as ServerProvider]}
           allowCreate={false}
           showDisabled={showDisabled}
           renderInstance={(provider, content) => (
@@ -142,6 +215,144 @@ it.each(["codex", "claudeAgent"] as const)(
       expect(container.querySelector('[aria-label="Disabled"]')?.textContent).toContain("Work API");
       act(() => render(false));
       expect(container.textContent).not.toContain("Work API");
+    } finally {
+      act(() => root.unmount());
+    }
+  },
+);
+
+it.each(["codex", "claudeAgent"] as const)(
+  "edits %s models individually without losing metadata and can revert removals",
+  async (driver) => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    mutate.mockReset();
+    const instanceId = ProviderInstanceId.make("test_api");
+    const capabilities = {
+      optionDescriptors: [
+        { id: "reasoning", label: "Reasoning", type: "boolean", currentValue: true },
+      ],
+    };
+    const instance: ProviderInstanceConfig = {
+      driver: ProviderDriverKind.make(driver),
+      displayName: "Test API",
+      environment:
+        driver === "codex"
+          ? [
+              { name: "T3_CODEX_BASE_URL", value: "http://localhost:9999/v1", sensitive: false },
+              { name: "T3_CODEX_API_KEY", value: "test-key", sensitive: true },
+            ]
+          : [
+              { name: "ANTHROPIC_BASE_URL", value: "http://localhost:9999", sensitive: false },
+              { name: "ANTHROPIC_AUTH_TOKEN", value: "test-key", sensitive: true },
+            ],
+      config: {
+        ...(driver === "codex" ? { connectionMode: "byok" } : { customModelsOnly: true }),
+        customModels: [{ slug: "original", name: "Friendly name", capabilities }, "second"],
+      },
+    };
+    const environment = {
+      environmentId: EnvironmentId.make("local"),
+      serverConfig: {
+        settings: { ...DEFAULT_SERVER_SETTINGS, providerInstances: { [instanceId]: instance } },
+      },
+    } as SettingsTarget;
+    mutate.mockImplementation(async ({ input }) => ({
+      _tag: "Success",
+      value: { providerInstances: { [instanceId]: input.providerInstanceMutation.instance } },
+    }));
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const button = (label: string) => {
+      const found = [...container.querySelectorAll("button")].find(
+        (item) => item.getAttribute("aria-label") === label || item.textContent === label,
+      );
+      expect(found, label).toBeDefined();
+      return found!;
+    };
+    const press = (label: string) => act(() => button(label).click());
+    const fill = (label: string, value: string) =>
+      act(() => {
+        const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    try {
+      act(() =>
+        root.render(
+          <ClaudeByokProviderSettings
+            environment={environment}
+            driver={driver}
+            allowCreate={false}
+          />,
+        ),
+      );
+      press("Test API");
+      if (driver === "claudeAgent") {
+        press("Select bearer");
+        expect(
+          container.querySelector<HTMLInputElement>('input[aria-label="BA credential"]')?.value,
+        ).toBe("test-key");
+        expect(button("Revert").disabled).toBe(true);
+      }
+      press("Friendly name");
+      fill("Model ID", "second");
+      expect(button("Done").disabled).toBe(true);
+      expect(container.textContent).toContain("This model ID is already in use.");
+      expect(button("Save").disabled).toBe(true);
+      fill("Model ID", "first,second");
+      expect(button("Done").disabled).toBe(true);
+      fill("Model ID", " renamed ");
+      fill("Display name (optional)", "Renamed label");
+      press("Done");
+      press("Remove second");
+      press("Revert");
+      expect(button("Friendly name")).toBeDefined();
+      expect(button("second")).toBeDefined();
+      press("Friendly name");
+      fill("Model ID", "renamed");
+      fill("Display name (optional)", "Renamed label");
+      press("Done");
+      press("Add model");
+      expect(button("Done").disabled).toBe(true);
+      fill("Model ID", "third");
+      press("Cancel");
+      expect(container.textContent).not.toContain("third");
+      press("Remove second");
+      await act(async () => button("Save").click());
+      expect(
+        mutate.mock.calls[0]?.[0].input.providerInstanceMutation.instance.config.customModels,
+      ).toEqual([{ slug: "renamed", name: "Renamed label", capabilities }]);
+      const saved = mutate.mock.calls[0]![0].input.providerInstanceMutation.instance;
+      act(() =>
+        root.render(
+          <ClaudeByokProviderSettings
+            environment={{
+              ...environment,
+              serverConfig: {
+                ...environment.serverConfig,
+                settings: {
+                  ...environment.serverConfig.settings,
+                  providerInstances: {
+                    [instanceId]: {
+                      ...saved,
+                      environment: saved.environment.map(
+                        (variable: { name: string; sensitive: boolean; value: string }) =>
+                          variable.sensitive
+                            ? { ...variable, value: "", valueRedacted: true }
+                            : variable,
+                      ),
+                    },
+                  },
+                },
+              },
+            }}
+            driver={driver}
+            allowCreate={false}
+          />,
+        ),
+      );
+      expect(container.querySelector('input[aria-label="Display name"]')).not.toBeNull();
+      expect(button("Renamed label")).toBeDefined();
     } finally {
       act(() => root.unmount());
     }

@@ -7,7 +7,7 @@ import { virtualModelName } from "@t3tools/shared/virtualModels";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { ListRow } from "../../components/ui/ListRow";
-import { ControlPill } from "../../components/ui/ControlPill";
+import { SettingsAddButton } from "./components/SettingsAddButton";
 import * as Dialog from "../../components/ui/Dialog";
 import { Menu } from "../../components/ui/Menu";
 import { useUiTranslation } from "../../lib/useUiTranslation";
@@ -76,11 +76,7 @@ export function VirtualModelSections({
         title={t("Virtual models")}
         trailing={
           allowed ? (
-            <ControlPill
-              icon="plus"
-              accessibilityLabel={t("Add virtual model")}
-              onPress={() => edit()}
-            />
+            <SettingsAddButton accessibilityLabel={t("Add virtual model")} onPress={() => edit()} />
           ) : null
         }
       >
