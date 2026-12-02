@@ -171,8 +171,7 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   profile: Schema.optional(TrimmedNonEmptyString).annotate({
-    description:
-      "Configured agent profile id, slug or name. Supplies provider/model/options and prepends its prompt; explicit target fields override defaults.",
+    description: "Agent profile id, slug, or name; explicit target overrides.",
   }),
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.

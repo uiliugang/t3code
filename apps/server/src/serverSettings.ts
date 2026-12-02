@@ -129,11 +129,11 @@ const applyCheckedSettingsPatch = Effect.fn("ServerSettings.applyCheckedPatch")(
   const delegationProfileUpdate = patch.updateDelegationProfile;
   if (delegationProfileUpdate?.type === "save") {
     const incoming = delegationProfileUpdate.profile;
-    const incomingSlug = incoming.slug?.toLowerCase();
+    const incomingSlug = incoming.slug?.trim().toLowerCase();
     if (
       incomingSlug !== undefined &&
       current.delegationProfiles.some(
-        (entry) => entry.id !== incoming.id && entry.slug?.toLowerCase() === incomingSlug,
+        (entry) => entry.id !== incoming.id && entry.slug?.trim().toLowerCase() === incomingSlug,
       )
     ) {
       return yield* new ServerSettingsError({
