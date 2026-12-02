@@ -1541,12 +1541,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       // The fork keeps a saved selection as a virtual model that binds to it.
       assert.equal(settings.defaultModelSelection?.instanceId, "t3-virtual");
       assert.deepEqual(settings.virtualModels?.defaultModelSelection?.binding, {
-        instanceId: "cursor_work",
+        instanceId: ProviderInstanceId.make("cursor_work"),
         model: "auto",
       });
       assert.equal(settings.textGenerationModelSelection.instanceId, "codex");
       assert.deepEqual(settings.virtualModels?.textGenerationModelSelection?.binding, {
-        instanceId: "grok_work",
+        instanceId: ProviderInstanceId.make("grok_work"),
         model: "grok-build",
       });
       const legacy = settings.providerInstances[ProviderInstanceId.make("grok_work")];
