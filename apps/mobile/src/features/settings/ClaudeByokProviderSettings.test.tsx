@@ -1073,6 +1073,89 @@ it("filters runtime-only catalog choices for Claude and skips empty selects", ()
   }
 });
 
+it.each([
+  ["claudeAgent", "renamed", true],
+  ["codex", "renamed", false],
+  ["claudeAgent", "original", false],
+] as const)(
+  "preserves custom parameters when editing %s model %s",
+  (driver, slug, removeContext) => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    confirm.mockClear();
+    const change = vi.fn();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const context = {
+      id: "contextWindow",
+      label: "Context",
+      type: "boolean" as const,
+      currentValue: true,
+    };
+    const custom = {
+      id: "custom",
+      label: "Custom",
+      description: "Keep this description",
+      type: "boolean" as const,
+      currentValue: true,
+    };
+    const model = {
+      slug: "original",
+      name: "Original",
+      capabilities: { optionDescriptors: [context, custom] },
+    };
+    const press = (label: string) =>
+      act(() => {
+        const button = [...container.querySelectorAll("button")].find(
+          (item) => item.getAttribute("aria-label") === label || item.textContent === label,
+        );
+        expect(button, label).toBeDefined();
+        button!.click();
+      });
+    const fill = (label: string, value: string) =>
+      act(() => {
+        const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    try {
+      act(() =>
+        root.render(
+          <ProviderModelsEditor
+            driver={driver}
+            models={[model]}
+            disabled={false}
+            onChange={change}
+            onEditingChange={() => {}}
+          />,
+        ),
+      );
+      press("Original");
+      fill("Model ID", slug);
+      fill("Display name (optional)", "Changed name");
+      press("Cancel");
+      act(() => confirm.mock.lastCall?.[0].onConfirm());
+      expect(change).not.toHaveBeenCalled();
+      press("Original");
+      fill("Model ID", slug);
+      fill("Display name (optional)", "Changed name");
+      press("Done");
+      expect(change).toHaveBeenCalledWith([
+        {
+          ...model,
+          slug,
+          name: "Changed name",
+          capabilities: {
+            ...model.capabilities,
+            optionDescriptors: removeContext ? [custom] : [context, custom],
+          },
+        },
+      ]);
+    } finally {
+      act(() => root.unmount());
+    }
+  },
+);
+
 it("hides catalog synchronization when refresh permission is denied", () => {
   permission.refresh = false;
   refresh.mockReset();

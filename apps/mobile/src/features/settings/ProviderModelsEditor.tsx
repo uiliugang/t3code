@@ -388,8 +388,15 @@ export function ProviderModelsEditor({
                       capabilities: draft.capabilities?.optionDescriptors
                         ? {
                             ...draft.capabilities,
-                            optionDescriptors: draft.capabilities.optionDescriptors.map(
-                              (descriptor) => {
+                            optionDescriptors: draft.capabilities.optionDescriptors
+                              .filter(
+                                (descriptor) =>
+                                  driver !== "claudeAgent" ||
+                                  !draft.original ||
+                                  slug === draft.original.slug ||
+                                  descriptor.id !== "contextWindow",
+                              )
+                              .map((descriptor) => {
                                 if (descriptor.type !== "select") return descriptor;
                                 const options = descriptor.options.map((option, index) => {
                                   if (!editedChoices.current.has(`${descriptor.id}:${index}`))
@@ -411,8 +418,7 @@ export function ProviderModelsEditor({
                                     ? { currentValue: options[selectedIndex]!.id }
                                     : {}),
                                 };
-                              },
-                            ),
+                              }),
                           }
                         : draft.capabilities,
                     };
