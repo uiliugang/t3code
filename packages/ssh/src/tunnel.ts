@@ -170,6 +170,11 @@ export interface EnsureSshEnvironmentOptions {
   readonly passwordForTarget?: (
     target: DesktopSshEnvironmentTarget,
   ) => Effect.Effect<SshConnectionPassword | undefined, SshPasswordPromptError>;
+  /**
+   * Set by a caller asking for an explicit fresh attempt (a user retry or a typed password) so the
+   * unreachable breaker's fast failure is skipped without resolving `passwordForTarget` first.
+   */
+  readonly bypassUnreachableBackoff?: boolean;
 }
 
 export interface SshEnvironmentManagerOptions {
@@ -2301,7 +2306,12 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     key: string,
     error: SshEnvironmentEffectError,
   ) {
-    if (!isSshHostUnreachableError(error)) return;
+    if (!isSshHostUnreachableError(error)) {
+      // Reaching the host and failing differently (an auth rejection, say) proves the earlier
+      // outage ended, so drop its breaker instead of blocking later callers with a stale error.
+      unreachableTargets.delete(key);
+      return;
+    }
     const attempts = (unreachableTargets.get(key)?.attempts ?? 0) + 1;
     const backoffMs = Math.min(
       UNREACHABLE_MAX_BACKOFF_MS,
@@ -2794,16 +2804,22 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       ...sshRunnerLogFields(defaultRunner),
       key,
     });
-    // Desktop always passes a passwordForTarget callback, so the breaker must key off the
-    // password it resolves: only a user-typed password asks for a fresh attempt.
-    const password = yield* requestOptions?.passwordForTarget?.(resolvedTarget) ?? Effect.undefined;
-    const retryRequested = targetVersion !== undefined || password?.source === "manual";
+    // Only an explicit fresh attempt skips the breaker: a pinned version or a caller that already
+    // knows it holds a user-typed password. A cloud-sandbox password comes from disk, so it must
+    // not bypass the fast failure that keeps those reads off every rejected call.
+    const retryRequested =
+      targetVersion !== undefined || requestOptions?.bypassUnreachableBackoff === true;
     yield* failIfTargetUnreachable(key, retryRequested);
     return yield* withTargetLock(
       key,
       Effect.gen(function* () {
         // A caller that queued behind the failure must not dial the same dead host again.
         yield* failIfTargetUnreachable(key, retryRequested);
+        // Resolve the password only after the breaker has had its say, so a blocked call never
+        // reads the sandbox credential file or unlocks the keychain.
+        const password = yield* (
+          requestOptions?.passwordForTarget?.(resolvedTarget) ?? Effect.undefined
+        );
         const runner =
           targetVersion === undefined
             ? defaultRunner

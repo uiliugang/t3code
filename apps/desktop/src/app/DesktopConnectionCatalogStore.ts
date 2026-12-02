@@ -25,7 +25,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 
 import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
 import * as DesktopSavedEnvironments from "../settings/DesktopSavedEnvironments.ts";
@@ -379,37 +378,18 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const savedEnvironments = yield* DesktopSavedEnvironments.DesktopSavedEnvironments;
   const catalogPath = path.join(environment.stateDir, "connection-catalog.json");
-  // The availability probe can block on a macOS Keychain round trip, and every catalog read and
-  // write asks for it. Serialize concurrent probes and remember a positive answer for the life of
-  // the store; a negative answer is not cached so the catalog recovers once the keychain unlocks.
-  const encryptionProbePermit = yield* Semaphore.make(1);
-  let encryptionAvailableCached = false;
-  const encryptionAvailable = Effect.gen(function* () {
-    if (encryptionAvailableCached) {
-      return true;
-    }
-    return yield* encryptionProbePermit.withPermits(1)(
-      Effect.gen(function* () {
-        if (encryptionAvailableCached) {
-          return true;
-        }
-        const available = yield* safeStorage.isEncryptionAvailable.pipe(
-          Effect.mapError(
-            (cause) =>
-              new DesktopConnectionCatalogStoreProtectionError({
-                operation: "check-encryption-availability",
-                catalogPath,
-                cause,
-              }),
-          ),
-        );
-        if (available) {
-          encryptionAvailableCached = true;
-        }
-        return available;
-      }),
-    );
-  });
+  // Coalescing and caching of the underlying probe live in ElectronSafeStorage, which every
+  // credential reader shares.
+  const encryptionAvailable = safeStorage.isEncryptionAvailable.pipe(
+    Effect.mapError(
+      (cause) =>
+        new DesktopConnectionCatalogStoreProtectionError({
+          operation: "check-encryption-availability",
+          catalogPath,
+          cause,
+        }),
+    ),
+  );
 
   // An unreadable catalog may still hold another build's saved environments and credentials.
   const keepUnreadableCatalogFile = Effect.gen(function* () {

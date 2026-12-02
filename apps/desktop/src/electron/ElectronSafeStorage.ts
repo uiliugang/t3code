@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import * as Electron from "electron";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -70,9 +71,13 @@ export const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   // Linux's async encryptor permits a fixed-key fallback unsuitable for credentials.
   const useAsync = platform === "darwin";
-
-  return ElectronSafeStorage.of({
-    isEncryptionAvailable: (useAsync
+  // The probe can block on a macOS Keychain round trip, and every credential read and write asks
+  // for it. Serialize concurrent probes and remember a positive answer for the life of this
+  // service. A negative answer is not cached, so callers recover once the keychain unlocks.
+  const probePermit = yield* Semaphore.make(1);
+  let encryptionAvailableCached = false;
+  const probeEncryptionAvailability = (
+    useAsync
       ? Effect.tryPromise({
           try: () => Electron.safeStorage.isAsyncEncryptionAvailable(),
           catch: (cause) => new ElectronSafeStorageAvailabilityError({ cause }),
@@ -81,7 +86,26 @@ export const make = Effect.gen(function* () {
           try: () => Electron.safeStorage.isEncryptionAvailable(),
           catch: (cause) => new ElectronSafeStorageAvailabilityError({ cause }),
         })
-    ).pipe(Effect.withSpan("ElectronSafeStorage.isEncryptionAvailable")),
+  ).pipe(Effect.withSpan("ElectronSafeStorage.isEncryptionAvailable"));
+
+  return ElectronSafeStorage.of({
+    isEncryptionAvailable: Effect.gen(function* () {
+      if (encryptionAvailableCached) {
+        return true;
+      }
+      return yield* probePermit.withPermits(1)(
+        Effect.gen(function* () {
+          if (encryptionAvailableCached) {
+            return true;
+          }
+          const available = yield* probeEncryptionAvailability;
+          if (available) {
+            encryptionAvailableCached = true;
+          }
+          return available;
+        }),
+      );
+    }),
     encryptString: Effect.fn("ElectronSafeStorage.encryptString")(function (value) {
       if (!useAsync)
         return Effect.try({

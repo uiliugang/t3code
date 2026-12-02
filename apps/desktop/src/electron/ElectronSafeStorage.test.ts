@@ -44,6 +44,57 @@ it.effect("yields while the OS initializes encryption and preserves async cipher
   }),
 );
 
+it.effect("coalesces concurrent availability probes and caches a positive answer", () =>
+  Effect.gen(function* () {
+    const available = Promise.withResolvers<boolean>();
+    safeStorage.isAsyncEncryptionAvailable.mockReset().mockReturnValue(available.promise);
+    const storage = yield* ElectronSafeStorage.make.pipe(
+      Effect.provideService(HostProcess.Platform, "darwin"),
+    );
+    const first = yield* storage.isEncryptionAvailable.pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    const second = yield* storage.isEncryptionAvailable.pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    assert.equal(safeStorage.isAsyncEncryptionAvailable.mock.calls.length, 1);
+    available.resolve(true);
+    assert.isTrue(yield* Fiber.join(first));
+    assert.isTrue(yield* Fiber.join(second));
+    assert.isTrue(yield* storage.isEncryptionAvailable);
+    assert.equal(
+      safeStorage.isAsyncEncryptionAvailable.mock.calls.length,
+      1,
+      "a cached positive answer skips the underlying probe",
+    );
+  }),
+);
+
+it.effect.each(["false", "error"] as const)("does not cache an unavailable probe (%s)", (kind) =>
+  Effect.gen(function* () {
+    safeStorage.isAsyncEncryptionAvailable.mockReset();
+    if (kind === "false") {
+      safeStorage.isAsyncEncryptionAvailable.mockResolvedValueOnce(false);
+    } else {
+      safeStorage.isAsyncEncryptionAvailable.mockRejectedValueOnce(new Error("keychain locked"));
+    }
+    safeStorage.isAsyncEncryptionAvailable.mockResolvedValue(true);
+    const storage = yield* ElectronSafeStorage.make.pipe(
+      Effect.provideService(HostProcess.Platform, "darwin"),
+    );
+    if (kind === "false") {
+      assert.isFalse(yield* storage.isEncryptionAvailable);
+    } else {
+      assert.instanceOf(
+        yield* Effect.flip(storage.isEncryptionAvailable),
+        ElectronSafeStorage.ElectronSafeStorageAvailabilityError,
+      );
+    }
+    assert.isTrue(yield* storage.isEncryptionAvailable);
+    assert.equal(safeStorage.isAsyncEncryptionAvailable.mock.calls.length, 2);
+  }),
+);
+
 it.effect("keeps async failures typed and allows availability to recover", () =>
   Effect.gen(function* () {
     const cause = new Error("OS keyring unavailable");

@@ -141,32 +141,31 @@ describe("DesktopConnectionCatalogStore", () => {
     ),
   );
 
-  it.effect(
-    "probes encryption availability once for sequential and concurrent reads and writes",
-    () => {
-      let probes = 0;
-      return withStore(
-        Effect.gen(function* () {
-          const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
-          const catalog = '{"schemaVersion":1,"targets":[]}';
+  // The store delegates the probe to ElectronSafeStorage, which owns coalescing and caching, so
+  // every catalog operation must reach the service instead of short-circuiting locally.
+  it.effect("asks the shared safe-storage service for availability on every operation", () => {
+    let probes = 0;
+    return withStore(
+      Effect.gen(function* () {
+        const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
+        const catalog = '{"schemaVersion":1,"targets":[]}';
 
-          assert.isTrue(yield* store.set(catalog));
-          assert.deepStrictEqual(yield* store.get, Option.some(catalog));
-          const concurrent = yield* Effect.all([store.get, store.set(catalog), store.get], {
-            concurrency: "unbounded",
-          });
-          assert.deepStrictEqual(concurrent, [Option.some(catalog), true, Option.some(catalog)]);
-          assert.strictEqual(probes, 1);
-        }),
-        () => {
-          probes += 1;
-          return Effect.succeed(true);
-        },
-      );
-    },
-  );
+        assert.isTrue(yield* store.set(catalog));
+        assert.deepStrictEqual(yield* store.get, Option.some(catalog));
+        const concurrent = yield* Effect.all([store.get, store.set(catalog), store.get], {
+          concurrency: "unbounded",
+        });
+        assert.deepStrictEqual(concurrent, [Option.some(catalog), true, Option.some(catalog)]);
+        assert.strictEqual(probes, 5);
+      }),
+      () => {
+        probes += 1;
+        return Effect.succeed(true);
+      },
+    );
+  });
 
-  it.effect("does not cache an unavailable encryption probe and recovers once it succeeds", () => {
+  it.effect("proceeds when the shared availability probe recovers", () => {
     let probes = 0;
     let available = false;
     return withStore(
@@ -180,7 +179,7 @@ describe("DesktopConnectionCatalogStore", () => {
         available = true;
         assert.isTrue(yield* store.set(catalog));
         assert.deepStrictEqual(yield* store.get, Option.some(catalog));
-        assert.strictEqual(probes, 3);
+        assert.strictEqual(probes, 4);
       }),
       () => {
         probes += 1;
