@@ -800,6 +800,10 @@ const zhCN: Readonly<Record<string, string>> = {
   "Sign in to T3 Connect": "登录 T3 Connect",
   "Add generator": "添加生成器",
   "No text generators yet": "尚无文本生成器",
+  "Edit text generator": "编辑文本生成器",
+  "Find models": "查找模型",
+  "Virtual models that reference this generator keep their references and may no longer work. Text tasks fall back to the text generation model.":
+    "引用此生成器的虚拟模型会保留引用，可能无法继续使用。文本任务将回退到文本生成模型。",
   "Add a model API to write thread titles, commit messages, and other short text without starting a coding agent.":
     "添加模型 API，即可生成会话标题、提交消息等简短文本，无须启动编码智能体。",
   "More actions for {name}": "{name} 的更多操作",

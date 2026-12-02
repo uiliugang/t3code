@@ -1,0 +1,342 @@
+import { useAtomValue } from "@effect/atom-react";
+import { providerClients } from "@t3tools/client-runtime/provider-clients";
+import {
+  ProviderInstanceId,
+  TextGeneratorConfig,
+  type ServerProvider,
+  type ServerSettings,
+} from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { useRef, useState } from "react";
+import { TextInput, View } from "react-native";
+import { AppText as Text } from "../../components/ui/AppText";
+import { ControlPill } from "../../components/ui/ControlPill";
+import * as Dialog from "../../components/ui/Dialog";
+import { KeyboardSheetBody } from "../../components/ui/KeyboardSheetBody";
+import { ListRow } from "../../components/ui/ListRow";
+import { ListToggleRow } from "../../components/ui/ListToggleRow";
+import { Menu } from "../../components/ui/Menu";
+import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import { Sheet } from "../../components/ui/Sheet";
+import { useUiTranslation } from "../../lib/useUiTranslation";
+import { formatEnvironmentQueryError } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { SettingsAddButton } from "./components/SettingsAddButton";
+import { SettingsSection } from "./components/SettingsSection";
+import type { SettingsTarget } from "./settings-environment-filter";
+
+const presets = [
+  { id: "openai", label: "OpenAI", kind: "openaiCompatible", url: "https://api.openai.com/v1" },
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    kind: "openaiCompatible",
+    url: "https://openrouter.ai/api/v1",
+  },
+  { id: "anthropic", label: "Anthropic", kind: "anthropic", url: "https://api.anthropic.com/v1" },
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- resolved through useUiTranslation when rendered.
+  { id: "custom", label: "Custom (OpenAI-compatible)", kind: "openaiCompatible", url: "" },
+] as const;
+const decode = Schema.decodeUnknownOption(TextGeneratorConfig);
+type Saved = { id: string; config: TextGeneratorConfig };
+
+export function TextGeneratorsSettings({
+  environment,
+  settings,
+  providers,
+  canManage,
+}: {
+  environment: SettingsTarget;
+  settings: ServerSettings;
+  providers: readonly ServerProvider[];
+  canManage: boolean;
+}) {
+  const t = useUiTranslation();
+  const permission = useAtomValue(
+    serverEnvironment.updateSettings.permissionAtom(environment.environmentId),
+  );
+  const locks = environment.serverConfig.managedPolicy?.lockedSettings ?? [];
+  const locked = (id?: string) =>
+    locks.some(
+      (path) =>
+        path === "textGenerators" ||
+        (id !== undefined &&
+          (path === `textGenerators.${id}` || path.startsWith(`textGenerators.${id}.`))),
+    );
+  const allowed = canManage && permission;
+  const [editing, setEditing] = useState<Saved | "new" | null>(null);
+  return (
+    <>
+      <SettingsSection
+        title={t("Text generators")}
+        trailing={
+          allowed && !locked() ? (
+            <SettingsAddButton
+              accessibilityLabel={t("Add a text generator")}
+              onPress={() => setEditing("new")}
+            />
+          ) : null
+        }
+      >
+        {Object.entries(settings.textGenerators).map(([id, config]) => (
+          <ListRow
+            key={id}
+            icon="bolt.circle"
+            label={config.label ?? id}
+            description={`${config.enabled ? t("On") : t("Off")} · ${config.model ?? config.baseUrl}`}
+            disabled={!allowed || locked(id)}
+            onPress={() => setEditing({ id, config })}
+          />
+        ))}
+        {Object.keys(settings.textGenerators).length === 0 ? (
+          <Text className="px-4 py-4 text-sm text-foreground-muted">
+            {t("No text generators yet")}
+          </Text>
+        ) : null}
+      </SettingsSection>
+      {editing !== null ? (
+        <Editor
+          key={`${environment.environmentId}:${editing === "new" ? "new" : editing.id}`}
+          environment={environment}
+          settings={settings}
+          providers={providers}
+          editing={editing}
+          allowed={allowed && !locked(editing === "new" ? undefined : editing.id)}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function Editor({
+  environment,
+  settings,
+  providers,
+  editing,
+  allowed,
+  onClose,
+}: {
+  environment: SettingsTarget;
+  settings: ServerSettings;
+  providers: readonly ServerProvider[];
+  editing: Saved | "new";
+  allowed: boolean;
+  onClose: () => void;
+}) {
+  const t = useUiTranslation();
+  const original = editing === "new" ? undefined : editing.config;
+  const [preset, setPreset] = useState(
+    () =>
+      presets.find((p) => p.url === original?.baseUrl && p.kind === original.kind) ??
+      (original ? presets[3] : presets[0]),
+  );
+  const [label, setLabel] = useState(original?.label ?? "");
+  const [url, setUrl] = useState(original?.baseUrl ?? presets[0].url);
+  const [kind, setKind] = useState<TextGeneratorConfig["kind"]>(
+    original?.kind ?? "openaiCompatible",
+  );
+  const [key, setKey] = useState("");
+  const [model, setModel] = useState(original?.model ?? "");
+  const [enabled, setEnabled] = useState(original?.enabled ?? true);
+  const [pending, setPending] = useState(false);
+  const busy = useRef(false);
+  const [error, setError] = useState("");
+  const [models, setModels] = useState<readonly { id: string; name: string }[]>([]);
+  const update = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
+  const discover = useAtomCommand(serverEnvironment.listTextGeneratorModels, {
+    reportFailure: false,
+  });
+  const canDiscover = useAtomValue(
+    serverEnvironment.listTextGeneratorModels.permissionAtom(environment.environmentId),
+  );
+  const taken = new Set([
+    ...Object.keys(settings.textGenerators),
+    ...Object.keys(settings.providerInstances),
+    ...providers.map((p) => p.instanceId),
+    ...providerClients.definitions.map((p) => p.driverKind),
+  ]);
+  let newId: string = preset.id;
+  for (let n = 2; taken.has(newId); n++) newId = `${preset.id}-${n}`;
+  const id = ProviderInstanceId.make(editing === "new" ? newId : editing.id);
+  const candidate = {
+    ...original,
+    kind,
+    label: label.trim() || undefined,
+    baseUrl: url.trim(),
+    model: model.trim() || undefined,
+    apiKey: (key.trim() === "••••••" ? "" : key.trim()) || original?.apiKey || "",
+    enabled,
+  };
+  const decoded = decode(candidate);
+  const dirty =
+    editing === "new"
+      ? label !== "" ||
+        url !== presets[0].url ||
+        key !== "" ||
+        model !== "" ||
+        !enabled ||
+        kind !== "openaiCompatible"
+      : label !== (original?.label ?? "") ||
+        url !== original?.baseUrl ||
+        kind !== original?.kind ||
+        key !== "" ||
+        model !== (original?.model ?? "") ||
+        enabled !== original?.enabled;
+  const requestClose = (close = onClose) => {
+    if (busy.current) return;
+    if (!dirty) return close();
+    Dialog.confirm({
+      title: t("Discard unsaved changes?"),
+      cancelText: t("Keep editing"),
+      confirmText: t("Discard changes"),
+      destructive: true,
+      onConfirm: close,
+    });
+  };
+  const run = async (operation: "save" | "remove" | "discover") => {
+    if (busy.current || !allowed || (operation !== "remove" && Option.isNone(decoded))) return;
+    busy.current = true;
+    setPending(true);
+    setError("");
+    if (operation === "discover" && Option.isSome(decoded)) {
+      const result = await discover({
+        environmentId: environment.environmentId,
+        input: { id, config: decoded.value, refresh: true },
+      });
+      if (result._tag === "Success") setModels(result.value.models);
+      else setError(formatEnvironmentQueryError(result.cause));
+    } else if (operation !== "discover") {
+      const result = await update({
+        environmentId: environment.environmentId,
+        input: { patch: { textGenerators: { [id]: operation === "remove" ? null : candidate } } },
+      });
+      if (result._tag === "Success") {
+        busy.current = false;
+        setPending(false);
+        onClose();
+        return;
+      }
+      setError(formatEnvironmentQueryError(result.cause));
+    }
+    busy.current = false;
+    setPending(false);
+  };
+  const field = (title: string, value: string, change: (value: string) => void, secret = false) => (
+    <View className="gap-1">
+      <Text className="text-sm text-foreground-muted">{t(title)}</Text>
+      <TextInput
+        accessibilityLabel={t(title)}
+        value={value}
+        onChangeText={change}
+        editable={!pending && allowed}
+        secureTextEntry={secret}
+        autoCapitalize="none"
+        autoCorrect={false}
+        placeholder={secret && original?.apiKey ? t("Stored credential") : undefined}
+        placeholderTextColorClassName="accent-foreground-muted"
+        className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
+      />
+    </View>
+  );
+  return (
+    <Sheet
+      title={t(editing === "new" ? "Add a text generator" : "Edit text generator")}
+      onClose={onClose}
+      onRequestClose={requestClose}
+      dismissDisabled={pending}
+      expanded
+    >
+      <KeyboardSheetBody>
+        <ScreenScrollView
+          className="flex-1"
+          contentContainerClassName="gap-3 p-4"
+          keyboardShouldPersistTaps="handled"
+          contentInsetAdjustmentBehavior="never"
+        >
+          {field("Display name", label, setLabel)}
+          <Menu
+            actions={presets.map((p) => ({
+              id: p.id,
+              title: t(p.label),
+              state: p.id === preset.id ? "on" : "off",
+            }))}
+            onPressAction={({ nativeEvent }) => {
+              const p = presets.find((entry) => entry.id === nativeEvent.event);
+              if (p && !pending && allowed) {
+                setPreset(p);
+                setKind(p.kind);
+                setUrl(p.url);
+                setModels([]);
+              }
+            }}
+          >
+            <ControlPill label={t(preset.label)} variant="pill" disabled={pending || !allowed} />
+          </Menu>
+          {field("API base URL", url, (value) => {
+            setUrl(value);
+            setModels([]);
+          })}
+          {field("API Key", key, setKey, true)}
+          {field("Model ID", model, setModel)}
+          <View className="flex-row flex-wrap gap-2">
+            <ControlPill
+              label={t("Find models")}
+              variant="pill"
+              disabled={pending || !allowed || !canDiscover || Option.isNone(decoded)}
+              onPress={() => void run("discover")}
+            />
+            {models.length ? (
+              <Menu
+                actions={models.map((m) => ({ id: m.id, title: m.name }))}
+                onPressAction={({ nativeEvent }) => setModel(nativeEvent.event)}
+              >
+                <ControlPill label={t("Choose model")} variant="pill" disabled={pending} />
+              </Menu>
+            ) : null}
+          </View>
+          <ListToggleRow
+            label={t("Enabled")}
+            value={enabled}
+            disabled={pending || !allowed}
+            onValueChange={setEnabled}
+          />
+          {error ? (
+            <Text accessibilityRole="alert" className="text-sm text-foreground-muted">
+              {error}
+            </Text>
+          ) : null}
+          <View className="flex-row flex-wrap gap-2">
+            <ControlPill
+              label={t("Save")}
+              variant="primary"
+              disabled={pending || !allowed || Option.isNone(decoded)}
+              onPress={() => void run("save")}
+            />
+            <ControlPill label={t("Cancel")} disabled={pending} onPress={() => requestClose()} />
+            {editing !== "new" ? (
+              <ControlPill
+                label={t("Remove")}
+                disabled={pending || !allowed}
+                onPress={() =>
+                  Dialog.confirm({
+                    title: t("Remove {name}?", { name: label || id }),
+                    message: t(
+                      "Virtual models that reference this generator keep their references and may no longer work. Text tasks fall back to the text generation model.",
+                    ),
+                    cancelText: t("Cancel"),
+                    confirmText: t("Remove"),
+                    destructive: true,
+                    onConfirm: () => void run("remove"),
+                  })
+                }
+              />
+            ) : null}
+          </View>
+        </ScreenScrollView>
+      </KeyboardSheetBody>
+    </Sheet>
+  );
+}

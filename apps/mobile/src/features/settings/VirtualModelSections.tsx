@@ -6,6 +6,7 @@ import { virtualModelDescription } from "@t3tools/shared/virtualModelEditor";
 import { virtualModelName } from "@t3tools/shared/virtualModels";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { ListRow } from "../../components/ui/ListRow";
 import { SettingsAddButton } from "./components/SettingsAddButton";
 import * as Dialog from "../../components/ui/Dialog";
@@ -44,34 +45,15 @@ export function VirtualModelSections({
       id: id ?? uuidv4(),
       create: id === undefined,
     });
-  const generators = Object.entries(settings.textGenerators);
   return (
     <>
-      <SettingsSection title={t("Text generators")}>
-        {generators.length ? (
-          generators.map(([key, config]) => (
-            <View key={key} className="flex-row items-center gap-3 px-4 py-3">
-              <View
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants"
-                className="size-6 items-center justify-center"
-              >
-                <SymbolView name="bolt.circle" size={22} tintColorClassName="accent-icon" />
-              </View>
-              <View className="min-w-0 flex-1 gap-0.5">
-                <Text numberOfLines={1}>{config.label ?? key}</Text>
-                <Text className="text-sm text-foreground-muted" numberOfLines={1}>
-                  {config.model ?? new URL(config.baseUrl).host}
-                </Text>
-              </View>
-            </View>
-          ))
-        ) : (
-          <Text className="px-4 py-4 text-sm text-foreground-muted">
-            {t("No text generators yet")}
-          </Text>
-        )}
-      </SettingsSection>
+      <TextGeneratorsSettings
+        key={environmentId}
+        environment={environment}
+        settings={settings}
+        providers={providers}
+        canManage={canManage}
+      />
       <SettingsSection
         title={t("Virtual models")}
         trailing={
