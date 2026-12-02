@@ -3388,6 +3388,7 @@ it("shows T3 Code's push hooks approval as its own question and another server's
       createdAt: fixture.time(6),
       detail: sentence,
       pushHooks: {
+        repositoryAlias: "beidou-netflow",
         branch: "feature/greeting",
         files: [".husky/pre-push"],
         commands: [{ name: "checks", command: "pnpm run checks" }],
@@ -3430,11 +3431,13 @@ it("shows T3 Code's push hooks approval as its own question and another server's
       details.querySelectorAll("dd")[index]!.textContent,
     ]),
   ).toEqual([
+    ["Repository", "beidou-netflow"],
     ["Branch", "feature/greeting"],
     ["Hook file", ".husky/pre-push"],
     ["Configured hook", "checkspnpm run checks"],
   ]);
   expect([...details.querySelectorAll("code")].map((code) => code.textContent)).toEqual([
+    "beidou-netflow",
     "feature/greeting",
     ".husky/pre-push",
     "pnpm run checks",
