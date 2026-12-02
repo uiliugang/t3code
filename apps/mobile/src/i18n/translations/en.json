@@ -3626,6 +3626,8 @@
   "8ccf39e71593e2bd": "Opens this message in the composer for editing",
   "15eb3e57bbf1948c": "Send now, queued message {number}",
   "ab5771dc61c29925": "Delegate to new agent",
+  "499265a603b9157d": "Delegate",
+  "7fa15973d5039447": "Delegate · {name}",
   "d487bb91330d41b0": "Delegation agent",
   "e9414ab5a3a83778": "Follow current thread",
   "a4b92e7ecc1f1fa0": "Unavailable agent",
