@@ -226,6 +226,7 @@ const ensureDesktopSshEnvironment = (
   target: DesktopSshEnvironmentTarget,
   claimTunnel: boolean,
   password?: Redacted.Redacted<string>,
+  bypassUnreachableBackoff = false,
 ) =>
   Effect.tryPromise({
     try: (signal) => {
@@ -240,6 +241,7 @@ const ensureDesktopSshEnvironment = (
           issuePairingToken: true,
           ...(claimTunnel ? { claimTunnel } : {}),
           ...(password === undefined ? {} : { password: Redacted.value(password) }),
+          ...(bypassUnreachableBackoff ? { bypassUnreachableBackoff: true } : {}),
         }),
         signal,
       };
@@ -266,11 +268,18 @@ export const provisionDesktopSshEnvironment = Effect.fn(
   expectedEnvironmentId?: EnvironmentId,
   claimTunnel = false,
   password?: Redacted.Redacted<string>,
+  bypassUnreachableBackoff = false,
 ) {
   return yield* Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       const bootstrap = yield* restore(
-        ensureDesktopSshEnvironment(bridge, target, claimTunnel, password),
+        ensureDesktopSshEnvironment(
+          bridge,
+          target,
+          claimTunnel,
+          password,
+          bypassUnreachableBackoff,
+        ),
       );
       const claim = bootstrap.tunnelClaim;
       const provisioned = yield* restore(
@@ -365,12 +374,18 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
       readonly target: DesktopSshEnvironmentTarget;
       readonly expectedEnvironmentId: EnvironmentId;
       readonly bearerToken?: string;
+      /** Set when the user explicitly asked to reconnect, so the unreachable breaker is skipped. */
+      readonly bypassUnreachableBackoff?: boolean;
     },
   ) {
     const bearerToken = input.bearerToken;
     if (bearerToken !== undefined) {
       const bootstrap = yield* Effect.tryPromise({
-        try: () => bridge.ensureSshEnvironment(input.target, { issuePairingToken: false }),
+        try: () =>
+          bridge.ensureSshEnvironment(input.target, {
+            issuePairingToken: false,
+            ...(input.bypassUnreachableBackoff ? { bypassUnreachableBackoff: true } : {}),
+          }),
         catch: sshPreparationError,
       });
       // Check identity before sending saved credentials or pairing.
@@ -406,6 +421,9 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
       bridge,
       input.target,
       input.expectedEnvironmentId,
+      false,
+      undefined,
+      input.bypassUnreachableBackoff === true,
     );
     return { bootstrap: provisioned.bootstrap, bearerToken: provisioned.bearerToken };
   },
@@ -473,6 +491,9 @@ const layerCapabilities = Layer.effectContext(
             expectedEnvironmentId,
             true,
             password,
+            // Adding, retrying, or prompting for a password is the user asking for a fresh dial,
+            // so a stale unreachable breaker must not answer for it.
+            true,
           );
         },
       ),

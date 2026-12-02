@@ -201,6 +201,9 @@ export const make = Effect.gen(function* () {
         const { password, ...options } = ensureOptions ?? {};
         return yield* manager.ensureEnvironment(target, {
           ...options,
+          // A typed password is the user asking for a fresh attempt even while the host is in
+          // its unreachable backoff. Resolving the sandbox callback never bypasses the breaker.
+          ...(password === undefined ? {} : { bypassUnreachableBackoff: true }),
           passwordForTarget: (resolved) =>
             password === undefined
               ? sandbox.passwordFor(resolved).pipe(

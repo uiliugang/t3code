@@ -317,6 +317,7 @@ export const DesktopSshEnvironmentEnsureOptionsSchema = Schema.Struct({
   claimTunnel: Schema.optionalKey(Schema.Boolean),
   targetVersion: Schema.optionalKey(Schema.String),
   password: Schema.optionalKey(Schema.RedactedFromValue(Schema.NonEmptyString)),
+  bypassUnreachableBackoff: Schema.optionalKey(Schema.Boolean),
 });
 
 export const DesktopCloudSandboxConfigSchema = Schema.Struct({
@@ -1027,6 +1028,7 @@ export interface DesktopBridge {
       targetVersion?: string;
       password?: string;
       claimTunnel?: boolean;
+      bypassUnreachableBackoff?: boolean;
     },
   ) => Promise<DesktopSshEnvironmentBootstrap>;
   cloudSandboxEnabled?: (enabled?: boolean) => Promise<boolean>;

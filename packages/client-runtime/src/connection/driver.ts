@@ -83,12 +83,18 @@ const ROUTE_CHECK_TIMEOUT_MS = 2_500;
 // that misses it connects over relay, then upgrades with a second reconnect.
 const ROUTE_CHECK_HEAD_START_MS = 500;
 
+export interface ConnectionDriverOptions {
+  /** Set for an explicit user retry, so a stale SSH unreachable breaker is skipped. */
+  readonly bypassSshUnreachableBackoff?: boolean;
+}
+
 export class ConnectionDriver extends Context.Service<
   ConnectionDriver,
   {
     readonly connect: (
       entry: ConnectionCatalogEntry,
       reportProgress: (progress: ConnectionDriverProgress) => Effect.Effect<void>,
+      options?: ConnectionDriverOptions,
     ) => Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope>;
     readonly preflight: (
       entry: ConnectionCatalogEntry,
@@ -323,6 +329,7 @@ export const make = Effect.gen(function* () {
   const connect = Effect.fn("ConnectionDriver.connect")(function* (
     entry: ConnectionCatalogEntry,
     reportProgress: (progress: ConnectionDriverProgress) => Effect.Effect<void>,
+    options?: ConnectionDriverOptions,
   ) {
     const target = entry.target;
     yield* Effect.annotateCurrentSpan({
@@ -369,7 +376,7 @@ export const make = Effect.gen(function* () {
           );
           if (encrypted !== null) return encrypted;
         }
-        const prepared = yield* resolver.prepare(routeEntry(entry, route));
+        const prepared = yield* resolver.prepare(routeEntry(entry, route), options);
         yield* reportProgress({ stage: "opening", prepared });
         const session = yield* sessions.connect(prepared);
         yield* reportProgress({ stage: "synchronizing", prepared, session });

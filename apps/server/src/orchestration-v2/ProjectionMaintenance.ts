@@ -751,6 +751,10 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       return compacted;
     });
 
+    // Settled outbox rows are pruned by the outbox's own hourly worker
+    // (`EffectOutbox.layerPruneWorker`), which owns the retention predicate and continuation
+    // protection. This pass only purges rows that belong to a deleted thread.
+
     // A pass prunes through the mark the previous pass left once that mark is a day old, so
     // at least RETAINED_EVENT_HISTORY of events always remains. Receipts stay for idempotency.
     const pruneEventStore = Effect.fn("ProjectionMaintenance.pruneEventStore")(

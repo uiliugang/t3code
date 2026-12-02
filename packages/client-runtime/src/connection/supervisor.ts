@@ -290,6 +290,12 @@ function unexpectedFailure(target: ConnectionTarget): TracedAttemptFailure {
   };
 }
 
+const RetryOrigin = Context.Reference<"user" | "automatic">("t3/connection/RetryOrigin", {
+  defaultValue: () => "user",
+});
+
+export const asAutomaticRetry = Effect.provideService(RetryOrigin, "automatic");
+
 export class EnvironmentSupervisor extends Context.Service<
   EnvironmentSupervisor,
   {
@@ -342,7 +348,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   };
   const intent = yield* Ref.make(initialIntent);
   const signals = yield* Queue.unbounded<SupervisorSignal>();
-  const resetRetryState = yield* Ref.make(false);
+  const pendingRetryOrigin = yield* Ref.make<"user" | "automatic" | null>(null);
   const probeUnanswered = yield* Ref.make(false);
   const state = yield* SubscriptionRef.make<SupervisorConnectionState>(
     !initialIntent.desired
@@ -590,12 +596,16 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     nextGeneration: number,
     lastFailure: ConnectionAttemptError | null,
     progressEvents: Queue.Queue<EstablishmentProgress>,
+    bypassSshUnreachableBackoff: boolean,
   ) {
-    return yield* driver.connect(yield* attemptEntry, (progress) =>
-      Effect.gen(function* () {
-        yield* Queue.offer(progressEvents, { progress, at: yield* Clock.monotonicTimeNanos });
-        yield* reportProgress(attempt, nextGeneration, lastFailure, progress);
-      }),
+    return yield* driver.connect(
+      yield* attemptEntry,
+      (progress) =>
+        Effect.gen(function* () {
+          yield* Queue.offer(progressEvents, { progress, at: yield* Clock.monotonicTimeNanos });
+          yield* reportProgress(attempt, nextGeneration, lastFailure, progress);
+        }),
+      { bypassSshUnreachableBackoff },
     );
   });
 
@@ -677,16 +687,29 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     lastFailure: ConnectionAttemptError | null,
     pendingRetry: Option.Option<PendingRetryTrace>,
     progressEvents: Queue.Queue<EstablishmentProgress>,
+    bypassSshUnreachableBackoff: boolean,
   ) {
     if (usesRelay) {
       return yield* traceRelayEstablishment(
-        establishConnection(attempt, nextGeneration, lastFailure, progressEvents),
+        establishConnection(
+          attempt,
+          nextGeneration,
+          lastFailure,
+          progressEvents,
+          bypassSshUnreachableBackoff,
+        ),
         attempt,
         nextGeneration,
         pendingRetry,
       );
     }
-    return yield* establishConnection(attempt, nextGeneration, lastFailure, progressEvents).pipe(
+    return yield* establishConnection(
+      attempt,
+      nextGeneration,
+      lastFailure,
+      progressEvents,
+      bypassSshUnreachableBackoff,
+    ).pipe(
       Effect.map((lease) => ({
         attemptSpan: Option.none<Tracer.Span>(),
         lease,
@@ -710,7 +733,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         case "RetryRequested":
           // Once the loop has taken this retry's flag, the running attempt is
           // the one the retry asked for.
-          if (yield* Ref.get(resetRetryState)) {
+          if ((yield* Ref.get(pendingRetryOrigin)) !== null) {
             return false;
           }
           break;
@@ -882,7 +905,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     // the backoff of a later, unrelated failure.
     const takeSignal = Queue.take(signals).pipe(
       Effect.tap((next) =>
-        next._tag === "RetryRequested" ? Ref.set(resetRetryState, false) : Effect.void,
+        next._tag === "RetryRequested" ? Ref.set(pendingRetryOrigin, null) : Effect.void,
       ),
     );
     // Ticks always run: the check skips the preferred route itself, and the
@@ -1051,6 +1074,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     lastFailure: ConnectionAttemptError | null,
     pendingRetry: Option.Option<PendingRetryTrace>,
     ignoreOffline: boolean,
+    bypassSshUnreachableBackoff: boolean,
   ) {
     const switchingTo = yield* Ref.get(preferredRouteId);
     yield* SubscriptionRef.set(prepared, Option.none());
@@ -1063,6 +1087,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           lastFailure,
           pendingRetry,
           progressEvents,
+          bypassSshUnreachableBackoff,
         ),
       ).pipe(
         Effect.map((exit): EstablishmentEvent => ({
@@ -1286,7 +1311,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     let replacing = false;
 
     for (;;) {
-      const retryRequested = yield* Ref.getAndSet(resetRetryState, false);
+      const retryOrigin = yield* Ref.getAndSet(pendingRetryOrigin, null);
+      const retryRequested = retryOrigin !== null;
       if (retryRequested) {
         failureCount = 0;
         backoffFailures = 0;
@@ -1321,7 +1347,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       const outcome: AttemptOutcome = yield* Effect.acquireUseRelease(
         Scope.make(),
         (scope) =>
-          runAttempt(attempt, nextGeneration, latestFailure, pendingRetry, ignoreOffline).pipe(
+          runAttempt(
+            attempt,
+            nextGeneration,
+            latestFailure,
+            pendingRetry,
+            ignoreOffline,
+            retryOrigin === "user",
+          ).pipe(
             Scope.provide(scope),
             Effect.catchCause((cause) =>
               logUnexpectedFailure("attempt", cause).pipe(
@@ -1545,7 +1578,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     Effect.withSpan("EnvironmentSupervisor.disconnect"),
   );
 
-  const retryNow = Ref.set(resetRetryState, true).pipe(
+  const retryNow = RetryOrigin.pipe(
+    Effect.flatMap((origin) =>
+      Ref.update(pendingRetryOrigin, (pending) => (pending === "user" ? pending : origin)),
+    ),
     Effect.andThen(signal({ _tag: "RetryRequested" })),
     Effect.withSpan("EnvironmentSupervisor.retryNow"),
   );

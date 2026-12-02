@@ -48,7 +48,7 @@ import WorkflowRunTagsMigration from "../persistence/Migrations/133_WorkflowRunT
 import WorkflowMailSenderMigration from "../persistence/Migrations/135_WorkflowMailSender.ts";
 import WorkflowPoolsMigration from "../persistence/Migrations/136_WorkflowPools.ts";
 import WorkflowRunSubjectMigration from "../persistence/Migrations/137_WorkflowRunSubject.ts";
-import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/140_WorkflowOpenedRunReceipts.ts";
+import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/141_WorkflowOpenedRunReceipts.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import {
   Issue,

@@ -3091,8 +3091,20 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
       yield* insert("failed-old:", 1, "failed", old);
       yield* insert("pending:", 1, "pending", null);
       yield* insert("running:", 1, "running", null);
+      // A settled row that never recorded a completion is overdue by its updated_at.
+      const oldTimestamp = DateTime.formatIso(DateTime.subtractDuration(now, old));
+      yield* sql`
+        INSERT INTO orchestration_v2_effect_outbox (
+          effect_id, command_id, thread_id, effect_type, payload_json, status,
+          available_at, created_at, updated_at, completed_at
+        ) VALUES (
+          'succeeded-old-no-completion', 'command:prune', 'thread:prune', 'terminal.cleanup',
+          '{"type":"terminal.cleanup"}', 'succeeded',
+          ${oldTimestamp}, ${oldTimestamp}, ${oldTimestamp}, NULL
+        )
+      `;
 
-      assert.equal(yield* outbox.pruneSettled, 1_203);
+      assert.equal(yield* outbox.pruneSettled, 1_204);
 
       const remaining = yield* sql<{ readonly effect_id: string }>`
         SELECT effect_id FROM orchestration_v2_effect_outbox ORDER BY effect_id

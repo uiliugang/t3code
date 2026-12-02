@@ -25,6 +25,7 @@ import type {
 import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import { fakeSourceControlProvider } from "@t3tools/source-control-testing/fakeSourceControlDriver";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 
 import * as ServerSettings from "../serverSettings.ts";
@@ -513,7 +514,30 @@ it.effect("asks once for every checkout of a server no integration claims", () =
     yield* TestClock.adjust("1 minute");
     yield* resolveUnknown(registry, "a");
     assert.deepStrictEqual(asked, [...once, ...once]);
-  }),
+  }).pipe(Effect.provideService(HostProcess.Environment, { PATH: "/usr/bin" })),
+);
+
+it.effect.each(["./bin", ""])("identifies the same host per checkout for PATH entry %j", (entry) =>
+  Effect.gen(function* () {
+    const asked: string[] = [];
+    const registry = yield* makeRegistry({
+      remotes: [],
+      run: ({ cwd, command }) => {
+        asked.push(cwd);
+        return cwd === "/with-cli"
+          ? Effect.succeed(TestSourceControlHost.processOutput("Logged in to git.example.internal"))
+          : Effect.fail(notFound(command, cwd));
+      },
+    });
+    assert.strictEqual((yield* resolveUnknown(registry, "without-cli")).provider.kind, "unknown");
+    assert.strictEqual((yield* resolveUnknown(registry, "with-cli")).provider.kind, "gitlab");
+    assert.strictEqual((yield* resolveUnknown(registry, "without-cli")).provider.kind, "unknown");
+    assert.deepEqual(asked, ["/without-cli", "/with-cli"]);
+  }).pipe(
+    Effect.provideService(HostProcess.Environment, {
+      PATH: `/usr/bin:${entry}`,
+    }),
+  ),
 );
 
 it.effect("asks again after a check that could not answer", () =>
@@ -635,7 +659,10 @@ it.effect("asks again once discovery finds a new sign-in, not on every discovery
     yield* registry.discover;
     assert.strictEqual((yield* resolveUnknown(registry, "c")).provider.kind, "gitlab");
     assert.strictEqual(refinements, 2);
-  }).pipe(Effect.provideService(SpawnExecutableResolution, onPath)),
+  }).pipe(
+    Effect.provideService(SpawnExecutableResolution, onPath),
+    Effect.provideService(HostProcess.Environment, { PATH: "/usr/bin" }),
+  ),
 );
 
 it.effect("answers discovery without waiting on a hosting API that stalls", () =>

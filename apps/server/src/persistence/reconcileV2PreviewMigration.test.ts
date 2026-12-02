@@ -9,6 +9,7 @@ import { migrationManifest, runMigrations } from "./Migrations.ts";
 import PullRequestFilesViewed from "./Migrations/053_PullRequestFilesViewed.ts";
 import RemoveRedundantProjectionIndexes from "./Migrations/056_RemoveRedundantProjectionIndexes.ts";
 import OrchestrationV2 from "./Migrations/055_OrchestrationV2.ts";
+import WorkflowOpenedRunReceipts from "./Migrations/141_WorkflowOpenedRunReceipts.ts";
 
 const seedPreview = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -45,7 +46,8 @@ describe("V2 preview upgrade", () => {
           [137, "WorkflowRunSubject"],
           [138, "ProjectNotes"],
           [139, "PeerLinkReachabilityErrors"],
-          [140, "WorkflowOpenedRunReceipts"],
+          [140, "EffectOutboxPruneIndex"],
+          [141, "WorkflowOpenedRunReceipts"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -63,6 +65,7 @@ describe("V2 preview upgrade", () => {
             { name: "WorkflowRunSubject" },
             { name: "ProjectNotes" },
             { name: "PeerLinkReachabilityErrors" },
+            { name: "EffectOutboxPruneIndex" },
             { name: "WorkflowOpenedRunReceipts" },
           ],
         );
@@ -71,6 +74,50 @@ describe("V2 preview upgrade", () => {
           WHERE type = 'index' AND name = 'orchestration_v2_projection_run_attempts_superseded_idx'`,
           [{ name: "orchestration_v2_projection_run_attempts_superseded_idx" }],
         );
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect.each([false, true])(
+    "reserves id 140 for the outbox and preserves receipts (early sync candidate: %s)",
+    (preview) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: preview ? 139 : 140 });
+        if (preview) {
+          yield* WorkflowOpenedRunReceipts;
+          yield* sql`
+            INSERT INTO workflow_opened_run_receipts (workflow, idempotency_key)
+            VALUES ('fixture', 'prior-opened-run')
+          `;
+          yield* sql`
+            INSERT INTO effect_sql_migrations (migration_id, name)
+            VALUES (140, 'WorkflowOpenedRunReceipts')
+          `;
+        }
+
+        const executed = yield* runMigrations();
+        assert.deepStrictEqual(
+          executed,
+          preview
+            ? [
+                [140, "EffectOutboxPruneIndex"],
+                [141, "WorkflowOpenedRunReceipts"],
+              ]
+            : [[141, "WorkflowOpenedRunReceipts"]],
+        );
+        assert.deepStrictEqual(
+          yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 140 ORDER BY migration_id`,
+          [{ name: "EffectOutboxPruneIndex" }, { name: "WorkflowOpenedRunReceipts" }],
+        );
+        assert.deepStrictEqual(
+          yield* sql`SELECT name FROM sqlite_master WHERE name = 'orchestration_v2_effect_outbox_prune_idx'`,
+          [{ name: "orchestration_v2_effect_outbox_prune_idx" }],
+        );
+        assert.deepStrictEqual(
+          yield* sql`SELECT idempotency_key FROM workflow_opened_run_receipts`,
+          preview ? [{ idempotency_key: "prior-opened-run" }] : [],
+        );
+        assert.deepStrictEqual(yield* runMigrations(), []);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
@@ -166,7 +213,8 @@ describe("V2 preview upgrade", () => {
         [137, "WorkflowRunSubject"],
         [138, "ProjectNotes"],
         [139, "PeerLinkReachabilityErrors"],
-        [140, "WorkflowOpenedRunReceipts"],
+        [140, "EffectOutboxPruneIndex"],
+        [141, "WorkflowOpenedRunReceipts"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -334,7 +382,8 @@ describe("V2 preview upgrade", () => {
         [137, "WorkflowRunSubject"],
         [138, "ProjectNotes"],
         [139, "PeerLinkReachabilityErrors"],
-        [140, "WorkflowOpenedRunReceipts"],
+        [140, "EffectOutboxPruneIndex"],
+        [141, "WorkflowOpenedRunReceipts"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

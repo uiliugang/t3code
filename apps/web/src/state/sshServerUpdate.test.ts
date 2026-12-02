@@ -3,7 +3,11 @@ import { vi, afterEach } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { Atom, AsyncResult } from "effect/reactivity";
-import { EnvironmentId, type ServerConfig } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type DesktopSshEnvironmentEnsureOptions,
+  type ServerConfig,
+} from "@t3tools/contracts";
 
 const state = vi.hoisted(() => ({
   sessionAtom: null as unknown,
@@ -63,7 +67,14 @@ describe("updateServerOverSsh", () => {
             ],
           ]),
         });
-        const ensure = vi.fn().mockResolvedValue({ httpBaseUrl: "http://127.0.0.1:1234/" });
+        const ensure = vi.fn(
+          async (_target: typeof target, options: DesktopSshEnvironmentEnsureOptions) => {
+            if (!options.targetVersion && !options.bypassUnreachableBackoff) {
+              throw new Error("cached SSH connection refusal");
+            }
+            return { httpBaseUrl: "http://127.0.0.1:1234/" };
+          },
+        );
         vi.stubGlobal("window", {
           desktopBridge: {
             ensureSshEnvironment: ensure,

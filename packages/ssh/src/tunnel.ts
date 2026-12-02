@@ -20,6 +20,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NetService from "@t3tools/shared/Net";
 import { extractJsonObject, fromLenientJson } from "@t3tools/shared/schemaJson";
 import { satisfiesSemverRange } from "@t3tools/shared/semver";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -65,6 +66,49 @@ import {
 } from "./errors.ts";
 
 const isSshConnectionError = Schema.is(Schema.Union([SshCommandError, SshInvalidTargetError]));
+const isSshCommandError = Schema.is(SshCommandError);
+
+// A host that is down, off the network, or not resolvable answers the same way every time; retrying
+// it in a tight loop only queues callers behind the same long ssh wait.
+const UNREACHABLE_BASE_BACKOFF_MS = 5_000;
+const UNREACHABLE_MAX_BACKOFF_MS = 60_000;
+const UNREACHABLE_TARGET_CAPACITY = 128;
+
+const SSH_HOST_UNREACHABLE_PATTERNS: ReadonlyArray<string> = [
+  "connection refused",
+  "could not resolve hostname",
+  "nodename nor servname provided",
+  "no route to host",
+  "network is unreachable",
+  "operation timed out",
+  "connection timed out",
+  "ssh command timed out",
+];
+
+/** A failed ssh run that means the host cannot be reached, rather than that the user was rejected. */
+export function isSshHostUnreachableError(error: unknown): error is SshCommandError {
+  if (!isSshCommandError(error) || SshAuth.isSshAuthFailure(error)) return false;
+  // OpenSSH exits 255 (or reports null on a local timeout) when the transport fails. A remote
+  // command that exits with its own code can still print network-like text (for example
+  // `curl: (7) ... Connection refused`), and that proves the host was reachable.
+  if (error.exitCode !== 255 && error.exitCode !== null) return false;
+  // A local timeout after the remote already answered means the connection was up and the remote
+  // command (an install or launch) merely ran long. Only a silent local timeout could mean the
+  // transport never came up.
+  if (
+    error.exitCode === null &&
+    ((error.stdout ?? "").trim().length > 0 || error.stderr.trim().length > 0)
+  )
+    return false;
+  const text = `${error.message}\n${error.stderr}`.toLowerCase();
+  return SSH_HOST_UNREACHABLE_PATTERNS.some((pattern) => text.includes(pattern));
+}
+
+interface UnreachableTargetRecord {
+  readonly attempts: number;
+  readonly blockedUntilMs: number;
+  readonly lastError: SshCommandError;
+}
 
 const DEFAULT_REMOTE_PORT = 3773;
 const REMOTE_PORT_SCAN_WINDOW = 200;
@@ -139,6 +183,11 @@ export interface EnsureSshEnvironmentOptions {
   readonly passwordForTarget?: (
     target: DesktopSshEnvironmentTarget,
   ) => Effect.Effect<SshConnectionPassword | undefined, SshPasswordPromptError>;
+  /**
+   * Set by a caller asking for an explicit fresh attempt (a user retry or a typed password) so the
+   * unreachable breaker's fast failure is skipped without resolving `passwordForTarget` first.
+   */
+  readonly bypassUnreachableBackoff?: boolean;
 }
 
 export interface SshEnvironmentManagerOptions {
@@ -2233,6 +2282,8 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
   const targetLocks = yield* KeyedLock.make<string>();
   const authSecrets = new Map<string, string>();
   const resolveLauncherId = options.resolveLauncherId ?? Effect.succeed(null);
+  // Target -> short circuit opened by a failure that never reached the remote.
+  const unreachableTargets = new Map<string, UnreachableTargetRecord>();
 
   // Keep one lock per target so reconnect cannot reuse a server while stop is pending.
   const withTargetLock = Effect.fn("ssh/tunnel.withTargetLock")(function* <A, E, R>(
@@ -2240,6 +2291,62 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     effect: Effect.Effect<A, E, R>,
   ): Effect.fn.Return<A, E, R> {
     return yield* targetLocks.withLock(key, effect);
+  });
+
+  /**
+   * Fails a caller whose target just failed as unreachable, so it neither waits on the lock nor
+   * dials again before the backoff elapses. A live tunnel still answers, and an explicit version
+   * or password is the caller asking for a fresh attempt.
+   */
+  const failIfTargetUnreachable = Effect.fn("ssh/tunnel.failIfTargetUnreachable")(function* (
+    key: string,
+    retryRequested: boolean,
+  ): Effect.fn.Return<void, SshCommandError> {
+    if (retryRequested || tunnels.has(key)) return;
+    const record = unreachableTargets.get(key);
+    if (record === undefined) return;
+    const now = Number((yield* Clock.monotonicTimeNanos) / 1_000_000n);
+    if (now >= record.blockedUntilMs) return;
+    yield* Effect.logDebug("ssh.environment.ensure.unreachable.blocked", {
+      key,
+      attempts: record.attempts,
+      retryAfterMs: record.blockedUntilMs - now,
+    });
+    return yield* record.lastError;
+  });
+
+  // Authentication failures are the user's to fix; only an unreachable host backs off.
+  const recordUnreachableFailure = Effect.fn("ssh/tunnel.recordUnreachableFailure")(function* (
+    key: string,
+    error: SshEnvironmentEffectError,
+  ) {
+    if (!isSshHostUnreachableError(error)) {
+      // Reaching the host and failing differently (an auth rejection, say) proves the earlier
+      // outage ended, so drop its breaker instead of blocking later callers with a stale error.
+      unreachableTargets.delete(key);
+      return;
+    }
+    const attempts = (unreachableTargets.get(key)?.attempts ?? 0) + 1;
+    const backoffMs = Math.min(
+      UNREACHABLE_MAX_BACKOFF_MS,
+      UNREACHABLE_BASE_BACKOFF_MS * 2 ** (attempts - 1),
+    );
+    const now = Number((yield* Clock.monotonicTimeNanos) / 1_000_000n);
+    unreachableTargets.delete(key);
+    unreachableTargets.set(key, {
+      attempts,
+      blockedUntilMs: now + backoffMs,
+      lastError: error,
+    });
+    if (unreachableTargets.size > UNREACHABLE_TARGET_CAPACITY) {
+      const oldest = unreachableTargets.keys().next().value!;
+      unreachableTargets.delete(oldest);
+    }
+    yield* Effect.logDebug("ssh.environment.ensure.unreachable.recorded", {
+      key,
+      attempts,
+      backoffMs,
+    });
   });
 
   const closeTunnelEntry = Effect.fn("ssh/tunnel.closeTunnelEntry")(function* (
@@ -2716,9 +2823,22 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       ...sshRunnerLogFields(defaultRunner),
       key,
     });
+    // Only an explicit fresh attempt skips the breaker: a pinned version or a caller that already
+    // knows it holds a user-typed password. A cloud-sandbox password comes from disk, so it must
+    // not bypass the fast failure that keeps those reads off every rejected call.
+    const retryRequested =
+      targetVersion !== undefined || requestOptions?.bypassUnreachableBackoff === true;
+    yield* failIfTargetUnreachable(key, retryRequested);
     return yield* withTargetLock(
       key,
       Effect.gen(function* () {
+        // A caller that queued behind the failure must not dial the same dead host again.
+        yield* failIfTargetUnreachable(key, retryRequested);
+        // Resolve the password only after the breaker has had its say, so a blocked call never
+        // reads the sandbox credential file or unlocks the keychain.
+        const password = yield* (
+          requestOptions?.passwordForTarget?.(resolvedTarget) ?? Effect.undefined
+        );
         const runner =
           targetVersion === undefined
             ? defaultRunner
@@ -2737,9 +2857,6 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
             yield* closeTunnelEntry(previous);
           }
         }
-        const password = yield* (
-          requestOptions?.passwordForTarget?.(resolvedTarget) ?? Effect.undefined
-        );
         const claim =
           requestOptions?.claimTunnel === true
             ? yield* (yield* SecureRandom.SecureRandom).uuidV4()
@@ -2751,6 +2868,9 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           runner,
           password,
           requestOptions?.reportInstallProgress,
+        ).pipe(
+          Effect.tap(() => Effect.sync(() => unreachableTargets.delete(key))),
+          Effect.tapError((error) => recordUnreachableFailure(key, error)),
         );
         let pending = pendingClaims.get(entry);
         if (claim !== undefined) {
@@ -2817,6 +2937,9 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     yield* withTargetLock(
       key,
       Effect.gen(function* () {
+        // An explicit disconnect is the user giving up on this attempt, so a later reconnect (for
+        // example after fixing a VPN) must not inherit the stale unreachable breaker.
+        unreachableTargets.delete(key);
         const entry = tunnels.get(key) ?? null;
         yield* Effect.logDebug("ssh.environment.disconnect.targetResolved", {
           ...sshTargetLogFields(resolvedTarget),

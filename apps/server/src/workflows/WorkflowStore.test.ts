@@ -19,7 +19,7 @@ import WorkflowRunTagsMigration from "../persistence/Migrations/133_WorkflowRunT
 import WorkflowMailSenderMigration from "../persistence/Migrations/135_WorkflowMailSender.ts";
 import WorkflowPoolsMigration from "../persistence/Migrations/136_WorkflowPools.ts";
 import WorkflowRunSubjectMigration from "../persistence/Migrations/137_WorkflowRunSubject.ts";
-import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/140_WorkflowOpenedRunReceipts.ts";
+import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/141_WorkflowOpenedRunReceipts.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { KeyValues, layerKeyValues } from "./stepServices.ts";
