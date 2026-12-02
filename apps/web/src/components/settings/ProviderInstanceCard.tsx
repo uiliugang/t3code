@@ -67,8 +67,7 @@ import {
 } from "./ProviderSettingsForm";
 import { ProviderModelsSection } from "./ProviderModelsSection";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
-import { ProviderWeeklyUsageBadge } from "../chat/ProviderWeeklyUsage";
-import { providerWeeklyRemaining } from "../chat/ProviderWeeklyUsage.logic";
+import { ProviderUsageBadge } from "../chat/ProviderWeeklyUsage";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
@@ -1441,9 +1440,11 @@ export function ProviderInstanceCard({
         icon={titleIconNode}
         titleAction={
           <div className="ms-2 shrink-0">
-            <ProviderWeeklyUsageBadge
+            <ProviderUsageBadge
+              environmentId={environmentId ?? null}
+              instanceId={instanceId}
               displayName={displayName}
-              remaining={providerWeeklyRemaining(liveProvider?.usageLimits)}
+              limits={liveProvider?.usageLimits}
             />
           </div>
         }

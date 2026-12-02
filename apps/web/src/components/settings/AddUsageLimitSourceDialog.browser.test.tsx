@@ -1,15 +1,45 @@
-import { DEFAULT_CLIENT_SETTINGS, EnvironmentId, UsageLimitSourceId } from "@t3tools/contracts";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  UsageLimitSourceId,
+  type ServerConfig,
+  type UnifiedSettings,
+} from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
+
+import "~/index.css";
 
 import { render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 
 const updateSettings = vi.hoisted(() => vi.fn());
+const state = vi.hoisted(() => ({
+  config: null as Atom.Writable<ServerConfig | null> | null,
+  instances: {} as UnifiedSettings["providerInstances"],
+}));
+
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: { ...actual.serverEnvironment, configValueAtom: () => state.config! },
+  };
+});
+
+function setup() {
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  updateSettings.mockClear();
+  state.config = Atom.make<ServerConfig | null>(null);
+  state.instances = {};
+}
 
 vi.mock(import("../../hooks/useSettings"), async (original) => ({
   ...(await original()),
-  useEnvironmentSettings: (() => ({})) as never,
+  useEnvironmentSettings: (() => state.instances) as never,
   useUpdateEnvironmentSettings: (() => updateSettings) as never,
 }));
 vi.mock(import("./SecretSourceInput"), async (original) => ({
@@ -21,8 +51,7 @@ import { AddUsageLimitSourceDialog } from "./AddUsageLimitSourceDialog";
 
 describe("AddUsageLimitSourceDialog", () => {
   it("adds the hub when Enter is pressed in a field", async () => {
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-    updateSettings.mockClear();
+    setup();
     const onOpenChange = vi.fn();
     await using _screen = await render(
       <AddUsageLimitSourceDialog
@@ -50,8 +79,7 @@ describe("AddUsageLimitSourceDialog", () => {
   });
 
   it("saves browser cookie domains on an HTTP quota source", async () => {
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-    updateSettings.mockClear();
+    setup();
     const onOpenChange = vi.fn();
     await using _screen = await render(
       <AddUsageLimitSourceDialog
@@ -84,8 +112,7 @@ describe("AddUsageLimitSourceDialog", () => {
   });
 
   it("keeps a saved secret when editing without retyping it", async () => {
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-    updateSettings.mockClear();
+    setup();
     const id = UsageLimitSourceId.make("http-api.openai.com");
     const source = {
       kind: "http" as const,
@@ -122,8 +149,7 @@ describe("AddUsageLimitSourceDialog", () => {
   });
 
   it("replaces a saved secret when a new key is typed", async () => {
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-    updateSettings.mockClear();
+    setup();
     const id = UsageLimitSourceId.make("http-api.openai.com");
     const source = {
       kind: "http" as const,
@@ -156,8 +182,7 @@ describe("AddUsageLimitSourceDialog", () => {
   });
 
   it("configures an OpenAI Costs source with Admin API key and monthly budget", async () => {
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-    updateSettings.mockClear();
+    setup();
     const onOpenChange = vi.fn();
     await using _screen = await render(
       <AddUsageLimitSourceDialog
@@ -187,6 +212,73 @@ describe("AddUsageLimitSourceDialog", () => {
           monthlyBudgetUsd: 200,
           label: "Codex API",
         }),
+      },
+    });
+  });
+
+  it("binds quota accounts independently and preserves overrides absent from the latest response", async () => {
+    setup();
+    const id = UsageLimitSourceId.make("http-quota");
+    const instanceId = ProviderInstanceId.make("api");
+    state.instances = {
+      [instanceId]: { driver: ProviderDriverKind.make("codex"), displayName: "API provider" },
+    };
+    state.config = Atom.make<ServerConfig | null>({
+      environment: { capabilities: { httpQuotaAccountBindings: true } },
+      usageLimitSources: [
+        {
+          id,
+          kind: "http",
+          label: "Quota",
+          checkedAt: "2026-12-01T00:00:00Z",
+          accounts: [],
+          quotaAccounts: [
+            { id: "daily", label: "Daily account", windows: [] },
+            { id: "monthly", label: "Monthly account", windows: [] },
+          ],
+        },
+      ],
+    } as unknown as ServerConfig);
+    const source = {
+      kind: "http" as const,
+      url: "https://quota.test/v1",
+      managementKey: "",
+      enabled: true,
+      accountBindings: { missing: instanceId, monthly: instanceId },
+    };
+    await using _screen = await render(
+      <AddUsageLimitSourceDialog
+        open
+        editing={{ id, source }}
+        environmentId={EnvironmentId.make("local")}
+        environmentLabel="This Mac"
+        sources={{}}
+        onOpenChange={vi.fn()}
+      />,
+    );
+
+    await page.getByRole("combobox", { name: "Provider for Daily account" }).click();
+    await page.getByRole("option", { name: "API provider" }).click();
+    await page.getByRole("combobox", { name: "Provider for Monthly account" }).click();
+    await page.getByRole("option", { name: "None", exact: true }).click();
+    await expect
+      .element(page.getByRole("combobox", { name: "Provider for missing" }))
+      .toHaveTextContent("API provider");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      usageLimitSources: {
+        [id]: expect.objectContaining({
+          accountBindings: { daily: instanceId, monthly: null, missing: instanceId },
+        }),
+      },
+    });
+
+    await page.getByRole("combobox", { name: "Provider for Monthly account" }).click();
+    await page.getByRole("option", { name: "Source default", exact: true }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      usageLimitSources: {
+        [id]: expect.objectContaining({ accountBindings: { missing: instanceId } }),
       },
     });
   });

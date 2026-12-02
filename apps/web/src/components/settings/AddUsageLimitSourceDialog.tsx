@@ -10,6 +10,12 @@ import {
   type UsageLimitSourceId,
 } from "@t3tools/contracts";
 import { useId, useState } from "react";
+import { useAtomValue } from "@effect/atom-react";
+import { refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
+import { RefreshCwIcon } from "lucide-react";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { deriveProviderInstanceEntries } from "../../providerInstances";
 
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { Button } from "../ui/button";
@@ -35,6 +41,7 @@ import {
 import { SecretSourceInput, useSecretSources } from "./SecretSourceInput";
 
 const NO_PROVIDER_INSTANCE = "__none__";
+const SOURCE_PROVIDER_INSTANCE = "__source__";
 /** Mirrors the server's SECRET_REDACTED marker for saved secrets sent to older clients. */
 const REDACTED_SECRET_MARKER = "••••••";
 
@@ -62,6 +69,8 @@ export function AddUsageLimitSourceDialog({
   const t = useUiTranslation();
   const formId = useId();
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders);
   const providerInstances = useEnvironmentSettings(
     environmentId,
     (settings) => settings?.providerInstances,
@@ -84,6 +93,14 @@ export function AddUsageLimitSourceDialog({
   const [providerInstanceId, setProviderInstanceId] = useState<string>(
     editing?.source.providerInstanceId ?? NO_PROVIDER_INSTANCE,
   );
+  const [accountBindings, setAccountBindings] = useState<
+    NonNullable<UsageLimitSourceConfig["accountBindings"]>
+  >(editing?.source.accountBindings ?? {});
+  const quotaAccounts =
+    config?.usageLimitSources?.find((source) => source.id === editing?.id)?.quotaAccounts ?? [];
+  const bindingAccountIds = [
+    ...new Set([...quotaAccounts.map((account) => account.id), ...Object.keys(accountBindings)]),
+  ];
   const secretSources = useSecretSources(environmentId);
   const savedManagementKey = editing?.source.managementKey;
   const savedKeyIsReference =
@@ -115,10 +132,16 @@ export function AddUsageLimitSourceDialog({
         ? httpEndpointValid
         : trimmedUrl.length > 0 && managementKey !== "");
 
-  const instanceOptions = Object.entries(providerInstances ?? {}).map(([id, config]) => ({
-    id,
-    label: config.displayName?.trim() || id,
-  }));
+  const instanceLabels = new Map(
+    deriveProviderInstanceEntries(config?.providers ?? []).map((entry) => [
+      String(entry.instanceId),
+      entry.displayName,
+    ]),
+  );
+  for (const [id, instance] of Object.entries(providerInstances ?? {})) {
+    instanceLabels.set(id, instance.displayName?.trim() || instanceLabels.get(id) || id);
+  }
+  const instanceOptions = [...instanceLabels].map(([id, label]) => ({ id, label }));
 
   const reset = () => {
     setFormat(editing?.source.format ?? "quota");
@@ -131,6 +154,7 @@ export function AddUsageLimitSourceDialog({
         : DEFAULT_OPENAI_MONTHLY_BUDGET_USD,
     );
     setProviderInstanceId(editing?.source.providerInstanceId ?? NO_PROVIDER_INSTANCE);
+    setAccountBindings(editing?.source.accountBindings ?? {});
     setKeyDraft(initialKeyDraft);
     setKeyValid(true);
   };
@@ -156,6 +180,7 @@ export function AddUsageLimitSourceDialog({
       url: trimmedUrl,
       managementKey,
       ...(http && format === "quota" && cookieDomains.length > 0 ? { cookieDomains } : {}),
+      ...(http && format === "quota" ? { accountBindings } : {}),
       ...(openAiCosts && parsedBudget !== null ? { monthlyBudgetUsd: parsedBudget } : {}),
       ...(openAiCosts && providerInstanceId !== NO_PROVIDER_INSTANCE
         ? { providerInstanceId: ProviderInstanceId.make(providerInstanceId) }
@@ -328,6 +353,92 @@ export function AddUsageLimitSourceDialog({
                   </div>
                 ) : null}
               </>
+            ) : null}
+            {http &&
+            format === "quota" &&
+            editing &&
+            config?.environment.capabilities.httpQuotaAccountBindings === true ? (
+              <div className="grid gap-3">
+                <div className="flex items-center justify-between">
+                  <Label>{t("Account bindings")}</Label>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    title={t("Refresh")}
+                    aria-label={t("Refresh")}
+                    onClick={() =>
+                      void refreshUsageLimits(environmentId, () =>
+                        refreshProviders({ environmentId, input: { limitsOnly: true } }),
+                      )
+                    }
+                  >
+                    <RefreshCwIcon className="size-4" />
+                  </Button>
+                </div>
+                {bindingAccountIds.map((accountId) => {
+                  const account = quotaAccounts.find((item) => item.id === accountId);
+                  const binding = Object.hasOwn(accountBindings, accountId)
+                    ? accountBindings[accountId]
+                    : undefined;
+                  const value =
+                    binding === undefined
+                      ? SOURCE_PROVIDER_INSTANCE
+                      : (binding ?? NO_PROVIDER_INSTANCE);
+                  const sourceLabel = t("Source default");
+                  return (
+                    <div className="grid gap-1.5" key={accountId}>
+                      <Label htmlFor={`${formId}-${accountId}`}>
+                        {account?.label ?? accountId}
+                      </Label>
+                      <Select
+                        value={value}
+                        modal={false}
+                        onValueChange={(next) => {
+                          if (next === null) return;
+                          if (next === SOURCE_PROVIDER_INSTANCE) {
+                            const nextBindings = { ...accountBindings };
+                            delete nextBindings[accountId];
+                            setAccountBindings(nextBindings);
+                          } else {
+                            setAccountBindings({
+                              ...accountBindings,
+                              [accountId]:
+                                next === NO_PROVIDER_INSTANCE
+                                  ? null
+                                  : ProviderInstanceId.make(next),
+                            });
+                          }
+                        }}
+                      >
+                        <SelectTrigger
+                          id={`${formId}-${accountId}`}
+                          aria-label={t("Provider for {account}", {
+                            account: account?.label ?? accountId,
+                          })}
+                        >
+                          <SelectValue>
+                            {value === SOURCE_PROVIDER_INSTANCE
+                              ? sourceLabel
+                              : value === NO_PROVIDER_INSTANCE
+                                ? t("None")
+                                : (instanceOptions.find((item) => item.id === value)?.label ??
+                                  value)}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value={SOURCE_PROVIDER_INSTANCE}>{sourceLabel}</SelectItem>
+                          <SelectItem value={NO_PROVIDER_INSTANCE}>{t("None")}</SelectItem>
+                          {instanceOptions.map((item) => (
+                            <SelectItem key={item.id} value={item.id}>
+                              {item.label}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+                  );
+                })}
+              </div>
             ) : null}
             {http && format === "quota" ? (
               <div className="grid gap-1.5">
