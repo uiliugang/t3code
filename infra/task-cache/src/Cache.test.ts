@@ -14,6 +14,7 @@ import * as Savings from "./Savings.ts";
 vi.mock("../vendor/vite-plus-remote-cache-cloudflare/src/database.ts", () => ({
   getScope: async () => ({}),
   selectBlob: async () => ({ blob_object: "artifact", blob_size: 4 }),
+  selectEntries: async () => null,
   cleanup: async () => {},
 }));
 
@@ -318,6 +319,17 @@ it.effect("keeps artifacts private and limits CI reader credentials to reads", (
       authorization: `Basic ${btoa("ci-reader:fixture-token-012345678901234567890123456789")}`,
     };
     expect((yield* cache.handle(new Request(blob, { headers }), context)).status).toBe(200);
+    const probe = yield* cache.handle(
+      new Request("https://cache.example/projects/t3code/fetch", {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/cbor" },
+        body: Buffer.from("a2636b6579406d7365636f6e646172795f6b657940", "hex"),
+      }),
+      context,
+    );
+    expect(probe.status).toBe(404);
+    expect(yield* Effect.promise(() => probe.text())).toBe("Not found");
+
     expect(
       (yield* cache.handle(
         new Request("https://cache.example/projects/t3code/store", { method: "POST", headers }),
