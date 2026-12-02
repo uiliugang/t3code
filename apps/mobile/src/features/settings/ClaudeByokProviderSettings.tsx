@@ -175,6 +175,21 @@ function ClaudeByokEditor({
   const [enabled, setEnabled] = useState(instance?.enabled ?? true);
   const [pending, setPending] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [catalog, setCatalog] = useState<ServerProvider["models"] | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const syncingRef = useRef(false);
+  const activeRef = useRef(true);
+  const syncGeneration = useRef(0);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Ignore refresh results after the editor unmounts.
+  useEffect(() => {
+    activeRef.current = true;
+    return () => {
+      activeRef.current = false;
+    };
+  }, []);
+  const refresh = useAtomCommand(serverEnvironment.refreshProviders, { reportFailure: false });
+  const canRefresh = useAtomValue(serverEnvironment.refreshProviders.permissionAtom(environmentId));
   const [feedback, setFeedback] = useState<{ fingerprint: string; message: string } | null>(null);
   const mutate = useAtomCommand(serverEnvironment.mutateProviderInstance, { reportFailure: false });
   const validate = useAtomCommand(serverEnvironment.validateProviderEndpoint, {
@@ -239,6 +254,7 @@ function ClaudeByokEditor({
     setEnabled(instance.enabled ?? true);
     setModelDrafts(models);
     setModelEditing(false);
+    syncGeneration.current++;
     setModelEditorRevision((value) => value + 1);
     setFeedback(null);
   };
@@ -315,7 +331,10 @@ function ClaudeByokEditor({
           disclosure="expand"
           expanded={expanded}
           disabled={pending}
-          onPress={() => onExpandedChange?.(!expanded)}
+          onPress={() => {
+            if (expanded) syncGeneration.current++;
+            onExpandedChange?.(!expanded);
+          }}
         />
       ) : null}
       {expanded ? (
@@ -410,10 +429,56 @@ function ClaudeByokEditor({
             <ProviderModelsEditor
               key={modelEditorRevision}
               models={modelDrafts}
+              driver={driver}
+              builtInModels={catalog ?? provider?.models ?? []}
+              syncing={syncing}
+              syncError={syncError}
+              onSync={
+                codex &&
+                instance &&
+                !("setupMode" in config && config.setupMode === "managed") &&
+                provider?.enabled &&
+                provider.installed &&
+                canRefresh
+                  ? () => {
+                      if (syncingRef.current) return;
+                      syncingRef.current = true;
+                      const generation = syncGeneration.current;
+                      setSyncing(true);
+                      setSyncError(null);
+                      void (async () => {
+                        try {
+                          const result = await refresh({
+                            environmentId,
+                            input: { instanceId, refreshModels: true },
+                          });
+                          if (!activeRef.current || generation !== syncGeneration.current) return;
+                          if (result._tag === "Success") {
+                            const refreshed = result.value.providers.find(
+                              (entry) => entry.instanceId === instanceId,
+                            );
+                            if (refreshed?.status !== "ready" && refreshed?.message)
+                              setSyncError(refreshed.message);
+                            else setCatalog(refreshed?.models ?? []);
+                          } else setSyncError(t("Could not sync models"));
+                        } catch {
+                          if (activeRef.current && generation === syncGeneration.current)
+                            setSyncError(t("Could not sync models"));
+                        } finally {
+                          syncingRef.current = false;
+                          if (activeRef.current) setSyncing(false);
+                        }
+                      })();
+                    }
+                  : undefined
+              }
               disabled={disabled}
               onTest={instance ? (slug) => void check("model", slug) : undefined}
               canTest={!dirty && enabled && valid && canTest}
-              onEditingChange={setModelEditing}
+              onEditingChange={(editing) => {
+                if (!editing) syncGeneration.current++;
+                setModelEditing(editing);
+              }}
               onChange={(next) => {
                 setModelDrafts(next);
                 setFeedback(null);

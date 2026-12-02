@@ -14,8 +14,9 @@ import { expect, it, vi } from "vite-plus/test";
 
 import type { SettingsTarget } from "./settings-environment-filter";
 
-const { mutate, confirm, Children } = vi.hoisted(() => ({
+const { mutate, refresh, confirm, Children } = vi.hoisted(() => ({
   mutate: vi.fn(),
+  refresh: vi.fn(),
   confirm: vi.fn(),
   Children: ({ children }: { children?: ReactNode }) => children,
 }));
@@ -76,6 +77,7 @@ vi.mock("../../components/ui/Sheet", () => ({
 vi.mock("../../components/ui/Dialog", () => ({ confirm }));
 vi.mock("../../components/ui/KeyboardSheetBody", () => ({ KeyboardSheetBody: Children }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
+vi.mock("./ClaudeInstallationControls", () => ({ ClaudeInstallationControls: () => null }));
 vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({
@@ -118,7 +120,21 @@ vi.mock("../../components/ui/ListRow", () => ({
     </button>
   ),
 }));
-vi.mock("../../components/ui/ListToggleRow", () => ({ ListToggleRow: () => null }));
+vi.mock("../../components/ui/ListToggleRow", () => ({
+  ListToggleRow: ({
+    label,
+    value,
+    onValueChange,
+  }: {
+    label: string;
+    value: boolean;
+    onValueChange: (value: boolean) => void;
+  }) => (
+    <button aria-label={label} onClick={() => onValueChange(!value)}>
+      {String(value)}
+    </button>
+  ),
+}));
 vi.mock("../../components/ui/ListActionRow", () => ({
   ListActionRow: ({ label, onPress }: { label: string; onPress: () => void }) => (
     <button onClick={onPress}>{label}</button>
@@ -155,12 +171,18 @@ vi.mock("../../lib/useUiTranslation", () => ({
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
     mutateProviderInstance: { permissionAtom: () => null },
+    refreshProviders: { permissionAtom: () => null },
     validateProviderEndpoint: { permissionAtom: () => null },
   },
 }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mutate }));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (command: unknown) =>
+    command === serverEnvironment.refreshProviders ? refresh : mutate,
+}));
 
 import { ClaudeByokProviderSettings } from "./ClaudeByokProviderSettings";
+import { ProviderModelsEditor } from "./ProviderModelsEditor";
+import { serverEnvironment } from "../../state/server";
 
 it("opens and closes a new BYOK provider before any validation feedback exists", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -587,3 +609,277 @@ it("registers a real BYOK editor draft with its page guard", () => {
     act(() => root.unmount());
   }
 });
+
+it("keeps parameter edits in the model draft until Done and confirms discard", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  confirm.mockClear();
+  mutate.mockClear();
+  const instanceId = ProviderInstanceId.make("test_params");
+  const instance = {
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "API",
+    config: {
+      connectionMode: "byok",
+      customModels: [
+        {
+          slug: "one",
+          name: "One",
+          capabilities: {
+            optionDescriptors: [
+              { id: "custom", label: "Custom", type: "boolean", currentValue: true, role: "mode" },
+            ],
+          },
+        },
+      ],
+    },
+  };
+  const environment = {
+    environmentId: EnvironmentId.make("local"),
+    serverConfig: {
+      settings: { ...DEFAULT_SERVER_SETTINGS, providerInstances: { [instanceId]: instance } },
+    },
+  } as SettingsTarget;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const press = (label: string) =>
+    act(() => {
+      const b = [...container.querySelectorAll("button")].find(
+        (x) => x.getAttribute("aria-label") === label || x.textContent === label,
+      );
+      expect(b, label).toBeDefined();
+      b!.click();
+    });
+  try {
+    act(() =>
+      root.render(
+        <ClaudeByokProviderSettings environment={environment} driver="codex" allowCreate={false} />,
+      ),
+    );
+    press("API");
+    press("One");
+    press("Model parameters");
+    press("Default");
+    press("Request sheet close");
+    expect(confirm).toHaveBeenCalledTimes(1);
+    act(() => confirm.mock.lastCall?.[0].onConfirm());
+    press("One");
+    press("Model parameters");
+    expect(container.querySelector('button[aria-label="Default"]')?.textContent).toBe("true");
+    press("Reasoning");
+    expect(container.querySelectorAll('input[aria-label="Choice value"]')).toHaveLength(4);
+    press("Done");
+    expect(mutate).not.toHaveBeenCalled();
+    press("One");
+    press("Model parameters");
+    expect(container.querySelectorAll('input[aria-label="Choice value"]')).toHaveLength(4);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("searches the catalog, prevents duplicates and keeps manually entered details", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const change = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const press = (label: string) =>
+    act(() => {
+      const b = [...container.querySelectorAll("button")].find(
+        (x) => x.getAttribute("aria-label") === label || x.textContent === label,
+      );
+      expect(b, label).toBeDefined();
+      b!.click();
+    });
+  const fill = (label: string, value: string) =>
+    act(() => {
+      const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  try {
+    act(() =>
+      root.render(
+        <ProviderModelsEditor
+          driver="codex"
+          models={[{ slug: "old", name: "Old", capabilities: null }]}
+          builtInModels={[
+            { slug: "old", name: "Old catalog", isCustom: false, capabilities: null },
+            { slug: "new", name: "New catalog", isCustom: false, capabilities: null },
+          ]}
+          disabled={false}
+          onChange={change}
+          onEditingChange={() => {}}
+        />,
+      ),
+    );
+    press("Add model");
+    fill("Display name (optional)", "Manual");
+    press("Model parameters");
+    press("Reasoning");
+    press("Choose from catalog");
+    expect(
+      [...container.querySelectorAll("button")].find((b) => b.textContent === "Old catalog")
+        ?.disabled,
+    ).toBe(true);
+    fill("Search models", "missing");
+    expect(container.textContent).toContain("No models found");
+    fill("Search models", "new");
+    press("New catalog");
+    press("Done");
+    expect(change.mock.calls[0]![0][1]).toMatchObject({
+      slug: "new",
+      name: "Manual",
+      capabilities: { optionDescriptors: [{ id: "reasoningEffort" }] },
+    });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("syncs Codex once, retries failures and ignores results after closing the model sheet", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  refresh.mockReset();
+  const instanceId = ProviderInstanceId.make("sync_api");
+  const instance = {
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "API",
+    config: { connectionMode: "byok", setupMode: "existing", customModels: ["old"] },
+  };
+  const environment = {
+    environmentId: EnvironmentId.make("local"),
+    serverConfig: {
+      settings: { ...DEFAULT_SERVER_SETTINGS, providerInstances: { [instanceId]: instance } },
+    },
+  } as SettingsTarget;
+  const provider = {
+    instanceId,
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    status: "ready",
+    models: [],
+  } as unknown as ServerProvider;
+  let resolve: (result: unknown) => void = () => {};
+  refresh.mockImplementation(
+    () =>
+      new Promise((done) => {
+        resolve = done;
+      }),
+  );
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const button = (label: string) => {
+    const b = [...container.querySelectorAll("button")].find(
+      (x) => x.getAttribute("aria-label") === label || x.textContent === label,
+    );
+    expect(b, label).toBeDefined();
+    return b!;
+  };
+  const press = (label: string) => act(() => button(label).click());
+  try {
+    act(() =>
+      root.render(
+        <ClaudeByokProviderSettings
+          environment={environment}
+          driver="codex"
+          providers={[provider]}
+          allowCreate={false}
+        />,
+      ),
+    );
+    press("API");
+    press("Add model");
+    press("Choose from catalog");
+    press("Sync models");
+    expect(button("Syncing models…").disabled).toBe(true);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await act(async () => resolve({ _tag: "Failure" }));
+    expect(container.textContent).toContain("Could not sync models");
+    press("Sync models");
+    expect(refresh).toHaveBeenCalledTimes(2);
+    press("Cancel");
+    await act(async () =>
+      resolve({
+        _tag: "Success",
+        value: {
+          providers: [
+            {
+              ...provider,
+              models: [{ slug: "late", name: "Late", isCustom: false, capabilities: null }],
+            },
+          ],
+        },
+      }),
+    );
+    press("Add model");
+    press("Choose from catalog");
+    expect(container.textContent).not.toContain("Late");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it.each([
+  { driver: "codex" as const, setupMode: "managed", enabled: true, installed: true },
+  { driver: "codex" as const, setupMode: "existing", enabled: false, installed: true },
+  { driver: "codex" as const, setupMode: "existing", enabled: true, installed: false },
+  { driver: "claudeAgent" as const, setupMode: "existing", enabled: true, installed: true },
+])(
+  "does not offer unsupported model synchronization: $driver $setupMode $enabled $installed",
+  ({ driver, setupMode, enabled, installed }) => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const instanceId = ProviderInstanceId.make("gated_api");
+    const instance = {
+      driver: ProviderDriverKind.make(driver),
+      displayName: "API",
+      config:
+        driver === "codex"
+          ? { connectionMode: "byok", setupMode, customModels: ["old"] }
+          : { customModelsOnly: true, customModels: ["old"] },
+    };
+    const environment = {
+      environmentId: EnvironmentId.make("local"),
+      serverConfig: {
+        settings: { ...DEFAULT_SERVER_SETTINGS, providerInstances: { [instanceId]: instance } },
+      },
+    } as SettingsTarget;
+    const provider = {
+      instanceId,
+      driver: ProviderDriverKind.make(driver),
+      enabled,
+      installed,
+      status: "ready",
+      models: [],
+    } as unknown as ServerProvider;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const press = (label: string) =>
+      act(() => {
+        const b = [...container.querySelectorAll("button")].find(
+          (x) => x.getAttribute("aria-label") === label || x.textContent === label,
+        );
+        expect(b, label).toBeDefined();
+        b!.click();
+      });
+    try {
+      act(() =>
+        root.render(
+          <ClaudeByokProviderSettings
+            environment={environment}
+            driver={driver}
+            providers={[provider]}
+            allowCreate={false}
+          />,
+        ),
+      );
+      press("API");
+      press("Add model");
+      press("Choose from catalog");
+      expect(
+        [...container.querySelectorAll("button")].some((b) => b.textContent === "Sync models"),
+      ).toBe(false);
+    } finally {
+      act(() => root.unmount());
+    }
+  },
+);
