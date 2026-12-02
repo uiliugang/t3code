@@ -55,7 +55,7 @@ vi.mock("react-native", () => ({
   Switch: () => null,
 }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => true }));
-vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
+vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: vi.fn() }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: Children }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
@@ -66,13 +66,19 @@ vi.mock("../../components/ui/Sheet", () => ({
     children,
     onClose,
     dismissDisabled,
+    onRequestClose,
   }: {
     children: ReactNode;
     onClose: () => void;
+    onRequestClose?: (close: () => void) => void;
     dismissDisabled?: boolean;
   }) => (
     <section role="dialog">
-      <button aria-label="Close" disabled={dismissDisabled} onClick={onClose} />
+      <button
+        aria-label="Close"
+        disabled={dismissDisabled}
+        onClick={() => (onRequestClose ? onRequestClose(onClose) : onClose())}
+      />
       {children}
     </section>
   ),
@@ -173,6 +179,8 @@ vi.mock("../../state/server", () => ({
 }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mutate }));
 
+import * as Dialog from "../../components/ui/Dialog";
+import { ProviderDraftGuard } from "./ProviderDraftGuard";
 import { ClaudeInstallationControls } from "./ClaudeInstallationControls";
 import { AddProviderConnection } from "./AddProviderConnection";
 import { ClaudeByokProviderSettings } from "./ClaudeByokProviderSettings";
@@ -268,6 +276,13 @@ it.each(
       act(() => container.querySelector("button")!.click());
       expect(container.querySelector("input")).toBeNull();
       act(selectDriver);
+      if (driver === "claudeAgent") {
+        act(() =>
+          [...container.querySelectorAll("button")]
+            .find((button) => button.textContent === "Account")!
+            .click(),
+        );
+      }
       await act(async () =>
         [...container.querySelectorAll("button")]
           .find((button) => button.textContent === "Add")!
@@ -433,3 +448,216 @@ it.each([
     }
   },
 );
+
+it.each(["claudeAgent", "codex"] as const)(
+  "creates a %s API connection only after its complete configuration is saved",
+  async (driver) => {
+    mutate.mockReset().mockResolvedValue({ _tag: "Success", value: { providerInstances: {} } });
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const environment = {
+      environmentId: EnvironmentId.make("local"),
+      serverConfig: {
+        environment: { capabilities: { providerConnectionProfiles: true, codexByok: true } },
+        settings: DEFAULT_SERVER_SETTINGS,
+      },
+    } as SettingsTarget;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const click = (label: string) =>
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent === label || b.getAttribute("aria-label") === label)!
+        .click();
+    const input = (label: string, value: string) => {
+      const element = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      element.value = value;
+      element.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    try {
+      act(() => root.render(<AddProviderConnection environment={environment} providers={[]} />));
+      act(() => click("Add provider"));
+      act(() => click(driver === "codex" ? "Codex" : "Claude Code"));
+      act(() => click("API Key"));
+      expect(mutate).not.toHaveBeenCalled();
+      act(() => input("API base URL", "https://example.com/v1"));
+      act(() => input(driver === "codex" ? "API Key" : "Bearer Token", "secret"));
+      act(() => click("Add model"));
+      act(() => input("Model ID", "model-1"));
+      act(() => click("Done"));
+      await act(async () => {
+        click("Save");
+        click("Save");
+      });
+      expect(mutate).toHaveBeenCalledTimes(1);
+      expect(mutate.mock.calls[0]?.[0].input.providerInstanceMutation).toMatchObject({
+        operation: "create",
+        instanceId: `${driver}_2`,
+        instance: {
+          driver,
+          config:
+            driver === "codex"
+              ? { connectionMode: "byok", setupMode: "existing" }
+              : { customModelsOnly: true },
+        },
+      });
+    } finally {
+      act(() => root.unmount());
+    }
+  },
+);
+
+it("protects a changed new provider name when closing its sheet", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.mocked(Dialog.confirm).mockReset();
+  const environment = {
+    environmentId: EnvironmentId.make("local"),
+    serverConfig: {
+      environment: { capabilities: { providerConnectionProfiles: true } },
+      settings: DEFAULT_SERVER_SETTINGS,
+    },
+  } as SettingsTarget;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() =>
+      root.render(
+        <ProviderDraftGuard>
+          <AddProviderConnection environment={environment} providers={[]} />
+        </ProviderDraftGuard>,
+      ),
+    );
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Add provider"]')!.click());
+    act(() =>
+      [...container.querySelectorAll("button")].find((b) => b.textContent === "Cursor")!.click(),
+    );
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+    expect(Dialog.confirm).not.toHaveBeenCalled();
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Add provider"]')!.click());
+    act(() =>
+      [...container.querySelectorAll("button")].find((b) => b.textContent === "Cursor")!.click(),
+    );
+    const name = container.querySelector<HTMLInputElement>('[aria-label="Display name"]')!;
+    act(() => {
+      name.value = "Work";
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+    const confirmation = vi.mocked(Dialog.confirm).mock.calls[0]![0];
+    act(() => confirmation.onCancel?.());
+    expect(container.querySelector<HTMLInputElement>('[aria-label="Display name"]')?.value).toBe(
+      "Work",
+    );
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+    act(() => vi.mocked(Dialog.confirm).mock.calls[1]![0].onConfirm?.());
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("discards a new API draft once and clears it before reopening", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.mocked(Dialog.confirm).mockReset();
+  const environment = {
+    environmentId: EnvironmentId.make("local"),
+    serverConfig: {
+      environment: { capabilities: { providerConnectionProfiles: true } },
+      settings: DEFAULT_SERVER_SETTINGS,
+    },
+  } as SettingsTarget;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const click = (label: string) =>
+    [...container.querySelectorAll("button")]
+      .find((b) => b.textContent === label || b.getAttribute("aria-label") === label)!
+      .click();
+  try {
+    act(() =>
+      root.render(
+        <ProviderDraftGuard>
+          <AddProviderConnection environment={environment} providers={[]} />
+        </ProviderDraftGuard>,
+      ),
+    );
+    act(() => click("Add provider"));
+    act(() => click("Claude Code"));
+    act(() => click("API Key"));
+    const secret = container.querySelector<HTMLInputElement>('input[aria-label="Bearer Token"]')!;
+    act(() => {
+      secret.value = "secret";
+      secret.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => click("Revert"));
+    expect(Dialog.confirm).toHaveBeenCalledTimes(1);
+    act(() => vi.mocked(Dialog.confirm).mock.calls[0]![0].onConfirm?.());
+    expect(Dialog.confirm).toHaveBeenCalledTimes(1);
+    act(() => click("API Key"));
+    expect(
+      container.querySelector<HTMLInputElement>('input[aria-label="Bearer Token"]')?.value,
+    ).toBe("");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("reports a cancelled connection check and rejects repeated checks and cancellations", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  let finish!: (value: unknown) => void;
+  mutate.mockReset().mockImplementation(({ input }) =>
+    input.check === "cancel"
+      ? Promise.resolve({
+          _tag: "Success",
+          value: { authenticated: false, message: "Check cancelled." },
+        })
+      : new Promise((resolve) => {
+          finish = resolve;
+        }),
+  );
+  const instanceId = ProviderInstanceId.make("claude_check");
+  const instance = {
+    driver: ProviderDriverKind.make("claudeAgent"),
+    displayName: "Check API",
+    enabled: true,
+    config: { customModelsOnly: true, customModels: ["model"] },
+    environment: [
+      { name: "ANTHROPIC_BASE_URL", value: "https://example.com", sensitive: false },
+      { name: "ANTHROPIC_AUTH_TOKEN", value: "secret", sensitive: true },
+    ],
+  } as ProviderInstanceConfig;
+  const environment = {
+    environmentId: EnvironmentId.make("local"),
+    serverConfig: {
+      environment: { capabilities: {} },
+      settings: { ...DEFAULT_SERVER_SETTINGS, providerInstances: { [instanceId]: instance } },
+    },
+  } as SettingsTarget;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const click = (label: string) =>
+    [...container.querySelectorAll("button")].find((b) => b.textContent === label)!.click();
+  try {
+    act(() =>
+      root.render(<ClaudeByokProviderSettings environment={environment} allowCreate={false} />),
+    );
+    act(() => click("Check API"));
+    act(() => {
+      click("Check connection");
+      click("Check connection");
+    });
+    expect(mutate).toHaveBeenCalledTimes(1);
+    act(() => {
+      click("Cancel check");
+      click("Cancel check");
+    });
+    expect(mutate).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      finish({ _tag: "Success", value: { authenticated: false, message: "unknown" } });
+    });
+    expect(container.textContent).toContain("Check cancelled.");
+    expect(
+      [...container.querySelectorAll("button")].find((b) => b.textContent === "Check connection")
+        ?.disabled,
+    ).toBe(false);
+  } finally {
+    act(() => root.unmount());
+  }
+});

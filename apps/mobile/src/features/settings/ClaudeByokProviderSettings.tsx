@@ -1,4 +1,4 @@
-import { useRegisterProviderDraft } from "./ProviderDraftGuard";
+import { useProviderDraftGuard, useRegisterProviderDraft } from "./ProviderDraftGuard";
 import {
   codexConnectionMode,
   codexRuntimeSource,
@@ -26,7 +26,10 @@ import {
   withClaudeByokVariable,
 } from "@t3tools/shared/claudeByok";
 import { readCustomModelEntries, toCustomModelSetting } from "@t3tools/shared/model";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
@@ -135,13 +138,14 @@ export function ClaudeByokProviderSettings({
   );
 }
 
-function ClaudeByokEditor({
+export function ClaudeByokEditor({
   driver,
   environment,
   instanceId,
   instance,
   provider,
   onClose,
+  onCreated,
   renderRow,
   expanded = true,
   onExpandedChange,
@@ -152,11 +156,13 @@ function ClaudeByokEditor({
   readonly instance?: ProviderInstanceConfig;
   readonly provider?: ServerProvider | undefined;
   readonly onClose?: () => void;
+  readonly onCreated?: () => void;
   readonly renderRow?: ProviderRowRenderer;
   readonly expanded?: boolean;
   readonly onExpandedChange?: (expanded: boolean) => void;
 }) {
   const t = useUiTranslation();
+  const guard = useProviderDraftGuard();
   const codex = driver === "codex";
   const label = codex ? CODEX_BYOK_LABEL : CLAUDE_BYOK_LABEL;
   const variable = codex ? withCodexByokVariable : withClaudeByokVariable;
@@ -174,6 +180,8 @@ function ClaudeByokEditor({
   const [modelEditorRevision, setModelEditorRevision] = useState(0);
   const [enabled, setEnabled] = useState(instance?.enabled ?? true);
   const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false);
+  const cancelRef = useRef(false);
   const [checking, setChecking] = useState(false);
   const [catalog, setCatalog] = useState<ServerProvider["models"] | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -225,10 +233,9 @@ function ClaudeByokEditor({
       : [],
   );
   const dirty =
-    !baseline ||
-    name !== (baseline.displayName ?? label) ||
-    enabled !== (baseline.enabled ?? true) ||
-    JSON.stringify(draft) !== JSON.stringify(baseline.environment ?? []) ||
+    name !== (baseline?.displayName ?? label) ||
+    enabled !== (baseline?.enabled ?? true) ||
+    JSON.stringify(draft) !== JSON.stringify(baseline?.environment ?? []) ||
     JSON.stringify(modelDrafts) !== JSON.stringify(baselineModels);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep the pending RPC callback in sync with committed props.
   useEffect(() => {
@@ -244,7 +251,13 @@ function ClaudeByokEditor({
   }
   const discard = () => {
     if (!instance) {
-      onClose?.();
+      setDraft([]);
+      setName(label);
+      setEnabled(true);
+      setModelDrafts([]);
+      setModelEditing(false);
+      setModelEditorRevision((value) => value + 1);
+      setFeedback(null);
       return;
     }
     setAppliedProps(fingerprint);
@@ -302,21 +315,37 @@ function ClaudeByokEditor({
     </View>
   );
   const check = async (kind: "connection" | "model", model?: string) => {
+    if (pendingRef.current) return;
+    pendingRef.current = true;
+    cancelRef.current = false;
     setChecking(true);
     setPending(true);
     const result = await validate({
       environmentId,
       input: { instanceId, check: kind, ...(model ? { model } : {}) },
     });
+    pendingRef.current = false;
     setPending(false);
     setChecking(false);
+    const failure = result._tag === "Failure" ? squashAtomCommandFailure(result) : null;
+    const cancelled =
+      isAtomCommandInterrupted(result) ||
+      cancelRef.current ||
+      (typeof failure === "object" &&
+        failure !== null &&
+        "_tag" in failure &&
+        failure._tag === "ProviderSetupError" &&
+        "detail" in failure &&
+        failure.detail === "Check cancelled.");
     setFeedback({
       fingerprint,
       message:
         (model ? `${model}: ` : "") +
-        (result._tag === "Success"
-          ? result.value.message
-          : t("Check failed. Check the address, authentication, and protocol.")),
+        (cancelled || (result._tag === "Success" && result.value.message === "Check cancelled.")
+          ? t("Check cancelled.")
+          : result._tag === "Success" && result.value.authenticated
+            ? result.value.message
+            : t("Check failed. Try again.")),
     });
   };
   const content = (
@@ -514,6 +543,8 @@ function ClaudeByokEditor({
                 disabled={disabled || !dirty || !valid || modelEditing}
                 onPress={() => {
                   void (async () => {
+                    if (pendingRef.current) return;
+                    pendingRef.current = true;
                     setPending(true);
                     const result = await mutate({
                       environmentId,
@@ -550,6 +581,7 @@ function ClaudeByokEditor({
                         },
                       },
                     });
+                    pendingRef.current = false;
                     setPending(false);
                     if (result._tag === "Success") {
                       const saved = result.value.providerInstances[instanceId];
@@ -571,12 +603,12 @@ function ClaudeByokEditor({
                         );
                         setFeedback(null);
                       }
-                      onClose?.();
-                    } else {
-                      const failure = squashAtomCommandFailure(result);
+                      if (onCreated) onCreated();
+                      else onClose?.();
+                    } else if (!isAtomCommandInterrupted(result)) {
                       setFeedback({
                         fingerprint,
-                        message: failure instanceof Error ? failure.message : t("Save failed."),
+                        message: t("Save failed. Try again."),
                       });
                     }
                   })();
@@ -585,8 +617,15 @@ function ClaudeByokEditor({
               <ControlPill
                 label={t("Revert")}
                 variant="pill"
-                disabled={disabled || (!dirty && !modelEditing)}
-                onPress={discard}
+                disabled={disabled || (!!instance && !dirty && !modelEditing)}
+                onPress={
+                  instance
+                    ? discard
+                    : () => {
+                        if (guard && onClose) guard.run(onClose, environmentId, instanceId);
+                        else onClose?.();
+                      }
+                }
               />
               <ControlPill
                 label={t("Check connection")}
@@ -598,9 +637,11 @@ function ClaudeByokEditor({
                 <ControlPill
                   label={t("Cancel check")}
                   variant="pill"
-                  onPress={() =>
-                    void validate({ environmentId, input: { instanceId, check: "cancel" } })
-                  }
+                  onPress={() => {
+                    if (cancelRef.current) return;
+                    cancelRef.current = true;
+                    void validate({ environmentId, input: { instanceId, check: "cancel" } });
+                  }}
                 />
               ) : null}
             </View>

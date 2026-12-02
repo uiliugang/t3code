@@ -3,6 +3,7 @@ import { deriveAvailableInstanceId } from "@t3tools/client-runtime/provider-inst
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import {
   isManagedDriverAllowed,
+  isManagedSettingPath,
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
@@ -10,7 +11,6 @@ import {
 import { useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 import { ProviderIcon } from "../../components/ProviderIcon";
-import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { SettingsAddButton } from "./components/SettingsAddButton";
 import { ControlPill } from "../../components/ui/ControlPill";
@@ -24,7 +24,8 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { SettingsTarget } from "./settings-environment-filter";
 import { AddClaudeAccount } from "./ClaudeAccounts";
-import { ClaudeByokProviderSettings } from "./ClaudeByokProviderSettings";
+import { ClaudeByokEditor, ClaudeByokProviderSettings } from "./ClaudeByokProviderSettings";
+import { useProviderDraftGuard, useRegisterProviderDraft } from "./ProviderDraftGuard";
 
 export function AddProviderConnection({
   environment,
@@ -42,6 +43,10 @@ export function AddProviderConnection({
   const [expanded, setExpanded] = useState(false);
   const [driver, setDriver] = useState<ProviderDriverKind | null>(null);
   const [name, setName] = useState("");
+  const [initialName, setInitialName] = useState("");
+  const [instanceId, setInstanceId] = useState<ProviderInstanceId | null>(null);
+  const [mode, setMode] = useState<"account" | "api" | null>(null);
+  const guard = useProviderDraftGuard();
   const [creating, setCreating] = useState(false);
   const pending = creating;
   const pendingRef = useRef(false);
@@ -49,6 +54,12 @@ export function AddProviderConnection({
   const allowed = useAtomValue(
     serverEnvironment.mutateProviderInstance.permissionAtom(environment.environmentId),
   );
+  const locked = instanceId
+    ? isManagedSettingPath(
+        environment.serverConfig.managedPolicy,
+        `providerInstances.${instanceId}`,
+      )
+    : environment.serverConfig.managedPolicy?.lockedSettings.includes("providerInstances") === true;
   const unified =
     environment.serverConfig.environment.capabilities?.providerConnectionProfiles === true;
   const canAddClaude = isManagedDriverAllowed(
@@ -70,26 +81,21 @@ export function AddProviderConnection({
       ? "Claude Code"
       : (providerClients.get(driver ?? undefined)?.label ?? "");
   const create = async () => {
-    if (!driver || pendingRef.current || !allowed) return;
+    if (!driver || pendingRef.current || !allowed || locked) return;
     pendingRef.current = true;
     setCreating(true);
-    const settings = environment.serverConfig.settings;
-    const reserved = new Set([
-      ...Object.keys(settings.providerInstances),
-      ...providers.map((provider) => provider.instanceId),
-      ...providerClients.definitions
-        .filter((definition) => definition.hasDefaultInstance !== false)
-        .map((definition) => definition.driverKind)
-        .filter((id) => !settings.removedProviderInstances?.includes(ProviderInstanceId.make(id))),
-    ]);
-    const id = deriveAvailableInstanceId(() => driver, name, reserved);
+    if (!instanceId) {
+      pendingRef.current = false;
+      setCreating(false);
+      return;
+    }
     const result = await mutate({
       environmentId: environment.environmentId,
       input: {
         patch: {},
         providerInstanceMutation: {
           operation: "create",
-          instanceId: ProviderInstanceId.make(id),
+          instanceId,
           instance: {
             driver: ProviderDriverKind.make(driver),
             displayName: name.trim() || driverLabel,
@@ -105,8 +111,7 @@ export function AddProviderConnection({
     pendingRef.current = false;
     setCreating(false);
     if (result._tag === "Success") {
-      setDriver(null);
-      setExpanded(false);
+      close();
       onCreated?.();
     }
   };
@@ -114,6 +119,35 @@ export function AddProviderConnection({
     setExpanded(false);
     setDriver(null);
     setName("");
+    setInitialName("");
+    setInstanceId(null);
+    setMode(null);
+  };
+  const draftKey = `new-provider-name:${instanceId ?? "none"}`;
+  useRegisterProviderDraft(environment.environmentId, draftKey, {
+    dirty: expanded && !!driver && mode !== "api" && name !== initialName,
+    pending: creating,
+    discard: () => setName(initialName),
+  });
+  const guarded = (action: () => void) => {
+    if (guard) guard.run(action, environment.environmentId);
+    else if (!pendingRef.current) action();
+  };
+  const chooseDriver = (next: ProviderDriverKind, label: string) => {
+    const settings = environment.serverConfig.settings;
+    const reserved = new Set([
+      ...Object.keys(settings.providerInstances),
+      ...providers.map((provider) => provider.instanceId),
+      ...providerClients.definitions
+        .filter((definition) => definition.hasDefaultInstance !== false)
+        .map((definition) => definition.driverKind)
+        .filter((id) => !settings.removedProviderInstances?.includes(ProviderInstanceId.make(id))),
+    ]);
+    setInstanceId(ProviderInstanceId.make(deriveAvailableInstanceId(() => next, label, reserved)));
+    setName(label);
+    setInitialName(label);
+    setMode(null);
+    setDriver(next);
   };
   return (
     <>
@@ -122,13 +156,13 @@ export function AddProviderConnection({
           label={t("Add provider")}
           icon="plus"
           tone="secondary"
-          disabled={!allowed || pending}
+          disabled={!allowed || pending || locked}
           onPress={() => setExpanded(true)}
         />
       ) : (
         <SettingsAddButton
           accessibilityLabel={t("Add provider")}
-          disabled={!allowed || pending}
+          disabled={!allowed || pending || locked}
           onPress={() => setExpanded(true)}
         />
       )}
@@ -136,6 +170,7 @@ export function AddProviderConnection({
         <Sheet
           title={driver ? driverLabel : t("Add provider")}
           onClose={close}
+          onRequestClose={(dismiss) => guarded(dismiss)}
           dismissDisabled={pending}
           expanded
         >
@@ -147,7 +182,42 @@ export function AddProviderConnection({
               keyboardShouldPersistTaps="handled"
               nestedScrollEnabled
             >
-              {driver ? (
+              {driver &&
+              unified &&
+              (driver === "claudeAgent" ||
+                (driver === "codex" &&
+                  environment.serverConfig.environment.capabilities?.codexByok)) &&
+              !mode ? (
+                <>
+                  <ListSection>
+                    <ListActionRow label={t("Account")} onPress={() => setMode("account")} />
+                    <ListActionRow label={t("API Key")} onPress={() => setMode("api")} />
+                  </ListSection>
+                  <ControlPill
+                    label={t("Cancel")}
+                    onPress={() =>
+                      guarded(() => {
+                        setDriver(null);
+                        setInstanceId(null);
+                      })
+                    }
+                  />
+                </>
+              ) : driver && mode === "api" && instanceId ? (
+                <>
+                  <ClaudeByokEditor
+                    driver={driver as "claudeAgent" | "codex"}
+                    environment={environment}
+                    instanceId={instanceId}
+                    onClose={() => setMode(null)}
+                    onCreated={() => {
+                      close();
+                      onCreated?.();
+                    }}
+                  />
+                  <ControlPill label={t("Cancel")} onPress={() => guarded(() => setMode(null))} />
+                </>
+              ) : driver ? (
                 <>
                   <TextInput
                     accessibilityLabel={t("Display name")}
@@ -156,24 +226,25 @@ export function AddProviderConnection({
                     editable={!pending}
                     className="rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
                   />
-                  {driver === "codex" || driver === "claudeAgent" ? (
-                    <Text textRole="footnote" className="text-foreground-muted">
-                      {t(
-                        "Choose a connection method after creating the provider. Each method keeps its own settings.",
-                      )}
-                    </Text>
-                  ) : null}
                   <View className="flex-row gap-2">
                     <ControlPill
                       label={t("Add")}
                       variant="primary"
-                      disabled={!allowed || pending}
+                      disabled={!allowed || pending || locked}
                       onPress={() => void create()}
                     />
                     <ControlPill
                       label={t("Cancel")}
                       disabled={pending}
-                      onPress={() => setDriver(null)}
+                      onPress={() =>
+                        guarded(() => {
+                          if (mode) setMode(null);
+                          else {
+                            setDriver(null);
+                            setInstanceId(null);
+                          }
+                        })
+                      }
                     />
                   </View>
                 </>
@@ -212,17 +283,18 @@ export function AddProviderConnection({
                             leading={<ProviderIcon provider={definition.driverKind} size={22} />}
                             trailingIcon="plus"
                             label={label}
-                            disabled={!allowed || pending}
-                            onPress={() => {
-                              setName(label);
-                              setDriver(definition.driverKind);
-                            }}
+                            disabled={!allowed || pending || locked}
+                            onPress={() => chooseDriver(definition.driverKind, label)}
                           />
                         </View>
                       );
                     })}
                   </ListSection>
-                  <ControlPill label={t("Cancel")} disabled={pending} onPress={close} />
+                  <ControlPill
+                    label={t("Cancel")}
+                    disabled={pending}
+                    onPress={() => guarded(close)}
+                  />
                 </>
               )}
             </ScreenScrollView>

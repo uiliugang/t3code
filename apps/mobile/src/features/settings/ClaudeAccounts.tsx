@@ -1,3 +1,4 @@
+import { useProviderDraftGuard, useRegisterProviderDraft } from "./ProviderDraftGuard";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useGT } from "gt-react-native";
@@ -258,6 +259,17 @@ function ClaudeAccountForm({
   const gt = useGT();
   const [draft, setDraft] = useState(initial);
   const { run, pending, error, setError } = useProviderInstanceMutation(environment);
+  const guard = useProviderDraftGuard();
+  const draftKey = `claude-account:${instanceId ?? "new"}`;
+  useRegisterProviderDraft(environment.environmentId, draftKey, {
+    dirty: draft.name !== initial.name || draft.configDir !== initial.configDir,
+    pending,
+    discard: () => setDraft(initial),
+  });
+  function cancel() {
+    if (guard) guard.run(onDone, environment.environmentId, draftKey);
+    else if (!pending) onDone();
+  }
   function save() {
     const plan = planClaudeAccountSave({
       providerInstances: environment.serverConfig.settings.providerInstances,
@@ -308,7 +320,7 @@ function ClaudeAccountForm({
         </Text>
       ) : null}
       <View className="flex-row justify-end gap-2">
-        <ControlPill variant="pill" label={t("Cancel")} disabled={pending} onPress={onDone} />
+        <ControlPill variant="pill" label={t("Cancel")} disabled={pending} onPress={cancel} />
         <ControlPill
           variant="primary"
           label={t(instanceId === null ? "Add" : "Save")}
