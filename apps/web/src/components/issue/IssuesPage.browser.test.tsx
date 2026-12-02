@@ -45,16 +45,19 @@ vi.mock(import("~/state/entities"), async (original) => ({
   ...(await original()),
   useProjects: () => [],
 }));
-vi.mock(import("~/state/issues"), async () => {
+vi.mock(import("~/state/issues"), async (original) => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
+  const actual = await original();
   return {
+    ...actual,
     issueEnvironment: {
+      ...actual.issueEnvironment,
       listPage: state.listPageCommand,
       detail: (target: unknown) => {
         state.detailReads.push(JSON.stringify(target));
         return Atom.make(AsyncResult.success(null));
       },
-    },
+    } as never,
     useIssueList: () => ({
       answers: useAtomValue(answers),
       readAnswers: () => state.registry.get(answers),
@@ -64,7 +67,13 @@ vi.mock(import("~/state/issues"), async () => {
       reload: () => {},
       retry: () => {},
     }),
-    useIssueFilterCandidates: () => ({ labels: [], assignees: [], truncated: false }),
+    useIssueFilterCandidates: () => ({
+      labels: [],
+      assignees: [],
+      error: null,
+      isPending: false,
+      truncated: false,
+    }),
   };
 });
 vi.mock(import("~/state/use-atom-command"), async (original) => {
