@@ -523,7 +523,6 @@ test("a release version bump rewrites only the version of each release manifest"
   assert.throws(() => setReleaseVersion('{\n  "name": "x"\n}\n', "1.2.3"), /exactly one/);
 });
 
-
 test("automatic mobile previews build only Android ARM64 and retain their trigger and dependencies", () => {
   const same = jobs("workflows/mobile-eas-preview.yml");
   const fork = jobs("workflows/mobile-eas-preview-fork.yml");
@@ -531,10 +530,16 @@ test("automatic mobile previews build only Android ARM64 and retain their trigge
   assert.deepEqual(Object.keys(same), ["android", "android-build", "comment"]);
   assert.deepEqual(Object.keys(fork), ["request", "preview", "android-build", "comment"]);
   assert.deepEqual(Object.keys(build), ["android", "record"]);
-  assert.match(read("workflows/mobile-eas-preview.yml"), /pull_request:\n    types: \[opened, reopened, synchronize, labeled\]/);
+  assert.match(
+    read("workflows/mobile-eas-preview.yml"),
+    /pull_request:\n    types: \[opened, reopened, synchronize, labeled\]/,
+  );
   assert.match(same.android, /head\.repo\.full_name == github\.repository/);
   assert.match(same.android, /contains\(github\.event\.pull_request\.labels/);
-  assert.match(read("workflows/mobile-eas-preview-fork.yml"), /pull_request_target:\n    types: \[labeled\]/);
+  assert.match(
+    read("workflows/mobile-eas-preview-fork.yml"),
+    /pull_request_target:\n    types: \[labeled\]/,
+  );
   assert.match(fork.request, /head\.repo\.full_name != github\.repository/);
   assert.match(fork.request, /github\.event\.label\.name ==/);
   assert.match(same["android-build"], /needs\.android\.outputs\.build == 'true'/);
@@ -545,12 +550,26 @@ test("automatic mobile previews build only Android ARM64 and retain their trigge
   for (const block of [build.android, fork["android-build"]]) {
     assert.match(block, /ORG_GRADLE_PROJECT_reactNativeArchitectures: arm64-v8a\s*$/m);
   }
-  const validation = steps(build.android).find((step) => step.startsWith("name: Validate platform\n"));
+  const validation = steps(build.android).find((step) =>
+    step.startsWith("name: Validate platform\n"),
+  );
   const script = validation.split(/^ {8}run: \|\n/m)[1].replace(/^ {10}/gm, "");
-  for (const [platform, status] of [["android", 0], ["ios", 1], ["other", 1]]) {
-    assert.equal(spawnSync("bash", ["-c", script], { env: { ...process.env, PLATFORM: platform } }).status, status);
+  for (const [platform, status] of [
+    ["android", 0],
+    ["ios", 1],
+    ["other", 1],
+  ]) {
+    assert.equal(
+      spawnSync("bash", ["-c", script], { env: { ...process.env, PLATFORM: platform } }).status,
+      status,
+    );
   }
   assert.match(build.record, /needs: android/);
   assert.match(build.record, /needs\.android\.outputs\.record != ''/);
-  assert.equal(JSON.parse(readFileSync(join(__dirname, "../../apps/mobile/eas.json"), "utf8")).build["preview:dev"].env.ORG_GRADLE_PROJECT_reactNativeArchitectures, "arm64-v8a");
+  assert.equal(
+    JSON.parse(readFileSync(join(__dirname, "../../apps/mobile/eas.json"), "utf8")).build[
+      "preview:dev"
+    ].env.ORG_GRADLE_PROJECT_reactNativeArchitectures,
+    "arm64-v8a",
+  );
 });
