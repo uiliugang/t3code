@@ -20,6 +20,7 @@ const { mutate, Children } = vi.hoisted(() => ({
 }));
 vi.mock("react-native", () => ({
   View: Children,
+  ActivityIndicator: () => null,
   Pressable: ({
     children,
     accessibilityLabel,

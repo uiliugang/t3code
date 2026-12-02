@@ -50,15 +50,26 @@ export function VirtualModelSections({
       <SettingsSection title={t("Text generators")}>
         {generators.length ? (
           generators.map(([key, config]) => (
-            <View key={key} className="gap-1 px-4 py-3">
-              <Text>{config.label ?? key}</Text>
-              <Text className="text-sm text-foreground-muted">
-                {config.model ?? new URL(config.baseUrl).host}
-              </Text>
+            <View key={key} className="flex-row items-center gap-3 px-4 py-3">
+              <View
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+                className="size-6 items-center justify-center"
+              >
+                <SymbolView name="bolt.circle" size={22} tintColorClassName="accent-icon" />
+              </View>
+              <View className="min-w-0 flex-1 gap-0.5">
+                <Text numberOfLines={1}>{config.label ?? key}</Text>
+                <Text className="text-sm text-foreground-muted" numberOfLines={1}>
+                  {config.model ?? new URL(config.baseUrl).host}
+                </Text>
+              </View>
             </View>
           ))
         ) : (
-          <Text className="p-4 text-foreground-muted">{t("No text generators yet")}</Text>
+          <Text className="px-4 py-4 text-sm text-foreground-muted">
+            {t("No text generators yet")}
+          </Text>
         )}
       </SettingsSection>
       <SettingsSection
@@ -77,7 +88,7 @@ export function VirtualModelSections({
           const name = entry.name ?? virtualModelName(id, t);
           const description = virtualModelDescription(settings, id, providers, t);
           return (
-            <View key={id} className="flex-row items-center border-b border-border-subtle">
+            <View key={id} className="flex-row items-center">
               <View className="min-w-0 flex-1">
                 {allowed ? (
                   <ListRow

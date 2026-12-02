@@ -6006,6 +6006,10 @@ const zhCN: Readonly<Record<string, string>> = {
   Enable: "启用",
   "Disabled providers": "已停用",
   "No disabled providers.": "没有已停用的提供商。",
+  "No providers yet": "尚未添加提供商",
+  "Add a provider to sign in and configure its models.": "添加提供商后即可登录并配置模型。",
+  "Providers you turn off appear here.": "停用提供商后会显示在这里。",
+  "Loading providers": "正在加载提供商",
   "Disable {name}?": "停用 {name}？",
   "Disabling may interrupt active sessions. Saved settings and credentials will be kept.":
     "停用可能中断正在运行的会话。已保存的配置和凭据会保留。",

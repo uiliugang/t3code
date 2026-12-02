@@ -16,6 +16,7 @@ import { useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 import { m } from "../../i18n/messages";
 
+import { ProviderIcon } from "../../components/ProviderIcon";
 import * as Dialog from "../../components/ui/Dialog";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
@@ -139,12 +140,28 @@ export function ClaudeAccount({
   }
   const showDetails = expanded || editing || pending || Boolean(error);
   const content = (
-    <View className="border-t border-border-subtle">
+    <View>
       {!showDetails ? (
-        <ListRow label={name} description={status ?? undefined} onPress={() => setExpanded(true)} />
+        <ListRow
+          leading={<ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={22} />}
+          label={name}
+          labelNumberOfLines={2}
+          description={status ?? undefined}
+          descriptionNumberOfLines={2}
+          disclosure="expand"
+          expanded={expanded}
+          onPress={() => setExpanded(true)}
+        />
       ) : null}
       <View className={showDetails ? undefined : "hidden"}>
         <View className="min-h-16 flex-row items-center gap-3 px-4 py-3">
+          <View
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            className="size-6 items-center justify-center"
+          >
+            <ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={22} />
+          </View>
           <View className="min-w-0 shrink grow gap-0.5">
             <Text textRole="body" className="text-foreground" numberOfLines={1}>
               {name}

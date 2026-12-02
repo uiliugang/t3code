@@ -26,6 +26,7 @@ import {
 } from "@t3tools/shared/claudeByok";
 import { readCustomModelEntries, toCustomModelSetting } from "@t3tools/shared/model";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { ListRow } from "../../components/ui/ListRow";
@@ -259,12 +260,16 @@ function ClaudeByokEditor({
     });
   };
   const content = (
-    <View className="border-b border-border-subtle">
+    <View>
       {instance ? (
         <ListRow
+          leading={<ProviderIcon provider={driver} size={22} />}
           label={instance.displayName ?? label}
+          labelNumberOfLines={2}
           description={label}
-          detail={expanded ? t("Done") : undefined}
+          descriptionNumberOfLines={1}
+          disclosure="expand"
+          expanded={expanded}
           disabled={pending}
           onPress={() => setExpanded(!expanded)}
         />

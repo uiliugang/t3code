@@ -12,6 +12,7 @@ import { Pressable, TextInput, View } from "react-native";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { KeyboardSheetBody } from "../../components/ui/KeyboardSheetBody";
 import { ListActionRow } from "../../components/ui/ListActionRow";
@@ -29,10 +30,13 @@ export function AddProviderConnection({
   environment,
   providers,
   onCreated,
+  variant = "icon",
 }: {
   readonly environment: SettingsTarget;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly onCreated?: () => void;
+  /** The empty state offers a labeled action; the section header keeps the compact icon. */
+  readonly variant?: "icon" | "button";
 }) {
   const t = useUiTranslation();
   const [expanded, setExpanded] = useState(false);
@@ -113,26 +117,36 @@ export function AddProviderConnection({
   };
   return (
     <>
-      <Pressable
-        accessibilityLabel={t("Add provider")}
-        accessibilityRole="button"
-        accessibilityState={{ disabled: !allowed || pending }}
-        disabled={!allowed || pending}
-        onPress={() => setExpanded(true)}
-        className="size-[44px] items-center justify-center active:opacity-70"
-      >
-        <View
-          className={`size-8 items-center justify-center rounded-full ${!allowed || pending ? "bg-subtle-strong" : "bg-primary"}`}
+      {variant === "button" ? (
+        <Button
+          label={t("Add provider")}
+          icon="plus"
+          tone="secondary"
+          disabled={!allowed || pending}
+          onPress={() => setExpanded(true)}
+        />
+      ) : (
+        <Pressable
+          accessibilityLabel={t("Add provider")}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: !allowed || pending }}
+          disabled={!allowed || pending}
+          onPress={() => setExpanded(true)}
+          className="size-[44px] items-center justify-center active:opacity-70"
         >
-          <SymbolView
-            name="plus"
-            size={18}
-            tintColorClassName={
-              !allowed || pending ? "accent-icon-subtle" : "accent-primary-foreground"
-            }
-          />
-        </View>
-      </Pressable>
+          <View
+            className={`size-8 items-center justify-center rounded-full ${!allowed || pending ? "bg-subtle-strong" : "bg-primary"}`}
+          >
+            <SymbolView
+              name="plus"
+              size={18}
+              tintColorClassName={
+                !allowed || pending ? "accent-icon-subtle" : "accent-primary-foreground"
+              }
+            />
+          </View>
+        </Pressable>
+      )}
       {expanded ? (
         <Sheet
           title={driver ? driverLabel : t("Add provider")}
