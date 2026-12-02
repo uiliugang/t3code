@@ -24,8 +24,10 @@ import {
   useNativeColumnLayoutMetrics,
   useNativeLayoutMetrics,
 } from "../../../native/native-layout-metrics";
+import { HomeListFilterMenus } from "../../home/HomeListFilterMenus";
 import { HomeRouteScreen } from "../../home/HomeRouteScreen";
 import { WorkspaceConnectionTitle } from "../../home/WorkspaceConnectionTitle";
+import { useHomeListScopeOptions } from "../../home/use-home-list-scope-options";
 import { useAdaptiveWorkspaceLayout } from "../AdaptiveWorkspaceLayout";
 import { PullRequestsScreen } from "../../pull-requests/PullRequestsScreen";
 import { IssuesScreen } from "../../issues/IssuesScreen";
@@ -51,9 +53,15 @@ import { openSettings } from "../../settings/settings-navigation";
 
 const TAB_TITLES = WORKSPACE_TAB_LABELS;
 
+function ThreadScopeTitle(props: { readonly onOpenEnvironments: () => void }) {
+  const selection = useHomeListScopeOptions();
+  return <HomeListFilterMenus {...selection} onOpenEnvironments={props.onOpenEnvironments} />;
+}
+
 function WorkspaceRootTitle(props: {
   readonly columnWidth: number;
   readonly onOpenEnvironments: () => void;
+  readonly showsThreadScope: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -66,13 +74,29 @@ function WorkspaceRootTitle(props: {
       ? m(TAB_TITLES[state.selectedTab])
       : gt("Navigation", { $context: "screen title when every navigation tab is hidden" });
   return (
-    <View style={{ width: maxWidth, minHeight: 32, justifyContent: "center" }}>
+    <View
+      style={{
+        width: maxWidth,
+        minHeight: 32,
+        justifyContent: "center",
+        // The scope menus are narrower than the slot; center them like a native title.
+        alignItems: props.showsThreadScope ? "center" : undefined,
+      }}
+    >
       <WorkspaceConnectionTitle
+        keepBrand={props.showsThreadScope}
         brand={
-          <CompactBrandTitle
-            accessibilityLabel={gt("{product}, {title}", { product: "T3 Code", title: tabTitle })}
-            fit
-          />
+          props.showsThreadScope ? (
+            <ThreadScopeTitle onOpenEnvironments={props.onOpenEnvironments} />
+          ) : (
+            <CompactBrandTitle
+              accessibilityLabel={gt("{product}, {title}", {
+                product: "T3 Code",
+                title: tabTitle,
+              })}
+              fit
+            />
+          )
         }
         maxWidth={maxWidth}
         onPress={props.onOpenEnvironments}
@@ -109,10 +133,18 @@ function WorkspaceRootContent() {
   const { state } = workspace;
   // Settings is a workspace tab too; its list takes the place of the selected tab's.
   const settingsOpen = workspace.settingsOpen;
+  // Beside a JS sidebar the list has its own header. Native columns, and compact windows, show the
+  // list here instead, so the scope menus belong in this bar's title.
+  const showsThreadScope =
+    !settingsOpen &&
+    state.selectedTab === "threads" &&
+    enabled.includes("threads") &&
+    !(layout.usesSplitView && primaryColumn === null);
   const headerOnly = use(NativeWorkspaceTabActivityContext)?.headerOnly === true;
   const renderHeaderTitle = () => (
     <WorkspaceRootTitle
       columnWidth={width}
+      showsThreadScope={showsThreadScope}
       onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
     />
   );
@@ -143,6 +175,7 @@ function WorkspaceRootContent() {
             width,
             sidebarNavigation,
             enabled.length,
+            showsThreadScope,
           ]}
           options={{
             title: settingsOpen
