@@ -3216,6 +3216,242 @@ it.effect("a listing narrowed to some projects is its own cache entry", () =>
   }),
 );
 
+it.effect.each([false, true])(
+  "reuses repository pages across project selections without extending freshness (empty=%s)",
+  (empty) =>
+    Effect.gen(function* () {
+      const reads: string[] = [];
+      const service = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+          project({ id: "p2", title: "docs", workspaceRoot: "/b", repository: "acme/docs" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            listChangeRequests: ({ repository }) =>
+              Effect.sync(() => {
+                reads.push(repository);
+                return {
+                  items: empty ? [] : [changeRequest(1, "2026-07-02T00:00:00Z")],
+                  truncated: false,
+                  continues: false,
+                };
+              }),
+          }),
+        ],
+      });
+      const all = yield* service.list({ state: "open" });
+      yield* TestClock.adjust("20 seconds");
+      const selected = yield* service.list({ state: "open", projectIds: ["p1" as ProjectId] });
+      assert.deepStrictEqual(reads, ["acme/web", "acme/docs"]);
+      assert.deepStrictEqual(
+        selected.entries,
+        all.entries.filter((entry) => entry.projectId === "p1"),
+      );
+
+      yield* TestClock.adjust("11 seconds");
+      yield* service.list({ state: "open", projectIds: ["p1" as ProjectId] });
+      assert.deepStrictEqual(reads, ["acme/web", "acme/docs", "acme/web"]);
+      yield* service.list({ state: "open" });
+      assert.deepStrictEqual(reads, ["acme/web", "acme/docs", "acme/web", "acme/docs"]);
+      yield* service.invalidate({});
+      yield* service.list({ state: "open" });
+      assert.strictEqual(reads.length, 6);
+    }),
+);
+
+it.effect("shares pending repository reads across concurrent project selections", () =>
+  Effect.gen(function* () {
+    const reads: string[] = [];
+    const service = yield* makeService({
+      projects: [
+        project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        project({ id: "p2", title: "docs", workspaceRoot: "/b", repository: "acme/docs" }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: ({ repository }) =>
+            Effect.sync(() => reads.push(repository)).pipe(
+              Effect.andThen(Effect.yieldNow),
+              Effect.as({
+                items: [changeRequest(1, "2026-07-02T00:00:00Z")],
+                truncated: false,
+                continues: false,
+              }),
+            ),
+        }),
+      ],
+    });
+    const [all, selected] = yield* Effect.all(
+      [
+        service.list({ state: "open" }),
+        service.list({ state: "open", projectIds: ["p1" as ProjectId] }),
+      ],
+      { concurrency: "unbounded" },
+    );
+    assert.deepStrictEqual(reads.toSorted(), ["acme/docs", "acme/web"]);
+    assert.deepStrictEqual(
+      selected.entries,
+      all.entries.filter((entry) => entry.projectId === "p1"),
+    );
+  }),
+);
+
+it.effect("reuses GitLab origin resolution while an empty assembled listing is fresh", () =>
+  Effect.gen(function* () {
+    let origins = 0;
+    let pages = 0;
+    const service = yield* makeService({
+      projects: [
+        project({
+          id: "p1",
+          title: "web",
+          workspaceRoot: "/a",
+          repository: "acme/web",
+          provider: "gitlab",
+          host: "forge.test",
+          remoteUrl: "git@forge.test:acme/web.git",
+        }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("gitlab"), {
+          configuredWebOrigin: () =>
+            Effect.sync(() => {
+              origins += 1;
+              return "https://forge.test";
+            }),
+          listChangeRequests: () =>
+            Effect.sync(() => {
+              pages += 1;
+              return { items: [], truncated: false, continues: false };
+            }),
+        }),
+      ],
+    });
+    yield* service.list({ state: "open" });
+    yield* service.list({ state: "open" });
+    assert.strictEqual(origins, 1);
+    assert.strictEqual(pages, 1);
+    yield* TestClock.adjust("31 seconds");
+    yield* service.list({ state: "open" });
+    assert.strictEqual(origins, 2);
+    assert.strictEqual(pages, 2);
+  }),
+);
+
+it.effect("retries failed repository pages while reusing readable repositories", () =>
+  Effect.gen(function* () {
+    const reads: string[] = [];
+    let failed = false;
+    const service = yield* makeService({
+      projects: [
+        project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        project({ id: "p2", title: "docs", workspaceRoot: "/b", repository: "acme/docs" }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: ({ repository }) =>
+            Effect.suspend(() => {
+              reads.push(repository);
+              if (repository === "acme/web" && !failed) {
+                failed = true;
+                return Effect.fail(
+                  new PullRequestProviderError({
+                    provider: SourceControlProviderKind.make("github"),
+                    operation: "listChangeRequests",
+                    reason: "failed",
+                    detail: "Temporary failure",
+                  }),
+                );
+              }
+              return Effect.succeed({ items: [], truncated: false, continues: false });
+            }),
+        }),
+      ],
+    });
+    assert.strictEqual((yield* service.list({ state: "open" })).errors.length, 1);
+    assert.deepStrictEqual((yield* service.list({ state: "open" })).errors, []);
+    assert.deepStrictEqual(reads, ["acme/web", "acme/docs", "acme/web"]);
+  }),
+);
+
+it.effect("isolates repository pages for verified credentials belonging to the same account", () =>
+  Effect.gen(function* () {
+    let credential = "broad";
+    let reads = 0;
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          withVerifiedCredential: (_input, use) =>
+            use({ accountId: "101", viewer: "octocat", credentialFingerprint: credential }),
+          listChangeRequests: () =>
+            Effect.sync(() => {
+              reads += 1;
+              return {
+                items: [{ ...changeRequest(1, "2026-07-02T00:00:00Z"), title: credential }],
+                truncated: false,
+                continues: false,
+              };
+            }),
+        }),
+      ],
+    });
+    const read = service.withRoutingCredential(
+      {
+        projectId: "p1" as ProjectId,
+        host: "github.com",
+        repository: "acme/web",
+        number: 1,
+        expectedAccountId: "101",
+      },
+      service.list({ state: "open" }),
+    );
+    assert.strictEqual((yield* read).entries[0]?.title, "broad");
+    credential = "restricted";
+    assert.strictEqual((yield* read).entries[0]?.title, "restricted");
+    assert.strictEqual((yield* read).entries[0]?.title, "restricted");
+    assert.strictEqual(reads, 2);
+  }),
+);
+
+it.effect("keeps an older in-flight repository page outside a refreshed listing", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    let reads = 0;
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: () =>
+            Effect.gen(function* () {
+              const number = ++reads;
+              if (number === 1) {
+                yield* Deferred.succeed(started, undefined);
+                yield* Deferred.await(release);
+              }
+              return {
+                items: [changeRequest(number, "2026-07-02T00:00:00Z")],
+                truncated: false,
+                continues: false,
+              };
+            }),
+        }),
+      ],
+    });
+    const read = service.list({ state: "open" });
+    const older = yield* read.pipe(Effect.forkChild());
+    yield* Deferred.await(started);
+    yield* service.invalidate({});
+    assert.strictEqual((yield* read).entries[0]?.number, 2);
+    yield* Deferred.succeed(release, undefined);
+    assert.strictEqual((yield* Fiber.join(older)).entries[0]?.number, 1);
+    assert.strictEqual((yield* read).entries[0]?.number, 2);
+    assert.strictEqual(reads, 2);
+  }),
+);
+
 it.effect(
   "keeps listing freshness tied to read start when filtered reads finish out of order",
   () =>
