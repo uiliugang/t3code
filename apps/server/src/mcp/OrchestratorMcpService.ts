@@ -2961,6 +2961,13 @@ const make = Effect.gen(function* () {
             .join(" ")
             .toLowerCase();
           if (!searchTerms.every((term) => searchable.includes(term))) return [];
+          // A persisted profile can hold options its model no longer declares; never advertise them.
+          const descriptors = advertisedModel(provider, profile.modelSelection.model)?.capabilities
+            ?.optionDescriptors;
+          const options = knownOptions(
+            withLegacyUltracodeEffort(descriptors, profile.modelSelection.options),
+            descriptors,
+          );
           return [
             {
               id: profile.id,
@@ -2970,9 +2977,7 @@ const make = Effect.gen(function* () {
               providerInstanceId: provider.instanceId,
               driverKind: provider.driver,
               model: profile.modelSelection.model,
-              ...(profile.modelSelection.options === undefined
-                ? {}
-                : { options: profile.modelSelection.options }),
+              ...(options === undefined || options.length === 0 ? {} : { options }),
             },
           ];
         }),
@@ -3139,8 +3144,36 @@ const make = Effect.gen(function* () {
               ? input.target.providerInstanceId !== profile.modelSelection.instanceId
               : input.target?.driverKind !== undefined;
           const explicitOptions = input.target?.options;
-          const baseOptions = switchesProvider ? undefined : profile.modelSelection.options;
-          const options =
+          const resolvedModel =
+            input.target?.model ?? (switchesProvider ? undefined : profile.modelSelection.model);
+          // Inherited profile options are advisory: an override can name a model that no longer
+          // declares them, and a persisted profile can hold a retired value. Explicit options are
+          // left untouched so caller mistakes still fail loudly in resolveTargetRechecking.
+          const rawBaseOptions = switchesProvider ? undefined : profile.modelSelection.options;
+          const resolvedProvider =
+            resolvedModel === undefined
+              ? undefined
+              : providers.find(
+                  (entry) =>
+                    entry.instanceId ===
+                    (input.target?.providerInstanceId ?? matched.modelSelection.instanceId),
+                );
+          const baseOptions = (() => {
+            if (
+              rawBaseOptions === undefined ||
+              resolvedModel === undefined ||
+              resolvedProvider === undefined
+            )
+              return rawBaseOptions;
+            const descriptors = advertisedModel(resolvedProvider, resolvedModel)?.capabilities
+              ?.optionDescriptors;
+            if (descriptors === undefined) return rawBaseOptions;
+            return knownOptions(
+              withLegacyUltracodeEffort(descriptors, rawBaseOptions),
+              descriptors,
+            );
+          })();
+          const options: ReadonlyArray<ProviderOptionSelection> | undefined =
             explicitOptions?.length === 0
               ? []
               : explicitOptions !== undefined
@@ -3152,9 +3185,9 @@ const make = Effect.gen(function* () {
                       ]),
                     ).values(),
                   ]
-                : baseOptions;
-          const resolvedModel =
-            input.target?.model ?? (switchesProvider ? undefined : profile.modelSelection.model);
+                : baseOptions === undefined || baseOptions.length === 0
+                  ? undefined
+                  : baseOptions;
           input = {
             ...input,
             task: composeDelegatedTaskPrompt(profile.prompt, { text: input.task, attachments: [] }),
