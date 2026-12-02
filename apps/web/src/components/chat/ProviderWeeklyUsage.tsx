@@ -1,10 +1,15 @@
-import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
+import { usageWindowLabel } from "@t3tools/shared/usageLimits";
+import { useUiLanguage, useUiTranslation } from "../../hooks/useUiTranslation";
+import { serverEnvironment } from "../../state/server";
+import { cn } from "../../lib/utils";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { composerFloatingLayerProps } from "./composerEventScope";
-import { collectProviderWeeklyUsage } from "./ProviderWeeklyUsage.logic";
+import { collectProviderWeeklyUsage, providerUsageSummary } from "./ProviderWeeklyUsage.logic";
 
-/** The arc is the remaining weekly allowance; unknown usage has only an empty track. */
+/** Unknown usage has only an empty track. */
 function UsageRing({ remaining }: { remaining: number | null }) {
   return (
     <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 shrink-0 -rotate-90">
@@ -34,23 +39,31 @@ function UsageRing({ remaining }: { remaining: number | null }) {
   );
 }
 
-export function ProviderWeeklyUsageBadge({
+function ProviderWeeklyUsageBadge({
   displayName,
   remaining,
   showProviderName = false,
+  quotaLabel,
 }: {
   displayName: string;
   remaining: number | null;
   showProviderName?: boolean;
+  quotaLabel?: string;
 }) {
   const t = useUiTranslation();
   const label =
     remaining === null
       ? t("{provider}: weekly usage unavailable", { provider: displayName })
-      : t("{provider}: {percent}% weekly remaining", {
-          provider: displayName,
-          percent: remaining,
-        });
+      : quotaLabel
+        ? t("{provider}: {quota}, {percent}% remaining", {
+            provider: displayName,
+            quota: quotaLabel,
+            percent: remaining,
+          })
+        : t("{provider}: {percent}% weekly remaining", {
+            provider: displayName,
+            percent: remaining,
+          });
   return (
     <Popover>
       <PopoverTrigger
@@ -66,7 +79,19 @@ export function ProviderWeeklyUsageBadge({
           <UsageRing remaining={remaining} />
         </span>
         {showProviderName ? (
-          <span className="min-w-0 truncate text-muted-foreground">{displayName}</span>
+          <span
+            className={cn(
+              "min-w-0 truncate text-muted-foreground",
+              quotaLabel && "hidden sm:block",
+            )}
+          >
+            {displayName}
+          </span>
+        ) : null}
+        {quotaLabel ? (
+          <span className="max-w-12 shrink-0 truncate text-muted-foreground sm:max-w-24">
+            {quotaLabel}
+          </span>
         ) : null}
         <span className="shrink-0 font-semibold tabular-nums text-foreground">
           {remaining === null ? t("Unknown") : `${remaining}%`}
@@ -81,23 +106,61 @@ export function ProviderWeeklyUsageBadge({
 
 export function ProviderWeeklyUsage({
   providers,
+  environmentId,
 }: {
   providers: ReadonlyArray<ProviderInstanceEntry>;
+  environmentId: EnvironmentId | null;
 }) {
   const t = useUiTranslation();
-  const items = collectProviderWeeklyUsage(providers);
+  const language = useUiLanguage();
+  const sources = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.usageLimitSources,
+  );
+  const items = collectProviderWeeklyUsage(providers, sources);
   if (items.length === 0) return null;
 
   return (
-    <div role="group" aria-label={t("Weekly remaining")} className="flex min-w-0 items-center">
+    <div role="group" aria-label={t("Usage limits")} className="flex min-w-0 items-center">
       {items.map((item) => (
         <ProviderWeeklyUsageBadge
           key={item.instanceId}
           displayName={item.displayName}
           remaining={item.remaining}
+          {...(item.quotaWindow
+            ? { quotaLabel: usageWindowLabel(item.quotaWindow, language) }
+            : {})}
           showProviderName
         />
       ))}
     </div>
+  );
+}
+
+export function ProviderUsageBadge({
+  environmentId,
+  instanceId,
+  displayName,
+  limits,
+}: {
+  environmentId: EnvironmentId | null;
+  instanceId: ProviderInstanceId;
+  displayName: string;
+  limits: ServerProvider["usageLimits"];
+}) {
+  const language = useUiLanguage();
+  const sources = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.usageLimitSources,
+  );
+  const summary = providerUsageSummary(instanceId, limits, sources ?? []);
+  return (
+    <ProviderWeeklyUsageBadge
+      displayName={displayName}
+      remaining={summary.remaining}
+      {...(summary.quotaWindow
+        ? { quotaLabel: usageWindowLabel(summary.quotaWindow, language) }
+        : {})}
+    />
   );
 }
