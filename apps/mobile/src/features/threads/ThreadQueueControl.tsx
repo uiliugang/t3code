@@ -532,7 +532,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                   </Pressable>
                 </Menu>
                 {showActionRow ? (
-                  <View className="flex-row flex-wrap items-center gap-2 pb-3">
+                  <View className="flex-row flex-wrap items-center justify-end gap-2 pb-3">
                     {showSendNow ? (
                       <Pressable
                         accessibilityRole="button"
