@@ -33,6 +33,7 @@ export interface CommitClassification {
 }
 
 const LOCALE_FILE = /(?:^|\/)i18n\/translations\/([^/]+)\.json$/u;
+const MARKETING_LOCALE_FILE = /^apps\/marketing\/src\/i18n\/([a-z]{2}(?:-[A-Za-z0-9]+)*)\.ts$/u;
 
 const startsWithAny = (path: string, prefixes: ReadonlyArray<string>) =>
   prefixes.some((prefix) => (prefix.endsWith("/") ? path.startsWith(prefix) : path === prefix));
@@ -44,7 +45,7 @@ const ruleFor = <T>(record: Readonly<Record<string, T>>, hash: string): T | unde
 };
 
 export function localeOf(path: string): string | undefined {
-  return LOCALE_FILE.exec(path)?.[1];
+  return LOCALE_FILE.exec(path)?.[1] ?? MARKETING_LOCALE_FILE.exec(path)?.[1];
 }
 
 /**
