@@ -1,6 +1,7 @@
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { workspaceFixture } from "../orchestration-v2/testkit/workspaceFixtures.ts";
 import { expect, it } from "@effect/vitest";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -50,6 +51,7 @@ import * as PreviewManager from "../preview/Manager.ts";
 
 import * as DeviceService from "../device/DeviceService.ts";
 import * as GitManager from "../git/GitManager.ts";
+import * as WorkspaceAccess from "../workspace/WorkspaceAccess.ts";
 import * as PullRequestReviewGuideService from "../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerConfig from "../config.ts";
@@ -115,6 +117,7 @@ const layerPullRequestsTest = McpHttpServer.layerPullRequestsToolkit.pipe(
       Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
       Layer.mock(PullRequestService.PullRequestService)({}),
       Layer.mock(GitManager.GitManager)({}),
+      Layer.mock(WorkspaceAccess.WorkspaceAccess)({}),
       Layer.mock(Orchestrator.OrchestratorV2)({}),
       Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
       ServerSettings.layerTest(),
@@ -1912,6 +1915,7 @@ it.effect(
           ["childToken", scopeFor("childToken", true)],
           ["noForgeToken", scopeFor("noForgeToken", false)],
           ["movedForgeToken", scopeFor("movedForgeToken", false)],
+          ["secondaryForgeToken", scopeFor("secondaryForgeToken", false)],
         ]);
         const serverLayer = McpHttpServer.layerMcpTransport(
           McpHttpServer.layerPullRequestsToolkit,
@@ -1932,10 +1936,13 @@ it.effect(
                   Effect.succeed(
                     projectId === "project-movedForgeToken"
                       ? workspaceRoot === "/previous-checkout"
-                      : projectId !== "project-noForgeToken",
+                      : projectId === "project-secondaryForgeToken"
+                        ? workspaceRoot === "/tasks/backend"
+                        : projectId !== "project-noForgeToken",
                   ),
               }),
               Layer.mock(GitManager.GitManager)({}),
+              Layer.mock(WorkspaceAccess.WorkspaceAccess)({}),
               Layer.mock(Orchestrator.OrchestratorV2)({}),
               Layer.mock(ProjectionStore.ProjectionStoreV2)({
                 getThreadShell: (threadId) =>
@@ -1943,6 +1950,9 @@ it.effect(
                     projectId: ProjectId.make(threadId.replace("thread-", "project-")),
                     ...(threadId === "thread-movedForgeToken"
                       ? { projectWorkspaceRoot: "/previous-checkout" }
+                      : {}),
+                    ...(threadId === "thread-secondaryForgeToken"
+                      ? { workspace: workspaceFixture() }
                       : {}),
                   } as never),
               }),
@@ -2008,6 +2018,7 @@ it.effect(
         );
         const noForgeTools = yield* listedTools("noForgeToken");
         expect(yield* listedTools("movedForgeToken")).toContain("pull_request_read");
+        expect(yield* listedTools("secondaryForgeToken")).toContain("pull_request_create");
         expect(noForgeTools).toEqual(
           expect.arrayContaining(["link_pull_request", "watch_pull_request"]),
         );
@@ -2056,6 +2067,7 @@ it.effect("admits an MCP request while the thread's forge lookup has not answere
                 Deferred.succeed(lookupStarted, undefined).pipe(Effect.andThen(Effect.never)),
             }),
             Layer.mock(GitManager.GitManager)({}),
+            Layer.mock(WorkspaceAccess.WorkspaceAccess)({}),
             Layer.mock(Orchestrator.OrchestratorV2)({}),
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getThreadShell: () =>

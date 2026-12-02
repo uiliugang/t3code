@@ -295,12 +295,14 @@ export interface ApprovalDetailRow {
   readonly code: string;
 }
 
-/** What a push hooks approval names: the branch, then each hook the push would run. */
 export function pushHooksApprovalRows(
   pushHooks: ProviderApprovalPushHooks,
   resolve: MFunctionType = mFallback,
 ): ReadonlyArray<ApprovalDetailRow> {
   return [
+    ...(pushHooks.repositoryAlias === undefined
+      ? []
+      : [{ label: resolve(msg("Repository")), code: pushHooks.repositoryAlias }]),
     { label: resolve(msg("Branch", { $context: "field label" })), code: pushHooks.branch },
     ...pushHooks.files.map((file) => ({ label: resolve(msg("Hook file")), code: file })),
     ...pushHooks.commands.map(({ name, command }) => ({
