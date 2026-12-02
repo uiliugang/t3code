@@ -416,3 +416,78 @@ it("orders profile name first with initial focus, hides Use model defaults when 
     .element(page.getByRole("button", { name: "Save changes", exact: true }))
     .toBeDisabled();
 });
+
+it("saves profile routing metadata and independent delegation scopes", async () => {
+  setup();
+  await using screen = await render(<Editor />);
+  await screen.getByRole("button", { name: "Actions for First" }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  await userEvent.type(page.getByRole("textbox", { name: "Slug", exact: true }), "review");
+  await userEvent.type(
+    page.getByRole("textbox", { name: "Description", exact: true }),
+    "Inspect patches",
+  );
+  await page.getByRole("checkbox", { name: "Queued message delegation", exact: true }).click();
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  expect(state.update).toHaveBeenCalledWith(
+    expect.objectContaining({
+      input: {
+        patch: {
+          updateDelegationProfile: {
+            type: "save",
+            profile: expect.objectContaining({
+              slug: "review",
+              description: "Inspect patches",
+              capabilities: { queuedDelegate: false },
+            }),
+          },
+        },
+      },
+    }),
+  );
+});
+
+it("saves native model and effort from the instance catalog and Codex runtime controls", async () => {
+  setup();
+  state.providers = [
+    {
+      ...state.providers[0]!,
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Example Codex",
+    },
+  ];
+  state.settings = {
+    ...DEFAULT_UNIFIED_SETTINGS,
+    nativeSubagentDefaults: {
+      [ProviderInstanceId.make("codex")]: {
+        mode: "override",
+        model: "test-model",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+    },
+  };
+  await using screen = await render(<Editor />);
+  await screen.getByRole("button", { name: /^Native subagent model/ }).click();
+  await page.getByRole("radio", { name: "Low", exact: true }).click();
+  await userEvent.keyboard("{Escape}");
+  await screen.getByRole("checkbox", { name: "Enable native subagents" }).click();
+  await userEvent.fill(screen.getByRole("spinbutton", { name: "Max concurrent threads" }), "4");
+  await screen.getByRole("button", { name: "Save changes", exact: true }).click();
+  expect(state.update).toHaveBeenCalledWith({
+    environmentId: "remote",
+    input: {
+      patch: {
+        nativeSubagentDefaults: {
+          codex: {
+            mode: "override",
+            model: "test-model",
+            enabled: false,
+            maxConcurrent: 4,
+            options: [{ id: "reasoningEffort", value: "low" }],
+          },
+        },
+      },
+    },
+  });
+});

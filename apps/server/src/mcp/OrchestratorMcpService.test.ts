@@ -1678,6 +1678,195 @@ describe("OrchestratorMcpService provider resolution", () => {
     turnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
 
+  it.effect(
+    "routes profiles by id, slug and name with explicit overrides and scope filtering",
+    () =>
+      Effect.gen(function* () {
+        const commands: Array<unknown> = [];
+        const task = {
+          id: taskId,
+          threadId: parentThreadId,
+          origin: "app_owned",
+          childThreadId,
+          providerInstanceId: codexInstanceId,
+          model: "gpt-5.4",
+          status: "running",
+          result: null,
+        };
+        const profile = {
+          id: "review-profile",
+          name: "Code Reviewer",
+          slug: "review",
+          description: "Inspect patches",
+          prompt: "Review carefully.",
+          modelSelection: {
+            instanceId: codexInstanceId,
+            model: "gpt-5.4",
+            options: [
+              { id: "reasoningEffort", value: "high" },
+              { id: "serviceTier", value: "default" },
+            ],
+          },
+        };
+        const descriptors = [
+          {
+            id: "reasoningEffort",
+            label: "Reasoning",
+            type: "select" as const,
+            options: [
+              { id: "high", label: "High" },
+              { id: "low", label: "Low" },
+            ],
+          },
+          {
+            id: "serviceTier",
+            label: "Speed",
+            type: "select" as const,
+            options: [{ id: "default", label: "Standard" }],
+          },
+        ];
+        const provider = {
+          ...providerSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+          }),
+          models: ["gpt-5.4", "alternate-model"].map((slug) => ({
+            slug,
+            name: slug,
+            isCustom: false,
+            capabilities: { optionDescriptors: descriptors },
+          })),
+        };
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            getThreadRecords: (id) =>
+              Effect.succeed(
+                id === parentThreadId
+                  ? parentProjection(commands.length ? [task] : [])
+                  : childProjection,
+              ),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                commands.push(command);
+                return {
+                  sequence: 1,
+                  storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+                } as never;
+              }),
+          }),
+          ServerSettings.layerTest({
+            projectSettingsOverrides: {
+              [projectId]: { providerInstances: { [antigravityInstanceId]: { enabled: false } } },
+            },
+            delegationProfiles: [
+              profile,
+              {
+                id: "legacy",
+                name: "Legacy Reviewer",
+                description: profile.description,
+                prompt: profile.prompt,
+                modelSelection: profile.modelSelection,
+              },
+              { ...profile, id: "hidden", slug: "hidden", capabilities: { mcpDelegate: false } },
+              {
+                ...profile,
+                id: "disabled",
+                slug: "disabled",
+                modelSelection: { instanceId: antigravityInstanceId, model: "other" },
+              },
+            ],
+          }),
+          providerRegistryLayer([
+            provider,
+            providerSnapshot({
+              instanceId: antigravityInstanceId,
+              driver: ProviderDriverKind.make("antigravity"),
+              model: "other",
+              enabled: true,
+            }),
+          ]),
+          adapterRegistryLayer([codexInstanceId, antigravityInstanceId]),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const capabilities = yield* service.capabilities(scope, { search: "patches" });
+          assert.deepEqual(
+            capabilities.profiles?.map((entry) => entry.id),
+            ["review-profile", "legacy"],
+          );
+          for (const identifier of [
+            "review-profile",
+            "REVIEW",
+            "code reviewer",
+            "legacy-reviewer",
+          ]) {
+            yield* service.delegateTask(scope, {
+              profile: identifier,
+              task: "Inspect change.",
+              clientRequestId: identifier,
+            });
+          }
+          assert.deepInclude(commands[0], {
+            task: "Review carefully.\n\nInspect change.",
+            delegationProfileName: "Code Reviewer",
+            title: "Inspect change.",
+            modelSelection: profile.modelSelection,
+          });
+          for (const identifier of ["missing", "hidden"]) {
+            const error = yield* service
+              .delegateTask(scope, { profile: identifier, task: "Inspect" })
+              .pipe(Effect.flip);
+            assert.equal(error.code, "invalid_request");
+            assert.include(error.message, "review");
+          }
+          const remote = yield* service
+            .delegateTask(scope, {
+              profile: "review",
+              task: "Inspect",
+              target: { environmentId: EnvironmentId.make("remote") },
+            })
+            .pipe(Effect.flip);
+          assert.equal(remote.code, "invalid_request");
+          yield* service.delegateTask(scope, {
+            profile: "review",
+            task: "Inspect",
+            target: { options: [] },
+            clientRequestId: "clear-options",
+          });
+          assert.deepEqual((commands.at(-1) as { modelSelection: unknown }).modelSelection, {
+            instanceId: codexInstanceId,
+            model: "gpt-5.4",
+            options: [],
+          });
+          yield* service.delegateTask(scope, {
+            profile: "review",
+            task: "Inspect",
+            target: {
+              model: "alternate-model",
+              options: [{ id: "reasoningEffort", value: "low" }],
+            },
+            clientRequestId: "override-options",
+          });
+          assert.deepEqual((commands.at(-1) as { modelSelection: unknown }).modelSelection, {
+            instanceId: codexInstanceId,
+            model: "alternate-model",
+            options: [
+              { id: "reasoningEffort", value: "low" },
+              { id: "serviceTier", value: "default" },
+            ],
+          });
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      }),
+  );
+
   it.effect.each([
     "parent completion",
     "nested child completion",

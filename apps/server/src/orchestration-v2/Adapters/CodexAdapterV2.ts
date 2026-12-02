@@ -1,3 +1,5 @@
+import type { NativeSubagentPolicy } from "@t3tools/contracts";
+import * as ServerSettings from "../../serverSettings.ts";
 import { codexConnectionMode } from "@t3tools/shared/codexByok";
 import { pipe } from "effect/Function";
 import * as DocumentText from "../../provider/DocumentText.ts";
@@ -1772,7 +1774,7 @@ function codexStdioMcpServerNames(mcpServers: unknown): ReadonlyArray<string> {
     .map(([name]) => name);
 }
 
-function codexThreadRuntimeParams(input: {
+export function codexThreadRuntimeParams(input: {
   readonly stateDir: string;
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
@@ -1780,12 +1782,16 @@ function codexThreadRuntimeParams(input: {
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly reasoningEffort?: string | undefined;
+  readonly nativeSubagentPolicy?: NativeSubagentPolicy | undefined;
 }): {
   readonly cwd?: string;
   readonly model?: string;
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
-  const { mcpSession } = input;
+  const { mcpSession, nativeSubagentPolicy: policy } = input;
+  const subagentReasoning = policy?.options?.find(
+    (option) => option.id === "reasoningEffort",
+  )?.value;
   const t3Server =
     mcpSession === undefined
       ? undefined
@@ -1800,6 +1806,18 @@ function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      ...(policy?.enabled === undefined ? {} : { "agents.enabled": policy.enabled }),
+      ...(policy?.maxConcurrent === undefined
+        ? {}
+        : { "agents.max_concurrent_threads_per_session": policy.maxConcurrent }),
+      ...(policy?.mode === "override" && policy.model?.trim()
+        ? {
+            "agents.default_subagent_model": policy.model,
+            ...(typeof subagentReasoning === "string"
+              ? { "agents.default_subagent_reasoning_effort": subagentReasoning }
+              : {}),
+          }
+        : {}),
       ...Object.fromEntries(
         Object.entries(input.runtimePolicy?.environment ?? {}).map(([key, value]) => [
           `shell_environment_policy.set.${key}`,
@@ -2280,6 +2298,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
   const readMcpSession = (threadId: ThreadId | null) =>
     threadId === null ? Effect.undefined : mcpSessions.read(threadId);
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
+  const nativeSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const nativeSubagentPolicy = Option.isSome(nativeSettings)
+    ? nativeSettings.value.getSettings.pipe(
+        Effect.map((settings) => settings.nativeSubagentDefaults[adapterOptions.instanceId]),
+      )
+    : Effect.undefined;
   const continuationRequests = adapterOptions.continuationRequests;
   const validateConnection = (thread: OrchestrationV2ProviderThread) => {
     const saved = thread.nativeMetadata?.codexConnectionKey;
@@ -8388,6 +8412,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               yield* resumeNativeThread(threadId, stdioMcpServers, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
+                  nativeSubagentPolicy: yield* nativeSubagentPolicy,
                   stateDir: serverConfig.stateDir,
                   threadId: turnInput.threadId,
                   mcpSession,
@@ -8646,14 +8671,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 readStdioMcpServers(undefined),
               ]).pipe(
                 Effect.flatMap(([mcpSession, stdioMcpServers]) =>
-                  resumeNativeThread(threadId, stdioMcpServers, {
-                    excludeTurns: true,
-                    ...codexThreadRuntimeParams({
-                      stateDir: serverConfig.stateDir,
-                      threadId: providerThread.appThreadId,
-                      mcpSession,
-                      stdioMcpServers,
-                    }),
+                  Effect.gen(function* () {
+                    return yield* resumeNativeThread(threadId, stdioMcpServers, {
+                      excludeTurns: true,
+                      ...codexThreadRuntimeParams({
+                        nativeSubagentPolicy: yield* nativeSubagentPolicy,
+                        stateDir: serverConfig.stateDir,
+                        threadId: providerThread.appThreadId,
+                        mcpSession,
+                        stdioMcpServers,
+                      }),
+                    });
                   }),
                 ),
                 Effect.andThen(request),
@@ -8827,12 +8855,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   mcpSessions.read(threadInput.threadId),
                   readStdioMcpServers(threadInput.runtimePolicy.cwd),
                   adapterOptions.models ?? Effect.succeed([]),
+                  nativeSubagentPolicy,
                 ]),
               ),
-              Effect.flatMap(([mcpSession, stdioMcpServers, models]) =>
+              Effect.flatMap(([mcpSession, stdioMcpServers, models, policy]) =>
                 client
                   .request("thread/start", {
                     ...codexThreadRuntimeParams({
+                      nativeSubagentPolicy: policy,
                       stateDir: serverConfig.stateDir,
                       threadId: threadInput.threadId,
                       mcpSession,
@@ -8888,6 +8918,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const resume = resumeNativeThread(nativeThreadId, stdioMcpServers, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
+                  nativeSubagentPolicy: yield* nativeSubagentPolicy,
                   stateDir: serverConfig.stateDir,
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
@@ -9937,6 +9968,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 yield* resumeNativeThread(threadId, stdioMcpServers, {
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
+                    nativeSubagentPolicy: yield* nativeSubagentPolicy,
                     stateDir: serverConfig.stateDir,
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
@@ -9994,6 +10026,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 excludeTurns: true,
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
                 ...codexThreadRuntimeParams({
+                  nativeSubagentPolicy: yield* nativeSubagentPolicy,
                   stateDir: serverConfig.stateDir,
                   threadId: threadInput.targetThreadId,
                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),

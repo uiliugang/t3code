@@ -1541,9 +1541,13 @@ const readyDelegationProvider = {
   skills: [],
 } satisfies ServerProvider;
 
-it.effect.each([true, false])(
-  "delegates with a failed provider probe only while its catalog is retained (%s)",
-  (retainCatalog) => {
+it.effect.each([
+  { retainCatalog: true, queued: true },
+  { retainCatalog: false, queued: true },
+  { retainCatalog: true, queued: false },
+])(
+  "delegates with a failed provider probe only while its catalog is retained (retain=$retainCatalog queued=$queued)",
+  ({ retainCatalog, queued }) => {
     const failedProbe = {
       ...readyDelegationProvider,
       status: "error",
@@ -1559,6 +1563,7 @@ it.effect.each([true, false])(
       {
         id: "review",
         name: "Reviewer",
+        capabilities: { queuedDelegate: queued },
         modelSelection,
         prompt: "Check correctness first. ".repeat(8),
       },
@@ -1587,23 +1592,25 @@ it.effect.each([true, false])(
         .dispatch({ ...command, profileId: profiles[0]!.id })
         .pipe(Effect.exit);
       const parent = yield* orchestrator.getThreadProjection(command.threadId);
-      assert.equal(Exit.isSuccess(result), retainCatalog);
+      assert.equal(Exit.isSuccess(result), retainCatalog && queued);
       assert.equal(
         parent.runs.find((run) => run.id === command.runId)?.status,
-        retainCatalog ? "cancelled" : "queued",
+        retainCatalog && queued ? "cancelled" : "queued",
       );
-      if (retainCatalog) {
+      if (retainCatalog && queued) {
         assert.ok(parent.subagents[0]!.title?.includes("Review the pending changes"));
         const child = yield* orchestrator.getThreadProjection(parent.subagents[0]!.childThreadId!);
         assert.ok(child.thread.title.includes("Review the pending changes"));
       }
       assert.deepEqual(
         parent.subagents.map((task) => task.prompt),
-        retainCatalog ? [`${profiles[0]!.prompt.trim()}\n\nReview the pending changes`] : [],
+        retainCatalog && queued
+          ? [`${profiles[0]!.prompt.trim()}\n\nReview the pending changes`]
+          : [],
       );
       assert.deepEqual(
         parent.subagents.map((task) => task.delegationProfileName),
-        retainCatalog ? ["Reviewer"] : [],
+        retainCatalog && queued ? ["Reviewer"] : [],
       );
     }).pipe(Effect.provide(layerCatalog));
   },

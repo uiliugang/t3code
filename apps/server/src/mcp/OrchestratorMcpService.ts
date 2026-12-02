@@ -1,3 +1,5 @@
+import { delegationProfileSlug, type DelegationProfile } from "@t3tools/contracts";
+import { composeDelegatedTaskPrompt } from "@t3tools/provider-core/server/subagentProjection";
 import {
   CommandId,
   type RunId,
@@ -2907,6 +2909,49 @@ const make = Effect.gen(function* () {
           ) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
+        profiles: settings.delegationProfiles.flatMap((profile) => {
+          if (profile.capabilities?.mcpDelegate === false) return [];
+          const provider = providers.find(
+            (entry) => entry.instanceId === profile.modelSelection.instanceId,
+          );
+          if (
+            provider === undefined ||
+            (parent !== undefined &&
+              !resolveProjectProviderInstanceEnabled(
+                settings,
+                parent.thread.projectId,
+                provider.instanceId,
+              )) ||
+            providerConstraints(provider, orchestrationCapableInstanceIds.has(provider.instanceId))
+              .length > 0 ||
+            !provider.models.some((model) => model.slug === profile.modelSelection.model)
+          )
+            return [];
+          const slug = delegationProfileSlug(profile);
+          const searchable = [
+            profile.name,
+            slug,
+            profile.description ?? "",
+            profile.modelSelection.model,
+          ]
+            .join(" ")
+            .toLowerCase();
+          if (!searchTerms.every((term) => searchable.includes(term))) return [];
+          return [
+            {
+              id: profile.id,
+              ...(slug ? { slug } : {}),
+              name: profile.name,
+              ...(profile.description === undefined ? {} : { description: profile.description }),
+              providerInstanceId: provider.instanceId,
+              driverKind: provider.driver,
+              model: profile.modelSelection.model,
+              ...(profile.modelSelection.options === undefined
+                ? {}
+                : { options: profile.modelSelection.options }),
+            },
+          ];
+        }),
         providers: providers.map((provider) => {
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
           const enabledForCaller =
@@ -2972,6 +3017,62 @@ const make = Effect.gen(function* () {
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
+      let profile: DelegationProfile | undefined;
+      if (input.profile !== undefined) {
+        yield* requireCapability(callerScope);
+        if (PeerForwarding.remoteTarget(callerScope, input.target?.environmentId) !== undefined) {
+          return yield* failure(
+            "invalid_request",
+            "Agent profiles use local provider instances. Omit profile for remote delegation and select a target from that environment's capabilities.",
+          );
+        }
+        const settings = yield* serverSettings.getSettings.pipe(
+          Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+        );
+        const profiles = settings.delegationProfiles.filter(
+          (entry) => entry.capabilities?.mcpDelegate !== false,
+        );
+        const requested = input.profile.toLowerCase();
+        profile =
+          profiles.find((entry) => entry.id === input.profile) ??
+          profiles.find(
+            (entry) =>
+              delegationProfileSlug(entry).toLowerCase() === requested ||
+              entry.name.toLowerCase() === requested,
+          );
+        if (profile === undefined) {
+          return yield* failure(
+            "invalid_request",
+            `Unknown agent profile "${input.profile}". Available: ${profiles.map((entry) => `${entry.name} (${delegationProfileSlug(entry) || entry.id})`).join(", ") || "none"}.`,
+          );
+        }
+        const explicitOptions = input.target?.options;
+        const options =
+          explicitOptions?.length === 0
+            ? []
+            : [
+                ...new Map(
+                  [...(profile.modelSelection.options ?? []), ...(explicitOptions ?? [])].map(
+                    (option) => [option.id, option],
+                  ),
+                ).values(),
+              ];
+        input = {
+          ...input,
+          task: composeDelegatedTaskPrompt(profile.prompt, { text: input.task, attachments: [] }),
+          title: input.title ?? firstLineTitle(input.task),
+          target: {
+            ...input.target,
+            ...(input.target?.providerInstanceId !== undefined
+              ? { providerInstanceId: input.target.providerInstanceId }
+              : input.target?.driverKind === undefined
+                ? { providerInstanceId: profile.modelSelection.instanceId }
+                : {}),
+            model: input.target?.model ?? profile.modelSelection.model,
+            options,
+          },
+        };
+      }
       const title = firstLineTitle(input.title);
       const environmentId =
         input.target === undefined
@@ -3108,6 +3209,7 @@ const make = Effect.gen(function* () {
               parentRunId: parentRun.id,
               parentNodeId,
               task: taskPrompt(input),
+              ...(profile === undefined ? {} : { delegationProfileName: profile.name }),
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
               runtimeMode,

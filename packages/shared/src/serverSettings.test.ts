@@ -1240,3 +1240,30 @@ describe("resolveSpeechPostProcessingModelSelection", () => {
     ).toBeNull();
   });
 });
+
+it("replaces and removes native subagent policies without retaining cleared fields", () => {
+  const current = decodeServerSettings({
+    nativeSubagentDefaults: {
+      codex: {
+        mode: "override",
+        model: "example-model",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+      claudeAgent: { mode: "inherit" },
+    },
+  });
+  const inherited = applyServerSettingsPatch(current, {
+    nativeSubagentDefaults: { [ProviderInstanceId.make("codex")]: { mode: "inherit" } },
+  });
+  expect(inherited.nativeSubagentDefaults[ProviderInstanceId.make("codex")]).toEqual({
+    mode: "inherit",
+  });
+  expect(inherited.nativeSubagentDefaults[ProviderInstanceId.make("claudeAgent")]).toEqual({
+    mode: "inherit",
+  });
+  expect(
+    applyServerSettingsPatch(inherited, {
+      nativeSubagentDefaults: { [ProviderInstanceId.make("codex")]: null },
+    }).nativeSubagentDefaults,
+  ).toEqual({ claudeAgent: { mode: "inherit" } });
+});

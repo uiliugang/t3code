@@ -154,7 +154,9 @@ export function QueuedRunsControl({
   const workflow = projection ? deriveThreadQueueWorkflowState(projection, messages) : null;
   const queued = workflow?.queuedRuns ?? [];
   const activeRun = workflow?.activeRun ?? null;
-  const delegationProfiles = config?.settings.delegationProfiles ?? [];
+  const delegationProfiles = (config?.settings.delegationProfiles ?? []).filter(
+    (profile) => profile.capabilities?.queuedDelegate !== false,
+  );
   const supportsDelegation =
     canDelegate && config?.environment.capabilities.queuedRunDelegation === true;
   const delegationLabel = (

@@ -170,6 +170,10 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  profile: Schema.optional(TrimmedNonEmptyString).annotate({
+    description:
+      "Configured agent profile id, slug or name. Supplies provider/model/options and prepends its prompt; explicit target fields override defaults.",
+  }),
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
@@ -804,6 +808,20 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   inheritedOptions: Schema.optional(Schema.Array(ProviderOptionSelection)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  profiles: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        id: TrimmedNonEmptyString,
+        slug: Schema.optional(TrimmedNonEmptyString),
+        name: TrimmedNonEmptyString,
+        description: Schema.optional(Schema.String),
+        providerInstanceId: ProviderInstanceId,
+        driverKind: ProviderDriverKind,
+        model: TrimmedNonEmptyString,
+        options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+      }),
+    ),
+  ),
   providers: Schema.Array(OrchestratorMcpProviderCapability),
   features: Schema.Struct({
     appOwnedSubagents: Schema.Boolean,

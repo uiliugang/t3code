@@ -1,3 +1,4 @@
+import * as ServerSettings from "../../serverSettings.ts";
 import { expect } from "vite-plus/test";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -6042,8 +6043,14 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     Effect.gen(function* () {
       const scenario = "codex-resume-metadata";
       const nativeThreadId = `native-${scenario}-thread`;
+      const nativeConfig = {
+        "agents.default_subagent_model": "example-child",
+        "agents.default_subagent_reasoning_effort": "low",
+      };
+      const settings = yield* ServerSettings.ServerSettingsService;
       const preamble = codexReplayPreamble({
         nativeThreadId,
+        config: nativeConfig,
         nativeTurnId: "unused-turn",
         prompt: "unused-prompt",
       }).slice(0, 5);
@@ -6060,7 +6067,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               params: {
                 threadId: nativeThreadId,
                 excludeTurns: true,
-                config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                config: { ...CodexAdapterV2.CODEX_THREAD_CONFIG, ...nativeConfig },
               },
             },
           },
@@ -6078,7 +6085,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               params: {
                 threadId: nativeThreadId,
                 excludeTurns: true,
-                config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                config: { ...CodexAdapterV2.CODEX_THREAD_CONFIG, ...nativeConfig },
               },
             },
           },
@@ -6151,6 +6158,9 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         modelSelection: CODEX_TEST_MODEL_SELECTION,
         runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
       });
+      yield* settings.updateSettings({
+        nativeSubagentDefaults: { [CODEX_TEST_MODEL_SELECTION.instanceId]: { mode: "inherit" } },
+      });
       const explicitThreadId = ThreadId.make(`thread-${scenario}-explicit`);
       yield* harness.runtime.resumeThread({
         threadId: explicitThreadId,
@@ -6173,6 +6183,15 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
+          ServerSettings.layerTest({
+            nativeSubagentDefaults: {
+              [CODEX_TEST_MODEL_SELECTION.instanceId]: {
+                mode: "override",
+                model: "example-child",
+                options: [{ id: "reasoningEffort", value: "low" }],
+              },
+            },
+          }),
           IdAllocator.layer,
           McpProviderSessions.layer,
           NodeServices.layer,
@@ -15908,4 +15927,38 @@ describe("CodexAdapterV2 app-server process", () => {
         assert.isFalse(yield* child.isRunning.pipe(Effect.orElseSucceed(() => true)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+});
+
+describe("Codex native subagent policy", () => {
+  it("shares per-thread native defaults across start and resume parameters", () => {
+    const params = (policy: import("@t3tools/contracts").NativeSubagentPolicy | undefined) =>
+      CodexAdapterV2.codexThreadRuntimeParams({
+        stateDir: "/state",
+        threadId: null,
+        mcpSession: undefined,
+        nativeSubagentPolicy: policy,
+      }).config;
+    assert.isUndefined(params(undefined)["agents.enabled"]);
+    const inherited = params({
+      mode: "inherit",
+      model: "ignored",
+      enabled: false,
+      maxConcurrent: 3,
+      options: [{ id: "reasoningEffort", value: "high" }],
+    });
+    assert.equal(inherited["agents.enabled"], false);
+    assert.equal(inherited["agents.max_concurrent_threads_per_session"], 3);
+    assert.isUndefined(inherited["agents.default_subagent_model"]);
+    assert.isUndefined(inherited["agents.default_subagent_reasoning_effort"]);
+    const custom = params({
+      mode: "override",
+      model: "example-model",
+      enabled: true,
+      options: [{ id: "reasoningEffort", value: "low" }],
+    });
+    assert.equal(custom["agents.default_subagent_model"], "example-model");
+    assert.equal(custom["agents.default_subagent_reasoning_effort"], "low");
+    assert.equal(custom["agents.enabled"], true);
+    assert.isUndefined(params({ mode: "override" })["agents.default_subagent_model"]);
+  });
 });

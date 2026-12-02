@@ -372,6 +372,65 @@ describe("ClaudeAdapterV2 native resume history", () => {
 });
 
 describe("ClaudeAdapterV2 runtime query policy", () => {
+  it.each([
+    {
+      byok: true,
+      mode: "inherit" as const,
+      forceAll: true,
+      expected: "MainModel",
+      forced: undefined,
+    },
+    { byok: true, mode: "override" as const, forceAll: true, expected: "ChildModel", forced: "1" },
+    {
+      byok: true,
+      mode: "override" as const,
+      forceAll: false,
+      expected: "ChildModel",
+      forced: undefined,
+    },
+    {
+      byok: false,
+      mode: "inherit" as const,
+      forceAll: true,
+      expected: undefined,
+      forced: undefined,
+    },
+    { byok: false, mode: "override" as const, forceAll: true, expected: "ChildModel", forced: "1" },
+    {
+      byok: false,
+      mode: "override" as const,
+      forceAll: false,
+      expected: "ChildModel",
+      forced: undefined,
+    },
+  ])(
+    "applies native model policy for BYOK=$byok mode=$mode force=$forceAll",
+    ({ byok, mode, forceAll, expected, forced }) => {
+      const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+        modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: "MainModel" },
+        nativeThreadId: "policy-thread",
+        resume: true,
+        cwd: "/workspace",
+        settings: {
+          ...DEFAULT_CLAUDE_SETTINGS,
+          customModelsOnly: byok,
+          customModels: ["MainModel", "ChildModel"],
+        },
+        nativeSubagentPolicy: { mode, model: "ChildModel", forceAll },
+        sdkSettings: { env: { KEEP_ENV: "kept" } },
+        toolSearchOverride: "true",
+      });
+      assert.isObject(options.settings);
+      if (typeof options.settings === "object" && options.settings !== null) {
+        assert.equal(options.settings.env?.CLAUDE_CODE_SUBAGENT_MODEL, expected);
+        assert.equal(options.settings.env?.CLAUDE_CODE_SUBAGENT_MODEL_FORCE, forced);
+        assert.equal(options.settings.env?.KEEP_ENV, "kept");
+        assert.equal(options.settings.env?.ENABLE_TOOL_SEARCH, "true");
+        if (byok) assert.equal(options.settings.env?.ANTHROPIC_MODEL, "MainModel");
+      }
+    },
+  );
+
   it("keeps BYOK model IDs opaque and credentials out of flag settings", () => {
     const options = ClaudeAdapterV2.makeClaudeQueryOptions({
       modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: "CaseSensitive" },

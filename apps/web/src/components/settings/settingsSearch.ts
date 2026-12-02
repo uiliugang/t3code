@@ -953,6 +953,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "native-subagent-defaults",
+    title: msg("Native subagent defaults"),
+    to: "/settings/agents",
+    searchTerms: [msg("native subagent model override codex claude reasoning effort concurrency")],
+  },
+  {
     id: "delegation-profiles",
     title: msg("Agent profiles"),
     to: "/settings/agents",

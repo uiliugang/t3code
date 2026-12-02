@@ -1,3 +1,4 @@
+import type { NativeSubagentPolicy } from "@t3tools/contracts";
 import {
   RESOURCE_OWNER_ENV,
   resourceOwner,
@@ -2700,6 +2701,7 @@ const subagentDeviceInstructions: HookCallback = () =>
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
   readonly modelCatalog?: ClaudeModelCatalog;
+  readonly nativeSubagentPolicy?: NativeSubagentPolicy;
   readonly nativeThreadId: string;
   readonly title?: string;
   readonly resume: boolean;
@@ -2833,6 +2835,27 @@ export function makeClaudeQueryOptions(input: {
               : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
           },
         } as ClaudeSdkSettings);
+  const nativePolicy = input.nativeSubagentPolicy;
+  const nativeModel = nativePolicy?.mode === "override" ? nativePolicy.model?.trim() : undefined;
+  const nativeEnv = nativeModel
+    ? {
+        CLAUDE_CODE_SUBAGENT_MODEL: compileClaudeModelSelection(
+          {
+            instanceId: input.modelSelection.instanceId,
+            model: nativeModel,
+            ...(nativePolicy?.options === undefined ? {} : { options: nativePolicy.options }),
+          },
+          input.settings
+            ? scopeClaudeModelCatalog(
+                input.modelCatalog ?? BUNDLED_CLAUDE_MODEL_CATALOG,
+                input.settings.customModels,
+                input.settings.customModelsOnly,
+              )
+            : input.modelCatalog,
+        ).apiModelId,
+        ...(nativePolicy?.forceAll === true ? { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1" } : {}),
+      }
+    : undefined;
   // The runner pins BYOK routing in a private settings file to keep credentials out of argv.
   const effectiveQuerySettings = input.settings?.customModelsOnly
     ? ({
@@ -2855,9 +2878,18 @@ export function makeClaudeQueryOptions(input: {
           ANTHROPIC_DEFAULT_SONNET_MODEL: compiledSelection.apiModelId,
           ANTHROPIC_DEFAULT_OPUS_MODEL: compiledSelection.apiModelId,
           CLAUDE_CODE_SUBAGENT_MODEL: compiledSelection.apiModelId,
+          ...nativeEnv,
         },
       } as ClaudeSdkSettings)
-    : toolSearchQuerySettings;
+    : nativeEnv === undefined
+      ? toolSearchQuerySettings
+      : {
+          ...(typeof toolSearchQuerySettings === "object" ? toolSearchQuerySettings : {}),
+          env: {
+            ...(typeof toolSearchQuerySettings === "object" ? toolSearchQuerySettings?.env : {}),
+            ...nativeEnv,
+          },
+        };
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
   const environment = input.environment;
   const disableProxyThinking =
@@ -14928,7 +14960,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : claudeSdkLaunchArgSettings(launchArgSettings),
             mcpOverrides.sdkSettings,
           );
+          const nativeSubagentPolicy = Option.isSome(serverSettings)
+            ? (yield* serverSettings.value.getSettings).nativeSubagentDefaults[
+                adapterOptions.instanceId
+              ]
+            : undefined;
           const queryOptions = makeClaudeQueryOptions({
+            ...(nativeSubagentPolicy === undefined ? {} : { nativeSubagentPolicy }),
             ...(turnInput.runtimePolicy.workspace === undefined
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),
