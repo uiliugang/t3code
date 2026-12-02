@@ -8,6 +8,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Duration from "effect/Duration";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -29,6 +30,7 @@ import * as ClientCapabilities from "../platform/capabilities.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import * as RpcHttp from "../rpc/http.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
+import { nudgeReconnectDuringUpdateRestart } from "../state/server.ts";
 import { fetchEnvironmentSessionState } from "../state/session.ts";
 import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
 import * as Connectivity from "./connectivity.ts";
@@ -173,6 +175,7 @@ function recordLogs(logs: Array<unknown>, annotations?: Array<unknown>) {
 
 const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (options?: {
   readonly networkStatus?: NetworkStatus;
+  readonly onConnect?: (options?: ConnectionDriver.ConnectionDriverOptions) => void;
   readonly prepare?: (
     attempt: number,
     target: ConnectionTarget,
@@ -266,7 +269,9 @@ const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (options?:
   const connect = Effect.fn("TestConnectionDriver.connect")(function* (
     entry: ConnectionCatalogEntry,
     reportProgress: (progress: ConnectionDriver.ConnectionDriverProgress) => Effect.Effect<void>,
+    driverOptions?: ConnectionDriver.ConnectionDriverOptions,
   ) {
+    options?.onConnect?.(driverOptions);
     yield* reportProgress({ stage: "preparing" });
     return yield* ConnectionDriver.connectOverRoutes(entry, checkRoute, (route) =>
       connectRoute(route.target, reportProgress),
@@ -379,6 +384,39 @@ describe("EnvironmentSupervisor", () => {
         lastFailure: null,
       });
       expect(yield* Ref.get(harness.prepareCount)).toBe(1);
+    }),
+  );
+
+  it.effect("only a user retry bypasses SSH backoff while a server restarts", () =>
+    Effect.gen(function* () {
+      const attempts = yield* Queue.unbounded<boolean>();
+      const harness = yield* makeHarness({
+        onConnect: (options) =>
+          Queue.offerUnsafe(attempts, options?.bypassSshUnreachableBackoff === true),
+        prepare: () => Effect.fail(transient("SSH host unreachable")),
+      });
+      const target = new SshConnectionTarget({
+        environmentId: TARGET.environmentId,
+        label: TARGET.label,
+        connectionId: "ssh:restarting",
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(
+        { ...TARGET_ENTRY, target },
+        {
+          initiallyDesired: true,
+        },
+      ).pipe(Effect.provide(harness.dependencies));
+      expect(yield* Queue.take(attempts)).toBe(false);
+      yield* awaitState(supervisor.state, (state) => state.phase === "backoff");
+      yield* nudgeReconnectDuringUpdateRestart({
+        stateChanges: Stream.make({ phase: "backoff" }),
+        retryNow: supervisor.retryNow,
+        interval: Duration.zero,
+      });
+      expect(yield* Queue.take(attempts)).toBe(false);
+      yield* awaitState(supervisor.state, (state) => state.phase === "backoff");
+      yield* supervisor.retryNow;
+      expect(yield* Queue.take(attempts)).toBe(true);
     }),
   );
 

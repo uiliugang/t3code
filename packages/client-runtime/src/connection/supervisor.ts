@@ -290,6 +290,12 @@ function unexpectedFailure(target: ConnectionTarget): TracedAttemptFailure {
   };
 }
 
+const RetryOrigin = Context.Reference<"user" | "automatic">("t3/connection/RetryOrigin", {
+  defaultValue: () => "user",
+});
+
+export const asAutomaticRetry = Effect.provideService(RetryOrigin, "automatic");
+
 export class EnvironmentSupervisor extends Context.Service<
   EnvironmentSupervisor,
   {
@@ -340,7 +346,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   };
   const intent = yield* Ref.make(initialIntent);
   const signals = yield* Queue.unbounded<SupervisorSignal>();
-  const resetRetryState = yield* Ref.make(false);
+  const pendingRetryOrigin = yield* Ref.make<"user" | "automatic" | null>(null);
   const probeUnanswered = yield* Ref.make(false);
   const state = yield* SubscriptionRef.make<SupervisorConnectionState>(
     !initialIntent.desired
@@ -710,7 +716,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         case "RetryRequested":
           // Once the loop has taken this retry's flag, the running attempt is
           // the one the retry asked for.
-          if (yield* Ref.get(resetRetryState)) {
+          if ((yield* Ref.get(pendingRetryOrigin)) !== null) {
             return false;
           }
           break;
@@ -882,7 +888,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     // the backoff of a later, unrelated failure.
     const takeSignal = Queue.take(signals).pipe(
       Effect.tap((next) =>
-        next._tag === "RetryRequested" ? Ref.set(resetRetryState, false) : Effect.void,
+        next._tag === "RetryRequested" ? Ref.set(pendingRetryOrigin, null) : Effect.void,
       ),
     );
     // Ticks always run: the check skips the preferred route itself, and the
@@ -1287,7 +1293,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     let replacing = false;
 
     for (;;) {
-      const retryRequested = yield* Ref.getAndSet(resetRetryState, false);
+      const retryOrigin = yield* Ref.getAndSet(pendingRetryOrigin, null);
+      const retryRequested = retryOrigin !== null;
       if (retryRequested) {
         failureCount = 0;
         backoffFailures = 0;
@@ -1328,7 +1335,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
             latestFailure,
             pendingRetry,
             ignoreOffline,
-            retryRequested,
+            retryOrigin === "user",
           ).pipe(
             Scope.provide(scope),
             Effect.catchCause((cause) =>
@@ -1551,7 +1558,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     Effect.withSpan("EnvironmentSupervisor.disconnect"),
   );
 
-  const retryNow = Ref.set(resetRetryState, true).pipe(
+  const retryNow = RetryOrigin.pipe(
+    Effect.flatMap((origin) =>
+      Ref.update(pendingRetryOrigin, (pending) => (pending === "user" ? pending : origin)),
+    ),
     Effect.andThen(signal({ _tag: "RetryRequested" })),
     Effect.withSpan("EnvironmentSupervisor.retryNow"),
   );

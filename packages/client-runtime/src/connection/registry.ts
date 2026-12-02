@@ -752,7 +752,7 @@ export const make = Effect.gen(function* () {
                   state.lastFailure?._tag === "ConnectionBlockedError" &&
                   state.lastFailure.reason === "authentication")
               ) {
-                yield* scope.supervisor.retryNow;
+                yield* scope.supervisor.retryNow.pipe(EnvironmentSupervisor.asAutomaticRetry);
               } else if (state.phase === "connected") {
                 const token = registration.credential.token;
                 yield* SubscriptionRef.updateSome(scope.supervisor.prepared, (current) =>

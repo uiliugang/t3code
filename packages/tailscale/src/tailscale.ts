@@ -8,6 +8,7 @@ import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -230,6 +231,10 @@ function recordSpawnFailure(spawner: object, pathEnv: string, cause: unknown, no
   });
 }
 
+interface TailscaleSpawnOptions {
+  readonly bypassMissingExecutableCache?: boolean;
+}
+
 /**
  * Spawns `tailscale` through the negative cache that remembers a missing executable, wrapping every
  * failure as `TailscaleCommandSpawnError`. Untraced so the caller's span stays the only one.
@@ -237,7 +242,7 @@ function recordSpawnFailure(spawner: object, pathEnv: string, cause: unknown, no
 const spawnTailscale = Effect.fnUntraced(function* (
   subcommand: "status" | "serve" | "debug",
   args: readonly string[],
-  options?: { readonly bypassMissingExecutableCache?: boolean },
+  options?: TailscaleSpawnOptions,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const commandContext = {
@@ -326,6 +331,7 @@ export const parseTailscaleStatus = (
 const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function* (
   subcommand: "status" | "serve" | "debug",
   args: readonly string[],
+  options?: TailscaleSpawnOptions,
 ) {
   const commandContext = {
     executable: "tailscale" as const,
@@ -333,7 +339,7 @@ const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function*
     argumentCount: args.length,
   };
   return yield* Effect.gen(function* () {
-    const child = yield* spawnTailscale(subcommand, args);
+    const child = yield* spawnTailscale(subcommand, args, options);
     const [stdout, stderr, exitCode] = yield* Effect.all(
       [
         collectStdout(child.stdout),
@@ -372,9 +378,13 @@ const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function*
   );
 });
 
-export const readTailscaleStatus = readTailscaleOutput("status", ["status", "--json"]).pipe(
-  Effect.flatMap(parseTailscaleStatus),
-);
+const readStatus = (options?: TailscaleSpawnOptions) =>
+  readTailscaleOutput("status", ["status", "--json"], options).pipe(
+    Effect.flatMap(parseTailscaleStatus),
+  );
+
+export const readTailscaleStatus = readStatus();
+export const readFreshTailscaleStatus = readStatus({ bypassMissingExecutableCache: true });
 
 const TailscaleExitNodeJson = Schema.Struct({
   ExitNodeStatus: Schema.optional(Schema.Struct({ Online: Schema.optional(Schema.Unknown) })),
@@ -532,8 +542,13 @@ export const ensureTailscaleServe = Effect.fn("tailscale.ensureTailscaleServe")(
 > {
   // Without the capability `tailscale serve` prints an enablement notice and exits 0, or blocks on
   // it, having configured nothing either way.
-  const status = yield* Effect.option(readTailscaleStatus);
-  if (Option.isSome(status) && status.value.httpsServeEnabled === false) {
+  const status = yield* Effect.result(readFreshTailscaleStatus);
+  if (Result.isFailure(status)) {
+    const error = status.failure;
+    if (error._tag === "TailscaleCommandSpawnError" && isMissingExecutableCause(error.cause)) {
+      return yield* error;
+    }
+  } else if (status.success.httpsServeEnabled === false) {
     return yield* new TailscaleServeHttpsDisabledError();
   }
   const servePort = input.servePort ?? DEFAULT_TAILSCALE_SERVE_PORT;
@@ -785,29 +800,23 @@ export const parseTailscaleServeRootHolders = (
   return [...tcp, ...web];
 };
 
-const readTailscaleServeRootHolders = (
-  servePort: number,
-  target: { readonly host: string; readonly port: number },
-) =>
-  readTailscaleOutput("serve", ["serve", "status", "--json"]).pipe(
-    Effect.flatMap((status) => {
-      const holders = parseTailscaleServeRootHolders(status, servePort, target);
-      return holders === undefined
-        ? Effect.fail(new TailscaleStatusParseError({ cause: "unreadable serve status" }))
-        : Effect.succeed(holders);
-    }),
-  );
-
 /**
  * Who holds the root of `servePort`: nobody, the server at `target`, only dead loopback ports (an
  * unclean exit leaves one), or another live server or app, whose route must be left alone.
  */
 export const readTailscaleServeRootHolder = Effect.fn("tailscale.readTailscaleServeRootHolder")(
-  function* (servePort: number, target: { readonly host: string; readonly port: number }) {
-    const net = yield* NetService.NetService;
-    const holders = yield* readTailscaleServeRootHolders(servePort, target);
+  function* (
+    servePort: number,
+    target: { readonly host: string; readonly port: number },
+    options?: TailscaleSpawnOptions,
+  ) {
+    const status = yield* readTailscaleOutput("serve", ["serve", "status", "--json"], options);
+    const holders = parseTailscaleServeRootHolders(status, servePort, target);
+    if (holders === undefined)
+      return yield* new TailscaleStatusParseError({ cause: "unreadable serve status" });
     if (holders.length === 0) return "none" as const;
     if (holders.some((holder) => holder.ours)) return "ours" as const;
+    const net = yield* NetService.NetService;
     const live = yield* Effect.forEach(holders, (holder) =>
       holder.ours || holder.loopback === undefined
         ? Effect.succeed(true)

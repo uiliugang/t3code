@@ -330,7 +330,11 @@ export function probeSourceControlProvider(input: {
       found
         ? Effect.gen(function* () {
             const environment = yield* HostProcess.Environment;
-            forgetMissingExecutable(input.process, spec.executable, environment);
+            forgetMissingExecutable(
+              input.process,
+              spec.executable,
+              cliSearchPathKey(environment, input.cwd),
+            );
           })
         : Effect.void,
     ),
@@ -448,10 +452,18 @@ export interface UnknownRemoteVerdict {
 /** An optional CLI that is not installed stays uninstalled for a while; retry later or after PATH moves. */
 const MISSING_EXECUTABLE_NEGATIVE_CACHE_MS = 5 * 60_000;
 
-const missingExecutableCache = new WeakMap<object, Map<string, number>>();
+interface MissingExecutable {
+  readonly searchPath: string;
+  readonly expiresAt: number;
+}
 
-function missingExecutableCacheKey(executable: string, environment: NodeJS.ProcessEnv): string {
-  return `${executable}\0${environment.PATH ?? ""}`;
+const missingExecutableCache = new WeakMap<object, Map<string, MissingExecutable>>();
+
+/** Relative and empty PATH entries search from the spawned CLI's working directory. */
+export function cliSearchPathKey(environment: NodeJS.ProcessEnv, cwd: string): string {
+  const path = environment.PATH;
+  if (path === undefined) return "";
+  return path.split(":").some((entry) => !entry.startsWith("/")) ? `${path}\0${cwd}` : path;
 }
 
 /**
@@ -461,9 +473,12 @@ function missingExecutableCacheKey(executable: string, environment: NodeJS.Proce
 function forgetMissingExecutable(
   process: SourceControlHost.SourceControlHost["Service"]["process"],
   executable: string,
-  environment: NodeJS.ProcessEnv,
+  searchPath: string,
 ): void {
-  missingExecutableCache.get(process)?.delete(missingExecutableCacheKey(executable, environment));
+  const cache = missingExecutableCache.get(process);
+  if (cache?.get(executable)?.searchPath === searchPath) {
+    cache.delete(executable);
+  }
 }
 
 function refineWithSpec(input: {
@@ -480,15 +495,12 @@ function refineWithSpec(input: {
   const args = spec.remoteRefinementArgs?.(context) ?? spec.authArgs;
   return Effect.gen(function* () {
     const environment = yield* HostProcess.Environment;
-    const cacheKey = missingExecutableCacheKey(spec.executable, environment);
+    const searchPath = cliSearchPathKey(environment, input.cwd);
     const now = yield* Clock.currentTimeMillis;
-    const cachedExpiries = missingExecutableCache.get(input.process) ?? new Map<string, number>();
-    missingExecutableCache.set(input.process, cachedExpiries);
-    const expiresAt = cachedExpiries.get(cacheKey);
-    if (expiresAt !== undefined) {
-      if (now < expiresAt) return null;
-      cachedExpiries.delete(cacheKey);
-    }
+    const cache = missingExecutableCache.get(input.process) ?? new Map<string, MissingExecutable>();
+    missingExecutableCache.set(input.process, cache);
+    const miss = cache.get(spec.executable);
+    if (miss?.searchPath === searchPath && now < miss.expiresAt) return null;
     const probe = yield* input.process
       .run({
         operation: "source-control.discovery.refine-unknown-remote",
@@ -504,10 +516,13 @@ function refineWithSpec(input: {
       .pipe(Effect.result);
     if (Result.isFailure(probe)) {
       if (!isMissingExecutable(probe.failure)) return yield* probe.failure;
-      cachedExpiries.set(cacheKey, now + MISSING_EXECUTABLE_NEGATIVE_CACHE_MS);
+      cache.set(spec.executable, {
+        searchPath,
+        expiresAt: now + MISSING_EXECUTABLE_NEGATIVE_CACHE_MS,
+      });
       return null;
     }
-    cachedExpiries.delete(cacheKey);
+    forgetMissingExecutable(input.process, spec.executable, searchPath);
     const provider = spec.refineUnknownRemote({
       cwd: input.cwd,
       context,

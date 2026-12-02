@@ -5,7 +5,7 @@ import {
   disableTailscaleServe,
   ensureTailscaleServe,
   readTailscaleServeRootHolder,
-  readTailscaleStatus,
+  readFreshTailscaleStatus,
   type TailscaleCommandError,
   type TailscaleServeHttpsDisabledError,
   type TailscaleStderrDiagnostic,
@@ -148,7 +148,7 @@ export const shareDevServer = Effect.fn("devShare.shareDevServer")(function* (in
   readonly webPort: number;
   readonly localTarget?: { readonly port: number; readonly host: string };
 }) {
-  const status = yield* readTailscaleStatus.pipe(
+  const status = yield* readFreshTailscaleStatus.pipe(
     Effect.mapError((error) => new TailscaleUnavailableError({ cause: error })),
   );
   if (status.magicDnsName === null) {
@@ -157,10 +157,14 @@ export const shareDevServer = Effect.fn("devShare.shareDevServer")(function* (in
 
   const target = input.localTarget ?? { port: input.webPort, host: "localhost" };
   // A mapping left by an earlier run, or one dialing a dead loopback port, is safe to replace.
-  const holder = yield* readTailscaleServeRootHolder(input.webPort, {
-    port: target.port,
-    host: target.host.replace(/^\[|\]$/gu, ""),
-  }).pipe(
+  const holder = yield* readTailscaleServeRootHolder(
+    input.webPort,
+    {
+      port: target.port,
+      host: target.host.replace(/^\[|\]$/gu, ""),
+    },
+    { bypassMissingExecutableCache: true },
+  ).pipe(
     Effect.mapError((error) => {
       const explanation =
         error._tag === "TailscaleStatusParseError" ? undefined : explainCommandFailure(error);

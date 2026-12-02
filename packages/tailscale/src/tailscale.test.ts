@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as NetService from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -21,11 +22,13 @@ import {
   parseTailscaleSshEnabled,
   parseTailscaleStatus,
   probeTailscaleHttpsEndpoint,
+  readTailscaleServeRootHolder,
   readTailscaleSshEnabled,
   readTailscaleStatus,
   TailscaleCommandExitError,
   TailscaleCommandSpawnError,
   TailscaleStatusParseError,
+  TailscaleServeHttpsDisabledError,
 } from "./tailscale.ts";
 
 const encoder = new TextEncoder();
@@ -407,17 +410,26 @@ describe("tailscale", () => {
 
       const repeated = yield* readTailscaleStatus.pipe(Effect.flip, Effect.provide(layer));
       assert.instanceOf(repeated, TailscaleCommandSpawnError);
+      const target = { host: "localhost", port: 3773 };
+      const readHolder = (fresh: boolean) =>
+        readTailscaleServeRootHolder(443, target, {
+          bypassMissingExecutableCache: fresh,
+        }).pipe(Effect.flip, Effect.provide(Layer.merge(layer, NetService.layer)));
+      yield* readHolder(false);
+      assert.equal(spawns, 1, "the background route check reuses the miss");
+      yield* readHolder(true);
+      assert.equal(spawns, 2, "the setup route check probes again");
       const serve = yield* ensureTailscaleServe({ localPort: 3773 }).pipe(
         Effect.flip,
         Effect.provide(layer),
       );
       assert.instanceOf(serve, TailscaleCommandSpawnError);
-      assert.equal(spawns, 2, "an explicit command bypasses the cached miss");
+      assert.equal(spawns, 3, "the explicit preflight probes again");
 
       yield* TestClock.adjust(Duration.minutes(5));
       const expired = yield* readTailscaleStatus.pipe(Effect.flip, Effect.provide(layer));
       assert.instanceOf(expired, TailscaleCommandSpawnError);
-      assert.equal(spawns, 3, "the cache expires after five minutes");
+      assert.equal(spawns, 4, "the cache expires after five minutes");
 
       // The cache follows the environment's PATH, not whatever the spawner keeps.
       const otherPath = yield* readTailscaleStatus.pipe(
@@ -426,7 +438,7 @@ describe("tailscale", () => {
         Effect.provide(layer),
       );
       assert.instanceOf(otherPath, TailscaleCommandSpawnError);
-      assert.equal(spawns, 4, "a new PATH probes again");
+      assert.equal(spawns, 5, "a new PATH probes again");
     });
   });
 
@@ -496,25 +508,40 @@ describe("tailscale", () => {
 
   // regression: #35510 - without the https capability `tailscale serve` prints an
   // enablement notice, writes no Serve config, and still exits 0.
-  it.effect("fails serve when the tailnet has not enabled HTTPS", () => {
-    const layer = layerMockSpawner((_command, args) => {
-      if (args[0] === "status") {
-        return {
-          stdout:
-            '{"BackendState":"Running","Self":{"DNSName":"desktop.tail.ts.net.","CapMap":{}}}',
-        };
-      }
-      if (args[1] === "status") return { stdout: "{}\n" };
-      return { stdout: "\nYou don't have permission to enable this feature.\n" };
-    });
+  it.effect("checks HTTPS on the first Serve attempt after Tailscale is installed", () => {
+    let installed = false;
+    const commands: string[] = [];
+    const layer = layerSpawner(
+      ChildProcessSpawner.make((command) => {
+        if (command._tag !== "StandardCommand") return Effect.die("unexpected pipeline");
+        commands.push(command.args.join(" "));
+        if (!installed)
+          return Effect.fail(
+            PlatformError.systemError({
+              _tag: "NotFound",
+              module: "ChildProcess",
+              method: "spawn",
+              pathOrDescriptor: "tailscale",
+            }),
+          );
+        return Effect.succeed(
+          mockHandle({
+            stdout:
+              command.args[0] === "status"
+                ? '{"BackendState":"Running","Self":{"DNSName":"desktop.tail.ts.net.","CapMap":{}}}'
+                : "You don't have permission to enable this feature.",
+          }),
+        );
+      }),
+    );
 
     return Effect.gen(function* () {
-      const exit = yield* ensureTailscaleServe({ localPort: 3773 }).pipe(
-        Effect.provide(layer),
-        Effect.exit,
-      );
-      assert.isTrue(Exit.isFailure(exit), "no Serve route was configured");
-    });
+      yield* Effect.flip(readTailscaleStatus);
+      installed = true;
+      const error = yield* Effect.flip(ensureTailscaleServe({ localPort: 3773 }));
+      assert.instanceOf(error, TailscaleServeHttpsDisabledError);
+      assert.deepEqual(commands, ["status --json", "status --json"]);
+    }).pipe(Effect.provide(layer));
   });
 
   // regression: #21609 - without forceKillAfter a timed-out probe only gets

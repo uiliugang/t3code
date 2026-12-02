@@ -72,6 +72,7 @@ const isSshCommandError = Schema.is(SshCommandError);
 // it in a tight loop only queues callers behind the same long ssh wait.
 const UNREACHABLE_BASE_BACKOFF_MS = 5_000;
 const UNREACHABLE_MAX_BACKOFF_MS = 60_000;
+const UNREACHABLE_TARGET_CAPACITY = 128;
 
 const SSH_HOST_UNREACHABLE_PATTERNS: ReadonlyArray<string> = [
   "connection refused",
@@ -2303,7 +2304,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     if (retryRequested || tunnels.has(key)) return;
     const record = unreachableTargets.get(key);
     if (record === undefined) return;
-    const now = yield* Clock.currentTimeMillis;
+    const now = Number((yield* Clock.monotonicTimeNanos) / 1_000_000n);
     if (now >= record.blockedUntilMs) return;
     yield* Effect.logDebug("ssh.environment.ensure.unreachable.blocked", {
       key,
@@ -2329,12 +2330,17 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       UNREACHABLE_MAX_BACKOFF_MS,
       UNREACHABLE_BASE_BACKOFF_MS * 2 ** (attempts - 1),
     );
-    const now = yield* Clock.currentTimeMillis;
+    const now = Number((yield* Clock.monotonicTimeNanos) / 1_000_000n);
+    unreachableTargets.delete(key);
     unreachableTargets.set(key, {
       attempts,
       blockedUntilMs: now + backoffMs,
       lastError: error,
     });
+    if (unreachableTargets.size > UNREACHABLE_TARGET_CAPACITY) {
+      const oldest = unreachableTargets.keys().next().value!;
+      unreachableTargets.delete(oldest);
+    }
     yield* Effect.logDebug("ssh.environment.ensure.unreachable.recorded", {
       key,
       attempts,

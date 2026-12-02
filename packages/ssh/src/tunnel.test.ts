@@ -1825,12 +1825,53 @@ test ! -e "$PARTIAL"
         assert.strictEqual(blocked.failure, first.failure);
       }
 
+      yield* TestClock.setTime((yield* Clock.currentTimeMillis) - 3_600_000);
       yield* TestClock.adjust(Duration.seconds(6));
       reachable = true;
       const recovered = yield* manager.ensureEnvironment(target);
       assert.equal(recovered.remotePort, 3773);
       assert.equal(tunnelSpawns, 2, "the breaker probes again after its backoff");
       yield* manager.disconnectEnvironment(target);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  });
+
+  it.effect("drops old unreachable hosts while retaining recent failures", () => {
+    let launches = 0;
+    const spawner = ChildProcessSpawner.make((command) => {
+      if (commandArgs(command).includes("-G")) return Effect.succeed(makeSuccessfulProcess(""));
+      launches += 1;
+      return Effect.succeed({
+        ...makeSuccessfulProcess(""),
+        exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+        stderr: Stream.make(new TextEncoder().encode("ssh: Connection refused")),
+      });
+    });
+    const layer = Layer.mergeAll(
+      NodeServices.layer,
+      NodeCrypto.layer,
+      Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Layer.succeed(HttpClient.HttpClient, hangingHttpClient),
+      Layer.succeed(NetService.NetService, testNetService),
+      SshAuth.SshPasswordPrompt.disabledLayer,
+      SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+    );
+    return Effect.gen(function* () {
+      const manager = yield* SshTunnel.SshEnvironmentManager;
+      const dial = (hostname: string) =>
+        Effect.flip(
+          manager.ensureEnvironment({
+            alias: hostname,
+            hostname,
+            username: null,
+            port: null,
+          }),
+        );
+      for (let i = 0; i <= 128; i++) yield* dial(`host-${i}`);
+      const before = launches;
+      yield* dial("host-128");
+      assert.equal(launches, before);
+      yield* dial("host-0");
+      assert.isAbove(launches, before);
     }).pipe(Effect.provide(layer), Effect.scoped);
   });
 
