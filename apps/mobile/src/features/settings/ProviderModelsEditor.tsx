@@ -51,6 +51,11 @@ export function ProviderModelsEditor({
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [search, setSearch] = useState("");
   const descriptors = draft?.capabilities?.optionDescriptors ?? [];
+  const presets = modelParameterPresets(driver);
+  const displayLabel = (descriptor: ProviderOptionDescriptor) =>
+    presets.some((preset) => preset.id === descriptor.id && preset.label === descriptor.label)
+      ? t(descriptor.label)
+      : descriptor.label;
   const setDescriptors = (next: ReadonlyArray<ProviderOptionDescriptor>) => {
     if (draft)
       setDraft({ ...draft, capabilities: { ...draft.capabilities, optionDescriptors: next } });
@@ -263,10 +268,12 @@ export function ProviderModelsEditor({
                   {descriptors.map((descriptor, index) => (
                     <View key={descriptor.id} className="gap-2">
                       <View className="flex-row items-center justify-between">
-                        <Text className="flex-1 text-foreground">{descriptor.label}</Text>
+                        <Text className="flex-1 text-foreground">{displayLabel(descriptor)}</Text>
                         <ControlPill
                           icon="minus"
-                          accessibilityLabel={t("Remove {name}", { name: descriptor.label })}
+                          accessibilityLabel={t("Remove {name}", {
+                            name: displayLabel(descriptor),
+                          })}
                           disabled={disabled}
                           onPress={() => setDescriptors(descriptors.filter((_, i) => i !== index))}
                         />
@@ -356,7 +363,7 @@ export function ProviderModelsEditor({
                     </View>
                   ))}
                   <View className="flex-row flex-wrap gap-2">
-                    {modelParameterPresets(driver)
+                    {presets
                       .filter((preset) => !descriptors.some((item) => item.id === preset.id))
                       .map((preset) => (
                         <ControlPill

@@ -1,5 +1,4 @@
-import { msg } from "gt-react-native";
-import { m } from "../../i18n/messages";
+/* oxlint-disable t3code/no-untranslated-copy -- Preset labels are persisted in their canonical English form. */
 import type { ModelCapabilities, ProviderOptionDescriptor } from "@t3tools/contracts";
 
 const effort = (defaultId: string, includeMax = false) =>
@@ -14,18 +13,18 @@ export function modelParameterPresets(driver: "codex" | "claudeAgent"): Provider
     ? [
         {
           id: "reasoningEffort",
-          label: m(msg("Reasoning")),
+          label: "Reasoning",
           type: "select",
           options: effort("medium"),
           currentValue: "medium",
         },
         {
           id: "serviceTier",
-          label: m(msg("Speed")),
+          label: "Speed",
           type: "select",
           options: [
-            { id: "default", label: m(msg("Standard")), isDefault: true },
-            { id: "fast", label: m(msg("Fast")) },
+            { id: "default", label: "Standard", isDefault: true },
+            { id: "fast", label: "Fast" },
           ],
           currentValue: "default",
         },
@@ -33,13 +32,13 @@ export function modelParameterPresets(driver: "codex" | "claudeAgent"): Provider
     : [
         {
           id: "effort",
-          label: m(msg("Reasoning")),
+          label: "Reasoning",
           type: "select",
           options: effort("high", true),
           currentValue: "high",
         },
-        { id: "fastMode", label: m(msg("Fast Mode")), type: "boolean" },
-        { id: "thinking", label: m(msg("Thinking intensity")), type: "boolean" },
+        { id: "fastMode", label: "Fast Mode", type: "boolean" },
+        { id: "thinking", label: "Thinking intensity", type: "boolean" },
       ];
 }
 

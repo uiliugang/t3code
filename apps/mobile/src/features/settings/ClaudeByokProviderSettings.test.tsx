@@ -13,12 +13,14 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 import type { SettingsTarget } from "./settings-environment-filter";
+import { translateUi } from "@t3tools/shared/uiLocale";
 
-const { mutate, refresh, confirm, permission, Children } = vi.hoisted(() => ({
+const { mutate, refresh, confirm, permission, locale, Children } = vi.hoisted(() => ({
   mutate: vi.fn(),
   refresh: vi.fn(),
   confirm: vi.fn(),
   permission: { refresh: true },
+  locale: { language: "en" as "en" | "zh-CN" },
   Children: ({ children }: { children?: ReactNode }) => children,
 }));
 
@@ -169,7 +171,7 @@ vi.mock("../../components/ui/Menu", () => ({
 }));
 vi.mock("../../lib/useUiTranslation", () => ({
   useUiTranslation: () => (message: string, values?: Record<string, string>) =>
-    message.replace(/\{(\w+)\}/gu, (match, key: string) => values?.[key] ?? match),
+    translateUi(locale.language, message, values),
 }));
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
@@ -186,6 +188,57 @@ vi.mock("../../state/use-atom-command", () => ({
 import { ClaudeByokProviderSettings } from "./ClaudeByokProviderSettings";
 import { ProviderModelsEditor } from "./ProviderModelsEditor";
 import { serverEnvironment } from "../../state/server";
+
+it("translates built-in parameter titles without changing saved or custom labels", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  locale.language = "zh-CN";
+  const change = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const press = (label: string) =>
+    act(() => {
+      const button = [...container.querySelectorAll("button")].find(
+        (item) => item.getAttribute("aria-label") === label || item.textContent === label,
+      );
+      expect(button, label).toBeDefined();
+      button!.click();
+    });
+  try {
+    act(() =>
+      root.render(
+        <ProviderModelsEditor
+          driver="claudeAgent"
+          models={[
+            {
+              slug: "model",
+              name: "Model",
+              capabilities: {
+                optionDescriptors: [{ id: "thinking", label: "My thinking", type: "boolean" }],
+              },
+            },
+          ]}
+          disabled={false}
+          onChange={change}
+          onEditingChange={() => {}}
+        />,
+      ),
+    );
+    press("Model");
+    press(translateUi("zh-CN", "Model parameters"));
+    press("快速模式");
+    expect(container.textContent).toContain("快速模式");
+    expect(container.textContent).toContain("My thinking");
+    expect(container.querySelector('button[aria-label="移除 快速模式"]')).not.toBeNull();
+    press(translateUi("zh-CN", "Done"));
+    expect(change.mock.calls[0]![0][0].capabilities.optionDescriptors).toEqual([
+      { id: "thinking", label: "My thinking", type: "boolean" },
+      { id: "fastMode", label: "Fast Mode", type: "boolean" },
+    ]);
+  } finally {
+    act(() => root.unmount());
+    locale.language = "en";
+  }
+});
 
 it("opens and closes a new BYOK provider before any validation feedback exists", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
