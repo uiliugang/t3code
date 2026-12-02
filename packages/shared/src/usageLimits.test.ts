@@ -31,7 +31,7 @@ import {
   summarizeLimitNotice,
   usageWindowLabel,
 } from "./usageLimits.ts";
-import { collectLimitNotices } from "./usageLimitsCopy.ts";
+import { collectLimitNotices, httpQuotaAccountNotice } from "./usageLimitsCopy.ts";
 import { formatCookieHeader } from "./cookieHeader.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
@@ -2151,5 +2151,30 @@ describe("formatCookieHeader", () => {
         { name: "", value: "nameless" },
       ]),
     ).toBe("");
+  });
+});
+
+describe("HTTP quota account notices", () => {
+  const account = { id: "friday-personal", label: "Claude · API", windows: [] };
+  const signIn = "Sign in again to the quota provider, then refresh limits.";
+
+  it("explains missing quotas and clears the notice when the account recovers", () => {
+    expect(httpQuotaAccountNotice({ ...account, status: "needs_auth" })).toBe(signIn);
+    expect(
+      httpQuotaAccountNotice({ ...account, error: { code: "auth_required", message: "Expired" } }),
+    ).toBe(signIn);
+    expect(
+      httpQuotaAccountNotice({
+        ...account,
+        status: "error",
+        error: { code: "upstream_error", message: "Quota service unavailable" },
+      }),
+    ).toBe("Quota service unavailable");
+    expect(httpQuotaAccountNotice({ ...account, status: "unavailable" })).toBe(
+      "Could not read limits.",
+    );
+    expect(httpQuotaAccountNotice(account)).toBe("No limits reported.");
+    expect(httpQuotaAccountNotice({ ...account, status: "ok", windows: [window] })).toBeNull();
+    expect(httpQuotaAccountNotice({ ...account, windows: [window] })).toBeNull();
   });
 });

@@ -88,6 +88,13 @@ export const HttpQuotaAccount = Schema.Struct({
   id: TrimmedNonEmptyString,
   label: TrimmedNonEmptyString,
   providerInstanceId: Schema.optional(ProviderInstanceId),
+  status: Schema.optional(TrimmedNonEmptyString),
+  error: Schema.optional(
+    Schema.Struct({
+      code: Schema.optional(TrimmedNonEmptyString),
+      message: Schema.optional(TrimmedNonEmptyString),
+    }),
+  ),
   windows: Schema.Array(
     Schema.Struct({
       id: ServerProviderUsageWindow.fields.id,
@@ -100,6 +107,8 @@ export const HttpQuotaAccount = Schema.Struct({
     }),
   ),
 });
+
+export type HttpQuotaAccount = typeof HttpQuotaAccount.Type;
 
 export const HttpQuotaResponse = Schema.Struct({
   version: Schema.Literal(1),
@@ -117,6 +126,7 @@ export const UsageLimitSourceSnapshot = Schema.Struct({
   checkedAt: IsoDateTime,
   accounts: ForwardCompatibleArray(UsageLimitSourceAccount),
   quotaAccounts: Schema.optional(ForwardCompatibleArray(HttpQuotaAccount)),
+  loginUrls: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   /** Hub provider names of enabled accounts that T3 Code cannot read. */
   unreadProviders: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   error: Schema.optional(TrimmedNonEmptyString),
@@ -186,3 +196,18 @@ export const UsageLimitsReport = Schema.Struct({
   notices: Schema.Array(Schema.String),
 });
 export type UsageLimitsReport = typeof UsageLimitsReport.Type;
+
+export const UsageLimitLoginInput = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("start"),
+    sourceId: UsageLimitSourceId,
+    accountId: TrimmedNonEmptyString,
+    url: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({ action: Schema.Literal("cancel"), threadId: TrimmedNonEmptyString }),
+]);
+export type UsageLimitLoginInput = typeof UsageLimitLoginInput.Type;
+export const UsageLimitLoginResult = Schema.NullOr(
+  Schema.Struct({ threadId: TrimmedNonEmptyString, tabId: TrimmedNonEmptyString }),
+);
+export type UsageLimitLoginResult = typeof UsageLimitLoginResult.Type;

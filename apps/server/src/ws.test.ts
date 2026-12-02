@@ -1,3 +1,4 @@
+import * as UsageLimitLogin from "./usage/UsageLimitLoginService.ts";
 import { noiseHttpSession } from "./auth/noiseHttp.ts";
 import * as WorkItems from "./work-items/WorkItemService.ts";
 import * as DeliveryAutomation from "./work-items/DeliveryAutomationService.ts";
@@ -1137,6 +1138,7 @@ it.effect("preserves workspace rejection details in the thread launch RPC error"
       }),
       Layer.mock(ExternalLauncher.ExternalLauncher)({}),
       Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitLogin.UsageLimitLoginService)({}),
       Layer.mock(UsageLimitSources.UsageLimitSources)({}),
       Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
       Layer.mock(DirectEndpoints.DirectEndpoints)({}),
@@ -1191,6 +1193,7 @@ const layerSocketTestServices = Layer.mergeAll(
   }),
   Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
   Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+  Layer.mock(UsageLimitLogin.UsageLimitLoginService)({}),
   Layer.mock(UsageLimitSources.UsageLimitSources)({}),
   Layer.mock(ExternalLauncher.ExternalLauncher)({}),
   Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
@@ -1791,6 +1794,7 @@ it.effect.each([
           getProviders: Effect.succeed([]),
           streamChanges: Stream.never,
         }),
+        Layer.mock(UsageLimitLogin.UsageLimitLoginService)({}),
         Layer.mock(UsageLimitSources.UsageLimitSources)({ streamChanges: Stream.make([]) }),
         Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
           resolveTargets: () =>
@@ -2040,6 +2044,7 @@ it.effect("access changes made while the snapshot loads reach the client after i
               layerUnusedConfigRpcServices,
               Layer.mock(ExternalLauncher.ExternalLauncher)({}),
               Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+              Layer.mock(UsageLimitLogin.UsageLimitLoginService)({}),
               Layer.mock(UsageLimitSources.UsageLimitSources)({}),
               Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
               Layer.mock(DirectEndpoints.DirectEndpoints)({}),
@@ -2194,6 +2199,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
                 : { instanceId }) as never,
           ),
       }),
+      Layer.mock(UsageLimitLogin.UsageLimitLoginService)({}),
       Layer.mock(UsageLimitSources.UsageLimitSources)({
         current: Effect.succeed([]),
         streamChanges: Stream.make([]),
@@ -2587,6 +2593,7 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
           ),
         ),
       ),
+      Layer.mock(UsageLimitLogin.UsageLimitLoginService)({}),
       Layer.mock(UsageLimitSources.UsageLimitSources)({
         current: Effect.succeed([]),
         refresh: Deferred.succeed(sourcesStarted, undefined).pipe(
@@ -2695,6 +2702,7 @@ it.effect(
           }),
           Layer.mock(ExternalLauncher.ExternalLauncher)({}),
           Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+          Layer.mock(UsageLimitLogin.UsageLimitLoginService)({}),
           Layer.mock(UsageLimitSources.UsageLimitSources)({}),
           Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
           Layer.mock(DirectEndpoints.DirectEndpoints)({}),
@@ -2785,6 +2793,7 @@ it.effect(
           Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
           Layer.mock(ExternalLauncher.ExternalLauncher)({}),
           Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+          Layer.mock(UsageLimitLogin.UsageLimitLoginService)({}),
           Layer.mock(UsageLimitSources.UsageLimitSources)({}),
           Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
           Layer.mock(DirectEndpoints.DirectEndpoints)({}),
@@ -2869,6 +2878,7 @@ it.effect("a git action that fails partway still refreshes the repository status
       }),
       Layer.mock(ExternalLauncher.ExternalLauncher)({}),
       Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitLogin.UsageLimitLoginService)({}),
       Layer.mock(UsageLimitSources.UsageLimitSources)({}),
       Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
       Layer.mock(DirectEndpoints.DirectEndpoints)({}),
@@ -2950,6 +2960,7 @@ it.effect("a publish whose push fails still refreshes the new remote", () =>
       }),
       Layer.mock(ExternalLauncher.ExternalLauncher)({}),
       Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitLogin.UsageLimitLoginService)({}),
       Layer.mock(UsageLimitSources.UsageLimitSources)({}),
       Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
       Layer.mock(DirectEndpoints.DirectEndpoints)({}),
@@ -3520,6 +3531,7 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
       Layer.fresh(layerConfigSources),
       Layer.mock(ExternalLauncher.ExternalLauncher)({}),
       Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitLogin.UsageLimitLoginService)({}),
       Layer.mock(UsageLimitSources.UsageLimitSources)({}),
       Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
       Layer.mock(DirectEndpoints.DirectEndpoints)({}),
@@ -3717,6 +3729,7 @@ const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
     layerUnusedConfigRpcServices,
     Layer.mock(ExternalLauncher.ExternalLauncher)({}),
     Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(UsageLimitLogin.UsageLimitLoginService)({}),
     Layer.mock(UsageLimitSources.UsageLimitSources)({}),
     Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
     Layer.mock(DirectEndpoints.DirectEndpoints)({}),
@@ -3781,6 +3794,7 @@ const makeAcpRegistryClient = Effect.fn("test.makeAcpRegistryClient")(function* 
     layerUnusedConfigRpcServices,
     Layer.mock(ExternalLauncher.ExternalLauncher)({}),
     Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(UsageLimitLogin.UsageLimitLoginService)({}),
     Layer.mock(UsageLimitSources.UsageLimitSources)({}),
     Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
     Layer.mock(DirectEndpoints.DirectEndpoints)({}),

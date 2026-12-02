@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { sessionDeniesScope } from "@t3tools/client-runtime/state/session";
 import { useAtomMount, useAtomSubscribe, useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -297,8 +297,8 @@ export function useRefreshAssetUrl(
       : null;
   const fileKey = JSON.stringify(noiseFileResource(resource));
   const leaseRef = useRef<{ controller: AbortController; release?: () => void } | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the on-demand native file lease when its player or share action unmounts
-  useEffect(() => {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prepares the native file lease before child playback effects run and releases it on unmount
+  useLayoutEffect(() => {
     const lease: NonNullable<typeof leaseRef.current> = { controller: new AbortController() };
     leaseRef.current = lease;
     return () => {

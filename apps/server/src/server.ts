@@ -1,3 +1,4 @@
+import * as UsageLimitLogin from "./usage/UsageLimitLoginService.ts";
 import * as WechatBridge from "./communication/WechatBridge.ts";
 import * as WechatClient from "./communication/WechatClient.ts";
 import * as DaxiangMessages from "./communication/DaxiangMessageService.ts";
@@ -1509,6 +1510,7 @@ const layerMakeServer = Layer.unwrap(
           Layer.provide(DaxiangMessages.layer.pipe(Layer.provide(FetchHttpClient.layer))),
         ),
       ),
+      Layer.provide(UsageLimitLogin.layer),
       Layer.provide(ServerBrowser.layer.pipe(Layer.provide(PreviewAgentActivity.layer))),
       Layer.provide(PreviewBrowser.layer),
       Layer.provide(PreviewAutomationBroker.layer),

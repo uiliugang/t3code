@@ -183,7 +183,8 @@ it.effect("publishes validated HTTP quotas as display-only accounts", () => {
     yield* sources.refresh;
     const [failed] = yield* sources.current;
     expect(failed).toMatchObject({ accounts: [], error: "Could not read the HTTP quota source." });
-    expect(failed?.quotaAccounts).toBeUndefined();
+    // The source config did not change, so the failed read keeps showing the last good quotas.
+    expect(failed?.quotaAccounts).toEqual(accounts);
     usedPercent = 35;
     oversized = true;
     yield* sources.refresh;
@@ -221,6 +222,118 @@ it.effect("publishes validated HTTP quotas as display-only accounts", () => {
     ]),
   );
 });
+
+it.effect(
+  "keeps HTTP quota accounts through a failed read only while the source config is unchanged",
+  () => {
+    let failing = false;
+    let usedPercent = 12;
+    const client = HttpClient.make((request) =>
+      Effect.sync(() => {
+        if (failing) {
+          return HttpClientResponse.fromWeb(request, new Response("boom", { status: 500 }));
+        }
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json({
+            version: 1,
+            accounts: [
+              {
+                id: "account",
+                label: "External plan",
+                status: "needs_auth",
+                error: { code: "auth_required" },
+                windows: [{ id: "monthly", kind: "monthly", label: "Monthly", usedPercent }],
+              },
+            ],
+          }),
+        );
+      }),
+    );
+    const sourceId = UsageLimitSourceId.make("quota");
+    return Effect.gen(function* () {
+      const sources = yield* UsageLimitSources.make;
+      yield* sources.refresh;
+      const [ready] = yield* sources.current;
+      expect(ready?.quotaAccounts?.[0]?.status).toBe("needs_auth");
+
+      failing = true;
+      yield* sources.refreshSource(sourceId);
+      const [failedSingle] = yield* sources.current;
+      expect(failedSingle).toMatchObject({
+        error: "Could not read the HTTP quota source.",
+      });
+      expect(failedSingle?.quotaAccounts).toEqual(ready?.quotaAccounts);
+
+      yield* sources.refresh;
+      const [failedFull] = yield* sources.current;
+      expect(failedFull).toMatchObject({
+        error: "Could not read the HTTP quota source.",
+      });
+      expect(failedFull?.quotaAccounts).toEqual(ready?.quotaAccounts);
+
+      usedPercent = 42;
+      failing = false;
+      yield* sources.refresh;
+      const [recovered] = yield* sources.current;
+      expect(recovered?.error).toBeUndefined();
+      expect(recovered?.quotaAccounts?.[0]?.windows[0]?.usedPercent).toBe(42);
+
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const current = yield* settings.getSettings;
+      failing = true;
+      yield* settings.updateSettings({
+        usageLimitSources: {
+          [sourceId]: { ...current.usageLimitSources[sourceId]!, label: "Renamed quota" },
+        },
+      });
+      yield* sources.refresh;
+      const [renamed] = yield* sources.current;
+      expect(renamed?.label).toBe("Renamed quota");
+      expect(renamed?.quotaAccounts).toBeUndefined();
+
+      yield* settings.updateSettings({ usageLimitSources: { [sourceId]: null } });
+      yield* sources.refresh;
+      expect(yield* sources.current).toEqual([]);
+      yield* settings.updateSettings({
+        usageLimitSources: {
+          [sourceId]: {
+            kind: "http",
+            url: "https://quota.test/v1",
+            managementKey: "test-token",
+            enabled: true,
+          },
+        },
+      });
+      yield* sources.refresh;
+      const [readded] = yield* sources.current;
+      expect(readded?.quotaAccounts).toBeUndefined();
+    }).pipe(
+      Effect.provide([
+        Layer.succeed(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: (references) => Effect.succeed(references.map(() => undefined)),
+          invalidate: () => Effect.void,
+        }),
+        ServerSettings.layerTest({
+          usageLimitSources: {
+            [sourceId]: {
+              kind: "http",
+              url: "https://quota.test/v1",
+              managementKey: "test-token",
+              enabled: true,
+            },
+          },
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(false),
+        }),
+        Layer.succeed(HttpClient.HttpClient, client),
+        NodeCrypto.layer,
+      ]),
+    );
+  },
+);
 
 it.effect("reads a management key from its secret provider", () => {
   const authorizations: Array<string | undefined> = [];
@@ -561,86 +674,90 @@ it.effect("the reset fallback refreshes its hub, and a stalled hub cannot hold t
   }),
 );
 
-it.effect("forwards built-in browser cookies for configured HTTP quota cookieDomains", () => {
-  const seenHeaders: Array<string | undefined> = [];
-  const client = HttpClient.make((request) =>
-    Effect.sync(() => {
-      seenHeaders.push(request.headers["x-usage-browser-cookies"]);
-      return HttpClientResponse.fromWeb(
-        request,
-        new Response(
-          JSON.stringify({
-            version: 1,
-            accounts: [
-              {
-                id: "catpaw-personal",
-                label: "Claude · Catpaw",
-                windows: [
-                  {
-                    id: "catpaw_daily",
-                    kind: "other",
-                    label: "Daily",
-                    labels: { en: "Daily", "zh-CN": "日额度" },
-                    usedPercent: 40,
-                  },
-                ],
-              },
-            ],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-    }),
-  );
-  return Effect.gen(function* () {
-    const sources = yield* UsageLimitSources.make;
-    yield* sources.refresh;
-    const snapshots = yield* sources.current;
-    expect(snapshots[0]?.quotaAccounts?.[0]?.id).toBe("catpaw-personal");
-    expect(JSON.parse(seenHeaders[0] ?? "{}")).toEqual({
-      "console.catpaw.sankuai.com": "518aba86d4_ssoid=catpaw-val",
-      "friday.sankuai.com": "12d702aa62_ssoid=friday-val",
-    });
-  }).pipe(
-    Effect.provide([
-      Layer.succeed(SecretResolver.SecretResolver, {
-        label: (provider) => Effect.succeed(provider),
-        read: (references) => Effect.succeed(references.map(() => undefined)),
-        invalidate: () => Effect.void,
+it.effect(
+  "prefers renewed quota cookies and falls back to the default browser for other domains",
+  () => {
+    const seenHeaders: Array<string | undefined> = [];
+    const client = HttpClient.make((request) =>
+      Effect.sync(() => {
+        seenHeaders.push(request.headers["x-usage-browser-cookies"]);
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(
+            JSON.stringify({
+              version: 1,
+              accounts: [
+                {
+                  id: "catpaw-personal",
+                  label: "Claude · Catpaw",
+                  windows: [
+                    {
+                      id: "catpaw_daily",
+                      kind: "other",
+                      label: "Daily",
+                      labels: { en: "Daily", "zh-CN": "日额度" },
+                      usedPercent: 40,
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
       }),
-      Layer.succeed(BrowserCookieReader, {
-        readCookies: (urls) =>
-          Effect.sync(() => {
-            expect(urls).toEqual([
-              "https://console.catpaw.sankuai.com/",
-              "https://friday.sankuai.com/",
-            ]);
-            return {
-              "https://console.catpaw.sankuai.com/": "518aba86d4_ssoid=catpaw-val",
-              "https://friday.sankuai.com/": "12d702aa62_ssoid=friday-val",
-            };
-          }),
-        registerFallback: () => Effect.void,
-      }),
-      ServerSettings.layerTest({
-        usageLimitSources: {
-          [UsageLimitSourceId.make("http-proxy")]: {
-            kind: "http",
-            url: "http://uiliugang.ide:8082/v1/usage",
-            managementKey: "usage-token",
-            cookieDomains: ["console.catpaw.sankuai.com", "https://friday.sankuai.com/aiCredit/"],
-            enabled: true,
+    );
+    return Effect.gen(function* () {
+      const sources = yield* UsageLimitSources.make;
+      yield* sources.refresh;
+      const snapshots = yield* sources.current;
+      expect(snapshots[0]?.quotaAccounts?.[0]?.id).toBe("catpaw-personal");
+      expect(JSON.parse(seenHeaders[0] ?? "{}")).toEqual({
+        "console.catpaw.sankuai.com": "518aba86d4_ssoid=catpaw-val",
+        "friday.sankuai.com": "12d702aa62_ssoid=friday-val",
+      });
+    }).pipe(
+      Effect.provide([
+        Layer.succeed(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: (references) => Effect.succeed(references.map(() => undefined)),
+          invalidate: () => Effect.void,
+        }),
+        Layer.succeed(BrowserCookieReader, {
+          readCookies: (urls, profileId, runtime) =>
+            Effect.sync(() => {
+              if (profileId) {
+                expect(runtime).toBe("server");
+                expect(profileId).toMatch(/^quota-/);
+                return { "https://friday.sankuai.com/": "12d702aa62_ssoid=friday-val" };
+              }
+              expect(urls).toEqual(["https://console.catpaw.sankuai.com/"]);
+              return {
+                "https://console.catpaw.sankuai.com/": "518aba86d4_ssoid=catpaw-val",
+              };
+            }),
+          registerFallback: () => Effect.void,
+        }),
+        ServerSettings.layerTest({
+          usageLimitSources: {
+            [UsageLimitSourceId.make("http-proxy")]: {
+              kind: "http",
+              url: "http://uiliugang.ide:8082/v1/usage",
+              managementKey: "usage-token",
+              cookieDomains: ["console.catpaw.sankuai.com", "https://friday.sankuai.com/aiCredit/"],
+              enabled: true,
+            },
           },
-        },
-      }),
-      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
-        shouldRunScopeWork: () => Effect.succeed(false),
-      }),
-      Layer.succeed(HttpClient.HttpClient, client),
-      NodeCrypto.layer,
-    ]),
-  );
-});
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(false),
+        }),
+        Layer.succeed(HttpClient.HttpClient, client),
+        NodeCrypto.layer,
+      ]),
+    );
+  },
+);
 
 it.effect("reads OpenAI organization costs directly with pagination and monthly budget", () => {
   let requests = 0;

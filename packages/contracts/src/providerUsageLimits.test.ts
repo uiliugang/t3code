@@ -1,11 +1,37 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { HttpQuotaResponse } from "./providerUsageLimits.ts";
+import { HttpQuotaResponse, UsageLimitSourceSnapshot } from "./providerUsageLimits.ts";
 
 const decodeHttpQuotaResponse = Schema.decodeUnknownSync(HttpQuotaResponse);
+const decodeSnapshot = Schema.decodeSync(UsageLimitSourceSnapshot);
+const encodeSnapshot = Schema.encodeSync(UsageLimitSourceSnapshot);
 
 describe("HttpQuotaResponse", () => {
+  it("preserves account authentication failures through source snapshots", () => {
+    const account = {
+      id: "friday-personal",
+      label: "Claude · API",
+      status: "needs_auth",
+      error: {
+        code: "auth_required",
+        message: "The login credential has expired; update the cookie or token",
+      },
+      windows: [],
+    };
+    const decoded = decodeHttpQuotaResponse({ version: 1, accounts: [account] });
+    expect(decoded.accounts).toEqual([account]);
+    const snapshot = decodeSnapshot({
+      id: "http-quota",
+      kind: "http",
+      label: "Quota source",
+      checkedAt: "2026-12-02T16:00:00Z",
+      accounts: [],
+      quotaAccounts: decoded.accounts,
+    });
+    expect(encodeSnapshot(snapshot).quotaAccounts).toEqual([account]);
+  });
+
   it("keeps per-language labels supplied by an HTTP source", () => {
     const decoded = decodeHttpQuotaResponse({
       version: 1,
