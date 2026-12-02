@@ -14,6 +14,7 @@ async function install(
   status: number,
   args = ["--non-interactive"],
   env: NodeJS.ProcessEnv = {},
+  body = status === 404 ? "Not found" : status === 400 ? "Invalid request" : null,
 ) {
   const script = new URL("../scripts/install.ts", import.meta.url).href;
   const requests = NodePath.join(home, "requests.json");
@@ -24,7 +25,7 @@ async function install(
         url, method: options.method, headers: options.headers,
         body: Buffer.from(options.body).toString('hex'),
       }));
-      return new Response(${status === 404 ? "'Not found'" : "null"}, {status: ${status}});
+      return new Response(${JSON.stringify(body)}, {status: ${status}});
     };
     process.argv = ['node', 'install.ts', ...${JSON.stringify(args)}];
     await import(${JSON.stringify(script)});
@@ -88,12 +89,18 @@ it("keeps authenticated cache modes without collecting reports even with legacy 
   }
 });
 
-it.each([401, 403, 500])(
+it.each([200, 204, 400, 401, 403, 404, 500])(
   "rejects setup credentials on status %s without installing or exposing the token",
   async (status) => {
     const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "task-cache-denied-"));
     try {
-      const result = await install(home, status);
+      const result = await install(
+        home,
+        status,
+        undefined,
+        undefined,
+        status === 400 ? "Bad request" : undefined,
+      );
       expect(result.code).not.toBe(0);
       expect(result.output).toContain(`Credential verification failed (${status})`);
       expect(result.output).not.toContain(token);
@@ -104,7 +111,7 @@ it.each([401, 403, 500])(
   },
 );
 
-it("authenticates through a cache miss, retires installed reporters and preserves shell setup", async () => {
+it("authenticates through protocol validation, retires installed reporters and preserves shell setup", async () => {
   const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "task-cache-install-"));
   try {
     const installed = NodePath.join(home, ".local/share/t3-task-cache");
@@ -113,7 +120,7 @@ it("authenticates through a cache miss, retires installed reporters and preserve
       await NodeFSP.writeFile(NodePath.join(installed, name), "legacy reporter");
     }
     await NodeFSP.writeFile(NodePath.join(home, ".profile"), "export EXISTING_PROFILE=preserved\n");
-    const result = await install(home, 404);
+    const result = await install(home, 400);
     expect(result.code, result.output).toBe(0);
     const request = JSON.parse(
       await NodeFSP.readFile(NodePath.join(home, "requests.json"), "utf8"),
@@ -125,10 +132,13 @@ it("authenticates through a cache miss, retires installed reporters and preserve
         Authorization: `Basic ${Buffer.from(`fixture:${token}`).toString("base64")}`,
         "Content-Type": "application/cbor",
       },
-      body: "a2636b6579406d7365636f6e646172795f6b657940",
+      body: "a0",
     });
     expect(await NodeFSP.readdir(installed)).not.toContain("telemetry.ts");
     expect(await NodeFSP.readdir(installed)).not.toContain("flush.ts");
+    expect(await NodeFSP.readFile(NodePath.join(installed, "preload.mjs"), "utf8")).toBe(
+      await NodeFSP.readFile(new URL("./preload.mjs", import.meta.url), "utf8"),
+    );
     expect(await NodeFSP.readFile(NodePath.join(home, ".profile"), "utf8")).toContain(
       "EXISTING_PROFILE=preserved",
     );

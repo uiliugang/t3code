@@ -154,19 +154,19 @@ if (
     "Use an HTTPS cache endpoint without embedded credentials, query, or fragment (HTTP is only allowed on loopback).",
   );
 endpoint = url.href.replace(/\/$/, "");
-// An empty cache lookup authenticates readers and writers without uploading statistics.
+// Protocol validation follows authentication; route misses can return 404 before authentication.
 const response = await fetch(`${endpoint}/fetch`, {
   method: "POST",
   headers: {
     Authorization: `Basic ${Buffer.from(`${name}:${token}`).toString("base64")}`,
     "Content-Type": "application/cbor",
   },
-  body: Buffer.from("a2636b6579406d7365636f6e646172795f6b657940", "hex"),
+  body: Buffer.from("a0", "hex"),
   signal: AbortSignal.timeout(10_000),
 });
-const cacheMiss = response.status === 404 && (await response.text()) === "Not found";
+const authenticated = response.status === 400 && (await response.text()) === "Invalid request";
 if (!response.bodyUsed) await response.body?.cancel();
-if (!response.ok && !cacheMiss)
+if (!authenticated)
   throw new Error(`Credential verification failed (${response.status}); nothing was installed.`);
 
 const candidates = [NodePath.join(root, "node_modules/vite-plus/dist/bin.js")];
