@@ -85,10 +85,10 @@ describe("EventLoopMonitor", () => {
     assert.strictEqual(EventLoopMonitor.stallMs(blocking), 8_000);
   });
 
-  it("does not treat a stalled Windows loop as sleep, where page faults always read zero", () => {
-    const windowsStall: EventLoopMonitor.EventLoopReadings = {
+  it("reports a low-CPU long stall on platforms without macOS sleep detection", () => {
+    const linuxStall: EventLoopMonitor.EventLoopReadings = {
       ...stalled,
-      platform: "win32",
+      platform: "linux",
       delayMaxNs: ms(41_000),
       activeMs: 41_000,
       usage: {
@@ -98,8 +98,8 @@ describe("EventLoopMonitor", () => {
         majorPageFault: 0,
       },
     };
-    assert.isFalse(EventLoopMonitor.isSuspectedSystemSleep(windowsStall, 40_000));
-    assert.strictEqual(EventLoopMonitor.stallMs(windowsStall), 40_000);
+    assert.isFalse(EventLoopMonitor.isSuspectedSystemSleep(linuxStall, 40_000));
+    assert.strictEqual(EventLoopMonitor.stallMs(linuxStall), 40_000);
   });
 
   it("still reports real high-CPU stalls that page", () => {

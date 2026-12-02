@@ -147,10 +147,11 @@ const makeNodeSampler = Effect.gen(function* () {
 export const isSuspectedSystemSleep = (readings: EventLoopReadings, delayMs: number): boolean => {
   if (delayMs < SUSPECTED_SYSTEM_SLEEP_MIN_DELAY_MS) return false;
   const cpuMs = (readings.usage.userCPUTime + readings.usage.systemCPUTime) / 1000;
-  // Node always reports `majorPageFault: 0` on Windows, so that reading cannot distinguish a
-  // genuine stall from sleep there and must not suppress the stall report.
+  // Only macOS sleep and App Nap are recovered here, and only there does `majorPageFault`
+  // distinguish suspension from a real low-CPU stall. Elsewhere report the stall instead of
+  // guessing sleep from a reading the OS may not populate.
   const pageFaultsPointToSleep =
-    readings.platform !== "win32" && readings.usage.majorPageFault < 50;
+    readings.platform === "darwin" && readings.usage.majorPageFault < 50;
   return cpuMs / delayMs < 0.08 && pageFaultsPointToSleep;
 };
 
