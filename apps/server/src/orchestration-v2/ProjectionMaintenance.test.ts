@@ -679,13 +679,78 @@ it.effect("the maintenance pass prunes completed outbox rows older than a week",
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "the maintenance pass preserves an active continuation's crash budget past outbox retention",
+  () =>
+    Effect.gen(function* () {
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const old = DateTime.formatIso(DateTime.subtractDuration(now, Duration.days(8)));
+      const timestamp = DateTime.formatIso(now);
+      yield* sql`
+      INSERT INTO orchestration_v2_effect_outbox (
+        effect_id, command_id, thread_id, effect_type, payload_json, status,
+        available_at, created_at, updated_at, completed_at
+      ) VALUES (
+        'effect:maintenance-retained-recovery', 'command:maintenance-retained-recovery',
+        'thread:maintenance-retained-recovery', 'provider-runtime.continue',
+        '{"type":"provider-runtime.continue","sourceRunId":"run:maintenance-retained-source","processLossCount":3}',
+        'succeeded', ${old}, ${old}, ${old}, ${old}
+      )
+    `;
+      yield* sql`
+      INSERT INTO orchestration_v2_projection_runs (
+        run_id, thread_id, ordinal, provider, status, requested_at, payload_json
+      ) VALUES (
+        'run:maintenance-retained-recovery', 'thread:maintenance-retained-recovery', 1, 'codex',
+        'waiting', ${timestamp}, '{"restartContinuationOfRunId":"run:maintenance-retained-source"}'
+      )
+    `;
+
+      const whileActive = yield* maintenance.pruneEventStore();
+      assert.equal(whileActive.purgedRowCount, 0);
+      assert.deepEqual(
+        (yield* sql<{ readonly effect_id: string }>`
+        SELECT effect_id FROM orchestration_v2_effect_outbox
+      `).map((row) => row.effect_id),
+        ["effect:maintenance-retained-recovery"],
+      );
+
+      yield* sql`
+      UPDATE orchestration_v2_projection_runs
+      SET status = 'completed'
+      WHERE run_id = 'run:maintenance-retained-recovery'
+    `;
+      const afterComplete = yield* maintenance.pruneEventStore();
+      assert.equal(afterComplete.purgedRowCount, 1);
+      assert.deepEqual(yield* sql`SELECT effect_id FROM orchestration_v2_effect_outbox`, []);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("prunes completed outbox rows through the completion-time partial index", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     // The prune names the index explicitly, because SQLite otherwise prefers the status-leading
     // claim index, which still walks every settled row of a status.
     const rows = yield* sql.unsafe<{ readonly detail: string }>(
-      `EXPLAIN QUERY PLAN SELECT rowid FROM orchestration_v2_effect_outbox INDEXED BY orchestration_v2_effect_outbox_prune_idx WHERE status IN ('succeeded', 'cancelled') AND COALESCE(completed_at, updated_at) <= '2026-01-01T00:00:00.000Z' LIMIT 50`,
+      `EXPLAIN QUERY PLAN
+       SELECT effect_id
+       FROM orchestration_v2_effect_outbox
+         INDEXED BY orchestration_v2_effect_outbox_prune_idx
+       WHERE status IN ('succeeded', 'cancelled')
+         AND COALESCE(completed_at, updated_at) <= '2026-01-01T00:00:00.000Z'
+         AND NOT (
+           effect_type = 'provider-runtime.continue'
+           AND EXISTS (
+             SELECT 1 FROM orchestration_v2_projection_runs AS recovery_run
+             WHERE recovery_run.thread_id = orchestration_v2_effect_outbox.thread_id
+               AND recovery_run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+               AND json_extract(recovery_run.payload_json, '$.restartContinuationOfRunId') =
+                 json_extract(orchestration_v2_effect_outbox.payload_json, '$.sourceRunId')
+           )
+         )
+       LIMIT 50`,
     );
     const plan = rows.map((row) => row.detail);
     assert.isTrue(

@@ -755,6 +755,8 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
 
     // Live threads accumulate settled outbox rows with no other reader; only thread deletion pruned
     // them before. Pending, running, and failed rows stay: each still carries work or a marker.
+    // Live continuations also retain their preceding intent's cumulative crash budget.
+    // Discover expired rows on the reader worker and delete only by primary key on the writer.
     const pruneCompletedOutboxEffects = Effect.fnUntraced(function* (
       now: DateTime.Utc,
       betweenPages: Effect.Effect<void>,
@@ -763,18 +765,33 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       let deleted = 0;
       for (;;) {
         const rows = yield* sql<{ readonly effect_id: string }>`
+          SELECT effect_id
+          FROM orchestration_v2_effect_outbox
+            INDEXED BY orchestration_v2_effect_outbox_prune_idx
+          WHERE status IN ('succeeded', 'cancelled')
+            AND COALESCE(completed_at, updated_at) <= ${cutoff}
+            AND NOT (
+              effect_type = 'provider-runtime.continue'
+              AND EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runs AS recovery_run
+                WHERE recovery_run.thread_id = orchestration_v2_effect_outbox.thread_id
+                  AND recovery_run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+                  AND json_extract(recovery_run.payload_json, '$.restartContinuationOfRunId') =
+                    json_extract(orchestration_v2_effect_outbox.payload_json, '$.sourceRunId')
+              )
+            )
+          LIMIT ${PURGE_BATCH_SIZE}
+        `.pipe(NodeSqliteClient.readOnly);
+        if (rows.length === 0) return deleted;
+        const effectIds = rows.map((row) => row.effect_id);
+        yield* Effect.yieldNow;
+        const removed = yield* sql<{ readonly effect_id: string }>`
           DELETE FROM orchestration_v2_effect_outbox
-          WHERE rowid IN (
-            SELECT rowid
-            FROM orchestration_v2_effect_outbox
-              INDEXED BY orchestration_v2_effect_outbox_prune_idx
-            WHERE status IN ('succeeded', 'cancelled')
-              AND COALESCE(completed_at, updated_at) <= ${cutoff}
-            LIMIT ${PURGE_BATCH_SIZE}
-          )
+          WHERE effect_id IN ${sql.in(effectIds)}
+            AND status IN ('succeeded', 'cancelled')
           RETURNING effect_id
         `;
-        deleted += rows.length;
+        deleted += removed.length;
         yield* Effect.yieldNow;
         yield* betweenPages;
         if (rows.length < PURGE_BATCH_SIZE) return deleted;
