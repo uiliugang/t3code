@@ -779,9 +779,7 @@ export function formatTurnFoldLabel(label: TurnFoldLabel, t: UiTranslator): stri
     case "continued":
       return duration ? t("Continued for {duration}", { duration }) : t("Continued");
     case "stopped":
-      return duration
-        ? t("You stopped after {duration}", { duration })
-        : t("You stopped this response");
+      return duration ? t("Stopped after {duration}", { duration }) : t("Response stopped");
   }
 }
 

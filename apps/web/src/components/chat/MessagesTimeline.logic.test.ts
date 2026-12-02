@@ -3776,7 +3776,7 @@ describe("v2 run and attempt history", () => {
             completedAt: null,
             updatedAt: {},
             type,
-            message: "Stopped",
+            message: requestedFirst ? "Stopped by the user" : "Stopped by the provider",
           },
         } as never,
       });
@@ -3806,9 +3806,12 @@ describe("v2 run and attempt history", () => {
       expect(foldedRunIds).toContain("turn-2");
       expect(foldedRunIds).toContain("turn-1");
       expect(rows.some((row) => row.id === "stopped-work-1")).toBe(false);
-      expect(rows.find((row) => row.id === "turn-fold:turn-1")).toMatchObject({
-        label: { status: "stopped", duration: "4s" },
-      });
+      const stopped = rows.find((row) => row.id === "turn-fold:turn-1");
+      expect(stopped).toMatchObject({ label: { status: "stopped", duration: "4s" } });
+      if (stopped?.kind !== "turn-fold") throw new Error("Missing stopped turn fold");
+      expect(formatTurnFoldLabel(stopped.label, translateUi.bind(null, "en"))).toBe(
+        "Stopped after 4s",
+      );
     },
   );
 });

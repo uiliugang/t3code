@@ -1392,8 +1392,8 @@ function deriveThreadFeedRunFolds(
         (latestRun.status === "interrupted" || latestRun.status === "cancelled"));
     const label = interrupted
       ? duration
-        ? resolve(msg("You stopped after {duration}", { duration }))
-        : resolve(msg("You stopped this response"))
+        ? resolve(msg("Stopped after {duration}", { duration }))
+        : resolve(msg("Response stopped"))
       : duration
         ? resolve(msg("Worked for {duration}", { duration }))
         : resolve(msg("Worked"));
