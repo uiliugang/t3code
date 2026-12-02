@@ -237,7 +237,7 @@ const CAUSE_SUMMARY_MAX_LENGTH = 160;
  * A single line that names the underlying failure, so a trace line says which resource failed and
  * why instead of only that resolution failed. Never throws: a malformed cause just yields nothing.
  */
-function causeSummary(cause: unknown): string | undefined {
+export function summarizeErrorCause(cause: unknown, maxLength: number): string | undefined {
   const message =
     cause instanceof Error
       ? cause.message
@@ -251,9 +251,7 @@ function causeSummary(cause: unknown): string | undefined {
   if (message === undefined) return undefined;
   const firstLine = message.split(/\r?\n/, 1)[0]?.replace(/\s+/g, " ").trim();
   if (firstLine === undefined || firstLine.length === 0) return undefined;
-  return firstLine.length > CAUSE_SUMMARY_MAX_LENGTH
-    ? firstLine.slice(0, CAUSE_SUMMARY_MAX_LENGTH)
-    : firstLine;
+  return firstLine.length > maxLength ? firstLine.slice(0, maxLength) : firstLine;
 }
 
 export class AssetWorkspaceContextResolutionError extends Schema.TaggedError<
@@ -264,7 +262,7 @@ export class AssetWorkspaceContextResolutionError extends Schema.TaggedError<
   cause: Schema.Defect(),
 }) {
   override get message(): string {
-    const summary = causeSummary(this.cause);
+    const summary = summarizeErrorCause(this.cause, CAUSE_SUMMARY_MAX_LENGTH);
     return summary === undefined
       ? `Failed to resolve workspace context (${this.resource._tag}).`
       : `Failed to resolve workspace context (${this.resource._tag}): ${summary}`;
