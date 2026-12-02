@@ -354,7 +354,9 @@ it("adds another connection without toggling existing providers and allows retry
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     act(() => container.querySelector<HTMLButtonElement>('[aria-label="Add provider"]')!.click());
     expect(
-      [...container.querySelectorAll("button")].filter((button) => button.textContent === "Grok Build"),
+      [...container.querySelectorAll("button")].filter(
+        (button) => button.textContent === "Grok Build",
+      ),
     ).toHaveLength(1);
     expect(environment.serverConfig.settings.providerInstances[instanceId]).toEqual(instance);
   } finally {

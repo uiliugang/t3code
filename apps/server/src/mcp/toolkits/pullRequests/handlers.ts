@@ -27,7 +27,11 @@ import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
-import { resolveTarget, type ResolvedTarget } from "../../../pullRequest/pullRequestTarget.ts";
+import {
+  projectForPullRequestListing,
+  resolveTarget,
+  type ResolvedTarget,
+} from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import { reviewPositionInPatch } from "../../../pullRequest/pullRequestReviewPosition.ts";
@@ -521,12 +525,10 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const guideReference = (
-    project: OrchestrationProjectShell,
-    target: { readonly host: string; readonly repository: string; readonly number: number },
-  ) => ({
+  const guideReference = (project: OrchestrationProjectShell, target: ResolvedTarget) => ({
     projectId: project.id,
     host: target.host,
+    target: target.target,
     repository: target.repository,
     number: target.number,
   });
@@ -660,10 +662,15 @@ const make = Effect.gen(function* () {
           )
         : undefined;
     const branchPullRequest = thread.branchPullRequest ?? opened ?? null;
+    const targetProject =
+      input.number !== undefined && input.repository === undefined
+        ? projectForPullRequestListing(project)
+        : project;
     const branchRepository =
-      project.repositoryIdentity == null
+      targetProject.repositoryIdentity == null
         ? undefined
-        : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined);
+        : (sourceControlDefinitions.repositorySelector(targetProject.repositoryIdentity) ??
+          undefined);
     const named =
       input.number !== undefined
         ? { number: input.number, repository: input.repository ?? branchRepository }
@@ -671,10 +678,11 @@ const make = Effect.gen(function* () {
           ? null
           : { url: branchPullRequest.url };
     if (named === null) return yield* new PullRequestBranchHasNoneError();
-    const target = yield* resolveTarget(named, project);
+    const target = yield* resolveTarget(named, targetProject);
     const ref: PullRequestService.CheckoutRef = {
       projectId: project.id,
       host: target.host,
+      target: target.target,
       repository: target.repository,
       number: target.number,
       ...(checkoutRoot === undefined ? {} : { [PullRequestService.checkoutRoot]: checkoutRoot }),
@@ -866,20 +874,18 @@ const make = Effect.gen(function* () {
             : {};
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
         const target = yield* resolveTarget(input, project);
+        const identity = identityOf(target);
         const existing = threadPullRequestsOf(thread).find((link) =>
           threadPullRequestKeysEqual(link, target),
         );
         if (existing && existing.source !== "stack-dismissed")
-          return { ...target, alreadyLinked: true, ...next };
+          return { ...identity, alreadyLinked: true, ...next };
         const alreadyLinked = yield* engine
           .dispatch({
             type: "thread.pull-request.link",
             commandId: yield* commandId("mcp-pr-link", thread.id),
             threadId: thread.id,
-            host: target.host,
-            repository: target.repository,
-            number: target.number,
-            url: target.url,
+            ...identity,
             source: "agent",
           })
           .pipe(
@@ -887,7 +893,7 @@ const make = Effect.gen(function* () {
 
             Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)),
           );
-        return { ...target, alreadyLinked, ...next };
+        return { ...identity, alreadyLinked, ...next };
       }),
     ),
     link_pull_requests: writesThread((input) =>
@@ -961,6 +967,7 @@ const make = Effect.gen(function* () {
             commandId: yield* commandId("mcp-pr-unlink", thread.id),
             threadId: thread.id,
             host: target.host,
+            target: target.target,
             repository: target.repository,
             number: target.number,
           })
@@ -987,13 +994,14 @@ const make = Effect.gen(function* () {
             ? [{ ...normalizeThreadPullRequestKey(link), state }]
             : [];
         });
-        yield* Effect.forEach(matching, ({ host, repository, number }) =>
+        yield* Effect.forEach(matching, ({ host, target, repository, number }) =>
           Effect.gen(function* () {
             yield* engine.dispatch({
               type: "thread.pull-request.unlink",
               commandId: yield* commandId("mcp-pr-unlink", thread.id),
               threadId: thread.id,
               host,
+              target,
               repository,
               number,
             });
@@ -1524,6 +1532,7 @@ const make = Effect.gen(function* () {
               type: "thread.pull-request-watch.checks-reopen",
               commandId: yield* commandId("mcp-ci-rerun-checks", thread.id),
               threadId: thread.id,
+              target: normalizeThreadPullRequestKey(target),
             })
             .pipe(
               Effect.catchCause((cause) =>

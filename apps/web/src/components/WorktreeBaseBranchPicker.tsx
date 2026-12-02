@@ -1,8 +1,4 @@
-import {
-  trimAsciiWhitespace,
-  type EnvironmentId,
-  type ProjectId,
-} from "@t3tools/contracts";
+import { trimAsciiWhitespace, type EnvironmentId, type ProjectId } from "@t3tools/contracts";
 import { isMainOrMasterBranch } from "@t3tools/shared/git";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { useEnvironmentSettings } from "../hooks/useSettings";

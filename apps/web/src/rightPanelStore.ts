@@ -212,7 +212,8 @@ export const WORKFLOWS_PANEL_REF = scopeThreadRef(
 const isPullRequestsPanelKey = (threadKey: string) =>
   threadKey.endsWith(":pull-requests-panel") ||
   threadKey.endsWith(":issues-panel") ||
-  threadKey.endsWith(":requirements-panel") || threadKey.endsWith(":workflows-panel");
+  threadKey.endsWith(":requirements-panel") ||
+  threadKey.endsWith(":workflows-panel");
 
 export interface ThreadRightPanelState {
   isOpen: boolean;
@@ -1307,7 +1308,6 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               activeSurfaceId: surface.id,
               surfaces: [surface],
             };
-
           }),
         ),
       setPullRequestDetailTab: (ref, surfaceId, detailTab) =>

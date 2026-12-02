@@ -909,10 +909,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             detach,
             signer: dpopSigner,
             remoteAuthorization,
-          }).pipe(
-            Effect.provideService(HttpClient.HttpClient, httpClient.value),
-            Effect.result,
-          );
+          }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient.value), Effect.result);
         }
         if (Result.isFailure(pageResult))
           return yield* failLoad(formatHistoryError(pageResult.failure));

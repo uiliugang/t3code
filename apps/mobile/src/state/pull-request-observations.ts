@@ -20,7 +20,7 @@ const pullRequestObservationsAtom = Atom.make<ReadonlyMap<string, ObservedPullRe
 
 const observationKey = (
   environmentId: EnvironmentId,
-  link: Pick<ThreadPullRequestLink, "host" | "repository" | "number">,
+  link: Pick<ThreadPullRequestLink, "host" | "repository" | "number" | "target" | "url">,
 ) => JSON.stringify([environmentId, threadPullRequestKeyOf(link)]);
 
 /** Records a host answer so linked rows, counts and badges show it over an older saved link. */
@@ -31,7 +31,7 @@ export function observePullRequestSummary(
 ): void {
   const link = sourceControlClients.parseChangeRequestUrl(summary.url)?.link;
   if (link === undefined) return;
-  const key = observationKey(environmentId, link);
+  const key = observationKey(environmentId, { ...link, url: summary.url });
   const { state, isDraft, title, updatedAt } = summary;
   registry.update(pullRequestObservationsAtom, (current) => {
     const previous = current.get(key);

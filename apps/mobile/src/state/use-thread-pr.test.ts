@@ -1,11 +1,27 @@
 import {
+  EnvironmentId,
   ProjectId,
   type PullRequestSummary,
   SourceControlProviderKind,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { reconcileThreadPullRequestSnapshots } from "@t3tools/client-runtime/state/pull-requests";
-import { describe, expect, it } from "vite-plus/test";
+import type { Atom } from "effect/reactivity";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+const observationRegistry = await vi.hoisted(async () =>
+  (await import("effect/reactivity")).AtomRegistry.make(),
+);
+
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: <A, B>(atom: Atom.Atom<A>, select: (value: A) => B) =>
+    select(observationRegistry.get(atom)),
+}));
+
+import {
+  observePullRequestSummary,
+  useReconciledThreadPullRequests,
+} from "./pull-request-observations";
 
 import {
   knownPullRequestSummary,
@@ -79,7 +95,22 @@ describe("linked pull requests reconciled with host answers", () => {
       title: "Change 3",
       updatedAt: "2026-09-10T00:00:00.000Z",
     };
-    const reconciled = reconcileThreadPullRequestSnapshots(saved, () => merged);
+    const environmentId = EnvironmentId.make("pr-detail");
+    const link = saved[0]!;
+    observePullRequestSummary(observationRegistry, environmentId, {
+      ...merged,
+      provider: SourceControlProviderKind.make("github"),
+      projectId: ProjectId.make("project"),
+      repository: link.repository,
+      number: link.number,
+      url: link.url,
+      headBranch: "change-3",
+      baseBranch: "main",
+    });
+    const reconciled = useReconciledThreadPullRequests(environmentId, saved);
+    expect(useReconciledThreadPullRequests(EnvironmentId.make("other-environment"), saved)).toBe(
+      saved,
+    );
     expect(
       resolveThreadPrSource(
         { pullRequests: reconciled, linkedPullRequest: null, branchPullRequest: null },

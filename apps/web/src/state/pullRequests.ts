@@ -630,20 +630,6 @@ const savedPullRequestSummariesAtom = Atom.make((get) => {
       if (summary === null) continue;
       const key = savedPullRequestKey(thread.environmentId, link);
       summaries.set(key, newestPullRequestSummary(summaries.get(key) ?? null, summary) ?? summary);
-      // Also index host-only key when normalized target is present, so targetless lookups (e.g.
-      // without a loaded project identity) still find saved snapshots without cross-origin collisions.
-      const normalized = normalizeThreadPullRequestKey(link);
-      if (normalized.target !== undefined) {
-        const hostKey = savedPullRequestKey(thread.environmentId, {
-          host: normalized.host,
-          repository: normalized.repository,
-          number: normalized.number,
-        });
-        summaries.set(
-          hostKey,
-          newestPullRequestSummary(summaries.get(hostKey) ?? null, summary) ?? summary,
-        );
-      }
     }
   }
   return summaries;

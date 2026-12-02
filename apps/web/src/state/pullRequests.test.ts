@@ -13,6 +13,7 @@ import {
   type PullRequestFilesViewedResult,
   type PullRequestListResult,
   type PullRequestSummary,
+  type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -32,6 +33,15 @@ const answerHandlers = vi.hoisted(
 const registry = await vi.hoisted(async () =>
   (await import("effect/reactivity")).AtomRegistry.make(),
 );
+const savedThreads = await vi.hoisted(async () =>
+  (await import("effect/reactivity")).Atom.make<
+    ReadonlyArray<{
+      environmentId: EnvironmentId;
+      projectId: ProjectId;
+      pullRequests: ReadonlyArray<ThreadPullRequestLink>;
+    }>
+  >([]),
+);
 
 vi.mock("@effect/atom-react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@effect/atom-react")>()),
@@ -41,6 +51,13 @@ vi.mock("@effect/atom-react", async (importOriginal) => ({
   },
 }));
 vi.mock("../rpc/atomRegistry", () => ({ appAtomRegistry: registry }));
+vi.mock("./threads", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./threads")>();
+  return {
+    ...actual,
+    environmentThreadShells: { ...actual.environmentThreadShells, threadShellsAtom: savedThreads },
+  };
+});
 vi.mock("@t3tools/client-runtime/state/pull-requests", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@t3tools/client-runtime/state/pull-requests")>();
@@ -82,6 +99,53 @@ import {
   usePullRequestList,
   useSharedPullRequestSummary,
 } from "./pullRequests";
+
+it("keeps saved pull request snapshots on their explicit web origins", () => {
+  const environmentId = EnvironmentId.make("saved-origins");
+  const projectId = ProjectId.make("same-host");
+  const reference = { projectId, host: "gitlab.test", repository: "acme/widget", number: 7 };
+  const saved = (origin: string, state: "open" | "merged"): ThreadPullRequestLink => ({
+    ...reference,
+    url: `${origin}/acme/widget/-/merge_requests/7`,
+    source: "manual",
+    linkedAt: "2026-09-08T00:00:00.000Z",
+    stack: null,
+    snapshot: {
+      state,
+      isDraft: false,
+      title: state,
+      headBranch: "feature",
+      baseBranch: "main",
+      updatedAt: "2026-09-08T00:00:00.000Z",
+      syncedAt: "2026-09-08T00:00:00.000Z",
+    },
+  });
+  registry.set(savedThreads, [
+    {
+      environmentId,
+      projectId,
+      pullRequests: [saved("http://gitlab.test", "open"), saved("https://gitlab.test", "merged")],
+    },
+  ]);
+  try {
+    const provider = SourceControlProviderKind.make("gitlab");
+    expect(useSharedPullRequestSummary(environmentId, reference)).toBeNull();
+    expect(
+      useSharedPullRequestSummary(environmentId, {
+        ...reference,
+        target: { provider, origin: "http://gitlab.test" },
+      })?.state,
+    ).toBe("open");
+    expect(
+      useSharedPullRequestSummary(environmentId, {
+        ...reference,
+        target: { provider, origin: "https://gitlab.test" },
+      })?.state,
+    ).toBe("merged");
+  } finally {
+    registry.set(savedThreads, []);
+  }
+});
 
 it.effect("delivers viewed-file reads only to the matching web origin", ({ onTestFinished }) =>
   Effect.gen(function* () {
