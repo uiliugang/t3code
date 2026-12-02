@@ -69,7 +69,6 @@ const REFERENCE_SCAN_WINDOW = 1000;
 // turn items took about 400 ms, index and count-trigger work included.
 const PURGE_BATCH_SIZE = 50;
 const COLD_COMPACT_BATCH_SIZE = 25;
-// Settled outbox rows only serve retries and receipts, so a week is far more than any reader needs.
 // Titles default to the first message, so a tombstone cannot keep the real one.
 export const DELETED_THREAD_TITLE = "Deleted thread";
 

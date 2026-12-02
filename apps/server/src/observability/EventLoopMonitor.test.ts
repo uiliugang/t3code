@@ -19,7 +19,6 @@ const stalled: EventLoopMonitor.EventLoopReadings = {
   rssBytes: 1536 * 1024 * 1024,
   heapUsedBytes: 512 * 1024 * 1024,
   elapsedMs: 30_000,
-  wallElapsedMs: 30_000,
   loadAverage: 219.43,
   cpuCount: 18,
   platform: "darwin",
@@ -36,14 +35,12 @@ describe("EventLoopMonitor", () => {
     assert.strictEqual(EventLoopMonitor.stallMs({ ...asleep, activeMs: 600_000 }), 599_000);
   });
 
-  it("treats low-CPU macOS sleep and App Nap as suspension, not a stall", () => {
+  it("treats a multi-minute low-CPU macOS sleep as suspension, not a stall", () => {
     // Woke from a two-minute sleep: delay and active time both jumped, but almost no CPU ran.
     const slept: EventLoopMonitor.EventLoopReadings = {
       ...stalled,
-      delayMaxNs: ms(120_000),
+      delayMaxNs: ms(121_000),
       activeMs: 120_000,
-      // The wall clock advanced two minutes while the monotonic clock advanced only the sample.
-      wallElapsedMs: 150_000,
       usage: {
         ...stalled.usage,
         userCPUTime: 84_000,
@@ -51,15 +48,17 @@ describe("EventLoopMonitor", () => {
         majorPageFault: 0,
       },
     };
-    assert.isTrue(EventLoopMonitor.isSuspectedSystemSleep(slept, 119_000));
+    assert.isTrue(EventLoopMonitor.isSuspectedSystemSleep(slept, 120_000));
     assert.isUndefined(EventLoopMonitor.stallMs(slept));
+  });
 
-    // App Nap throttled the process for over half a minute.
+  it("reports a 35-second App Nap-sized gap because it is not long enough to prove sleep", () => {
+    // App Nap can pause the loop for tens of seconds, but a real synchronous block looks the same.
+    // Below the suspension threshold the stall is reported instead of silently discarded.
     const appNap: EventLoopMonitor.EventLoopReadings = {
       ...stalled,
       delayMaxNs: ms(36_000),
       activeMs: 36_000,
-      wallElapsedMs: 60_000,
       usage: {
         ...stalled.usage,
         userCPUTime: 429_000,
@@ -67,8 +66,8 @@ describe("EventLoopMonitor", () => {
         majorPageFault: 2,
       },
     };
-    assert.isTrue(EventLoopMonitor.isSuspectedSystemSleep(appNap, 35_000));
-    assert.isUndefined(EventLoopMonitor.stallMs(appNap));
+    assert.isFalse(EventLoopMonitor.isSuspectedSystemSleep(appNap, 35_000));
+    assert.strictEqual(EventLoopMonitor.stallMs(appNap), 35_000);
   });
 
   it("does not mistake a real low-CPU synchronous block for suspension", () => {
@@ -90,14 +89,13 @@ describe("EventLoopMonitor", () => {
   });
 
   it("reports a real 32-second macOS block instead of discarding it as sleep", () => {
-    // A synchronous wait blocks the loop with almost no CPU and no page faults, but the wall and
-    // monotonic clocks advance together, so it is not a sleep and must be logged.
+    // A synchronous wait blocks the loop with almost no CPU and no page faults. It is below the
+    // suspension threshold, so it must be logged rather than filtered as sleep.
     const syncBlock: EventLoopMonitor.EventLoopReadings = {
       ...stalled,
       delayMaxNs: ms(33_403),
       activeMs: 32_505,
       elapsedMs: 33_403,
-      wallElapsedMs: 33_403,
       usage: {
         ...stalled.usage,
         userCPUTime: 1_917,

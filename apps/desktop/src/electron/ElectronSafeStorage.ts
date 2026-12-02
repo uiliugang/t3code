@@ -1,6 +1,8 @@
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -53,7 +55,11 @@ export const ElectronSafeStorageError = Schema.Union([
 ]);
 export type ElectronSafeStorageError = typeof ElectronSafeStorageError.Type;
 
-type AvailabilityProbe = Deferred.Deferred<boolean, ElectronSafeStorageAvailabilityError>;
+/** `Option.none()` means the owner was cancelled and its waiters should retry the probe. */
+type AvailabilityProbe = Deferred.Deferred<
+  Option.Option<boolean>,
+  ElectronSafeStorageAvailabilityError
+>;
 
 export class ElectronSafeStorage extends Context.Service<
   ElectronSafeStorage,
@@ -93,33 +99,37 @@ export const make = Effect.gen(function* () {
   ).pipe(Effect.withSpan("ElectronSafeStorage.isEncryptionAvailable"));
 
   return ElectronSafeStorage.of({
-    isEncryptionAvailable: Effect.gen(function* () {
-      if (encryptionAvailableCached) {
-        return true;
-      }
-      const deferred = yield* Deferred.make<boolean, ElectronSafeStorageAvailabilityError>();
-      // Only the first caller claims the probe; the rest await its outcome instead of running a
-      // second Keychain round trip when the first answers `false` or rejects.
-      const [owned, current] = yield* Ref.modify(
-        probeInFlight,
-        (
-          current,
-        ): readonly [
-          readonly [boolean, Option.Option<AvailabilityProbe>],
-          Option.Option<AvailabilityProbe>,
-        ] =>
-          Option.isSome(current)
-            ? [[false, current], current]
-            : [[true, Option.some(deferred)], Option.some(deferred)],
-      );
-      if (!owned) {
-        return yield* Deferred.await(Option.getOrThrow(current));
-      }
-      // The caller that claimed the probe may itself be interrupted while it waits on the
-      // Keychain. Always complete the Deferred and clear the shared reference, so every waiter
-      // wakes and the next call can probe again instead of awaiting a probe nobody runs.
-      return yield* Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
+    isEncryptionAvailable: Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        for (;;) {
+          if (encryptionAvailableCached) return true;
+          // The claim and its cleanup are uninterruptible, so a cancellation can never leave the
+          // shared reference pointing at a probe nobody runs.
+          const deferred = yield* Deferred.make<
+            Option.Option<boolean>,
+            ElectronSafeStorageAvailabilityError
+          >();
+          // Only the first caller claims the probe; the rest await its outcome instead of running a
+          // second Keychain round trip when the first answers `false` or rejects.
+          const [owned, current] = yield* Ref.modify(
+            probeInFlight,
+            (
+              current,
+            ): readonly [
+              readonly [boolean, Option.Option<AvailabilityProbe>],
+              Option.Option<AvailabilityProbe>,
+            ] =>
+              Option.isSome(current)
+                ? [[false, current], current]
+                : [[true, Option.some(deferred)], Option.some(deferred)],
+          );
+          if (!owned) {
+            // A waiter's own cancellation cancels only that waiter.
+            const outcome = yield* restore(Deferred.await(Option.getOrThrow(current)));
+            if (Option.isSome(outcome)) return outcome.value;
+            // The owner was cancelled; claim the probe instead of inheriting its interruption.
+            continue;
+          }
           const exit = yield* Effect.exit(
             restore(
               probeEncryptionAvailability.pipe(
@@ -132,11 +142,20 @@ export const make = Effect.gen(function* () {
             ),
           );
           yield* Ref.set(probeInFlight, Option.none());
-          yield* Deferred.done(deferred, exit);
+          if (Exit.isSuccess(exit)) {
+            yield* Deferred.succeed(deferred, Option.some(exit.value));
+            return exit.value;
+          }
+          if (Cause.hasInterruptsOnly(exit.cause)) {
+            // Tell waiters to retry rather than interrupting callers nobody cancelled.
+            yield* Deferred.succeed(deferred, Option.none());
+            return yield* exit;
+          }
+          yield* Deferred.failCause(deferred, exit.cause);
           return yield* exit;
-        }),
-      );
-    }),
+        }
+      }),
+    ),
     encryptString: Effect.fn("ElectronSafeStorage.encryptString")(function (value) {
       if (!useAsync)
         return Effect.try({

@@ -91,6 +91,32 @@ it.effect("lets a later read probe again after the first caller is cancelled", (
   }),
 );
 
+it.effect("retries a waiting caller when the owner of the probe is cancelled", () =>
+  Effect.gen(function* () {
+    const pending = Promise.withResolvers<boolean>();
+    safeStorage.isAsyncEncryptionAvailable
+      .mockReset()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(true);
+    const storage = yield* ElectronSafeStorage.make.pipe(
+      Effect.provideService(HostProcess.Platform, "darwin"),
+    );
+    const owner = yield* storage.isEncryptionAvailable.pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    assert.equal(safeStorage.isAsyncEncryptionAvailable.mock.calls.length, 1);
+    // A second store joins the in-flight probe instead of starting its own.
+    const waiter = yield* storage.isEncryptionAvailable.pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    assert.equal(safeStorage.isAsyncEncryptionAvailable.mock.calls.length, 1);
+    yield* Fiber.interrupt(owner);
+    // This caller was never cancelled, so it re-probes instead of inheriting the interruption.
+    assert.isTrue(yield* Fiber.join(waiter));
+    assert.equal(safeStorage.isAsyncEncryptionAvailable.mock.calls.length, 2);
+  }),
+);
+
 it.effect.each(["false", "error"] as const)("does not cache an unavailable probe (%s)", (kind) =>
   Effect.gen(function* () {
     safeStorage.isAsyncEncryptionAvailable.mockReset();
