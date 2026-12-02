@@ -6,8 +6,9 @@ import { expect, it, vi } from "vite-plus/test";
 
 import type { SettingsTarget } from "./settings-environment-filter";
 
-const { mutate, confirm, Children } = vi.hoisted(() => ({
+const { mutate, confirm, access, Children } = vi.hoisted(() => ({
   mutate: vi.fn(),
+  access: { update: true, discover: true },
   confirm: vi.fn(),
   Children: ({ children }: { children?: ReactNode }) => children,
 }));
@@ -47,7 +48,9 @@ vi.mock("react-native", () => ({
     />
   ),
 }));
-vi.mock("@effect/atom-react", () => ({ useAtomValue: () => true }));
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: (atom: "update" | "discover") => access[atom],
+}));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/Sheet", () => ({
   Sheet: ({
@@ -154,8 +157,8 @@ vi.mock("../../lib/useUiTranslation", () => ({
 }));
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
-    updateSettings: { permissionAtom: () => null },
-    listTextGeneratorModels: { permissionAtom: () => null },
+    updateSettings: { permissionAtom: () => "update" },
+    listTextGeneratorModels: { permissionAtom: () => "discover" },
     validateProviderEndpoint: { permissionAtom: () => null },
   },
 }));
@@ -170,8 +173,16 @@ vi.mock("./components/SettingsSection", () => ({
   ),
 }));
 vi.mock("./components/SettingsAddButton", () => ({
-  SettingsAddButton: ({ onPress }: { onPress: () => void }) => (
-    <button onClick={onPress}>Add generator</button>
+  SettingsAddButton: ({
+    onPress,
+    accessibilityLabel,
+  }: {
+    onPress: () => void;
+    accessibilityLabel: string;
+  }) => (
+    <button aria-label={accessibilityLabel} onClick={onPress}>
+      Add generator
+    </button>
   ),
 }));
 
@@ -183,7 +194,7 @@ it("preserves the stored credential while editing, confirms discard and deletion
     kind: "openaiCompatible" as const,
     label: "Work",
     baseUrl: "https://api.openai.com/v1",
-    apiKey: "[REDACTED]",
+    apiKey: "••••••",
     enabled: true,
   };
   const settings = { ...DEFAULT_SERVER_SETTINGS, textGenerators: { work: config } };
@@ -222,7 +233,7 @@ it("preserves the stored credential while editing, confirms discard and deletion
       press("Save");
     });
     expect(mutate.mock.calls[0]![0].input.patch.textGenerators.work).toMatchObject({
-      apiKey: "[REDACTED]",
+      apiKey: "••••••",
       enabled: false,
     });
     press("Work");
@@ -283,10 +294,273 @@ it("creates only on save and hides editing when management is forbidden", async 
     await act(async () => {
       button("Save").click();
     });
-    expect(mutate.mock.calls[0]![0].input.patch.textGenerators.openai).toMatchObject({
-      baseUrl: "https://api.openai.com/v1",
-      enabled: true,
+    expect(mutate).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("API key is required");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("invalidates discovery, enforces permissions and preserves failed edits", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  access.update = true;
+  access.discover = true;
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    textGenerators: {
+      work: {
+        kind: "openaiCompatible" as const,
+        label: "Work",
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: "••••••",
+        enabled: true,
+      },
+    },
+  };
+  const environment = {
+    environmentId: EnvironmentId.make("local"),
+    serverConfig: { settings },
+  } as unknown as SettingsTarget;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = () =>
+    act(() =>
+      root.render(
+        <TextGeneratorsSettings
+          environment={environment}
+          settings={settings}
+          providers={[]}
+          canManage
+        />,
+      ),
+    );
+  const press = (label: string) =>
+    act(() =>
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent === label || b.getAttribute("aria-label") === label)!
+        .click(),
+    );
+  const change = (label: string, value: string) =>
+    act(() => {
+      const input = container.querySelector(`input[aria-label="${label}"]`)! as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
     });
+  mutate.mockReset();
+  confirm.mockReset();
+  try {
+    render();
+    press("Work");
+    mutate.mockResolvedValueOnce({ _tag: "Success", value: { models: [] } });
+    await act(async () => press("Find models"));
+    expect(container.textContent).toContain("No models found");
+    expect(mutate.mock.calls[0]![0].input).not.toHaveProperty("test");
+    mutate.mockResolvedValueOnce({
+      _tag: "Success",
+      value: { models: [{ id: "old", name: "Old" }] },
+    });
+    await act(async () => press("Find models"));
+    expect(container.textContent).toContain("Old");
+    change("API Key", "new-key");
+    expect(container.textContent).not.toContain("Old");
+    mutate.mockResolvedValueOnce({ _tag: "Failure", cause: "failed" });
+    await act(async () => press("Find models"));
+    expect(container.textContent).toContain("Failed");
+    change("Model ID", "manual");
+    change("Display name", "Draft");
+    mutate.mockResolvedValueOnce({ _tag: "Failure", cause: "failed" });
+    await act(async () => press("Save"));
+    expect(
+      (container.querySelector('input[aria-label="Model ID"]') as HTMLInputElement).value,
+    ).toBe("manual");
+    expect(
+      (container.querySelector('input[aria-label="Display name"]') as HTMLInputElement).value,
+    ).toBe("Draft");
+    expect(mutate.mock.lastCall![0].input.patch.textGenerators.work.apiKey).toBe("new-key");
+    const calls = mutate.mock.calls.length;
+    access.update = false;
+    render();
+    press("Select anthropic");
+    press("Find models");
+    press("Save");
+    expect(mutate).toHaveBeenCalledTimes(calls);
+  } finally {
+    access.update = true;
+    access.discover = true;
+    act(() => root.unmount());
+  }
+});
+
+it("respects managed locks and preserves secret references", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  access.update = true;
+  const reference = { provider: "vault", reference: "path/key" };
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    textGenerators: {
+      work: {
+        kind: "openaiCompatible" as const,
+        label: "Work",
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: reference,
+        enabled: true,
+      },
+    },
+  } as unknown as typeof DEFAULT_SERVER_SETTINGS;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = (lockedSettings: string[]) =>
+    act(() =>
+      root.render(
+        <TextGeneratorsSettings
+          environment={
+            {
+              environmentId: EnvironmentId.make("local"),
+              serverConfig: { settings, managedPolicy: { lockedSettings } },
+            } as unknown as SettingsTarget
+          }
+          settings={settings}
+          providers={[]}
+          canManage
+        />,
+      ),
+    );
+  const button = (label: string) =>
+    [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === label || b.getAttribute("aria-label") === label,
+    )!;
+  mutate.mockReset();
+  confirm.mockReset();
+  mutate.mockResolvedValue({ _tag: "Success", value: {} });
+  try {
+    render(["textGenerators"]);
+    expect(button("Add a text generator")).toBeUndefined();
+    expect(button("Work").disabled).toBe(true);
+    for (const path of ["textGenerators.work", "textGenerators.work.apiKey"]) {
+      render([path]);
+      expect(button("Work").disabled).toBe(true);
+    }
+    render([]);
+    act(() => button("Work").click());
+    act(() => button("Remove").click());
+    expect(mutate).not.toHaveBeenCalled();
+    await act(async () => button("Save").click());
+    expect(mutate.mock.lastCall![0].input.patch.textGenerators.work.apiKey).toEqual(reference);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("ignores discovery that resolves after the editor is replaced", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  access.update = true;
+  access.discover = true;
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    textGenerators: {
+      work: {
+        kind: "openaiCompatible" as const,
+        label: "Work",
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: "••••••",
+        enabled: true,
+      },
+    },
+  };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = (id: string) =>
+    act(() =>
+      root.render(
+        <TextGeneratorsSettings
+          key={id}
+          environment={
+            {
+              environmentId: EnvironmentId.make(id),
+              serverConfig: { settings },
+            } as unknown as SettingsTarget
+          }
+          settings={settings}
+          providers={[]}
+          canManage
+        />,
+      ),
+    );
+  const press = (label: string) =>
+    act(() =>
+      [...container.querySelectorAll("button")].find((b) => b.textContent === label)!.click(),
+    );
+  let resolve!: (value: unknown) => void;
+  mutate.mockReset();
+  mutate.mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done;
+    }),
+  );
+  try {
+    render("one");
+    press("Work");
+    press("Find models");
+    render("two");
+    press("Work");
+    await act(async () =>
+      resolve({ _tag: "Success", value: { models: [{ id: "stale", name: "Stale model" }] } }),
+    );
+    expect(container.textContent).not.toContain("Stale model");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("requires keys for hosted presets while allowing an unauthenticated custom endpoint", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  access.update = true;
+  access.discover = true;
+  const settings = DEFAULT_SERVER_SETTINGS;
+  const environment = {
+    environmentId: EnvironmentId.make("local"),
+    serverConfig: { settings },
+  } as unknown as SettingsTarget;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const press = (label: string) =>
+    act(() =>
+      [...container.querySelectorAll("button")]
+        .find((b) => b.textContent === label || b.getAttribute("aria-label") === label)!
+        .click(),
+    );
+  const change = (label: string, value: string) =>
+    act(() => {
+      const input = container.querySelector(`input[aria-label="${label}"]`)! as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  mutate.mockReset();
+  mutate.mockResolvedValue({ _tag: "Success", value: {} });
+  try {
+    act(() =>
+      root.render(
+        <TextGeneratorsSettings
+          environment={environment}
+          settings={settings}
+          providers={[]}
+          canManage
+        />,
+      ),
+    );
+    press("Add a text generator");
+    for (const preset of ["openai", "openrouter", "anthropic"]) {
+      press(`Select ${preset}`);
+      press("Save");
+      expect(container.textContent).toContain("API key is required");
+      expect(mutate).not.toHaveBeenCalled();
+    }
+    press("Select custom");
+    press("Save");
+    expect(container.textContent).toContain("Invalid configuration");
+    change("API base URL", "https://example.com/v1");
+    await act(async () => press("Save"));
+    expect(mutate.mock.lastCall![0].input.patch.textGenerators.custom.apiKey).toBe("");
   } finally {
     act(() => root.unmount());
   }

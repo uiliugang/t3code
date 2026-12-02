@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import {
+  isManagedSettingPath,
   ProviderInstanceId,
   TextGeneratorConfig,
   type ServerProvider,
@@ -8,7 +9,7 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
@@ -57,14 +58,11 @@ export function TextGeneratorsSettings({
   const permission = useAtomValue(
     serverEnvironment.updateSettings.permissionAtom(environment.environmentId),
   );
-  const locks = environment.serverConfig.managedPolicy?.lockedSettings ?? [];
+  const policy = environment.serverConfig.managedPolicy;
   const locked = (id?: string) =>
-    locks.some(
-      (path) =>
-        path === "textGenerators" ||
-        (id !== undefined &&
-          (path === `textGenerators.${id}` || path.startsWith(`textGenerators.${id}.`))),
-    );
+    id === undefined
+      ? policy?.lockedSettings.includes("textGenerators") === true
+      : isManagedSettingPath(policy, `textGenerators.${id}`);
   const allowed = canManage && permission;
   const [editing, setEditing] = useState<Saved | "new" | null>(null);
   return (
@@ -85,6 +83,8 @@ export function TextGeneratorsSettings({
             key={id}
             icon="bolt.circle"
             label={config.label ?? id}
+            labelNumberOfLines={1}
+            descriptionNumberOfLines={1}
             description={`${config.enabled ? t("On") : t("Off")} · ${config.model ?? config.baseUrl}`}
             disabled={!allowed || locked(id)}
             onPress={() => setEditing({ id, config })}
@@ -145,6 +145,21 @@ function Editor({
   const busy = useRef(false);
   const [error, setError] = useState("");
   const [models, setModels] = useState<readonly { id: string; name: string }[]>([]);
+  const [searched, setSearched] = useState(false);
+  const discoveryVersion = useRef(0);
+  const currentAccess = useRef({ allowed, canDiscover: false });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidate in-flight discovery when the editor unmounts.
+  useEffect(
+    () => () => {
+      discoveryVersion.current++;
+    },
+    [],
+  );
+  const invalidateModels = () => {
+    discoveryVersion.current++;
+    setModels([]);
+    setSearched(false);
+  };
   const update = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const discover = useAtomCommand(serverEnvironment.listTextGeneratorModels, {
     reportFailure: false,
@@ -152,6 +167,10 @@ function Editor({
   const canDiscover = useAtomValue(
     serverEnvironment.listTextGeneratorModels.permissionAtom(environment.environmentId),
   );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep in-flight commands synchronized with current permissions.
+  useEffect(() => {
+    currentAccess.current = { allowed, canDiscover };
+  }, [allowed, canDiscover]);
   const taken = new Set([
     ...Object.keys(settings.textGenerators),
     ...Object.keys(settings.providerInstances),
@@ -171,6 +190,8 @@ function Editor({
     enabled,
   };
   const decoded = decode(candidate);
+  const missingKey = editing === "new" && preset.id !== "custom" && !key.trim();
+  const invalid = Option.isNone(decoded) || missingKey;
   const dirty =
     editing === "new"
       ? label !== "" ||
@@ -197,17 +218,36 @@ function Editor({
     });
   };
   const run = async (operation: "save" | "remove" | "discover") => {
-    if (busy.current || !allowed || (operation !== "remove" && Option.isNone(decoded))) return;
+    if (
+      busy.current ||
+      !currentAccess.current.allowed ||
+      (operation === "discover" && !currentAccess.current.canDiscover)
+    )
+      return;
+    if (operation !== "remove" && invalid) {
+      setError(missingKey ? t("API key is required") : t("Invalid configuration"));
+      return;
+    }
     busy.current = true;
     setPending(true);
     setError("");
     if (operation === "discover" && Option.isSome(decoded)) {
+      invalidateModels();
+      const version = discoveryVersion.current;
       const result = await discover({
         environmentId: environment.environmentId,
         input: { id, config: decoded.value, refresh: true },
       });
-      if (result._tag === "Success") setModels(result.value.models);
-      else setError(formatEnvironmentQueryError(result.cause));
+      if (
+        version === discoveryVersion.current &&
+        currentAccess.current.allowed &&
+        currentAccess.current.canDiscover
+      ) {
+        if (result._tag === "Success") {
+          setModels(result.value.models);
+          setSearched(true);
+        } else setError(formatEnvironmentQueryError(result.cause));
+      }
     } else if (operation !== "discover") {
       const result = await update({
         environmentId: environment.environmentId,
@@ -269,34 +309,56 @@ function Editor({
                 setPreset(p);
                 setKind(p.kind);
                 setUrl(p.url);
-                setModels([]);
+                invalidateModels();
               }
             }}
           >
             <ControlPill label={t(preset.label)} variant="pill" disabled={pending || !allowed} />
           </Menu>
+          {/* oxlint-disable-next-line react/refs -- the ref is accessed only by the input event handler. */}
           {field("API base URL", url, (value) => {
             setUrl(value);
-            setModels([]);
+            invalidateModels();
           })}
-          {field("API Key", key, setKey, true)}
+          {field(
+            "API Key",
+            key,
+            // oxlint-disable-next-line react/refs -- the ref is accessed only by the input event handler.
+            (value) => {
+              setKey(value);
+              invalidateModels();
+            },
+            true,
+          )}
           {field("Model ID", model, setModel)}
           <View className="flex-row flex-wrap gap-2">
             <ControlPill
               label={t("Find models")}
               variant="pill"
-              disabled={pending || !allowed || !canDiscover || Option.isNone(decoded)}
+              disabled={pending || !allowed || !canDiscover}
               onPress={() => void run("discover")}
             />
             {models.length ? (
               <Menu
                 actions={models.map((m) => ({ id: m.id, title: m.name }))}
-                onPressAction={({ nativeEvent }) => setModel(nativeEvent.event)}
+                onPressAction={({ nativeEvent }) => {
+                  if (
+                    !busy.current &&
+                    currentAccess.current.allowed &&
+                    currentAccess.current.canDiscover
+                  )
+                    setModel(nativeEvent.event);
+                }}
               >
-                <ControlPill label={t("Choose model")} variant="pill" disabled={pending} />
+                <ControlPill
+                  label={t("Choose model")}
+                  variant="pill"
+                  disabled={pending || !allowed || !canDiscover}
+                />
               </Menu>
             ) : null}
           </View>
+          {searched && models.length === 0 ? <Text>{t("No models found")}</Text> : null}
           <ListToggleRow
             label={t("Enabled")}
             value={enabled}
@@ -312,7 +374,7 @@ function Editor({
             <ControlPill
               label={t("Save")}
               variant="primary"
-              disabled={pending || !allowed || Option.isNone(decoded)}
+              disabled={pending || !allowed}
               onPress={() => void run("save")}
             />
             <ControlPill label={t("Cancel")} disabled={pending} onPress={() => requestClose()} />
@@ -324,7 +386,7 @@ function Editor({
                   Dialog.confirm({
                     title: t("Remove {name}?", { name: label || id }),
                     message: t(
-                      "Virtual models that reference this generator keep their references and may no longer work. Text tasks fall back to the text generation model.",
+                      "Existing references will remain. Please select an available generator or model again.",
                     ),
                     cancelText: t("Cancel"),
                     confirmText: t("Remove"),

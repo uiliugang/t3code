@@ -3539,6 +3539,10 @@ const zhCN: Readonly<Record<string, string>> = {
   "Dismiss question without answering": "跳过此问题",
   "Choose models": "选择模型",
   "Choose model": "选择模型",
+  "API key is required": "请输入 API 密钥",
+  "Invalid configuration": "配置无效，请检查输入",
+  "Existing references will remain. Please select an available generator or model again.":
+    "已有引用将保留，请重新选择可用生成器或模型。",
   "No models found": "未找到模型",
   "Search models": "搜索模型",
   "Read and write access to the repositories you want to use": "要使用的仓库的读写权限",
