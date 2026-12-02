@@ -59,7 +59,18 @@ vi.mock("uniwind", () => ({
 }));
 
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: (props: { readonly children?: ReactNode }) => <span>{props.children}</span>,
+  AppText: (props: {
+    readonly children?: ReactNode;
+    readonly className?: string;
+    readonly accessibilityElementsHidden?: boolean;
+  }) => (
+    <span
+      className={props.className}
+      data-accessibility-hidden={props.accessibilityElementsHidden === true ? "true" : undefined}
+    >
+      {props.children}
+    </span>
+  ),
 }));
 
 vi.mock("../../lib/useUiTranslation", () => ({
@@ -142,18 +153,23 @@ describe("ProviderHeaderUsageBadge", () => {
   });
 
   it.each([
-    [0, "bg-danger"],
-    [10, "bg-danger"],
-    [11, "bg-warning"],
-    [30, "bg-warning"],
-    [31, "bg-grouped-card"],
-    [68, "bg-grouped-card"],
-    [100, "bg-grouped-card"],
-  ])("colours %i%% remaining with %s", (remaining, expectedClass) => {
-    const { container, unmount } = render(<ProviderHeaderUsageBadge usage={{ remaining }} />);
+    [0, "bg-danger", "text-danger-foreground"],
+    [10, "bg-danger", "text-danger-foreground"],
+    [11, "bg-warning", "text-warning-foreground"],
+    [30, "bg-warning", "text-warning-foreground"],
+    [31, "bg-grouped-card", "text-foreground-muted"],
+    [68, "bg-grouped-card", "text-foreground-muted"],
+    [100, "bg-grouped-card", "text-foreground-muted"],
+  ])("colours %i%% remaining with %s", (remaining, expectedClass, expectedQuotaClass) => {
+    const { container, unmount } = render(
+      <ProviderHeaderUsageBadge usage={{ remaining, quotaWindow }} />,
+    );
     try {
       expect(badgeContainer(container).className).toContain(expectedClass);
-      expect(container.textContent).toBe(`${remaining}% left`);
+      const spans = [...container.querySelectorAll("span")];
+      expect(spans[0]?.className).toContain(expectedQuotaClass);
+      expect(spans[1]?.getAttribute("data-accessibility-hidden")).toBe("true");
+      expect(container.textContent).toBe(`Daily·${remaining}% left`);
     } finally {
       unmount();
     }

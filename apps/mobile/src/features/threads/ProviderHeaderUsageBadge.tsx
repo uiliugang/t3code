@@ -19,16 +19,19 @@ const TONE_CLASSES = {
     container: "bg-danger",
     ring: "text-danger-foreground",
     text: "text-danger-foreground",
+    mutedText: "text-danger-foreground opacity-80",
   },
   warning: {
     container: "bg-warning",
     ring: "text-warning-foreground",
     text: "text-warning-foreground",
+    mutedText: "text-warning-foreground opacity-80",
   },
   calm: {
     container: "bg-grouped-card",
     ring: "text-primary",
     text: "text-foreground",
+    mutedText: "text-foreground-muted",
   },
 } as const;
 
@@ -119,10 +122,16 @@ export function ProviderHeaderUsageBadge(props: {
       </Svg>
       {quotaLabel === null ? null : (
         <>
-          <Text numberOfLines={1} className="max-w-20 shrink text-2xs text-foreground-muted">
+          <Text numberOfLines={1} className={cn("max-w-20 shrink text-2xs", tone.mutedText)}>
             {quotaLabel}
           </Text>
-          <Text className="text-2xs text-foreground-muted">·</Text>
+          <Text
+            accessibilityElementsHidden
+            importantForAccessibility="no"
+            className={cn("text-2xs", tone.mutedText)}
+          >
+            ·
+          </Text>
         </>
       )}
       <Text className={cn("shrink-0 text-2xs font-t3-medium tabular-nums", tone.text)}>
