@@ -31,13 +31,22 @@ function iosIcon(icon: AppSymbolName) {
 }
 
 type MailMenu = NonNullable<HeaderBarButtonMailSearchToolbarItem["filterMenu"]>;
-function mailMenuItems(items: ReadonlyArray<AppBarMenuItem>): MailMenu["items"] {
+function mailMenuItems(
+  items: ReadonlyArray<AppBarMenuItem>,
+  compactSection = false,
+): MailMenu["items"] {
   return items.map((item) =>
     "items" in item
-      ? { type: "submenu", title: item.title ?? "", items: mailMenuItems(item.items) }
+      ? {
+          type: "submenu",
+          title: item.title ?? "",
+          displayInline: item.compactSection ? item.inline : undefined,
+          items: mailMenuItems(item.items, item.compactSection),
+        }
       : {
           type: "action",
           title: item.title,
+          subtitle: compactSection ? item.subtitle : undefined,
           state: item.selected ? "on" : "off",
           disabled: item.disabled,
           onPress: item.onPress,

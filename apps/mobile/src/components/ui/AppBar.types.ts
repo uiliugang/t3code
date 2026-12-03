@@ -39,6 +39,8 @@ export type AppBarMenuItem =
       readonly title?: string;
       readonly icon?: string;
       readonly inline?: boolean;
+      /** Displays a heading above direct actions in the current menu. */
+      readonly compactSection?: boolean;
       readonly items: ReadonlyArray<AppBarMenuItem>;
     };
 

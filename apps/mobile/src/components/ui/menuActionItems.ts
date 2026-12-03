@@ -1,6 +1,11 @@
 import type { MenuAction } from "@react-native-menu/menu";
 import type { AppBarMenuItem } from "./AppBar.types";
 
+export type PopupMenuAction = MenuAction & {
+  readonly compactSection?: boolean;
+  readonly subactions?: PopupMenuAction[];
+};
+
 /** Adapts a `MenuAction` tree and its selection handler to `AppBar` menu items. */
 export function appBarMenuItemsFromActions(
   actions: ReadonlyArray<MenuAction>,
@@ -29,8 +34,10 @@ export function appBarMenuItemsFromActions(
 }
 
 /** Adapts `AppBar` menu items to a `Menu`'s actions; `findAppBarMenuItem` resolves a selection. */
-export function menuActionsFromAppBarItems(items: ReadonlyArray<AppBarMenuItem>): MenuAction[] {
-  return items.flatMap((item): MenuAction[] =>
+export function menuActionsFromAppBarItems(
+  items: ReadonlyArray<AppBarMenuItem>,
+): PopupMenuAction[] {
+  return items.flatMap((item): PopupMenuAction[] =>
     "items" in item
       ? item.inline && !item.title
         ? menuActionsFromAppBarItems(item.items)
@@ -40,6 +47,7 @@ export function menuActionsFromAppBarItems(items: ReadonlyArray<AppBarMenuItem>)
               title: item.title ?? "",
               image: item.icon,
               displayInline: item.inline,
+              ...(item.compactSection ? { compactSection: true } : {}),
               subactions: menuActionsFromAppBarItems(item.items),
             },
           ]

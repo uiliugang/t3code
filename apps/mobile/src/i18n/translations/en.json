@@ -4262,6 +4262,8 @@
   "b701d8862eab52d6": "Connect",
   "19c2d5e81ff8f89a": "{tracker} {scope} for {project}",
   "68e061510b765772": "Not bound",
+  "71dc8ae2235b2f0f": "Settings scope",
+  "90585f4150afc7b3": "Archived",
   "9c7df6d5e2fd6c5c": "Manage {provider}",
   "a8b3689b7848d529": "The settings could not be saved.",
   "dd6fa89752876767": "Not available on this server: {hint}",
