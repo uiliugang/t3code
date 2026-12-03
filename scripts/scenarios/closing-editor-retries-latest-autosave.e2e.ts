@@ -14,8 +14,7 @@ test(
   "Closing an editor retries the newest draft if its first write fails",
   WEB,
   async ({ t3, app, browser, screen }) => {
-    const project = await t3.project("demo", { "notes.txt": "Original notes" });
-    const thread = await t3.thread({ project, title: "Edit notes", messages: ["Start"] });
+    await t3.project("demo", { "notes.txt": "Original notes" });
 
     await browser.addInitScript(() => {
       const send = WebSocket.prototype.send;
@@ -82,8 +81,12 @@ test(
       };
     });
 
-    await t3.open(thread);
-    await screen.getByText("fixture turn complete", { exact: false }).waitFor();
+    await t3.open();
+    await browser
+      .locator("main")
+      .getByRole("button", /^(?:New thread in demo|在 demo 中新建会话)$/)
+      .tap();
+    await screen.getByTestId("composer-editor").waitFor();
     await browser.keyboard.press("ControlOrMeta+p");
     const picker = screen.getByTestId("project-file-picker");
     await picker.getByRole("option", "notes.txt", { exact: false }).tap();
