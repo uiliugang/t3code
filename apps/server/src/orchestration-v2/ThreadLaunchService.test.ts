@@ -1963,10 +1963,39 @@ it.effect.each([
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("rejects an existing worktree on a different branch before starting the run", () => {
+  const harness = makeHarness({
+    git: { currentBranch: () => Effect.succeed("separate-work") },
+  });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const launched = yield* launches.launch(
+      launchInput({
+        command: "command:launch:switched-worktree",
+        thread: "thread:launch:switched-worktree",
+        message: "Review the pull request",
+        workspace: {
+          type: "existing_worktree",
+          worktreePath: "/wt/task",
+          branch: "feature/pr",
+        },
+      }),
+    );
+    const projection = yield* preparationSettled(launched.threadId);
+    assert.equal(projection.runs[0]?.status, "failed");
+    assert.include(
+      projection.turnItems.find((item) => item.type === "error")?.failure.message ?? "",
+      "The selected checkout branch changed",
+    );
+    assert.equal(harness.runSetup.mock.calls.length, 0);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("rebuilds a cleaned managed worktree from its branch during preparation", () => {
   const harness = makeHarness({
     git: {
       listLocalBranchNames: () => Effect.succeed(["feature"]),
+      currentBranch: () => Effect.succeed("feature"),
     },
   });
   return Effect.gen(function* () {

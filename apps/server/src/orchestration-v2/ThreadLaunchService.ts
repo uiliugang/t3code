@@ -1389,6 +1389,18 @@ const make = Effect.gen(function* () {
 
       // Do not rewrite reused worktrees; that could undo the original branch rename.
       if (reused === undefined) {
+        if (input.workspaceStrategy.type === "existing_worktree" && requestedBranch !== undefined) {
+          const checkedOutBranch = yield* git
+            .currentBranch(input.workspaceStrategy.worktreePath)
+            .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+          if (checkedOutBranch !== requestedBranch) {
+            return yield* mapError(
+              input,
+              "provision-worktree",
+              threadId,
+            )("The selected checkout branch changed. Prepare the checkout again.");
+          }
+        }
         // An existing worktree launched without a branch records its checkout's. Kept out of
         // `branch` so a checkout on a temporary branch is not renamed below.
         const recordedBranch =

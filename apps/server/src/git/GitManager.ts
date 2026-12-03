@@ -4990,23 +4990,19 @@ export const make = Effect.gen(function* () {
             ),
           ),
       ),
-      Effect.tap(({ branch, worktreePath }) =>
-        worktreePath === null
-          ? Effect.void
-          : gitCore.readCurrentBranch(worktreePath).pipe(
-              Effect.filterOrFail(
-                (checkedOutBranch) => checkedOutBranch === branch,
-                () =>
-                  new GitManagerError({
-                    operation: "preparePullRequestThread",
-                    cwd: worktreePath,
-                    detail:
-                      "The pull request worktree changed branches during checkout. Try again.",
-                  }),
-              ),
-            ),
-      ),
       Effect.ensuring(invalidateStatus(input.cwd)),
+      Effect.tap(({ branch, worktreePath }) =>
+        Effect.gen(function* () {
+          if (worktreePath === null) return;
+          if ((yield* gitCore.readCurrentBranch(worktreePath)) !== branch) {
+            return yield* new GitManagerError({
+              operation: "preparePullRequestThread",
+              cwd: worktreePath,
+              detail: "The pull request worktree changed branches during checkout. Try again.",
+            });
+          }
+        }),
+      ),
     );
   }, asUserAction);
 

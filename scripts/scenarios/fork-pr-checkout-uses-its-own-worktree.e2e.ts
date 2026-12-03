@@ -80,15 +80,17 @@ test(
 
     await t3.open("/");
     await browser
-      .locator('[data-slot="combobox-trigger"][aria-label^="Branch:"]:visible')
+      .locator(
+        '[data-slot="combobox-trigger"]:is([aria-label^="Branch:"], [aria-label^="分支："]):visible',
+      )
       .first()
       .click();
-    await screen.getByPlaceholder("Search refs...").fill("#42");
-    const checkout = /Checkout (?:merge|pull|change) request/i;
+    await screen.getByPlaceholder(/Search refs|搜索引用/i).fill("#42");
+    const checkout = /Checkout (?:merge|pull|change) request|检出\s*(?:MR|PR|合并请求)/i;
     await screen.getByRole("option", checkout).tap();
     const dialog = screen.getByRole("dialog", checkout);
     await dialog.getByText("The contributor's change", { exact: true }).waitFor();
-    await dialog.getByRole("button", "Worktree", { exact: true }).tap();
+    await dialog.getByRole("button", /^(?:Worktree|工作树)$/).tap();
     await dialog.waitFor({ state: "hidden" });
 
     const worktrees = (await git("worktree", "list", "--porcelain")).stdout;
