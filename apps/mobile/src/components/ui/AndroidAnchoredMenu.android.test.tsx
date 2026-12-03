@@ -1,10 +1,15 @@
 import { act, createContext, useEffectEvent, useImperativeHandle, useLayoutEffect } from "react";
 import type { ReactNode, Ref } from "react";
 import type { MenuAction } from "@react-native-menu/menu";
+import type { AccessibilityActionEvent, PressableProps } from "react-native";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import type { MenuPopupProps } from "./MenuPopup";
 
+vi.mock("expo-haptics", () => ({
+  impactAsync: vi.fn(),
+  ImpactFeedbackStyle: { Medium: "medium" },
+}));
 vi.mock("react-native", () => ({
   View: (props: {
     readonly children?: ReactNode;
@@ -38,17 +43,27 @@ vi.mock("react-native", () => ({
     readonly children?: ReactNode;
     readonly accessibilityRole?: string;
     readonly accessibilityLabel?: string;
+    readonly accessibilityActions?: PressableProps["accessibilityActions"];
+    readonly onAccessibilityAction?: PressableProps["onAccessibilityAction"];
     readonly accessibilityState?: { readonly selected?: boolean; readonly disabled?: boolean };
     readonly hitSlop?: number;
+    readonly onLongPress?: () => void;
     readonly onPress?: () => void;
   }) => (
     <button
       type="button"
       data-role={props.accessibilityRole}
       data-label={props.accessibilityLabel}
+      data-actions={JSON.stringify(props.accessibilityActions)}
       data-selected={props.accessibilityState?.selected ? "true" : undefined}
       data-hitslop={props.hitSlop !== undefined ? String(props.hitSlop) : undefined}
       onClick={props.onPress}
+      onContextMenu={props.onLongPress}
+      onKeyDown={(event) =>
+        props.onAccessibilityAction?.({
+          nativeEvent: { actionName: event.key },
+        } as AccessibilityActionEvent)
+      }
     >
       {props.children}
     </button>
@@ -91,6 +106,7 @@ vi.mock("./MenuPopup", () => ({
 
 import { Pressable, View } from "react-native";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
+import { Menu } from "./Menu.android";
 import { OverlayPortal, OverlayPortalHost, OverlayPortalScope } from "./OverlayPortal";
 
 const roots: Root[] = [];
@@ -242,3 +258,75 @@ it("shows current permissions in an open submenu and returns to the remaining ch
   expect(button("Git").disabled).toBe(false);
   expect(container.textContent).not.toContain("New terminal");
 });
+
+it.each([false, true])(
+  "opens the long-press menu from accessibility with existing actions: %s",
+  (existingActions) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    roots.push(root);
+
+    const onPress = vi.fn();
+    const onAccessibilityAction = vi.fn();
+    const onPressAction = vi.fn();
+    const rowAction = { name: "openPullRequests", label: "Pull requests" };
+    act(() =>
+      root.render(
+        <>
+          <Menu
+            actions={[{ id: "rename", title: "Rename" }]}
+            longPressAccessibilityLabel="More actions"
+            onPressAction={onPressAction}
+            shouldOpenOnLongPress
+          >
+            <Pressable
+              onPress={onPress}
+              {...(existingActions
+                ? { accessibilityActions: [rowAction], onAccessibilityAction }
+                : {})}
+            >
+              Thread
+            </Pressable>
+          </Menu>
+          <OverlayPortalHost />
+        </>,
+      ),
+    );
+
+    const trigger = container.querySelector("button")!;
+    expect(JSON.parse(trigger.dataset.actions ?? "[]")).toEqual([
+      ...(existingActions ? [rowAction] : []),
+      { name: "openMenu", label: "More actions" },
+    ]);
+    const selectAccessibilityAction = (name: string) =>
+      act(() => trigger.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true })));
+
+    act(() => trigger.click());
+    expect(onPress).toHaveBeenCalledOnce();
+    expect(container.textContent).not.toContain("Rename");
+
+    if (existingActions) {
+      selectAccessibilityAction(rowAction.name);
+      expect(onAccessibilityAction).toHaveBeenCalledWith({
+        nativeEvent: { actionName: rowAction.name },
+      });
+      expect(container.textContent).not.toContain("Rename");
+    }
+
+    selectAccessibilityAction("openMenu");
+    expect(onPress).toHaveBeenCalledOnce();
+    expect(onAccessibilityAction).toHaveBeenCalledTimes(existingActions ? 1 : 0);
+    const rename = [...container.querySelectorAll("button")].find(
+      (node) => node.textContent === "Rename",
+    );
+    expect(rename).toBeDefined();
+    act(() => rename!.click());
+    expect(onPressAction).toHaveBeenCalledWith({ nativeEvent: { event: "rename" } });
+    expect(container.textContent).not.toContain("Rename");
+
+    act(() => trigger.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
+    expect(container.textContent).toContain("Rename");
+    expect(onPress).toHaveBeenCalledOnce();
+  },
+);

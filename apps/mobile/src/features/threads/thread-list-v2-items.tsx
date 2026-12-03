@@ -1832,6 +1832,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 ? menuActions.filter((action) => TRIAGE_MENU_ACTION_IDS.has(action.id ?? ""))
                 : menuActions
             }
+            longPressAccessibilityLabel={gt("More actions")}
             onPressAction={handleMenuAction}
             shouldOpenOnLongPress
           >
