@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
@@ -203,10 +204,13 @@ class T3WorkspaceNavigationView(
               ) {
                 tabs.forEach { tab ->
                   NavigationBarItem(
+                    modifier = Modifier.semantics { contentDescription = expandedTabTitle(tab) },
                     selected = selectedTab == tab,
                     onClick = { onTabSelected(mapOf("tab" to tab)) },
                     icon = { Icon(tabIconPainter(tab), contentDescription = null) },
-                    label = { Text(tabTitle(tab), fontSize = (12 * textScale).sp) },
+                    label = {
+                      Text(tabTitle(tab), fontSize = (12 * textScale).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
                     colors = NavigationBarItemDefaults.colors(
                       selectedIconColor = Color(selectedColor),
                       selectedTextColor = Color(selectedColor),

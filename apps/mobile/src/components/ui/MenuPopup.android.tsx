@@ -7,8 +7,15 @@ import {
   RNHostView,
   Text,
 } from "@expo/ui/jetpack-compose";
-import { defaultMinSize, padding, size, width } from "@expo/ui/jetpack-compose/modifiers";
+import {
+  defaultMinSize,
+  padding,
+  semantics,
+  size,
+  width,
+} from "@expo/ui/jetpack-compose/modifiers";
 import type { MenuAction } from "@react-native-menu/menu";
+import { useGT } from "gt-react-native";
 import { Pressable } from "react-native";
 import { resolveScaledTextRole } from "../../lib/appearancePreferences";
 
@@ -58,6 +65,7 @@ function MenuIcon(props: {
 export function MenuPopupItems(
   props: Pick<MenuPopupProps, "menuWidth" | "actions" | "title" | "parent" | "onPress" | "onBack">,
 ) {
+  const gt = useGT();
   const { appearance, fontFamilies, themeVariables: colors } = useAppearancePreferences();
   const { scale, menuItemHeight } = useAndroidControlSizing();
   const body = {
@@ -105,7 +113,18 @@ export function MenuPopupItems(
         <DropdownMenuItem
           key={action.id ?? `${index}-${action.title}`}
           enabled={!action.attributes?.disabled}
-          modifiers={itemModifiers}
+          modifiers={
+            action.state === "on"
+              ? [
+                  ...itemModifiers,
+                  semantics({
+                    contentDescription: gt("{label}, selected", {
+                      label: [action.title, action.subtitle].filter(Boolean).join(", "),
+                    }),
+                  }),
+                ]
+              : itemModifiers
+          }
           onClick={() => props.onPress(action)}
         >
           {action.image && isAppSymbolName(action.image) ? (

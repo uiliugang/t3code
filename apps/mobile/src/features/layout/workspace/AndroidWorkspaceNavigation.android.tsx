@@ -67,6 +67,9 @@ interface NativeNavigationProps extends ViewProps {
 
 const TAB_TITLES = {
   ...NAVIGATION_TAB_LABELS,
+  requirements: msg("Board", {
+    $context: "compact Android navigation tab for the requirements board",
+  }),
   threads: msg("Chats", { $context: "navigation tab, list of chat threads" }),
   settings: msg("Settings"),
 };
@@ -145,7 +148,10 @@ export function AndroidWorkspaceNavigation(props: {
           expandRail: t("Expand navigation rail"),
         }}
         tabTitles={Object.fromEntries(tabs.map((tab) => [tab, m(TAB_TITLES[tab])]))}
-        expandedTabTitles={{ pullRequests: gt("Pull requests") }}
+        expandedTabTitles={{
+          requirements: m(NAVIGATION_TAB_LABELS.requirements),
+          pullRequests: gt("Pull requests"),
+        }}
         newThreadTitle={gt("New thread")}
         selectedTab={selectedTab}
         dark={themeAppearance === "dark"}
