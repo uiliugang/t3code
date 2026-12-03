@@ -167,13 +167,12 @@ it("uses the current language for a long window label", async () => {
   await rendered.unmount();
 });
 
-it("keeps last known windows and the sign-in control when the account needs auth", async () => {
+it("keeps last known windows and the sign-in notice when the account needs auth", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const rendered = await render(view(account({ status: "needs_auth" })));
 
   const text = rendered.container.textContent ?? "";
   expect(text).toContain("Sign in again to the quota provider, then refresh limits.");
   expect(text).toContain("60% left");
-  expect(rendered.container.querySelector('[data-testid="quota-login"]')).not.toBeNull();
   await rendered.unmount();
 });

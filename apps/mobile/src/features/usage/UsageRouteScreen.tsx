@@ -247,7 +247,7 @@ function UsageScreen(props: {
               {
                 icon: "arrow.clockwise",
                 accessibilityLabel: showingLimits ? gt("Refresh limits") : gt("Refresh usage"),
-                disabled: showingLimits ? limits.refreshing : refreshingUsage,
+                disabled: showingLimits ? limits.refreshing || !limits.canRefresh : refreshingUsage,
                 onPress: showingLimits ? () => void limits.refresh() : refreshWindow,
               },
             ]
