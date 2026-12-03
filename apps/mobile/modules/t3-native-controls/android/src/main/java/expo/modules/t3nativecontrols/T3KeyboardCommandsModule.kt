@@ -3,6 +3,7 @@ package expo.modules.t3nativecontrols
 import android.content.Context
 import android.os.Build
 import android.view.KeyEvent
+import android.view.View
 import android.view.ViewTreeObserver
 import android.view.inputmethod.BaseInputConnection
 import android.widget.TextView
@@ -75,7 +76,7 @@ class T3KeyboardCommandsView(
     if (event.action != KeyEvent.ACTION_DOWN || event.flags and KeyEvent.FLAG_SOFT_KEYBOARD != 0) {
       return super.dispatchKeyEvent(event)
     }
-    val command = keyboardCommandFor(event.keyCode, event.modifiers, enabledCommands)
+    val command = keyboardCommandFor(event.keyCode, event.modifiers, enabledCommands, findFocus())
       ?: return super.dispatchKeyEvent(event)
     val inPalette = "paletteDismiss" in enabledCommands
     if ((inPalette || command == "commandPalette") && hasComposingText()) {
@@ -98,8 +99,19 @@ class T3KeyboardCommandsView(
 private const val CTRL_SHIFT = KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON
 private const val COMMAND_MODIFIERS = CTRL_SHIFT or KeyEvent.META_ALT_ON or KeyEvent.META_META_ON or
   KeyEvent.META_SYM_ON or KeyEvent.META_FUNCTION_ON
+private val PALETTE_NAVIGATION_COMMANDS = mapOf(
+  KeyEvent.KEYCODE_DPAD_UP to "palettePrevious",
+  KeyEvent.KEYCODE_DPAD_DOWN to "paletteNext",
+  KeyEvent.KEYCODE_ENTER to "paletteConfirm",
+  KeyEvent.KEYCODE_NUMPAD_ENTER to "paletteConfirm"
+)
 
-internal fun keyboardCommandFor(keyCode: Int, modifiers: Int, enabledCommands: Set<String>): String? {
+internal fun keyboardCommandFor(
+  keyCode: Int,
+  modifiers: Int,
+  enabledCommands: Set<String>,
+  focusedView: View? = null
+): String? {
   val command = when (modifiers and COMMAND_MODIFIERS) {
     KeyEvent.META_CTRL_ON -> if (keyCode == KeyEvent.KEYCODE_K) "commandPalette" else null
     CTRL_SHIFT -> when (keyCode) {
@@ -107,11 +119,10 @@ internal fun keyboardCommandFor(keyCode: Int, modifiers: Int, enabledCommands: S
       KeyEvent.KEYCODE_H -> "cycleHost"
       else -> null
     }
-    0 -> when (keyCode) {
-      KeyEvent.KEYCODE_DPAD_UP -> "palettePrevious"
-      KeyEvent.KEYCODE_DPAD_DOWN -> "paletteNext"
-      KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "paletteConfirm"
-      else -> null
+    0 -> {
+      // Keep focus traversal and activation together when Android is focused on an action.
+      if (focusedView?.isClickable == true && !focusedView.onCheckIsTextEditor()) return null
+      PALETTE_NAVIGATION_COMMANDS[keyCode]
     }
     else -> null
   }

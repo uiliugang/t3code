@@ -125,6 +125,7 @@ function PaletteRow(props: {
   readonly selected: boolean;
   readonly searchMatch?: EnvironmentThreadSearchMatch;
   readonly searchQuery: string;
+  readonly onFocus?: () => void;
   readonly onSelect: () => void;
 }) {
   const foregroundClassName = props.selected
@@ -139,6 +140,7 @@ function PaletteRow(props: {
       accessibilityRole="button"
       interactionOpacity={props.selected ? 0 : 1}
       accessibilityState={{ selected: props.selected }}
+      onFocus={props.onFocus}
       onPress={props.onSelect}
       className={
         props.selected
@@ -820,6 +822,7 @@ export function CommandPalette(props: {
                       selected={item.key === selectedKey}
                       searchMatch={item.fromMessages ? contentMatchByKey.get(item.key) : undefined}
                       searchQuery={search.query}
+                      onFocus={Platform.OS === "android" ? () => setSelection(item.key) : undefined}
                       onSelect={() => close(() => runResult(item))}
                     />
                   </>
