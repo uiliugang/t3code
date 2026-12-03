@@ -396,15 +396,21 @@ export function applyProviderInstanceMutation(
     if (mutation.operation === "delete") removedIds.add(mutation.instanceId);
     else removedIds.delete(mutation.instanceId);
   }
-  const projectSettingsOverrides = Object.fromEntries(
-    Object.entries(settings.projectSettingsOverrides).map(([projectId, override]) => {
-      if (mutation.operation !== "delete" || !override?.providerInstances) {
-        return [projectId, override];
-      }
-      const { [mutation.instanceId]: _removed, ...remaining } = override.providerInstances;
-      return [projectId, { ...override, providerInstances: remaining }];
-    }),
-  );
+  const removedDriver = settings.providerInstances[mutation.instanceId]?.driver;
+  const clearProjectOverrides =
+    mutation.operation === "delete" ||
+    (mutation.operation === "remove" &&
+      removedDriver !== undefined &&
+      mutation.instanceId !== defaultInstanceIdForDriver(removedDriver));
+  const projectSettingsOverrides = clearProjectOverrides
+    ? Object.fromEntries(
+        Object.entries(settings.projectSettingsOverrides).map(([projectId, override]) => {
+          if (!override?.providerInstances?.[mutation.instanceId]) return [projectId, override];
+          const { [mutation.instanceId]: _removed, ...remaining } = override.providerInstances;
+          return [projectId, { ...override, providerInstances: remaining }];
+        }),
+      )
+    : settings.projectSettingsOverrides;
   const nativeSubagentDefaults =
     mutation.operation === "delete"
       ? (Object.fromEntries(

@@ -4602,18 +4602,7 @@ export const make = Effect.gen(function* () {
       // Git refuses to move checked-out branches; advance reused checkouts from inside their worktree.
       const reuseExistingWorktree = Effect.fn("reuseExistingWorktree")(function* (
         worktreePath: string,
-        checkedOutBranch: string,
       ) {
-        if (checkedOutBranch !== localPullRequestBranch) {
-          // Bare-name matches may be unrelated local branches; preserve their work and tracking config.
-          return {
-            pullRequest,
-            branch: localPullRequestBranch,
-            worktreePath,
-            isOnPullRequestHead: false,
-          };
-        }
-
         // Workspace access depends on orchestration, so resolve it after service construction.
         const workspaceAccess = yield* WorkspaceAccess.WorkspaceAccess;
         yield* workspaceAccess.validate({ cwd: worktreePath });
@@ -4732,36 +4721,19 @@ export const make = Effect.gen(function* () {
       });
 
       const findLocalHeadBranch = Effect.fn("findLocalHeadBranch")(function* (cwd: string) {
-        const names = new Set([localPullRequestBranch]);
-        if (privateCompanion === undefined && !usesReservedHeadName)
-          names.add(pullRequest.headBranch);
-        for (const [index, name] of [...names].entries()) {
-          let cursor: number | undefined;
-          do {
-            const result = yield* gitCore.listRefs({
-              cwd,
-              refKind: "local",
-              query: name,
-              cursor,
-              refresh: index === 0 && cursor === undefined,
-            });
-            for (const branch of result.refs) {
-              if (branch.name !== name) {
-                continue;
-              }
-              if (name === localPullRequestBranch) {
-                return branch;
-              }
-              if (branch.worktreePath) {
-                const worktreePath = yield* canonicalizeExistingPath(branch.worktreePath);
-                if (worktreePath !== rootWorktreePath) {
-                  return branch;
-                }
-              }
-            }
-            cursor = result.nextCursor ?? undefined;
-          } while (cursor !== undefined);
-        }
+        let cursor: number | undefined;
+        do {
+          const result = yield* gitCore.listRefs({
+            cwd,
+            refKind: "local",
+            query: localPullRequestBranch,
+            cursor,
+            refresh: cursor === undefined,
+          });
+          const branch = result.refs.find(({ name }) => name === localPullRequestBranch);
+          if (branch) return branch;
+          cursor = result.nextCursor ?? undefined;
+        } while (cursor !== undefined);
 
         return null;
       });
@@ -4898,10 +4870,7 @@ export const make = Effect.gen(function* () {
         existingBranchBeforeFetch?.worktreePath &&
         existingBranchBeforeFetchPath !== rootWorktreePath
       ) {
-        return yield* reuseExistingWorktree(
-          existingBranchBeforeFetch.worktreePath,
-          existingBranchBeforeFetch.name,
-        );
+        return yield* reuseExistingWorktree(existingBranchBeforeFetch.worktreePath);
       }
       if (existingBranchBeforeFetchPath === rootWorktreePath) {
         return yield* new GitManagerError({
@@ -4980,10 +4949,7 @@ export const make = Effect.gen(function* () {
         existingBranchAfterFetch?.worktreePath &&
         existingBranchAfterFetchPath !== rootWorktreePath
       ) {
-        return yield* reuseExistingWorktree(
-          existingBranchAfterFetch.worktreePath,
-          existingBranchAfterFetch.name,
-        );
+        return yield* reuseExistingWorktree(existingBranchAfterFetch.worktreePath);
       }
       if (existingBranchAfterFetchPath === rootWorktreePath) {
         return yield* new GitManagerError({

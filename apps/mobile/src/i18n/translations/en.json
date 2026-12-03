@@ -8243,10 +8243,10 @@
   "9d1ed461ed54d833": ["Repositories · ", ["environment"]],
   "fbc4eeaff3065c7c": "Danger",
   "a7e28cc09bb85621": "Remove checkout",
-  "84da8696258dc8a5": [
+  "edfb4e1dda239c75": [
     "This session can view ",
     ["environment"],
-    "''s providers but can't change their settings."
+    "'s providers but can't change their settings."
   ],
   "caa7d94f4b91f896": "Could not update provider sign-in.",
   "2b2a670d42a82cb0": "Turned off",

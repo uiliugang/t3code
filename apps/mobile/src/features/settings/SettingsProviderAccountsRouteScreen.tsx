@@ -117,7 +117,7 @@ function ProviderAccountsScreen() {
                       <T>Limited permissions</T>
                     </Text>
                     <Text className="text-sm text-foreground-muted">
-                      {gt`This session can view ${{ environment: environment.label }}''s providers but can't change their settings.`}
+                      {gt`This session can view ${{ environment: environment.label }}'s providers but can't change their settings.`}
                     </Text>
                   </View>
                 </SettingsSection>

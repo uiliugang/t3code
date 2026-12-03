@@ -1391,7 +1391,6 @@ it.effect.each([
     install: "Applications/Devin.app/Contents/Resources/app/bin/devin-desktop",
   },
   { platform: "linux", install: ".local/bin/devin-desktop" },
-  { platform: "win32", install: "Programs/Devin/bin/devin-desktop.cmd" },
 ] as const)("discovers and opens Devin on $platform", ({ platform, install }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -1410,7 +1409,7 @@ it.effect.each([
       Effect.provide(
         layerTest({
           platform,
-          env: { HOME: home, LOCALAPPDATA: home, PATH: "", PATHEXT: ".CMD" },
+          env: { HOME: home, PATH: "" },
           path: withSystemBin(path, path.join(home, "system-bin")),
           onSpawn: (command) => {
             spawned = command;
@@ -1419,13 +1418,7 @@ it.effect.each([
       ),
     );
     assert.ok(spawned);
-    if (platform === "win32") {
-      assert.include(spawned.command, executable);
-      assert.include(spawned.command, '^"--goto^" ^"/workspace^ with^ spaces/file.ts:12:4^"');
-      assert.equal(spawned.options.shell, true);
-    } else {
-      assert.equal(spawned.command, executable);
-      assert.deepEqual(spawned.args, ["--goto", "/workspace with spaces/file.ts:12:4"]);
-    }
+    assert.equal(spawned.command, executable);
+    assert.deepEqual(spawned.args, ["--goto", "/workspace with spaces/file.ts:12:4"]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

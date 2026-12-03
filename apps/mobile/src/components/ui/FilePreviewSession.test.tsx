@@ -35,10 +35,6 @@ vi.mock("../../state/assets", () => ({
     harness.refreshAssetUrl(environmentId, resource),
 }));
 vi.mock("../../lib/useUiTranslation", () => ({ useUiTranslation: () => (text: string) => text }));
-vi.mock("gt-react-native", async (importOriginal) => {
-  const gt = await importOriginal<typeof import("gt-react-native")>();
-  return { ...gt, useGT: () => gt.mFallback };
-});
 vi.mock("../../lib/localAttachmentPreview", () => ({ loadLocalAttachmentPreview: vi.fn() }));
 vi.mock("../../lib/saveWorkspaceFile", () => ({ saveWorkspaceFile: vi.fn() }));
 vi.mock("../../lib/attachmentDownload", () => ({

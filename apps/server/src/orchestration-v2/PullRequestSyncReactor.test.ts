@@ -854,17 +854,16 @@ describe("PullRequestSyncReactor", () => {
     }),
   );
 
-  it.effect("takes the host's URL for a link whose URL left out the server's subpath", () =>
+  it.effect("takes the host's canonical URL for a link to the files tab", () =>
     Effect.gen(function* () {
-      const htmlUrl = "https://forge.example/gitea/ORG/REPO/pulls/9";
+      const htmlUrl = "https://github.com/ORG/REPO/pull/9";
       const fixture = yield* makeHarness({
         snapshot: makeSnapshot([
           makeThread("one", {
             pullRequests: [
               makeLink(9, null, {
-                host: "forge.example",
                 repository: "org/repo",
-                url: "https://forge.example/ORG/REPO/pulls/9",
+                url: "https://github.com/org/repo/pull/9/files",
                 source: "agent",
               }),
             ],
@@ -873,7 +872,6 @@ describe("PullRequestSyncReactor", () => {
         summary: (input) =>
           Effect.succeed(
             makeSummary(input, {
-              provider: SourceControlProviderKind.make("forgejo"),
               url: htmlUrl,
             }),
           ),

@@ -35,6 +35,7 @@ vi.mock("./use-atom-command", () => ({
       _tag: "Success",
       value: {
         type: "credential",
+        environmentId: EnvironmentId.make("env-2"),
         label: "Remote",
         urls: ["http://127.0.0.1:1234"],
         credential: "fixture",
