@@ -39,9 +39,9 @@ it("selects an environment named all without resetting the scope", () => {
           environments={[{ environmentId: EnvironmentId.make("all"), label: "Alpha" }]}
           projects={[]}
           selectedEnvironmentId={null}
-          selectedProjectKey={null}
+          selectedProjectKeys={[]}
           onEnvironmentChange={(id) => changes.push(id)}
-          onProjectChange={() => {}}
+          onProjectsChange={() => {}}
           onOpenEnvironments={() => {}}
         />,
       ),

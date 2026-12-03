@@ -2,14 +2,13 @@ import { useUiTranslation } from "../../../lib/useUiTranslation";
 
 import { useEffect, useState } from "react";
 import { useNavigation, useNavigationState } from "@react-navigation/native";
-import { BackHandler, Keyboard, View } from "react-native";
+import { BackHandler, Keyboard } from "react-native";
 
 import { AppBar } from "../../../components/ui/AppBar";
 import type { AppBarMenu } from "../../../components/ui/AppBar.types";
 import { AppText } from "../../../components/ui/AppText";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
-import { HomeListFilterMenus } from "../../home/HomeListFilterMenus";
-import { homeListScopeMenuItems } from "../../home/home-list-filter-menu";
+import { AndroidHomeListFilters } from "../../home/AndroidHomeListFilters.android";
 import { WorkspaceBrandTitle } from "./WorkspaceBrandTitle";
 import { WorkspaceConnectionTitle } from "../../home/WorkspaceConnectionTitle";
 import { useWorkspaceTabControls, useWorkspaceTabsSelector } from "./WorkspaceTabsContext";
@@ -63,23 +62,9 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
     return () => subscription.remove();
   }, [closeSearch, searching, listFocused, navigation, isTabActive]);
 
-  const isHomeHeader = selection !== undefined && homeActions !== undefined;
-  const title = isHomeHeader ? t("Threads") : "T3 Code";
-  const environmentLabel = selection?.environments.find(
-    (environment) => environment.environmentId === selection.selectedEnvironmentId,
-  )?.label;
-  const projectLabel = selection?.projects.find(
-    (project) => project.key === selection.selectedProjectKey,
-  )?.label;
-  const scope =
-    [environmentLabel, projectLabel].filter(Boolean).join(" · ") || t("All environments");
-  const menu: AppBarMenu | undefined = isHomeHeader
-    ? {
-        title: t("Thread list options"),
-        icon: workspaceListFilterIcon(environmentLabel !== undefined || projectLabel !== undefined),
-        items: [...homeListScopeMenuItems(selection, props.onOpenEnvironments, t), ...homeActions],
-      }
-    : props.filter && props.filter.items.length > 0
+  const title = selection ? t("Threads") : "T3 Code";
+  const menu: AppBarMenu | undefined =
+    props.filter && props.filter.items.length > 0
       ? {
           title: t("Filter threads"),
           icon: workspaceListFilterIcon(props.filter.customized),
@@ -88,59 +73,57 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
       : undefined;
 
   return (
-    <AppBar
-      title={title}
-      titleContent={
-        isHomeHeader ? (
-          <WorkspaceConnectionTitle
-            grow
-            keepBrand
-            brand={
-              <View className="min-w-0 shrink flex-row items-baseline gap-2">
+    <>
+      <AppBar
+        title={title}
+        titleContent={
+          selection ? (
+            <WorkspaceConnectionTitle
+              grow
+              keepBrand
+              brand={
                 <AppText
                   accessibilityRole="header"
                   textRole="headline"
                   numberOfLines={1}
-                  className="font-t3-semibold text-header-foreground"
+                  className="min-w-0 shrink font-t3-semibold text-header-foreground"
                 >
                   {title}
                 </AppText>
-                <AppText
-                  textRole="footnote"
-                  numberOfLines={1}
-                  className="shrink text-foreground-muted"
-                >
-                  {scope}
-                </AppText>
-              </View>
-            }
-          />
-        ) : selection ? (
-          <WorkspaceConnectionTitle
-            grow
-            keepBrand
-            onPress={props.onOpenEnvironments}
-            brand={
-              <HomeListFilterMenus {...selection} onOpenEnvironments={props.onOpenEnvironments} />
-            }
-          />
-        ) : (
-          <WorkspaceBrandTitle
-            accessibilityLabel={props.accessibilityLabel}
-            onOpenEnvironments={props.onOpenEnvironments}
-          />
-        )
-      }
-      search={{
-        value: search.value,
-        onChangeText: onSearchQueryChange,
-        placeholder: search.placeholder,
-        accessibilityLabel: search.accessibilityLabel,
-        active: searching,
-        onOpen: openSearch,
-        onClose: closeSearch,
-      }}
-      menus={menu ? [menu] : undefined}
-    />
+              }
+            />
+          ) : (
+            <WorkspaceBrandTitle
+              accessibilityLabel={props.accessibilityLabel}
+              onOpenEnvironments={props.onOpenEnvironments}
+            />
+          )
+        }
+        search={{
+          value: search.value,
+          onChangeText: onSearchQueryChange,
+          placeholder: search.placeholder,
+          accessibilityLabel: search.accessibilityLabel,
+          active: searching,
+          onOpen: openSearch,
+          onClose: closeSearch,
+        }}
+        menus={menu ? [menu] : undefined}
+      />
+      {selection ? (
+        <AndroidHomeListFilters
+          {...selection}
+          moreActions={[
+            {
+              id: "manage-environments",
+              title: t("Manage environments"),
+              icon: "desktopcomputer",
+              onPress: props.onOpenEnvironments,
+            },
+            ...(homeActions ?? []),
+          ]}
+        />
+      ) : null}
+    </>
   );
 }

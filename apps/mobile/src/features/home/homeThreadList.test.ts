@@ -2,10 +2,16 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import { derivePhysicalProjectKey } from "@t3tools/client-runtime/state/project-grouping";
 import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildHomeProjectScopes, findHomeProjectScope } from "./homeThreadList";
+import {
+  buildHomeProjectScopes,
+  findHomeProjectScope,
+  homeProjectSearchScope,
+  resolveHomeProjectFilterScopes,
+} from "./homeThreadList";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import { buildThreadListV2Items } from "../threads/threadListV2";
 
@@ -45,6 +51,74 @@ function makeThread(
 }
 
 describe("home project scopes", () => {
+  it("takes the union of selected groups without mixing same-ID projects across environments", () => {
+    const local = EnvironmentId.make("local");
+    const remote = EnvironmentId.make("remote");
+    const sharedId = ProjectId.make("shared-id");
+    const projects = [
+      makeProject({ environmentId: local, id: sharedId, title: "Alpha" }),
+      makeProject({ environmentId: remote, id: ProjectId.make("beta"), title: "Beta" }),
+      makeProject({ environmentId: remote, id: sharedId, title: "Unselected" }),
+      makeProject({
+        environmentId: local,
+        id: ProjectId.make("archived"),
+        title: "Archived",
+        archivedAt: "2026-06-01T00:00:00.000Z",
+      }),
+    ];
+    const threads = projects.map((project) =>
+      makeThread({
+        environmentId: project.environmentId,
+        projectId: project.id,
+        id: ThreadId.make(project.title),
+        title: `${project.title} matching`,
+      }),
+    );
+    const projectGroupingMode = "separate";
+    const allScopes = buildHomeProjectScopes({
+      projects,
+      environmentId: null,
+      projectGroupingMode,
+    });
+    const selectedProjectKeys = [
+      allScopes.find((scope) => scope.title === "Alpha")!.key,
+      allScopes.find((scope) => scope.title === "Beta")!.key,
+      allScopes.find((scope) => scope.title === "Archived")!.key,
+      "missing",
+    ];
+    const options = { projectGroupingMode, selectedProjectKeys } as const;
+    const selected = resolveHomeProjectFilterScopes(allScopes, projects, options);
+    expect(selected.map((scope) => scope.title)).toEqual(["Alpha", "Beta"]);
+    const projectRefs = selected.flatMap((scope) => scope.projectRefs);
+    expect(homeProjectSearchScope(projectRefs)).toEqual({
+      projectIdsByEnvironment: { [local]: [sharedId], [remote]: ["beta"] },
+    });
+    const filtered = buildThreadListV2Items({
+      threads,
+      environmentId: null,
+      projectRefs,
+      searchQuery: "matching",
+      now: "2026-06-01T00:00:00.000Z",
+    });
+    expect(filtered.items.map((item) => item.thread.id).sort()).toEqual(["Alpha", "Beta"]);
+
+    const remoteScopes = buildHomeProjectScopes({
+      projects,
+      environmentId: remote,
+      projectGroupingMode,
+    });
+    expect(
+      resolveHomeProjectFilterScopes(remoteScopes, projects, options).map((scope) => scope.title),
+    ).toEqual(["Beta"]);
+    expect(
+      resolveHomeProjectFilterScopes(remoteScopes, projects, {
+        ...options,
+        selectedProjectKeys: selectedProjectKeys.slice(0, 1),
+      }),
+    ).toEqual([]);
+    expect(resolveHomeProjectFilterScopes(allScopes, projects, options)).toEqual(selected);
+  });
+
   it("filters threads across both scratch hosts while retaining the selected environment boundary", () => {
     const localEnvironmentId = EnvironmentId.make("local");
     const remoteEnvironmentId = EnvironmentId.make("remote");
@@ -84,6 +158,12 @@ describe("home project scopes", () => {
     });
     expect(scopes).toHaveLength(2);
     const scratchScope = scopes.find((scope) => scope.representative.isScratch)!;
+    expect(
+      resolveHomeProjectFilterScopes(scopes, projects, {
+        projectGroupingMode: "separate",
+        selectedProjectKeys: [derivePhysicalProjectKey(projects[0]!), scratchScope.key],
+      }),
+    ).toEqual([scratchScope]);
     const filtered = buildThreadListV2Items({
       threads,
       environmentId: null,

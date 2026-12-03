@@ -65,12 +65,15 @@ export interface ThreadSearchResultsState {
 }
 
 /**
- * The caller's project scope, which limits message hits on every environment, and how a search
+ * The caller's project scope, which can limit hits to different projects per environment, and how a search
  * reaches environments whose shells omit older settled threads (others ignore it): its names for
  * environments, which its own ranking matches, and whether to skip message search.
  */
 export const ThreadSearchScope = Schema.Struct({
   projectIds: Schema.optionalKey(Schema.Array(ProjectId)),
+  projectIdsByEnvironment: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Array(ProjectId)),
+  ),
   environmentLabels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   titlesOnly: Schema.optionalKey(Schema.Boolean),
 });
@@ -140,6 +143,12 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
       let failures = 0;
 
       for (const environmentId of environmentIds) {
+        let projectIds = scope.projectIds;
+        if (scope.projectIdsByEnvironment !== undefined) {
+          if (!Object.hasOwn(scope.projectIdsByEnvironment, environmentId)) continue;
+          projectIds = scope.projectIdsByEnvironment[environmentId];
+          if (!projectIds?.length) continue;
+        }
         const before = options.olderSettledBefore
           ? get(options.olderSettledBefore(environmentId))
           : null;
@@ -148,7 +157,7 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
         const result = get(
           options.getSearchAtom(environmentId, {
             query,
-            ...(scope.projectIds === undefined ? {} : { projectIds: scope.projectIds }),
+            ...(projectIds === undefined ? {} : { projectIds }),
             ...(before === null
               ? {}
               : {

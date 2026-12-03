@@ -7,7 +7,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { vi } from "vite-plus/test";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
@@ -67,6 +67,32 @@ function makePreferencesState(
 }
 
 describe("mobile preferences state", () => {
+  it.effect("loads legacy thread filters and round-trips project multiselect", () => {
+    const legacy = { environmentId: EnvironmentId.make("local"), projectKey: "legacy-project" };
+    let stored: StoredPreferencesJson = {
+      payload: JSON.stringify({ threadListFilters: legacy }),
+      updatedAt: Date.parse("2026-06-01T00:00:00.000Z"),
+    };
+    const database = Layer.mock(MobileDatabase)({
+      loadPreferencesJson: Effect.sync(() => Option.some(stored)),
+      savePreferencesJson: (payload, updatedAt) =>
+        Effect.sync(() => {
+          stored = { payload, updatedAt };
+        }),
+    });
+    const secureStorage = Layer.mock(MobileSecureStorage)({
+      getItem: () => Effect.succeed(null),
+      removeItem: () => Effect.void,
+    });
+    return Effect.gen(function* () {
+      const store = yield* MobilePreferences.MobilePreferencesStore;
+      expect((yield* store.load).threadListFilters).toEqual(legacy);
+      const multi = { environmentId: null, projectKey: null, projectKeys: ["first", "second"] };
+      yield* store.savePatch({ threadListFilters: multi });
+      expect((yield* store.load).threadListFilters).toEqual(multi);
+    }).pipe(Effect.provide(MobilePreferences.layer.pipe(Layer.provide([database, secureStorage]))));
+  });
+
   it.effect("round-trips Geist and the existing explicit font preferences", () => {
     let stored: StoredPreferencesJson | undefined;
     const database = Layer.mock(MobileDatabase)({

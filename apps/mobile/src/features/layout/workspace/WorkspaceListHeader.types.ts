@@ -17,7 +17,7 @@ export interface WorkspaceListHeaderProps {
    * The thread list's environment and project scopes. The sidebar shows them in the title.
    */
   readonly selection?: HomeListSelection;
-  /** Android phone Home adds these actions after the scope submenus. */
+  /** Additional actions in the Android Home overflow. */
   readonly homeActions?: ReadonlyArray<AppBarMenuItem>;
   /** Any filters left besides the scope menus. Nothing renders when it is empty. */
   readonly filter?: {

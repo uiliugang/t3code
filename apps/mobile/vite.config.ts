@@ -19,6 +19,7 @@ const reactTests = [
   "src/features/threads/NewTaskRouteScreen.test.tsx",
   "src/features/layout/workspace/workspace-tabs-state.test.ts",
   "src/features/layout/workspace/AndroidWorkspaceSidebar.test.tsx",
+  "src/features/layout/workspace/WorkspaceListHeader.android.test.tsx",
   "src/state/use-thread-pr.demand.test.tsx",
   "src/features/threads/git/GitBranchesSheet.occupancy.test.tsx",
   "src/features/threads/git/GitBranchesSheet.pagination.test.tsx",

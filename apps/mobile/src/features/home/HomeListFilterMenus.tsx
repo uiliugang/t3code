@@ -14,7 +14,7 @@ export function HomeListFilterMenus(
     (environment) => environment.environmentId === props.selectedEnvironmentId,
   );
   const selectedProject = props.projects.find(
-    (project) => project.key === props.selectedProjectKey,
+    (project) => project.key === props.selectedProjectKeys[0],
   );
 
   return (
@@ -67,21 +67,21 @@ export function HomeListFilterMenus(
           {
             id: "all",
             title: t("All projects"),
-            state: props.selectedProjectKey === null ? "on" : "off",
+            state: props.selectedProjectKeys.length === 0 ? "on" : "off",
           },
           ...props.projects.map((project) => ({
             id: JSON.stringify(project.key),
             title: project.label,
-            state: project.key === props.selectedProjectKey ? ("on" as const) : ("off" as const),
+            state: project.key === selectedProject?.key ? ("on" as const) : ("off" as const),
           })),
         ]}
         onSelect={(id) => {
           if (id === "all") {
-            props.onProjectChange(null);
+            props.onProjectsChange([]);
             return;
           }
           const project = props.projects.find((candidate) => JSON.stringify(candidate.key) === id);
-          if (project) props.onProjectChange(project.key);
+          if (project) props.onProjectsChange([project.key]);
         }}
       />
     </View>

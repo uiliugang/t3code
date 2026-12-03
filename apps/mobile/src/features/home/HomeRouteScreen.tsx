@@ -34,7 +34,7 @@ import {
 } from "./home-route-visibility";
 import {
   buildHomeProjectScopes,
-  resolveHomeProjectFilterScope,
+  resolveHomeProjectFilterScopes,
   sortHomeProjectScopes,
 } from "./homeThreadList";
 import { usePendingTaskListActions } from "./usePendingTaskListActions";
@@ -142,7 +142,7 @@ export function HomeRouteScreen() {
   const {
     options: listOptions,
     setSelectedEnvironmentId,
-    setSelectedProjectKey,
+    setSelectedProjectKeys,
   } = useHomeListOptions(availableEnvironmentIds);
   const selectedEnvironmentId = listOptions.selectedEnvironmentId;
   const projectScopes = useMemo(
@@ -174,8 +174,15 @@ export function HomeRouteScreen() {
       })),
     [capitalizeProjectNames, gt, projectScopes, threads],
   );
-  const selectedProjectKey =
-    resolveHomeProjectFilterScope(projectScopes, projects, listOptions)?.key ?? null;
+  const { selectedProjectKeys, projectGroupingMode } = listOptions;
+  const selectedProjectScopes = useMemo(
+    () =>
+      resolveHomeProjectFilterScopes(projectScopes, projects, {
+        selectedProjectKeys,
+        projectGroupingMode,
+      }),
+    [projectScopes, projects, selectedProjectKeys, projectGroupingMode],
+  );
   const permittedProjectEnvironments = useEnvironmentsWithScope(
     environments,
     AuthOrchestrationOperateScope,
@@ -256,9 +263,9 @@ export function HomeRouteScreen() {
             environments,
             projects: projectFilterOptions,
             selectedEnvironmentId,
-            selectedProjectKey,
+            selectedProjectKeys: selectedProjectScopes.map((scope) => scope.key),
             onEnvironmentChange: setSelectedEnvironmentId,
-            onProjectChange: setSelectedProjectKey,
+            onProjectsChange: setSelectedProjectKeys,
           }}
         />
 
@@ -303,7 +310,7 @@ export function HomeRouteScreen() {
           savedConnectionsById={savedConnectionsById}
           searchQuery={searchQuery}
           selectedEnvironmentId={selectedEnvironmentId}
-          selectedProjectKey={selectedProjectKey}
+          selectedProjectScopes={selectedProjectScopes}
           threads={threads}
           visible={visible}
         />
