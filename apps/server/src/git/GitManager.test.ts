@@ -9841,7 +9841,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
-  it.effect("keeps another branch's upstream when a reused PR worktree switches branches", () =>
+  it.effect("rejects a switched PR worktree without changing either branch's upstream", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
       yield* initRepo(repoDir);
@@ -9880,14 +9880,17 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       });
 
       const prepare = yield* Effect.forkChild(
-        Effect.exit(
+        Effect.result(
           preparePullRequestThread(manager, { cwd: repoDir, reference: "91", mode: "worktree" }),
         ),
       );
       yield* Deferred.await(gate.reached);
       yield* runGit(worktreePath, ["switch", "separate-work"]);
       yield* Deferred.succeed(gate.release, undefined);
-      yield* Fiber.join(prepare);
+      const result = yield* Fiber.join(prepare);
+      expect(Result.isFailure(result) && result.failure.message).toEqual(
+        expect.stringContaining("The pull request worktree changed branches during checkout"),
+      );
 
       const upstreamOf = (branch: string) =>
         runGit(repoDir, ["rev-parse", "--abbrev-ref", `${branch}@{upstream}`]).pipe(

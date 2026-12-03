@@ -4550,6 +4550,7 @@ export const make = Effect.gen(function* () {
                 ).slice(0, 16)}`,
           )
         : pullRequest.headBranch;
+      const worktreeUpstreamRevision = `${localPullRequestBranch}@{upstream}`;
       if (
         privateCompanion === undefined &&
         (yield* gitCore.readConfigValue(
@@ -4592,11 +4593,7 @@ export const make = Effect.gen(function* () {
             localPullRequestBranch,
           );
         }
-        const details = yield* gitCore.statusDetails(worktreePath);
-        yield* configurePublicWorktreeUpstream(
-          worktreePath,
-          details.branch ?? pullRequest.headBranch,
-        );
+        yield* configurePublicWorktreeUpstream(worktreePath, localPullRequestBranch);
       });
 
       // Git refuses to move checked-out branches; advance reused checkouts from inside their worktree.
@@ -4609,18 +4606,13 @@ export const make = Effect.gen(function* () {
 
         // Capture upstream before its forced fetch so rewritten heads remain distinguishable from local commits.
         const upstreamCommitBeforeFetch = yield* gitCore
-          .resolveCommit({ cwd: worktreePath, revision: "@{upstream}" })
+          .resolveCommit({ cwd: worktreePath, revision: worktreeUpstreamRevision })
           .pipe(
             Effect.map((resolved) => resolved.commitSha),
             Effect.orElseSucceed(() => null),
           );
 
-        // Name the branch found for this worktree; its checkout can switch to another branch meanwhile.
-        if (privateCompanion !== undefined) {
-          yield* ensureExistingWorktreeUpstream(worktreePath);
-        } else {
-          yield* configurePublicWorktreeUpstream(worktreePath, localPullRequestBranch);
-        }
+        yield* ensureExistingWorktreeUpstream(worktreePath);
 
         // The pull request's own ref, because it is the only thing that certainly names its
         // head. The branch's upstream does not: configuring it is best-effort, so a branch cut
@@ -4628,7 +4620,7 @@ export const make = Effect.gen(function* () {
         // following it would move the checkout onto main and call that the pull request.
         const getTarget =
           privateCompanion !== undefined
-            ? gitCore.resolveCommit({ cwd: worktreePath, revision: "@{upstream}" })
+            ? gitCore.resolveCommit({ cwd: worktreePath, revision: worktreeUpstreamRevision })
             : changeRequestHeadRef(worktreePath, pullRequest.number).pipe(
                 Effect.flatMap((ref) => gitCore.fetchRefCommit({ cwd: worktreePath, ref })),
                 // A host that publishes no head ref leaves a settled request on its recorded head,
@@ -4757,12 +4749,12 @@ export const make = Effect.gen(function* () {
       ) {
         const upstreamCommitBeforeFetch =
           privateCompanion === undefined
-            ? yield* readUpstreamCommit(cwd, "@{upstream}")
+            ? yield* readUpstreamCommit(cwd, worktreeUpstreamRevision)
             : previousPrivateUpstream;
         if (privateCompanion === undefined) {
           yield* configurePublicWorktreeUpstream(cwd, localPullRequestBranch);
         }
-        const upstream = gitCore.resolveCommit({ cwd, revision: "@{upstream}" });
+        const upstream = gitCore.resolveCommit({ cwd, revision: worktreeUpstreamRevision });
         const pullRequestHead =
           privateCompanion !== undefined
             ? upstream
@@ -4829,9 +4821,12 @@ export const make = Effect.gen(function* () {
         const publishedHead =
           (yield* gitLines(["for-each-ref", "--contains", headCommit, "refs/remotes"])).length >
             0 ||
-          (yield* gitLines(["log", "--walk-reflogs", "--format=%H", "@{upstream}"])).includes(
-            headCommit,
-          );
+          (yield* gitLines([
+            "log",
+            "--walk-reflogs",
+            "--format=%H",
+            worktreeUpstreamRevision,
+          ])).includes(headCommit);
         return yield* gitCore
           .refreshCheckedOutBranch({
             cwd,
@@ -4885,7 +4880,7 @@ export const make = Effect.gen(function* () {
         const previousPrivateUpstream =
           privateCompanion === undefined
             ? null
-            : yield* readUpstreamCommit(input.cwd, `${localPullRequestBranch}@{upstream}`);
+            : yield* readUpstreamCommit(input.cwd, worktreeUpstreamRevision);
         if (privateCompanion !== undefined) yield* ensureExistingWorktreeUpstream(input.cwd);
         let isOnPullRequestHead = false;
         const worktree = yield* createPullRequestWorktree((cwd) =>
@@ -4994,6 +4989,22 @@ export const make = Effect.gen(function* () {
               }),
             ),
           ),
+      ),
+      Effect.tap(({ branch, worktreePath }) =>
+        worktreePath === null
+          ? Effect.void
+          : gitCore.readCurrentBranch(worktreePath).pipe(
+              Effect.filterOrFail(
+                (checkedOutBranch) => checkedOutBranch === branch,
+                () =>
+                  new GitManagerError({
+                    operation: "preparePullRequestThread",
+                    cwd: worktreePath,
+                    detail:
+                      "The pull request worktree changed branches during checkout. Try again.",
+                  }),
+              ),
+            ),
       ),
       Effect.ensuring(invalidateStatus(input.cwd)),
     );
