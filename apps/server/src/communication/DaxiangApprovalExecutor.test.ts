@@ -85,6 +85,15 @@ const eventUrl = "https://mcm.mws.sankuai.com/#/process-center/detail/789/info";
 it.effect.each([
   { scenario: "refresh", refreshCode: 0, expected: "approved", attempts: 3 },
   { scenario: "login fallback", refreshCode: 1, loginCode: 0, expected: "approved", attempts: 3 },
+  {
+    scenario: "missing SSO authentication",
+    stderr:
+      "- 正在获取当前用户信息...\n✖ 获取用户信息失败\n无法获取 SSO 认证信息，请执行 mcm login；已取得 MCM 用户票据时可使用 mcm login --token",
+    refreshCode: 1,
+    loginCode: 0,
+    expected: "approved",
+    attempts: 3,
+  },
   { scenario: "refresh denied", refreshCode: 42, expected: "failed", attempts: 1 },
   {
     scenario: "refresh timeout",
@@ -102,6 +111,22 @@ it.effect.each([
   },
   { scenario: "login denied", refreshCode: 1, loginCode: 42, expected: "failed", attempts: 1 },
   { scenario: "login failed", refreshCode: 1, loginCode: 1, expected: "failed", attempts: 1 },
+  {
+    scenario: "login timeout",
+    refreshCode: 1,
+    loginCode: 0,
+    loginTimedOut: true,
+    expected: "failed",
+    attempts: 1,
+  },
+  {
+    scenario: "login truncated",
+    refreshCode: 1,
+    loginCode: 0,
+    loginTruncated: true,
+    expected: "failed",
+    attempts: 1,
+  },
   {
     scenario: "retry rejected",
     refreshCode: 0,
@@ -125,11 +150,17 @@ it.effect.each([
           stdoutTruncated: input.refreshTruncated ?? false,
         };
       if (args[0] === "login") {
-        assert.isNotEmpty(invocation.env?.SSH_CONNECTION ?? "");
+        assert.isUndefined(invocation.env?.SSH_CONNECTION);
         assert.strictEqual(invocation.env?.MCODE_HOST, "http://git.sankuai.com");
-        return { code: input.loginCode ?? 0 };
+        assert.strictEqual(invocation.timeout, "3 minutes");
+        return {
+          code: input.loginCode ?? 0,
+          timedOut: input.loginTimedOut ?? false,
+          stdoutTruncated: input.loginTruncated ?? false,
+        };
       }
       if (args[0] === "user") {
+        assert.strictEqual(invocation.timeout, "45 seconds");
         attempts += 1;
         if (attempts === 1 || input.rejectRetry)
           return {
