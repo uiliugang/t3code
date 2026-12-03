@@ -17,9 +17,11 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { isThreadPullRequestDismissed } from "@t3tools/client-runtime/thread-pull-requests";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
+  trimAsciiWhitespace,
   type ContextMenuItem,
   type EnvironmentId,
   type VcsRef,
@@ -59,11 +61,8 @@ import { ThreadDetailsPrRows } from "./chat/ThreadDetailsPrRows";
 import { ThreadDetailsIssueRows } from "./chat/ThreadDetailsIssueRows";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
-import {
-  prStatusIndicator,
-  resolveThreadPullRequestBadge,
-  useLinkedThreadPullRequest,
-} from "./ThreadStatusIndicators";
+import { prStatusIndicator, useLinkedThreadPullRequest } from "./ThreadStatusIndicators";
+import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { parsePullRequestReference } from "@t3tools/client-runtime/pull-request-link-input";
 import { getSourceControlPresentation } from "../sourceControlPresentation";
 import { changeRequestTermKind } from "./pullRequest/changeRequestTerm";
@@ -339,7 +338,7 @@ export function BranchToolbarBranchSelector({
       : vcsEnvironment.status({ environmentId, input: { cwd: activeProjectCwd } }),
   );
   const activeProjectCheckoutRoot = projectStatusQuery.data?.workingTree.rootPath;
-  const trimmedBranchQuery = branchQuery.trim();
+  const trimmedBranchQuery = trimAsciiWhitespace(branchQuery);
   const branchRefState = usePaginatedBranches(
     {
       environmentId,
@@ -601,12 +600,12 @@ export function BranchToolbarBranchSelector({
     if (isSelectingWorktreeBase) {
       if (latest.worktreePath) return;
       setThreadBranch(listedRef.name, null);
-      setIsBranchMenuOpen(false);
+      handleOpenChange(false);
       onComposerFocusRequest?.();
       return;
     }
 
-    setIsBranchMenuOpen(false);
+    handleOpenChange(false);
     onComposerFocusRequest?.();
 
     const refName = listedRef.worktreePath
@@ -635,8 +634,6 @@ export function BranchToolbarBranchSelector({
       selectionTarget.reuseExistingWorktree &&
       !(selectionTarget.staysInActiveCheckout && canWriteSourceControl)
     ) {
-      setIsBranchMenuOpen(false);
-      onComposerFocusRequest?.();
       runBranchAction(async () => {
         if (!hasServerThread && !isCurrentPick()) return;
         await bindThreadCheckout(
@@ -716,7 +713,7 @@ export function BranchToolbarBranchSelector({
     if (!branchCwd || !name || isBranchActionPending) return;
     const isCurrentPick = beginBranchPick();
 
-    setIsBranchMenuOpen(false);
+    handleOpenChange(false);
     onComposerFocusRequest?.();
 
     runBranchAction(async () => {
@@ -876,8 +873,11 @@ export function BranchToolbarBranchSelector({
     resolvedActiveBranch,
   });
   const branchPr =
-    branchPrBranch !== null && branchStatusQuery.data?.refName === branchPrBranch
-      ? (branchStatusQuery.data.pr ?? null)
+    branchPrBranch !== null &&
+    branchStatusQuery.data?.refName === branchPrBranch &&
+    branchStatusQuery.data.pr !== null &&
+    !isThreadPullRequestDismissed(serverThread?.pullRequests ?? [], branchStatusQuery.data.pr.url)
+      ? branchStatusQuery.data.pr
       : null;
   const repositoryLink = branchPr?.url
     ? sourceControlClients.parseChangeRequestUrl(branchPr.url)?.link
@@ -898,13 +898,16 @@ export function BranchToolbarBranchSelector({
     true,
     repository === undefined ? serverThread?.pullRequests : undefined,
     repository === undefined ? serverThread?.branchPullRequest : undefined,
+    serverThread?.projectId,
   );
   const currentLinkedPr = supportsMultiplePullRequests
     ? resolveThreadCurrentPullRequestLink(repositoryLinks)
     : null;
-  const prBadge = supportsMultiplePullRequests
-    ? resolveThreadPullRequestBadge(repositoryLinks)
-    : null;
+  const prBadge = useSharedThreadPullRequestBadge(
+    environmentId,
+    serverThread?.projectId,
+    supportsMultiplePullRequests ? repositoryLinks : undefined,
+  );
   const displayedPr = linkedStatus?.pr ?? (currentLinkedPr === null ? branchPr : null);
   const displayedPrStatus = prStatusIndicator(
     displayedPr,
@@ -1046,6 +1049,8 @@ export function BranchToolbarBranchSelector({
           <ThreadPullRequestBadgeControl
             render={<ComposerControl size="xs" />}
             badge={prBadge}
+            environmentId={environmentId}
+            projectId={serverThread?.projectId ?? null}
             pullRequests={repositoryLinks}
             number={prNumber}
             url={prUrl}

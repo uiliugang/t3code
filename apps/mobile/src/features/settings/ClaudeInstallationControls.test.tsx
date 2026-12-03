@@ -325,7 +325,7 @@ it("adds another connection without toggling existing providers and allows retry
     expect(container.querySelector('[role="switch"]')).toBeNull();
     act(() =>
       [...container.querySelectorAll("button")]
-        .find((button) => button.textContent === "Cursor")!
+        .find((button) => button.textContent === "Grok Build")!
         .click(),
     );
     const add = () => container.querySelector<HTMLButtonElement>('[aria-label="Add"]')!;
@@ -337,7 +337,7 @@ it("adds another connection without toggling existing providers and allows retry
     expect(mutate.mock.calls[0]?.[0].input.providerInstanceMutation).toEqual({
       operation: "create",
       instanceId: "cursor_3",
-      instance: { driver: "cursor", displayName: "Cursor", enabled: true, config: {} },
+      instance: { driver: "cursor", displayName: "Grok Build", enabled: true, config: {} },
     });
     expect(add().disabled).toBe(true);
     expect(container.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.disabled).toBe(true);
@@ -354,7 +354,9 @@ it("adds another connection without toggling existing providers and allows retry
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     act(() => container.querySelector<HTMLButtonElement>('[aria-label="Add provider"]')!.click());
     expect(
-      [...container.querySelectorAll("button")].filter((button) => button.textContent === "Cursor"),
+      [...container.querySelectorAll("button")].filter(
+        (button) => button.textContent === "Grok Build",
+      ),
     ).toHaveLength(1);
     expect(environment.serverConfig.settings.providerInstances[instanceId]).toEqual(instance);
   } finally {

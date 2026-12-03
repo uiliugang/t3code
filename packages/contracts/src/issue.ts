@@ -145,8 +145,14 @@ export const IssueComment = Schema.Struct({
   url: Schema.NullOr(Schema.String),
   /** Absent from a tracker with no reactions, which differs from none on this comment. */
   reactions: Schema.optional(Schema.Array(IssueReaction)),
+  /** Hidden from the customer: an internal note. */
+  internal: Schema.optional(Schema.Boolean),
 });
 export type IssueComment = typeof IssueComment.Type;
+
+/** Who a new comment is for where the issue has a customer: agents only, or the customer too. */
+export const IssueCommentAudience = Schema.Literals(["internal", "public"]);
+export type IssueCommentAudience = typeof IssueCommentAudience.Type;
 
 /**
  * Something that happened to an issue that nobody wrote words for: it was closed, labelled,
@@ -256,8 +262,12 @@ export const IssueDetail = Schema.Struct({
   bodyFormat: Schema.optional(Schema.Literals(["markdown", "html"])),
   reactions: Schema.optional(Schema.Array(IssueReaction)),
   comments: Schema.Array(IssueComment),
+  /** Some issues keep internal notes apart from customer replies; see `commentAudiences`. */
+  commentAudiences: Schema.optional(Schema.Boolean),
   /** Where older comments carry on; null once the conversation is whole. */
   commentsCursor: Schema.NullOr(TrimmedNonEmptyString),
+  /** The issue was read but its comments were not, so `comments` is not the conversation. */
+  commentsUnavailable: Schema.optionalKey(Schema.Boolean),
   events: Schema.Array(IssueEvent),
   linkedPullRequests: Schema.Array(IssueLinkedPullRequest),
 });
@@ -386,6 +396,8 @@ export type IssueCreateResult = typeof IssueCreateResult.Type;
 export const IssueCommentInput = Schema.Struct({
   ...IssueRef.fields,
   body: CommentBody,
+  /** Internal unless public where the detail has `commentAudiences`; internal is refused elsewhere. */
+  audience: Schema.optional(IssueCommentAudience),
 });
 export type IssueCommentInput = typeof IssueCommentInput.Type;
 

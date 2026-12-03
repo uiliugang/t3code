@@ -17,6 +17,7 @@ import { useTheme } from "../../hooks/useTheme";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
 import { type DiffThemeName } from "../../lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "../../lib/syntaxHighlighting";
+import { hasCommandForKeyDown } from "~/shortcuts/dispatcher";
 import { GhosttyTerminalSurface } from "~/terminal/ghostty/surface";
 import { Skeleton } from "../ui/skeleton";
 
@@ -226,7 +227,8 @@ export function TerminalFontPreview({ family, size }: { family: string; size: nu
       onReply: noop,
       onResize: noop,
       onSelectionChange: noop,
-      beforeKey: (event) => event.key !== "Tab",
+      beforeKey: (event) =>
+        event.key !== "Tab" && event.key !== "Escape" && !hasCommandForKeyDown(event),
       onLinkActivate: noop,
     }).then((next) => {
       if (cancelled) {

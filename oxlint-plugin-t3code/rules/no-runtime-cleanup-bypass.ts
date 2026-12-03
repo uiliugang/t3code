@@ -7,6 +7,7 @@ const automaticMethods = new Set([
   "closeOnSettle",
   "closeRetired",
   "cleanupIdleLocalDevices",
+  "releaseIdleClaim",
 ]);
 
 export default defineRule({

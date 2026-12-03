@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import type { EmbeddedScript } from "@t3tools/client-runtime/work-log/embedded-scripts";
 import { use } from "react";
+import { useDiffThemeName } from "../../lib/diffRendering";
 
 import {
   withEmbeddedScripts,
@@ -35,9 +36,9 @@ export function HighlightedTokens({
   theme: "light" | "dark";
   wordClassName?: string;
 }) {
+  const themeName = useDiffThemeName(theme);
   const highlighter = use(getSyntaxHighlighterPromise(language));
   for (const script of embedded) use(getSyntaxHighlighterPromise(script.language));
-  const themeName = useCodeTheme(theme);
   const tokenize = (text: string, lang: string) =>
     highlighter.codeToTokens(text, { lang, theme: themeName }).tokens;
   const lines = keyedLines(
@@ -119,4 +120,3 @@ export function wordsOf(tokens: ReadonlyArray<SyntaxToken>): Array<string | Word
   }
   return parts;
 }
-import { useCodeTheme } from "../../hooks/useCodeTheme";

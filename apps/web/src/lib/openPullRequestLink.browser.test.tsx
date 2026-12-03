@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
         resources: Array<Pick<ThreadWorkspaceRevision["resources"][number], "id" | "checkoutRoot">>;
       })
     | undefined,
+  projects: undefined as ReadonlyArray<unknown> | undefined,
 }));
 vi.mock("../state/use-atom-query-runner", () => ({ useAtomQueryRunner: () => state.preview }));
 vi.mock("../browser/useOpenLink", () => ({ useOpenLink: () => state.openLink }));
@@ -31,7 +32,7 @@ vi.mock(import("../state/environments"), async (original) => ({
 }));
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
-  readProjects: () => [project],
+  readProjects: () => state.projects ?? [project],
   useProjects: () => [project],
   readProject: () => project,
   readThreadShell: () => ({ projectId: "project", worktreePath: null, workspace: state.workspace }),
@@ -94,7 +95,17 @@ function IssuesPagePullRequestLink() {
   );
 }
 
+function ThreadPullRequestLink() {
+  const open = useOpenChangeRequestLink(threadRef);
+  return (
+    <a href={pullRequestUrl} onClick={(event) => open(event, pullRequestUrl)}>
+      Pull request
+    </a>
+  );
+}
+
 function setup() {
+  state.projects = undefined;
   state.workspace = undefined;
   state.preview.mockReset().mockResolvedValue(AsyncResult.success({ sources: [] }));
   state.openLink.mockReset().mockResolvedValue(undefined);
@@ -239,4 +250,20 @@ it("opens a pull request linked on the Issues page beside its issues", async () 
     useRightPanelStore.getState().byThreadKey[scopedThreadKey(ISSUES_PANEL_REF)],
   ).toMatchObject({ isOpen: true, surfaces: [{ kind: "pull-request", number: 86 }] });
   expect(screen.router?.state.location.pathname).toBe("/issues");
+});
+
+it("opens a thread's pull request beside it when its project is a folder with no remote", async () => {
+  setup();
+  state.projects = [{ ...project, repositoryIdentity: null }];
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <ThreadPullRequestLink />
+    </AppAtomRegistryProvider>,
+  );
+  await screen.getByRole("link", { name: "Pull request" }).click();
+  expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(threadRef)]).toMatchObject({
+    isOpen: true,
+    surfaces: [{ kind: "pull-request", projectId: "project", number: 86 }],
+  });
+  expect(state.openLink).not.toHaveBeenCalled();
 });

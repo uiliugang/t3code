@@ -3772,7 +3772,7 @@ export const make = Effect.gen(function* () {
         input.projectIds === undefined ? null : [...input.projectIds].sort(),
         input.host ?? null,
         input.limit ?? null,
-        input.query ?? null,
+        input.query?.normalize("NFC") ?? null,
         input.cursors === undefined
           ? null
           : Object.entries(input.cursors).toSorted(([left], [right]) => left.localeCompare(right)),

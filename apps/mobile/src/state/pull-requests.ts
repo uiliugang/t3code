@@ -9,6 +9,7 @@ import type { EnvironmentId, PullRequestListInput, PullRequestRef } from "@t3too
 import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { observePullRequestSummary } from "./pull-request-observations";
 import {
   EMPTY_PULL_REQUEST_STATS_CACHE,
   pullRequestListHead,
@@ -90,6 +91,10 @@ export const composerPullRequests = createPullRequestEnvironmentAtoms(connection
           return entries === pages.entries ? pages : { ...pages, entries };
         });
       }
+    }),
+  detail: (target, value, registry) =>
+    Effect.sync(() => {
+      observePullRequestSummary(registry, target.environmentId, value);
     }),
   filesViewed: (target, _value, registry) =>
     Effect.sync(() =>

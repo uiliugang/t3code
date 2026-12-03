@@ -11,6 +11,10 @@ caller.invalid(
 `,
 );
 caller.invalid("rejects extracting a retirement method", "const retire = devices.closeRetired;");
+caller.invalid(
+  "rejects automatic claim retirement in a handler",
+  "devices.releaseIdleClaim(claim, idle);",
+);
 caller.valid(
   "uses the shared lifecycle owner",
   'cleanup.cleanupRuntime({ threadId, mode: "settled" });',

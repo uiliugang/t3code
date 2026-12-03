@@ -86,7 +86,10 @@ const make = Effect.gen(function* () {
       });
     }
     const repoRoot = input.project.workspaceRoot;
-    const name = (input.bundle.branch ?? `handoff-${input.handoffId}`).replace(/\//g, "-");
+    // Thread worktree paths are stored trimmed, so the folder must not end in whitespace the branch
+    // keeps. A branch like "\u00a0.\u00a0" trims to ".", which would name the parent itself.
+    const trimmed = (input.bundle.branch ?? "").replace(/\//g, "-").trim();
+    const name = trimmed === "" || trimmed === "." ? `handoff-${input.handoffId}` : trimmed;
     const preferred = path.join(parent, path.basename(repoRoot), name);
     // An earlier move of the same branch may still have its checkout there.
     const worktreePath = (yield* fileSystem

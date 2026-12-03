@@ -613,6 +613,7 @@ export type ListPullRequestsResult = typeof ListPullRequestsResult.Type;
 
 export const CreatePullRequestResult = Schema.Struct({
   ...PullRequestIdentity,
+  headBranch: Schema.String,
   created: Schema.Boolean.annotate({
     description: "False when the branch already had an open PR.",
   }),
@@ -689,10 +690,12 @@ const UpdateNames = Schema.Array(TrimmedNonEmptyString).check(
 );
 
 const CreatePullRequestTool = Tool.make("pull_request_create", {
-  description: "Push branch, open or reuse PR, and link it.",
+  description:
+    "Push a branch, open or reuse its PR, and link it. Use repositoryAlias to select a workspace checkout or head to name a branch.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     repositoryAlias: RepositoryAlias,
+    head: Schema.optional(TrimmedNonEmptyString),
     title: TrimmedNonEmptyString,
     body: Schema.String,
     base: Schema.optional(TrimmedNonEmptyString),

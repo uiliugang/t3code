@@ -308,6 +308,7 @@ const selectBoundRepository = Effect.fn("PullRequestsToolkit.selectBoundReposito
 });
 
 const isPushHooksUnapproved = Schema.is(GitManager.GitPushHooksUnapprovedError);
+const isPullRequestNotOpened = Schema.is(GitManager.GitPullRequestNotOpenedError);
 
 const PUSH_HOOKS_DECLINED =
   "The person declined to run this repository's push hooks. Nothing was pushed and no PR was opened.";
@@ -665,15 +666,14 @@ const make = Effect.gen(function* () {
       input.number !== undefined && input.repository === undefined
         ? projectForPullRequestListing(project)
         : project;
+    const branchRepository =
+      targetProject.repositoryIdentity == null
+        ? undefined
+        : (sourceControlDefinitions.repositorySelector(targetProject.repositoryIdentity) ??
+          undefined);
     const named =
       input.number !== undefined
-        ? {
-            number: input.number,
-            repository:
-              input.repository ??
-              sourceControlDefinitions.repositorySelector(targetProject.repositoryIdentity) ??
-              undefined,
-          }
+        ? { number: input.number, repository: input.repository ?? branchRepository }
         : branchPullRequest === null
           ? null
           : { url: branchPullRequest.url };
@@ -722,16 +722,20 @@ const make = Effect.gen(function* () {
 
   const readSections = Effect.fn("PullRequestsToolkit.readSections")(function* (
     ref: PullRequestRef,
+    cwd: string,
     sections: ReadonlyArray<PullRequestReadSection>,
     includeResolved: boolean,
     cursor: ReadCursor | undefined,
   ) {
     const wants = (section: PullRequestReadSection) => sections.includes(section);
     const diffCursor = cursor !== undefined && "diff" in cursor ? cursor.diff : undefined;
-    const [detail, activity, diff] = yield* Effect.all(
+    // Detail first: when the checkout's own push left its cached head behind, the read that
+    // refreshes it also clears the activity and diff read after it.
+    const detail = yield* git
+      .pullRequestDetail({ cwd, reference: ref })
+      .pipe(Effect.mapError(forgeFailure));
+    const [activity, diff] = yield* Effect.all(
       [
-        // Agents pin merges to this headSha, so it must not come from a stale snapshot.
-        pullRequests.detail({ ...ref, allowStale: false }),
         pullRequests.activity(ref),
         wants("diff")
           ? pullRequests
@@ -990,13 +994,16 @@ const make = Effect.gen(function* () {
             ? [{ ...normalizeThreadPullRequestKey(link), state }]
             : [];
         });
-        yield* Effect.forEach(matching, ({ state: _state, ...key }) =>
+        yield* Effect.forEach(matching, ({ host, target, repository, number }) =>
           Effect.gen(function* () {
             yield* engine.dispatch({
               type: "thread.pull-request.unlink",
               commandId: yield* commandId("mcp-pr-unlink", thread.id),
               threadId: thread.id,
-              ...key,
+              host,
+              target,
+              repository,
+              number,
             });
           }).pipe(Effect.catchCause(dispatchFailure(PullRequestUnlinkFailedError))),
         );
@@ -1079,7 +1086,7 @@ const make = Effect.gen(function* () {
         if (entry !== undefined && entry.target === null) {
           return yield* new PullRequestGuideFailedError({ detail: entry.failure ?? "" });
         }
-        // Hosts readable without a checkout are read through the
+        // Hosts readable without a checkout (GitHub, Bitbucket, Forgejo) are read through the
         // caller's project; PullRequestService decides whether the host allows that.
         const project = entry?.project ?? entry?.callerProject;
         if (entry === undefined || entry.target === null || project === undefined) {
@@ -1120,7 +1127,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const cursor =
           input.cursor === undefined ? undefined : yield* readCursors.decode(input.cursor);
-        const { target, ref } = yield* locate(input);
+        const { thread, project, target, ref } = yield* locate(input);
         // A cursor continues the one section it came from, with that read's options.
         const sections: ReadonlyArray<PullRequestReadSection> =
           cursor === undefined
@@ -1137,7 +1144,15 @@ const make = Effect.gen(function* () {
             : input.includeResolved === true;
         return {
           ...identityOf(target),
-          ...(yield* readSections(ref, sections, includeResolved, cursor)),
+          ...(yield* readSections(
+            ref,
+            (input.number === undefined ? boundRepository(thread)?.resource.checkoutRoot : null) ??
+              thread.worktreePath ??
+              project.workspaceRoot,
+            sections,
+            includeResolved,
+            cursor,
+          )),
         };
       }),
     ),
@@ -1217,6 +1232,8 @@ const make = Effect.gen(function* () {
         ) => {
           const opening = git.createPullRequest({
             cwd,
+            headBranch: input.head,
+            checkoutOnly: selected !== undefined,
             projectId: project.id,
             title: input.title,
             body: input.body,
@@ -1236,7 +1253,14 @@ const make = Effect.gen(function* () {
                 )
           ).pipe(
             Effect.mapError((error) =>
-              isPushHooksUnapproved(error) ? error : forgeFailure(error),
+              isPushHooksUnapproved(error)
+                ? error
+                : isPullRequestNotOpened(error)
+                  ? new PullRequestForgeError({
+                      detail: `${error.message} ${error.cause.message}`,
+                      cause: error,
+                    })
+                  : forgeFailure(error),
             ),
           );
         };
@@ -1308,7 +1332,7 @@ const make = Effect.gen(function* () {
               ? ""
               : ` with repositoryAlias ${encodeRepositoryAlias(selected.binding.alias)}`;
           return yield* new PullRequestForgeError({
-            detail: `The host accepted the PR but does not list it yet. Find it with pull_request_list${target}.`,
+            detail: `The host accepted the PR but does not list it yet. Find it with pull_request_list${target}.${created.notDrafted === undefined ? "" : " It was not made a draft."}`,
           });
         }
         const target = yield* resolveTarget({ url: created.url }, project);
@@ -1316,9 +1340,15 @@ const make = Effect.gen(function* () {
         const notes = [
           ...(hooksSkipped ? [PUSH_HOOKS_SKIPPED] : []),
           ...(created.labelsAdded === false ? [LABELS_NOT_ADDED] : []),
+          ...(created.notDrafted === undefined
+            ? []
+            : [
+                `It is open, and was not made a draft: ${created.notDrafted} Say so, and leave it open.`,
+              ]),
         ];
         return {
           ...identityOf(target),
+          headBranch: created.headBranch,
           created: created.status === "created",
           ...(notes.length === 0 ? {} : { note: notes.join(" ") }),
           ...(thread.lineage.relationshipToParent === "subagent"
@@ -1493,7 +1523,10 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(forgeFailure));
         // Like a push, a rerun makes a watch's finished checks stale, so the thread keeps working
         // until a read sees them run. The rerun already happened, so a failed reopen only logs.
-        if (checks.some((check) => check.rerun)) {
+        if (
+          checks.some((check) => check.rerun) &&
+          threadPullRequestsOf(thread).some((link) => link.watch?.checksPending !== undefined)
+        ) {
           yield* engine
             .dispatch({
               type: "thread.pull-request-watch.checks-reopen",

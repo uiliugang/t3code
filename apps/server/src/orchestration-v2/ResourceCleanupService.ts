@@ -1,4 +1,5 @@
-import { ThreadId, type OrchestrationV2AppThread } from "@t3tools/contracts";
+import { ThreadId, type DeviceSession, type OrchestrationV2AppThread } from "@t3tools/contracts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -42,7 +43,8 @@ export class ResourceCleanupService extends Context.Reference<{
           readonly threadId: ThreadId;
           readonly mode: "settled" | "removed";
         }
-      | { readonly mode: "idle-devices" },
+      | { readonly mode: "idle-devices" }
+      | { readonly mode: "idle-device-claim"; readonly claim: DeviceSession },
   ) => Effect.Effect<boolean, ResourceCleanupError>;
   readonly cleanupPreviews: (threadId: string) => Effect.Effect<void, ResourceCleanupError>;
   readonly cleanupAttachments: (
@@ -119,6 +121,28 @@ export const layer = Layer.effect(
           );
       }),
       cleanupRuntime: Effect.fn("ResourceCleanupService.cleanupRuntime")(function* (input) {
+        if (input.mode === "idle-device-claim") {
+          const { claim } = input;
+          const idle = projections.getThreadShell(claim.threadId).pipe(
+            Effect.map(
+              (thread) =>
+                thread === null ||
+                (thread.activeRunId === null &&
+                  !backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])),
+            ),
+            Effect.orElseSucceed(() => false),
+          );
+          return yield* devices.releaseIdleClaim(claim, idle).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ResourceCleanupError({
+                  operation: "device",
+                  threadId: claim.threadId,
+                  cause,
+                }),
+            ),
+          );
+        }
         if (input.mode === "idle-devices") {
           yield* devices
             .cleanupIdleLocalDevices((threadId) =>

@@ -1,5 +1,5 @@
 import {
-  continueIssuePage,
+  applyIssueContinuations,
   groupIssues,
   holdIssuePages,
   issueCursorsForHost,
@@ -36,11 +36,14 @@ import {
   UserCheckIcon,
   UsersIcon,
 } from "lucide-react";
+import { useAtom } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { IssueRow, type IssueRowTarget } from "~/components/issue/IssueRow";
+import { useIssueIntentPrefetch } from "~/components/issue/useIssueIntentPrefetch";
 import {
   issueListPreferences,
   readIssueListPreferences,
@@ -199,9 +202,12 @@ function surfaceMatchesRow(
           url: row.url,
         })
       : null;
+    const surfaceHost = surface.host?.toLowerCase();
+    const rowHost = row.host.toLowerCase();
+    const hostMatches = surfaceHost === undefined || surfaceHost === rowHost;
     return (
       surface.projectId === row.projectId &&
-      surface.host?.toLowerCase() === row.host.toLowerCase() &&
+      hostMatches &&
       surface.scope.toLowerCase() === row.scope.toLowerCase() &&
       surface.key === row.key &&
       (surfaceWorkspace === null || rowWorkspace === null || surfaceWorkspace === rowWorkspace)
@@ -316,8 +322,20 @@ export function TrackerIssuesView({
     { key: JSON.stringify(targets) },
   );
 
-  const [pages, setPages] = useState<ReadonlyMap<EnvironmentId, HeldIssuePage>>(new Map());
-  const held = holdIssuePages(list.answers, pages, JSON.stringify(targets));
+  const [pagesAtom] = useState(() =>
+    Atom.make<ReadonlyMap<EnvironmentId, HeldIssuePage>>(new Map()),
+  );
+  const [pages, setPages] = useAtom(pagesAtom);
+  const listKey = JSON.stringify(targets);
+  const held = holdIssuePages(list.answers, pages, listKey);
+  const activeListKey = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Tracks which listing is mounted when a continuation settles.
+  useLayoutEffect(() => {
+    activeListKey.current = listKey;
+    return () => {
+      activeListKey.current = null;
+    };
+  }, [listKey]);
   const loadPage = useAtomCommand(issueEnvironment.listPage, { reportFailure: false });
   const readPage = async (environmentId: EnvironmentId, cursors: IssueListCursors) => {
     const input = targets.find((target) => target.environmentId === environmentId)?.input;
@@ -346,8 +364,11 @@ export function TrackerIssuesView({
     setLoadingMore(`${environmentId} ${trackerHost}`);
     const result = await readPage(environmentId, cursors);
     setLoadingMore(null);
+    if (activeListKey.current !== listKey) return;
     setPages((current) =>
-      new Map(current).set(environmentId, continueIssuePage(page, result, cursors)),
+      applyIssueContinuations(current, list.readAnswers(), listKey, [
+        { environmentId, page, result, cursors },
+      ]),
     );
   };
 
@@ -436,6 +457,16 @@ export function TrackerIssuesView({
       ),
     });
   };
+
+  const prefetchEntry = useIssueIntentPrefetch((target) =>
+    groups.some((group) =>
+      group.rows.some(
+        (row) =>
+          row.environmentId === target.environmentId &&
+          issueEntryKey(row) === issueEntryKey(target),
+      ),
+    ),
+  );
 
   const showTracker = groups.length > 1;
   const noneAnswered = list.answers.length === 0;
@@ -547,6 +578,7 @@ export function TrackerIssuesView({
                     ? { environmentLabel: environmentLabels.get(row.environmentId) }
                     : {})}
                   onSelect={selectEntry}
+                  onIntent={prefetchEntry}
                 />
               );
             })}

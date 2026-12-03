@@ -34,9 +34,59 @@ const { hasUiTranslation, translateUi } = uiLocaleModule;
 const syncForkChinese = process.argv.includes("--sync-fork-zh");
 const problems: string[] = [];
 
+// Upstream disambiguates one English text used with different meanings through `$context` on `msg`
+// and `context=` on `<T>`. Each variant gets its own key and upstream's own Chinese translation, so
+// the shared dictionary's single translation cannot decide them; only enforce it for plain messages.
+const CONTEXT_PATTERNS = [
+  /\b(?:msg|gt)\(\s*("(?:[^"\\]|\\.)*")\s*,\s*\{[^}]*\$context\s*:/g,
+  /<T\b[^>]*\bcontext\s*=\s*"[^"]*"[^>]*>([^<]*)<\/T>/g,
+];
+const sourceFilesIn = (baseDir: string, globs: ReadonlyArray<string>): string[] => {
+  const files = new Set<string>();
+  for (const glob of globs) {
+    if (glob.startsWith("!")) continue;
+    const wildcard = glob.indexOf("/**");
+    const dir = NodePath.resolve(
+      baseDir,
+      wildcard === -1 ? NodePath.dirname(glob) : glob.slice(0, wildcard),
+    );
+    let entries: string[];
+    try {
+      entries = NodeFS.readdirSync(dir, { recursive: true, encoding: "utf8" });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (/\.(ts|tsx)$/.test(entry)) files.add(NodePath.join(dir, entry));
+    }
+  }
+  return [...files];
+};
+const contextualMessages = (appDir: string, globs: ReadonlyArray<string>): Set<string> => {
+  const messages = new Set<string>();
+  for (const file of sourceFilesIn(appDir, globs)) {
+    const text = NodeFS.readFileSync(file, "utf8");
+    for (const pattern of CONTEXT_PATTERNS) {
+      for (const match of text.matchAll(pattern)) {
+        let message = match[1]!.trim();
+        if (message.startsWith('"')) {
+          try {
+            message = JSON.parse(message);
+          } catch {
+            continue;
+          }
+        }
+        if (message.length > 0) messages.add(message);
+      }
+    }
+  }
+  return messages;
+};
+
 for (const [app, [command, ...args]] of Object.entries(GENERATE)) {
   const appDir = NodePath.join(root, app);
   const config = readJson(NodePath.join(appDir, "gt.config.json"));
+  const contextual = contextualMessages(appDir, config.src ?? []);
   const catalogDir = NodePath.join(appDir, NodePath.dirname(config.files.gt.output));
   const source: Catalog = readJson(NodePath.join(catalogDir, `${config.defaultLocale}.json`));
 
@@ -79,7 +129,8 @@ for (const [app, [command, ...args]] of Object.entries(GENERATE)) {
     if (locale === "zh") {
       let changed = false;
       for (const [key, message] of Object.entries(source)) {
-        if (typeof message !== "string" || !hasUiTranslation(message)) continue;
+        if (typeof message !== "string" || !hasUiTranslation(message) || contextual.has(message))
+          continue;
         const forkMessage = translateUi("zh-CN", message);
         if (catalog[key] === forkMessage) continue;
         if (syncForkChinese) {

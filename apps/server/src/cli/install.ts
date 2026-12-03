@@ -19,7 +19,7 @@ import {
   recordPinnedRuntimeLauncher,
   writePosixLauncher,
 } from "../cloud/pinnedRuntime.ts";
-import { detectCliRunner, resolveEntryPath } from "./invocation.ts";
+import { detectCliRunner, hostShellWord, resolveEntryPath } from "./invocation.ts";
 
 export class CliInstallError extends Schema.TaggedError<
   CliInstallError,
@@ -178,8 +178,9 @@ const reportInstalled = Effect.fn("cli.install.report")(function* (
 ) {
   yield* Console.log(`Installed t3 ${packageJson.version} at ${installed.link}.`);
   if (installed.shadowedBy !== undefined) {
+    const launcher = hostShellWord(installed.link);
     return yield* Console.log(
-      `Another t3 at ${installed.shadowedBy} runs first, so run ${installed.link} to use this one.`,
+      `Another t3 at ${installed.shadowedBy} runs first, so run ${launcher} to use this one.`,
     );
   }
   if (installed.onPath) return yield* Console.log("Run `t3` to get started.");

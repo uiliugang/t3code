@@ -1397,7 +1397,13 @@ it.effect.each(["shutdown", "close"] as const)(
         return yield* agentDeviceSession(open.threadId, LOCAL_DEVICE_HOST_ID, deviceId);
       }, Effect.provide(NodeCrypto.layer));
       const session = yield* bind(input);
+      // A thread that only has the device in its panel has no agent-device session to claim it.
+      yield* service.open(other);
+      expect(yield* service.agentClaims(target(threadId))).toEqual([]);
       yield* bind(other);
+      expect((yield* service.agentClaims(target(threadId))).map((claim) => claim.threadId)).toEqual(
+        [other.threadId],
+      );
       expect(capture).toBe(1);
       expect(launchers.size).toBe(2);
       if (operation === "shutdown") yield* service.shutdown(input);
@@ -1542,6 +1548,9 @@ it.effect("leaves a session its host leases to every thread open when one thread
       expect(agent.session).toBe("lease-session");
       yield* service.agentLauncher({ ...target, targetArgs: agent.args });
     }
+    expect(
+      yield* service.agentClaims({ threadId: threads[0]!, hostId: LOCAL_DEVICE_HOST_ID, deviceId }),
+    ).toEqual([]);
     yield* service.close({ threadId: threads[0]! });
     expect(released).toEqual([]);
   }).pipe(
@@ -2264,31 +2273,41 @@ it.effect.each(["exit", "missing"] as const)(
 );
 
 describe("agent session release on close", () => {
-  it.effect("restores persisted device ownership and clears it after releasing the daemon", () =>
-    Effect.gen(function* () {
-      const persisted = yield* Ref.make<ReadonlyArray<DeviceSession>>([]);
-      const first = yield* fixture(Effect.void, undefined, false, undefined, false, undefined, {
-        persistence: { initial: [], save: (sessions) => Ref.set(persisted, sessions) },
-      });
-      yield* first.service.configure({ enabled: true, agentAccessEnabled: true });
-      const threadId = ThreadId.make("restart-owner");
-      yield* first.service.open({ threadId, deviceId: "Pixel_API_35", platform: "android" });
-      const recorded = yield* Ref.get(persisted);
-      expect(recorded).toHaveLength(1);
-      const restarted = yield* fixture(Effect.void, undefined, false, undefined, false, undefined, {
-        persistence: { initial: recorded, save: (sessions) => Ref.set(persisted, sessions) },
-      });
-      expect((yield* restarted.service.state).sessions).toEqual(recorded);
-      yield* restarted.service.closeRetired(recorded[0]!, Effect.succeed(false));
-      expect(restarted.closedSessions).toHaveLength(0);
-      expect((yield* restarted.service.state).sessions).toEqual(recorded);
-      yield* restarted.service.closeRetired(recorded[0]!, Effect.succeed(true));
-      expect(restarted.closedSessions).toHaveLength(1);
-      expect(restarted.starts).toEqual([]);
-      expect(restarted.agentStarts).toEqual([]);
-      expect(yield* Ref.get(persisted)).toEqual([]);
-      expect((yield* restarted.service.state).sessions).toEqual([]);
-    }),
+  it.effect.each(["closeRetired", "releaseIdleClaim"] as const)(
+    "%s restores persisted device ownership and clears it after releasing the daemon",
+    (operation) =>
+      Effect.gen(function* () {
+        const persisted = yield* Ref.make<ReadonlyArray<DeviceSession>>([]);
+        const first = yield* fixture(Effect.void, undefined, false, undefined, false, undefined, {
+          persistence: { initial: [], save: (sessions) => Ref.set(persisted, sessions) },
+        });
+        yield* first.service.configure({ enabled: true, agentAccessEnabled: true });
+        const threadId = ThreadId.make("restart-owner");
+        yield* first.service.open({ threadId, deviceId: "Pixel_API_35", platform: "android" });
+        const recorded = yield* Ref.get(persisted);
+        expect(recorded).toHaveLength(1);
+        const restarted = yield* fixture(
+          Effect.void,
+          undefined,
+          false,
+          undefined,
+          false,
+          undefined,
+          {
+            persistence: { initial: recorded, save: (sessions) => Ref.set(persisted, sessions) },
+          },
+        );
+        expect((yield* restarted.service.state).sessions).toEqual(recorded);
+        yield* restarted.service[operation](recorded[0]!, Effect.succeed(false));
+        expect(restarted.closedSessions).toHaveLength(0);
+        expect((yield* restarted.service.state).sessions).toEqual(recorded);
+        yield* restarted.service[operation](recorded[0]!, Effect.succeed(true));
+        expect(restarted.closedSessions).toHaveLength(1);
+        expect(restarted.starts).toEqual([]);
+        expect(restarted.agentStarts).toEqual([]);
+        expect(yield* Ref.get(persisted)).toEqual([]);
+        expect((yield* restarted.service.state).sessions).toEqual([]);
+      }),
   );
 
   const openClaim = (
@@ -2513,26 +2532,28 @@ describe("agent session release on close", () => {
       }),
   );
 
-  it.effect("does not shut down a device when its thread resumes during agent release", () =>
-    Effect.gen(function* () {
-      const retired = yield* Ref.make(true);
-      const { service, requests } = yield* fixture(
-        Effect.void,
-        undefined,
-        false,
-        undefined,
-        false,
-        undefined,
-        {
-          onClose: Ref.set(retired, false).pipe(Effect.as("ok" as const)),
-        },
-      );
-      yield* service.configure({ enabled: true, agentAccessEnabled: true });
-      const session = yield* openClaim(service, ThreadId.make("resumed"));
-      yield* service.closeRetired(session, Ref.get(retired));
-      expect(requests.some((url) => url.endsWith("/shutdown"))).toBe(false);
-      expect((yield* service.state).sessions).toEqual([session]);
-    }),
+  it.effect.each(["closeRetired", "releaseIdleClaim"] as const)(
+    "%s preserves a device when its thread resumes during agent release",
+    (operation) =>
+      Effect.gen(function* () {
+        const retired = yield* Ref.make(true);
+        const { service, requests } = yield* fixture(
+          Effect.void,
+          undefined,
+          false,
+          undefined,
+          false,
+          undefined,
+          {
+            onClose: Ref.set(retired, false).pipe(Effect.as("ok" as const)),
+          },
+        );
+        yield* service.configure({ enabled: true, agentAccessEnabled: true });
+        const session = yield* openClaim(service, ThreadId.make("resumed"));
+        yield* service[operation](session, Ref.get(retired));
+        expect(requests.some((url) => url.endsWith("/shutdown"))).toBe(false);
+        expect((yield* service.state).sessions).toEqual([session]);
+      }),
   );
 
   it.effect.each(["peer", "reopened", "resumed"] as const)(

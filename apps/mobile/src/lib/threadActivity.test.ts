@@ -262,6 +262,65 @@ it("keeps the interrupted row for a compaction stopped before its provider start
   ).toContain("run_interrupt_result");
 });
 
+it.each(["Stopped by the user", "Stopped by the provider"])(
+  "folds a stopped run once a newer run has finished after it (%s)",
+  (message) => {
+    const nextRunId = RunId.make("run-2");
+    const next = (item: OrchestrationV2TurnItem) => ({ ...item, runId: nextRunId });
+    const latestRun = {
+      runId: nextRunId,
+      status: "completed" as const,
+      startedAt: "2026-06-20T00:00:10.000Z",
+      completedAt: "2026-06-20T00:00:13.000Z",
+    };
+    const rows = deriveThreadFeedPresentation(
+      buildThreadFeed([
+        projected(userMessage(), 0),
+        projected(command(), 1),
+        projected(
+          {
+            ...base("interrupt-result", "2026-06-20T00:00:04.000Z", 2),
+            type: "run_interrupt_result",
+            status: "interrupted",
+            message,
+          },
+          2,
+        ),
+        projected(
+          next({
+            ...userMessage("2026-06-20T00:00:10.000Z"),
+            id: TurnItemId.make("item-user-2"),
+            messageId: MessageId.make("message-user-2"),
+          }),
+          3,
+        ),
+        projected(
+          next({ ...command("2026-06-20T00:00:12.000Z"), id: TurnItemId.make("item-command-2") }),
+          4,
+        ),
+        projected(
+          next({
+            ...assistantMessage("2026-06-20T00:00:13.000Z"),
+            id: TurnItemId.make("item-assistant-2"),
+            messageId: MessageId.make("message-assistant-2"),
+          }),
+          5,
+        ),
+      ]),
+      latestRun,
+      new Set(),
+    );
+
+    expect(rows.find((entry) => entry.id === "run-fold:run-1")).toMatchObject({
+      type: "run-fold",
+      label: "Stopped after 1s",
+    });
+    expect(rows.find((entry) => entry.id === "run-fold:run-2")).toMatchObject({
+      label: "Worked for 3s",
+    });
+  },
+);
+
 it.each(["/compact", "Continue"])(
   "keeps a completed compaction divider visible while other settled work folds for %s",
   (promptText) => {
@@ -992,14 +1051,14 @@ describe("buildThreadFeed", () => {
       outputTokensPerSecond: 50.1,
     });
     expect(localized({ ...latestRun, status: "interrupted" })[1]).toMatchObject({
-      label: "运行 2 秒 后由你停止",
+      label: "运行 2 秒 后停止",
     });
     expect(localized({ ...latestRun, startedAt: "invalid" })[1]).toMatchObject({
       label: "已完成工作",
     });
     expect(
       localized({ ...latestRun, status: "interrupted", startedAt: "invalid" })[1],
-    ).toMatchObject({ label: "你已停止此回复" });
+    ).toMatchObject({ label: "回复已停止" });
 
     const expanded = deriveThreadFeedPresentation(feed, latestRun, new Set([runId]));
     expect(expanded.map((entry) => entry.type)).toEqual([

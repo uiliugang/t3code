@@ -267,6 +267,28 @@ it.live("keeps a Git project and its sibling repository side by side", () =>
   ),
 );
 
+it.effect.each([
+  { projectIsRepository: false, laysOutFolder: false, refused: true },
+  { projectIsRepository: true, laysOutFolder: false, refused: false },
+  { projectIsRepository: false, laysOutFolder: true, refused: false },
+])(
+  "refuses a plan with none of nine repositories only when nothing else makes a checkout (repository: $projectIsRepository, layout: $laysOutFolder)",
+  ({ projectIsRepository, laysOutFolder, refused }) =>
+    Effect.gen(function* () {
+      const result = yield* TaskFolders.requireSomeRepository({
+        projectId,
+        projectRoot: "/work/shop",
+        projectIsRepository,
+        anchor: "/work/shop",
+        repositories: [],
+        trackedRepositories: Array.from({ length: 9 }, (_, index) => `/work/shop/r${index}`),
+        laysOutFolder,
+      }).pipe(Effect.exit);
+      // A repository's task folder holds the project's own worktree; a layout makes its own.
+      assert.equal(Exit.isFailure(result), refused);
+    }),
+);
+
 it.live.each([false, true])(
   "keeps child task folder policy and carried changes (carry: %s)",
   (carry) => {
@@ -500,6 +522,71 @@ it.live("puts a clone the project ignores inside the project's worktree", () =>
         "feature",
       );
       assert.equal(yield* run(taskFolder.root, "status", "--porcelain"), "");
+    }),
+  ),
+);
+
+it.live("adopts the checkouts a project's own layout command makes, and runs its teardown", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository, worktreeCount } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const apiName = "api tools";
+      const api = yield* repository(`shop/${apiName}`);
+      const web = yield* repository("shop/web");
+      // The project checks `api` out itself, copies its build cache and leaves `web` out.
+      yield* fileSystem.writeFileString(
+        path.join(shop, "t3.json"),
+        JSON.stringify({
+          worktreeLayout: {
+            // A plain project's folder is no worktree, even when the command leaves a `.git` there.
+            create: `mkdir -p "$T3_WORKTREE_PROJECT_PATH/cache" && git init -q "$T3_WORKTREE_PROJECT_PATH" && printf %s "$T3_WORKTREE_REPOSITORIES" > "$T3_WORKTREE_PROJECT_PATH/chosen" && git -C "$T3_PROJECT_ROOT/${apiName}" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/${apiName}" "$T3_WORKTREE_BASE"`,
+            // Cleanup never deletes files that exist only here, so the teardown clears its own.
+            remove:
+              'touch "$T3_PROJECT_ROOT/torn-down" && rm -rf "$T3_WORKTREE_PROJECT_PATH/cache" "$T3_WORKTREE_PROJECT_PATH/chosen" "$T3_WORKTREE_PROJECT_PATH/.git"',
+          },
+        }),
+      );
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api, web);
+      yield* approveLayoutCommands;
+      // Choosing no repository still leaves the layout its checkouts to make.
+      const unchosen = yield* (yield* TaskFolders.TaskFolders).plan({
+        projectId,
+        repositories: [],
+      });
+      assert.isTrue(unchosen?.laysOutFolder);
+      yield* TaskFolders.requireSomeRepository(unchosen);
+
+      const { taskFolder } = yield* create("feature", undefined, "main");
+
+      assert.isFalse(taskFolder.projectIsWorktree);
+      assert.deepEqual(taskFolder.repositories, [
+        { repositoryPath: api, worktreePath: path.join(taskFolder.root, apiName), name: apiName },
+      ]);
+      assert.isTrue(yield* fileSystem.exists(path.join(taskFolder.root, "cache")));
+      assert.equal(
+        yield* fileSystem.readFileString(path.join(taskFolder.root, "chosen")),
+        `${api}\n${web}`,
+      );
+      assert.equal(
+        yield* run(path.join(taskFolder.root, apiName), "symbolic-ref", "--short", "HEAD"),
+        "feature",
+      );
+      assert.equal(yield* worktreeCount(web), 1);
+
+      // Storage cleanup inspects each checkout; the teardown runs once all of them may go.
+      yield* (yield* TaskFolders.TaskFolders).remove({
+        root: taskFolder.root,
+        force: true,
+        forget: true,
+        projectCommands: "permitted",
+        inspect: () => Effect.succeed({ keep: null, force: true }),
+      });
+      assert.isTrue(yield* fileSystem.exists(path.join(shop, "torn-down")));
+      // What the teardown left is removed as usual.
+      assert.equal(yield* worktreeCount(api), 1);
+      assert.isFalse(yield* fileSystem.exists(taskFolder.root));
     }),
   ),
 );

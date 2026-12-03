@@ -87,6 +87,8 @@ import {
 } from "./requirementPanelSearch";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../../keybindings";
 import { isTerminalFocused } from "../../lib/terminalFocus";
+import { isRightPanelShortcutBlockedByContextMenu } from "../../shortcuts/rightPanelShortcuts";
+import { TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR } from "../chat/composerFocusRedirect";
 import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
 import {
   isUnscopedLinearIssue,
@@ -624,6 +626,8 @@ export function RequirementBoard({
       context: { ...getShortcutContext(), rightPanelOpen: panelOpen },
     });
     if (command !== "rightPanel.toggle" && !(command === "rightPanel.close" && panelOpen)) return;
+    if (isRightPanelShortcutBlockedByContextMenu(command)) return;
+    if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.repeat) return;

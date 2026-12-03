@@ -1,3 +1,4 @@
+import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { ProjectLabel } from "../ProjectLabel";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { Spinner } from "~/components/ui/spinner";
@@ -338,42 +339,48 @@ function PullRequestAuthorChoices({
     <>
       <MenuSearchInput
         autoFocus
+        render={<MenuPrimitive.Input />}
         busy={hosted.isPending}
         value={query}
         onChange={(event) => setQuery(event.currentTarget.value)}
         placeholder={t("Search authors")}
         aria-label={t("Search authors")}
       />
-      <MenuRadioGroup value={selected?.actor.login ?? value ?? ""} onValueChange={select}>
-        <MenuRadioItem value="">
-          <span className="flex min-w-0 items-center gap-2">
-            <LayersIcon aria-hidden className="size-3.5" />
-            {t("Anyone")}
-          </span>
-        </MenuRadioItem>
-        {visible.map((option) => (
-          <MenuRadioItem key={option.actor.login.toLowerCase()} value={option.actor.login}>
+      <MenuPrimitive.List>
+        <MenuRadioGroup value={selected?.actor.login ?? value ?? ""} onValueChange={select}>
+          <MenuRadioItem value="">
             <span className="flex min-w-0 items-center gap-2">
-              <PullRequestActorAvatar actor={option.actor} />
-              <span className="min-w-0 flex-1 truncate">{option.actor.login}</span>
-              {option.mergedCount > 0 ? (
-                <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                  {t(option.mergedCount === 1 ? "{count} merge loaded" : "{count} merges loaded", {
-                    count: option.mergedCount,
-                  })}
-                </span>
-              ) : null}
+              <LayersIcon aria-hidden className="size-3.5" />
+              {t("Anyone")}
             </span>
           </MenuRadioItem>
-        ))}
-        {visible.length === 0 && !hosted.isPending ? (
-          <MenuItem disabled>
-            {hosted.error === null
-              ? t("No authors found")
-              : t("Couldn't search authors on the host")}
-          </MenuItem>
-        ) : null}
-      </MenuRadioGroup>
+          {visible.map((option) => (
+            <MenuRadioItem key={option.actor.login.toLowerCase()} value={option.actor.login}>
+              <span className="flex min-w-0 items-center gap-2">
+                <PullRequestActorAvatar actor={option.actor} />
+                <span className="min-w-0 flex-1 truncate">{option.actor.login}</span>
+                {option.mergedCount > 0 ? (
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                    {t(
+                      option.mergedCount === 1 ? "{count} merge loaded" : "{count} merges loaded",
+                      {
+                        count: option.mergedCount,
+                      },
+                    )}
+                  </span>
+                ) : null}
+              </span>
+            </MenuRadioItem>
+          ))}
+          {visible.length === 0 && !hosted.isPending ? (
+            <MenuItem disabled>
+              {hosted.error === null
+                ? t("No authors found")
+                : t("Couldn't search authors on the host")}
+            </MenuItem>
+          ) : null}
+        </MenuRadioGroup>
+      </MenuPrimitive.List>
     </>
   );
 }
@@ -391,23 +398,25 @@ function PullRequestAuthorFilter({
 }) {
   const t = useUiTranslation();
   return (
-    <MenuSub>
-      <MenuSubTrigger>
-        <UserRoundIcon aria-hidden className="size-3.5" />
-        <span className="flex-1">{t("Author")}</span>
-        <span className="min-w-0 max-w-32 truncate text-xs text-muted-foreground">
-          {value ?? t("Anyone")}
-        </span>
-      </MenuSubTrigger>
-      <MenuSubPopup>
-        <PullRequestAuthorChoices
-          value={value}
-          options={options}
-          scope={scope}
-          onChange={onChange}
-        />
-      </MenuSubPopup>
-    </MenuSub>
+    <MenuPrimitive.FilterProvider filter={null}>
+      <MenuSub>
+        <MenuSubTrigger>
+          <UserRoundIcon aria-hidden className="size-3.5" />
+          <span className="flex-1">{t("Author")}</span>
+          <span className="min-w-0 max-w-32 truncate text-xs text-muted-foreground">
+            {value ?? t("Anyone")}
+          </span>
+        </MenuSubTrigger>
+        <MenuSubPopup>
+          <PullRequestAuthorChoices
+            value={value}
+            options={options}
+            scope={scope}
+            onChange={onChange}
+          />
+        </MenuSubPopup>
+      </MenuSub>
+    </MenuPrimitive.FilterProvider>
   );
 }
 
@@ -440,48 +449,51 @@ function PullRequestLabelChoices({
     <>
       <MenuSearchInput
         autoFocus
+        render={<MenuPrimitive.Input />}
         busy={hosted.isPending}
         value={query}
         onChange={(event) => setQuery(event.currentTarget.value)}
         placeholder={t("Search labels")}
         aria-label={t("Search labels")}
       />
-      {visible.length === 0 && !hosted.isPending ? (
-        <MenuItem disabled>
-          {hosted.error === null ? t("No labels found") : t("Couldn't search labels on the host")}
-        </MenuItem>
-      ) : null}
-      {visible.map((option) => {
-        const key = option.name.toLowerCase();
-        const dot = pullRequestLabelColor(option.color);
-        return (
-          <MenuCheckboxItem
-            key={key}
-            checked={selected.has(key)}
-            onCheckedChange={(next) =>
-              onChange(
-                next
-                  ? [...value, option.name]
-                  : value.filter((name) => name.toLowerCase() !== option.name.toLowerCase()),
-              )
-            }
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <span
-                aria-hidden
-                className="size-2.5 shrink-0 rounded-full bg-muted-foreground"
-                {...(dot ? { style: { backgroundColor: dot } } : {})}
-              />
-              <span className="min-w-0 flex-1 truncate">{option.name}</span>
-              {option.count > 0 ? (
-                <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                  {option.count}
-                </span>
-              ) : null}
-            </span>
-          </MenuCheckboxItem>
-        );
-      })}
+      <MenuPrimitive.List>
+        {visible.length === 0 && !hosted.isPending ? (
+          <MenuItem disabled>
+            {hosted.error === null ? t("No labels found") : t("Couldn't search labels on the host")}
+          </MenuItem>
+        ) : null}
+        {visible.map((option) => {
+          const key = option.name.toLowerCase();
+          const dot = pullRequestLabelColor(option.color);
+          return (
+            <MenuCheckboxItem
+              key={key}
+              checked={selected.has(key)}
+              onCheckedChange={(next) =>
+                onChange(
+                  next
+                    ? [...value, option.name]
+                    : value.filter((name) => name.toLowerCase() !== option.name.toLowerCase()),
+                )
+              }
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <span
+                  aria-hidden
+                  className="size-2.5 shrink-0 rounded-full bg-muted-foreground"
+                  {...(dot ? { style: { backgroundColor: dot } } : {})}
+                />
+                <span className="min-w-0 flex-1 truncate">{option.name}</span>
+                {option.count > 0 ? (
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                    {option.count}
+                  </span>
+                ) : null}
+              </span>
+            </MenuCheckboxItem>
+          );
+        })}
+      </MenuPrimitive.List>
     </>
   );
 }
@@ -499,23 +511,25 @@ function PullRequestLabelFilter({
 }) {
   const t = useUiTranslation();
   return (
-    <MenuSub>
-      <MenuSubTrigger>
-        <TagIcon aria-hidden className="size-3.5" />
-        <span className="flex-1">{t("Labels")}</span>
-        <span className="text-xs text-muted-foreground">
-          {value.length === 0 ? t("Any") : t("{count} selected", { count: value.length })}
-        </span>
-      </MenuSubTrigger>
-      <MenuSubPopup>
-        <PullRequestLabelChoices
-          value={value}
-          options={options}
-          scope={scope}
-          onChange={onChange}
-        />
-      </MenuSubPopup>
-    </MenuSub>
+    <MenuPrimitive.FilterProvider filter={null}>
+      <MenuSub>
+        <MenuSubTrigger>
+          <TagIcon aria-hidden className="size-3.5" />
+          <span className="flex-1">{t("Labels")}</span>
+          <span className="text-xs text-muted-foreground">
+            {value.length === 0 ? t("Any") : t("{count} selected", { count: value.length })}
+          </span>
+        </MenuSubTrigger>
+        <MenuSubPopup>
+          <PullRequestLabelChoices
+            value={value}
+            options={options}
+            scope={scope}
+            onChange={onChange}
+          />
+        </MenuSubPopup>
+      </MenuSub>
+    </MenuPrimitive.FilterProvider>
   );
 }
 

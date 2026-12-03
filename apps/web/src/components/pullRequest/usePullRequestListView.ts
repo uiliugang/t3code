@@ -47,14 +47,14 @@ import { pullRequestListEntryId } from "./pullRequestListGroups.logic";
 import { parsePullRequestAnchor } from "@t3tools/shared/pullRequestAnchor";
 
 export interface PullRequestsSearch extends PullRequestListPreferences {
-  readonly selectedUrl?: string;
+  readonly selectedUrl?: string | undefined;
   readonly selectedTarget?: PullRequestWebTarget | undefined;
   readonly selectedReveal?: boolean | undefined;
-  readonly environmentId?: EnvironmentId;
-  readonly projectId?: ProjectId;
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly projectId?: ProjectId | undefined;
   readonly host?: string | undefined;
-  readonly repository?: string;
-  readonly number?: number;
+  readonly repository?: string | undefined;
+  readonly number?: number | undefined;
   readonly selectedProjectId?: ProjectId | undefined;
   readonly selectedHost?: string | undefined;
   readonly selectedEnvironmentId?: EnvironmentId | undefined;

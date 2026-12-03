@@ -65,13 +65,16 @@
 识别，只保留 `en`、`zh`。若一条提交同时改代码和其他语言，归为 `partial`，只取中英文翻译及
 通用代码。营销站的 `index.ts`、`locales.ts` 属于通用代码。不要保留 `de/es/fr/ja/ko/pl/pt-BR/ru/sv`。
 
+营销站使用 `apps/marketing/src/i18n/<locale>.ts`，保留除 `pl.ts` 外的语言；`pl.ts` 已列入
+`paths.skip`，同步时不要重新带回。
+
 ### 可选路径
 
 | 路径    | 原因                                   |
 | ------- | -------------------------------------- |
 | `docs/` | 纯文档；合入代码时可一并带入，也可跳过 |
 
-## 逐提交排除清单（2026-12-01 快照）
+## 逐提交排除清单（2026-12-02 快照）
 
 以下提交在路径规则之外需要显式排除，已写入 `skipCommits` / `optionalCommits`。
 
@@ -92,6 +95,7 @@
 | `97f10b9e56` | feat(relay): 账号删除完成邮件         | 不自建 relay           |
 | `3fb0a0d4e1` | fix(relay): 从 Clerk 嵌套用户读取地址 | 不自建 relay           |
 | `c9bfca6bc3` | fix(tanstack-source): 克隆 URL 解析   | 已移除 TanStack Source |
+| `257baaafe5` | fix(server): 匿名智能体反馈携带错误码 | 已移除智能体反馈功能   |
 
 ### 可选
 
@@ -110,12 +114,18 @@
 
 ## 合入顺序
 
-1. **Grok Build SDK 替换**（`2576936451`）：会删除 `packages/provider-grok`。合入前确认 fork 在该包中的
-   定制（skills、用量限制、xAI ACP 扩展）已迁移到新集成。
-2. **本地 SQLite 迁移**：`apps/server/src/persistence/Migrations/121_AgentFeedbackErrorCode.ts`、
-   `122_WorkflowOpenedRunReceipts.ts`。属于 server 本地库，与 relay 无关。
-3. **平台 provider 清理**：合并后重新删除第一节列出的包及其引用。
-4. **其余通用修复**：web、server、shared、mobile、client-runtime。
+1. **Grok Build SDK 替换**（`2576936451`）：删除 `packages/provider-grok`，Grok Build 改由
+   `packages/provider-cursor`（Cursor SDK）承载。合入前确认 fork 在该包中的定制（skills、用量限制、
+   xAI ACP 扩展）已由新集成覆盖；注意该提交还会修改 fork 已删除的
+   `apps/web/src/components/usage/UsageAccessReads.tsx` 与 `apps/marketing/src/i18n/pl.ts`，这两个文件
+   保持删除。同步升级 Cursor SDK 至 `1.5.3` 并重命名 patch。
+2. **本地 SQLite 迁移**：上游 `121_AgentFeedbackErrorCode.ts` 依赖 `agent_feedback` 表，本 fork 已在
+   `126_RemoveAgentFeedback.ts` 删除该表，因此 **跳过**；上游 `122_WorkflowOpenedRunReceipts.ts`
+   重编号为 `141_WorkflowOpenedRunReceipts.ts`，并同步更新
+   `apps/server/src/persistence/Migrations.ts` 的 import 与注册数组。
+3. **智能体反馈提交**（`257baaafe5`）：整条跳过，避免重新引入已删除的 `apps/server/src/feedback/*`。
+4. **平台 provider 清理**：合并后重新删除第一节列出的包及其引用。
+5. **其余通用修复**：web、server、shared、mobile、client-runtime。
 
 ## 维护规则
 

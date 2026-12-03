@@ -151,6 +151,9 @@ import Migration0137 from "./Migrations/137_WorkflowRunSubject.ts";
 import Migration0138 from "./Migrations/138_ProjectNotes.ts";
 import Migration0139 from "./Migrations/139_PeerLinkReachabilityErrors.ts";
 import Migration0140 from "./Migrations/140_EffectOutboxPruneIndex.ts";
+import Migration0141 from "./Migrations/141_WorkflowOpenedRunReceipts.ts";
+
+const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -293,7 +296,8 @@ const migrationEntries = [
   [137, "WorkflowRunSubject", Migration0137],
   [138, "ProjectNotes", Migration0138],
   [139, "PeerLinkReachabilityErrors", Migration0139],
-  [140, "EffectOutboxPruneIndex", Migration0140],
+  outboxPruneMigration,
+  [141, "WorkflowOpenedRunReceipts", Migration0141],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -328,28 +332,54 @@ export function skippedV2Migrations(
 }
 
 // Migrators skip ids up to the highest recorded; reject collisions that would skip V2 schema.
-const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function* (
+const reconcileV2MigrationConflicts = Effect.fn("reconcileV2MigrationConflicts")(function* (
   throughId?: number,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
-  if (tables.length === 0) return;
+  if (tables.length === 0) return [];
   const recorded = yield* sql<{
     readonly migration_id: number;
     readonly name: string;
   }>`SELECT migration_id, name FROM effect_sql_migrations`;
+  const [outboxId, outboxName, installOutboxIndex] = outboxPruneMigration;
+  // The initial sync candidate used this id for receipts before fork main assigned it to the outbox.
+  const receiptPreview =
+    throughId === undefined || throughId >= outboxId
+      ? recorded.find(
+          (row) => row.migration_id === outboxId && row.name === "WorkflowOpenedRunReceipts",
+        )
+      : undefined;
   const skipped = skippedV2Migrations(
-    recorded.map((row) => ({ id: row.migration_id, name: row.name })),
+    recorded.map((row) => ({
+      id: row.migration_id,
+      name: row === receiptPreview ? outboxName : row.name,
+    })),
     throughId,
   );
-  const latestRecordedId = Math.max(0, ...recorded.map((row) => row.migration_id));
-  if (skipped.length === 0) return;
-  return yield* new Migrator.MigrationError({
-    kind: "BadState",
-    message: `This database's migration history would skip required schema migrations: ${skipped.join(", ")}. The migrator skips every id up to the highest recorded id (${latestRecordedId}), regardless of name. It was probably written by a different build. Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
-  });
+  if (skipped.length > 0) {
+    const latestRecordedId = Math.max(0, ...recorded.map((row) => row.migration_id));
+    return yield* new Migrator.MigrationError({
+      kind: "BadState",
+      message: `This database's migration history would skip required schema migrations: ${skipped.join(", ")}. The migrator skips every id up to the highest recorded id (${latestRecordedId}), regardless of name. It was probably written by a different build. Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
+    });
+  }
+  if (receiptPreview === undefined) return [];
+
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const changed = yield* sql`
+        UPDATE effect_sql_migrations SET name = ${outboxName}
+        WHERE migration_id = ${outboxId} AND name = ${receiptPreview.name}
+        RETURNING migration_id
+      `;
+      if (changed.length === 0) return [];
+      yield* installOutboxIndex;
+      return [[outboxId, outboxName]] as const;
+    }),
+  );
 });
 
 const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
@@ -388,9 +418,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
   // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
   const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
-  if (includesV2) {
-    yield* assertV2MigrationsCanRun(toMigrationInclusive);
-  }
+  const reconciled = includesV2 ? yield* reconcileV2MigrationConflicts(toMigrationInclusive) : [];
   const sql = yield* SqlClient.SqlClient;
   const ledger = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
@@ -408,7 +436,10 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   );
   // One transaction per migration: an index build on a large database can take minutes, and a
   // restart then resumes after the last finished migration instead of rolling all of them back.
-  const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
+  const executedMigrations: Array<readonly [id: number, name: string]> = [
+    ...previewMigrations,
+    ...reconciled,
+  ];
   yield* Effect.gen(function* () {
     for (const [index, [id, name]] of pending.entries()) {
       if (Option.isSome(progress)) {

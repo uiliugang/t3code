@@ -100,14 +100,6 @@ export const DESCRIPTOR_PRESETS_BY_KIND: Partial<
       type: "boolean",
     },
   ],
-  [ProviderDriverKind.make("grok")]: [
-    {
-      id: "reasoningEffort",
-      label: msg("Reasoning", { $context: "model option name" }),
-      type: "select",
-      choices: EFFORT_CHOICES,
-    },
-  ],
   [ProviderDriverKind.make("pi")]: [
     {
       id: "thinking",

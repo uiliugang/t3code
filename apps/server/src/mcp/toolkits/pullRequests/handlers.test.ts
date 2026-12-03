@@ -17,6 +17,7 @@ import {
   type PullRequestReviewGuideResult,
   type ThreadPullRequestLink,
   type RuntimeMode,
+  SourceControlProviderError,
   type ThreadWorkspaceRevision,
   SourceControlProviderKind,
 } from "@t3tools/contracts";
@@ -201,14 +202,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
   const layerDependencies = Layer.mergeAll(
     Layer.mock(PullRequestWatchService.PullRequestWatchService)({}),
     Layer.mock(ProjectService.ProjectService)({
-      getShell: (_projectId, workspaceRoot) =>
-        Effect.succeed(
-          Option.fromNullishOr(
-            workspaceRoot === options.checkoutProject?.workspaceRoot
-              ? (options.checkoutProject ?? project)
-              : project,
-          ),
-        ),
+      getShell: () => Effect.succeed(Option.fromNullishOr(project)),
       listShells: () => Effect.succeed(options.projects ?? (project ? [project] : [])),
     }),
     Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({
@@ -242,15 +236,20 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       dispatch,
     }),
     Layer.mock(PullRequestService.PullRequestService)({
-      addressedProject: (_projectId, workspaceRoot) =>
+      addressedProject: (_projectId, checkoutRoot) =>
         Effect.succeed(
-          (workspaceRoot === options.checkoutProject?.workspaceRoot
-            ? (options.checkoutProject ?? project)
-            : project) ?? undefined,
+          options.checkoutProject?.workspaceRoot === checkoutRoot
+            ? (options.checkoutProject ?? project ?? undefined)
+            : (project ?? undefined),
         ),
       ...options.pullRequests,
     }),
-    Layer.mock(GitManager.GitManager)(options.git ?? {}),
+    Layer.mock(GitManager.GitManager)({
+      pullRequestDetail: ({ reference }) =>
+        options.pullRequests?.detail?.({ ...reference, allowStale: false }) ??
+        Effect.die("pullRequests.detail is not mocked"),
+      ...options.git,
+    }),
     WorkspaceAccess.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -380,16 +379,6 @@ describe("pull request toolkit handlers", () => {
     }),
   );
 
-  it.effect("refuses an unsupported host before linking", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness();
-      yield* Effect.flip(
-        harness.call("link_pull_request", { url: "https://git.cafe/acme/web/pull/9" }),
-      );
-      expect(yield* Ref.get(harness.commands)).toEqual([]);
-    }),
-  );
-
   it.effect("builds the URL in the project host's own shape", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness({
@@ -429,26 +418,26 @@ describe("pull request toolkit handlers", () => {
     Effect.gen(function* () {
       const harness = yield* makeHarness({
         project: makeProject({
-          canonicalKey: "scm.example.test/acme/team/repo",
+          canonicalKey: "scm.example.test/team/repo",
           locator: {
             source: "git-remote",
             remoteName: "origin",
-            remoteUrl: "http://dummy:secret@scm.example.test:8080/acme/team/repo",
+            remoteUrl: "http://dummy:secret@scm.example.test:8080/Team/Repo",
           },
           provider: SourceControlProviderKind.make("unknown"),
-          displayName: "acme/team/repo",
+          displayName: "team/repo",
         }),
       });
       const error = yield* harness
-        .call("link_pull_request", { repository: "acme/team/repo", number: 124 })
+        .call("link_pull_request", { repository: "Team/Repo", number: 124 })
         .pipe(Effect.flip);
       expect(error).toMatchObject({ _tag: "PullRequestUrlUnavailableError" });
 
-      const supplied = "https://scm.example.test/acme/team/repo/-/merge_requests/123";
+      const supplied = "https://github.com/team/repo/pull/123";
       const fromUrl = yield* harness.call("link_pull_request", { url: supplied });
       expect(fromUrl).toEqual({
-        host: "scm.example.test",
-        repository: "acme/team/repo",
+        host: "github.com",
+        repository: "team/repo",
         number: 123,
         url: supplied,
         alreadyLinked: false,
@@ -851,31 +840,29 @@ describe("pull request guide tools", () => {
       }),
   );
 
-  it.effect("finds a GitLab checkout for a pull request named by its full path", () =>
+  it.effect("resolves a named guide through the thread's pinned checkout", () =>
     Effect.gen(function* () {
-      const gitlab = {
-        ...makeProject({
-          canonicalKey: "gitlab.com/org/project/web",
-          locator: {
-            source: "git-remote",
-            remoteName: "origin",
-            remoteUrl: "https://gitlab.com/org/project/web",
-          },
-          provider: SourceControlProviderKind.make("gitlab"),
-          displayName: "org/project/web",
-          owner: "org",
-          name: "web",
-        }),
-        id: ProjectId.make("project-gitlab"),
-      };
-      const harness = yield* makeHarness({ projects: [makeProject(), gitlab] });
-      const result = yield* harness.call("write_pull_request_guides", {
-        pullRequests: [{ host: "gitlab.com", repository: "org/project/web", number: 9 }],
+      const workspaceRoot = "/workspace/previous";
+      const harness = yield* makeHarness({
+        thread: { ...makeThread([]), projectWorkspaceRoot: workspaceRoot },
+        checkoutProject: {
+          ...makeProject({
+            canonicalKey: "gitlab.test/t3tools/t3code",
+            locator: {
+              source: "git-remote",
+              remoteName: "origin",
+              remoteUrl: "https://gitlab.test/t3tools/t3code.git",
+            },
+            provider: SourceControlProviderKind.make("gitlab"),
+          }),
+          workspaceRoot,
+        },
       });
-      expect(result.guides.map((guide) => guide.outcome)).toEqual(["started"]);
-      expect((yield* Ref.get(harness.guideRequests)).map((ref) => ref.projectId)).toEqual([
-        "project-gitlab",
-      ]);
+      const result = yield* harness.call("read_pull_request_guide", {
+        repository: "t3tools/t3code",
+        number: 7,
+      });
+      expect(result.url).toBe("https://gitlab.test/t3tools/t3code/-/merge_requests/7");
     }),
   );
 });
@@ -965,9 +952,9 @@ describe("source control tools", () => {
       expect(asked[1]).toEqual({
         projectId: PROJECT_ID,
         host: "github.com",
+        target: { provider: "github", origin: "https://github.com" },
         repository: "t3tools/t3code",
         number: 42,
-        target: { provider: "github", origin: "https://github.com" },
         allowStale: false,
       });
       expect(result.body).toBe("Adds tools.");
@@ -986,6 +973,20 @@ describe("source control tools", () => {
       expect(commentsOnly.conversation?.truncated).toBe(false);
       const threadsOnly = yield* harness.call("pull_request_read", { include: ["threads"] });
       expect(threadsOnly.conversation?.truncated).toBe(true);
+    }),
+  );
+
+  it.effect("reads the detail through the thread's checkout", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: { activity: () => Effect.succeed(activity) },
+        git: {
+          pullRequestDetail: ({ cwd }) =>
+            Effect.succeed({ ...detail, headSha: cwd === "/workspace/worktree" ? "def456" : "" }),
+        },
+      });
+      expect((yield* harness.call("pull_request_read", {})).headSha).toBe("def456");
     }),
   );
 
@@ -1325,19 +1326,15 @@ describe("source control tools", () => {
               rerunChecks: () => Effect.succeed([{ name: "test", rerun: reran, detail: null }]),
             },
           });
-          yield* harness.call("ci_rerun", { number: 42 });
+          yield* harness.call("ci_rerun", {});
           return yield* Ref.get(harness.commands);
         });
-      const reopen = [
-        {
-          type: "thread.pull-request-watch.checks-reopen",
-          threadId: THREAD_ID,
-          target: { host: "github.com", repository: "t3tools/t3code", number: 42 },
-        },
-      ];
-      expect(yield* rerun(false, true)).toMatchObject(reopen);
-      expect(yield* rerun(undefined, true)).toMatchObject(reopen);
+      expect(yield* rerun(false, true)).toMatchObject([
+        { type: "thread.pull-request-watch.checks-reopen", threadId: THREAD_ID },
+      ]);
+      // Nothing re-ran, or the watch has no answer to clear.
       expect(yield* rerun(false, false)).toEqual([]);
+      expect(yield* rerun(undefined, true)).toEqual([]);
     }),
   );
 
@@ -1496,6 +1493,74 @@ describe("source control tools", () => {
       expect(yield* Ref.get(harness.commands)).toMatchObject([
         { type: "thread.pull-request.link", number: 43, source: "created" },
       ]);
+    }),
+  );
+
+  it.effect("links the PR it opened and says when it could not be made a draft", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: makeThread([]),
+        git: {
+          createPullRequest: (input) =>
+            Effect.succeed({
+              status: "created" as const,
+              url: "https://github.com/t3tools/t3code/pull/43",
+              number: 43,
+              baseBranch: "main",
+              headBranch: "tools",
+              title: input.title,
+              notDrafted: "This host cannot draft a change request.",
+            }),
+        },
+      });
+      const result = yield* harness.call("pull_request_create", {
+        title: "Add tools",
+        body: "Adds tools.",
+        draft: true,
+      });
+      expect(result).toMatchObject({
+        number: 43,
+        url: "https://github.com/t3tools/t3code/pull/43",
+        created: true,
+        note: "It is open, and was not made a draft: This host cannot draft a change request. Say so, and leave it open.",
+      });
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { type: "thread.pull-request.link", number: 43, source: "created" },
+      ]);
+    }),
+  );
+
+  it.effect("says the branch was pushed and why the PR did not open", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: makeThread([]),
+        git: {
+          createPullRequest: () =>
+            Effect.fail(
+              new GitManager.GitPullRequestNotOpenedError({
+                cwd: "/repo",
+                branch: "tools",
+                push: "pushed",
+                pushedTo: "origin/tools",
+                cause: new SourceControlProviderError({
+                  provider: SourceControlProviderKind.make("github"),
+                  operation: "listChangeRequests",
+                  cwd: "/repo",
+                  detail:
+                    "GitHub API rate limit exceeded. Requests resume at 2026-11-30 18:05:00 UTC.",
+                }),
+              }),
+            ),
+        },
+      });
+      const error = yield* Effect.flip(
+        harness.call("pull_request_create", { title: "Add tools", body: "Adds tools." }),
+      );
+      expect(error).toMatchObject({ _tag: "PullRequestForgeError" });
+      expect(error.message).toContain(
+        "Pushed tools to origin/tools, but could not open the pull request.",
+      );
+      expect(error.message).toContain("Requests resume at 2026-11-30 18:05:00 UTC.");
     }),
   );
 

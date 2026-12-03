@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId } from "@t3tools/contracts";
 import { filePreviewGallery } from "../../lib/filePreviewGallery";
-import { pullRequestImageSource, pullRequestMediaSource } from "./pullRequestMediaSource";
+import {
+  pullRequestImageSource,
+  pullRequestMediaSource,
+  pullRequestMediaUri,
+} from "./pullRequestMediaSource";
 
 const location = {
   environmentId: EnvironmentId.make("test"),
@@ -21,6 +25,25 @@ describe("PR media previews", () => {
       { resource: { url, repository: location.repository } },
       { resource: { url: `${url}-second`, repository: location.repository } },
     ]);
+  });
+
+  it("loads media directly when the connected server will not proxy its host", () => {
+    const source = "https://source.tanstack.com/acme/app/assets/shot.png";
+    expect(pullRequestMediaUri(source, true, { _tag: "Failure", reason: "failed" })).toEqual({
+      uri: source,
+      proxied: false,
+      unavailable: false,
+    });
+    expect(pullRequestMediaUri(source, true, { _tag: "Failure", reason: "disconnected" })).toEqual({
+      uri: null,
+      proxied: true,
+      unavailable: true,
+    });
+    expect(pullRequestMediaUri(source, true, { _tag: "Loading" })).toEqual({
+      uri: null,
+      proxied: true,
+      unavailable: false,
+    });
   });
 
   it("loads Noise gallery images from their public provider URLs without host capabilities", () => {

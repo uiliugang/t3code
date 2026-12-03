@@ -1,4 +1,5 @@
-import type { IssueDetail } from "@t3tools/contracts";
+import { EnvironmentId, type IssueDetail } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -74,15 +75,20 @@ vi.mock(import("~/state/issues"), async (original) => {
   const { Atom } = await import("effect/reactivity");
   const actual = await original();
   const detailAtom = Atom.make(AsyncResult.success(detail));
-  const commentableIssueAtom = Atom.make(
-    AsyncResult.success({
-      ...detail,
-      key: "8",
-      displayKey: "#8",
-      url: "https://github.com/owner/repo/issues/8",
-      capabilities: { ...detail.capabilities, comment: true },
-      viewerPermissions: { ...detail.viewerPermissions, comment: true },
-    }),
+  const commentableIssueAtoms = new Map(
+    ["8", "9"].map((key) => [
+      key,
+      Atom.make(
+        AsyncResult.success({
+          ...detail,
+          key,
+          displayKey: `#${key}`,
+          url: `https://github.com/owner/repo/issues/${key}`,
+          capabilities: { ...detail.capabilities, comment: true },
+          viewerPermissions: { ...detail.viewerPermissions, comment: true },
+        }),
+      ),
+    ]),
   );
   const candidatesAtom = Atom.make(
     AsyncResult.success({
@@ -105,7 +111,7 @@ vi.mock(import("~/state/issues"), async (original) => {
     issueEnvironment: {
       ...actual.issueEnvironment,
       detail: (({ input }: { input: { key: string } }) =>
-        input.key === "8" ? commentableIssueAtom : detailAtom) as never,
+        commentableIssueAtoms.get(input.key) ?? detailAtom) as never,
       candidates: (() => candidatesAtom) as never,
       comment,
     },
@@ -246,5 +252,38 @@ describe("IssueDetailPanel", () => {
         input: { ...commentReference, body: "Customer confirmed on a call." },
       },
     ]);
+  });
+
+  it("keeps an unsent draft across issues until it posts", async () => {
+    state.comment.mockClear();
+    state.comment.mockResolvedValueOnce(AsyncResult.failure(Cause.fail("Try again")));
+    const panel = (key: string) => (
+      <IssueDetailPanel
+        key={key}
+        environmentId={EnvironmentId.make("draft-env")}
+        reference={{ ...reference, key }}
+      />
+    );
+    const body = "The billing portal is available again.";
+    await using screen = await render(panel("8"));
+    const field = screen.getByRole("textbox", { name: "Add a comment" });
+    const send = screen.getByRole("button", { name: "Comment", exact: true });
+    await userEvent.fill(field, body);
+
+    await screen.rerender(panel("9"));
+    await expect.element(field).toHaveValue("");
+
+    await screen.rerender(panel("8"));
+    await expect.element(field).toHaveValue(body);
+    await send.click();
+    await expect.element(send).toBeEnabled();
+    await expect.element(field).toHaveValue(body);
+
+    await send.click();
+    await expect.element(field).toHaveValue("");
+    expect(state.comment).toHaveBeenLastCalledWith({
+      environmentId: "draft-env",
+      input: { ...reference, key: "8", body },
+    });
   });
 });

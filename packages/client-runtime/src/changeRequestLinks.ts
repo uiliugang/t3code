@@ -148,7 +148,10 @@ export function resolveChangeRequestLinkTarget<Project extends ChangeRequestProj
         Number(left.environmentId === primaryEnvironmentId),
   );
   const project = lendHostProject
-    ? findProjectOnChangeRequestHost(candidates, link, definition.kind, supportsWebTargets)
+    ? (findProjectOnChangeRequestHost(candidates, link, definition.kind, supportsWebTargets) ??
+      // A folder of several repositories has no remote of its own; the server reads its
+      // pull requests through its tracked folders.
+      candidates.find((candidate) => candidate.id === projectId && !candidate.repositoryIdentity))
     : findProjectForChangeRequest(candidates, link, definition.kind, supportsWebTargets);
   if (project === undefined || !configLoaded(project.environmentId)) return null;
   return {
