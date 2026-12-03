@@ -18205,7 +18205,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       dispatchWithReceiptEffect(command),
     );
     const dispatch =
-      command.type === "thread.create"
+      command.type === "thread.create" ||
+      command.type === "thread.workspace.move" ||
+      command.type === "thread.project.adopt-folder"
         ? projectWorkspaceDispatch.withLock(command.projectId, threadCommand)
         : threadCommand;
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
