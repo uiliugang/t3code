@@ -2728,7 +2728,7 @@ effectIt.effect(
           upstream: "refs/remotes/publish/feature/restore",
           base: "",
         },
-        "pushed-newer-primary": {
+        "pushed-ambiguous": {
           tip: newerTip,
           file: "thread.txt",
           upstream: "refs/remotes/origin/feature/restore",
@@ -2763,14 +2763,15 @@ effectIt.effect(
           yield* git(workspaceRoot, ["remote", "add", "publish", publishRoot]);
           yield* git(workspaceRoot, ["config", "remote.pushDefault", "publish"]);
           yield* git(workspaceRoot, ["push", "publish", `${threadTip}:refs/heads/feature/restore`]);
-          yield* git(workspaceRoot, ["push", "origin", `${baseTip}:refs/heads/feature/restore`]);
+          yield* git(workspaceRoot, ["push", "origin", `${threadTip}:refs/heads/feature/restore`]);
           yield* git(workspaceRoot, ["fetch", "--all"]);
         }
         if (scenario === "pushed-branch-push-remote") {
           yield* git(workspaceRoot, ["config", "--unset", "remote.pushDefault"]);
           yield* git(workspaceRoot, ["config", "branch.feature/restore.pushRemote", "publish"]);
+          yield* git(workspaceRoot, ["push", "origin", "--delete", "feature/restore"]);
         }
-        if (scenario === "pushed-newer-primary") {
+        if (scenario === "pushed-ambiguous") {
           yield* git(workspaceRoot, ["config", "remote.pushDefault", "publish"]);
           yield* git(workspaceRoot, ["push", "origin", `${newerTip}:refs/heads/feature/restore`]);
           yield* git(workspaceRoot, ["fetch", "origin"]);
@@ -2805,7 +2806,7 @@ effectIt.effect(
           yield* git(workspaceRoot, ["worktree", "prune"]);
           yield* git(workspaceRoot, ["branch", "-D", "feature/restore"]);
         }
-        const harness = makeLocalCommandHarness({
+        const harnessInput = {
           text: "Continue",
           newWorktreesMainBranchOnly: scenario === "pushed",
           delegatedWorktree: scenario === "pushed",
@@ -2815,7 +2816,27 @@ effectIt.effect(
           fileSystem,
           gitWorkflow,
           failReadsAfterRunning: true,
-        });
+        };
+        if (scenario === "pushed-ambiguous") {
+          const ambiguous = makeLocalCommandHarness(harnessInput);
+          yield* ambiguous.start;
+          expect(ambiguous.open).not.toHaveBeenCalled();
+          expect(ambiguous.projection().runs.at(-1)?.status).toBe("failed");
+          expect(ambiguous.projection().turnItems).toMatchObject([
+            {
+              type: "error",
+              failure: { message: expect.stringContaining("have different commits") },
+            },
+          ]);
+          expect(yield* fileSystem.exists(worktreePath)).toBe(false);
+          yield* git(workspaceRoot, [
+            "branch",
+            "--track",
+            "feature/restore",
+            expectedTips[scenario].upstream,
+          ]);
+        }
+        const harness = makeLocalCommandHarness(harnessInput);
         const open = harness.open.getMockImplementation()!;
         harness.open.mockImplementation(() =>
           Effect.gen(function* () {
@@ -3564,6 +3585,7 @@ effectIt.effect("finishes the submodules of a recreation a stopped turn left unf
     expect(harness.updateWorktreeSubmodules).toHaveBeenCalledTimes(2);
     expect(harness.updateWorktreeSubmodules).toHaveBeenLastCalledWith({
       cwd: "/tmp/native-account-project",
+      projectId: ProjectId.make("project-native-account-command"),
       worktreePath,
     });
     expect(harness.createWorktree).toHaveBeenCalledOnce();
