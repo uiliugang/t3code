@@ -9941,6 +9941,7 @@
       }
     ]
   ],
+  "d2da9b34a4ad54f6": "Connect an environment to see limits.",
   "fb2fe827fc0ce688": "Signed in",
   "689e6589f69aad05": "Source",
   "15e5138588b1ae1d": [
@@ -10007,8 +10008,11 @@
   "a271445be61b4592": "Filter usage environments",
   "51bac5d7ec223674": "All environments",
   "85cec19205032d9a": "Usage",
+  "5261e23d30fab800": "Refresh limits",
+  "956bbf714c7aa12a": "Refresh usage",
   "7c77c69eb7aa0d05": "Connect an environment to see usage.",
   "9f69134e21a5865e": "Select an environment to see usage.",
+  "24afe48f2365dd46": "No usage data available from the selected environments.",
   "f1c45cccbcfd7a51": "Hourly cost",
   "68fe54fc4a6d82fb": "Hourly processed tokens",
   "49d64133cd934a93": "Daily cost",

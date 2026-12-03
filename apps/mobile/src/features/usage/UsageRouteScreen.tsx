@@ -220,7 +220,6 @@ function UsageScreen(props: {
     timeZone: window.timeZone,
   };
   const providers = <ProviderSection merged={merged} metric={metric} compact={wide} />;
-
   const showEnvironmentFilter = environments.length > 0 || selectedEnvironmentIds !== null;
   const environmentMenu = {
     title: gt`Filter usage environments`,
@@ -252,6 +251,18 @@ function UsageScreen(props: {
   return (
     <SettingsScreen
       title={gt({ context: "screen title" })`Usage`}
+      actions={
+        showingLimits || canReadDiagnostics
+          ? [
+              {
+                icon: "arrow.clockwise",
+                accessibilityLabel: showingLimits ? gt`Refresh limits` : gt`Refresh usage`,
+                disabled: showingLimits ? limits.refreshing || !limits.canRefresh : refreshingUsage,
+                onPress: showingLimits ? () => void limits.refresh() : refreshWindow,
+              },
+            ]
+          : undefined
+      }
       menus={showEnvironmentFilter ? [environmentMenu] : undefined}
       workspaceRoot={props.workspace}
     >
@@ -345,17 +356,25 @@ function UsageScreen(props: {
                         : gt`Select an environment to see usage.`}
                     </Text>
                   ) : !canReadDiagnostics ? (
-                    <View className="gap-2 py-16">
-                      {selectedEnvironments.map((environment) => (
-                        <Text
-                          key={environment.environmentId}
-                          className="text-center text-base text-foreground-muted"
-                        >
-                          {selectedEnvironments.length > 1 ? `${environment.label}: ` : null}
-                          {environment.error}
-                        </Text>
-                      ))}
-                    </View>
+                    selectedEnvironments.some((environment) => environment.error !== null) ? (
+                      <View className="gap-2 py-16">
+                        {selectedEnvironments.map((environment) =>
+                          environment.error === null ? null : (
+                            <Text
+                              key={environment.environmentId}
+                              className="text-center text-base text-foreground-muted"
+                            >
+                              {selectedEnvironments.length > 1 ? `${environment.label}: ` : null}
+                              {environment.error}
+                            </Text>
+                          ),
+                        )}
+                      </View>
+                    ) : (
+                      <Text className="py-16 text-center text-base text-foreground-muted">
+                        {gt`No usage data available from the selected environments.`}
+                      </Text>
+                    )
                   ) : (
                     <>
                       {sourceMessages.map((message) => (
