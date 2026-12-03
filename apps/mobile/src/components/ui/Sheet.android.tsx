@@ -16,12 +16,18 @@ export function Sheet(props: SheetProps) {
   const t = useUiTranslation();
   const containerStyle = useResolveClassNames("bg-header");
   const [isOpen, setIsOpen] = useState(true);
+  const close = () => {
+    if (props.dismissDisabled) return;
+    if (props.onRequestClose) props.onRequestClose(() => setIsOpen(false));
+    else setIsOpen(false);
+  };
   return (
     <FormSheet
       isOpen={isOpen}
       detents={props.expanded ? [0.9] : [0.5, 0.9]}
       prefersGrabberVisible={false}
-      preventNativeDismiss={props.dismissDisabled}
+      preventNativeDismiss={props.dismissDisabled || !!props.onRequestClose}
+      onNativeDismissPrevented={close}
       nativeContainerStyle={containerStyle}
       onDismiss={props.onClose}
       onNativeDismiss={props.onClose}
@@ -40,9 +46,7 @@ export function Sheet(props: SheetProps) {
                     accessibilityLabel={t("Navigate up")}
                     icon="arrow.left"
                     disabled={props.dismissDisabled}
-                    onPress={() => {
-                      if (!props.dismissDisabled) setIsOpen(false);
-                    }}
+                    onPress={close}
                   />
                 }
                 hideBottomBorder

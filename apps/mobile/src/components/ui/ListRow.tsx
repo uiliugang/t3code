@@ -11,9 +11,13 @@ export function ListRow(
     readonly onPress: () => void;
     /** Marks the row as the chosen option while it still navigates. */
     readonly selected?: boolean;
+    /** A row that expands in place shows a disclosure instead of a navigation chevron. */
+    readonly disclosure?: "navigation" | "expand" | "none";
+    readonly expanded?: boolean;
   },
 ) {
   const rippleStyle = useResolveClassNames("bg-subtle-strong");
+  const disclosure = props.disclosure ?? "navigation";
   return (
     <RowPressable
       accessibilityRole="button"
@@ -21,6 +25,7 @@ export function ListRow(
       accessibilityState={{
         disabled: Boolean(props.disabled),
         ...(props.selected === undefined ? {} : { checked: props.selected }),
+        ...(disclosure === "expand" ? { expanded: Boolean(props.expanded) } : {}),
       }}
       disabled={props.disabled}
       onPress={props.onPress}
@@ -31,34 +36,42 @@ export function ListRow(
       <ListRowLayout
         {...props}
         accessory={
-          <View className="flex-row items-center gap-3">
-            {props.selected === undefined ? null : (
-              <View
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants"
-                className="size-6 items-center justify-center"
-              >
-                {Platform.OS === "android" ? (
-                  <RadioIndicator selected={props.selected} />
-                ) : props.selected ? (
-                  <SymbolView
-                    name="checkmark"
-                    size={18}
-                    tintColorClassName="accent-primary-text"
-                    type="monochrome"
-                    weight="semibold"
-                  />
-                ) : null}
-              </View>
-            )}
-            <SymbolView
-              name="chevron.right"
-              size={16}
-              tintColorClassName="accent-chevron"
-              type="monochrome"
-              weight="semibold"
-            />
-          </View>
+          disclosure === "none" ? undefined : (
+            <View className="flex-row items-center gap-3">
+              {props.selected === undefined ? null : (
+                <View
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                  className="size-6 items-center justify-center"
+                >
+                  {Platform.OS === "android" ? (
+                    <RadioIndicator selected={props.selected} />
+                  ) : props.selected ? (
+                    <SymbolView
+                      name="checkmark"
+                      size={18}
+                      tintColorClassName="accent-primary-text"
+                      type="monochrome"
+                      weight="semibold"
+                    />
+                  ) : null}
+                </View>
+              )}
+              <SymbolView
+                name={
+                  disclosure === "expand"
+                    ? props.expanded
+                      ? "chevron.up"
+                      : "chevron.down"
+                    : "chevron.right"
+                }
+                size={16}
+                tintColorClassName="accent-chevron"
+                type="monochrome"
+                weight="semibold"
+              />
+            </View>
+          )
         }
       />
     </RowPressable>

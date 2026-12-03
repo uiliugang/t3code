@@ -1,0 +1,552 @@
+import {
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
+import * as NodeModule from "node:module";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+import { AsyncResult } from "effect/reactivity";
+import * as Cause from "effect/Cause";
+import type { ReactNode } from "react";
+import { act, StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vite-plus/test";
+
+const { mutate, confirm, alert, Children, harness } = vi.hoisted(() => ({
+  harness: {
+    providers: new Map(),
+    targets: [] as { environmentId: string }[],
+    menu: [] as { id: string; selected: boolean; onPress: () => void }[],
+    prevent: false,
+    callback: null as null | ((event: { data: { action: unknown } }) => void),
+    guardBack: false,
+    dispatch: vi.fn(),
+  },
+  mutate: vi.fn(),
+  confirm: vi.fn(),
+  alert: vi.fn(),
+  Children: ({ children }: { children?: ReactNode }) => children,
+}));
+
+vi.mock("react-native", () => ({
+  View: Children,
+  ScrollView: Children,
+  useWindowDimensions: () => ({ width: 390, fontScale: 1 }),
+  Switch: () => null,
+  Pressable: ({
+    children,
+    accessibilityLabel,
+    disabled,
+    onPress,
+  }: {
+    children?: ReactNode;
+    accessibilityLabel?: string;
+    disabled?: boolean;
+    onPress: () => void;
+  }) => (
+    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
+      {children}
+    </button>
+  ),
+  TextInput: ({
+    accessibilityLabel,
+    value,
+    onChangeText,
+  }: {
+    accessibilityLabel: string;
+    value: string;
+    onChangeText: (value: string) => void;
+  }) => (
+    <input
+      aria-label={accessibilityLabel}
+      value={value}
+      onInput={(event) => onChangeText(event.currentTarget.value)}
+      readOnly
+    />
+  ),
+}));
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: (atom: unknown) => (atom === "providers" ? harness.providers : true),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/Sheet", () => ({
+  Sheet: ({
+    children,
+    onClose,
+    onRequestClose,
+  }: {
+    children: ReactNode;
+    onClose: () => void;
+    onRequestClose?: (close: () => void) => void;
+  }) => (
+    <div>
+      <button aria-label="Request sheet close" onClick={() => onRequestClose?.(onClose)} />
+      {children}
+    </div>
+  ),
+}));
+vi.mock("../../components/ui/Dialog", () => ({ confirm, alert }));
+vi.mock("../../components/ui/KeyboardSheetBody", () => ({ KeyboardSheetBody: Children }));
+vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
+vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({
+    children,
+    accessibilityRole,
+  }: {
+    children?: ReactNode;
+    accessibilityRole?: "alert";
+  }) => <span role={accessibilityRole}>{children}</span>,
+}));
+vi.mock("../../components/ui/ControlPill", () => ({
+  ControlPill: ({
+    label,
+    accessibilityLabel,
+    disabled,
+    onPress,
+  }: {
+    label?: string;
+    accessibilityLabel?: string;
+    disabled?: boolean;
+    onPress?: () => void;
+  }) => (
+    <button aria-label={accessibilityLabel ?? label} disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/ListRow", () => ({
+  ListRow: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress: () => void;
+    disabled?: boolean;
+  }) => (
+    <button disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/ListToggleRow", () => ({ ListToggleRow: () => null }));
+vi.mock("../../components/ui/ListActionRow", () => ({
+  ListActionRow: ({ label, onPress }: { label: string; onPress: () => void }) => (
+    <button onClick={onPress}>{label}</button>
+  ),
+}));
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: ({
+    children,
+    actions,
+    onPressAction,
+  }: {
+    children?: ReactNode;
+    actions: ReadonlyArray<{ id: string; title: string }>;
+    onPressAction: (event: { nativeEvent: { event: string } }) => void;
+  }) => (
+    <div>
+      {children}
+      {actions.map((action) => (
+        <button
+          key={action.id}
+          aria-label={`Select ${action.id}`}
+          onClick={() => onPressAction({ nativeEvent: { event: action.id } })}
+        >
+          {action.title}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+vi.mock("../../lib/useUiTranslation", () => ({
+  useUiTranslation: () => (message: string, values?: Record<string, string>) =>
+    message.replace(/\{(\w+)\}/gu, (match, key: string) => values?.[key] ?? match),
+}));
+vi.mock("../../state/server", () => ({
+  serverEnvironment: {
+    mutateProviderInstance: { permissionAtom: () => null },
+    refreshProviders: { permissionAtom: () => null },
+    validateProviderEndpoint: { permissionAtom: () => null },
+  },
+}));
+vi.mock("../../state/use-atom-command", async () => {
+  const { serverEnvironment } = await import("../../state/server");
+  return {
+    useAtomCommand: (command: unknown) =>
+      command === serverEnvironment.refreshProviders ? vi.fn() : mutate,
+  };
+});
+
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ dispatch: harness.dispatch }),
+  usePreventRemove: (
+    prevent: boolean,
+    callback: (event: { data: { action: unknown } }) => void,
+  ) => {
+    harness.prevent = prevent;
+    harness.callback = callback;
+  },
+}));
+vi.mock("gt-react-native", () => ({ T: Children, useGT: () => (s: string) => s }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("../../state/presentation", () => ({
+  environmentPresentations: { providersByEnvironmentAtom: "providers" },
+}));
+vi.mock("../../state/session", () => ({
+  useEnvironmentsWithScope: () => new Set(harness.targets.map((x) => x.environmentId)),
+}));
+vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => null }));
+vi.mock("./settings-environment-filter", () => ({
+  useSettingsEnvironmentFilter: () => ({ selectedTargets: harness.targets }),
+}));
+vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
+  useSettingsEnvironmentMenu: () => ({ items: harness.menu }),
+}));
+vi.mock("./components/SettingsScreen", () => ({
+  SettingsScreen: ({
+    children,
+    guardBack,
+    menus,
+  }: {
+    children: ReactNode;
+    guardBack: boolean;
+    menus: { items: { id: string; onPress: () => void }[] }[];
+  }) => {
+    harness.guardBack = guardBack;
+    return (
+      <div>
+        {menus[0]!.items.map((item) => (
+          <button key={item.id} aria-label={item.id} onClick={item.onPress} />
+        ))}
+        {children}
+      </div>
+    );
+  },
+}));
+vi.mock("./components/SettingsSection", () => ({
+  SettingsSection: ({ children, title }: { children: ReactNode; title: string }) => (
+    <section aria-label={title}>{children}</section>
+  ),
+}));
+vi.mock("../../components/ui/SegmentedControl", () => ({
+  SegmentedControl: ({
+    selected,
+    onSelect,
+  }: {
+    selected: string;
+    onSelect: (value: string) => void;
+  }) => (
+    <div>
+      <button aria-label="enabled" onClick={() => onSelect("enabled")}>
+        {selected}
+      </button>
+      <button aria-label="disabled" onClick={() => onSelect("disabled")} />
+    </div>
+  ),
+}));
+vi.mock("./VirtualModelSections", () => ({ VirtualModelSections: () => null }));
+vi.mock("./AddProviderConnection", () => ({ AddProviderConnection: () => null }));
+vi.mock("./ClaudeAccounts", () => ({ ClaudeAccount: () => null }));
+vi.mock("./ClaudeInstallationControls", () => ({ ClaudeInstallationControls: () => null }));
+vi.mock("../home/thread-swipe-actions", () => ({
+  ThreadSwipeable: ({
+    children,
+    primaryAction,
+    middleAction,
+    secondaryAction,
+  }: {
+    children: () => ReactNode;
+    primaryAction: { accessibilityLabel: string; onPress: () => void };
+    middleAction?: { accessibilityLabel: string; onPress: () => void };
+    secondaryAction: { accessibilityLabel: string; onPress: () => void };
+  }) => (
+    <div>
+      {children()}
+      {[primaryAction, middleAction, secondaryAction]
+        .filter((item) => item != null)
+        .map((item) => (
+          <button
+            key={item.accessibilityLabel}
+            aria-label={item.accessibilityLabel}
+            onClick={item.onPress}
+          />
+        ))}
+    </div>
+  ),
+}));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
+vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: vi.fn() }));
+
+import { SettingsProviderAccountsRouteScreen } from "./SettingsProviderAccountsRouteScreen";
+
+it("guards the real provider page navigation, filter and segment until the draft is discarded", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  confirm.mockReset();
+  harness.dispatch.mockReset();
+  const id = ProviderInstanceId.make("api");
+  const instance = {
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "API",
+    config: { connectionMode: "byok", customModels: ["one"] },
+    environment: [
+      { name: "T3_CODEX_BASE_URL", value: "https://example.com", sensitive: false },
+      { name: "T3_CODEX_API_KEY", value: "key", sensitive: true },
+    ],
+  };
+  const environment = {
+    environmentId: EnvironmentId.make("local"),
+    label: "Local",
+    serverConfig: {
+      managedPolicy: undefined,
+      environment: { capabilities: { codexByok: true } },
+      settings: { ...DEFAULT_SERVER_SETTINGS, providerInstances: { [id]: instance } },
+    },
+  };
+  harness.targets = [environment];
+  harness.providers = new Map([
+    [
+      environment.environmentId,
+      [{ instanceId: id, driver: "codex", displayName: "API", enabled: true }],
+    ],
+  ]);
+  const change = vi.fn();
+  harness.menu = [
+    { id: "all", selected: true, onPress: change },
+    { id: "env:local", selected: true, onPress: change },
+    { id: "project:one", selected: true, onPress: change },
+  ];
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const press = (label: string) =>
+    act(() =>
+      [...container.querySelectorAll("button")]
+        .find((b) => b.getAttribute("aria-label") === label || b.textContent === label)!
+        .click(),
+    );
+  try {
+    const render = () =>
+      root.render(
+        <StrictMode>
+          <SettingsProviderAccountsRouteScreen />
+        </StrictMode>,
+      );
+    act(render);
+    press("API");
+    act(() => {
+      const input = container.querySelector<HTMLInputElement>('input[aria-label="Display name"]')!;
+      input.value = "Draft";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(harness.prevent).toBe(true);
+    expect(harness.guardBack).toBe(true);
+    press("all");
+    press("project:one");
+    press("enabled");
+    expect(confirm).not.toHaveBeenCalled();
+    press("env:local");
+    expect(confirm).toHaveBeenCalledOnce();
+    act(() => confirm.mock.lastCall![0].onCancel());
+    expect(change).not.toHaveBeenCalled();
+    press("disabled");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    act(() => confirm.mock.lastCall![0].onCancel());
+    const mobileRoot = NodeFS.existsSync("apps/mobile/package.json") ? "apps/mobile" : ".";
+    const requireNative = NodeModule.createRequire(
+      NodeFS.realpathSync(
+        NodePath.join(mobileRoot, "node_modules/@react-navigation/native/package.json"),
+      ),
+    );
+    const core = NodePath.dirname(requireNative.resolve("@react-navigation/core/package.json"));
+    const { shouldPreventRemove } = await import(
+      /* @vite-ignore */ NodeURL.pathToFileURL(
+        NodePath.join(core, "lib/module/useOnPreventRemove.js"),
+      ).href
+    );
+    const emitter = {
+      emit: ({ data }: { data: { action: unknown } }) => {
+        harness.callback!({ data });
+        return { defaultPrevented: true };
+      },
+    };
+    const routes = [{ key: "providers", name: "Providers" }];
+    const dispatch = (action: unknown) => shouldPreventRemove(emitter, {}, routes, [], action);
+    harness.dispatch.mockImplementation(dispatch);
+    const action = { type: "GO_BACK" };
+    act(() => expect(dispatch(action)).toBe(true));
+    expect(harness.dispatch).not.toHaveBeenCalled();
+    act(() => {
+      confirm.mock.lastCall![0].onConfirm();
+      confirm.mock.lastCall![0].onConfirm();
+    });
+    expect(harness.dispatch).toHaveBeenCalledOnce();
+    expect(harness.dispatch.mock.results[0]!.value).toBe(false);
+    expect(harness.prevent).toBe(false);
+    expect(harness.guardBack).toBe(false);
+    const fill = (value: string) =>
+      act(() => {
+        const input = container.querySelector<HTMLInputElement>(
+          'input[aria-label="Display name"]',
+        )!;
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    fill("Retry draft");
+    let finish!: (value: unknown) => void;
+    mutate.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    press("Save");
+    confirm.mockClear();
+    press("disabled");
+    press("env:local");
+    act(() => harness.callback!({ data: { action } }));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(change).not.toHaveBeenCalled();
+    expect(harness.dispatch).toHaveBeenCalledOnce();
+    await act(async () => finish(AsyncResult.failure(Cause.fail(new Error("save failed")))));
+    expect(
+      container.querySelector<HTMLInputElement>('input[aria-label="Display name"]')!.value,
+    ).toBe("Retry draft");
+    expect(harness.prevent).toBe(true);
+    mutate.mockImplementation(({ input }) =>
+      Promise.resolve({
+        _tag: "Success",
+        value: { providerInstances: { [id]: input.providerInstanceMutation.instance } },
+      }),
+    );
+    await act(async () => {
+      [...container.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
+    });
+    expect(harness.prevent).toBe(false);
+    expect(harness.guardBack).toBe(false);
+    press("env:local");
+    expect(change).toHaveBeenCalledOnce();
+
+    const remote = {
+      ...environment,
+      environmentId: EnvironmentId.make("remote"),
+      label: "Remote",
+      serverConfig: {
+        ...environment.serverConfig,
+        settings: {
+          ...environment.serverConfig.settings,
+          providerInstances: { [id]: { ...instance, displayName: "Remote API" } },
+        },
+      },
+    };
+    harness.targets = [environment, remote];
+    harness.providers.set(remote.environmentId, [
+      { instanceId: id, driver: "codex", displayName: "Remote API", enabled: true },
+    ]);
+    act(render);
+    fill("Local draft");
+    confirm.mockClear();
+    const remoteSection = () =>
+      container.querySelector<HTMLElement>('section[aria-label="Remote"]')!;
+    act(() =>
+      remoteSection().querySelector<HTMLButtonElement>('button[aria-label="disabled"]')!.click(),
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    act(() =>
+      remoteSection().querySelector<HTMLButtonElement>('button[aria-label="enabled"]')!.click(),
+    );
+    press("Remote API");
+    act(() => {
+      const input = remoteSection().querySelector<HTMLInputElement>(
+        'input[aria-label="Display name"]',
+      )!;
+      input.value = "Remote draft";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const localSection = () => container.querySelector<HTMLElement>('section[aria-label="Local"]')!;
+    act(() =>
+      localSection().querySelector<HTMLButtonElement>('button[aria-label="disabled"]')!.click(),
+    );
+    expect(confirm).toHaveBeenCalledOnce();
+    act(() => confirm.mock.lastCall![0].onConfirm());
+    expect(
+      remoteSection().querySelector<HTMLInputElement>('input[aria-label="Display name"]')!.value,
+    ).toBe("Remote draft");
+    act(() =>
+      localSection().querySelector<HTMLButtonElement>('button[aria-label="enabled"]')!.click(),
+    );
+    fill("Local draft again");
+    confirm.mockClear();
+    press("env:local");
+    expect(confirm).toHaveBeenCalledOnce();
+    const latestLocal = {
+      ...environment,
+      serverConfig: {
+        ...environment.serverConfig,
+        settings: {
+          ...environment.serverConfig.settings,
+          providerInstances: { [id]: { ...instance, displayName: "External local" } },
+        },
+      },
+    };
+    const latestRemote = {
+      ...remote,
+      serverConfig: {
+        ...remote.serverConfig,
+        settings: {
+          ...remote.serverConfig.settings,
+          providerInstances: { [id]: { ...instance, displayName: "External remote" } },
+        },
+      },
+    };
+    harness.targets = [latestLocal, latestRemote];
+    act(render);
+    act(() => confirm.mock.lastCall![0].onConfirm());
+    expect(change).toHaveBeenCalledTimes(2);
+    expect(
+      container
+        .querySelector<HTMLElement>('section[aria-label="Local"]')!
+        .querySelector<HTMLInputElement>('input[aria-label="Display name"]')!.value,
+    ).toBe("External local");
+    expect(
+      remoteSection().querySelector<HTMLInputElement>('input[aria-label="Display name"]')!.value,
+    ).toBe("External remote");
+    expect(harness.prevent).toBe(false);
+
+    const secondId = ProviderInstanceId.make("second");
+    const sameEnvironment = {
+      ...environment,
+      serverConfig: {
+        ...environment.serverConfig,
+        settings: {
+          ...environment.serverConfig.settings,
+          providerInstances: {
+            [id]: instance,
+            [secondId]: { ...instance, displayName: "Second API" },
+          },
+        },
+      },
+    };
+    harness.targets = [sameEnvironment];
+    harness.providers.set(environment.environmentId, [
+      { instanceId: id, driver: "codex", displayName: "API", enabled: true },
+      { instanceId: secondId, driver: "codex", displayName: "Second API", enabled: true },
+    ]);
+    act(render);
+    fill("Instance draft");
+    confirm.mockClear();
+    alert.mockClear();
+    press("Disable: Second API");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(alert).toHaveBeenCalledOnce();
+    expect(harness.prevent).toBe(true);
+    press("Disable: API");
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(alert).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+  }
+});

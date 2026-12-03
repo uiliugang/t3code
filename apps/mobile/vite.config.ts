@@ -5,6 +5,7 @@ import "vite-plus/test/config";
 
 const reactTests = [
   "src/state/assets.lifecycle.test.tsx",
+  "src/features/settings/ProviderDraftGuard.test.tsx",
   "src/features/browser/LocalPreviewRouteScreen.test.tsx",
   "src/features/threads/LinkedThreadSheet.test.tsx",
   "src/features/workflows/WorkflowStepCard.test.tsx",
@@ -35,6 +36,7 @@ const reactTests = [
   "src/features/pull-requests/PullRequestFiles.test.tsx",
   "src/components/ProjectFavicon.test.tsx",
   "src/components/ui/Dialog.android.test.tsx",
+  "src/components/ui/Sheet.android.test.tsx",
   "src/components/ui/ListToggleRow.test.tsx",
   "src/features/pull-requests/usePullRequestList.test.tsx",
   "src/features/pull-requests/PullRequestInlineCommentScreen.test.tsx",
@@ -48,6 +50,8 @@ const reactTests = [
   "src/features/settings/SettingsClientStorageRouteScreen.test.tsx",
   "src/features/settings/SettingsLegalRouteScreen.test.tsx",
   "src/features/settings/ClaudeByokProviderSettings.test.tsx",
+  "src/features/settings/SettingsProviderAccountsRouteScreen.test.tsx",
+  "src/features/settings/TextGeneratorsSettings.test.tsx",
   "src/features/settings/ClaudeInstallationControls.test.tsx",
   "src/features/settings/ProviderSwipeRow.test.tsx",
   "src/features/requirements/ProjectSourcesRow.test.tsx",
@@ -57,6 +61,7 @@ const reactTests = [
   "src/features/settings/components/ProjectRepositoriesEditor.test.tsx",
   "src/features/settings/components/SettingsDragHandle.test.tsx",
   "src/features/settings/components/SourceControlToolsSection.test.tsx",
+  "src/features/threads/ProviderHeaderUsageBadge.test.tsx",
   "src/features/threads/ThreadMarkdownImage.test.tsx",
   "src/components/ui/FilePreviewSession.test.tsx",
   "src/components/ComposerContextSheet.test.tsx",

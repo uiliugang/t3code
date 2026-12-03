@@ -158,6 +158,7 @@ export function RequirementsScreen({
       <View className="flex-1 items-center justify-center px-5 py-12">
         <EmptyState
           variant="plain"
+          icon="server.rack"
           title={t("Requirements board")}
           detail={t("Connect an environment and add a project to use the task board.")}
         />
@@ -881,6 +882,7 @@ function UnifiedRequirementBoard({
               ) : !entries.length && errors.length ? (
                 <EmptyState
                   variant="plain"
+                  icon="exclamationmark.triangle"
                   title={t("Some requirements could not be loaded")}
                   detail={errors[0] ?? ""}
                   actionLabel={t("Retry")}
@@ -889,6 +891,7 @@ function UnifiedRequirementBoard({
               ) : !entries.length ? (
                 <EmptyState
                   variant="plain"
+                  icon="list.clipboard"
                   title={t("No matching work items.")}
                   detail={t("Create an item or adjust your filters.")}
                 />

@@ -10,7 +10,11 @@ export interface ListRowContentProps {
   /** Drawn in the icon column for marks a single symbol can't express. */
   readonly leading?: ReactNode;
   readonly label: string;
+  /** Caps a label that can be long, such as a provider name; unset lets it wrap. */
+  readonly labelNumberOfLines?: number;
   readonly description?: string;
+  /** Caps the status line so a long explanation cannot push the row's actions off screen. */
+  readonly descriptionNumberOfLines?: number;
   readonly detail?: string;
   /** Rich secondary content under the description, such as scores with emphasized values. */
   readonly meta?: ReactNode;
@@ -21,7 +25,9 @@ export function ListRowLayout({
   icon,
   leading,
   label,
+  labelNumberOfLines,
   description,
+  descriptionNumberOfLines,
   detail,
   meta,
   disabled,
@@ -55,11 +61,16 @@ export function ListRowLayout({
         <AppText
           textRole="body"
           className={tone === "danger" ? "text-danger-foreground" : "text-foreground"}
+          numberOfLines={labelNumberOfLines}
         >
           {label}
         </AppText>
         {description ? (
-          <AppText textRole="footnote" className="text-foreground-muted">
+          <AppText
+            textRole="footnote"
+            className="text-foreground-muted"
+            numberOfLines={descriptionNumberOfLines}
+          >
             {description}
           </AppText>
         ) : null}

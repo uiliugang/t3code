@@ -1924,7 +1924,7 @@ function ThreadDetailBody(
                         />
                       </Animated.View>
                     ) : null}
-                    {props.activePendingApproval || props.activePendingUserInput ? (
+                    {props.activePendingApprovals.length > 0 || props.activePendingUserInput ? (
                       <Animated.View
                         className="shrink-0 gap-3 px-4 pb-3"
                         style={
@@ -1940,19 +1940,24 @@ function ThreadDetailBody(
                         entering={FadeInDown.duration(220)}
                         exiting={FadeOut.duration(140)}
                       >
-                        {props.activePendingApproval ? (
+                        {props.activePendingApprovals.length > 0 ? (
                           <Animated.ScrollView
-                            key={props.activePendingApproval.requestId}
+                            key={props.activePendingApprovals[0]!.requestId}
                             style={approvalHeightStyle}
                             keyboardShouldPersistTaps="handled"
                             nestedScrollEnabled
                           >
-                            <PendingApprovalCard
-                              canOperateThread={props.canOperateThread}
-                              approval={props.activePendingApproval}
-                              respondingApprovalId={props.respondingApprovalId}
-                              onRespond={props.onRespondToApproval}
-                            />
+                            <View className="gap-3">
+                              {props.activePendingApprovals.map((approval) => (
+                                <PendingApprovalCard
+                                  key={approval.requestId}
+                                  canOperateThread={props.canOperateThread}
+                                  approval={approval}
+                                  respondingApprovalId={props.respondingApprovalId}
+                                  onRespond={props.onRespondToApproval}
+                                />
+                              ))}
+                            </View>
                           </Animated.ScrollView>
                         ) : null}
                         {props.activePendingUserInput ? (

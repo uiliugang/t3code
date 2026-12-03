@@ -22,6 +22,7 @@ import Animated, {
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
+import { Eyebrow } from "../../components/ui/Eyebrow";
 import { cn } from "../../lib/cn";
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
@@ -203,9 +204,9 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         onPress={props.onToggleCollapsed}
         className="min-h-10 flex-1 flex-row items-center gap-2 active:opacity-70"
       >
-        <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-foreground-secondary">
+        <Eyebrow tone="secondary">
           <T>User input needed</T>
-        </Text>
+        </Eyebrow>
         <Text className="font-sans text-xs text-foreground-muted">
           <T>
             <Plural
@@ -251,9 +252,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
           className="flex-1 flex-row items-start gap-2"
         >
           <View className="flex-1 gap-2.5">
-            <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-foreground-secondary">
-              {t("User input needed")}
-            </Text>
+            <Eyebrow tone="secondary">{t("User input needed")}</Eyebrow>
             <Text className="font-t3-bold text-lg text-foreground">
               {t("Fill in the pending answers")}
             </Text>
@@ -289,12 +288,9 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
           const draft = props.drafts[question.id];
           return (
             <View key={question.id} className="gap-2 pt-1">
-              <Text
-                className="font-t3-bold text-xs uppercase tracking-[1px] text-foreground-muted"
-                style={proseDirectionStyle(question.header, setDirection)}
-              >
+              <Eyebrow style={proseDirectionStyle(question.header, setDirection)}>
                 {question.header}
-              </Text>
+              </Eyebrow>
               <QuestionText
                 markdown={question.question}
                 environmentId={props.environmentId}

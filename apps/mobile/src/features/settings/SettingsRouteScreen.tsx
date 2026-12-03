@@ -242,6 +242,7 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
         ) : (
           <EmptyState
             variant="plain"
+            icon="magnifyingglass"
             title={gt("No results")}
             detail={gt("No settings match “{query}”.", { query: query.trim() })}
           />

@@ -21,6 +21,7 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { Eyebrow } from "../../components/ui/Eyebrow";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import {
@@ -200,9 +201,7 @@ const ReviewNotice = function ReviewNotice(props: { readonly notice: string }) {
   const t = useUiTranslation();
   return (
     <ContentBand tone="warning">
-      <Text className="text-xs font-t3-bold uppercase text-warning-foreground">
-        {t("Partial diff")}
-      </Text>
+      <Eyebrow tone="warning">{t("Partial diff")}</Eyebrow>
       <Text className="text-xs leading-normal text-warning-foreground">{props.notice}</Text>
     </ContentBand>
   );

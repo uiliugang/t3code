@@ -1,5 +1,23 @@
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
-import type { ModelSelection, ProviderInstanceId } from "@t3tools/contracts";
+import type { ModelSelection, ProviderInstanceId, ServerConfig } from "@t3tools/contracts";
+import { providerUsageSummary, type ProviderUsageSummary } from "@t3tools/shared/usageLimits";
+
+/**
+ * Each provider's current usage, keyed by instance id, for the model picker's group headings.
+ * Providers with no usable reading are left out so their headers show no capsule at all.
+ */
+export function providerUsageByKey(
+  config: ServerConfig | null | undefined,
+): ReadonlyMap<string, ProviderUsageSummary> {
+  const usage = new Map<string, ProviderUsageSummary>();
+  if (!config) return usage;
+  const sources = config.usageLimitSources ?? [];
+  for (const provider of config.providers) {
+    const summary = providerUsageSummary(provider.instanceId, provider.usageLimits, sources);
+    if (summary.remaining !== null) usage.set(provider.instanceId, summary);
+  }
+  return usage;
+}
 
 export function modelFavoriteKey(provider: ProviderInstanceId, model: string): string {
   return `${provider}:${model}`;

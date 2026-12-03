@@ -1,3 +1,4 @@
+import { useProviderDraftGuard, useRegisterProviderDraft } from "./ProviderDraftGuard";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useGT } from "gt-react-native";
@@ -12,12 +13,14 @@ import {
   type ProviderInstanceMutation,
   type ServerProvider,
 } from "@t3tools/contracts";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 import { m } from "../../i18n/messages";
 
+import { ProviderIcon } from "../../components/ProviderIcon";
 import * as Dialog from "../../components/ui/Dialog";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListRow } from "../../components/ui/ListRow";
@@ -32,6 +35,7 @@ import {
 } from "./claude-accounts";
 import type { SettingsTarget } from "./settings-environment-filter";
 import { ClaudeInstallationControls } from "./ClaudeInstallationControls";
+import { FormAction, FormActionRow } from "./components/FormActionRow";
 import type { ProviderRowRenderer } from "./ProviderSwipeRow";
 
 function useProviderInstanceMutation(environment: SettingsTarget) {
@@ -139,12 +143,28 @@ export function ClaudeAccount({
   }
   const showDetails = expanded || editing || pending || Boolean(error);
   const content = (
-    <View className="border-t border-border-subtle">
+    <View>
       {!showDetails ? (
-        <ListRow label={name} description={status ?? undefined} onPress={() => setExpanded(true)} />
+        <ListRow
+          leading={<ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={22} />}
+          label={name}
+          labelNumberOfLines={2}
+          description={status ?? undefined}
+          descriptionNumberOfLines={2}
+          disclosure="expand"
+          expanded={expanded}
+          onPress={() => setExpanded(true)}
+        />
       ) : null}
       <View className={showDetails ? undefined : "hidden"}>
         <View className="min-h-16 flex-row items-center gap-3 px-4 py-3">
+          <View
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            className="size-6 items-center justify-center"
+          >
+            <ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={22} />
+          </View>
           <View className="min-w-0 shrink grow gap-0.5">
             <Text textRole="body" className="text-foreground" numberOfLines={1}>
               {name}
@@ -202,7 +222,15 @@ export function ClaudeAccount({
   return renderRow(content, () => setExpanded(true));
 }
 
-export function AddClaudeAccount({ environment }: { readonly environment: SettingsTarget }) {
+export function AddClaudeAccount({
+  environment,
+  draftScope,
+  onEditingChange,
+}: {
+  readonly environment: SettingsTarget;
+  readonly draftScope?: string;
+  readonly onEditingChange?: (editing: boolean) => void;
+}) {
   const t = useUiTranslation();
   const [adding, setAdding] = useState(false);
   return (
@@ -211,15 +239,22 @@ export function AddClaudeAccount({ environment }: { readonly environment: Settin
         <ClaudeAccountForm
           environment={environment}
           instanceId={null}
+          draftScope={draftScope}
           initial={{ name: "", configDir: "" }}
-          onDone={() => setAdding(false)}
+          onDone={() => {
+            setAdding(false);
+            onEditingChange?.(false);
+          }}
         />
       ) : (
         <ListActionRow
           trailingIcon="plus"
           label={t("Add Claude account")}
           description={t("Use a Claude config folder that is already signed in on this server.")}
-          onPress={() => setAdding(true)}
+          onPress={() => {
+            setAdding(true);
+            onEditingChange?.(true);
+          }}
         />
       )}
     </View>
@@ -231,16 +266,30 @@ function ClaudeAccountForm({
   instanceId,
   initial,
   onDone,
+  draftScope,
 }: {
   readonly environment: SettingsTarget;
   readonly instanceId: ProviderInstanceId | null;
   readonly initial: ClaudeAccountDraft;
   readonly onDone: () => void;
+  readonly draftScope?: string;
 }) {
   const t = useUiTranslation();
   const gt = useGT();
   const [draft, setDraft] = useState(initial);
   const { run, pending, error, setError } = useProviderInstanceMutation(environment);
+  const guard = useProviderDraftGuard();
+  const localId = useId();
+  const draftKey = draftScope ?? instanceId ?? `new-claude-account:${localId}`;
+  useRegisterProviderDraft(environment.environmentId, draftKey, {
+    dirty: draft.name !== initial.name || draft.configDir !== initial.configDir,
+    pending,
+    discard: () => setDraft(initial),
+  });
+  function cancel() {
+    if (guard) guard.run(onDone, environment.environmentId, draftKey);
+    else if (!pending) onDone();
+  }
   function save() {
     const plan = planClaudeAccountSave({
       providerInstances: environment.serverConfig.settings.providerInstances,
@@ -290,15 +339,28 @@ function ClaudeAccountForm({
           {error}
         </Text>
       ) : null}
-      <View className="flex-row justify-end gap-2">
-        <ControlPill variant="pill" label={t("Cancel")} disabled={pending} onPress={onDone} />
-        <ControlPill
-          variant="primary"
-          label={t(instanceId === null ? "Add" : "Save")}
-          disabled={pending}
-          onPress={save}
-        />
-      </View>
+      <FormActionRow>
+        <FormAction>
+          <Button
+            fullWidth
+            stretch
+            tone="secondary"
+            label={t("Cancel")}
+            disabled={pending}
+            onPress={cancel}
+          />
+        </FormAction>
+        <FormAction>
+          <Button
+            fullWidth
+            stretch
+            tone="primary"
+            label={t(instanceId === null ? "Add" : "Save")}
+            disabled={pending}
+            onPress={save}
+          />
+        </FormAction>
+      </FormActionRow>
     </View>
   );
 }

@@ -17,6 +17,7 @@ import { IconButton } from "../../components/ui/IconButton";
 import { Menu } from "../../components/ui/Menu";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { ScreenContent } from "../../components/ui/ScreenContent";
+import { Skeleton } from "../../components/ui/Skeleton";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { composerPullRequests } from "../../state/pull-requests";
 import { useEnvironmentQuery } from "../../state/query";
@@ -174,15 +175,12 @@ function FileRowSkeleton(props: { readonly index: number }) {
       importantForAccessibility="no-hide-descendants"
       className="min-h-14 flex-row items-center gap-3 border-b border-border-subtle py-3"
     >
-      <View className="size-5 rounded-md bg-subtle-strong" />
+      <Skeleton className="size-5" />
       <View className="flex-1 gap-2">
-        <View
-          className="h-3.5 rounded bg-subtle-strong"
-          style={{ width: props.index % 2 ? "65%" : "80%" }}
-        />
-        <View className="h-2.5 w-2/5 rounded bg-subtle-strong" />
+        <Skeleton className="h-3.5" style={{ width: props.index % 2 ? "65%" : "80%" }} />
+        <Skeleton className="h-2.5 w-2/5" />
       </View>
-      <View className="h-3 w-7 rounded bg-subtle-strong" />
+      <Skeleton className="h-3 w-7" />
     </View>
   );
 }

@@ -796,6 +796,60 @@ export function remainingPercent(window: ServerProviderUsageWindow): number {
   return Math.round(100 - Math.max(0, Math.min(100, window.usedPercent)));
 }
 
+/** One window an HTTP quota source reports for a provider instance. */
+type ProviderUsageQuotaWindow = NonNullable<
+  UsageLimitSourceSnapshot["quotaAccounts"]
+>[number]["windows"][number];
+
+/** The compact usage reading a provider header shows: remaining percent plus its source window. */
+export interface ProviderUsageSummary {
+  /** Percent remaining, or null when no usable quota is known. */
+  readonly remaining: number | null;
+  /** The HTTP quota window that supplied the reading, when one did. */
+  readonly quotaWindow?: ProviderUsageQuotaWindow | undefined;
+}
+
+function providerWeeklyRemaining(limits: ServerProvider["usageLimits"]): number | null {
+  const weekly = limits?.unavailable
+    ? []
+    : (limits?.windows.filter((window) => window.kind === "weekly") ?? []);
+  // Overall allowances take precedence over model-specific weekly windows.
+  const window =
+    weekly.find((window) => window.id === "seven_day" || window.id === "secondary") ??
+    weekly.reduce<(typeof weekly)[number] | undefined>(
+      (selected, window) =>
+        selected === undefined || window.usedPercent > selected.usedPercent ? window : selected,
+      undefined,
+    );
+  return window ? remainingPercent(window) : null;
+}
+
+/**
+ * A provider's remaining usage: an explicitly bound HTTP quota first, then its native weekly
+ * allowance. Both pick the most constrained window so the reading matches what would block first.
+ */
+export function providerUsageSummary(
+  instanceId: ProviderInstanceId,
+  limits: ServerProvider["usageLimits"],
+  sources: UsageLimitSourceSnapshots,
+): ProviderUsageSummary {
+  const windows = sources.flatMap((source) =>
+    source.kind === "http" && !source.error
+      ? (source.quotaAccounts ?? []).flatMap((account) =>
+          account.providerInstanceId === instanceId ? account.windows : [],
+        )
+      : [],
+  );
+  const quotaWindow = windows.reduce<(typeof windows)[number] | undefined>(
+    (selected, window) =>
+      selected === undefined || window.usedPercent > selected.usedPercent ? window : selected,
+    undefined,
+  );
+  return quotaWindow
+    ? { remaining: remainingPercent(quotaWindow), quotaWindow }
+    : { remaining: providerWeeklyRemaining(limits) };
+}
+
 /** An HTTP quota window may carry labels for several UI languages. */
 export interface LocalizedUsageWindowLabel {
   readonly label: string;

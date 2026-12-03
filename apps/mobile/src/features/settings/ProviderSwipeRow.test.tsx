@@ -13,9 +13,10 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 import type { SettingsTarget } from "./settings-environment-filter";
 
-const { mutate, alert, permission, Children } = vi.hoisted(() => ({
+const { mutate, alert, confirm, permission, Children } = vi.hoisted(() => ({
   mutate: vi.fn(),
   alert: vi.fn(),
+  confirm: vi.fn(),
   permission: { allowed: true },
   Children: ({ children }: { children?: ReactNode }) => children,
 }));
@@ -50,7 +51,7 @@ vi.mock("../home/thread-swipe-actions", () => ({
     </>
   ),
 }));
-vi.mock("../../components/ui/Dialog", () => ({ alert }));
+vi.mock("../../components/ui/Dialog", () => ({ alert, confirm }));
 vi.mock("../../lib/useUiTranslation", () => ({ useUiTranslation: () => (text: string) => text }));
 vi.mock("../../state/server", () => ({
   serverEnvironment: { mutateProviderInstance: { permissionAtom: () => null } },
@@ -58,6 +59,11 @@ vi.mock("../../state/server", () => ({
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mutate }));
 
 import { ProviderSwipeRow } from "./ProviderSwipeRow";
+import {
+  ProviderDraftGuard,
+  useProviderDraftGuard,
+  useRegisterProviderDraft,
+} from "./ProviderDraftGuard";
 
 it("reports cleanup errors after the last provider disappears", async () => {
   mutate.mockReset();
@@ -339,6 +345,109 @@ it.each([
     act(() => container.querySelector<HTMLButtonElement>('[aria-label="Disable: codex"]')!.click());
     expect(mutate).not.toHaveBeenCalled();
     expect(alert).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("requires both draft and disable confirmation before one mutation", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  mutate.mockReset();
+  alert.mockReset();
+  confirm.mockReset();
+  mutate.mockImplementation(() => new Promise(() => {}));
+  permission.allowed = true;
+  const environment = {
+    environmentId: EnvironmentId.make("local"),
+    serverConfig: {
+      environment: { capabilities: { providerInstanceDeletion: true } },
+      settings: DEFAULT_SERVER_SETTINGS,
+    },
+  } as SettingsTarget;
+  const provider = {
+    instanceId: ProviderInstanceId.make("guarded"),
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "Guarded",
+    enabled: true,
+  } as ServerProvider;
+  const discard = vi.fn();
+  let pending = false;
+  function GuardedRow() {
+    const guard = useProviderDraftGuard()!;
+    useRegisterProviderDraft("local", "guarded", { dirty: true, pending, discard });
+    return (
+      <ProviderSwipeRow
+        environment={environment}
+        provider={provider}
+        onError={() => {}}
+        onSwipeableWillOpen={() => {}}
+        beforeMutation={(action) => guard.run(action, "local", "guarded")}
+      >
+        content
+      </ProviderSwipeRow>
+    );
+  }
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() =>
+      root.render(
+        <ProviderDraftGuard>
+          <GuardedRow />
+        </ProviderDraftGuard>,
+      ),
+    );
+    pending = true;
+    act(() =>
+      root.render(
+        <ProviderDraftGuard>
+          <GuardedRow />
+        </ProviderDraftGuard>,
+      ),
+    );
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Disable: Guarded"]')!.click(),
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    expect(alert).not.toHaveBeenCalled();
+    expect(mutate).not.toHaveBeenCalled();
+    pending = false;
+    act(() =>
+      root.render(
+        <ProviderDraftGuard>
+          <GuardedRow />
+        </ProviderDraftGuard>,
+      ),
+    );
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Disable: Guarded"]')!.click(),
+    );
+    expect(alert).not.toHaveBeenCalled();
+    expect(mutate).not.toHaveBeenCalled();
+    act(() => confirm.mock.lastCall![0].onCancel());
+    expect(alert).not.toHaveBeenCalled();
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Disable: Guarded"]')!.click(),
+    );
+    act(() => confirm.mock.lastCall![0].onConfirm());
+    expect(alert).toHaveBeenCalledOnce();
+    expect(mutate).not.toHaveBeenCalled();
+    expect(discard).toHaveBeenCalledOnce();
+    const buttons = alert.mock.lastCall![2] as { style?: string; onPress?: () => void }[];
+    act(() => buttons.find((button) => button.style === "cancel")?.onPress?.());
+    expect(mutate).not.toHaveBeenCalled();
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Disable: Guarded"]')!.click(),
+    );
+    act(() => confirm.mock.lastCall![0].onConfirm());
+    const destructive = (alert.mock.lastCall![2] as { text: string; onPress?: () => void }[]).find(
+      (button) => button.text === "Disable",
+    )!.onPress!;
+    act(() => {
+      destructive();
+      destructive();
+    });
+    expect(mutate).toHaveBeenCalledOnce();
   } finally {
     act(() => root.unmount());
   }

@@ -6,8 +6,9 @@ import { virtualModelDescription } from "@t3tools/shared/virtualModelEditor";
 import { virtualModelName } from "@t3tools/shared/virtualModels";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { ListRow } from "../../components/ui/ListRow";
-import { ControlPill } from "../../components/ui/ControlPill";
+import { SettingsAddButton } from "./components/SettingsAddButton";
 import * as Dialog from "../../components/ui/Dialog";
 import { Menu } from "../../components/ui/Menu";
 import { useUiTranslation } from "../../lib/useUiTranslation";
@@ -44,32 +45,20 @@ export function VirtualModelSections({
       id: id ?? uuidv4(),
       create: id === undefined,
     });
-  const generators = Object.entries(settings.textGenerators);
   return (
     <>
-      <SettingsSection title={t("Text generators")}>
-        {generators.length ? (
-          generators.map(([key, config]) => (
-            <View key={key} className="gap-1 px-4 py-3">
-              <Text>{config.label ?? key}</Text>
-              <Text className="text-sm text-foreground-muted">
-                {config.model ?? new URL(config.baseUrl).host}
-              </Text>
-            </View>
-          ))
-        ) : (
-          <Text className="p-4 text-foreground-muted">{t("No text generators yet")}</Text>
-        )}
-      </SettingsSection>
+      <TextGeneratorsSettings
+        key={environmentId}
+        environment={environment}
+        settings={settings}
+        providers={providers}
+        canManage={canManage}
+      />
       <SettingsSection
         title={t("Virtual models")}
         trailing={
           allowed ? (
-            <ControlPill
-              icon="plus"
-              accessibilityLabel={t("Add virtual model")}
-              onPress={() => edit()}
-            />
+            <SettingsAddButton accessibilityLabel={t("Add virtual model")} onPress={() => edit()} />
           ) : null
         }
       >
@@ -77,7 +66,7 @@ export function VirtualModelSections({
           const name = entry.name ?? virtualModelName(id, t);
           const description = virtualModelDescription(settings, id, providers, t);
           return (
-            <View key={id} className="flex-row items-center border-b border-border-subtle">
+            <View key={id} className="flex-row items-center">
               <View className="min-w-0 flex-1">
                 {allowed ? (
                   <ListRow

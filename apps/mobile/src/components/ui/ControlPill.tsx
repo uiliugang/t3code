@@ -17,6 +17,8 @@ export function ControlPill(props: {
   readonly variant?: "circle" | "pill" | "primary" | "danger";
   readonly disabled?: boolean;
   readonly className?: string;
+  /** Lets a long wrapped label grow past the min touch height instead of clipping. */
+  readonly autoHeight?: boolean;
 }) {
   const variant = props.variant ?? (props.label ? "pill" : "circle");
   const { smallIconSize } = useAndroidControlSizing();
@@ -32,12 +34,15 @@ export function ControlPill(props: {
 
   const isCircle =
     variant === "circle" || variant === "danger" || (variant === "primary" && !props.label);
+  const textHeightClassName = props.autoHeight
+    ? "min-h-[44px] py-2 android:min-h-[48px]"
+    : "h-[44px] android:h-[48px]";
   const containerClassName = cn(
     isCircle
       ? "h-[44px] w-[44px] items-center justify-center rounded-full android:h-[48px] android:w-[48px]"
       : variant === "primary"
-        ? "h-[44px] flex-row items-center justify-center gap-2 rounded-full px-5 android:h-[48px]"
-        : "h-[44px] flex-row items-center justify-center gap-2 rounded-full px-3.5 android:h-[48px]",
+        ? `${textHeightClassName} flex-row items-center justify-center gap-2 rounded-full px-5`
+        : `${textHeightClassName} flex-row items-center justify-center gap-2 rounded-full px-3.5`,
     variant === "primary"
       ? props.disabled
         ? "bg-subtle-strong"
@@ -67,6 +72,7 @@ export function ControlPill(props: {
     !props.icon &&
     !props.iconNode &&
     !props.className &&
+    !props.autoHeight &&
     (!props.accessibilityLabel || props.accessibilityLabel === props.label)
   ) {
     return (

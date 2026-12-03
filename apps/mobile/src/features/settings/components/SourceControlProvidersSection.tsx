@@ -27,6 +27,7 @@ import { tryOpenExternalUrl } from "../../../lib/openExternalUrl";
 
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
+import { Eyebrow } from "../../../components/ui/Eyebrow";
 import { SecretTextInput } from "../../../components/ui/SecretTextInput";
 import { m, type MessageResolver } from "../../../i18n/messages";
 import { useEnvironmentQuery } from "../../../state/query";
@@ -425,9 +426,7 @@ export function SourceControlHostFieldsForm(props: {
         <View key={field.key} className="gap-1.5">
           {field.secret ? (
             <>
-              <Text className="text-2xs font-t3-bold tracking-[0.8px] uppercase text-foreground-muted">
-                {field.label}
-              </Text>
+              <Eyebrow>{field.label}</Eyebrow>
               <SecretTextInput
                 accessibilityLabel={field.label}
                 placeholder={

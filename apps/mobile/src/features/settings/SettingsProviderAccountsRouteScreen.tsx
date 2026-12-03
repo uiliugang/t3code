@@ -1,3 +1,6 @@
+import { useNavigation, usePreventRemove } from "@react-navigation/native";
+import { ProviderDraftGuard, useProviderDraftGuard } from "./ProviderDraftGuard";
+import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import { codexConnectionMode } from "@t3tools/shared/codexByok";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -26,8 +29,10 @@ import { m } from "../../i18n/messages";
 import type { MenuAction } from "@react-native-menu/menu";
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 
+import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { ListRow } from "../../components/ui/ListRow";
 import { Menu } from "../../components/ui/Menu";
@@ -58,17 +63,44 @@ import {
 } from "./provider-accounts.logic";
 
 export function SettingsProviderAccountsRouteScreen() {
+  return (
+    <ProviderDraftGuard>
+      <ProviderAccountsScreen />
+    </ProviderDraftGuard>
+  );
+}
+
+function ProviderAccountsScreen() {
+  const guard = useProviderDraftGuard()!;
+  const navigation = useNavigation();
+  usePreventRemove(guard.protected, ({ data }) => {
+    guard.run(() => navigation.dispatch(data.action));
+  });
   const t = useUiTranslation();
   const gt = useGT();
-  const environmentMenu = useSettingsEnvironmentMenu();
+  const menu = useSettingsEnvironmentMenu();
+  const wrapItems = (items: ReadonlyArray<AppBarMenuItem>): ReadonlyArray<AppBarMenuItem> =>
+    items.map((item) =>
+      "items" in item
+        ? { ...item, items: wrapItems(item.items) }
+        : {
+            ...item,
+            onPress: () => {
+              if (item.selected && (item.id === "all" || item.id.startsWith("project:"))) return;
+              guard.run(item.onPress);
+            },
+          },
+    );
+  const environmentMenu = { ...menu, items: wrapItems(menu.items) };
   const { selectedTargets } = useSettingsEnvironmentFilter();
   const permittedEnvironments = useEnvironmentsWithScope(selectedTargets, AuthProvidersManageScope);
   const providersByEnvironment = useAtomValue(environmentPresentations.providersByEnvironmentAtom);
   const insets = useSafeAreaInsets();
   return (
-    <SettingsScreen title={t("Providers")} menus={[environmentMenu]}>
+    <SettingsScreen title={t("Providers")} menus={[environmentMenu]} guardBack={guard.protected}>
       <ScreenScrollView
         className="flex-1"
+        keyboardShouldPersistTaps="handled"
         contentInsetAdjustmentBehavior="automatic"
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
@@ -97,6 +129,7 @@ export function SettingsProviderAccountsRouteScreen() {
                   key={environment.environmentId}
                   environment={environment}
                   providers={managedProviders(environment, providersByEnvironment)}
+                  loading={!providersByEnvironment.has(environment.environmentId)}
                 />
               )}
               <VirtualModelSections
@@ -115,13 +148,19 @@ export function SettingsProviderAccountsRouteScreen() {
 function EnvironmentProviders({
   environment,
   providers,
+  loading,
 }: {
   readonly environment: SettingsTarget;
   readonly providers: ReadonlyArray<ServerProvider>;
+  readonly loading: boolean;
 }) {
   const t = useUiTranslation();
   const [removalError, setRemovalError] = useState<string | null>(null);
+  const guard = useProviderDraftGuard();
   const [providerState, setProviderState] = useState<"enabled" | "disabled">("enabled");
+  const canMutate = useAtomValue(
+    serverEnvironment.mutateProviderInstance.permissionAtom(environment.environmentId),
+  );
   const showDisabled = providerState === "disabled";
   const openSwipeable = useRef<SwipeableMethods | null>(null);
   const renderProvider = (
@@ -132,8 +171,16 @@ function EnvironmentProviders({
     <ProviderSwipeRow
       key={provider.instanceId}
       environment={environment}
-      provider={provider}
+      provider={{
+        ...provider,
+        enabled:
+          environment.serverConfig.settings.providerInstances[provider.instanceId]?.enabled ??
+          provider.enabled,
+      }}
       onError={setRemovalError}
+      beforeMutation={(action) =>
+        guard ? guard.run(action, environment.environmentId, provider.instanceId) : action()
+      }
       onEdit={onEdit}
       onSwipeableClose={(methods) => {
         if (openSwipeable.current === methods) openSwipeable.current = null;
@@ -146,7 +193,11 @@ function EnvironmentProviders({
       {content}
     </ProviderSwipeRow>
   );
-  const visibleProviders = providers.filter((provider) => provider.enabled !== showDisabled);
+  const visibleProviders = providers.filter(
+    (provider) =>
+      (environment.serverConfig.settings.providerInstances[provider.instanceId]?.enabled ??
+        provider.enabled) !== showDisabled,
+  );
   const isByok = (provider: ServerProvider) =>
     provider.driver === "codex"
       ? codexConnectionMode(
@@ -182,79 +233,132 @@ function EnvironmentProviders({
         <SegmentedControl
           options={[
             { value: "enabled", label: t("Enabled") },
-            { value: "disabled", label: t("Disabled providers") },
+            { value: "disabled", label: t("Disabled") },
           ]}
           selected={providerState}
           onSelect={(value) => {
-            openSwipeable.current?.close();
-            setProviderState(value);
-            setRemovalError(null);
+            if (value === providerState) return;
+            const change = () => {
+              openSwipeable.current?.close();
+              setProviderState(value);
+              setRemovalError(null);
+            };
+            if (guard) guard.run(change, environment.environmentId);
+            else change();
           }}
           size="compact"
           role="tab"
         />
       </View>
       {removalError ? (
-        <Text className="p-4 text-sm text-danger-foreground">{removalError}</Text>
+        <View className="flex-row items-start gap-2 px-4 pb-3 pt-1">
+          <SymbolView
+            name="exclamationmark.triangle"
+            size={16}
+            tintColorClassName="accent-danger-foreground"
+          />
+          <Text
+            accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
+            className="min-w-0 flex-1 text-sm text-danger-foreground"
+          >
+            {removalError}
+          </Text>
+        </View>
       ) : null}
-      {canAddClaude ? (
-        <ClaudeByokProviderSettings
-          environment={environment}
-          allowCreate={false}
-          providers={providers}
-          showDisabled={showDisabled}
-          renderInstance={renderProvider}
-        />
-      ) : null}
-      {environment.serverConfig.environment.capabilities?.codexByok &&
-      isManagedDriverAllowed(
-        environment.serverConfig.managedPolicy,
-        ProviderDriverKind.make("codex"),
-      ) ? (
-        <ClaudeByokProviderSettings
-          environment={environment}
-          driver="codex"
-          allowCreate={false}
-          providers={providers}
-          showDisabled={showDisabled}
-          renderInstance={renderProvider}
-        />
-      ) : null}
-      {accounts.map((provider, index) => (
-        <View
-          key={provider.instanceId}
-          className={index > 0 ? "border-t border-border-subtle" : undefined}
-        >
-          <ProviderAccount
-            environment={environment}
-            provider={provider}
-            renderRow={(content, onEdit) => renderProvider(provider, content, onEdit)}
+      {loading ? (
+        <View className="items-center py-8">
+          <AppActivityIndicator
+            accessibilityLabel={t("Loading providers")}
+            colorClassName="accent-icon"
           />
         </View>
-      ))}
-      {visibleProviders
-        .filter((provider) => !isByok(provider) && needsProviderSummary(provider))
-        .map((provider) => (
-          <ProviderSummary
-            key={provider.instanceId}
-            environment={environment}
-            provider={provider}
-            renderRow={(content, onEdit) => renderProvider(provider, content, onEdit)}
-          />
-        ))}
-      {visibleProviders.length === 0 ? (
-        <Text className="p-4 text-foreground-muted">
-          {showDisabled ? t("No disabled providers.") : t("No providers available.")}
-        </Text>
-      ) : null}
-      {claudeAccounts.map((provider) => (
-        <ClaudeAccount
-          key={provider.instanceId}
-          environment={environment}
-          provider={provider}
-          renderRow={(content, onEdit) => renderProvider(provider, content, onEdit)}
-        />
-      ))}
+      ) : (
+        <>
+          {canAddClaude ? (
+            <ClaudeByokProviderSettings
+              environment={environment}
+              allowCreate={false}
+              providers={providers}
+              showDisabled={showDisabled}
+              renderInstance={renderProvider}
+            />
+          ) : null}
+          {environment.serverConfig.environment.capabilities?.codexByok &&
+          isManagedDriverAllowed(
+            environment.serverConfig.managedPolicy,
+            ProviderDriverKind.make("codex"),
+          ) ? (
+            <ClaudeByokProviderSettings
+              environment={environment}
+              driver="codex"
+              allowCreate={false}
+              providers={providers}
+              showDisabled={showDisabled}
+              renderInstance={renderProvider}
+            />
+          ) : null}
+          {accounts.map((provider) => (
+            <ProviderAccount
+              key={provider.instanceId}
+              environment={environment}
+              provider={provider}
+              renderRow={(content, onEdit) => renderProvider(provider, content, onEdit)}
+            />
+          ))}
+          {claudeAccounts.map((provider) => (
+            <ClaudeAccount
+              key={provider.instanceId}
+              environment={environment}
+              provider={provider}
+              renderRow={(content, onEdit) => renderProvider(provider, content, onEdit)}
+            />
+          ))}
+          {visibleProviders
+            .filter((provider) => !isByok(provider) && needsProviderSummary(provider))
+            .map((provider) => (
+              <ProviderSummary
+                key={provider.instanceId}
+                environment={environment}
+                provider={provider}
+                renderRow={(content, onEdit) => renderProvider(provider, content, onEdit)}
+              />
+            ))}
+          {visibleProviders.length === 0 ? (
+            <View className="items-center gap-2 px-6 py-8">
+              <View className="mb-1 size-12 items-center justify-center rounded-2xl bg-subtle">
+                <SymbolView
+                  name={showDisabled ? "pause" : "person.crop.circle"}
+                  size={22}
+                  tintColorClassName="accent-icon-muted"
+                />
+              </View>
+              <Text textRole="body" className="text-center font-t3-bold text-foreground">
+                {showDisabled ? t("No disabled providers.") : t("No providers yet")}
+              </Text>
+              <Text textRole="footnote" className="text-center text-foreground-muted">
+                {showDisabled
+                  ? t("Providers you turn off appear here.")
+                  : t("Add a provider to sign in and configure its models.")}
+              </Text>
+              {showDisabled ? null : (
+                <View className="mt-2">
+                  <AddProviderConnection
+                    environment={environment}
+                    providers={providers}
+                    onCreated={() => setProviderState("enabled")}
+                    variant="button"
+                  />
+                </View>
+              )}
+            </View>
+          ) : canMutate ? (
+            <Text className="px-4 pb-3 pt-2 text-sm text-foreground-muted">
+              {t("Swipe left for provider actions.")}
+            </Text>
+          ) : null}
+        </>
+      )}
     </SettingsSection>
   );
 }
@@ -274,15 +378,27 @@ function ProviderSummary({
     provider.driver === "codex" && environment.serverConfig.environment.capabilities?.codexByok;
   const email = provider.auth.status === "authenticated" ? provider.auth.email?.trim() : undefined;
   const content = (
-    <View className="border-t border-border-subtle">
+    <View>
       {hasSettings && !expanded ? (
         <ListRow
+          leading={<ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={22} />}
           label={provider.displayName ?? provider.driver}
+          labelNumberOfLines={2}
           description={providerSummaryStatus(provider, t)}
+          descriptionNumberOfLines={2}
+          disclosure="expand"
+          expanded={expanded}
           onPress={() => setExpanded(true)}
         />
       ) : (
         <View className="min-h-16 flex-row items-center gap-3 px-4 py-3">
+          <View
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            className="size-6 items-center justify-center"
+          >
+            <ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={22} />
+          </View>
           <ProviderAccountSummary
             key={email}
             name={provider.displayName ?? provider.driver}
@@ -602,8 +718,13 @@ function ProviderAccount({
     <View>
       {!showDetails ? (
         <ListRow
+          leading={<ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={22} />}
           label={name}
+          labelNumberOfLines={2}
           description={status ? t(status) : undefined}
+          descriptionNumberOfLines={2}
+          disclosure="expand"
+          expanded={expanded}
           onPress={() => setExpanded(true)}
         />
       ) : null}
@@ -615,6 +736,13 @@ function ProviderAccount({
               : "min-h-16 flex-row items-center gap-3 px-4 py-3"
           }
         >
+          <View
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            className="size-6 items-center justify-center"
+          >
+            <ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={22} />
+          </View>
           <ProviderAccountSummary
             key={email}
             name={name}

@@ -9,6 +9,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
+import { Eyebrow } from "../../components/ui/Eyebrow";
 import { KeyboardSheetBody } from "../../components/ui/KeyboardSheetBody";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
@@ -192,9 +193,7 @@ export function ReviewCommentComposerSheet(props: ReviewCommentComposerSheetProp
         ) : (
           <View className="min-h-0 flex-1 gap-4">
             <View className="gap-1 px-1">
-              <Text className="text-2xs font-t3-bold uppercase text-foreground-muted">
-                {selectionLabel}
-              </Text>
+              <Eyebrow>{selectionLabel}</Eyebrow>
               <Text
                 className="font-mono text-xs leading-snug text-foreground-muted"
                 ellipsizeMode="middle"
