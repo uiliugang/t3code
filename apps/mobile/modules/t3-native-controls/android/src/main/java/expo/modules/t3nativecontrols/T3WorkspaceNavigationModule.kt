@@ -209,7 +209,12 @@ class T3WorkspaceNavigationView(
                     onClick = { onTabSelected(mapOf("tab" to tab)) },
                     icon = { Icon(tabIconPainter(tab), contentDescription = null) },
                     label = {
-                      Text(tabTitle(tab), fontSize = (12 * textScale).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                      Text(
+                        tabTitle(tab),
+                        fontSize = (12 * textScale).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                      )
                     },
                     colors = NavigationBarItemDefaults.colors(
                       selectedIconColor = Color(selectedColor),

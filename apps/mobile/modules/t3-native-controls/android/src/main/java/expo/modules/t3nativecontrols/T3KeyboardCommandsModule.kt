@@ -73,21 +73,29 @@ class T3KeyboardCommandsView(
   }
 
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-    if (event.action != KeyEvent.ACTION_DOWN || event.flags and KeyEvent.FLAG_SOFT_KEYBOARD != 0) {
-      return super.dispatchKeyEvent(event)
-    }
-    val command = keyboardCommandFor(event.keyCode, event.modifiers, enabledCommands, findFocus())
-      ?: return super.dispatchKeyEvent(event)
-    val inPalette = "paletteDismiss" in enabledCommands
-    if ((inPalette || command == "commandPalette") && hasComposingText()) {
-      return super.dispatchKeyEvent(event)
-    }
+    val command = commandForEvent(event) ?: return super.dispatchKeyEvent(event)
     // Let terminal input handle Ctrl+K before the app-level shortcut.
-    if (!inPalette && command == "commandPalette" && super.dispatchKeyEvent(event)) return true
-    if (event.repeatCount == 0 || command == "paletteNext" || command == "palettePrevious") {
+    val handledByChild = command == "commandPalette" && "paletteDismiss" !in enabledCommands &&
+      super.dispatchKeyEvent(event)
+    val canRepeat = command == "paletteNext" || command == "palettePrevious"
+    if (!handledByChild && (event.repeatCount == 0 || canRepeat)) {
       onCommand(mapOf("command" to command))
     }
     return true
+  }
+
+  private fun commandForEvent(event: KeyEvent): String? {
+    if (event.action != KeyEvent.ACTION_DOWN || event.flags and KeyEvent.FLAG_SOFT_KEYBOARD != 0) {
+      return null
+    }
+    return keyboardCommandFor(
+      event.keyCode,
+      event.modifiers,
+      enabledCommands,
+      findFocus()
+    )?.takeUnless {
+      ("paletteDismiss" in enabledCommands || it == "commandPalette") && hasComposingText()
+    }
   }
 
   private fun hasComposingText(): Boolean {
