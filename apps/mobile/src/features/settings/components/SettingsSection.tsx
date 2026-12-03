@@ -13,17 +13,28 @@ export const SettingsSidebarContext = createContext<{ readonly selected: string 
   null,
 );
 
-export function SettingsSection(props: ComponentProps<typeof ListSection>) {
+export function SettingsSection(props: ComponentProps<typeof ListSection> & { plain?: boolean }) {
   const t = useUiTranslation();
-  if (!use(SettingsSidebarContext))
+  const sidebar = use(SettingsSidebarContext);
+  if (!sidebar && !props.plain)
     return <ListSection {...props} title={props.title ? t(props.title) : props.title} />;
   return (
     <View className="gap-1">
       {props.title ? (
-        <View className="flex-row items-center justify-between gap-3 px-2">
+        <View
+          className={
+            props.plain
+              ? "flex-row items-center justify-between gap-3 px-4"
+              : "flex-row items-center justify-between gap-3 px-2"
+          }
+        >
           <View className="min-w-0 flex-1 flex-row items-center gap-2">
             {props.titleIcon}
-            <Text textRole="footnote" className="shrink font-t3-medium text-foreground-muted">
+            <Text
+              accessibilityRole="header"
+              textRole="footnote"
+              className="shrink font-t3-medium text-foreground-muted"
+            >
               {t(props.title)}
             </Text>
           </View>

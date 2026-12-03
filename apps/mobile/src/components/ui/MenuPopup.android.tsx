@@ -58,10 +58,16 @@ function MenuIcon(props: {
 export function MenuPopupItems(
   props: Pick<MenuPopupProps, "menuWidth" | "actions" | "title" | "parent" | "onPress" | "onBack">,
 ) {
-  const { appearance, themeVariables: colors } = useAppearancePreferences();
+  const { appearance, fontFamilies, themeVariables: colors } = useAppearancePreferences();
   const { scale, menuItemHeight } = useAndroidControlSizing();
-  const body = resolveScaledTextRole("body", appearance.baseFontSize);
-  const caption = resolveScaledTextRole("caption", appearance.baseFontSize);
+  const body = {
+    ...resolveScaledTextRole("body", appearance.baseFontSize),
+    fontFamily: fontFamilies.regular,
+  };
+  const caption = {
+    ...resolveScaledTextRole("caption", appearance.baseFontSize),
+    fontFamily: fontFamilies.regular,
+  };
   const foreground = colors["--color-foreground"];
   const muted = colors["--color-foreground-muted"];
   // A fixed native item height clips wrapped labels; a minimum lets each row grow.

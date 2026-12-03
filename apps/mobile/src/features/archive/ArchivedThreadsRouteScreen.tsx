@@ -1,7 +1,8 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
-import { useFocusEffect } from "@react-navigation/native";
+import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useCallback, useMemo, useState } from "react";
 
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
@@ -16,10 +17,14 @@ import {
   useArchivedThreadSnapshots,
 } from "./useArchivedThreadSnapshots";
 
-export function ArchivedThreadsRouteScreen() {
+export function ArchivedThreadsRouteScreen({
+  route,
+}: StaticScreenProps<{ readonly environmentId?: EnvironmentId } | undefined>) {
   const { savedConnectionsById } = useSavedRemoteConnections();
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<EnvironmentId | null>(null);
+  const navigation =
+    useNavigation<NativeStackNavigationProp<ReactNavigation.RootParamList, "SettingsArchive">>();
+  const selectedEnvironmentId = route.params?.environmentId ?? null;
   const [sortOrder, setSortOrder] = useState<ArchivedThreadSortOrder>("newest");
   const environments = useMemo<ReadonlyArray<ArchivedThreadsHeaderEnvironment>>(
     () =>
@@ -35,8 +40,11 @@ export function ArchivedThreadsRouteScreen() {
     [savedConnectionsById],
   );
   const environmentIds = useMemo(
-    () => environments.map((environment) => environment.environmentId),
-    [environments],
+    () =>
+      environments
+        .map((environment) => environment.environmentId)
+        .filter((id) => selectedEnvironmentId === null || id === selectedEnvironmentId),
+    [environments, selectedEnvironmentId],
   );
   const environmentLabels = useMemo(
     () =>
@@ -76,7 +84,9 @@ export function ArchivedThreadsRouteScreen() {
       groups={groups}
       isLoading={isLoading}
       onDeleteThread={confirmDeleteThread}
-      onEnvironmentChange={setSelectedEnvironmentId}
+      onEnvironmentChange={(environmentId) =>
+        navigation.setParams({ environmentId: environmentId ?? undefined })
+      }
       onRefresh={refresh}
       onSearchQueryChange={setSearchQuery}
       onSortOrderChange={setSortOrder}

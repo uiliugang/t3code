@@ -9,10 +9,9 @@ export function splitAndroidHeaderControls(
     readonly availableWidth: number;
     readonly titleFontSize: number;
     readonly buttonWidth: number;
-    readonly overflowWidth: number | null;
   },
 ) {
-  const { availableWidth, titleFontSize, buttonWidth, overflowWidth } = layout;
+  const { availableWidth, titleFontSize, buttonWidth } = layout;
   const inlineActions = actions.filter((action) => !action.overflowOnly).slice(0, 3);
   const directCount = inlineActions.length + menus.length;
   const needsOverflow = inlineActions.length < actions.length;
@@ -21,15 +20,10 @@ export function splitAndroidHeaderControls(
   const preferredTitleWidth = directCount > 2 ? 12 * titleFontSize : minimumTitleWidth;
   const allDirectFit =
     (!needsOverflow && directCount <= 1) ||
-    availableWidth >=
-      preferredTitleWidth +
-        directCount * buttonWidth +
-        (needsOverflow ? (overflowWidth ?? Infinity) : 0);
+    availableWidth >= preferredTitleWidth + (directCount + Number(needsOverflow)) * buttonWidth;
   const inlineCount = allDirectFit
     ? inlineActions.length
-    : overflowWidth === null
-      ? 0
-      : Math.max(0, Math.floor((availableWidth - minimumTitleWidth - overflowWidth) / buttonWidth));
+    : Math.max(0, Math.floor((availableWidth - minimumTitleWidth) / buttonWidth) - 1);
   const visibleActions = inlineActions.slice(0, inlineCount);
   return {
     visibleActions,

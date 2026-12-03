@@ -221,7 +221,9 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
         className={`flex-1 ${listSurface}`}
-        contentContainerClassName="gap-4 px-5 pt-4"
+        contentContainerClassName={
+          Platform.OS === "android" ? "gap-6 px-3 pt-4" : "gap-4 px-5 pt-4"
+        }
         contentContainerStyle={{
           // The workspace's clearance keeps the last row above its search field and keyboard.
           paddingBottom:
@@ -233,9 +235,13 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
       >
         {sections.length ? (
           sections.map((section, index) => (
-            <SettingsSection key={section.title ?? `untitled-${index}`} title={section.title}>
+            <SettingsSection
+              key={section.title ?? `untitled-${index}`}
+              title={section.title}
+              plain={Platform.OS === "android"}
+            >
               {section.rows.map(({ id, ...row }) => (
-                <SettingsRow key={id} {...row} />
+                <SettingsRow key={id} {...row} plain={Platform.OS === "android"} />
               ))}
             </SettingsSection>
           ))
@@ -282,6 +288,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
   // The same pages and groups as Settings on web, minus what mobile has no setting for.
   return [
     {
+      title: Platform.OS === "android" ? gt("Preferences") : undefined,
       rows: [
         page("SettingsOrganization", "gearshape", gt("General")),
         page("SettingsAppearance", "paintbrush", gt("Appearance")),
@@ -321,6 +328,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
       ],
     },
     {
+      title: Platform.OS === "android" ? gt("Application") : undefined,
       rows: [
         serverPage("SettingsEnvironmentMaintenance", "arrow.clockwise", gt("Maintenance")),
         page("SettingsAbout", "info.circle", gt("About")),

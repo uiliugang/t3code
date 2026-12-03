@@ -233,7 +233,14 @@ export function HomeRouteScreen() {
                     icon: "archivebox",
                     onPress: () => {
                       Keyboard.dismiss();
-                      navigation.dispatch(StackActions.push("SettingsArchive"));
+                      navigation.dispatch(
+                        StackActions.push(
+                          "SettingsArchive",
+                          selectedEnvironmentId
+                            ? { environmentId: selectedEnvironmentId }
+                            : undefined,
+                        ),
+                      );
                     },
                   },
                 ]

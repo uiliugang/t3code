@@ -1,7 +1,13 @@
-<!-- Tabler Icons filter, filled (MIT), matching AppSymbol's line.3.horizontal.decrease.circle.fill. -->
+<!-- Reicon Sliders, Filled (MIT). Compose draws the same glyph as AppSymbol. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
     <path android:fillColor="#000000"
-        android:pathData="M20,3 h-16 a1,1 0 0,0 -1,1 v2.227 l0.008,0.223 a3,3 0 0,0 0.772,1.795 l4.22,4.641 v8.114 a1,1 0 0,0 1.316,0.949 l6,-2 l0.108,-0.043 a1,1 0 0,0 0.576,-0.906 v-6.586 l4.121,-4.12 a3,3 0 0,0 0.879,-2.123 v-2.171 a1,1 0 0,0 -1,-1 z" />
+        android:pathData="M5 2.75C2.92893 2.75 1.25 4.42893 1.25 6.5C1.25 8.57107 2.92893 10.25 5 10.25C7.07107 10.25 8.75 8.57107 8.75 6.5C8.75 4.42893 7.07107 2.75 5 2.75Z" />
+    <path android:fillColor="#000000"
+        android:pathData="M13 7.25C12.5858 7.25 12.25 6.91421 12.25 6.5C12.25 6.08579 12.5858 5.75 13 5.75H22C22.4142 5.75 22.75 6.08579 22.75 6.5C22.75 6.91421 22.4142 7.25 22 7.25H13Z" />
+    <path android:fillColor="#000000"
+        android:pathData="M11 18.25C11.4142 18.25 11.75 17.9142 11.75 17.5C11.75 17.0858 11.4142 16.75 11 16.75H2C1.58579 16.75 1.25 17.0858 1.25 17.5C1.25 17.9142 1.58579 18.25 2 18.25H11Z" />
+    <path android:fillColor="#000000"
+        android:pathData="M19 13.75C16.9289 13.75 15.25 15.4289 15.25 17.5C15.25 19.5711 16.9289 21.25 19 21.25C21.0711 21.25 22.75 19.5711 22.75 17.5C22.75 15.4289 21.0711 13.75 19 13.75Z" />
 </vector>

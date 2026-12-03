@@ -200,13 +200,13 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
           <NativeAppBar
             title={
               <RNHostView matchContents={{ vertical: true }}>
-                <View
-                  collapsable={false}
-                  className="justify-center"
-                  style={{ height: ACTION_SIZE }}
-                >
+                <View collapsable={false} className="justify-center" style={{ height }}>
                   {props.titleContent ?? (
-                    <AppText textRole="title" numberOfLines={1} className="text-header-foreground">
+                    <AppText
+                      textRole="headline"
+                      numberOfLines={1}
+                      className="font-t3-semibold text-header-foreground"
+                    >
                       {props.title}
                     </AppText>
                   )}
@@ -221,13 +221,13 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
                   enabled={search !== undefined}
                   onClick={search?.onOpen}
                   modifiers={[
-                    size(ACTION_SIZE, ACTION_SIZE),
+                    size(search ? ACTION_SIZE : 0, ACTION_SIZE),
                     ...(search
                       ? [semantics({ contentDescription: search.accessibilityLabel })]
                       : []),
                   ]}
                 >
-                  <Icon source={SEARCH_ICON} size={24} tint={search ? tint : "transparent"} />
+                  <Icon source={SEARCH_ICON} size={20} tint={search ? tint : "transparent"} />
                 </IconButton>
                 {inlineActions.length > 0 ? (
                   <RNHostView matchContents>
@@ -251,7 +251,7 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
                 >
                   <Icon
                     source={filter?.customized ? FILTER_FILLED_ICON : FILTER_ICON}
-                    size={24}
+                    size={20}
                     tint={filter ? tint : "transparent"}
                   />
                 </Box>

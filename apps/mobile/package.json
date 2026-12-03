@@ -136,6 +136,7 @@
     "react-native-svg": "15.16.1",
     "react-native-webview": "14.0.1",
     "react-native-worklets": "0.14.0",
+    "reicon-react-native": "1.0.104",
     "remark-gfm": "catalog:",
     "remark-parse": "catalog:",
     "tailwind-merge": "^3.5.0",

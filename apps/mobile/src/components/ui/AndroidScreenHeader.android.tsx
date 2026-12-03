@@ -8,11 +8,11 @@ import { useWindowDimensions, View } from "react-native";
 import type { AppSymbolName } from "./AppSymbol";
 import { NativeAppBar } from "./NativeAppBar.android";
 import { IconButton } from "./IconButton";
-import { Button } from "./Button";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
 import { createAndroidHeaderOverflow, splitAndroidHeaderControls } from "./headerMenu.android";
 import { findAppBarMenuItem, menuActionsFromAppBarItems } from "./menuActionItems";
 import type { AppBarAction, AppBarMenu } from "./AppBar.types";
+import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
 import { useScaledTextRole } from "../../features/settings/appearance/useScaledTextRole";
 import { useToolbarLayout } from "./useToolbarLayout";
 import { useControlTheme } from "./useControlTheme";
@@ -30,7 +30,13 @@ export function AndroidHeaderIconButton(props: {
   readonly selected?: boolean;
   readonly iconScale?: number;
 }) {
-  return <IconButton {...props} tintColorClassName="accent-header-foreground" />;
+  return (
+    <IconButton
+      {...props}
+      iconScale={props.iconScale ?? 5 / 6}
+      tintColorClassName="accent-header-foreground"
+    />
+  );
 }
 
 export function AndroidHeaderMenuButton({ menu }: { readonly menu: AppBarMenu }) {
@@ -65,7 +71,8 @@ export function AndroidScreenHeader(props: {
   const t = useUiTranslation();
 
   const { colors } = useControlTheme();
-  const titleTypography = useScaledTextRole(props.subtitle ? "headline" : "title");
+  const { fontFamilies } = useAppearancePreferences();
+  const titleTypography = useScaledTextRole("headline");
   const subtitleTypography = useScaledTextRole("label");
   const { scale, buttonSize } = useAndroidControlSizing();
   const { fontScale } = useWindowDimensions();
@@ -74,7 +81,6 @@ export function AndroidScreenHeader(props: {
   const [headerWidth, setHeaderWidth] = useState(0);
   const [navigationWidth, setNavigationWidth] = useState<number | null>(null);
   const [trailingWidth, setTrailingWidth] = useState<number | null>(null);
-  const [overflowWidth, setOverflowWidth] = useState<number | null>(null);
   const hasNavigation = Boolean(props.onBack || props.leading);
   const availableWidth =
     headerWidth -
@@ -86,7 +92,6 @@ export function AndroidScreenHeader(props: {
       availableWidth,
       titleFontSize: titleTypography.fontSize * fontScale,
       buttonWidth: buttonSize,
-      overflowWidth,
     });
   const overflow =
     overflowActions.length > 0 || overflowMenus.length > 0
@@ -140,7 +145,7 @@ export function AndroidScreenHeader(props: {
               color={colors["--color-header-foreground"]}
               maxLines={1}
               overflow="ellipsis"
-              style={titleTypography}
+              style={{ ...titleTypography, fontFamily: fontFamilies.semibold, fontWeight: "600" }}
             >
               {props.title}
             </NativeText>
@@ -150,7 +155,7 @@ export function AndroidScreenHeader(props: {
                 color={colors["--color-header-foreground"]}
                 maxLines={1}
                 overflow="ellipsis"
-                style={{ ...titleTypography, fontWeight: "600" }}
+                style={{ ...titleTypography, fontFamily: fontFamilies.semibold, fontWeight: "600" }}
               >
                 {props.title}
               </NativeText>
@@ -158,7 +163,7 @@ export function AndroidScreenHeader(props: {
                 color={colors["--color-foreground-muted"]}
                 maxLines={1}
                 overflow="ellipsis"
-                style={subtitleTypography}
+                style={{ ...subtitleTypography, fontFamily: fontFamilies.regular }}
               >
                 {props.subtitle}
               </NativeText>
@@ -196,9 +201,11 @@ export function AndroidScreenHeader(props: {
                   onPressAction={({ nativeEvent }) => overflow.select(nativeEvent.event)}
                 >
                   {(open) => (
-                    <View onLayout={(event) => setOverflowWidth(event.nativeEvent.layout.width)}>
-                      <Button label={t("More actions")} tone="text" size="inline" onPress={open} />
-                    </View>
+                    <AndroidHeaderIconButton
+                      accessibilityLabel={t("More actions")}
+                      icon="ellipsis"
+                      onPress={open}
+                    />
                   )}
                 </AndroidAnchoredMenu>
               ) : null}

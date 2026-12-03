@@ -229,6 +229,15 @@
   ],
   "packageOverrides": [
     {
+      "name": "reicon-react-native",
+      "version": "1.0.104",
+      "sourceUrl": "https://github.com/dqev/reicon",
+      "generatedNotice": {
+        "licenseId": "MIT",
+        "copyrights": ["Copyright (c) 2025 REICON"]
+      }
+    },
+    {
       "name": "entities",
       "version": "8.1.0",
       "license": "BSD-2-Clause",
