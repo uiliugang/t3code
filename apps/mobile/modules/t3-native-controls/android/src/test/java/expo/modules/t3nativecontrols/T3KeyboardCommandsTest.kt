@@ -8,19 +8,42 @@ import org.junit.Test
 class T3KeyboardCommandsTest {
   private val appCommands = setOf("commandPalette", "copyThreadReference", "cycleHost")
   private val paletteCommands = setOf(
-    "commandPalette", "paletteNext", "palettePrevious", "paletteConfirm", "paletteDismiss"
+    "commandPalette",
+    "paletteNext",
+    "palettePrevious",
+    "paletteConfirm",
+    "paletteDismiss"
   )
 
   @Test
   fun togglesThePaletteWithCtrlKInEitherScope() {
     for (commands in listOf(appCommands, paletteCommands)) {
       for (ctrl in listOf(KeyEvent.META_CTRL_LEFT_ON, KeyEvent.META_CTRL_RIGHT_ON)) {
-        assertEquals("commandPalette", keyboardCommandFor(KeyEvent.KEYCODE_K, KeyEvent.META_CTRL_ON or ctrl, commands))
+        assertEquals(
+          "commandPalette",
+          keyboardCommandFor(
+            KeyEvent.KEYCODE_K,
+            KeyEvent.META_CTRL_ON or ctrl,
+            commands
+          )
+        )
       }
       assertNull(keyboardCommandFor(KeyEvent.KEYCODE_K, 0, commands))
       assertNull(keyboardCommandFor(KeyEvent.KEYCODE_K, KeyEvent.META_META_ON, commands))
-      assertNull(keyboardCommandFor(KeyEvent.KEYCODE_K, KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON, commands))
-      assertNull(keyboardCommandFor(KeyEvent.KEYCODE_K, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON, commands))
+      assertNull(
+        keyboardCommandFor(
+          KeyEvent.KEYCODE_K,
+          KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON,
+          commands
+        )
+      )
+      assertNull(
+        keyboardCommandFor(
+          KeyEvent.KEYCODE_K,
+          KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON,
+          commands
+        )
+      )
     }
     assertNull(keyboardCommandFor(KeyEvent.KEYCODE_K, KeyEvent.META_CTRL_ON, emptySet()))
   }
@@ -40,7 +63,10 @@ class T3KeyboardCommandsTest {
       assertNull(keyboardCommandFor(key, KeyEvent.META_CTRL_ON, paletteCommands))
     }
     val platformKeys = listOf(
-      KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE
+      KeyEvent.KEYCODE_DPAD_LEFT,
+      KeyEvent.KEYCODE_DPAD_RIGHT,
+      KeyEvent.KEYCODE_BACK,
+      KeyEvent.KEYCODE_ESCAPE
     )
     for (key in platformKeys) {
       assertNull(keyboardCommandFor(key, 0, paletteCommands))
@@ -50,7 +76,10 @@ class T3KeyboardCommandsTest {
   @Test
   fun preservesExistingCtrlShiftShortcuts() {
     val ctrlShift = KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON
-    assertEquals("copyThreadReference", keyboardCommandFor(KeyEvent.KEYCODE_C, ctrlShift, appCommands))
+    assertEquals(
+      "copyThreadReference",
+      keyboardCommandFor(KeyEvent.KEYCODE_C, ctrlShift, appCommands)
+    )
     assertEquals("cycleHost", keyboardCommandFor(KeyEvent.KEYCODE_H, ctrlShift, appCommands))
     assertNull(keyboardCommandFor(KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON, appCommands))
     assertNull(keyboardCommandFor(KeyEvent.KEYCODE_H, ctrlShift, paletteCommands))
