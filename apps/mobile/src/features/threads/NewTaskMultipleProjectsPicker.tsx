@@ -186,7 +186,14 @@ export function NewTaskMultipleProjectsPicker(props: {
                     </Text>
                   ) : null}
                 </View>
-                <View className="w-6 items-center">
+                <View
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                  className={cn(
+                    "size-6 shrink-0 items-center justify-center rounded-md border",
+                    checked ? "border-focus" : "border-foreground-muted",
+                  )}
+                >
                   {checked ? (
                     <SymbolView name="checkmark" size={18} tintColorClassName="accent-focus" />
                   ) : null}
@@ -204,6 +211,11 @@ export function NewTaskMultipleProjectsPicker(props: {
           className="w-full max-w-[720px] gap-2 self-center px-4 pt-2"
           style={{ paddingBottom: Math.max(16, insets.bottom) }}
         >
+          {selected.length > 1 ? (
+            <Text accessibilityLiveRegion="polite" className="text-sm text-foreground-muted">
+              {gt("{count} projects selected", { count: selected.length })}
+            </Text>
+          ) : null}
           {feedback ? (
             <Text accessibilityLiveRegion="polite" className="text-sm text-danger-foreground">
               {feedback}
