@@ -61,13 +61,43 @@ const regions = (container: HTMLElement) => {
   return { detail: detail!, status: status! };
 };
 
-function setup() {
+function setup(uiLanguage: "en" | "zh-CN" = "en") {
   const original = getClientSettings();
-  __setClientSettingsForTests({ ...original, uiLanguage: "en" });
+  __setClientSettingsForTests({ ...original, uiLanguage });
   return { [Symbol.dispose]: () => __setClientSettingsForTests(original) };
 }
 
 describe("ThreadActivityAnnouncer", () => {
+  it("announces the command and file name in Chinese", async () => {
+    using _settings = setup("zh-CN");
+    await using screen = await render(announcer({}), { router: false, locale: "zh" });
+    const { detail } = regions(screen.container);
+    const edit: TimelineEntry = {
+      kind: "work",
+      id: "edit",
+      createdAt: at,
+      entry: {
+        id: "edit",
+        createdAt: at,
+        runId: run,
+        label: "edit",
+        tone: "tool",
+        itemType: "file_change",
+        changedFiles: ["search.ts"],
+        toolLifecycleStatus: "inProgress",
+      },
+    };
+
+    {
+      using _timers = fakeTimers();
+      await screen.rerender(announcer({ entries: [prompt, command("git")] }));
+      expect(detail.textContent).toBe("正在运行 git");
+      await screen.rerender(announcer({ entries: [prompt, command("git"), edit] }));
+      await act(() => vi.advanceTimersByTime(2_000));
+      expect(detail.textContent).toBe("正在编辑 search.ts");
+    }
+  });
+
   it("speaks new requests in the current language after switching both ways", async () => {
     const original = getClientSettings();
     using _settings = { [Symbol.dispose]: () => __setClientSettingsForTests(original) };
