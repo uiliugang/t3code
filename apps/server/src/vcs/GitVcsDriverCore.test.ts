@@ -9211,6 +9211,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.equal(yield* git(worktreePath, ["status", "--porcelain"]), "");
         // Resuming is best effort too: an unreachable submodule must not fail every later turn.
         yield* driver.updateWorktreeSubmodules(worktreePath);
+        const failure = yield* driver
+          .updateWorktreeSubmodules(worktreePath, { failOnSubmoduleError: true })
+          .pipe(Effect.flip);
+        assert.equal(failure._tag, "GitCommandError");
+        assert.isTrue(yield* fileSystem.exists(pathService.join(worktreePath, ".git")));
       }).pipe(withGitFileProtocol),
     );
 
@@ -11598,6 +11603,25 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
   });
 
   describe("remote operations", () => {
+    it.effect("prefers the literal published branch to a stripped remote prefix", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const remote = yield* makeTmpDir("git-remote-");
+        yield* initRepoWithCommit(cwd);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        const literal = "refs/remotes/origin/origin/main";
+        const stripped = "refs/remotes/origin/main";
+        yield* git(cwd, ["update-ref", literal, "HEAD"]);
+        yield* git(cwd, ["commit", "--allow-empty", "-m", "advance main"]);
+        yield* git(cwd, ["update-ref", stripped, "HEAD"]);
+
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        assert.equal(yield* driver.resolvePublishedBranchRef(cwd, "origin/main"), literal);
+        yield* git(cwd, ["update-ref", "-d", literal]);
+        assert.equal(yield* driver.resolvePublishedBranchRef(cwd, "origin/main"), stripped);
+      }),
+    );
+
     it.effect("creates a worktree from the latest fetched remote commit", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

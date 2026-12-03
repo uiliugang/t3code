@@ -25,6 +25,7 @@ import * as Equal from "effect/Equal";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
+import { sameSnoozePresets } from "./SnoozePresetsSettings.logic";
 
 export function isProjectGroupingEnabled(mode: SidebarProjectGroupingMode): boolean {
   return mode !== "separate";
@@ -273,7 +274,7 @@ export function getChangedUnifiedSettingLabels(
     ...(settings.snoozeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads
       ? [resolve(msg("Snooze until limits reset"))]
       : []),
-    ...(!Equal.equals(settings.snoozePresets, DEFAULT_UNIFIED_SETTINGS.snoozePresets)
+    ...(!sameSnoozePresets(settings.snoozePresets, DEFAULT_UNIFIED_SETTINGS.snoozePresets)
       ? [resolve(msg("Snooze options"))]
       : []),
     ...(settings.wordWrap !== DEFAULT_UNIFIED_SETTINGS.wordWrap ? [resolve(msg("Word wrap"))] : []),

@@ -229,11 +229,11 @@ export class GitManager extends Context.Service<
       input: VcsCreateWorktreeInput,
       options?: GitCreateWorktreeOptions,
     ) => Effect.Effect<VcsCreateWorktreeResult, GitCommandError>;
-    /** Checks out the submodules of a worktree of the repository at `cwd`, as creating it does. */
+    /** Completes a recovered worktree's submodules using the repository's settings. */
     readonly updateWorktreeSubmodules: (input: {
       readonly cwd: string;
       readonly worktreePath: string;
-    }) => Effect.Effect<void>;
+    }) => Effect.Effect<void, GitCommandError>;
     readonly status: (
       input: VcsStatusInput,
     ) => Effect.Effect<VcsStatusResult, GitManagerServiceError>;
@@ -1286,7 +1286,10 @@ export const make = Effect.gen(function* () {
       Effect.map(({ settings }) => settings.worktreeSubmodules),
       Effect.orElseSucceed(() => null),
     );
-    yield* gitCore.updateWorktreeSubmodules(input.worktreePath, { submodules });
+    yield* gitCore.updateWorktreeSubmodules(input.worktreePath, {
+      submodules,
+      failOnSubmoduleError: true,
+    });
   });
 
   const readRepositoryInstructions = Effect.fn("GitManager.readRepositoryInstructions")(

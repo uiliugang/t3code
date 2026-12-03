@@ -5084,6 +5084,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     let workspaceChanged = false;
+    let movedWorkspace:
+      | Pick<OrchestrationV2AppThread, "projectWorkspaceRoot" | "workspaceConfiguration">
+      | undefined;
     if (command.type === "thread.workspace.move") {
       yield* refuseMovedThread(command, thread.handoff);
       const reject = (cause: string) =>
@@ -5139,6 +5142,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       workspaceChanged =
         command.projectId !== thread.projectId || command.worktreePath !== thread.worktreePath;
+      movedWorkspace = {
+        projectWorkspaceRoot: target.value.workspaceRoot,
+        workspaceConfiguration: target.value.workspaceConfig,
+      };
     } else if (command.type === "thread.metadata.update") {
       workspaceChanged =
         command.worktreePath !== undefined && command.worktreePath !== thread.worktreePath;
@@ -5570,6 +5577,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.workspace.move":
           return {
             ...thread,
+            ...movedWorkspace,
             projectId: command.projectId,
             worktreePath: command.worktreePath,
             ...(workspaceChanged ? { branch: null, branchPullRequest: null, updatedAt: now } : {}),
@@ -6451,7 +6459,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* reject(`cannot move to missing project ${command.projectId}.`);
     }
     // The thread always lands in the project root, so the move must not change its cwd.
-    const cwd = thread.worktreePath ?? Option.getOrUndefined(current)?.workspaceRoot;
+    const cwd =
+      thread.worktreePath ??
+      thread.projectWorkspaceRoot ??
+      Option.getOrUndefined(current)?.workspaceRoot;
     if (cwd !== target.value.workspaceRoot) {
       return yield* reject(`does not work in ${target.value.workspaceRoot}.`);
     }
@@ -6464,7 +6475,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId: command.threadId,
       providerInstanceId: thread.providerInstanceId,
       occurredAt: now,
-      payload: { ...thread, projectId: command.projectId, worktreePath: null, updatedAt: now },
+      payload: {
+        ...thread,
+        projectId: command.projectId,
+        projectWorkspaceRoot: target.value.workspaceRoot,
+        workspaceConfiguration: target.value.workspaceConfig,
+        worktreePath: null,
+        updatedAt: now,
+      },
     });
   });
 

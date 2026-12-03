@@ -1,3 +1,4 @@
+import { resolveSavedUiLocale } from "../../i18n/locales";
 import { msg, plural, part } from "gt-react-native";
 import { unseenConnectDevices } from "@t3tools/client-runtime/connect-device-notices";
 import {
@@ -104,7 +105,7 @@ const loadSeenThrough = async (environmentId: EnvironmentId) => {
     ? null
     : {
         seenThrough: preferences.connectDevicesSeenThrough?.[environmentId],
-        t: translateUi.bind(null, preferences.uiLanguage ?? "en"),
+        t: translateUi.bind(null, resolveSavedUiLocale(preferences.uiLanguage)),
       };
 };
 

@@ -2697,30 +2697,36 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       Effect.orElseSucceed(() => null),
     );
     const remoteNames = yield* listRemoteNames(cwd);
-    let published: string | null = null;
     const refNames = new Set<string>();
+    const strippedRefNames = new Set<string>();
     for (const remoteName of [pushRemoteName, primaryRemoteName, ...remoteNames]) {
       if (remoteName === null || !remoteNames.includes(remoteName)) continue;
       refNames.add(`refs/remotes/${remoteName}/${branch}`);
-      refNames.add(`refs/remotes/${remoteName}/${resolvePublishBranchName(branch, remoteName)}`);
+      const stripped = resolvePublishBranchName(branch, remoteName);
+      if (stripped !== branch) strippedRefNames.add(`refs/remotes/${remoteName}/${stripped}`);
     }
-    for (const refName of refNames) {
-      const exists = yield* executeGit(
-        "GitVcsDriver.resolvePublishedBranchRef.hasCommit",
-        cwd,
-        ["rev-parse", "--verify", "--quiet", `${refName}^{commit}`],
-        { allowNonZeroExit: true },
-      ).pipe(Effect.map((result) => result.exitCode === 0));
-      if (!exists) continue;
-      if (
-        published === null ||
-        (!(yield* isAncestorRef(cwd, refName, published)) &&
-          (yield* isAncestorRef(cwd, published, refName)))
-      ) {
-        published = refName;
+    // A remote-name prefix can also be a literal part of the published branch name.
+    for (const candidates of [refNames, strippedRefNames]) {
+      let published: string | null = null;
+      for (const refName of candidates) {
+        const exists = yield* executeGit(
+          "GitVcsDriver.resolvePublishedBranchRef.hasCommit",
+          cwd,
+          ["rev-parse", "--verify", "--quiet", `${refName}^{commit}`],
+          { allowNonZeroExit: true },
+        ).pipe(Effect.map((result) => result.exitCode === 0));
+        if (!exists) continue;
+        if (
+          published === null ||
+          (!(yield* isAncestorRef(cwd, refName, published)) &&
+            (yield* isAncestorRef(cwd, published, refName)))
+        ) {
+          published = refName;
+        }
       }
+      if (published !== null) return published;
     }
-    return published;
+    return null;
   });
 
   const remoteRefContainsHead = (cwd: string, remoteRef: string, head: string) =>
@@ -7177,7 +7183,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const updateWorktreeSubmodules = Effect.fn("updateWorktreeSubmodules")(function* (
     worktreePath: string,
-    options?: Pick<GitVcsDriver.CreateWorktreeOptions, "progress" | "submodules">,
+    options?: Pick<
+      GitVcsDriver.CreateWorktreeOptions,
+      "progress" | "submodules" | "failOnSubmoduleError"
+    >,
   ) {
     const progress = options?.progress;
     // Ask HEAD, because sparse patterns can leave .gitmodules out of the working tree. ls-tree
@@ -7191,9 +7200,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ".gitmodules",
       ]).pipe(Effect.map((entry) => entry.length > 0));
     // worktree add leaves submodules empty, potentially omitting project skills, tools or source.
-    const probe = yield* hasGitmodules(worktreePath).pipe(Effect.option);
-    if (probe._tag === "None") return;
-    const hasSubmodules = probe.value;
+    const probe = hasGitmodules(worktreePath);
+    const hasSubmodules = yield* options?.failOnSubmoduleError
+      ? probe
+      : probe.pipe(Effect.orElseSucceed(() => false));
     const submoduleMode = !hasSubmodules
       ? { value: "none" as const, source: "environment" as const }
       : resolveProjectFileBackedSetting(
@@ -7409,6 +7419,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                   ? progress.onSubmodulesFinished({ ok: false, detail: cause.message })
                   : Effect.void,
               ),
+              Effect.andThen(options?.failOnSubmoduleError ? Effect.fail(cause) : Effect.void),
             ),
           onSuccess: () =>
             progress?.onSubmodulesFinished

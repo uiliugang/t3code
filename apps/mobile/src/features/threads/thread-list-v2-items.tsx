@@ -1102,6 +1102,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const canContinueElsewhere = props.canMoveThreads && threadCanStartHandoff(thread.handoff);
   const canMoveWorkspace =
     useCanMoveThreadWorkspace(thread.environmentId) &&
+    thread.workspace === undefined &&
     thread.lineage.relationshipToParent !== "subagent" &&
     threadCanStartHandoff(thread.handoff) &&
     thread.archivedAt === null;

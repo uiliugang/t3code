@@ -14236,6 +14236,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         const shell = yield* shellOf(id);
         assert.equal(shell?.projectId, projectId);
         assert.isNull(shell?.worktreePath);
+        assert.equal(shell?.projectWorkspaceRoot, folder);
       }
       assert.equal((yield* shellOf(otherId))?.projectId, SCRATCH_PROJECT_ID);
       const saved = (yield* tasks.list()).tasks.find((candidate) => candidate.id === task.id);
@@ -14300,6 +14301,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         creationSource: "web",
       });
       const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(projection.thread.projectWorkspaceRoot, destination);
       assert.equal(projection.checkpointScopes.at(-1)?.cwd, destination);
 
       const error = yield* workspace.moveWorkspace({ threadId, target }).pipe(Effect.flip);
@@ -14475,6 +14477,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         cwd: replacement,
       });
       assert.equal((yield* root).workspaceRoot, replacement);
+      assert.equal((yield* shellOf(failed))?.projectWorkspaceRoot, replacement);
       assert.isUndefined(yield* session);
     }).pipe(Effect.scoped),
   );

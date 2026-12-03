@@ -1,16 +1,7 @@
 import { getMessages } from "gt-i18n/internal";
-import {
-  getCurrentMessages,
-  getNativeLocales,
-  initializeGT,
-  mFallback,
-  type M,
-  type Msg,
-} from "gt-react-native";
+import { getCurrentMessages, initializeGT, mFallback, type M, type Msg } from "gt-react-native";
 
-import { resolveLocale } from "@t3tools/client-runtime/locales";
-
-import { DEFAULT_LOCALE, settingsLanguageToCatalogPreference, SUPPORTED_LOCALES } from "./locales";
+import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "./locales";
 
 initializeGT({
   defaultLocale: DEFAULT_LOCALE,
@@ -21,17 +12,6 @@ initializeGT({
 export type MessageResolver = M;
 
 export const m = ((message, values) => (getCurrentMessages() ?? mFallback)(message, values)) as M;
-
-export function resolveSavedMessageLocale(
-  language: Parameters<typeof settingsLanguageToCatalogPreference>[0],
-) {
-  return resolveLocale(
-    settingsLanguageToCatalogPreference(language),
-    getNativeLocales(),
-    SUPPORTED_LOCALES,
-    DEFAULT_LOCALE,
-  );
-}
 
 /** Resolve headless notifications without changing the foreground language. */
 export function loadMessageResolver(locale: string): Promise<MessageResolver> {

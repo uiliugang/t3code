@@ -13,6 +13,7 @@ import { openThreadWorkspaceDialog } from "../state/threadWorkspace";
 
 const scopes = vi.hoisted(() => ({
   moveWorkspace: vi.fn(),
+  readFilesystem: vi.fn(),
 }));
 
 vi.mock("../state/use-atom-command", () => ({
@@ -35,6 +36,16 @@ vi.mock("../state/environments", async (original) => ({
           settings: { addProjectBaseDirectory: "/workspace/" },
         },
       },
+      {
+        environmentId: "remote",
+        label: "Remote",
+        connection: { phase: "connected" },
+        entry: { target: { _tag: "SavedConnectionTarget" } },
+        serverConfig: {
+          environment: { platform: { os: "linux" }, capabilities: {} },
+          settings: { addProjectBaseDirectory: "/remote/" },
+        },
+      },
     ],
   }),
   usePrimaryEnvironmentId: () => "local",
@@ -46,12 +57,23 @@ vi.mock("../state/session", async (original) => ({
 }));
 vi.mock("../state/filesystem", async (original) => ({
   ...(await original<typeof import("../state/filesystem")>()),
-  useFilesystemReadAccess: () => ({ canReadFiles: true, isPending: false, error: null }),
+  useFilesystemReadAccess: (environmentId: EnvironmentId | null) => {
+    scopes.readFilesystem(environmentId);
+    return { canReadFiles: true, isPending: false, error: null };
+  },
 }));
 
 const threadA = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("thread"));
 const threadB = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("other-thread"));
 const folderField = () => page.getByPlaceholder("Choose a workspace folder");
+
+it("browses folders on the thread's environment", async () => {
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  const remoteThread = scopeThreadRef(EnvironmentId.make("remote"), ThreadId.make("thread"));
+  await act(() => openThreadWorkspaceDialog(remoteThread, "project-directory"));
+  await expect.element(folderField()).toBeVisible();
+  expect(scopes.readFilesystem).toHaveBeenLastCalledWith(remoteThread.environmentId);
+});
 
 it("closes the picker when leaving its thread and reports a later save failure in a toast", async () => {
   using toast = vi.spyOn(toastManager, "add");

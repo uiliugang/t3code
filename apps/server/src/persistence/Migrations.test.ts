@@ -29,6 +29,9 @@ import {
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
 const newerMigrationId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
+const upgradeVersions = [
+  54, 78, 79, 80, 87, 90, 96, 97, 98, 99, 100, 101, 102, 108, 119, 126, 129, 137, 141,
+];
 
 const history = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -106,8 +109,8 @@ describe("runMigrations", () => {
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect.each([54, 78, 79, 80, 87, 90, 96, 97, 98, 99, 100, 101, 102, 108, 119, 126, 129, 137])(
-    "upgrades a database at exactly %s",
+  it.effect.each(upgradeVersions)(
+    "upgrades the database from migration %s and preserves existing records and migration history",
     (id) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;

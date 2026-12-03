@@ -177,6 +177,7 @@ export interface CreateWorktreeOptions {
   };
   /** Null or omitted defers to the checkout's t3.json. */
   readonly submodules?: WorktreeSubmodules | null;
+  readonly failOnSubmoduleError?: boolean;
   readonly worktreesDirectory?: string;
   /** Clone the checkout from the macOS worktree checkout cache. */
   readonly fastCheckout?: boolean;
@@ -532,12 +533,12 @@ export class GitVcsDriver extends Context.Service<
     ) => Effect.Effect<VcsCreateWorktreeResult, GitCommandError>;
     /**
      * Checks out a worktree's submodules as worktree creation does, honoring the same setting.
-     * Best effort: a failure is logged and leaves them incomplete.
+     * Best effort by default; recovery can require completion before clearing its marker.
      */
     readonly updateWorktreeSubmodules: (
       worktreePath: string,
-      options?: Pick<CreateWorktreeOptions, "progress" | "submodules">,
-    ) => Effect.Effect<void>;
+      options?: Pick<CreateWorktreeOptions, "progress" | "submodules" | "failOnSubmoduleError">,
+    ) => Effect.Effect<void, GitCommandError>;
     /** Deletes the macOS worktree checkout cache in the background. */
     readonly clearWorktreeCheckoutCache: Effect.Effect<void>;
     /** Force-updates local `branch` to the primary remote's `ref`. */

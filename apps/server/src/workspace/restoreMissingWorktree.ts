@@ -276,6 +276,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
   ) {
     let mark: string | null = null;
     yield* addCheckout(input, {
+      failOnSubmoduleError: true,
       progress: {
         onWorktreeClaimed: (worktreePath) =>
           pendingSubmodulesMark(worktreePath).pipe(

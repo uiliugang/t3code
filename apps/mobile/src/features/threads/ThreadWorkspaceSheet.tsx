@@ -38,6 +38,7 @@ export function MissingWorkspaceCard({
   const permitted = useCanMoveThreadWorkspace(thread.environmentId);
   const canMove =
     permitted &&
+    thread.workspace === undefined &&
     thread.archivedAt === null &&
     thread.lineage.relationshipToParent !== "subagent" &&
     threadCanStartHandoff(thread.handoff);

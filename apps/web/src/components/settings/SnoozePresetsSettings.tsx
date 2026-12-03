@@ -19,7 +19,11 @@ import { PlusIcon, XIcon } from "lucide-react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
-import { reconcileSnoozeDraft, sortSnoozeRows } from "./SnoozePresetsSettings.logic";
+import {
+  reconcileSnoozeDraft,
+  sameSnoozePresets,
+  sortSnoozeRows,
+} from "./SnoozePresetsSettings.logic";
 import { formatShortTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -105,16 +109,6 @@ function nextCandidate(presets: ReadonlyArray<SnoozePresetSetting>): SnoozePrese
       minutes: 60,
     }
   );
-}
-
-// Row order is only display order, so it does not make a list differ from the defaults.
-export function sameSnoozePresets(
-  left: ReadonlyArray<SnoozePresetSetting>,
-  right: ReadonlyArray<SnoozePresetSetting>,
-) {
-  const ids = (presets: ReadonlyArray<SnoozePresetSetting>) =>
-    presets.map(snoozePresetId).toSorted();
-  return Equal.equals(ids(left), ids(right));
 }
 
 const isSnoozePresetDay = Schema.is(SnoozePresetDay);
