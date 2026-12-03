@@ -1112,7 +1112,7 @@ function isBlankSettledReply(message: ChatMessage): boolean {
   );
 }
 
-/** A settled empty reply says nothing once its run has a real one. */
+/** An empty reply is redundant when the run has an answer after its last work. */
 function withoutSupersededBlankReplies(
   timelineEntries: ReadonlyArray<TimelineEntry>,
 ): ReadonlyArray<TimelineEntry> {
@@ -1121,13 +1121,12 @@ function withoutSupersededBlankReplies(
   if (!timelineEntries.some(isBlank)) return timelineEntries;
   const answeredRunIds = new Set<RunId>();
   for (const entry of timelineEntries) {
-    if (
-      entry.kind === "message" &&
-      entry.message.role === "assistant" &&
-      entry.message.runId != null &&
-      !isBlank(entry)
-    ) {
-      answeredRunIds.add(entry.message.runId);
+    const runId = blankInterimEntryRunId(entry);
+    if (runId == null) continue;
+    if (entry.kind === "message" && entry.message.role === "assistant" && !isBlank(entry)) {
+      answeredRunIds.add(runId);
+    } else if (isFollowingAssistantOutput(entry)) {
+      answeredRunIds.delete(runId);
     }
   }
   const kept = timelineEntries.filter(
