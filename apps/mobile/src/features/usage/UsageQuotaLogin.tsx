@@ -1,6 +1,6 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import { Modal, View } from "react-native";
+import { Modal, Pressable, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type {
   EnvironmentId,
@@ -10,6 +10,7 @@ import type {
 } from "@t3tools/contracts";
 import { Button } from "../../components/ui/Button";
 import { AppText as Text } from "../../components/ui/AppText";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useUiTranslation } from "../../lib/useUiTranslation";
@@ -21,11 +22,26 @@ export function UsageQuotaLogin({
   source,
   account,
   notice,
+  manual = false,
+  onFinished,
+  title,
+  titleHint,
+  onTitlePress,
 }: {
   environmentId: EnvironmentId;
   source: UsageLimitSourceSnapshot;
   account: HttpQuotaAccount;
   notice: string | null;
+  /** Offer a deliberate re-login even though the account is already healthy. */
+  manual?: boolean;
+  /** Called after a deliberate re-login closes its window. */
+  onFinished?: () => void;
+  /** Leading row title; `null` hides it when the caller already shows the account name. */
+  title?: ReactNode;
+  /** Accessibility hint for the account row when it opens the account details. */
+  titleHint?: string;
+  /** Opens the account details; placed beside the sign-in button, never around it. */
+  onTitlePress?: () => void;
 }) {
   const t = useUiTranslation();
   const { themeVariables } = useAppearancePreferences();
@@ -37,7 +53,8 @@ export function UsageQuotaLogin({
   const [login, setLogin] = useState<UsageLimitLoginResult>(null);
   const [popups, setPopups] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<"start" | "finish" | null>(null);
+  const [manualLogin, setManualLogin] = useState(false);
   const threadId = login?.threadId;
   const targetKey = `${environmentId}:${source.id}:${account.id}`;
   const viewRef = useRef({ targetKey, mounted: true });
@@ -55,14 +72,20 @@ export function UsageQuotaLogin({
       if (threadId) cancelLogin(environmentId, threadId);
     };
   }, [environmentId, targetKey, threadId]);
-  const start = async (url: string) => {
+  const start = async (url: string, deliberate: boolean) => {
     if (!allowed || busy) return;
     const request = { environmentId, targetKey };
     setBusy(true);
-    setFailed(false);
+    setFailure(null);
     const result = await mutate({
       environmentId,
-      input: { action: "start", sourceId: source.id, accountId: account.id, url },
+      input: {
+        action: "start",
+        sourceId: source.id,
+        accountId: account.id,
+        url,
+        ...(deliberate ? { manual: true } : {}),
+      },
     });
     const view = viewRef.current;
     if (!view.mounted) {
@@ -73,7 +96,7 @@ export function UsageQuotaLogin({
     }
     setBusy(false);
     if (result._tag !== "Success") {
-      if (view.targetKey === request.targetKey) setFailed(true);
+      if (view.targetKey === request.targetKey) setFailure("start");
       return;
     }
     if (view.targetKey !== request.targetKey) {
@@ -82,51 +105,104 @@ export function UsageQuotaLogin({
       return;
     }
     setPopups([]);
+    setManualLogin(deliberate);
     setLogin(result.value);
+  };
+  const finish = async () => {
+    if (!login || busy) return;
+    setBusy(true);
+    setFailure(null);
+    const result = await mutate({
+      environmentId,
+      input: { action: "finish", threadId: login.threadId },
+    });
+    setBusy(false);
+    if (result._tag !== "Success") {
+      setFailure("finish");
+      return;
+    }
+    // The server already closed the session; the unmount cleanup must not cancel it again.
+    cancelledThreadIds.current.add(login.threadId);
+    setLogin(null);
+    onFinished?.();
   };
   const tabId = popups.at(-1) ?? login?.tabId;
   const needsAuth = account.status === "needs_auth" || account.error?.code === "auth_required";
-  const loginUrls = supported && needsAuth ? (source.loginUrls ?? []) : [];
+  const reLogin = manual && !needsAuth;
+  const showLogin = needsAuth || (manual && (source.loginUrls?.length ?? 0) > 0);
+  const loginUrls = supported && showLogin ? (source.loginUrls ?? []) : [];
+  const leadingTitle =
+    title === null ? null : onTitlePress ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={account.label}
+        accessibilityHint={titleHint}
+        onPress={onTitlePress}
+        className="min-h-[48px] min-w-0 shrink flex-row items-center gap-1 active:opacity-60"
+      >
+        <Text className="min-w-0 shrink text-sm font-t3-medium text-foreground">
+          {title ?? account.label}
+        </Text>
+        <SymbolView name="chevron.right" size={13} tintColorClassName="accent-chevron" />
+      </Pressable>
+    ) : (
+      <Text className="min-w-0 shrink text-sm font-t3-medium text-foreground">
+        {title ?? account.label}
+      </Text>
+    );
   return (
     <>
       <View className="flex-row flex-wrap items-center gap-2">
-        <Text className="min-w-0 shrink text-sm font-t3-medium text-foreground">
-          {account.label}
-        </Text>
+        {leadingTitle}
         {loginUrls.length > 0 ? (
-          <View className="ms-auto max-w-full flex-row flex-wrap justify-end gap-2">
+          <View
+            className={`max-w-full flex-row flex-wrap justify-end gap-2${leadingTitle === null ? "" : " ms-auto"}`}
+          >
             {loginUrls.map((url) => (
               <Button
                 key={url}
-                label={t("Sign in to {host}", { host: new URL(url).host })}
+                label={
+                  reLogin
+                    ? t("Sign in again to {host}", { host: new URL(url).host })
+                    : t("Sign in to {host}", { host: new URL(url).host })
+                }
                 tone="text"
                 size="inline"
                 icon="arrow.up.right"
                 disabled={!allowed || busy}
                 loading={busy}
-                onPress={() => void start(url)}
+                onPress={() => void start(url, reLogin)}
               />
             ))}
           </View>
         ) : null}
       </View>
       {notice ? <Text className="text-sm text-foreground-muted">{notice}</Text> : null}
-      {failed ? (
+      {failure === "start" ? (
         <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
           {t("Could not start sign-in. Close any existing login window and try again.")}
         </Text>
       ) : null}
       {login && tabId ? (
-        <Modal onRequestClose={() => setLogin(null)}>
+        <Modal
+          onRequestClose={() => {
+            setLogin(null);
+            setFailure(null);
+          }}
+        >
           <SafeAreaView style={{ flex: 1, backgroundColor: themeVariables["--color-sheet-solid"] }}>
             <View className="gap-1 px-4 py-3">
               <Text accessibilityRole="header" className="text-lg font-semibold">
                 {t("Quota sign-in")}
               </Text>
               <Text className="text-sm text-foreground-muted">
-                {t(
-                  "Limits refresh automatically after sign-in. This window closes when usage is available.",
-                )}
+                {manualLogin
+                  ? t(
+                      "Complete sign-in in this window, then tap Done. Limits refresh when you finish.",
+                    )
+                  : t(
+                      "Limits refresh automatically after sign-in. This window closes when usage is available.",
+                    )}
               </Text>
             </View>
             <PreviewStreamWebView
@@ -139,11 +215,36 @@ export function UsageQuotaLogin({
               onPopup={(id) => setPopups((current) => [...current, id])}
               onGone={() => {
                 if (popups.length) setPopups((current) => current.slice(0, -1));
-                else setLogin(null);
+                else {
+                  setLogin(null);
+                  setFailure(null);
+                }
               }}
             />
-            <View className="px-4 py-3">
-              <Button label={t("Cancel")} tone="secondary" onPress={() => setLogin(null)} />
+            {failure === "finish" ? (
+              <Text accessibilityRole="alert" className="px-4 text-sm text-danger-foreground">
+                {t("Could not finish sign-in. Try again.")}
+              </Text>
+            ) : null}
+            <View className="flex-row gap-2 px-4 py-3">
+              {manualLogin ? (
+                <Button
+                  label={t("Done")}
+                  disabled={busy}
+                  loading={busy}
+                  onPress={() => void finish()}
+                  stretch
+                />
+              ) : null}
+              <Button
+                label={t("Cancel")}
+                tone="secondary"
+                onPress={() => {
+                  setLogin(null);
+                  setFailure(null);
+                }}
+                stretch={manualLogin}
+              />
             </View>
           </SafeAreaView>
         </Modal>

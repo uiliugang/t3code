@@ -1200,9 +1200,10 @@
   "d2becdc27390c92c": "Other Models",
   "3abbefc7732635ff": "Usage allowance for third-party models such as Claude, GPT, and Gemini.",
   "7d72af75b2812d60": "{provider} on {environment}",
-  "bb34eaf6ddc55a72": "This account has no subscription limits.",
+  "caa9a2c4c63e3780": "Sign in again to the quota provider, then refresh limits.",
   "42a2622893a6bced": "Could not read limits.",
   "4897e228d3185c96": "No limits reported.",
+  "bb34eaf6ddc55a72": "This account has no subscription limits.",
   "161135f0aea4d1ca": "{source}: No Codex, Claude, or Grok accounts. Skipped {providers}.",
   "e27d2cb964df5dd5": "{source}: No accounts reported.",
   "1b503134018285f4": "{days}d {hours}h",
@@ -1263,6 +1264,9 @@
   "6231264e93dcee36": "Client Storage",
   "6aa1c88c4fa5be28": "Diagnostics",
   "edaebeea1915f9c1": "Account",
+  "dfa46e0a3cf2d53e": "Usage sources",
+  "3870ec19aead64f1": "Usage account",
+  "dce4b91c035d62e4": "Usage source",
   "fb29e435b1219373": "Open source licenses",
   "7619e08c8ce584af": "License notice",
   "9d2fc1003e82feb1": "Usage",
@@ -3538,6 +3542,8 @@
   "df7605770e66adfc": "Copy context",
   "1faa5753d46bb7f1": "Could not copy context",
   "f3b55993040fa00a": "Try copying this context again.",
+  "0c15d90f20cb2f51": "Loading skipped activity…",
+  "65ae00fc71156f86": "Load skipped activity",
   "935063ec633eff46": "Git unavailable",
   "28d3112da0785293": "This workspace is not a git repository.",
   "79394c44f351f604": "This connection cannot change source control.",
@@ -4024,6 +4030,7 @@
     }
   ],
   "d1c32e217a2344a5": "Scanning provider transcripts…",
+  "5c23d5adfad06fa8": "Enter a valid HTTP(S) URL and the fields this source type requires.",
   "6131ea59b483bea2": "Your transcription choice changed.",
   "3158efd09fed96eb": "This recording couldn’t be read. Try recording again.",
   "241329de60742f0d": "The voice recorder isn’t ready. Try again.",
@@ -4306,8 +4313,5 @@
   "f001fa7b329c8fbf": "Hide successful",
   "ad208e3e32c85029": "Hide all",
   "3328503592789bed": "Zen",
-  "856812e7e1fc445e": "Tool calls in chat",
-  "0c15d90f20cb2f51": "Loading skipped activity…",
-  "65ae00fc71156f86": "Load skipped activity",
-  "caa9a2c4c63e3780": "Sign in again to the quota provider, then refresh limits."
+  "856812e7e1fc445e": "Tool calls in chat"
 }

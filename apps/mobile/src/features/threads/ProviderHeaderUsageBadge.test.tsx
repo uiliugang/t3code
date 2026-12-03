@@ -1,9 +1,6 @@
-import type { ProviderUsageSummary } from "@t3tools/shared/usageLimits";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-
-const state = vi.hoisted(() => ({ language: "en" }));
 
 vi.mock("react-native", () => ({
   StyleSheet: { flatten: (style: unknown) => style ?? {} },
@@ -59,24 +56,9 @@ vi.mock("uniwind", () => ({
 }));
 
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: (props: {
-    readonly children?: ReactNode;
-    readonly className?: string;
-    readonly accessibilityElementsHidden?: boolean;
-  }) => (
-    <span
-      className={props.className}
-      data-accessibility-hidden={props.accessibilityElementsHidden === true ? "true" : undefined}
-    >
-      {props.children}
-    </span>
+  AppText: (props: { readonly children?: ReactNode; readonly className?: string }) => (
+    <span className={props.className}>{props.children}</span>
   ),
-}));
-
-vi.mock("../../lib/useUiTranslation", () => ({
-  useUiLanguage: () => state.language,
-  useUiTranslation: () => (message: string, values?: Readonly<Record<string, unknown>>) =>
-    message.replace(/\{(\w+)\}/g, (_placeholder, key: string) => String(values?.[key] ?? "")),
 }));
 
 import {
@@ -108,7 +90,6 @@ function badgeContainer(container: HTMLElement) {
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  state.language = "en";
 });
 
 afterEach(() => {
@@ -125,30 +106,13 @@ describe("ProviderHeaderUsageBadge", () => {
     }
   });
 
-  it("shows a native weekly reading without a quota label", () => {
+  it("shows only the percentage for a native reading", () => {
     const { container, unmount } = render(<ProviderHeaderUsageBadge usage={{ remaining: 68 }} />);
     try {
-      expect(container.textContent).toBe("68% left");
+      expect(container.textContent).toBe("68%");
       expect(badgeContainer(container).className).toContain("bg-grouped-card");
     } finally {
       unmount();
-    }
-  });
-
-  it("shows a bound HTTP quota label in the current UI language", () => {
-    const usage: ProviderUsageSummary = { remaining: 32, quotaWindow };
-    const english = render(<ProviderHeaderUsageBadge usage={usage} />);
-    try {
-      expect(english.container.textContent).toBe("Daily·32% left");
-    } finally {
-      english.unmount();
-    }
-    state.language = "zh-CN";
-    const chinese = render(<ProviderHeaderUsageBadge usage={usage} />);
-    try {
-      expect(chinese.container.textContent).toBe("日额度·32% left");
-    } finally {
-      chinese.unmount();
     }
   });
 
@@ -157,23 +121,24 @@ describe("ProviderHeaderUsageBadge", () => {
     [10, "bg-danger", "text-danger-foreground"],
     [11, "bg-warning", "text-warning-foreground"],
     [30, "bg-warning", "text-warning-foreground"],
-    [31, "bg-grouped-card", "text-foreground-muted"],
-    [68, "bg-grouped-card", "text-foreground-muted"],
-    [100, "bg-grouped-card", "text-foreground-muted"],
-  ])("colours %i%% remaining with %s", (remaining, expectedClass, expectedQuotaClass) => {
-    const { container, unmount } = render(
-      <ProviderHeaderUsageBadge usage={{ remaining, quotaWindow }} />,
-    );
-    try {
-      expect(badgeContainer(container).className).toContain(expectedClass);
-      const spans = [...container.querySelectorAll("span")];
-      expect(spans[0]?.className).toContain(expectedQuotaClass);
-      expect(spans[1]?.getAttribute("data-accessibility-hidden")).toBe("true");
-      expect(container.textContent).toBe(`Daily·${remaining}% left`);
-    } finally {
-      unmount();
-    }
-  });
+    [31, "bg-grouped-card", "text-foreground"],
+    [68, "bg-grouped-card", "text-foreground"],
+    [100, "bg-grouped-card", "text-foreground"],
+  ])(
+    "shows only %i%% with %s for a bound HTTP quota",
+    (remaining, expectedClass, expectedTextClass) => {
+      const { container, unmount } = render(
+        <ProviderHeaderUsageBadge usage={{ remaining, quotaWindow }} />,
+      );
+      try {
+        expect(badgeContainer(container).className).toContain(expectedClass);
+        expect(container.querySelector("span")?.classList.contains(expectedTextClass)).toBe(true);
+        expect(container.textContent).toBe(`${remaining}%`);
+      } finally {
+        unmount();
+      }
+    },
+  );
 
   it("draws no progress arc at 0% but draws one once anything remains", () => {
     const empty = render(<ProviderHeaderUsageBadge usage={{ remaining: 0 }} />);

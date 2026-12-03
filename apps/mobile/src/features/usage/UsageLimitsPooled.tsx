@@ -496,6 +496,7 @@ export function UsageLimitsSection({
 }) {
   const t = useUiTranslation();
   const gt = useGT();
+  const navigation = useNavigation();
   const presentations = useAtomValueWhileVisible(
     environmentPresentations.presentationsWithProvidersAtom,
     use(NativeWorkspaceTabActivityContext)?.active ?? true,
@@ -527,7 +528,18 @@ export function UsageLimitsSection({
         </Text>
       ) : null}
       {quotaSources.map((source) => (
-        <UsageHttpQuotaSource key={source.key} source={source} now={now} />
+        <UsageHttpQuotaSource
+          key={source.key}
+          source={source}
+          now={now}
+          onAccountPress={(accountId) =>
+            navigation.navigate("SettingsUsageSourceAccount", {
+              environmentId: source.environmentId,
+              sourceId: source.id,
+              accountId,
+            })
+          }
+        />
       ))}
       {pools.map((pool) => {
         const windows = displayLimitWindows(pool);
@@ -585,6 +597,22 @@ export function UsageLimitsSection({
           </Pressable>
         </View>
       ))}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("Usage sources")}
+        accessibilityHint={t("Add or edit HTTP usage sources")}
+        onPress={() => navigation.navigate("SettingsUsageSources")}
+        className="min-h-[44px] flex-row items-center gap-2.5 rounded-xl border border-border-subtle px-4 py-3 active:opacity-60"
+      >
+        <SymbolView name="chart.bar" size={16} tintColorClassName="accent-icon" />
+        <View className="min-w-0 flex-1">
+          <Text className="text-sm font-t3-medium text-foreground">{t("Usage sources")}</Text>
+          <Text className="text-xs text-foreground-muted">
+            {t("Add or edit HTTP usage sources")}
+          </Text>
+        </View>
+        <SymbolView name="chevron.right" size={13} tintColorClassName="accent-chevron" />
+      </Pressable>
     </View>
   );
 }

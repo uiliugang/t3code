@@ -203,8 +203,11 @@ export const UsageLimitLoginInput = Schema.Union([
     sourceId: UsageLimitSourceId,
     accountId: TrimmedNonEmptyString,
     url: TrimmedNonEmptyString,
+    /** Keeps the browser open until the client finishes a deliberate re-login. */
+    manual: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({ action: Schema.Literal("cancel"), threadId: TrimmedNonEmptyString }),
+  Schema.Struct({ action: Schema.Literal("finish"), threadId: TrimmedNonEmptyString }),
 ]);
 export type UsageLimitLoginInput = typeof UsageLimitLoginInput.Type;
 export const UsageLimitLoginResult = Schema.NullOr(
