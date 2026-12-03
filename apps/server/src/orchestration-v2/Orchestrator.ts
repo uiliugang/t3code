@@ -5104,7 +5104,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (thread.workspace !== undefined) {
         return yield* reject("A prepared workspace keeps its repository bindings.");
       }
-      if (thread.archivedAt !== null || thread.lineage.relationshipToParent === "subagent") {
+      const repairFrom = command.repairFromMissingRoot;
+      if (
+        repairFrom !== undefined &&
+        (command.projectId !== thread.projectId ||
+          command.worktreePath !== null ||
+          thread.worktreePath !== null ||
+          (thread.projectWorkspaceRoot ?? repairFrom) !== repairFrom)
+      ) {
+        return yield* reject("The thread no longer uses the missing project directory.");
+      }
+      if (
+        (thread.archivedAt !== null && repairFrom === undefined) ||
+        thread.lineage.relationshipToParent === "subagent"
+      ) {
         return yield* reject(
           "Only active threads outside a subagent session can change workspace.",
         );
@@ -5144,7 +5157,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.projectId !== thread.projectId || command.worktreePath !== thread.worktreePath;
       movedWorkspace = {
         projectWorkspaceRoot: target.value.workspaceRoot,
-        workspaceConfiguration: target.value.workspaceConfig,
+        workspaceConfiguration:
+          command.worktreePath === null ? target.value.workspaceConfig : undefined,
       };
     } else if (command.type === "thread.metadata.update") {
       workspaceChanged =

@@ -260,7 +260,11 @@ const make = Effect.gen(function* () {
         });
       }
       if (directoryTarget?.type === "project-directory") {
-        if (isScratch || thread.worktreePath !== null) {
+        if (
+          isScratch ||
+          thread.worktreePath !== null ||
+          (thread.projectWorkspaceRoot ?? project.workspaceRoot) !== project.workspaceRoot
+        ) {
           return yield* new ThreadWorkspaceError({
             reason: "This thread does not use the project directory.",
           });
@@ -271,6 +275,9 @@ const make = Effect.gen(function* () {
             [...threads, ...archivedThreads].filter(
               (candidate) =>
                 candidate.worktreePath === null &&
+                candidate.workspace === undefined &&
+                (candidate.projectWorkspaceRoot ?? project.workspaceRoot) ===
+                  project.workspaceRoot &&
                 candidate.lineage.relationshipToParent !== "subagent",
             ),
           ),
@@ -304,10 +311,22 @@ const make = Effect.gen(function* () {
             projectId,
             workspaceRoot: directoryTarget.path,
             expectedMissingWorkspaceRoot: project.workspaceRoot,
+            ...(project.workspaceConfig === undefined
+              ? {}
+              : {
+                  expectedWorkspaceVersion: project.workspaceConfig.version,
+                  workspaceConfig: {
+                    primaryRootId: project.workspaceConfig.primaryRootId,
+                    roots: project.workspaceConfig.roots.map((root) =>
+                      root.id === project.workspaceConfig?.primaryRootId
+                        ? { ...root, sourcePath: directoryTarget.path }
+                        : root,
+                    ),
+                  },
+                }),
           })
           .pipe(Effect.mapError(workspaceFailure("Could not change the project folder.")));
         for (const candidate of rooted) {
-          if (candidate.archivedAt !== null) continue;
           yield* threads
             .dispatch({
               type: "thread.workspace.move",
@@ -317,6 +336,7 @@ const make = Effect.gen(function* () {
               worktreePath: null,
               expectedProjectId: projectId,
               expectedWorktreePath: null,
+              repairFromMissingRoot: project.workspaceRoot,
             })
             .pipe(
               Effect.catch((cause) =>

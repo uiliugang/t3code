@@ -430,6 +430,76 @@ effectIt.effect("claims shared checkout setup for the thread that restored it", 
   }).pipe(Effect.provide(layerRestoreLeaseTest)),
 );
 
+effectIt.effect("retries pending submodules with the owning project's policy", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pending-submodules-" });
+    const worktreePath = path.join(root, "checkout");
+    const cwd = path.join(root, "secondary");
+    const gitDir = path.join(root, "git-admin");
+    yield* fs.makeDirectory(worktreePath);
+    yield* fs.makeDirectory(gitDir);
+    yield* fs.writeFileString(path.join(worktreePath, ".git"), `gitdir: ${gitDir}\n`);
+    const mark = path.join(gitDir, "t3-submodules-pending");
+    yield* fs.writeFileString(mark, "");
+    const projectId = ProjectId.make("project_pending_submodules");
+    const failure = new GitCommandError({
+      operation: "test.submodule",
+      command: "git submodule update",
+      cwd,
+      detail: "The submodule is temporarily unavailable.",
+    });
+    const update = vi
+      .fn<GitWorkflow.GitWorkflowService["Service"]["updateWorktreeSubmodules"]>()
+      .mockReturnValueOnce(Effect.fail(failure))
+      .mockReturnValue(Effect.void);
+    const restoreLayer = layerThreadWorktreeRestore.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ServerConfig.layerTest(root, { prefix: "t3-pending-submodule-state-" }),
+          ServerSettings.layerTest(),
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+          Layer.mock(GitWorkflow.GitWorkflowService)({ updateWorktreeSubmodules: update }),
+          Layer.mock(ProjectService.ProjectService)({
+            getById: () => Effect.succeedSome({ workspaceRoot: root } as never),
+          }),
+          Layer.mock(TaskFolders.TaskFolders)({
+            find: () =>
+              Effect.succeed({
+                root,
+                projectId,
+                projectRoot: root,
+                anchor: root,
+                projectPath: root,
+                projectIsWorktree: false,
+                repositories: [{ repositoryPath: cwd, worktreePath, name: "secondary" }],
+              }),
+            restore: () => Effect.succeed(false),
+          }),
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const { restore } = yield* ThreadWorktreeRestore;
+      const thread = {
+        id: ThreadId.make("thread_pending_submodules"),
+        projectId,
+        worktreePath,
+        branch: "topic",
+      };
+      expect((yield* restore(thread).pipe(Effect.flip))._tag).toBe("WorktreeRecreateError");
+      expect(yield* fs.exists(mark)).toBe(true);
+      yield* restore(thread);
+      expect(yield* fs.exists(mark)).toBe(false);
+      expect(update.mock.calls).toEqual([
+        [{ cwd, worktreePath, projectId }],
+        [{ cwd, worktreePath, projectId }],
+      ]);
+    }).pipe(Effect.provide(restoreLayer));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 effectIt.effect("records task-folder recreation only when a checkout was missing", () => {
   const worktreeA = `${managedWorktreesDir}/project/feature-restore-a`;
   const worktreeB = `${managedWorktreesDir}/project/feature-restore-b`;

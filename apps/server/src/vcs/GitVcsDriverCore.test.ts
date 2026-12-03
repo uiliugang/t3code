@@ -11603,7 +11603,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
   });
 
   describe("remote operations", () => {
-    it.effect("prefers the literal published branch to a stripped remote prefix", () =>
+    it.effect("requires an explicit ref when literal and stripped published branches differ", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-remote-");
@@ -11616,6 +11616,12 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         yield* git(cwd, ["update-ref", stripped, "HEAD"]);
 
         const driver = yield* GitVcsDriver.GitVcsDriver;
+        const ambiguous = yield* driver
+          .resolvePublishedBranchRef(cwd, "origin/main")
+          .pipe(Effect.flip);
+        assert.include(ambiguous.detail, literal);
+        assert.include(ambiguous.detail, stripped);
+        yield* git(cwd, ["update-ref", literal, "HEAD"]);
         assert.equal(yield* driver.resolvePublishedBranchRef(cwd, "origin/main"), literal);
         yield* git(cwd, ["update-ref", "-d", literal]);
         assert.equal(yield* driver.resolvePublishedBranchRef(cwd, "origin/main"), stripped);

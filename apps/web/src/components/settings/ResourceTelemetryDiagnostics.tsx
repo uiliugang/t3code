@@ -299,7 +299,10 @@ function AggregateCard({
         <MetricPair label={gt`CPU`} value={`${aggregate.currentCpuPercent.toFixed(1)}%`} />
         <MetricPair label={gt`Memory`} value={formatBytes(aggregate.currentRssBytes)} />
         <MetricPair label={gt`Read`} value={formatRate(aggregate.ioReadBytesPerSecond)} />
-        <MetricPair label={gt`Write`} value={formatRate(aggregate.ioWriteBytesPerSecond)} />
+        <MetricPair
+          label={gt({ context: "disk I/O metric" })`Write`}
+          value={formatRate(aggregate.ioWriteBytesPerSecond)}
+        />
       </div>
     </div>
   );
@@ -756,7 +759,7 @@ function HistoryProcessTable({
                 <T>Read</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
-                <T>Write</T>
+                <T context="disk I/O metric">Write</T>
               </th>
               <th className="px-3 py-2 text-right font-semibold">
                 <T>Samples</T>

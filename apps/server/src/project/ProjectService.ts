@@ -816,6 +816,7 @@ export const make = Effect.gen(function* () {
           ),
         );
         if (
+          input.expectedMissingWorkspaceRoot === undefined &&
           [...shell.threads, ...shell.archivedThreads].some(
             (thread) =>
               thread.projectId === input.projectId &&

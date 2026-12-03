@@ -2705,28 +2705,39 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const stripped = resolvePublishBranchName(branch, remoteName);
       if (stripped !== branch) strippedRefNames.add(`refs/remotes/${remoteName}/${stripped}`);
     }
-    // A remote-name prefix can also be a literal part of the published branch name.
+    // A remote-name prefix can be literal or stripped by T3's push. Different tips are ambiguous.
+    type PublishedRef = { readonly refName: string; readonly sha: string };
+    let selected: PublishedRef | null = null;
     for (const candidates of [refNames, strippedRefNames]) {
-      let published: string | null = null;
+      let published: PublishedRef | null = null;
       for (const refName of candidates) {
-        const exists = yield* executeGit(
+        const commit = yield* executeGit(
           "GitVcsDriver.resolvePublishedBranchRef.hasCommit",
           cwd,
           ["rev-parse", "--verify", "--quiet", `${refName}^{commit}`],
           { allowNonZeroExit: true },
-        ).pipe(Effect.map((result) => result.exitCode === 0));
-        if (!exists) continue;
+        );
+        if (commit.exitCode !== 0) continue;
         if (
           published === null ||
-          (!(yield* isAncestorRef(cwd, refName, published)) &&
-            (yield* isAncestorRef(cwd, published, refName)))
+          (!(yield* isAncestorRef(cwd, refName, published.refName)) &&
+            (yield* isAncestorRef(cwd, published.refName, refName)))
         ) {
-          published = refName;
+          published = { refName, sha: trimAsciiWhitespace(commit.stdout) };
         }
       }
-      if (published !== null) return published;
+      if (published === null) continue;
+      if (selected !== null && selected.sha !== published.sha) {
+        return yield* new GitCommandError({
+          operation: "GitVcsDriver.resolvePublishedBranchRef.ambiguous",
+          command: "git rev-parse",
+          cwd,
+          detail: `The published refs '${selected.refName}' and '${published.refName}' have different commits. Recreate local branch '${branch}' from the intended ref, then retry.`,
+        });
+      }
+      selected ??= published;
     }
-    return null;
+    return selected?.refName ?? null;
   });
 
   const remoteRefContainsHead = (cwd: string, remoteRef: string, head: string) =>

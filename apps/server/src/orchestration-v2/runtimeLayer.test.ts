@@ -14309,6 +14309,83 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
     }).pipe(Effect.scoped),
   );
 
+  it.effect("repairs the configured primary root and keeps an explicit thread directory", () =>
+    Effect.gen(function* () {
+      const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const fs = yield* FileSystem.FileSystem;
+      const missing = yield* fs.makeTempDirectoryScoped({ prefix: "t3-configured-missing-" });
+      const replacement = yield* fs.makeTempDirectoryScoped({ prefix: "t3-configured-repair-" });
+      const secondary = yield* fs.makeTempDirectoryScoped({ prefix: "t3-configured-secondary-" });
+      const explicit = yield* fs.makeTempDirectoryScoped({ prefix: "t3-configured-explicit-" });
+      const projectId = ProjectId.make("configured-root-repair");
+      yield* projects.create({
+        commandId: CommandId.make("configured-root-project"),
+        projectId,
+        title: "Configured project",
+        workspaceRoot: missing,
+      });
+      const createLegacyThread = (name: string) =>
+        orchestrator
+          .dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`configured-root-create-${name}`),
+            threadId: ThreadId.make(name),
+            projectId,
+            title: name,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          })
+          .pipe(Effect.as(ThreadId.make(name)));
+      const repairThread = yield* createLegacyThread("configured-repair");
+      const explicitThread = yield* createLegacyThread("configured-explicit");
+      const fixture = workspaceFixture();
+      const roots = fixture.bindings.map((binding, index) => ({
+        id: binding.rootId,
+        alias: binding.alias,
+        description: binding.description,
+        sourcePath: index === 0 ? missing : secondary,
+        defaultSelected: true,
+        accessIntent: binding.accessIntent,
+      }));
+      yield* projects.update({
+        commandId: CommandId.make("configured-root-enable"),
+        projectId,
+        expectedWorkspaceVersion: 0,
+        workspaceConfig: { primaryRootId: fixture.primaryRootId, roots },
+      });
+
+      yield* workspace.moveWorkspace({
+        threadId: explicitThread,
+        target: { type: "directory", path: explicit },
+      });
+      assert.isUndefined((yield* shellOf(explicitThread))?.workspaceConfiguration);
+      yield* fs.remove(missing, { recursive: true });
+      yield* workspace.moveWorkspace({
+        threadId: repairThread,
+        target: { type: "project-directory", path: replacement },
+      });
+
+      const project = Option.getOrThrow(yield* projects.getById(projectId));
+      assert.equal(project.workspaceRoot, replacement);
+      assert.deepEqual(
+        project.workspaceConfig?.roots.map((root) => root.sourcePath),
+        [replacement, secondary],
+      );
+      assert.deepEqual(
+        (yield* shellOf(repairThread))?.workspaceConfiguration,
+        project.workspaceConfig,
+      );
+      assert.equal((yield* shellOf(explicitThread))?.worktreePath, yield* fs.realPath(explicit));
+    }).pipe(Effect.scoped),
+  );
+
   it.effect.each(["completed", "interrupted"] as const)("repairs after %s capture", (status) =>
     Effect.gen(function* () {
       const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
@@ -14317,6 +14394,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
       const eventSink = yield* EventSink.EventSinkV2;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const fileSystem = yield* FileSystem.FileSystem;
+      const retained = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-repair-retained-" });
       const missing = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-repair-missing-" });
       const replacement = yield* fileSystem.makeTempDirectoryScoped({
         prefix: "t3-repair-replacement-",
@@ -14327,7 +14405,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         commandId: CommandId.make(`${prefix}-project-create`),
         projectId,
         title: "Repair",
-        workspaceRoot: missing,
+        workspaceRoot: retained,
       });
       const createThread = (suffix: string) =>
         orchestrator
@@ -14346,8 +14424,42 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
             worktreePath: null,
           })
           .pipe(Effect.as(ThreadId.make(`${prefix}-${suffix}`)));
+      const historical = yield* createThread("historical");
+      yield* projects.update({
+        commandId: CommandId.make(`${prefix}-project-update`),
+        projectId,
+        workspaceRoot: missing,
+      });
       const failed = yield* createThread("failed");
       const idle = yield* createThread("idle");
+      const legacy = yield* createThread("legacy");
+      const { thread: legacyThread } = yield* orchestrator.getThreadProjection(legacy);
+      const legacyTime = yield* DateTime.now;
+      yield* eventSink.writeWithEffects({
+        commandId: CommandId.make(`${prefix}-legacy-seed`),
+        events: [
+          {
+            id: EventId.make(`${prefix}-legacy-unpin`),
+            type: "thread.metadata-updated",
+            threadId: legacy,
+            occurredAt: legacyTime,
+            payload: { ...legacyThread, projectWorkspaceRoot: undefined },
+          },
+        ],
+        effects: [],
+      });
+      assert.isUndefined((yield* shellOf(legacy))?.projectWorkspaceRoot);
+      assert.isTrue(
+        Result.isFailure(
+          yield* projects
+            .update({
+              commandId: CommandId.make(`${prefix}-ordinary-root-change`),
+              projectId,
+              workspaceRoot: replacement,
+            })
+            .pipe(Effect.result),
+        ),
+      );
       const providerSessionId = ProviderSessionId.make(`${prefix}-session`);
       yield* orchestrator.dispatch({
         type: "message.dispatch",
@@ -14478,6 +14590,18 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
       });
       assert.equal((yield* root).workspaceRoot, replacement);
       assert.equal((yield* shellOf(failed))?.projectWorkspaceRoot, replacement);
+      assert.equal((yield* shellOf(idle))?.projectWorkspaceRoot, replacement);
+      assert.equal((yield* shellOf(legacy))?.projectWorkspaceRoot, replacement);
+      assert.equal((yield* shellOf(historical))?.projectWorkspaceRoot, retained);
+      if (status === "interrupted") {
+        assert.isNotNull((yield* shellOf(idle))?.archivedAt);
+        yield* orchestrator.dispatch({
+          type: "thread.unarchive",
+          commandId: CommandId.make(`${prefix}-unarchive`),
+          threadId: idle,
+        });
+        assert.equal((yield* shellOf(idle))?.projectWorkspaceRoot, replacement);
+      }
       assert.isUndefined(yield* session);
     }).pipe(Effect.scoped),
   );

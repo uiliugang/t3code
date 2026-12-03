@@ -90,10 +90,7 @@ export class GitWorkflowService extends Context.Service<
       input: VcsCreateWorktreeInput,
       options?: GitManager.GitCreateWorktreeOptions,
     ) => Effect.Effect<VcsCreateWorktreeResult, GitCommandError>;
-    readonly updateWorktreeSubmodules: (input: {
-      readonly cwd: string;
-      readonly worktreePath: string;
-    }) => Effect.Effect<void, GitCommandError>;
+    readonly updateWorktreeSubmodules: GitManager.GitManager["Service"]["updateWorktreeSubmodules"];
     readonly listLocalBranchNames: (cwd: string) => Effect.Effect<string[], GitCommandError>;
     readonly prepareTaskBranch: GitVcsDriver.GitVcsDriver["Service"]["prepareTaskBranch"];
     readonly fetchRemote: (input: {

@@ -233,6 +233,7 @@ export class GitManager extends Context.Service<
     readonly updateWorktreeSubmodules: (input: {
       readonly cwd: string;
       readonly worktreePath: string;
+      readonly projectId: ProjectId;
     }) => Effect.Effect<void, GitCommandError>;
     readonly status: (
       input: VcsStatusInput,

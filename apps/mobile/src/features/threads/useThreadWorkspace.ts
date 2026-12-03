@@ -26,7 +26,7 @@ export function useMissingWorkspace(thread: EnvironmentThreadShell | null | unde
   const project = useProject(
     thread ? scopeProjectRef(thread.environmentId, thread.projectId) : null,
   );
-  const cwd = thread?.worktreePath ?? project?.workspaceRoot;
+  const cwd = thread?.worktreePath ?? thread?.projectWorkspaceRoot ?? project?.workspaceRoot;
   const recovery = useEnvironmentQuery(
     thread && cwd && missingWorkspacePath(thread.runtime?.lastError) === cwd
       ? filesystemEnvironment.workspaceRecovery({
@@ -49,7 +49,8 @@ export function useMissingWorkspace(thread: EnvironmentThreadShell | null | unde
     return null;
   return {
     path: cwd,
-    changeProject: thread.worktreePath === null && project?.isScratch !== true,
+    changeProject:
+      thread.worktreePath === null && cwd === project?.workspaceRoot && project?.isScratch !== true,
     checking: recovery.isPending,
     check: recovery.refresh,
   };

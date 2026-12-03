@@ -844,6 +844,34 @@ const layerGitManagerTest = layerGitFixtureTemplates.pipe(
 );
 
 it.layer(layerGitManagerTest)("GitManager", (it) => {
+  it.effect("uses a thread project's submodule policy when resuming a secondary checkout", () =>
+    Effect.gen(function* () {
+      const cwd = yield* makeTempDir("t3-secondary-project-");
+      yield* initRepo(cwd);
+      const worktreePath = yield* makeTempDir("t3-secondary-checkout-");
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(`${cwd}/.gitmodules`, "# No submodules declared in this fixture\n");
+      yield* runGit(cwd, ["add", ".gitmodules"]);
+      yield* runGit(cwd, ["commit", "-m", "Record submodule configuration"]);
+      yield* runGit(cwd, ["worktree", "add", "--detach", worktreePath, "HEAD"]);
+      const projectId = ProjectId.make("secondary-checkout-project");
+      const gitCommands: string[] = [];
+      const { manager } = yield* makeManager({
+        gitCommands,
+        serverSettings: {
+          worktreeSubmodules: "none",
+          projectSettingsOverrides: { [projectId]: { worktreeSubmodules: "recursive" } },
+        },
+      });
+
+      yield* manager.updateWorktreeSubmodules({ cwd, worktreePath, projectId });
+
+      expect(gitCommands.some((args) => args.includes("submodule update --init --recursive"))).toBe(
+        true,
+      );
+    }),
+  );
+
   it.effect(
     "uses the project's remote branch display window instead of the environment default",
     () =>
