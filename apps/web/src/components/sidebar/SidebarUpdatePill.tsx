@@ -1,8 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
 import { type DesktopBridge, type DesktopUpdateState } from "@t3tools/contracts";
-import { cliReleaseChannelOf } from "@t3tools/shared/cliRelease";
-import { compareSemverVersions } from "@t3tools/shared/semver";
+import { acceptsSameTrackRelease } from "@t3tools/shared/cliRelease";
 import { TriangleAlertIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
@@ -203,20 +202,17 @@ export async function installLocalUpdate(
   reportError: ReportLocalUpdateError = toastUpdateError,
   {
     expectedVersion,
-    retryAtOrAbove,
-  }: { readonly expectedVersion?: string; readonly retryAtOrAbove?: string } = {},
+    minimumVersion,
+  }: { readonly expectedVersion?: string; readonly minimumVersion?: string } = {},
 ): Promise<boolean> {
   try {
-    let result = await installDesktopUpdate(bridge, expectedVersion);
+    let result = await installDesktopUpdate(bridge, expectedVersion, minimumVersion);
     if (
-      retryAtOrAbove !== undefined &&
+      minimumVersion !== undefined &&
       !result.accepted &&
       resolveDesktopUpdateButtonAction(result.state) === "download"
     ) {
-      const channel = cliReleaseChannelOf(retryAtOrAbove);
-      const acceptsVersion = (version: string) =>
-        cliReleaseChannelOf(version) === channel &&
-        compareSemverVersions(version, retryAtOrAbove) >= 0;
+      const acceptsVersion = (version: string) => acceptsSameTrackRelease(version, minimumVersion);
       const offer = result.state.availableVersion;
       if (offer === null || !acceptsVersion(offer)) {
         reportError(
@@ -231,10 +227,22 @@ export async function installLocalUpdate(
         acceptsVersion,
       });
       if (download.status !== "downloaded" || download.version === null) return false;
-      result = await installDesktopUpdate(bridge, download.version);
+      result = await installDesktopUpdate(bridge, download.version, minimumVersion);
     }
     if (!result.accepted) {
-      showDesktopUpdateDownloadedToast(bridge, result.state);
+      const downloaded = result.state.downloadedVersion;
+      if (
+        minimumVersion !== undefined &&
+        downloaded !== null &&
+        !acceptsSameTrackRelease(downloaded, minimumVersion)
+      ) {
+        reportError(
+          m(msg("Could not install update")),
+          m(msg("The desktop update changed. Review the update again.")),
+        );
+      } else {
+        showDesktopUpdateDownloadedToast(bridge, result.state);
+      }
       return false;
     }
     const actionError = shouldToastDesktopUpdateActionResult(result)
@@ -483,7 +491,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
         ...(bridge && localUpdateVersion !== null
           ? {
               installLocal: (reportError) =>
-                installLocalUpdate(bridge, reportError, { retryAtOrAbove: localUpdateVersion }),
+                installLocalUpdate(bridge, reportError, { minimumVersion: localUpdateVersion }),
             }
           : {}),
       });

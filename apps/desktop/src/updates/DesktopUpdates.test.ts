@@ -694,38 +694,84 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
-  it.effect("downloads again when the downloaded update file was deleted before install", () => {
-    const downloadedFile = "/cache/pending/T3-Code-1.2.4-arm64.zip";
-    let installedFileExists: boolean | undefined;
-    const harness = makeHarness({
-      checkForUpdates: Effect.sync(() => harness.emit("update-available", { version: "1.2.4" })),
-      downloadUpdate: Effect.sync(() => {
-        harness.deletedFiles.delete(downloadedFile);
-        harness.emit("update-downloaded", { version: "1.2.4", downloadedFile });
-      }),
-      quitAndInstall: Effect.sync(() => {
-        installedFileExists = !harness.deletedFiles.has(downloadedFile);
-      }),
-    });
+  it.effect.each([
+    {
+      cached: "1.2.6",
+      replacement: "1.2.4",
+      expected: "1.2.6",
+      minimum: undefined,
+      cacheLost: true,
+      installs: true,
+    },
+    {
+      cached: "1.2.6",
+      replacement: "1.2.4",
+      expected: "1.2.6",
+      minimum: "1.2.5",
+      cacheLost: true,
+      installs: false,
+    },
+    {
+      cached: "1.2.6",
+      replacement: "1.2.7",
+      expected: "1.2.6",
+      minimum: "1.2.5",
+      cacheLost: true,
+      installs: true,
+    },
+    {
+      cached: "1.2.6",
+      replacement: "1.2.7",
+      expected: "1.2.6",
+      minimum: "1.2.5-nightly.20261203.1",
+      cacheLost: true,
+      installs: false,
+    },
+    {
+      cached: "1.2.4",
+      replacement: "1.2.4",
+      expected: undefined,
+      minimum: "1.2.5",
+      cacheLost: false,
+      installs: false,
+    },
+  ])(
+    "checks the installation floor ($cached to $replacement, minimum=$minimum, cacheLost=$cacheLost)",
+    ({ cached, replacement, expected, minimum, cacheLost, installs }) => {
+      const downloadedFile = "/cache/pending/T3-Code-arm64.zip";
+      let offered = cached;
+      let installedFileExists: boolean | undefined;
+      const harness = makeHarness({
+        checkForUpdates: Effect.sync(() => harness.emit("update-available", { version: offered })),
+        downloadUpdate: Effect.sync(() => {
+          harness.deletedFiles.delete(downloadedFile);
+          harness.emit("update-downloaded", { version: offered, downloadedFile });
+        }),
+        quitAndInstall: Effect.sync(() => {
+          installedFileExists = !harness.deletedFiles.has(downloadedFile);
+        }),
+      });
 
-    return Effect.scoped(
-      Effect.gen(function* () {
-        const updates = yield* DesktopUpdates.DesktopUpdates;
-        yield* updates.configure;
-        yield* updates.check("poll");
-        yield* updates.download;
-        yield* flushCallbacks;
-        assert.equal(harness.downloadCount(), 1);
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          yield* updates.check("poll");
+          yield* updates.download;
+          yield* flushCallbacks;
+          assert.equal(harness.downloadCount(), 1);
 
-        harness.deletedFiles.add(downloadedFile);
-        const result = yield* updates.installPrepared("1.2.4");
-        assert.isTrue(result.accepted);
-        assert.equal(harness.downloadCount(), 2);
-        assert.equal(harness.quitAndInstalls(), 1);
-        assert.isTrue(installedFileExists);
-      }),
-    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
-  });
+          if (cacheLost) harness.deletedFiles.add(downloadedFile);
+          offered = replacement;
+          const result = yield* updates.installPrepared(expected, minimum);
+          assert.equal(result.accepted, installs);
+          assert.equal(harness.downloadCount(), cacheLost ? 2 : 1);
+          assert.equal(harness.quitAndInstalls(), installs ? 1 : 0);
+          assert.equal(installedFileExists, installs ? true : undefined);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
 
   it.effect("restores download state and permits retry after interruption", () =>
     Effect.gen(function* () {

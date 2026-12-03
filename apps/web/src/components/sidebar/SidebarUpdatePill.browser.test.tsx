@@ -445,7 +445,9 @@ describe("SidebarUpdatePill update everything", () => {
       await expect.element(update).toBeEnabled();
       expect(downloadUpdate).toHaveBeenCalledTimes(downloads);
       expect(installUpdate).toHaveBeenCalledTimes(installs);
-      if (installs === 2) expect(installUpdate).toHaveBeenLastCalledWith(payload);
+      const constraint = { minimumVersion: state.downloadedVersion };
+      expect(installUpdate).toHaveBeenNthCalledWith(1, undefined, constraint);
+      if (installs === 2) expect(installUpdate).toHaveBeenLastCalledWith(payload, constraint);
     },
   );
 

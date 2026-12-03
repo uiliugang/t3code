@@ -228,6 +228,7 @@ export function getDesktopUpdateActionError(result: DesktopUpdateActionResult): 
 export async function installDesktopUpdate(
   bridge: Pick<DesktopBridge, "installUpdate" | "onUpdateState">,
   expectedVersion?: string,
+  minimumVersion?: string,
 ): Promise<DesktopUpdateActionResult> {
   let awaitingFailure = false;
   let reportFailure: (state: DesktopUpdateState) => void = () => {};
@@ -238,7 +239,10 @@ export async function installDesktopUpdate(
     if (awaitingFailure && state.errorContext === "install") reportFailure(state);
   });
   try {
-    const result = await bridge.installUpdate(expectedVersion);
+    const result =
+      minimumVersion === undefined
+        ? await bridge.installUpdate(expectedVersion)
+        : await bridge.installUpdate(expectedVersion, { minimumVersion });
     if (!result.accepted || result.completed || getDesktopUpdateActionError(result) !== null) {
       return result;
     }

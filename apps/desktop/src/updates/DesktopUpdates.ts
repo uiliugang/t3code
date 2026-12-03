@@ -9,6 +9,7 @@ import {
   type DesktopUpdateCheckResult,
   type DesktopUpdateState,
 } from "@t3tools/contracts";
+import { acceptsSameTrackRelease, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { errorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -45,7 +46,6 @@ import {
   normalizeDesktopUpdateReleaseNotes,
   releaseNotesOfOfferedVersion,
 } from "./releaseNotes.ts";
-import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import {
   createInitialDesktopUpdateState,
@@ -224,7 +224,8 @@ export class DesktopUpdates extends Context.Service<
     readonly download: Effect.Effect<DesktopUpdateActionResult>;
     readonly install: Effect.Effect<DesktopUpdateActionResult>;
     readonly installPrepared: (
-      expectedVersion: string,
+      expectedVersion?: string,
+      minimumVersion?: string,
     ) => Effect.Effect<DesktopPreparedUpdateInstallResult>;
   }
 >()("@t3tools/desktop/updates/DesktopUpdates") {}
@@ -910,20 +911,21 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const installDownloadedUpdate = (expectedVersion?: string) =>
-    Effect.scoped(
+  const installDownloadedUpdate = (expectedVersion?: string, minimumVersion?: string) => {
+    const matchesVersion = (version: string | null) =>
+      version !== null &&
+      (expectedVersion === undefined || version === expectedVersion) &&
+      (minimumVersion === undefined || acceptsSameTrackRelease(version, minimumVersion));
+    return Effect.scoped(
       Effect.gen(function* () {
         const admission = yield* admitAfterCheck(
           Effect.gen(function* () {
             const state = yield* Ref.get(updateStateRef);
             const activeAction = yield* Ref.get(activeUpdateActionRef);
-            const hasExpectedDownload =
-              state.downloadedVersion !== null &&
-              (expectedVersion === undefined || state.downloadedVersion === expectedVersion);
             if (
               (yield* Ref.get(desktopState.quitting)) ||
               !(yield* Ref.get(updaterConfiguredRef)) ||
-              !hasExpectedDownload
+              !matchesVersion(state.downloadedVersion)
             ) {
               return "refused" as const;
             }
@@ -936,10 +938,14 @@ export const make = Effect.gen(function* () {
               state.status === "downloaded" ||
               (state.status === "error" &&
                 (state.errorContext === null || state.errorContext === "install"));
-            if (!hasInstallableDownload) return "refused" as const;
-            return (yield* tryStartUpdateAction("install"))
-              ? ("admitted" as const)
-              : ("refused" as const);
+            if (!hasInstallableDownload || !(yield* tryStartUpdateAction("install"))) {
+              return "refused" as const;
+            }
+            if (!matchesVersion((yield* Ref.get(updateStateRef)).downloadedVersion)) {
+              yield* finishUpdateAction("install");
+              return "refused" as const;
+            }
+            return "admitted" as const;
           }),
         );
         if (admission === "refused") {
@@ -1013,6 +1019,7 @@ export const make = Effect.gen(function* () {
         );
       }),
     ).pipe(Effect.withSpan("desktop.updates.installDownloadedUpdate"));
+  };
 
   const downloadedFileMissing = Ref.get(downloadedFileRef).pipe(
     Effect.flatMap(
@@ -1029,6 +1036,7 @@ export const make = Effect.gen(function* () {
 
   const installWithExpectedVersion = Effect.fn("desktop.updates.install")(function* (
     expectedVersion?: string,
+    minimumVersion?: string,
   ) {
     if (yield* Ref.get(desktopState.quitting)) {
       return {
@@ -1094,7 +1102,7 @@ export const make = Effect.gen(function* () {
         }
       }
     }
-    const result = yield* installDownloadedUpdate(installVersion);
+    const result = yield* installDownloadedUpdate(installVersion, minimumVersion);
     return {
       accepted: result.accepted,
       completed: result.completed,
@@ -1531,9 +1539,11 @@ export const make = Effect.gen(function* () {
     install: installWithExpectedVersion().pipe(
       Effect.map(({ accepted, completed, state }) => ({ accepted, completed, state })),
     ),
-    installPrepared: Effect.fn("DesktopUpdates.installPrepared")(function (expectedVersion) {
-      return installWithExpectedVersion(expectedVersion);
-    }),
+    installPrepared: Effect.fn("DesktopUpdates.installPrepared")(
+      function (expectedVersion, minimumVersion) {
+        return installWithExpectedVersion(expectedVersion, minimumVersion);
+      },
+    ),
   });
 });
 
