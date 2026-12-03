@@ -91,6 +91,7 @@ const PALETTE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "paletteDismiss",
   "paletteNext",
   "palettePrevious",
+  "paletteConfirm",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
 ];
 const ROW_HEIGHT = 50;
@@ -668,9 +669,16 @@ export function CommandPalette(props: {
     dismissFallback.current = setTimeout(handleDismissed, 400);
   }
 
+  function confirmSelection() {
+    const item = results[selectedIndex];
+    if (item) close(() => runResult(item));
+  }
+
   function onCommand(command: HardwareKeyboardCommand) {
     if (command === "commandPalette" || command === "paletteDismiss") {
       close();
+    } else if (command === "paletteConfirm") {
+      confirmSelection();
     } else if (command === "paletteNext" || command === "palettePrevious") {
       setSelection(
         results[nextPaletteIndex(selectedIndex, command === "paletteNext" ? 1 : -1, results.length)]
@@ -750,10 +758,7 @@ export function CommandPalette(props: {
                     }}
                     returnKeyType="go"
                     submitBehavior="submit"
-                    onSubmitEditing={() => {
-                      const item = results[selectedIndex];
-                      if (item) close(() => runResult(item));
-                    }}
+                    onSubmitEditing={confirmSelection}
                   />
                 </View>
               </View>
