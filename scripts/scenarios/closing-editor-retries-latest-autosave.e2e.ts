@@ -89,16 +89,13 @@ test(
     await picker.getByRole("option", "notes.txt", { exact: false }).tap();
     const editor = browser.locator('[data-content][contenteditable="true"]');
     await editor.waitFor({ state: "visible", timeout: 30_000 });
-    await editor.tap();
-    await browser.keyboard.press("ControlOrMeta+a");
-    await browser.keyboard.type("First draft");
+    await editor.fill("First draft");
     const saveMarker = (name: string) =>
       browser.evaluate((name) => document.documentElement.dataset[name] ?? null, name);
     await expect.poll(() => saveMarker("heldNotesSaveContents")).toBe("First draft");
     const cwd = await saveMarker("notesSaveCwd");
     if (!cwd) throw new Error("The held save did not identify a working directory");
-    await browser.keyboard.press("ControlOrMeta+a");
-    await browser.keyboard.type("Final draft");
+    await editor.fill("Final draft");
     const close = screen.getByRole("button", /^(?:Close|关闭) notes\.txt$/);
     await close.tap();
     await close.waitFor({ state: "hidden" });
