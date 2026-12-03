@@ -27,21 +27,23 @@ export function Skeleton(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the pulse is a shared-value animation, not React state
   useEffect(() => {
     if (reducedMotion) {
-      opacity.value = SKELETON_STATIC_OPACITY;
+      opacity.set(SKELETON_STATIC_OPACITY);
       return;
     }
-    opacity.value = SKELETON_MIN_OPACITY;
-    opacity.value = withRepeat(
-      withTiming(SKELETON_MAX_OPACITY, {
-        duration: SKELETON_PULSE_MS,
-        easing: Easing.inOut(Easing.quad),
-      }),
-      -1,
-      true,
+    opacity.set(SKELETON_MIN_OPACITY);
+    opacity.set(
+      withRepeat(
+        withTiming(SKELETON_MAX_OPACITY, {
+          duration: SKELETON_PULSE_MS,
+          easing: Easing.inOut(Easing.quad),
+        }),
+        -1,
+        true,
+      ),
     );
     return () => cancelAnimation(opacity);
   }, [opacity, reducedMotion]);
-  const pulseStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
+  const pulseStyle = useAnimatedStyle(() => ({ opacity: opacity.get() }));
   return (
     <Animated.View
       accessible={false}
