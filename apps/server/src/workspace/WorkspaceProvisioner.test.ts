@@ -632,6 +632,35 @@ it.live(
           yield* fs.realPath(roots[0]!.sourcePath),
         );
         assert.isFalse(yield* fs.exists(path.join(preparedPath, "setup.txt")));
+        const switchedInput = { ...existingInput, threadId: ThreadId.make("switched-pr") };
+        const branchDriver = yield* GitVcsDriver.GitVcsDriver;
+        const readBranch = branchDriver.execute;
+        const switchBeforeBinding = vi
+          .spyOn(branchDriver, "execute")
+          .mockImplementation((request) =>
+            request.operation === "WorkspaceProvisioner.branch"
+              ? git
+                  .execute({
+                    operation: "test",
+                    cwd: preparedPath,
+                    args: ["switch", "-c", "separate-work"],
+                  })
+                  .pipe(Effect.andThen(readBranch(request)))
+              : readBranch(request),
+          );
+        const changedBranch = yield* provisioner
+          .prepare(switchedInput)
+          .pipe(Effect.ensuring(Effect.sync(() => switchBeforeBinding.mockRestore())), Effect.flip);
+        assert.include(changedBranch.message, "The selected checkout branch changed");
+        const retryChangedBranch = yield* provisioner.prepare(switchedInput).pipe(Effect.flip);
+        assert.include(retryChangedBranch.message, "The selected checkout branch changed");
+        yield* git.execute({
+          operation: "test",
+          cwd: preparedPath,
+          args: ["switch", "feature/prepared-pr"],
+        });
+        const retried = yield* provisioner.prepare(switchedInput);
+        assert.equal(retried.workspace.bindings[0]!.launchBranch, "feature/prepared-pr");
         yield* fs.writeFileString(path.join(preparedPath, "staged.txt"), "staged work");
         yield* git.execute({ operation: "test", cwd: preparedPath, args: ["add", "staged.txt"] });
         yield* fs.writeFileString(path.join(preparedPath, "pr.txt"), "PR head + unstaged");

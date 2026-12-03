@@ -1962,11 +1962,14 @@ const make = Effect.gen(function* () {
                 },
               )
             : input.workspaceStrategy;
-        const initialBranch = yield* Effect.interruptible(
-          launchBranch(workspaceStrategy, project.workspaceRoot),
-        );
+        const initialBranch =
+          workspaceStrategy.type === "existing_worktree"
+            ? null
+            : yield* Effect.interruptible(launchBranch(workspaceStrategy, project.workspaceRoot));
         const initialWorktreePath =
-          workspaceStrategy.type === "existing_worktree" ? workspaceStrategy.worktreePath : null;
+          workspaceStrategy.type === "existing_worktree" && workspaceStrategy.branch === undefined
+            ? workspaceStrategy.worktreePath
+            : null;
         const initialMessage =
           input.initialMessage === undefined
             ? undefined

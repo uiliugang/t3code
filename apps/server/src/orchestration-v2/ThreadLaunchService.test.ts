@@ -1983,6 +1983,8 @@ it.effect("rejects an existing worktree on a different branch before starting th
     );
     const projection = yield* preparationSettled(launched.threadId);
     assert.equal(projection.runs[0]?.status, "failed");
+    assert.isNull(projection.thread.branch);
+    assert.isNull(projection.thread.worktreePath);
     assert.include(
       projection.turnItems.find((item) => item.type === "error")?.failure.message ?? "",
       "The selected checkout branch changed",

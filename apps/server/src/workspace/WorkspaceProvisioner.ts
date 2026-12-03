@@ -913,6 +913,16 @@ export const layer = Layer.effect(
                     Effect.map((result) => result.stdout.trim()),
                     Effect.orElseSucceed(() => null),
                   );
+                if (
+                  input.strategy.type === "existing_worktree" &&
+                  input.strategy.branch !== undefined &&
+                  branch !== input.strategy.branch
+                ) {
+                  return yield* new WorkspacePreparationError({
+                    threadId: input.threadId,
+                    detail: "The selected checkout branch changed. Prepare the checkout again.",
+                  });
+                }
                 bindings.push({
                   ...binding,
                   resourceId: item.resource!.id,

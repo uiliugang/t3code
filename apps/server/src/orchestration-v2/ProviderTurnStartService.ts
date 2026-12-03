@@ -437,6 +437,7 @@ export const layer: Layer.Layer<
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const fileSystem = yield* FileSystem.FileSystem;
+    const git = yield* GitWorkflowService.GitWorkflowService;
     const path = yield* Path.Path;
     const projects = yield* ProjectService.ProjectService;
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
@@ -1243,6 +1244,24 @@ export const layer: Layer.Layer<
           brokenNativeThread &&
           providerThread.nativeThreadRef !== null &&
           !(yield* providerSessions.isLive(providerSessionId));
+        const preparedWorkspace = run.workspacePreparation;
+        // Preparation can rename its temporary branch and record the new name on the thread.
+        const checkoutBranch = projection.thread.branch ?? preparedWorkspace?.branch;
+        if (
+          preparedWorkspace?.type === "existing_worktree" &&
+          preparedWorkspace.branch !== undefined &&
+          (resolvedRuntimePolicy.cwd === null ||
+            (yield* git.currentBranch(resolvedRuntimePolicy.cwd)) !== checkoutBranch)
+        ) {
+          const message = "The selected checkout branch changed. Prepare the checkout again.";
+          yield* settleStartFailure({
+            signal: "worktree-branch-changed",
+            title: "The checkout branch changed",
+            error: new Error(message),
+            message,
+          });
+          return;
+        }
         const sessionResult = yield* Effect.result(
           providerSessions.open({
             threadId: projection.thread.id,
