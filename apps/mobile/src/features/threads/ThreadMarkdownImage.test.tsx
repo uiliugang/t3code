@@ -13,6 +13,7 @@ type GestureHandlers = Record<string, (event: unknown, manager?: unknown) => voi
 type Transform = [{ translateX: number }, { translateY: number }, { scale: number }];
 
 const harness = vi.hoisted(() => ({
+  platform: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
   failImage: () => {},
   loadImage: (_event: { source: { width: number; height: number } }) => {},
   Passthrough: ({ children }: { children?: unknown }) => children,
@@ -26,7 +27,7 @@ vi.mock("react-native", () => {
     <div data-style={JSON.stringify(style)}>{children}</div>
   );
   return {
-    Platform: { OS: "ios" },
+    Platform: { OS: harness.platform },
     Pressable: (props: HandlerProps & { children?: ReactNode; style?: unknown }) => {
       harness.pressable = props;
       return <View style={props.style}>{props.children}</View>;
@@ -424,7 +425,34 @@ const markdownImage = (sourceKey: string, onPressPreview: () => void = () => {})
   </MarkdownImageAvailableWidthContext>
 );
 
-it("does not open the preview when a touch on the inline image pinches or pans it", async () => {
+if (harness.platform === "android") {
+  it("opens the inline image preview on Android without installing inline zoom gestures", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const root = createRoot(document.createElement("div"));
+    const onPressPreview = vi.fn();
+    try {
+      await act(async () => root.render(markdownImage("hero", onPressPreview)));
+      expect(harness.gestures).toEqual({});
+      await act(async () => harness.pressable.onPress!({ nativeEvent: { identifier: 1 } }));
+      expect(onPressPreview).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ kind: "image", uri: "https://example.test/hero.png" }),
+      );
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+} else {
+  it(
+    "does not open the preview when a touch on the inline image pinches or pans it",
+    suppressGesturePress,
+  );
+  it(
+    "zooms the inline image around the pinch and keeps it until the source or frame changes",
+    verifyInlineZoom,
+  );
+}
+
+async function suppressGesturePress() {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const root = createRoot(document.createElement("div"));
   const onPressPreview = vi.fn();
@@ -459,9 +487,9 @@ it("does not open the preview when a touch on the inline image pinches or pans i
   } finally {
     await act(async () => root.unmount());
   }
-});
+}
 
-it("zooms the inline image around the pinch and keeps it until the source or frame changes", async () => {
+async function verifyInlineZoom() {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const root = createRoot(document.createElement("div"));
   const touchPan = () => {
@@ -542,4 +570,4 @@ it("zooms the inline image around the pinch and keeps it until the source or fra
   } finally {
     await act(async () => root.unmount());
   }
-});
+}
