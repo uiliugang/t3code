@@ -180,7 +180,9 @@ function SwitchPlan({
                   );
                   return false;
                 }
-                return installLocalUpdate(bridge, reportError, downloadedVersion);
+                return installLocalUpdate(bridge, reportError, {
+                  expectedVersion: downloadedVersion,
+                });
               },
             },
       ),

@@ -327,18 +327,23 @@ describe("SidebarUpdatePill update everything", () => {
   });
 
   it.each([
-    { completed: true, skipVersionDependentServers: true, message: "The desktop update changed." },
-    { completed: false, skipVersionDependentServers: false, message: "Offline" },
+    { completed: true, version: "0.0.50-nightly.3", message: "The desktop update changed." },
+    { completed: false, version: "0.0.50-nightly.3", message: "The desktop update changed." },
+    { completed: false, version: "0.0.50-nightly.2", message: "Offline" },
   ])(
-    "reports the download outcome without discarding independent updates (completed=$completed)",
-    async ({ completed, skipVersionDependentServers, message }) => {
+    "reports the download outcome (completed=$completed, version=$version)",
+    async ({ completed, version, message }) => {
       const state = nightlyUpdate([]);
       const downloadUpdate = vi.fn(async () => ({
         accepted: true,
         completed,
-        state: completed
-          ? { ...state, status: "downloaded", downloadedVersion: "0.0.50-nightly.3" }
-          : { ...state, message: "Offline" },
+        state: {
+          ...state,
+          availableVersion: version,
+          status: completed ? "downloaded" : "available",
+          downloadedVersion: completed ? version : null,
+          message: completed ? null : "Offline",
+        },
       }));
       using _bridge = stubGlobal("desktopBridge", {
         checkForUpdate: async () => ({ checked: true, state }),
@@ -359,7 +364,7 @@ describe("SidebarUpdatePill update everything", () => {
       expect(downloadUpdate).toHaveBeenCalledOnce();
       expect(mocks.run).toHaveBeenCalledOnce();
       const options = mocks.run.mock.calls[0]![0];
-      expect(options.skipVersionDependentServers).toBe(skipVersionDependentServers);
+      expect(options.skipVersionDependentServers).toBe(version !== state.availableVersion);
       const reportError = vi.fn();
       await expect(options.downloadLocal!(reportError)).resolves.toBe(false);
       expect(reportError).toHaveBeenCalledWith(
@@ -369,7 +374,7 @@ describe("SidebarUpdatePill update everything", () => {
     },
   );
 
-  it("downloads a replacement offer before the coordinated desktop restart", async () => {
+  it("retries the coordinated restart when a check replaces the download during install", async () => {
     const state: DesktopUpdateState = {
       ...nightlyUpdate([]),
       status: "downloaded",
@@ -389,13 +394,11 @@ describe("SidebarUpdatePill update everything", () => {
       completed: true,
       state: downloaded,
     }));
-    const installUpdate = vi.fn(async () => ({
-      accepted: true,
-      completed: true,
-      state: downloaded,
-    }));
+    const installUpdate = vi
+      .fn(async () => ({ accepted: true, completed: true, state: downloaded }))
+      .mockResolvedValueOnce({ accepted: false, completed: false, state: newer });
     using _bridge = stubGlobal("desktopBridge", {
-      getUpdateState: async () => newer,
+      getUpdateState: async () => state,
       onUpdateState: () => () => {},
       downloadUpdate,
       installUpdate,
@@ -415,7 +418,11 @@ describe("SidebarUpdatePill update everything", () => {
     await page.getByRole("button", { name: "Update", exact: true }).click();
 
     await expect.element(update).toBeEnabled();
-    expect(downloadUpdate).toHaveBeenCalledBefore(installUpdate);
+    expect(downloadUpdate).toHaveBeenCalledOnce();
+    expect(installUpdate).toHaveBeenCalledTimes(2);
+    expect(downloadUpdate.mock.invocationCallOrder[0]).toBeLessThan(
+      installUpdate.mock.invocationCallOrder[1]!,
+    );
   });
 
   it("does not refocus the update button after a pointer cancel", async () => {

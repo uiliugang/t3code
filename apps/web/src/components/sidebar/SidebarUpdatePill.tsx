@@ -158,10 +158,11 @@ export async function downloadLocalUpdate(
 ): Promise<"downloaded" | "version-changed" | "failed"> {
   try {
     const result = await bridge.downloadUpdate();
+    const offeredVersion = getDesktopUpdateDownloadedVersion(result.state);
     if (
-      result.completed &&
       expectedVersion !== undefined &&
-      getDesktopUpdateDownloadedVersion(result.state) !== expectedVersion
+      (result.completed || offeredVersion !== null) &&
+      offeredVersion !== expectedVersion
     ) {
       reportError(
         m(msg("Could not update everything")),
@@ -192,10 +193,26 @@ export async function downloadLocalUpdate(
 export async function installLocalUpdate(
   bridge: DesktopBridge,
   reportError: ReportLocalUpdateError = toastUpdateError,
-  expectedVersion?: string,
+  {
+    expectedVersion,
+    retryOnNewOffer = false,
+  }: { readonly expectedVersion?: string; readonly retryOnNewOffer?: boolean } = {},
 ): Promise<boolean> {
   try {
-    const result = await installDesktopUpdate(bridge, expectedVersion);
+    let result = await installDesktopUpdate(bridge, expectedVersion);
+    if (
+      retryOnNewOffer &&
+      !result.accepted &&
+      resolveDesktopUpdateButtonAction(result.state) === "download"
+    ) {
+      if (
+        (await downloadLocalUpdate(bridge, { notifyDownloaded: false, reportError })) !==
+        "downloaded"
+      ) {
+        return false;
+      }
+      result = await installDesktopUpdate(bridge, expectedVersion);
+    }
     if (!result.accepted) {
       showDesktopUpdateDownloadedToast(bridge, result.state);
       return false;
@@ -445,19 +462,8 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
         skipVersionDependentServers: download === "version-changed",
         ...(bridge && localUpdateVersion !== null
           ? {
-              installLocal: async (reportError) => {
-                // Background checks can replace the offer while remote machines update.
-                const current = await bridge.getUpdateState().catch(() => null);
-                if (
-                  current !== null &&
-                  resolveDesktopUpdateButtonAction(current) === "download" &&
-                  (await downloadLocalUpdate(bridge, { notifyDownloaded: false, reportError })) !==
-                    "downloaded"
-                ) {
-                  return false;
-                }
-                return installLocalUpdate(bridge, reportError);
-              },
+              installLocal: (reportError) =>
+                installLocalUpdate(bridge, reportError, { retryOnNewOffer: true }),
             }
           : {}),
       });
