@@ -7,7 +7,12 @@ const file: AppBarAction = {
   icon: "folder",
   onPress: () => {},
 };
-const git: AppBarMenu = { title: "Git controls", icon: "ellipsis", items: [] };
+const git = {
+  title: "Git controls",
+  icon: "ellipsis",
+  items: [],
+  primaryInCompactAndroid: true,
+} as const;
 const terminal: AppBarMenu = { title: "Terminal", icon: "terminal", items: [] };
 
 it.each([
@@ -16,7 +21,10 @@ it.each([
   { availableWidth: 236, titleFontSize: 18, buttonWidth: 48, actions: 0, menus: 0 },
   { availableWidth: 328, titleFontSize: 28, buttonWidth: 64, actions: 0, menus: 0 },
 ])("fits the controls in $availableWidth dp at $titleFontSize sp", (layout) => {
-  const result = splitAndroidHeaderControls([file], [git, terminal], layout);
+  const result = splitAndroidHeaderControls([file], [git, terminal], {
+    ...layout,
+    windowWidth: 600,
+  });
   expect(result.visibleActions).toHaveLength(layout.actions);
   expect(result.visibleMenus).toHaveLength(layout.menus);
   expect(result.overflowActions).toHaveLength(1 - layout.actions);
@@ -29,8 +37,27 @@ it("reserves room for the overflow when an action is always in its menu", () => 
     availableWidth: 268,
     titleFontSize: 18,
     buttonWidth: 64,
+    windowWidth: 348,
   });
   expect(result.overflowActions).toEqual([file, refresh]);
+});
+
+it.each([
+  { windowWidth: 599, availableWidth: 535, titleFontSize: 18, buttonWidth: 48 },
+  { windowWidth: 320, availableWidth: 240, titleFontSize: 36, buttonWidth: 64 },
+])("keeps Git directly available in a $windowWidth dp window at $titleFontSize sp", (layout) => {
+  expect(splitAndroidHeaderControls([file], [git, terminal], layout)).toEqual({
+    visibleActions: [],
+    visibleMenus: [git],
+    overflowActions: [file],
+    overflowMenus: [terminal],
+  });
+  expect(splitAndroidHeaderControls([], [git], layout)).toEqual({
+    visibleActions: [],
+    visibleMenus: [git],
+    overflowActions: [],
+    overflowMenus: [],
+  });
 });
 
 it("keeps nested menu state and sends selection only to the matching permitted action", () => {

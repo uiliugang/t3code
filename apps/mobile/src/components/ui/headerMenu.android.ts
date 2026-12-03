@@ -1,4 +1,5 @@
 import type { MenuAction } from "@react-native-menu/menu";
+import { MEDIUM_LAYOUT_MIN_WIDTH } from "../../lib/layout";
 import type { AppBarAction, AppBarMenu, AppBarMenuItem } from "./AppBar.types";
 import { menuActionsFromAppBarItems } from "./menuActionItems";
 
@@ -9,8 +10,22 @@ export function splitAndroidHeaderControls(
     readonly availableWidth: number;
     readonly titleFontSize: number;
     readonly buttonWidth: number;
+    readonly windowWidth: number;
   },
 ) {
+  const primaryMenu =
+    layout.windowWidth < MEDIUM_LAYOUT_MIN_WIDTH
+      ? menus.find((menu) => menu.primaryInCompactAndroid)
+      : undefined;
+  if (primaryMenu) {
+    return {
+      visibleActions: [],
+      visibleMenus: [primaryMenu],
+      overflowActions: actions,
+      overflowMenus: menus.filter((menu) => menu !== primaryMenu),
+    };
+  }
+
   const { availableWidth, titleFontSize, buttonWidth } = layout;
   const inlineActions = actions.filter((action) => !action.overflowOnly).slice(0, 3);
   const directCount = inlineActions.length + menus.length;

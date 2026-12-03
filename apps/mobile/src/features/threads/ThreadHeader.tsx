@@ -43,7 +43,9 @@ export function ThreadHeader(props: {
         },
       ]
     : [];
-  const menus = [gitMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu !== null);
+  const primaryGitMenu =
+    gitMenu && !props.draft ? { ...gitMenu, primaryInCompactAndroid: true } : gitMenu;
+  const menus = [primaryGitMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu !== null);
 
   return (
     <AppBar

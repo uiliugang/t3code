@@ -47,6 +47,8 @@ export interface AppBarMenu {
   readonly icon: AppSymbolName;
   readonly status?: string;
   readonly separateBackground?: boolean;
+  /** Keeps this menu directly visible and moves the other controls to More on compact Android. */
+  readonly primaryInCompactAndroid?: boolean;
   readonly items: ReadonlyArray<AppBarMenuItem>;
 }
 

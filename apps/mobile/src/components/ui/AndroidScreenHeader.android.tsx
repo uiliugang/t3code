@@ -75,7 +75,7 @@ export function AndroidScreenHeader(props: {
   const titleTypography = useScaledTextRole("headline");
   const subtitleTypography = useScaledTextRole("label");
   const { scale, buttonSize } = useAndroidControlSizing();
-  const { fontScale } = useWindowDimensions();
+  const { width: windowWidth, fontScale } = useWindowDimensions();
   const inFormSheet = use(RoutedFormSheetContext);
   const { paddingTop, paddingBottom } = useToolbarLayout(props.embedded || inFormSheet);
   const [headerWidth, setHeaderWidth] = useState(0);
@@ -92,6 +92,7 @@ export function AndroidScreenHeader(props: {
       availableWidth,
       titleFontSize: titleTypography.fontSize * fontScale,
       buttonWidth: buttonSize,
+      windowWidth,
     });
   const overflow =
     overflowActions.length > 0 || overflowMenus.length > 0
