@@ -252,7 +252,18 @@ describe("orchestrator MCP toolkit", () => {
           Layer.provide(
             ThreadManagementService.layer.pipe(
               Layer.provide(layerOrchestrator),
-              Layer.provide(ServerSettings.layerTest()),
+              Layer.provide(
+                ServerSettings.layerTest({
+                  delegationProfiles: [
+                    {
+                      id: "review-profile",
+                      slug: "review",
+                      name: "Reviewer",
+                      modelSelection: codexSelection,
+                    },
+                  ],
+                }),
+              ),
               Layer.provide(
                 CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
               ),
@@ -276,7 +287,18 @@ describe("orchestrator MCP toolkit", () => {
           ),
         ),
         Layer.provide(layerProviderRegistry),
-        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          ServerSettings.layerTest({
+            delegationProfiles: [
+              {
+                id: "review-profile",
+                slug: "review",
+                name: "Reviewer",
+                modelSelection: codexSelection,
+              },
+            ],
+          }),
+        ),
         Layer.provide(layerUnusedScheduledTaskStub),
         Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
         Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
@@ -372,10 +394,7 @@ describe("orchestrator MCP toolkit", () => {
         const delegationStartSequence = yield* orchestrator.getThreadEventSequence(parentThreadId);
         const delegatedCall = yield* invoke("delegate_task", {
           task: delegatedPrompt,
-          target: {
-            providerInstanceId: codexInstanceId,
-            model: codexModel,
-          },
+          profile: "review",
           mode: "async",
           clientRequestId: "delegate-codex-replay-1",
         });
@@ -383,6 +402,11 @@ describe("orchestrator MCP toolkit", () => {
           delegatedCall.structuredContent,
         ).pipe(Effect.orDie);
         expect(delegatedStart.childRunId).not.toBeNull();
+        const profileParent = yield* orchestrator.getThreadProjection(parentThreadId);
+        expect(
+          profileParent.subagents.find((task) => task.id === delegatedStart.taskId)
+            ?.delegationProfileName,
+        ).toBe("Reviewer");
         yield* orchestrator
           .streamStoredEventsFrom({
             threadId: parentThreadId,

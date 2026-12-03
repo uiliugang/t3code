@@ -1476,20 +1476,59 @@ export const PromptSuggestionPreference = Schema.Struct({
 });
 export type PromptSuggestionPreference = typeof PromptSuggestionPreference.Type;
 
+export const NativeSubagentPolicy = Schema.Struct({
+  mode: Schema.Literals(["inherit", "override"]).pipe(
+    Schema.withDecodingDefault(Effect.succeed("inherit" as const)),
+  ),
+  model: Schema.optionalKey(TrimmedNonEmptyString),
+  options: Schema.optionalKey(ProviderOptionSelections),
+  forceAll: Schema.optionalKey(Schema.Boolean),
+  enabled: Schema.optionalKey(Schema.Boolean),
+  maxConcurrent: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 32 })),
+  ),
+});
+export type NativeSubagentPolicy = typeof NativeSubagentPolicy.Type;
+
+export function delegationProfileSlug(profile: { readonly name: string; readonly slug?: string }) {
+  return (
+    profile.slug ??
+    profile.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+  );
+}
+
 const DelegationProfile = Schema.Struct({
+  slug: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(80))),
+  description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+  capabilities: Schema.optionalKey(
+    Schema.Struct({
+      queuedDelegate: Schema.optionalKey(Schema.Boolean),
+      mcpDelegate: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
   prompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32000))),
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
   modelSelection: PhysicalModelSelection,
 });
 const DelegationProfiles = Schema.Array(DelegationProfile).check(
-  Schema.makeFilter(
-    (profiles) => new Set(profiles.map((profile) => profile.id)).size === profiles.length,
-  ),
+  Schema.makeFilter((profiles) => {
+    const slugs = profiles.flatMap((profile) => (profile.slug ? [profile.slug.toLowerCase()] : []));
+    return (
+      new Set(profiles.map((profile) => profile.id)).size === profiles.length &&
+      new Set(slugs).size === slugs.length
+    );
+  }),
 );
 export type DelegationProfile = typeof DelegationProfile.Type;
 
 export const ServerSettings = Schema.Struct({
+  nativeSubagentDefaults: Schema.Record(ProviderInstanceId, NativeSubagentPolicy).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
   delegationProfiles: DelegationProfiles.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   virtualModels: Schema.NullOr(VirtualModels).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -2091,6 +2130,9 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  nativeSubagentDefaults: Schema.optionalKey(
+    Schema.Record(ProviderInstanceId, Schema.NullOr(NativeSubagentPolicy)),
+  ),
   virtualModels: Schema.optionalKey(
     Schema.Record(
       TrimmedNonEmptyString,

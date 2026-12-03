@@ -467,6 +467,63 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.isUndefined((yield* service.getSettings).virtualModels?.team);
       }).pipe(Effect.provide(layerServerSettings())),
   );
+  it.effect("rejects a duplicate delegation profile slug case-insensitively", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const modelSelection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "example-model",
+      };
+      yield* service.updateSettings({
+        updateDelegationProfile: {
+          type: "save",
+          profile: { id: "one", name: "First", slug: "Review", modelSelection },
+        },
+      });
+      const duplicate = yield* service
+        .updateSettings({
+          updateDelegationProfile: {
+            type: "save",
+            profile: { id: "two", name: "Second", slug: "review", modelSelection },
+          },
+        })
+        .pipe(Effect.result);
+      assert.strictEqual(duplicate._tag, "Failure");
+      if (duplicate._tag === "Failure") {
+        assert.strictEqual(duplicate.failure.message, "This slug is already in use.");
+      }
+      const same = yield* service.updateSettings({
+        updateDelegationProfile: {
+          type: "save",
+          profile: { id: "one", name: "Renamed", slug: "REVIEW", modelSelection },
+        },
+      });
+      assert.strictEqual(
+        same.delegationProfiles.find((profile) => profile.id === "one")?.name,
+        "Renamed",
+      );
+      assert.lengthOf(same.delegationProfiles, 1);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+  it.effect("drops a deleted provider instance's native subagent defaults", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const instanceId = ProviderInstanceId.make("codex_extra");
+      yield* service.updateProviderInstance({
+        operation: "create",
+        instanceId,
+        instance: { driver: ProviderDriverKind.make("codex") },
+      });
+      yield* service.updateSettings({
+        nativeSubagentDefaults: { [instanceId]: { mode: "inherit" } },
+      });
+      assert.deepStrictEqual((yield* service.getSettings).nativeSubagentDefaults[instanceId], {
+        mode: "inherit",
+      });
+      const removed = yield* service.updateProviderInstance({ operation: "delete", instanceId });
+      assert.isUndefined(removed.nativeSubagentDefaults[instanceId]);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
   it.effect(
     "allows only one requirement provider even for concurrent or whole-project writes",
     () =>

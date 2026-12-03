@@ -76,6 +76,7 @@ const applicationServerSettingsTransferPolicy = {
   favorites: "portable",
   providerModelPreferences: "portable",
   updateDelegationProfile: "local",
+  nativeSubagentDefaults: "local",
   migrateModelPreferences: "local",
   worktreeCleanup: "portable",
   storageCleanup: "portable",

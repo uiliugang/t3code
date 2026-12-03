@@ -416,3 +416,223 @@ it("orders profile name first with initial focus, hides Use model defaults when 
     .element(page.getByRole("button", { name: "Save changes", exact: true }))
     .toBeDisabled();
 });
+
+it("saves profile routing metadata and independent delegation scopes", async () => {
+  setup();
+  await using screen = await render(<Editor />);
+  await screen.getByRole("button", { name: "Actions for First" }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  await userEvent.type(page.getByRole("textbox", { name: "Slug", exact: true }), "review");
+  await userEvent.type(
+    page.getByRole("textbox", { name: "Description", exact: true }),
+    "Inspect patches",
+  );
+  await page.getByRole("checkbox", { name: "Queued message delegation", exact: true }).click();
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  expect(state.update).toHaveBeenCalledWith(
+    expect.objectContaining({
+      input: {
+        patch: {
+          updateDelegationProfile: {
+            type: "save",
+            profile: expect.objectContaining({
+              slug: "review",
+              description: "Inspect patches",
+              capabilities: { queuedDelegate: false },
+            }),
+          },
+        },
+      },
+    }),
+  );
+});
+
+it("saves an MCP-only profile on a provider without read-only support", async () => {
+  setup();
+  const unsupportedProvider: ServerProvider = {
+    instanceId: ProviderInstanceId.make("cursor"),
+    driver: ProviderDriverKind.make("cursor"),
+    displayName: "Cursor",
+    supportsReadOnly: false,
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-11-30T00:00:00.000Z",
+    models: [{ slug: "cursor-model", name: "Cursor model", isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+  };
+  state.providers = [{ ...state.providers[0]!, supportsReadOnly: true }, unsupportedProvider];
+  state.profiles = [
+    {
+      id: "mcp-only",
+      name: "MCP only",
+      capabilities: { queuedDelegate: false },
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("cursor"),
+        model: "cursor-model",
+      },
+    },
+  ];
+  await using screen = await render(<Editor />);
+  await screen.getByRole("button", { name: "Actions for MCP only" }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  const save = page.getByRole("button", { name: "Save changes", exact: true });
+  await expect.element(save).toBeEnabled();
+  await save.click();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  expect(state.update).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "remote",
+    input: {
+      patch: {
+        updateDelegationProfile: {
+          type: "save",
+          profile: {
+            id: "mcp-only",
+            name: "MCP only",
+            capabilities: { queuedDelegate: false },
+            modelSelection: { instanceId: "cursor", model: "cursor-model" },
+          },
+        },
+      },
+    },
+  });
+});
+
+it("alerts on an out-of-range max concurrent threads value", async () => {
+  setup();
+  state.providers = [
+    {
+      ...state.providers[0]!,
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Example Codex",
+    },
+  ];
+  state.settings = {
+    ...DEFAULT_UNIFIED_SETTINGS,
+    nativeSubagentDefaults: {
+      [ProviderInstanceId.make("codex")]: { mode: "override", model: "test-model" },
+    },
+  };
+  await using screen = await render(<Editor />);
+  await userEvent.fill(screen.getByRole("spinbutton", { name: "Max concurrent threads" }), "40");
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("Max concurrent threads must be a whole number between 1 and 32.");
+  await expect
+    .element(screen.getByRole("button", { name: "Save changes", exact: true }))
+    .toBeDisabled();
+});
+
+it("keeps runtime controls saveable when the saved model is missing from the catalog", async () => {
+  setup();
+  state.providers = [
+    {
+      ...state.providers[0]!,
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Example Codex",
+      models: [{ slug: "other-model", name: "Other model", isCustom: false, capabilities: null }],
+    },
+  ];
+  state.settings = {
+    ...DEFAULT_UNIFIED_SETTINGS,
+    nativeSubagentDefaults: {
+      [ProviderInstanceId.make("codex")]: { mode: "override", model: "missing-model" },
+    },
+  };
+  await using screen = await render(<Editor />);
+  // A saved model the catalog no longer lists still shows, so the other controls stay saveable.
+  await expect
+    .element(screen.getByRole("button", { name: /^Native subagent model/ }))
+    .toHaveTextContent("missing-model");
+  await screen.getByRole("checkbox", { name: "Enable native subagents" }).click();
+  await userEvent.fill(screen.getByRole("spinbutton", { name: "Max concurrent threads" }), "4");
+  const save = screen.getByRole("button", { name: "Save changes", exact: true });
+  await expect.element(save).toBeEnabled();
+  await save.click();
+  expect(state.update).toHaveBeenCalledWith({
+    environmentId: "remote",
+    input: {
+      patch: {
+        nativeSubagentDefaults: {
+          codex: {
+            mode: "override",
+            model: "missing-model",
+            enabled: false,
+            maxConcurrent: 4,
+          },
+        },
+      },
+    },
+  });
+});
+
+it("resets local edits without an RPC when the server already stores the default", async () => {
+  setup();
+  state.providers = [
+    {
+      ...state.providers[0]!,
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Example Codex",
+    },
+  ];
+  state.settings = null;
+  await using screen = await render(<Editor />);
+  const maxConcurrent = screen.getByRole("spinbutton", { name: "Max concurrent threads" });
+  await userEvent.fill(maxConcurrent, "4");
+  expect(state.update).not.toHaveBeenCalled();
+  await screen.getByRole("button", { name: "Reset", exact: true }).click();
+  await expect.element(maxConcurrent).toHaveValue(null);
+  expect(state.update).not.toHaveBeenCalled();
+});
+
+it("saves native model and effort from the instance catalog and Codex runtime controls", async () => {
+  setup();
+  state.providers = [
+    {
+      ...state.providers[0]!,
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Example Codex",
+    },
+  ];
+  state.settings = {
+    ...DEFAULT_UNIFIED_SETTINGS,
+    nativeSubagentDefaults: {
+      [ProviderInstanceId.make("codex")]: {
+        mode: "override",
+        model: "test-model",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+    },
+  };
+  await using screen = await render(<Editor />);
+  await screen.getByRole("button", { name: /^Native subagent model/ }).click();
+  await page.getByRole("radio", { name: "Low", exact: true }).click();
+  await userEvent.keyboard("{Escape}");
+  await screen.getByRole("checkbox", { name: "Enable native subagents" }).click();
+  await userEvent.fill(screen.getByRole("spinbutton", { name: "Max concurrent threads" }), "4");
+  await screen.getByRole("button", { name: "Save changes", exact: true }).click();
+  expect(state.update).toHaveBeenCalledWith({
+    environmentId: "remote",
+    input: {
+      patch: {
+        nativeSubagentDefaults: {
+          codex: {
+            mode: "override",
+            model: "test-model",
+            enabled: false,
+            maxConcurrent: 4,
+            options: [{ id: "reasoningEffort", value: "low" }],
+          },
+        },
+      },
+    },
+  });
+});

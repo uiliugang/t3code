@@ -1,3 +1,7 @@
+import { delegationProfileSlug } from "@t3tools/contracts";
+import { Checkbox } from "../ui/checkbox";
+import { Badge } from "../ui/badge";
+import { NativeSubagentDefaultsSettings } from "./NativeSubagentDefaultsSettings";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   DelegationProfile,
@@ -80,6 +84,9 @@ export function DelegationProfilesSettings() {
   const config = environment?.serverConfig;
   return (
     <SettingsPageContainer>
+      {environment != null && config != null ? (
+        <NativeSubagentDefaultsSettings environmentId={environment.environmentId} />
+      ) : null}
       {environment == null || config == null ? (
         <p className="text-sm text-muted-foreground">
           {gt("Connect an environment to manage agent profiles.")}
@@ -116,6 +123,9 @@ function DelegationProfilesEditor(props: {
     id: string;
     name: string;
     prompt?: string;
+    slug?: string;
+    description?: string;
+    capabilities?: DelegationProfile["capabilities"];
     modelSelection: ModelSelection | null;
   } | null>(null);
   const [removing, setRemoving] = useState<DelegationProfile | null>(null);
@@ -140,8 +150,11 @@ function DelegationProfilesEditor(props: {
   const selectedProvider = entries.find(
     (entry) => entry.instanceId === draft?.modelSelection?.instanceId,
   );
+  // Only queued message delegation needs read-only providers; MCP-only profiles may use any provider.
+  const queuedDelegateEnabled = draft?.capabilities?.queuedDelegate !== false;
   const pickerEntries = entries.filter(
     (entry) =>
+      !queuedDelegateEnabled ||
       entry.snapshot.supportsReadOnly !== false ||
       entry.instanceId === draft?.modelSelection?.instanceId,
   );
@@ -155,7 +168,9 @@ function DelegationProfilesEditor(props: {
     }
   }
   const readOnlySupported =
-    selectedProvider === undefined || selectedProvider.snapshot.supportsReadOnly !== false;
+    selectedProvider === undefined ||
+    !queuedDelegateEnabled ||
+    selectedProvider.snapshot.supportsReadOnly !== false;
   const modelAvailable =
     selectedProvider !== undefined &&
     isProviderInstancePickerReady(selectedProvider) &&
@@ -201,13 +216,19 @@ function DelegationProfilesEditor(props: {
   const effort = describeComposerEffort(traits, "label", "sm", messages);
   const first = entries.find(
     (entry) =>
-      entry.snapshot.supportsReadOnly !== false &&
+      (!queuedDelegateEnabled || entry.snapshot.supportsReadOnly !== false) &&
       isProviderInstancePickerReady(entry) &&
       modelOptions.get(entry.instanceId)?.some((model) => !model.isUnavailable),
   );
   const activeInstanceId = draft?.modelSelection?.instanceId ?? first?.instanceId;
   const editing = props.profiles.some((profile) => profile.id === draft?.id);
-  const canSave = permitted && !saving && !!draft?.name.trim() && modelAvailable;
+  const slugConflict =
+    !!draft?.slug?.trim() &&
+    props.profiles.some(
+      (profile) =>
+        profile.id !== draft.id && profile.slug?.toLowerCase() === draft.slug?.trim().toLowerCase(),
+    );
+  const canSave = permitted && !saving && !!draft?.name.trim() && modelAvailable && !slugConflict;
   const write = async (change: NonNullable<ServerSettingsPatch["updateDelegationProfile"]>) => {
     if (!permitted || saving) return;
     setSaving(true);
@@ -265,7 +286,30 @@ function DelegationProfilesEditor(props: {
             {props.profiles.map((profile) => (
               <li key={profile.id} className="group flex min-w-0 items-center gap-4">
                 <div className="grid min-w-0 flex-1 gap-2">
-                  <h3 className="wrap-anywhere text-sm font-medium">{profile.name}</h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="wrap-anywhere text-sm font-medium">{profile.name}</h3>
+                    {profile.slug ? (
+                      <Badge variant="outline" render={<code />}>
+                        {profile.slug}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  {profile.description ? (
+                    <p className="line-clamp-2 text-sm text-muted-foreground">
+                      {profile.description}
+                    </p>
+                  ) : null}
+                  {profile.capabilities?.queuedDelegate !== false ||
+                  profile.capabilities?.mcpDelegate !== false ? (
+                    <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+                      {profile.capabilities?.queuedDelegate !== false ? (
+                        <Badge variant="outline">{gt("Queue")}</Badge>
+                      ) : null}
+                      {profile.capabilities?.mcpDelegate !== false ? (
+                        <Badge variant="outline">{gt("MCP delegate_task")}</Badge>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <p className="wrap-anywhere text-sm text-muted-foreground">
                     {[
                       entries.find(
@@ -334,6 +378,11 @@ function DelegationProfilesEditor(props: {
                     profile: {
                       id: draft.id,
                       name: draft.name.trim(),
+                      ...(draft.slug?.trim() ? { slug: draft.slug.trim() } : {}),
+                      ...(draft.description?.trim()
+                        ? { description: draft.description.trim() }
+                        : {}),
+                      ...(draft.capabilities ? { capabilities: draft.capabilities } : {}),
                       ...(draft.prompt?.trim() ? { prompt: draft.prompt.trim() } : {}),
                       modelSelection: {
                         instanceId: draft.modelSelection.instanceId,
@@ -355,6 +404,57 @@ function DelegationProfilesEditor(props: {
                     disabled={saving || !permitted}
                     onChange={(event) => setDraft({ ...draft, name: event.target.value })}
                   />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor={formId + "-slug"}>{gt("Slug")}</Label>
+                  <Input
+                    id={formId + "-slug"}
+                    value={draft.slug ?? ""}
+                    maxLength={80}
+                    placeholder={delegationProfileSlug({ name: draft.name })}
+                    disabled={saving || !permitted}
+                    onChange={(event) => setDraft({ ...draft, slug: event.target.value })}
+                  />
+                  {slugConflict ? (
+                    <p role="alert" className="text-sm text-destructive">
+                      {gt("This slug is already in use.")}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor={formId + "-description"}>{gt("Description")}</Label>
+                  <Input
+                    id={formId + "-description"}
+                    value={draft.description ?? ""}
+                    maxLength={500}
+                    disabled={saving || !permitted}
+                    onChange={(event) => setDraft({ ...draft, description: event.target.value })}
+                  />
+                </div>
+                <div className="grid gap-3">
+                  <Label className="flex items-center">
+                    <Checkbox
+                      checked={draft.capabilities?.queuedDelegate !== false}
+                      disabled={saving || !permitted}
+                      onCheckedChange={(queuedDelegate) =>
+                        setDraft({
+                          ...draft,
+                          capabilities: { ...draft.capabilities, queuedDelegate },
+                        })
+                      }
+                    />
+                    {gt("Queued message delegation")}
+                  </Label>
+                  <Label className="flex items-center">
+                    <Checkbox
+                      checked={draft.capabilities?.mcpDelegate !== false}
+                      disabled={saving || !permitted}
+                      onCheckedChange={(mcpDelegate) =>
+                        setDraft({ ...draft, capabilities: { ...draft.capabilities, mcpDelegate } })
+                      }
+                    />
+                    {gt("MCP delegate_task")}
+                  </Label>
                 </div>
                 <div className="grid gap-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -399,6 +499,7 @@ function DelegationProfilesEditor(props: {
                       footer={<ComposerPickerFooter traits={traits} />}
                       disabled={saving || !permitted}
                       getModelDisabledReason={(instanceId) =>
+                        queuedDelegateEnabled &&
                         entries.find((entry) => entry.instanceId === instanceId)?.snapshot
                           .supportsReadOnly === false
                           ? gt("This provider does not support read-only delegation.")
