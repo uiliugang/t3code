@@ -8,6 +8,7 @@ import type { WorkspaceEnvironment } from "../../state/workspaceModel";
 export interface HomeListFilterMenuEnvironment {
   readonly environmentId: EnvironmentId;
   readonly label: string;
+  readonly displayUrl?: string;
 }
 
 export function homeListFilterEnvironments(environments: ReadonlyArray<WorkspaceEnvironment>) {
@@ -17,6 +18,7 @@ export function homeListFilterEnvironments(environments: ReadonlyArray<Workspace
       .map((environment) => ({
         environmentId: environment.environmentId,
         label: environment.environmentLabel,
+        displayUrl: environment.displayUrl || undefined,
         connectionState: environment.connectionState,
       })),
     Order.mapInput(Order.String, (environment: { readonly label: string }) => environment.label),

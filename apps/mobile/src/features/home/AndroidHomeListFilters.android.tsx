@@ -84,7 +84,11 @@ export function AndroidHomeListFilters(
           emptyLabel={gt("No matching environments")}
           options={[
             { key: null, label: allEnvironments },
-            ...props.environments.map((item) => ({ key: item.environmentId, label: item.label })),
+            ...props.environments.map((item) => ({
+              key: item.environmentId,
+              label: item.label,
+              subtitle: item.displayUrl,
+            })),
           ]}
           selectedKeys={new Set([props.selectedEnvironmentId])}
           onSelect={(key) => {
@@ -201,7 +205,11 @@ function FilterPickerSheet<Key extends string | null>(props: {
   readonly title: string;
   readonly searchLabel: string;
   readonly emptyLabel: string;
-  readonly options: ReadonlyArray<{ readonly key: Key; readonly label: string }>;
+  readonly options: ReadonlyArray<{
+    readonly key: Key;
+    readonly label: string;
+    readonly subtitle?: string;
+  }>;
   readonly selectedKeys: ReadonlySet<Key>;
   readonly onSelect: (key: Key) => void;
   readonly onClose: () => void;
@@ -218,7 +226,11 @@ function FilterPickerSheet<Key extends string | null>(props: {
   const needle = query.trim().toLocaleLowerCase();
   const options =
     searchable && needle
-      ? props.options.filter((item) => item.label.toLocaleLowerCase().includes(needle))
+      ? props.options.filter(
+          (item) =>
+            item.label.toLocaleLowerCase().includes(needle) ||
+            item.subtitle?.toLocaleLowerCase().includes(needle),
+        )
       : props.options;
   const multiple = props.footer !== undefined;
 
@@ -262,6 +274,9 @@ function FilterPickerSheet<Key extends string | null>(props: {
               <NavigationRow
                 className={cn("rounded-xl", checked ? "bg-subtle" : "bg-transparent")}
                 title={item.label}
+                subtitle={item.subtitle}
+                subtitleNumberOfLines={1}
+                subtitleEllipsizeMode="middle"
                 accessibilityRole={multiple ? "checkbox" : "radio"}
                 accessibilityState={{ checked }}
                 trailing={
