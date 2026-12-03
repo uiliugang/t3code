@@ -1034,6 +1034,19 @@ export const make = Effect.gen(function* () {
     ),
   );
 
+  const incompleteDownloadResult = Effect.fn("desktop.updates.incompleteDownloadResult")(function* (
+    downloadAccepted: boolean,
+  ) {
+    const state = yield* Ref.get(updateStateRef);
+    return {
+      // The renderer treats acceptance without a reported error as a pending restart.
+      accepted: downloadAccepted && state.status === "error" && Boolean(state.message?.trim()),
+      completed: false,
+      failed: downloadAccepted,
+      state,
+    };
+  });
+
   const installWithExpectedVersion = Effect.fn("desktop.updates.install")(function* (
     expectedVersion?: string,
     minimumVersion?: string,
@@ -1060,12 +1073,7 @@ export const make = Effect.gen(function* () {
       yield* updateState(reduceDesktopUpdateStateOnDownloadLost);
       const download = yield* downloadAvailableUpdate(true);
       if (!download.completed) {
-        return {
-          accepted: download.accepted,
-          completed: false,
-          failed: download.accepted,
-          state: yield* Ref.get(updateStateRef),
-        };
+        return yield* incompleteDownloadResult(download.accepted);
       }
       if (expectedVersion !== undefined) {
         installVersion = (yield* Ref.get(updateStateRef)).downloadedVersion ?? expectedVersion;
@@ -1090,12 +1098,7 @@ export const make = Effect.gen(function* () {
       } else {
         const download = yield* downloadAvailableUpdate(false);
         if (!download.completed) {
-          return {
-            accepted: download.accepted,
-            completed: false,
-            failed: download.accepted,
-            state: yield* Ref.get(updateStateRef),
-          };
+          return yield* incompleteDownloadResult(download.accepted);
         }
         if (expectedVersion !== undefined) {
           installVersion = (yield* Ref.get(updateStateRef)).downloadedVersion ?? expectedVersion;

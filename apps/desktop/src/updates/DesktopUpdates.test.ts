@@ -773,6 +773,42 @@ describe("DesktopUpdates", () => {
     },
   );
 
+  it.effect(
+    "declines installation when recovery finds the downloaded release was withdrawn",
+    () => {
+      const downloadedFile = "/cache/pending/T3-Code-arm64.zip";
+      let published = true;
+      const harness = makeHarness({
+        checkForUpdates: Effect.sync(() => {
+          if (published) harness.emit("update-available", { version: "1.2.4" });
+          else harness.emit("update-not-available");
+        }),
+        downloadUpdate: Effect.sync(() =>
+          harness.emit("update-downloaded", { version: "1.2.4", downloadedFile }),
+        ),
+      });
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          yield* updates.check("poll");
+          yield* updates.download;
+          yield* flushCallbacks;
+          assert.equal((yield* updates.getState).downloadedVersion, "1.2.4");
+
+          harness.deletedFiles.add(downloadedFile);
+          published = false;
+          const result = yield* updates.installPrepared(undefined, "1.2.4");
+          assert.isFalse(result.accepted);
+          assert.isFalse(result.completed);
+          assert.equal(result.state.status, "up-to-date");
+          assert.equal(harness.quitAndInstalls(), 0);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
+
   it.effect("restores download state and permits retry after interruption", () =>
     Effect.gen(function* () {
       const actionStarted = yield* Deferred.make<void>();

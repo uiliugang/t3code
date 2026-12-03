@@ -233,8 +233,8 @@ export async function installLocalUpdate(
       const downloaded = result.state.downloadedVersion;
       if (
         minimumVersion !== undefined &&
-        downloaded !== null &&
-        !acceptsSameTrackRelease(downloaded, minimumVersion)
+        (result.state.status === "up-to-date" ||
+          (downloaded !== null && !acceptsSameTrackRelease(downloaded, minimumVersion)))
       ) {
         reportError(
           m(msg("Could not install update")),
