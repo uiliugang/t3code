@@ -9,6 +9,7 @@ function setup() {
   // Keeping the disposable project here gives it the same Effect installation as the scripts.
   const cwd = NodeFS.mkdtempSync(NodePath.join(import.meta.dirname, ".knip-test-"));
   onTestFinished(() => NodeFS.rmSync(cwd, { recursive: true, force: true }));
+  NodeChildProcess.execFileSync("git", ["init", "--quiet"], { cwd });
   const write = (file: string, content: string) => {
     NodeFS.mkdirSync(NodePath.dirname(NodePath.join(cwd, file)), { recursive: true });
     NodeFS.writeFileSync(NodePath.join(cwd, file), content);
@@ -25,6 +26,7 @@ function setup() {
     NodeFS.rmSync(NodePath.join(cwd, "node_modules/.cache/knip-check"), { recursive: true });
     return run();
   };
+  write(".gitignore", "node_modules/\n");
   write("package.json", JSON.stringify({ private: true, workspaces: ["apps/*"] }));
   write(
     "knip.json",
