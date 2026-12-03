@@ -1000,6 +1000,80 @@ it.live("a thread still held to a limited link cannot be moved on until it is ad
   ).pipe(Effect.provide(layerTestHost)),
 );
 
+it.live.each([
+  { status: 502, type: "text/html", body: "<!DOCTYPE html>Bad Gateway", retry: true },
+  { status: 524, type: "text/html", body: "<!DOCTYPE html>Timed Out", retry: true },
+  { status: 413, type: "text/plain", body: "Upload exceeds the destination limit.", retry: false },
+  {
+    status: 409,
+    type: "text/plain",
+    body: "Upload conflicts with destination.",
+    retry: false,
+    bounded: true,
+  },
+  { status: 403, type: "text/html", body: "<!DOCTYPE html>Forbidden", retry: false },
+])(
+  "persists an actionable upload failure for HTTP $status",
+  ({ status, type, body, retry, bounded }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+        const fetch = yield* FetchHttpClient.Fetch;
+        let bodyReads = 0;
+        const responseBody = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              bodyReads++;
+              if (bounded && bodyReads === 1) {
+                controller.enqueue(new TextEncoder().encode(body.padEnd(1024, " ")));
+                return;
+              }
+              controller.enqueue(new TextEncoder().encode(body));
+              controller.close();
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        const a = yield* makeLaptop(laptopRepo, turns).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, (input, init) =>
+            new URL(String(input)).pathname.startsWith("/api/attachments/upload/")
+              ? Promise.resolve(
+                  new Response(responseBody, { status, headers: { "content-type": type } }),
+                )
+              : fetch(input, init),
+          ),
+        );
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedThread(a, laptopRepo);
+
+        const failed = yield* a.handoff
+          .start({ threadId, environmentId: box.environmentId })
+          .pipe(Effect.flip);
+        expect(failed.message).toContain(`HTTP ${status}`);
+        if (retry) expect(failed.message).toMatch(/try again/i);
+        if (type === "text/html") expect(failed.message).not.toContain(body);
+        else expect(failed.message).toContain(body);
+        expect(bodyReads).toBe(type === "text/html" ? 0 : 1);
+        const here = yield* a.orchestrator.getThreadProjection(threadId);
+        expect(here.thread.handoff).toMatchObject({ state: "failed", lastError: failed.message });
+        yield* a.orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("command:send:after-upload-failure"),
+          threadId,
+          messageId: MessageId.make("message:after-upload-failure"),
+          text: "Keep working here.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
+);
+
 it.live.each(["branch diverged", "worktree unavailable"] as const)(
   "a move refused because the %s releases the source thread",
   (reason) =>

@@ -139,36 +139,48 @@ export const make = Effect.fn("RelayClientLedger.make")(function* (input: {
       }),
     );
 
-  const identify = (pid: number) =>
-    observe(pid).pipe(
-      Effect.map((observed) =>
-        observed === undefined || observed.zombie
-          ? undefined
-          : { pid, startTime: observed.startTime, command: observed.command },
-      ),
-    );
-
-  const ownerProcess = yield* identify(input.ownerPid ?? process.pid);
-  const owner =
-    ownerProcess === undefined
-      ? undefined
-      : { pid: ownerProcess.pid, startTime: ownerProcess.startTime };
+  const ownerPid = input.ownerPid ?? process.pid;
+  let owner: ProcessIdentity | undefined;
 
   const track: RelayClientLedger["Service"]["track"] = Effect.fn("RelayClientLedger.track")(
     function* (pid) {
       if (!recordable) return Effect.void;
-      const client = yield* identify(pid);
-      if (owner === undefined || client?.command === undefined) {
+      if (owner === undefined) {
+        const observedOwner = yield* observe(ownerPid);
+        if (observedOwner !== undefined && !observedOwner.zombie) {
+          owner ??= { pid: ownerPid, startTime: observedOwner.startTime };
+        }
+      }
+      const observedClient = yield* observe(pid);
+      const registrationOwner = owner;
+      if (
+        registrationOwner === undefined ||
+        observedClient === undefined ||
+        observedClient.zombie
+      ) {
         yield* Effect.logWarning(
           "Could not record the relay client; it will keep running if this server crashes",
-          { pid },
+          {
+            pid,
+            ownerPid,
+            ownerIdentified: registrationOwner !== undefined,
+            clientIdentity:
+              observedClient === undefined
+                ? processExists(pid)
+                  ? "unknown"
+                  : "gone"
+                : observedClient.zombie
+                  ? "gone"
+                  : "identified",
+          },
         );
         return Effect.void;
       }
+      const client = { pid, startTime: observedClient.startTime, command: observedClient.command };
       const entryPath = path.join(directory, `${pid}.json`);
       yield* writeFileStringAtomically({
         filePath: entryPath,
-        contents: yield* encodeEntry({ version: 1, client, owner }),
+        contents: yield* encodeEntry({ version: 1, client, owner: registrationOwner }),
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
         Effect.provideService(Path.Path, path),
