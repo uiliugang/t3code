@@ -203,6 +203,10 @@
       "types": "./src/operations/index.ts",
       "default": "./src/operations/index.ts"
     },
+    "./operations/create-workspace": {
+      "types": "./src/operations/createWorkspace.ts",
+      "default": "./src/operations/createWorkspace.ts"
+    },
     "./operations/projects": {
       "types": "./src/operations/projects.ts",
       "default": "./src/operations/projects.ts"

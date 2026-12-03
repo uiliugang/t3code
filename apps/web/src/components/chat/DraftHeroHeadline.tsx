@@ -38,7 +38,7 @@ import {
 import { useProjects } from "~/state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { useEnvironmentsWithScope } from "~/state/session";
-import { resolveDraftProjectSelection } from "../createWorkspace";
+import { resolveDraftProjectSelection } from "@t3tools/client-runtime/operations/create-workspace";
 import { ProjectEnvironmentBadge } from "../ProjectEnvironmentBadge";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { isProjectPinShortcut, ProjectPinButton } from "../ProjectPinButton";

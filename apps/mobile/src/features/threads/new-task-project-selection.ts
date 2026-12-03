@@ -1,9 +1,11 @@
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
 import {
+  derivePhysicalProjectKey,
   isPickableProjectMember,
   isRepositoryRootProject,
 } from "@t3tools/client-runtime/state/project-grouping";
+import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { repositoryGroupingKeyOf, type EnvironmentId, type ServerConfig } from "@t3tools/contracts";
 import { fileBasename } from "@t3tools/shared/path";
@@ -76,6 +78,35 @@ export function filterProjectScopes(
           project.title.toLowerCase().includes(query) ||
           project.workspaceRoot.toLowerCase().includes(query),
       ),
+  );
+}
+
+export function listCombinableProjects(input: {
+  readonly projects: readonly EnvironmentProject[];
+  readonly connectedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly permittedEnvironments: ReadonlySet<EnvironmentId>;
+  readonly serverConfigs: ReadonlyMap<EnvironmentId, ServerConfig>;
+}): readonly EnvironmentProject[] {
+  const byEnvironment = new Map<EnvironmentId, Map<string, EnvironmentProject>>();
+  for (const project of input.projects) {
+    const { environmentId } = project;
+    const config = input.serverConfigs.get(environmentId);
+    if (
+      !input.connectedEnvironmentIds.has(environmentId) ||
+      !input.permittedEnvironments.has(environmentId) ||
+      config?.environment.capabilities.multiRepositoryWorkspaces !== true ||
+      !isPickableProjectMember(project) ||
+      !project.workspaceRoot.trim() ||
+      isScratchProject(project, config.scratchWorkspaceRoot)
+    ) {
+      continue;
+    }
+    const candidates = byEnvironment.get(environmentId) ?? new Map();
+    candidates.set(derivePhysicalProjectKey(project), project);
+    byEnvironment.set(environmentId, candidates);
+  }
+  return Array.from(byEnvironment.values()).flatMap((candidates) =>
+    candidates.size > 1 ? [...candidates.values()] : [],
   );
 }
 
