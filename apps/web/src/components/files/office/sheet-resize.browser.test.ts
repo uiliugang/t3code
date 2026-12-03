@@ -52,18 +52,22 @@ it("reuses a recovering workbook while the selected sheet changes", async () => 
     else timedOut = true;
   });
 
+  const clickTab = (tab: typeof other) =>
+    act(() => {
+      tab.element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
   {
     using _timers = fakeTimers();
-    await act(() => other.element().click());
+    await clickTab(other);
     expect(timedOut).toBe(true);
     await act(() => vi.advanceTimersByTimeAsync(30_000));
   }
-  for (const tab of [other, budget, other]) await act(() => tab.element().click());
+  for (const tab of [other, budget, other]) await clickTab(tab);
   expect(opens).toHaveLength(1);
 
   await act(opens[0]!);
   await vi.waitFor(() => expect(shows).toHaveLength(1));
-  await act(() => budget.element().click());
+  await clickTab(budget);
   await act(shows[0]!);
   await vi.waitFor(() => expect(shows).toHaveLength(2));
   await act(shows[1]!);
