@@ -33,7 +33,12 @@ vi.mock("../../lib/useUiTranslation", () => ({
     message.replace(/\{(\w+)\}/g, (_, key: string) => String(values?.[key] ?? "")),
 }));
 vi.mock("./UsageQuotaLogin", () => ({
-  UsageQuotaLogin: () => <span data-testid="quota-login" />,
+  UsageQuotaLogin: ({ account, notice }: { account: { label: string }; notice: string | null }) => (
+    <span data-testid="quota-login">
+      {account.label}
+      {notice}
+    </span>
+  ),
 }));
 vi.mock("./UsageLimitsSection", () => ({
   resetLabels: (window: { resetsAt?: string }) =>

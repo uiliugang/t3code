@@ -20,10 +20,12 @@ export function UsageQuotaLogin({
   environmentId,
   source,
   account,
+  notice,
 }: {
   environmentId: EnvironmentId;
   source: UsageLimitSourceSnapshot;
   account: HttpQuotaAccount;
+  notice: string | null;
 }) {
   const t = useUiTranslation();
   const { themeVariables } = useAppearancePreferences();
@@ -84,24 +86,31 @@ export function UsageQuotaLogin({
   };
   const tabId = popups.at(-1) ?? login?.tabId;
   const needsAuth = account.status === "needs_auth" || account.error?.code === "auth_required";
+  const loginUrls = supported && needsAuth ? (source.loginUrls ?? []) : [];
   return (
     <>
-      {supported && needsAuth ? (
-        <View className="flex-row flex-wrap gap-2">
-          {source.loginUrls?.map((url) => (
-            <Button
-              key={url}
-              label={t("Sign in to {host}", { host: new URL(url).host })}
-              tone="text"
-              size="inline"
-              icon="arrow.up.right"
-              disabled={!allowed || busy}
-              loading={busy}
-              onPress={() => void start(url)}
-            />
-          ))}
-        </View>
-      ) : null}
+      <View className="flex-row flex-wrap items-center gap-2">
+        <Text className="min-w-0 shrink text-sm font-t3-medium text-foreground">
+          {account.label}
+        </Text>
+        {loginUrls.length > 0 ? (
+          <View className="ms-auto max-w-full flex-row flex-wrap justify-end gap-2">
+            {loginUrls.map((url) => (
+              <Button
+                key={url}
+                label={t("Sign in to {host}", { host: new URL(url).host })}
+                tone="text"
+                size="inline"
+                icon="arrow.up.right"
+                disabled={!allowed || busy}
+                loading={busy}
+                onPress={() => void start(url)}
+              />
+            ))}
+          </View>
+        ) : null}
+      </View>
+      {notice ? <Text className="text-sm text-foreground-muted">{notice}</Text> : null}
       {failed ? (
         <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
           {t("Could not start sign-in. Close any existing login window and try again.")}

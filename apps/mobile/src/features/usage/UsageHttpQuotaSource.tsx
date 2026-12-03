@@ -75,12 +75,11 @@ export function UsageHttpQuotaSource({
         const notice = httpQuotaAccountNotice(account, m);
         return (
           <View key={account.id} className="gap-2">
-            <Text className="text-sm font-t3-medium text-foreground">{account.label}</Text>
-            {notice ? <Text className="text-sm text-foreground-muted">{notice}</Text> : null}
             <UsageQuotaLogin
               environmentId={source.environmentId}
               source={source}
               account={account}
+              notice={notice}
             />
             {account.windows.map((window) => (
               <QuotaWindowRow key={window.id} window={window} now={now} language={language} />
