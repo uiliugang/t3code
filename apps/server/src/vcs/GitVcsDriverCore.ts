@@ -2674,18 +2674,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return yield* resolvePrimaryRemoteName(cwd).pipe(Effect.orElseSucceed(() => null));
   });
 
-  const isAncestorRef = (cwd: string, ancestor: string, descendant: string) =>
-    executeGit(
-      "GitVcsDriver.resolvePublishedBranchRef.isAncestor",
-      cwd,
-      ["merge-base", "--is-ancestor", ancestor, descendant],
-      { allowNonZeroExit: true },
-    ).pipe(Effect.map((result) => result.exitCode === 0));
-
-  // Deleting a branch also drops its `pushRemote`, so every remote is checked under the name a
-  // push publishes to, and the full local name for a `branch.<name>.remote = .` publish.
-  // The newest tip wins; diverged tips keep the push remote, then the primary, and the full name
-  // before the stripped one, which for `origin/main` is the default branch.
+  // Deleting the local branch loses its push destination. Different tracked tips need a choice.
   const resolvePublishedBranchRef = Effect.fn("resolvePublishedBranchRef")(function* (
     cwd: string,
     branch: string,
@@ -2706,36 +2695,25 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       if (stripped !== branch) strippedRefNames.add(`refs/remotes/${remoteName}/${stripped}`);
     }
     // A remote-name prefix can be literal or stripped by T3's push. Different tips are ambiguous.
-    type PublishedRef = { readonly refName: string; readonly sha: string };
-    let selected: PublishedRef | null = null;
-    for (const candidates of [refNames, strippedRefNames]) {
-      let published: PublishedRef | null = null;
-      for (const refName of candidates) {
-        const commit = yield* executeGit(
-          "GitVcsDriver.resolvePublishedBranchRef.hasCommit",
-          cwd,
-          ["rev-parse", "--verify", "--quiet", `${refName}^{commit}`],
-          { allowNonZeroExit: true },
-        );
-        if (commit.exitCode !== 0) continue;
-        if (
-          published === null ||
-          (!(yield* isAncestorRef(cwd, refName, published.refName)) &&
-            (yield* isAncestorRef(cwd, published.refName, refName)))
-        ) {
-          published = { refName, sha: trimAsciiWhitespace(commit.stdout) };
-        }
-      }
-      if (published === null) continue;
-      if (selected !== null && selected.sha !== published.sha) {
+    let selected: { readonly refName: string; readonly sha: string } | null = null;
+    for (const refName of new Set([...refNames, ...strippedRefNames])) {
+      const commit = yield* executeGit(
+        "GitVcsDriver.resolvePublishedBranchRef.hasCommit",
+        cwd,
+        ["rev-parse", "--verify", "--quiet", `${refName}^{commit}`],
+        { allowNonZeroExit: true },
+      );
+      if (commit.exitCode !== 0) continue;
+      const sha = trimAsciiWhitespace(commit.stdout);
+      if (selected !== null && selected.sha !== sha) {
         return yield* new GitCommandError({
           operation: "GitVcsDriver.resolvePublishedBranchRef.ambiguous",
           command: "git rev-parse",
           cwd,
-          detail: `The published refs '${selected.refName}' and '${published.refName}' have different commits. Recreate local branch '${branch}' from the intended ref, then retry.`,
+          detail: `The published refs '${selected.refName}' and '${refName}' have different commits. Recreate local branch '${branch}' from the intended ref, then retry.`,
         });
       }
-      selected ??= published;
+      selected ??= { refName, sha };
     }
     return selected?.refName ?? null;
   });

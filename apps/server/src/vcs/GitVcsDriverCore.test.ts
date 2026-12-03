@@ -11628,6 +11628,29 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("requires an explicit source when two remotes publish different tips", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const origin = yield* makeTmpDir("git-origin-");
+        const fork = yield* makeTmpDir("git-fork-");
+        yield* initRepoWithCommit(cwd);
+        yield* git(cwd, ["remote", "add", "origin", origin]);
+        yield* git(cwd, ["remote", "add", "fork", fork]);
+        const first = "refs/remotes/origin/topic";
+        const second = "refs/remotes/fork/topic";
+        yield* git(cwd, ["update-ref", first, "HEAD"]);
+        yield* git(cwd, ["commit", "--allow-empty", "-m", "advance the other remote"]);
+        yield* git(cwd, ["update-ref", second, "HEAD"]);
+
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const ambiguous = yield* driver.resolvePublishedBranchRef(cwd, "topic").pipe(Effect.flip);
+        assert.include(ambiguous.detail, first);
+        assert.include(ambiguous.detail, second);
+        yield* git(cwd, ["update-ref", first, "HEAD"]);
+        assert.equal(yield* driver.resolvePublishedBranchRef(cwd, "topic"), first);
+      }),
+    );
+
     it.effect("creates a worktree from the latest fetched remote commit", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

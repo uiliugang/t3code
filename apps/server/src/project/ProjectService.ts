@@ -70,6 +70,9 @@ export interface ProjectCreateInput extends ProjectCreatePayload {
 
 export interface ProjectUpdateInput extends ProjectUpdatePayload {
   readonly expectedMissingWorkspaceRoot?: string;
+  readonly commitDirectoryRepair?: (
+    command: EventSink.ProjectCommandWrite,
+  ) => Effect.Effect<EventSink.ProjectCommandWriteResult, ProjectServiceError>;
   readonly commandId: CommandId;
   readonly projectId: ProjectId;
   /** Added to, and removed by path from, the list the project has when the update commits. */
@@ -498,6 +501,7 @@ export const make = Effect.gen(function* () {
     // Runs under the same lock only when this call commits, so retries skip it and writes keep
     // the commit order.
     onCommitted?: Effect.Effect<void, ProjectOperationError>,
+    commitDirectoryRepair?: ProjectUpdateInput["commitDirectoryRepair"],
   ) {
     const { projectId } = initial;
     const callerScopes = yield* ProjectMutationCallerScopes;
@@ -543,7 +547,9 @@ export const make = Effect.gen(function* () {
         now,
       });
       if (Result.isSuccess(planned)) {
-        const { receipt, committed } = yield* eventSink.commitProjectCommand({
+        const { receipt, committed } = yield* (
+          commitDirectoryRepair ?? eventSink.commitProjectCommand
+        )({
           commandId: command.commandId,
           projectId,
           commandType: command.type,
@@ -571,7 +577,9 @@ export const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.mapError((cause) =>
-          isProjectSetupScriptAuthorizationError(cause) ? cause : dispatchError(cause),
+          isProjectSetupScriptAuthorizationError(cause) || cause._tag === "ProjectInvalidError"
+            ? cause
+            : dispatchError(cause),
         ),
       );
     if (outcome === null) return;
@@ -924,6 +932,7 @@ export const make = Effect.gen(function* () {
           return { ...command, trackedFolders };
         }),
         saveProjectSettings(input.projectId, input),
+        input.commitDirectoryRepair,
       );
       if (workspaceRoot !== previousRoot || input.faviconPath !== undefined) {
         yield* projectEnrichment.invalidate([previousRoot, workspaceRoot]);

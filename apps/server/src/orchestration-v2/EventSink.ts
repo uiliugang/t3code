@@ -93,6 +93,19 @@ const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =
       : [event.threadId],
   );
 
+export interface ProjectCommandWrite {
+  readonly commandId: CommandId;
+  readonly projectId: ProjectId;
+  readonly commandType: string;
+  readonly acceptedAt: DateTime.Utc;
+  readonly event: UnsequencedProjectEvent;
+}
+
+export interface ProjectCommandWriteResult {
+  readonly receipt: CommandReceiptStore.ProjectCommandReceiptV2;
+  readonly committed: boolean;
+}
+
 export interface EventSinkV2Shape {
   /** Items that are not provider snapshots, such as a consumer's own control items, never batch. */
   readonly consumeProviderEvents: <A extends { readonly type: string }, E, R, E2, R2>(
@@ -240,16 +253,13 @@ export interface EventSinkV2Shape {
     readonly rejectedAt: DateTime.Utc;
     readonly error: string;
   }) => Effect.Effect<CommandReceiptStore.CommandReceiptV2, EventSinkV2Error>;
-  readonly commitProjectCommand: (input: {
-    readonly commandId: CommandId;
-    readonly projectId: ProjectId;
-    readonly commandType: string;
-    readonly acceptedAt: DateTime.Utc;
-    readonly event: UnsequencedProjectEvent;
-  }) => Effect.Effect<
-    { readonly receipt: CommandReceiptStore.ProjectCommandReceiptV2; readonly committed: boolean },
-    EventSinkV2Error
-  >;
+  readonly commitProjectCommand: (
+    input: ProjectCommandWrite,
+    workspaceRepair?: {
+      readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
+      readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
+    },
+  ) => Effect.Effect<ProjectCommandWriteResult, EventSinkV2Error>;
   readonly commitRejectedProjectCommand: (input: {
     readonly commandId: CommandId;
     readonly projectId: ProjectId;
@@ -961,9 +971,11 @@ const layerBase: Layer.Layer<
       );
 
     const commitProjectCommandEffect = Effect.fn("orchestrationV2.EventSink.commitProjectCommand")(
-      function* (input: Parameters<EventSinkV2Shape["commitProjectCommand"]>[0]) {
+      function* (
+        ...[input, workspaceRepair]: Parameters<EventSinkV2Shape["commitProjectCommand"]>
+      ) {
         const result = yield* commitThenPublish(
-          [],
+          workspaceRepair === undefined ? [] : projectedThreadIds(workspaceRepair.events),
           Effect.gen(function* () {
             const reserved: CommandReceiptStore.ProjectCommandReceiptV2 = {
               commandId: input.commandId,
@@ -975,16 +987,39 @@ const layerBase: Layer.Layer<
               error: null,
             };
             if (!(yield* commandReceipts.insertIfAbsent(reserved))) {
-              return { receipt: yield* existingProjectReceipt(input.commandId), event: undefined };
+              return {
+                receipt: yield* existingProjectReceipt(input.commandId),
+                event: undefined,
+                threadEvents: [],
+                outcomes: [],
+              };
             }
             const event = yield* eventStore.appendProjectEvent(input.event);
             yield* projectStore.apply(event);
+            const threadEvents =
+              workspaceRepair === undefined
+                ? []
+                : yield* eventStore.append({
+                    commandId: input.commandId,
+                    events: yield* normalizeEvents(workspaceRepair.events),
+                  });
+            const outcomes = yield* applyStoredEvents(threadEvents);
+            if (workspaceRepair !== undefined) yield* effectOutbox.enqueue(workspaceRepair.effects);
             const receipt = { ...reserved, resultSequence: event.sequence };
             yield* commandReceipts.upsert(receipt);
-            return { receipt, event };
+            return { receipt, event, threadEvents, outcomes };
           }),
           (result) =>
-            result.event === undefined ? Effect.void : eventStore.publishCommitted([result.event]),
+            result.event === undefined
+              ? Effect.void
+              : Effect.gen(function* () {
+                  yield* eventStore.publishCommitted([result.event]);
+                  if (result.threadEvents.length > 0)
+                    yield* publishStoredEvents(result.threadEvents, result.outcomes);
+                  if (workspaceRepair !== undefined && workspaceRepair.effects.length > 0) {
+                    yield* effectOutbox.notifyAvailable(workspaceRepair.effects.length);
+                  }
+                }),
         );
         return { receipt: result.receipt, committed: result.event !== undefined };
       },
@@ -1303,8 +1338,8 @@ const layerBase: Layer.Layer<
               }),
           ),
         ),
-      commitProjectCommand: (input) =>
-        commitProjectCommandEffect(input).pipe(
+      commitProjectCommand: (input, workspaceRepair) =>
+        commitProjectCommandEffect(input, workspaceRepair).pipe(
           Effect.mapError(
             (cause) =>
               new EventSinkWriteError({ commandId: input.commandId, eventCount: 1, cause }),

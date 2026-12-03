@@ -14318,6 +14318,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
       const missing = yield* fs.makeTempDirectoryScoped({ prefix: "t3-configured-missing-" });
       const replacement = yield* fs.makeTempDirectoryScoped({ prefix: "t3-configured-repair-" });
       const secondary = yield* fs.makeTempDirectoryScoped({ prefix: "t3-configured-secondary-" });
+      const newSecondary = yield* fs.makeTempDirectoryScoped({ prefix: "t3-updated-secondary-" });
       const explicit = yield* fs.makeTempDirectoryScoped({ prefix: "t3-configured-explicit-" });
       const projectId = ProjectId.make("configured-root-repair");
       yield* projects.create({
@@ -14360,6 +14361,19 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         expectedWorkspaceVersion: 0,
         workspaceConfig: { primaryRootId: fixture.primaryRootId, roots },
       });
+      const retainedConfigThread = yield* createLegacyThread("zzz-configured-snapshot");
+      const retainedConfig = (yield* shellOf(retainedConfigThread))!.workspaceConfiguration!;
+      yield* projects.update({
+        commandId: CommandId.make("configured-root-secondary-change"),
+        projectId,
+        expectedWorkspaceVersion: retainedConfig.version,
+        workspaceConfig: {
+          primaryRootId: fixture.primaryRootId,
+          roots: roots.map((root) =>
+            root.id === fixture.primaryRootId ? root : { ...root, sourcePath: newSecondary },
+          ),
+        },
+      });
 
       yield* workspace.moveWorkspace({
         threadId: explicitThread,
@@ -14367,22 +14381,51 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
       });
       assert.isUndefined((yield* shellOf(explicitThread))?.workspaceConfiguration);
       yield* fs.remove(missing, { recursive: true });
-      yield* workspace.moveWorkspace({
+      yield* orchestrator.dispatch({
+        type: "thread.handoff.update",
+        commandId: CommandId.make("configured-root-start-handoff"),
+        threadId: retainedConfigThread,
+        expected: null,
+        handoff: {
+          state: "pending",
+          handoffId: "configured-root-test-handoff",
+          environmentId: EnvironmentId.make("destination"),
+          label: "Destination",
+        },
+      });
+      const repair = workspace.moveWorkspace({
         threadId: repairThread,
         target: { type: "project-directory", path: replacement },
       });
+      assert.match((yield* repair.pipe(Effect.flip)).message, /Cancel the current machine move/);
+      assert.equal(Option.getOrThrow(yield* projects.getById(projectId)).workspaceRoot, missing);
+      assert.equal((yield* shellOf(repairThread))?.projectWorkspaceRoot, missing);
+      yield* orchestrator.dispatch({
+        type: "thread.handoff.update",
+        commandId: CommandId.make("configured-root-cancel-handoff"),
+        threadId: retainedConfigThread,
+        expected: "pending",
+        handoff: null,
+      });
+      yield* repair;
 
       const project = Option.getOrThrow(yield* projects.getById(projectId));
       assert.equal(project.workspaceRoot, replacement);
       assert.deepEqual(
         project.workspaceConfig?.roots.map((root) => root.sourcePath),
-        [replacement, secondary],
+        [replacement, newSecondary],
       );
       assert.deepEqual(
         (yield* shellOf(repairThread))?.workspaceConfiguration,
         project.workspaceConfig,
       );
       assert.equal((yield* shellOf(explicitThread))?.worktreePath, yield* fs.realPath(explicit));
+      assert.deepEqual(
+        (yield* shellOf(retainedConfigThread))?.workspaceConfiguration?.roots.map(
+          (root) => root.sourcePath,
+        ),
+        [replacement, secondary],
+      );
     }).pipe(Effect.scoped),
   );
 
