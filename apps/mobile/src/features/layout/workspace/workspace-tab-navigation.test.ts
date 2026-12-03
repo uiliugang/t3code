@@ -1,9 +1,14 @@
 import * as NodeModule from "node:module";
 import { describe, expect, it } from "vite-plus/test";
 
-import { restoreSettingsLinkState, settingsLinkAction } from "../../settings/settings-navigation";
+import {
+  restoreSettingsLinkState,
+  settingsLinkAction,
+  settingsOpenIn,
+} from "../../settings/settings-navigation";
 import { workspaceFileLinking } from "../../../lib/appLinking";
 import { selectedPullRequestKeyOf } from "../../pull-requests/pullRequestSelection";
+import { isWorkspaceOverlayRoute } from "../workspace-overlay-routes";
 import {
   workspaceSelectionsIn,
   workspaceTabColumns,
@@ -139,6 +144,18 @@ describe("workspace tab selections", () => {
 
 describe("opening a workspace tab", () => {
   const columns = { columns: true, check: available };
+
+  it("keeps the Settings scope while importing sibling folders from Projects", () => {
+    const projects = { name: "SettingsProjectOverview" };
+    const importFolders = { name: "AddProjectFolders" };
+    const scopeOpen = (routes: readonly { name: string }[]) =>
+      settingsOpenIn(routes.filter((route) => !isWorkspaceOverlayRoute(route.name)));
+
+    expect(scopeOpen([home, settings, projects])).toBe(true);
+    expect(scopeOpen([home, settings, projects, importFolders])).toBe(true);
+    expect(scopeOpen([home, settings, projects, thread])).toBe(false);
+    expect(scopeOpen([home, importFolders])).toBe(false);
+  });
 
   it("opens Android Settings beside its default page only in a wide window", () => {
     const open = (wide: boolean) =>
