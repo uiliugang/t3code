@@ -47,6 +47,8 @@ const PACE_LABEL = {
   under: msg("Under pace"),
 } as const;
 
+const SEGMENT_GAP = 3.5;
+
 function accountName(account: LimitAccount, resolve: MessageResolver) {
   if (account.displayName) return account.displayName;
   if (!account.email) return providerClients.get(account.driver)?.label ?? account.driver;
@@ -199,10 +201,11 @@ function PoolWindowCard({
   const gt = useGT();
   const m = useMessages();
   const [barWidth, setBarWidth] = useState(0);
-  // Each segment needs room for its account, percent and reset to label itself.
-  const segmentWidth = barWidth / Math.max(pool.columns.length, 1);
-  const inlineLabels = wide && segmentWidth >= 96;
-  const inlineReset = wide && segmentWidth >= 150;
+  // Each segment needs room for its account, percent and reset to label itself. Inline labels
+  // replace the account rows only once a segment fits the 150dp reset chip.
+  const columns = Math.max(pool.columns.length, 1);
+  const segmentWidth = (barWidth - SEGMENT_GAP * (columns - 1)) / columns;
+  const inlineLabels = wide && segmentWidth >= 150;
   const inlineName = wide && segmentWidth >= 220;
   const Segment = inlineLabels ? Pressable : View;
   const nextRefill = pool.resets.find((reset) => reset.at > now && reset.restoresPercent > 0);
@@ -243,7 +246,8 @@ function PoolWindowCard({
   );
   const bar = (
     <View
-      className="flex-row gap-1"
+      className="flex-row"
+      style={{ columnGap: SEGMENT_GAP }}
       onLayout={(event) => setBarWidth(event.nativeEvent.layout.width)}
     >
       {pool.columns.map((member, index) => {
@@ -318,7 +322,7 @@ function PoolWindowCard({
                     {remainingPercent(window)}%
                   </Text>
                 </View>
-                {inlineReset && (resetsIn || credits) ? (
+                {resetsIn || credits ? (
                   <View className="shrink-0 flex-row items-center gap-1 rounded bg-grouped-card/85 px-1.5 py-0.5">
                     {resetsIn ? (
                       <>
@@ -369,45 +373,48 @@ function PoolWindowCard({
         const credits = account.limits.resetCredits?.availableCount ?? 0;
         const reset = resetLabels(window, now, m);
         const resetsIn = reset?.full;
-        return (
-          <Pressable
-            key={account.key}
-            accessibilityRole="button"
-            accessibilityLabel={
-              resetsIn && credits
+        const timeLeft = paceRemainingPercent(window, now);
+        const windowLeft =
+          timeLeft === null ? null : t(", {percent}% of the window left", { percent: timeLeft });
+        const accountLabel =
+          resetsIn && credits
+            ? gt(
+                "Segment {index}, {account}, {remaining}% left, {resetsIn}, {credits, plural, one {{credits} reset credit banked} other {{credits} reset credits banked}}",
+                {
+                  index: index + 1,
+                  account: accountName(account, m),
+                  remaining: remainingPercent(window),
+                  resetsIn,
+                  credits,
+                },
+              )
+            : resetsIn
+              ? gt("Segment {index}, {account}, {remaining}% left, {resetsIn}", {
+                  index: index + 1,
+                  account: accountName(account, m),
+                  remaining: remainingPercent(window),
+                  resetsIn,
+                })
+              : credits
                 ? gt(
-                    "Segment {index}, {account}, {remaining}% left, {resetsIn}, {credits, plural, one {{credits} reset credit banked} other {{credits} reset credits banked}}",
+                    "Segment {index}, {account}, {remaining}% left, {credits, plural, one {{credits} reset credit banked} other {{credits} reset credits banked}}",
                     {
                       index: index + 1,
                       account: accountName(account, m),
                       remaining: remainingPercent(window),
-                      resetsIn,
                       credits,
                     },
                   )
-                : resetsIn
-                  ? gt("Segment {index}, {account}, {remaining}% left, {resetsIn}", {
-                      index: index + 1,
-                      account: accountName(account, m),
-                      remaining: remainingPercent(window),
-                      resetsIn,
-                    })
-                  : credits
-                    ? gt(
-                        "Segment {index}, {account}, {remaining}% left, {credits, plural, one {{credits} reset credit banked} other {{credits} reset credits banked}}",
-                        {
-                          index: index + 1,
-                          account: accountName(account, m),
-                          remaining: remainingPercent(window),
-                          credits,
-                        },
-                      )
-                    : gt("Segment {index}, {account}, {remaining}% left", {
-                        index: index + 1,
-                        account: accountName(account, m),
-                        remaining: remainingPercent(window),
-                      })
-            }
+                : gt("Segment {index}, {account}, {remaining}% left", {
+                    index: index + 1,
+                    account: accountName(account, m),
+                    remaining: remainingPercent(window),
+                  });
+        return (
+          <Pressable
+            key={account.key}
+            accessibilityRole="button"
+            accessibilityLabel={windowLeft === null ? accountLabel : `${accountLabel}${windowLeft}`}
             accessibilityHint={gt("Show account details")}
             onPress={() => openAccount(account)}
             className="min-h-[48px] flex-row items-center gap-2 py-1 active:opacity-60"
@@ -653,7 +660,10 @@ function MobileLimitNoticesCard(props: {
             size={15}
             tintColorClassName="accent-warning-foreground"
           />
-          <Text className="min-w-0 flex-1 text-xs font-t3-medium text-warning-foreground">
+          <Text
+            selectable
+            className="min-w-0 flex-1 text-xs font-t3-medium text-warning-foreground"
+          >
             {summary}
           </Text>
         </View>
