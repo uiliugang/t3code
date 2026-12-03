@@ -344,7 +344,8 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
       worker = NodeChildProcess.spawn(executablePath, args, {
         cwd: "/",
         env,
-        stdio: ["ignore", "ignore", "inherit", "ipc"],
+        // Inheriting stderr lets libuv put the server's copy of the same fd into blocking mode.
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
       });
     } catch {
       // Node throws some errnos, such as ENOMEM, instead of emitting "error".
