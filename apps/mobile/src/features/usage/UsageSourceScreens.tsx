@@ -221,8 +221,10 @@ function ManualSignIn(props: {
       environmentId={environmentId}
       source={snapshot}
       account={account}
+      notice={null}
       manual={healthy && supported}
       onFinished={onFinished}
+      title={null}
     />
   );
 }

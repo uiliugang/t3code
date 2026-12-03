@@ -377,6 +377,7 @@ export function useRefreshLimits(
   return {
     now,
     refreshing,
+    canRefresh: connectedIds.length > 0,
     failedLabels,
     refresh: refreshManually,
   };

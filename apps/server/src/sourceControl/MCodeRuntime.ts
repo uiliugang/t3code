@@ -104,7 +104,6 @@ export const makeResolveMCodeCommand = Effect.gen(function* () {
 export const makeRecoverMcmAuthentication = Effect.gen(function* () {
   const runner = yield* ProcessRunner.ProcessRunner;
   const resolveCommand = yield* makeResolveMCodeCommand;
-  const environment = yield* HostProcess.Environment;
   return Effect.fn("MCodeRuntime.recoverMcmAuthentication")(function* (
     input: ProcessRunner.ProcessRunInput & { readonly operation: string; readonly cwd: string },
     result: ProcessRunner.ProcessRunOutput,
@@ -136,14 +135,14 @@ export const makeRecoverMcmAuthentication = Effect.gen(function* () {
         command: input.command,
         cwd: input.cwd,
         args,
-        // MCM uses SSH_CONNECTION to disable browser fallback after its silent MOA attempt.
-        env: {
-          ...input.env,
-          SSH_CONNECTION:
-            input.env?.SSH_CONNECTION || environment.SSH_CONNECTION || "t3code-noninteractive",
-        },
+        env: { ...input.env },
       });
-      return yield* runner.run({ ...input, ...invocation });
+      return yield* runner.run({
+        ...input,
+        ...invocation,
+        // Allow MCM's MOA probe and 120-second OIDC login to finish.
+        timeout: args[0] === "login" ? "3 minutes" : input.timeout,
+      });
     });
     const refreshed = yield* run(["refresh"]);
     if (

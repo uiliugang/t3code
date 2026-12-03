@@ -1,6 +1,6 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import { Modal, View } from "react-native";
+import { Modal, Pressable, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type {
   EnvironmentId,
@@ -10,6 +10,7 @@ import type {
 } from "@t3tools/contracts";
 import { Button } from "../../components/ui/Button";
 import { AppText as Text } from "../../components/ui/AppText";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useUiTranslation } from "../../lib/useUiTranslation";
@@ -20,16 +21,27 @@ export function UsageQuotaLogin({
   environmentId,
   source,
   account,
+  notice,
   manual = false,
   onFinished,
+  title,
+  titleHint,
+  onTitlePress,
 }: {
   environmentId: EnvironmentId;
   source: UsageLimitSourceSnapshot;
   account: HttpQuotaAccount;
+  notice: string | null;
   /** Offer a deliberate re-login even though the account is already healthy. */
   manual?: boolean;
   /** Called after a deliberate re-login closes its window. */
   onFinished?: () => void;
+  /** Leading row title; `null` hides it when the caller already shows the account name. */
+  title?: ReactNode;
+  /** Accessibility hint for the account row when it opens the account details. */
+  titleHint?: string;
+  /** Opens the account details; placed beside the sign-in button, never around it. */
+  onTitlePress?: () => void;
 }) {
   const t = useUiTranslation();
   const { themeVariables } = useAppearancePreferences();
@@ -116,14 +128,37 @@ export function UsageQuotaLogin({
   };
   const tabId = popups.at(-1) ?? login?.tabId;
   const needsAuth = account.status === "needs_auth" || account.error?.code === "auth_required";
-  const deliberate = manual && (source.loginUrls?.length ?? 0) > 0;
+  const reLogin = manual && !needsAuth;
+  const showLogin = needsAuth || (manual && (source.loginUrls?.length ?? 0) > 0);
+  const loginUrls = supported && showLogin ? (source.loginUrls ?? []) : [];
+  const leadingTitle =
+    title === null ? null : onTitlePress ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={account.label}
+        accessibilityHint={titleHint}
+        onPress={onTitlePress}
+        className="min-h-[48px] min-w-0 shrink flex-row items-center gap-1 active:opacity-60"
+      >
+        <Text className="min-w-0 shrink text-sm font-t3-medium text-foreground">
+          {title ?? account.label}
+        </Text>
+        <SymbolView name="chevron.right" size={13} tintColorClassName="accent-chevron" />
+      </Pressable>
+    ) : (
+      <Text className="min-w-0 shrink text-sm font-t3-medium text-foreground">
+        {title ?? account.label}
+      </Text>
+    );
   return (
     <>
-      {supported && (needsAuth || deliberate) ? (
-        <View className="flex-row flex-wrap gap-2">
-          {source.loginUrls?.map((url) => {
-            const reLogin = deliberate && !needsAuth;
-            return (
+      <View className="flex-row flex-wrap items-center gap-2">
+        {leadingTitle}
+        {loginUrls.length > 0 ? (
+          <View
+            className={`max-w-full flex-row flex-wrap justify-end gap-2${leadingTitle === null ? "" : " ms-auto"}`}
+          >
+            {loginUrls.map((url) => (
               <Button
                 key={url}
                 label={
@@ -131,15 +166,18 @@ export function UsageQuotaLogin({
                     ? t("Sign in again to {host}", { host: new URL(url).host })
                     : t("Sign in to {host}", { host: new URL(url).host })
                 }
-                tone="secondary"
+                tone="text"
+                size="inline"
+                icon="arrow.up.right"
                 disabled={!allowed || busy}
                 loading={busy}
                 onPress={() => void start(url, reLogin)}
               />
-            );
-          })}
-        </View>
-      ) : null}
+            ))}
+          </View>
+        ) : null}
+      </View>
+      {notice ? <Text className="text-sm text-foreground-muted">{notice}</Text> : null}
       {failure === "start" ? (
         <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
           {t("Could not start sign-in. Close any existing login window and try again.")}

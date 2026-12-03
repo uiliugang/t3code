@@ -18,8 +18,12 @@ vi.mock("@effect/atom-react", () => ({
 }));
 vi.mock("react-native", () => ({
   Modal: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Pressable: ({ children, onPress }: { children?: ReactNode; onPress?: () => void }) => (
+    <div onClick={onPress}>{children}</div>
+  ),
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
@@ -74,12 +78,13 @@ const source = {
   loginUrls: ["https://login.test/"],
 } as unknown as UsageLimitSourceSnapshot;
 
-function setup() {
+function setup(options: { browserLogin?: boolean } = {}) {
   mutate.mockReset();
   ui.allowed = true;
+  const capabilities = { usageLimitBrowserLogin: options.browserLogin ?? true };
   ui.configs = new Map([
-    [environment, { environment: { capabilities: { usageLimitBrowserLogin: true } } }],
-    [otherEnvironment, { environment: { capabilities: { usageLimitBrowserLogin: true } } }],
+    [environment, { environment: { capabilities } }],
+    [otherEnvironment, { environment: { capabilities } }],
   ]);
 }
 
@@ -113,6 +118,7 @@ function loginView(
   overrides: {
     environmentId?: EnvironmentId;
     accountId?: string;
+    loginUrls?: readonly string[];
     account?: Partial<HttpQuotaAccount>;
     manual?: boolean;
     onFinished?: () => void;
@@ -121,12 +127,13 @@ function loginView(
   return (
     <UsageQuotaLogin
       environmentId={overrides.environmentId ?? environment}
-      source={source}
+      source={{ ...source, loginUrls: overrides.loginUrls ?? source.loginUrls }}
       account={{
         ...account,
         id: overrides.accountId ?? account.id,
         ...overrides.account,
       }}
+      notice={null}
       manual={overrides.manual}
       onFinished={overrides.onFinished}
     />
@@ -134,6 +141,48 @@ function loginView(
 }
 
 const success = (threadId: string) => AsyncResult.success({ threadId, tabId: `tab-${threadId}` });
+
+it("shows a sign-in button when the environment supports browser login and has a URL", async () => {
+  setup();
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const view = await render(loginView());
+
+  const button = view.container.querySelector<HTMLButtonElement>("button");
+  expect(button).not.toBeNull();
+  expect(button?.textContent).toContain("Sign in to");
+  expect(button?.disabled).toBe(false);
+  await view.unmount();
+});
+
+it("shows no sign-in entry without a login URL", async () => {
+  setup();
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const view = await render(loginView({ loginUrls: [] }));
+
+  expect(view.container.querySelector("button")).toBeNull();
+  await view.unmount();
+});
+
+it("shows no sign-in entry when the environment cannot open a browser login", async () => {
+  setup({ browserLogin: false });
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const view = await render(loginView());
+
+  expect(view.container.querySelector("button")).toBeNull();
+  await view.unmount();
+});
+
+it("disables the sign-in button without permission to start it", async () => {
+  setup();
+  ui.allowed = false;
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const view = await render(loginView());
+
+  const button = view.container.querySelector<HTMLButtonElement>("button");
+  expect(button).not.toBeNull();
+  expect(button?.disabled).toBe(true);
+  await view.unmount();
+});
 
 it("cancels a sign-in that succeeds after the account view unmounted", async () => {
   setup();
