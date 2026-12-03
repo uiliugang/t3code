@@ -3,14 +3,17 @@ import { act, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-import type { AndroidAnchoredMenuProps } from "../../../components/ui/AndroidAnchoredMenu.android";
 import type { AppBarMenu, AppBarProps } from "../../../components/ui/AppBar.types";
+
+const { windowDimensions } = vi.hoisted(() => ({
+  windowDimensions: { width: 320, height: 640, fontScale: 1 },
+}));
 
 vi.mock("react-native", () => ({
   BackHandler: { addEventListener: () => ({ remove() {} }) },
   Keyboard: { dismiss: vi.fn(), isVisible: () => false },
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  useWindowDimensions: () => windowDimensions,
   Pressable: ({
     children,
     accessibilityLabel,
@@ -24,6 +27,19 @@ vi.mock("react-native", () => ({
       {children}
     </button>
   ),
+}));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: (props: {
+    data: ReadonlyArray<{ key: string | null; label: string }>;
+    keyExtractor: (item: { key: string | null; label: string }) => string;
+    renderItem: (info: { item: { key: string | null; label: string } }) => ReactNode;
+    ListEmptyComponent: ReactNode;
+  }) =>
+    props.data.length === 0
+      ? props.ListEmptyComponent
+      : props.data.map((item) => (
+          <div key={props.keyExtractor(item)}>{props.renderItem({ item })}</div>
+        )),
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({}),
@@ -62,6 +78,9 @@ vi.mock("reicon-react-native/icons/ChevronDown", () => ({
 vi.mock("../../../components/ui/useControlTheme", () => ({
   useControlTheme: () => ({ colors: {} }),
 }));
+vi.mock("../../../components/ui/useAndroidControlSizing", () => ({
+  useAndroidControlSizing: () => ({ scale: 1 }),
+}));
 vi.mock("../../../components/ui/Button", () => ({
   Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
     <button onClick={onPress}>{label}</button>
@@ -90,37 +109,22 @@ vi.mock("../../../components/ui/AndroidScreenHeader.android", () => ({
     );
   },
 }));
-vi.mock("../../../components/ui/AndroidAnchoredMenu.android", () => ({
-  AndroidAnchoredMenu: ({
-    actions,
-    children,
+vi.mock("../../../components/ui/SearchField", () => ({
+  SearchField: ({
     accessibilityLabel,
-    onPressAction,
-  }: AndroidAnchoredMenuProps) => {
-    const [open, setOpen] = useState(false);
-    return (
-      <>
-        <button aria-label={accessibilityLabel} onClick={() => setOpen(!open)}>
-          {typeof children === "function" ? null : children}
-        </button>
-        {open
-          ? actions.map((action) => (
-              <button
-                key={action.id}
-                onClick={() => {
-                  setOpen(false);
-                  onPressAction?.({ nativeEvent: { event: action.id! } } as Parameters<
-                    NonNullable<AndroidAnchoredMenuProps["onPressAction"]>
-                  >[0]);
-                }}
-              >
-                {action.title}
-              </button>
-            ))
-          : null}
-      </>
-    );
-  },
+    onChangeText,
+    value,
+  }: {
+    accessibilityLabel: string;
+    onChangeText: (value: string) => void;
+    value: string;
+  }) => (
+    <input
+      aria-label={accessibilityLabel}
+      value={value}
+      onInput={(event) => onChangeText(event.currentTarget.value)}
+    />
+  ),
 }));
 vi.mock("../../../components/ui/NavigationRow", () => ({
   NavigationRow: ({
@@ -142,14 +146,22 @@ vi.mock("../../../components/ui/NavigationRow", () => ({
 vi.mock("../../../components/ui/Sheet", () => ({
   Sheet: ({
     title,
+    halfHeight,
+    expanded,
     children,
     onClose,
   }: {
     title: string;
+    halfHeight: boolean;
+    expanded: boolean;
     children: ReactNode;
     onClose: () => void;
   }) => (
-    <section aria-label={title} role="dialog">
+    <section
+      aria-label={title}
+      data-height={halfHeight ? "half" : expanded ? "expanded" : undefined}
+      role="dialog"
+    >
       <button onClick={onClose}>Close</button>
       {children}
     </section>
@@ -158,26 +170,36 @@ vi.mock("../../../components/ui/Sheet", () => ({
 vi.mock("../../../components/ui/WorkspaceAppBar.android", () => ({
   WorkspaceAppBarScope: ({ children }: { children: ReactNode }) => children,
 }));
+vi.mock("../../../native/NativeScrollViewMarker", () => ({ NativeScrollView: () => null }));
 
 import { WorkspaceListHeader } from "./WorkspaceListHeader.android";
 
 const studio = EnvironmentId.make("all");
 const longProject = "Project with a very long name for Android users on a narrow display";
-const environments = [{ environmentId: studio, label: "Studio" }];
+const environments = [
+  { environmentId: studio, label: "Studio" },
+  ...Array.from({ length: 6 }, (_, index) => ({
+    environmentId: EnvironmentId.make(`env-${index}`),
+    label: `Other environment ${index}`,
+  })),
+];
 const projects = [
   { key: "alpha", label: longProject },
   { key: "beta", label: "Beta" },
+  { key: "remote", label: "Remote project" },
+  ...Array.from({ length: 6 }, (_, index) => ({ key: `extra-${index}`, label: `Extra ${index}` })),
 ];
 
-it("keeps direct scope controls and overflow available while searching", () => {
+it("preserves other environments' project selections and searches picker rows independently", () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  windowDimensions.fontScale = 1;
   const onProjectsChange = vi.fn();
   const onOpenEnvironments = vi.fn();
   const onArchive = vi.fn();
   function Probe() {
     const [environment, setEnvironment] = useState<EnvironmentId | null>(null);
-    const [keys, setKeys] = useState<ReadonlyArray<string>>(["alpha"]);
+    const [keys, setKeys] = useState<ReadonlyArray<string>>(["alpha", "remote"]);
     return (
       <WorkspaceListHeader
         accessibilityLabel="T3 Code, Threads"
@@ -191,9 +213,11 @@ it("keeps direct scope controls and overflow available while searching", () => {
         homeActions={[{ id: "archive", title: "Archive", onPress: onArchive }]}
         selection={{
           environments,
-          projects,
+          projects: environment === studio ? projects.slice(0, 2) : projects,
           selectedEnvironmentId: environment,
-          selectedProjectKeys: keys,
+          selectedProjectKeys:
+            environment === studio ? keys.filter((key) => key !== "remote") : keys,
+          hiddenProjectKeys: environment === studio ? keys.filter((key) => key === "remote") : [],
           onEnvironmentChange: setEnvironment,
           onProjectsChange: (value) => {
             onProjectsChange(value);
@@ -215,33 +239,60 @@ it("keeps direct scope controls and overflow available while searching", () => {
     return match!;
   };
   const click = (label: string) => act(() => button(label).click());
+  const sheet = () => rootElement.querySelector('[role="dialog"]');
+  const type = (label: string, value: string) => {
+    const input = rootElement.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    act(() => {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
 
   expect(rootElement.querySelector("input")?.value).toBe("needle");
   expect(rootElement.querySelectorAll('[data-icon="chevron.down"]')).toHaveLength(2);
   click("Filter threads by environment: All environments");
+  expect(sheet()?.getAttribute("data-height")).toBe("expanded");
+  type("Search environments", "  STUDIO ");
+  expect(sheet()?.querySelectorAll('[role="radio"]')).toHaveLength(1);
   click("Studio");
   expect(button("Filter threads by environment: Studio").textContent).toBe("Studio");
   click("Filter threads by project: " + longProject);
+  expect(sheet()?.getAttribute("data-height")).toBe("half");
+  expect(sheet()?.querySelector("input")).toBeNull();
   expect(button(longProject).getAttribute("aria-checked")).toBe("true");
   click("Beta");
   expect(button("Beta").getAttribute("aria-checked")).toBe("true");
   expect(onProjectsChange).not.toHaveBeenCalled();
   click("Done");
-  expect(onProjectsChange).toHaveBeenLastCalledWith(["alpha", "beta"]);
+  expect(onProjectsChange).toHaveBeenLastCalledWith(["alpha", "beta", "remote"]);
   expect(rootElement.querySelector('[role="dialog"]')).toBeNull();
   expect(rootElement.querySelector("input")?.value).toBe("needle");
 
+  windowDimensions.fontScale = 2;
   click("Filter threads by project: 2 projects selected");
-  click("Reset all");
+  expect(sheet()?.getAttribute("data-height")).toBe("expanded");
+  expect(sheet()?.querySelector("input")).toBeNull();
+  click("Clear selection");
   expect(button(longProject).getAttribute("aria-checked")).toBe("false");
   click("Close");
   expect(onProjectsChange).toHaveBeenCalledTimes(1);
   click("Filter threads by project: 2 projects selected");
   expect(button(longProject).getAttribute("aria-checked")).toBe("true");
-  click("Reset all");
+  click("Clear selection");
   click("Done");
-  expect(onProjectsChange).toHaveBeenLastCalledWith([]);
+  expect(onProjectsChange).toHaveBeenLastCalledWith(["remote"]);
   expect(button("Filter threads by project: All projects").textContent).toBe("All projects");
+  click("Filter threads by environment: Studio");
+  click("All environments");
+  expect(button("Filter threads by project: Remote project").textContent).toBe("Remote project");
+  click("Filter threads by project: Remote project");
+  type("Search projects", "unknown");
+  expect(sheet()?.textContent).toContain("No matching projects");
+  type("Search projects", "beta");
+  expect(sheet()?.querySelectorAll('[role="checkbox"]')).toHaveLength(1);
+  click("Beta");
+  click("Done");
+  expect(onProjectsChange).toHaveBeenLastCalledWith(["beta", "remote"]);
 
   click("More actions");
   click("Manage environments");

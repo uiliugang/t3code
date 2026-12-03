@@ -10,7 +10,7 @@ import {
   buildHomeProjectScopes,
   findHomeProjectScope,
   homeProjectSearchScope,
-  resolveHomeProjectFilterScopes,
+  resolveHomeProjectFilterSelection,
 } from "./homeThreadList";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import { buildThreadListV2Items } from "../threads/threadListV2";
@@ -87,7 +87,11 @@ describe("home project scopes", () => {
       "missing",
     ];
     const options = { projectGroupingMode, selectedProjectKeys } as const;
-    const selected = resolveHomeProjectFilterScopes(allScopes, projects, options);
+    const { selectedProjectScopes: selected } = resolveHomeProjectFilterSelection(
+      allScopes,
+      projects,
+      options,
+    );
     expect(selected.map((scope) => scope.title)).toEqual(["Alpha", "Beta"]);
     const projectRefs = selected.flatMap((scope) => scope.projectRefs);
     expect(homeProjectSearchScope(projectRefs)).toEqual({
@@ -107,16 +111,13 @@ describe("home project scopes", () => {
       environmentId: remote,
       projectGroupingMode,
     });
-    expect(
-      resolveHomeProjectFilterScopes(remoteScopes, projects, options).map((scope) => scope.title),
-    ).toEqual(["Beta"]);
-    expect(
-      resolveHomeProjectFilterScopes(remoteScopes, projects, {
-        ...options,
-        selectedProjectKeys: selectedProjectKeys.slice(0, 1),
-      }),
-    ).toEqual([]);
-    expect(resolveHomeProjectFilterScopes(allScopes, projects, options)).toEqual(selected);
+    const scoped = resolveHomeProjectFilterSelection(remoteScopes, projects, options);
+    expect(scoped.selectedProjectScopes.map((scope) => scope.title)).toEqual(["Beta"]);
+    expect(scoped.hiddenProjectKeys).toEqual([
+      selectedProjectKeys[0],
+      selectedProjectKeys[2],
+      "missing",
+    ]);
   });
 
   it("filters threads across both scratch hosts while retaining the selected environment boundary", () => {
@@ -159,11 +160,11 @@ describe("home project scopes", () => {
     expect(scopes).toHaveLength(2);
     const scratchScope = scopes.find((scope) => scope.representative.isScratch)!;
     expect(
-      resolveHomeProjectFilterScopes(scopes, projects, {
+      resolveHomeProjectFilterSelection(scopes, projects, {
         projectGroupingMode: "separate",
         selectedProjectKeys: [derivePhysicalProjectKey(projects[0]!), scratchScope.key],
       }),
-    ).toEqual([scratchScope]);
+    ).toEqual({ selectedProjectScopes: [scratchScope], hiddenProjectKeys: [] });
     const filtered = buildThreadListV2Items({
       threads,
       environmentId: null,
@@ -233,6 +234,11 @@ describe("home project scopes", () => {
       }),
     ];
 
+    const [originalScope] = buildHomeProjectScopes({
+      projects: projects.slice(0, 1),
+      environmentId: null,
+      projectGroupingMode: "repository",
+    });
     const scopes = buildHomeProjectScopes({
       projects,
       environmentId: null,
@@ -245,6 +251,12 @@ describe("home project scopes", () => {
       ProjectId.make("project-remote-fresh"),
     );
     expect(scopes[0]?.projectRefs).toHaveLength(3);
+    expect(
+      resolveHomeProjectFilterSelection(scopes, projects, {
+        projectGroupingMode: "repository",
+        selectedProjectKeys: [originalScope!.key],
+      }).selectedProjectScopes,
+    ).toEqual(scopes);
   });
 
   it("does not merge unrelated repositories that share a title", () => {

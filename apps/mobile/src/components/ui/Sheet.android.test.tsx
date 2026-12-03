@@ -43,11 +43,12 @@ it("requests dismissal before closing for the header and native gestures", () =>
   try {
     act(() =>
       mounted.render(
-        <Sheet title="Test" onClose={onClose} onRequestClose={request}>
+        <Sheet halfHeight title="Test" onClose={onClose} onRequestClose={request}>
           content
         </Sheet>,
       ),
     );
+    expect(sheet.props.detents).toEqual([0.5]);
     expect(sheet.props.preventNativeDismiss).toBe(true);
     act(() => container.querySelector("button")!.click());
     expect(request).toHaveBeenCalledTimes(1);

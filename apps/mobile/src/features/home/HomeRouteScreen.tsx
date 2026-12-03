@@ -34,7 +34,7 @@ import {
 } from "./home-route-visibility";
 import {
   buildHomeProjectScopes,
-  resolveHomeProjectFilterScopes,
+  resolveHomeProjectFilterSelection,
   sortHomeProjectScopes,
 } from "./homeThreadList";
 import { usePendingTaskListActions } from "./usePendingTaskListActions";
@@ -175,9 +175,9 @@ export function HomeRouteScreen() {
     [capitalizeProjectNames, gt, projectScopes, threads],
   );
   const { selectedProjectKeys, projectGroupingMode } = listOptions;
-  const selectedProjectScopes = useMemo(
+  const { selectedProjectScopes, hiddenProjectKeys } = useMemo(
     () =>
-      resolveHomeProjectFilterScopes(projectScopes, projects, {
+      resolveHomeProjectFilterSelection(projectScopes, projects, {
         selectedProjectKeys,
         projectGroupingMode,
       }),
@@ -264,6 +264,7 @@ export function HomeRouteScreen() {
             projects: projectFilterOptions,
             selectedEnvironmentId,
             selectedProjectKeys: selectedProjectScopes.map((scope) => scope.key),
+            hiddenProjectKeys,
             onEnvironmentChange: setSelectedEnvironmentId,
             onProjectsChange: setSelectedProjectKeys,
           }}

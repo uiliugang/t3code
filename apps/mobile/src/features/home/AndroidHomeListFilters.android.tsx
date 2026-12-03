@@ -1,19 +1,28 @@
-import { useState } from "react";
-import { Keyboard, Pressable, ScrollView, View } from "react-native";
+import { LegendList } from "@legendapp/list/react-native";
+import { useRef, useState, type ReactNode } from "react";
+import {
+  Keyboard,
+  Pressable,
+  useWindowDimensions,
+  View,
+  type TextInputInstance,
+} from "react-native";
 import { useGT } from "gt-react-native";
 import ReiconCheck from "reicon-react-native/icons/Check";
 import ReiconChevronDown from "reicon-react-native/icons/ChevronDown";
 
-import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu.android";
 import { AndroidHeaderMenuButton } from "../../components/ui/AndroidScreenHeader.android";
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { NavigationRow } from "../../components/ui/NavigationRow";
+import { SearchField } from "../../components/ui/SearchField";
 import { Sheet } from "../../components/ui/Sheet";
+import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { WorkspaceAppBarScope } from "../../components/ui/WorkspaceAppBar.android";
 import { cn } from "../../lib/cn";
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import type { HomeListSelection } from "./home-list-filter-menu";
 
 export function AndroidHomeListFilters(
@@ -22,7 +31,7 @@ export function AndroidHomeListFilters(
   },
 ) {
   const gt = useGT();
-  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  const [picker, setPicker] = useState<"environments" | "projects" | null>(null);
   const environment = props.environments.find(
     (item) => item.environmentId === props.selectedEnvironmentId,
   );
@@ -35,154 +44,243 @@ export function AndroidHomeListFilters(
       : (props.projects.find((project) => project.key === props.selectedProjectKeys[0])?.label ??
         gt("All projects"));
 
+  const openPicker = (next: "environments" | "projects") => {
+    Keyboard.dismiss();
+    setPicker(next);
+  };
+  const closePicker = () => setPicker(null);
+
   return (
     <>
       <View className="flex-row items-stretch gap-2 bg-header px-3 pb-2">
-        <AndroidAnchoredMenu
-          className="min-w-0 flex-1 justify-center"
+        <FilterButton
+          label={environmentLabel}
           accessibilityLabel={gt("Filter threads by environment: {environment}", {
             environment: environmentLabel,
           })}
-          accessibilityState={{ selected: environment !== undefined }}
-          actions={[
-            { id: "all", title: allEnvironments, state: environment ? "off" : "on" },
-            ...props.environments.map((item) => ({
-              id: `environment:${item.environmentId}`,
-              title: item.label,
-              state: item === environment ? ("on" as const) : ("off" as const),
-            })),
-          ]}
-          onPressAction={({ nativeEvent: { event } }) => {
-            if (event === "all") props.onEnvironmentChange(null);
-            else {
-              const item = props.environments.find(
-                (candidate) => `environment:${candidate.environmentId}` === event,
-              );
-              if (item) props.onEnvironmentChange(item.environmentId);
-            }
-          }}
-        >
-          <FilterLabel label={environmentLabel} active={environment !== undefined} />
-        </AndroidAnchoredMenu>
-        <Pressable
-          className="min-w-0 flex-1 justify-center active:opacity-70"
-          accessibilityRole="button"
+          active={environment !== undefined}
+          expanded={picker === "environments"}
+          onPress={() => openPicker("environments")}
+        />
+        <FilterButton
+          label={projectLabel}
           accessibilityLabel={gt("Filter threads by project: {projects}", {
             projects: projectLabel,
           })}
-          accessibilityState={{ selected: projectCount > 0, expanded: projectPickerOpen }}
-          onPress={() => {
-            Keyboard.dismiss();
-            setProjectPickerOpen(true);
-          }}
-        >
-          <FilterLabel label={projectLabel} active={projectCount > 0} />
-        </Pressable>
+          active={projectCount > 0}
+          expanded={picker === "projects"}
+          onPress={() => openPicker("projects")}
+        />
         <View className="justify-center">
           <AndroidHeaderMenuButton
             menu={{ title: gt("More actions"), icon: "ellipsis", items: props.moreActions }}
           />
         </View>
       </View>
-      {projectPickerOpen ? (
+      {picker === "environments" ? (
+        <FilterPickerSheet
+          title={gt("Filter environments")}
+          searchLabel={gt("Search environments")}
+          emptyLabel={gt("No matching environments")}
+          options={[
+            { key: null, label: allEnvironments },
+            ...props.environments.map((item) => ({ key: item.environmentId, label: item.label })),
+          ]}
+          selectedKeys={new Set([props.selectedEnvironmentId])}
+          onSelect={(key) => {
+            Keyboard.dismiss();
+            props.onEnvironmentChange(key);
+            closePicker();
+          }}
+          onClose={closePicker}
+        />
+      ) : null}
+      {picker === "projects" ? (
         <ProjectPicker
           key={props.selectedEnvironmentId}
           projects={props.projects}
           selectedProjectKeys={props.selectedProjectKeys}
+          hiddenProjectKeys={
+            props.selectedEnvironmentId === null ? undefined : props.hiddenProjectKeys
+          }
           onProjectsChange={props.onProjectsChange}
-          onClose={() => setProjectPickerOpen(false)}
+          onClose={closePicker}
         />
       ) : null}
     </>
   );
 }
 
-function FilterLabel({ label, active }: { readonly label: string; readonly active: boolean }) {
+function FilterButton(props: {
+  readonly label: string;
+  readonly accessibilityLabel: string;
+  readonly active: boolean;
+  readonly expanded: boolean;
+  readonly onPress: () => void;
+}) {
   const { colors } = useControlTheme();
   return (
-    <View
+    <Pressable
       className={cn(
-        "min-h-[48px] flex-row items-center gap-1 rounded-xl px-2 py-2",
-        active ? "bg-subtle-strong" : "bg-subtle",
+        "min-h-[48px] min-w-0 flex-1 flex-row items-center gap-1 rounded-xl px-2 py-2 active:opacity-70",
+        props.active ? "bg-subtle-strong" : "bg-subtle",
       )}
+      accessibilityRole="button"
+      accessibilityLabel={props.accessibilityLabel}
+      accessibilityState={{ selected: props.active, expanded: props.expanded }}
+      onPress={props.onPress}
     >
       <AppText
         className="min-w-0 flex-1 text-sm font-t3-medium text-header-foreground"
         numberOfLines={2}
       >
-        {label}
+        {props.label}
       </AppText>
       <View className="size-[24px] shrink-0 items-center justify-center">
         <ReiconChevronDown size={18} color={colors["--color-icon-muted"]} />
       </View>
-    </View>
+    </Pressable>
   );
 }
 
 function ProjectPicker(
   props: Pick<HomeListSelection, "projects" | "selectedProjectKeys" | "onProjectsChange"> & {
+    readonly hiddenProjectKeys: ReadonlyArray<string> | undefined;
     readonly onClose: () => void;
   },
 ) {
   const gt = useGT();
-  const { colors } = useControlTheme();
   const [draft, setDraft] = useState<ReadonlyArray<string> | null>(null);
   const selected = new Set(draft ?? props.selectedProjectKeys);
   const apply = () => {
     if (draft !== null) {
-      props.onProjectsChange(
-        props.projects.filter((project) => selected.has(project.key)).map((project) => project.key),
-      );
+      const keys = props.projects
+        .filter((project) => selected.has(project.key))
+        .map((project) => project.key);
+      props.onProjectsChange([...keys, ...(props.hiddenProjectKeys ?? [])]);
     }
+    Keyboard.dismiss();
     props.onClose();
   };
 
   return (
+    <FilterPickerSheet
+      title={gt("Filter projects")}
+      searchLabel={gt("Search projects")}
+      emptyLabel={props.projects.length === 0 ? gt("No projects yet") : gt("No matching projects")}
+      options={props.projects}
+      selectedKeys={selected}
+      onSelect={(key) => {
+        setDraft((current) => {
+          const keys = current ?? props.selectedProjectKeys;
+          return keys.includes(key) ? keys.filter((item) => item !== key) : [...keys, key];
+        });
+      }}
+      onClose={props.onClose}
+      footer={
+        <View className="flex-row items-stretch gap-2 px-4 py-3">
+          <View className="min-w-0 flex-1">
+            <Button
+              label={gt("Clear selection")}
+              tone="text"
+              fullWidth
+              stretch
+              onPress={() => setDraft([])}
+            />
+          </View>
+          <View className="min-w-0 flex-1">
+            <Button label={gt("Done")} tone="primary" fullWidth stretch onPress={apply} />
+          </View>
+        </View>
+      }
+    />
+  );
+}
+
+function FilterPickerSheet<Key extends string | null>(props: {
+  readonly title: string;
+  readonly searchLabel: string;
+  readonly emptyLabel: string;
+  readonly options: ReadonlyArray<{ readonly key: Key; readonly label: string }>;
+  readonly selectedKeys: ReadonlySet<Key>;
+  readonly onSelect: (key: Key) => void;
+  readonly onClose: () => void;
+  readonly footer?: ReactNode;
+}) {
+  const gt = useGT();
+  const { colors } = useControlTheme();
+  const { scale } = useAndroidControlSizing();
+  const { height, fontScale } = useWindowDimensions();
+  const inputRef = useRef<TextInputInstance>(null);
+  const [query, setQuery] = useState("");
+  const searchable = props.options.length > 6;
+  const halfHeight = !searchable && height >= 360 * Math.max(1, scale * fontScale);
+  const needle = query.trim().toLocaleLowerCase();
+  const options =
+    searchable && needle
+      ? props.options.filter((item) => item.label.toLocaleLowerCase().includes(needle))
+      : props.options;
+  const multiple = props.footer !== undefined;
+
+  return (
     <WorkspaceAppBarScope enabled={false}>
-      <Sheet expanded title={gt("Filter projects")} onClose={props.onClose}>
-        <ScrollView
+      <Sheet
+        halfHeight={halfHeight}
+        expanded={!halfHeight}
+        title={props.title}
+        onClose={props.onClose}
+      >
+        {searchable ? (
+          <View className="flex-row px-3 pt-3">
+            <SearchField
+              inputRef={inputRef}
+              autoFocus={false}
+              accessibilityLabel={props.searchLabel}
+              clearAccessibilityLabel={gt("Clear search")}
+              placeholder={props.searchLabel}
+              value={query}
+              onChangeText={setQuery}
+            />
+          </View>
+        ) : null}
+        <LegendList
+          renderScrollComponent={NativeScrollView}
           className="flex-1"
-          contentContainerClassName="gap-1 px-3 py-2"
+          contentContainerStyle={{ paddingHorizontal: 12, paddingVertical: 8, gap: 4 }}
+          data={options}
+          extraData={props.selectedKeys}
+          estimatedItemSize={56}
+          keyExtractor={(item) => (item.key === null ? "all" : `option:${item.key}`)}
+          keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
-        >
-          {props.projects.map((project) => {
-            const checked = selected.has(project.key);
+          ListEmptyComponent={
+            <AppText className="px-4 py-4 text-foreground-muted">{props.emptyLabel}</AppText>
+          }
+          renderItem={({ item }) => {
+            const checked = props.selectedKeys.has(item.key);
             return (
               <NavigationRow
-                key={project.key}
                 className={cn("rounded-xl", checked ? "bg-subtle" : "bg-transparent")}
-                title={project.label}
-                accessibilityRole="checkbox"
+                title={item.label}
+                accessibilityRole={multiple ? "checkbox" : "radio"}
                 accessibilityState={{ checked }}
                 trailing={
                   <View
                     className={cn(
-                      "size-[24px] items-center justify-center rounded-md border",
-                      checked ? "border-focus" : "border-foreground-muted",
+                      "size-6 shrink-0 items-center justify-center rounded-md",
+                      multiple && "border",
+                      multiple && (checked ? "border-focus" : "border-foreground-muted"),
                     )}
                   >
                     {checked ? <ReiconCheck size={18} color={colors["--color-focus"]} /> : null}
                   </View>
                 }
-                onPress={() => {
-                  setDraft((current) => {
-                    const keys = current ?? props.selectedProjectKeys;
-                    return keys.includes(project.key)
-                      ? keys.filter((key) => key !== project.key)
-                      : [...keys, project.key];
-                  });
-                }}
+                onPress={() => props.onSelect(item.key)}
               />
             );
-          })}
-          {props.projects.length === 0 ? (
-            <AppText className="px-4 py-4 text-foreground-muted">{gt("No projects yet")}</AppText>
-          ) : null}
-        </ScrollView>
-        <View className="flex-row flex-wrap items-center justify-between gap-2 px-4 py-3">
-          <Button label={gt("Reset all")} tone="text" onPress={() => setDraft([])} />
-          <Button label={gt("Done")} tone="primary" onPress={apply} />
-        </View>
+          }}
+        />
+        {props.footer}
       </Sheet>
     </WorkspaceAppBarScope>
   );

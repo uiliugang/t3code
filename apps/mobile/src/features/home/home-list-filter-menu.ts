@@ -34,6 +34,7 @@ export interface HomeListSelection {
   readonly projects: ReadonlyArray<HomeListFilterMenuProject>;
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly selectedProjectKeys: ReadonlyArray<string>;
+  readonly hiddenProjectKeys?: ReadonlyArray<string>;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
   readonly onProjectsChange: (projectKeys: ReadonlyArray<string>) => void;
 }

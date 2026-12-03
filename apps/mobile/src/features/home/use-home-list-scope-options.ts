@@ -13,7 +13,7 @@ import { useAtomValueWhileVisible, useHomeRouteVisible } from "./home-route-visi
 import { homeListFilterEnvironments, type HomeListSelection } from "./home-list-filter-menu";
 import {
   buildHomeProjectScopes,
-  resolveHomeProjectFilterScopes,
+  resolveHomeProjectFilterSelection,
   sortHomeProjectScopes,
 } from "./homeThreadList";
 
@@ -71,9 +71,11 @@ export function useHomeListScopeOptions(): HomeListSelection {
     environments,
     projects: projectFilterOptions,
     selectedEnvironmentId: options.selectedEnvironmentId,
-    selectedProjectKeys: resolveHomeProjectFilterScopes(projectScopes, projects, options).map(
-      (scope) => scope.key,
-    ),
+    selectedProjectKeys: resolveHomeProjectFilterSelection(
+      projectScopes,
+      projects,
+      options,
+    ).selectedProjectScopes.map((scope) => scope.key),
     onEnvironmentChange: setSelectedEnvironmentId,
     onProjectsChange: setSelectedProjectKeys,
   };

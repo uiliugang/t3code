@@ -93,24 +93,30 @@ export function resolveHomeProjectFilterScope(
   },
 ): HomeProjectScope | null {
   return (
-    resolveHomeProjectFilterScopes(scopes, projects, {
+    resolveHomeProjectFilterSelection(scopes, projects, {
       selectedProjectKeys: options.selectedProjectKey === null ? [] : [options.selectedProjectKey],
       projectGroupingMode: options.projectGroupingMode,
-    })[0] ?? null
+    }).selectedProjectScopes[0] ?? null
   );
 }
 
-export function resolveHomeProjectFilterScopes(
+export function resolveHomeProjectFilterSelection(
   scopes: ReadonlyArray<HomeProjectScope>,
   projects: ReadonlyArray<EnvironmentProject>,
   options: {
     readonly selectedProjectKeys: ReadonlyArray<string>;
     readonly projectGroupingMode: SidebarProjectGroupingMode;
   },
-): ReadonlyArray<HomeProjectScope> {
-  if (options.selectedProjectKeys.length === 0) return [];
+): {
+  readonly selectedProjectScopes: ReadonlyArray<HomeProjectScope>;
+  readonly hiddenProjectKeys: ReadonlyArray<string>;
+} {
+  if (options.selectedProjectKeys.length === 0) {
+    return { selectedProjectScopes: [], hiddenProjectKeys: [] };
+  }
   const byKey = new Map(pickableProjectGroups(scopes).map((scope) => [scope.key, scope]));
   const resolved = new Set<HomeProjectScope>();
+  const hiddenProjectKeys: string[] = [];
   // A legacy per-environment scratch key resolves here; the stored value is only
   // rewritten when the user picks a filter.
   for (const key of options.selectedProjectKeys) {
@@ -123,8 +129,9 @@ export function resolveHomeProjectFilterScopes(
         }) ?? key,
       );
     if (migrated) resolved.add(migrated);
+    else hiddenProjectKeys.push(key);
   }
-  return Array.from(resolved);
+  return { selectedProjectScopes: Array.from(resolved), hiddenProjectKeys };
 }
 
 export function homeProjectSearchScope(

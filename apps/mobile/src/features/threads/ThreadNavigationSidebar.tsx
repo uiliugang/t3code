@@ -57,7 +57,7 @@ import { homeListFilterEnvironments } from "../home/home-list-filter-menu";
 import {
   buildHomeProjectScopes,
   homeProjectSearchScope,
-  resolveHomeProjectFilterScopes,
+  resolveHomeProjectFilterSelection,
   sortHomeProjectScopes,
 } from "../home/homeThreadList";
 import { SwipeableScrollGateProvider, useSwipeableScrollGate } from "../home/thread-swipe-actions";
@@ -232,9 +232,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     [projectScopes],
   );
   const { selectedProjectKeys, projectGroupingMode } = options;
-  const selectedProjectScopes = useMemo(
+  const { selectedProjectScopes, hiddenProjectKeys } = useMemo(
     () =>
-      resolveHomeProjectFilterScopes(projectScopes, projects, {
+      resolveHomeProjectFilterSelection(projectScopes, projects, {
         selectedProjectKeys,
         projectGroupingMode,
       }),
@@ -601,6 +601,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         projects: projectFilterOptions,
         selectedEnvironmentId: options.selectedEnvironmentId,
         selectedProjectKeys: selectedProjectScopes.map((scope) => scope.key),
+        hiddenProjectKeys,
         onEnvironmentChange: setSelectedEnvironmentId,
         onProjectsChange: setSelectedProjectKeys,
       }}
