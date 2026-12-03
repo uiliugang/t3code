@@ -171,6 +171,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   daxiangMcmApprovalDelay: Schema.optionalKey(Schema.Boolean),
   daxiangDumboWebEnhancement: Schema.optionalKey(Schema.Boolean),
   usageLimitBrowserLogin: Schema.optionalKey(Schema.Boolean),
+  /** Honors `manual` quota sign-in, which stays open until the client finishes it. */
+  usageLimitManualLogin: Schema.optionalKey(Schema.Boolean),
   daxiangApprovalBrowserLogin: Schema.optionalKey(Schema.Boolean),
   /** Absent on older servers and on Windows hosts, which cannot stop a discovered server. */
   localServerStop: Schema.optionalKey(Schema.Boolean),

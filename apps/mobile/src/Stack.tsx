@@ -163,6 +163,11 @@ import {
 import { SettingsProjectGroupingRouteScreen } from "./features/settings/SettingsProjectGroupingRouteScreen";
 import { SettingsProjectOverviewRouteScreen } from "./features/settings/SettingsProjectOverviewRouteScreen";
 import { UsageLimitAccountScreen } from "./features/usage/UsageLimitsPooled";
+import {
+  UsageSourceAccountScreen,
+  UsageSourceEditScreen,
+  UsageSourcesScreen,
+} from "./features/usage/UsageSourceScreens";
 import { UsageRouteScreen } from "./features/usage/UsageRouteScreen";
 import { WorkflowRunRouteScreen } from "./features/workflows/WorkflowRunRouteScreen";
 import { WorkflowStepSheet } from "./features/workflows/WorkflowStepSheet";
@@ -238,6 +243,9 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsClientStorage: msg("Client Storage"),
   SettingsDiagnostics: msg("Diagnostics"),
   SettingsUsageAccount: msg("Account"),
+  SettingsUsageSources: msg("Usage sources"),
+  SettingsUsageSourceAccount: msg("Usage account"),
+  SettingsUsageSourceEdit: msg("Usage source"),
   SettingsOpenSourceLicenses: msg("Open source licenses"),
   SettingsOpenSourceLicense: msg("License notice"),
   SettingsUsage: msg("Usage"),
@@ -510,6 +518,18 @@ const SETTINGS_SCREENS = {
   // A linking path would round-trip them as URL query strings and preserve stale values.
   SettingsUsageAccount: createNativeStackScreen({
     screen: UsageLimitAccountScreen,
+    options: settingsPage(),
+  }),
+  SettingsUsageSources: createNativeStackScreen({
+    screen: UsageSourcesScreen,
+    options: settingsPage(),
+  }),
+  SettingsUsageSourceAccount: createNativeStackScreen({
+    screen: UsageSourceAccountScreen,
+    options: settingsPage(),
+  }),
+  SettingsUsageSourceEdit: createNativeStackScreen({
+    screen: UsageSourceEditScreen,
     options: settingsPage(),
   }),
   SettingsOpenSourceLicenses: createNativeStackScreen({

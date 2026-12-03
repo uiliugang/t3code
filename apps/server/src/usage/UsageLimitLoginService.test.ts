@@ -33,6 +33,7 @@ const start = {
 const setup = Effect.gen(function* () {
   const closed = yield* Deferred.make<void>();
   const refreshed = yield* Deferred.make<void>();
+  const refreshes = yield* Ref.make(0);
   const recovered = yield* Ref.make(false);
   const source = Effect.gen(function* () {
     const ok = yield* Ref.get(recovered);
@@ -67,6 +68,7 @@ const setup = Effect.gen(function* () {
         refreshSource: (id) =>
           Effect.gen(function* () {
             expect(id).toBe(sourceId);
+            yield* Ref.update(refreshes, (count) => count + 1);
             yield* Deferred.succeed(refreshed, undefined);
           }),
       }),
@@ -82,7 +84,7 @@ const setup = Effect.gen(function* () {
       }),
     ]),
   );
-  return { login, closed, refreshed, recovered };
+  return { login, closed, refreshed, refreshes, recovered };
 });
 
 it.effect("refreshes the selected source until its account recovers, then closes the browser", () =>
@@ -96,6 +98,33 @@ it.effect("refreshes the selected source until its account recovers, then closes
     expect(yield* Deferred.isDone(h.closed)).toBe(false);
     yield* Ref.set(h.recovered, true);
     yield* TestClock.adjust("5 seconds");
+    yield* Deferred.await(h.closed);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps a manual sign-in open for a healthy account until its owner finishes it", () =>
+  Effect.gen(function* () {
+    const h = yield* setup;
+    yield* Ref.set(h.recovered, true);
+    expect(yield* h.login.mutate({ ...start, manual: true }, "owner")).toEqual({
+      threadId: "private-browser:quota",
+      tabId: "login",
+    });
+    // A healthy account would satisfy the automatic check at once; a deliberate re-login must not.
+    yield* TestClock.adjust("5 seconds");
+    expect(yield* Ref.get(h.refreshes)).toBe(0);
+    expect(yield* Deferred.isDone(h.closed)).toBe(false);
+
+    expect(
+      yield* h.login.mutate({ action: "finish", threadId: "private-browser:quota" }, "other"),
+    ).toBeNull();
+    expect(yield* Ref.get(h.refreshes)).toBe(0);
+    expect(yield* Deferred.isDone(h.closed)).toBe(false);
+
+    expect(
+      yield* h.login.mutate({ action: "finish", threadId: "private-browser:quota" }, "owner"),
+    ).toBeNull();
+    expect(yield* Ref.get(h.refreshes)).toBe(1);
     yield* Deferred.await(h.closed);
   }).pipe(Effect.scoped),
 );

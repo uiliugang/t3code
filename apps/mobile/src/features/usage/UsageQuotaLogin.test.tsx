@@ -18,8 +18,12 @@ vi.mock("@effect/atom-react", () => ({
 }));
 vi.mock("react-native", () => ({
   Modal: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Pressable: ({ children, onPress }: { children?: ReactNode; onPress?: () => void }) => (
+    <div onClick={onPress}>{children}</div>
+  ),
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
@@ -115,14 +119,23 @@ function loginView(
     environmentId?: EnvironmentId;
     accountId?: string;
     loginUrls?: readonly string[];
+    account?: Partial<HttpQuotaAccount>;
+    manual?: boolean;
+    onFinished?: () => void;
   } = {},
 ) {
   return (
     <UsageQuotaLogin
       environmentId={overrides.environmentId ?? environment}
       source={{ ...source, loginUrls: overrides.loginUrls ?? source.loginUrls }}
-      account={{ ...account, id: overrides.accountId ?? account.id }}
+      account={{
+        ...account,
+        id: overrides.accountId ?? account.id,
+        ...overrides.account,
+      }}
       notice={null}
+      manual={overrides.manual}
+      onFinished={overrides.onFinished}
     />
   );
 }
@@ -206,6 +219,64 @@ it("cancels a sign-in that succeeds after the view switched accounts", async () 
     environmentId: environment,
     input: { action: "cancel", threadId: "thread-2" },
   });
+});
+
+it("offers no sign-in for a healthy account unless the caller asks for a deliberate one", async () => {
+  setup();
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const view = await render(
+    loginView({
+      account: { status: "ok" },
+      onFinished: () => undefined,
+    }),
+  );
+  expect(view.container.querySelectorAll("button")).toHaveLength(0);
+  await view.unmount();
+});
+
+it("keeps a deliberate sign-in open for a healthy account and closes it on Done", async () => {
+  setup();
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const finished = vi.fn();
+  mutate.mockImplementation(({ input }: { input: { action: string } }) =>
+    Promise.resolve(
+      input.action === "start" ? success("thread-manual") : AsyncResult.success(null),
+    ),
+  );
+  const view = await render(
+    loginView({ account: { status: "ok" }, manual: true, onFinished: finished }),
+  );
+
+  await startSignIn(view.container);
+  expect(mutate).toHaveBeenLastCalledWith({
+    environmentId: environment,
+    input: {
+      action: "start",
+      sourceId: source.id,
+      accountId: account.id,
+      url: "https://login.test/",
+      manual: true,
+    },
+  });
+  // A healthy account already reports usage; the window must still wait for the user.
+  expect(view.container.textContent).toContain("Quota sign-in");
+  await act(async () => {});
+  expect(view.container.textContent).toContain("Quota sign-in");
+
+  const done = [...view.container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Done",
+  );
+  expect(done).toBeDefined();
+  await act(async () => done!.click());
+  await act(async () => {});
+
+  expect(mutate).toHaveBeenLastCalledWith({
+    environmentId: environment,
+    input: { action: "finish", threadId: "thread-manual" },
+  });
+  expect(finished).toHaveBeenCalledTimes(1);
+  expect(view.container.textContent).not.toContain("Quota sign-in");
+  await view.unmount();
 });
 
 it("adopts a sign-in that succeeds while its account view is current, and cancels it on close", async () => {

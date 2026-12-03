@@ -5161,6 +5161,9 @@
   "b6d8055f0ebe5dbc": "Client Storage",
   "eca8f0f5e82dca02": "Diagnostics",
   "fc4d22d805be5987": "Account",
+  "6979c1e59fade2f9": "Usage sources",
+  "528b9657bdc52e6d": "Usage account",
+  "b7ed9428405781b8": "Usage source",
   "52057c74d550af7f": "Open source licenses",
   "91f39260b17d267c": "License notice",
   "883cb1fd1467ce6f": "Usage",
@@ -9878,6 +9881,21 @@
   "33ceaf55cd028504": "A new version has been downloaded and installs automatically the next time you leave the app. Install it now instead?",
   "e821adbeb7085e2f": "Later",
   "f6b7dae49b652100": "Install Now",
+  "15e5138588b1ae1d": [
+    {
+      "t": "Text",
+      "i": 1,
+      "c": [
+        {
+          "i": 2,
+          "v": "v"
+        },
+        "%"
+      ]
+    },
+    " ",
+    "left"
+  ],
   "b00acc791a8e0a29": "Ahead of pace",
   "552e139c0166cffe": "On pace",
   "e9a32d3bc6c4b17d": "Under pace",
@@ -9944,21 +9962,6 @@
   "d2da9b34a4ad54f6": "Connect an environment to see limits.",
   "fb2fe827fc0ce688": "Signed in",
   "689e6589f69aad05": "Source",
-  "15e5138588b1ae1d": [
-    {
-      "t": "Text",
-      "i": 1,
-      "c": [
-        {
-          "i": 2,
-          "v": "v"
-        },
-        "%"
-      ]
-    },
-    " ",
-    "left"
-  ],
   "3ef5c308620f2dd2": [
     {
       "i": 1,
@@ -10091,6 +10094,7 @@
     }
   ],
   "d1c32e217a2344a5": "Scanning provider transcripts…",
+  "49e74882e07f017e": "Enter a valid HTTP(S) URL and the fields this source type requires.",
   "048e5d07e2ae001e": "Your transcription choice changed.",
   "3c3a60f7ed588826": "This recording couldn’t be read. Try recording again.",
   "136e886dfbe5951a": "The voice recorder isn’t ready. Try again.",

@@ -297,6 +297,7 @@ export const make = Effect.gen(function* () {
       daxiangMcmApprovalDelay: true,
       daxiangDumboWebEnhancement: true,
       usageLimitBrowserLogin: true,
+      usageLimitManualLogin: true,
       daxiangApprovalBrowserLogin: true,
       sourceControlToolMaintenance: true,
       meituanTools: true,

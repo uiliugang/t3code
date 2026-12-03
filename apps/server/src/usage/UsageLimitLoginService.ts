@@ -2,6 +2,7 @@ import {
   UsageLimitSourceError,
   type UsageLimitLoginInput,
   type UsageLimitLoginResult,
+  type UsageLimitSourceId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -36,7 +37,14 @@ export const make = Effect.gen(function* () {
   const lock = yield* Semaphore.make(1);
   const sessions = new Map<
     string,
-    { sessionId: string; threadId: string; tabId: string; done: Deferred.Deferred<void> }
+    {
+      readonly sessionId: string;
+      readonly threadId: string;
+      readonly tabId: string;
+      readonly sourceId: UsageLimitSourceId;
+      readonly profile: string;
+      readonly done: Deferred.Deferred<void>;
+    }
   >();
   const mutate = Effect.fn("UsageLimitLoginService.mutate")(
     function* (input: UsageLimitLoginInput, sessionId: string) {
@@ -45,6 +53,23 @@ export const make = Effect.gen(function* () {
           (entry) => entry.threadId === input.threadId && entry.sessionId === sessionId,
         );
         if (session) yield* Deferred.succeed(session.done, undefined);
+        return null;
+      }
+      if (input.action === "finish") {
+        const session = [...sessions.values()].find(
+          (entry) => entry.threadId === input.threadId && entry.sessionId === sessionId,
+        );
+        if (!session) return null;
+        // The refresh reads the cookies of the profile this session opened; a changed config
+        // would point it at another profile, so close without refreshing that unrelated source.
+        const current = (yield* settings.getSettings).usageLimitSources[session.sourceId];
+        if (
+          current?.enabled &&
+          usageLimitLoginProfile(session.sourceId, current) === session.profile
+        ) {
+          yield* sources.refreshSource(session.sourceId).pipe(Effect.ignoreCause({ log: true }));
+        }
+        yield* Deferred.succeed(session.done, undefined);
         return null;
       }
       const config = (yield* settings.getSettings).usageLimitSources[input.sourceId];
@@ -72,7 +97,14 @@ export const make = Effect.gen(function* () {
         Effect.onError(() => Scope.close(child, Exit.void)),
       );
       const done = yield* Deferred.make<void>();
-      sessions.set(input.sourceId, { ...tab, sessionId, done });
+      sessions.set(input.sourceId, {
+        ...tab,
+        sourceId: input.sourceId,
+        profile,
+        sessionId,
+        done,
+      });
+      // A healthy account satisfies this check at once, so a deliberate re-login must not poll.
       const check = Effect.gen(function* () {
         while (true) {
           const current = (yield* settings.getSettings).usageLimitSources[input.sourceId];
@@ -92,8 +124,11 @@ export const make = Effect.gen(function* () {
           yield* Effect.sleep("5 seconds");
         }
       });
-      yield* check.pipe(
-        Effect.raceFirst(Deferred.await(done)),
+      const settle =
+        input.manual === true
+          ? Deferred.await(done)
+          : check.pipe(Effect.raceFirst(Deferred.await(done)));
+      yield* settle.pipe(
         Effect.timeoutOption("10 minutes"),
         Effect.ensuring(
           Effect.gen(function* () {
