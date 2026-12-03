@@ -6,7 +6,6 @@ import { useResolveClassNames } from "uniwind";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
-import { useUiLanguage, useUiTranslation } from "../../lib/useUiTranslation";
 
 // The ring's real circumference; react-native-svg cannot be trusted to honor `pathLength`.
 const RADIUS = 5.75;
@@ -19,19 +18,16 @@ const TONE_CLASSES = {
     container: "bg-danger",
     ring: "text-danger-foreground",
     text: "text-danger-foreground",
-    mutedText: "text-danger-foreground opacity-80",
   },
   warning: {
     container: "bg-warning",
     ring: "text-warning-foreground",
     text: "text-warning-foreground",
-    mutedText: "text-warning-foreground opacity-80",
   },
   calm: {
     container: "bg-grouped-card",
     ring: "text-primary",
     text: "text-foreground",
-    mutedText: "text-foreground-muted",
   },
 } as const;
 
@@ -71,8 +67,6 @@ export function ProviderHeaderUsageBadge(props: {
   /** Set inside a pressable header that already announces the usage itself. */
   readonly accessibilityHidden?: boolean;
 }) {
-  const t = useUiTranslation();
-  const language = useUiLanguage();
   const remaining = clampedProviderUsageRemaining(props.usage);
   const tone = TONE_CLASSES[toneOf(remaining)];
   const arcColor = colorOf(useResolveClassNames(tone.ring), "color");
@@ -80,9 +74,6 @@ export function ProviderHeaderUsageBadge(props: {
 
   if (props.usage.remaining === null) return null;
 
-  const quotaLabel = props.usage.quotaWindow
-    ? usageWindowLabel(props.usage.quotaWindow, language)
-    : null;
   const hidden = props.accessibilityHidden === true;
 
   return (
@@ -120,22 +111,8 @@ export function ProviderHeaderUsageBadge(props: {
           />
         ) : null}
       </Svg>
-      {quotaLabel === null ? null : (
-        <>
-          <Text numberOfLines={1} className={cn("max-w-20 shrink text-2xs", tone.mutedText)}>
-            {quotaLabel}
-          </Text>
-          <Text
-            accessibilityElementsHidden
-            importantForAccessibility="no"
-            className={cn("text-2xs", tone.mutedText)}
-          >
-            ·
-          </Text>
-        </>
-      )}
       <Text className={cn("shrink-0 text-2xs font-t3-medium tabular-nums", tone.text)}>
-        {t("{percent}% left", { percent: remaining })}
+        {remaining}%
       </Text>
     </View>
   );

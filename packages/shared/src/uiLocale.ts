@@ -2901,6 +2901,30 @@ const zhCN: Readonly<Record<string, string>> = {
     "留空时，添加项目的目录浏览器默认从“~/”打开。",
   "Add project base directory": "添加项目的起始目录",
   "Usage limits": "用量限制",
+  "Usage sources": "用量来源",
+  "Usage source": "用量来源",
+  "Usage account": "用量账户",
+  "Add or edit HTTP usage sources": "添加或编辑 HTTP 用量来源",
+  "Add a usage source": "添加用量来源",
+  "Add usage source": "添加用量来源",
+  "Edit usage source": "编辑用量来源",
+  "No usage sources yet": "暂无用量来源",
+  "No usage has been reported yet.": "尚未报告用量。",
+  "Connect an environment to add usage sources.": "连接环境后可添加用量来源。",
+  "Manage usage source": "管理用量来源",
+  "Remaining usage": "剩余用量",
+  "This usage source was removed or is no longer reported on this environment.":
+    "此用量来源已被移除，或此环境不再报告它。",
+  "This usage source is no longer available on the environment.": "此环境上已无此用量来源。",
+  "This account is not reporting usage right now. Open the source to check it.":
+    "此账户当前未报告用量，请打开来源检查。",
+  "Show account details": "显示账户详情",
+  "Defaults to the source's host name": "默认为来源的主机名",
+  "Stored credential": "已保存的凭据",
+  "Sign in again to {host}": "重新登录 {host}",
+  "Complete sign-in in this window, then tap Done. Limits refresh when you finish.":
+    "在此窗口中完成登录，然后点击“完成”。完成后会刷新额度。",
+  "Could not finish sign-in. Try again.": "无法完成登录，请重试。",
   "Resume usage-limit stops at the reported reset time. Each thread can cancel its scheduled continuation.":
     "在额度重置时继续因用量限制而停止的会话；各会话可取消计划中的继续操作。",
   "Snooze usage-limit stops until reset. Pair with resume to continue on wake.":

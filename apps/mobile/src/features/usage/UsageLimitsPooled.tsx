@@ -487,6 +487,7 @@ export function UsageLimitsSection({
 }) {
   const t = useUiTranslation();
   const language = useUiLanguage();
+  const navigation = useNavigation();
   const presentations = useAtomValueWhileVisible(
     environmentPresentations.presentationsWithProvidersAtom,
     use(NativeWorkspaceTabActivityContext)?.active ?? true,
@@ -520,25 +521,74 @@ export function UsageLimitsSection({
           {source.quotaAccounts?.map((account) => {
             const notice = httpQuotaAccountNotice(account, m);
             return (
-              <View key={account.id} className="gap-1">
-                <Text className="text-sm font-t3-medium text-foreground">{account.label}</Text>
-                {notice ? <Text className="text-sm text-foreground-muted">{notice}</Text> : null}
+              <View key={account.id} className="gap-2">
+                <View className="gap-1">
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={account.label}
+                    accessibilityHint={t("Show account details")}
+                    onPress={() =>
+                      navigation.navigate("SettingsUsageSourceAccount", {
+                        environmentId: source.environmentId,
+                        sourceId: source.id,
+                        accountId: account.id,
+                      })
+                    }
+                    className="min-h-[44px] flex-row items-center gap-2 active:opacity-60"
+                  >
+                    <Text className="min-w-0 flex-1 text-sm font-t3-medium text-foreground">
+                      {account.label}
+                    </Text>
+                    <SymbolView
+                      name="chevron.right"
+                      size={13}
+                      tintColorClassName="accent-chevron"
+                    />
+                  </Pressable>
+                  {notice ? <Text className="text-sm text-foreground-muted">{notice}</Text> : null}
+                </View>
                 <UsageQuotaLogin
                   environmentId={source.environmentId}
                   source={source}
                   account={account}
                 />
                 {account.windows.map((window) => {
+                  const remaining = remainingPercent(window);
                   const reset = resetLabels(window, now, m);
                   return (
-                    <View key={window.id} className="flex-row justify-between gap-3">
-                      <Text className="shrink text-sm text-foreground-muted">
-                        {usageWindowLabel(window, language)}
-                      </Text>
-                      <Text className="text-sm text-foreground-muted">
-                        {t("{remaining}% left", { remaining: remainingPercent(window) })}
-                        {reset ? ` · ${reset.compact}` : ""}
-                      </Text>
+                    <View key={window.id} className="gap-1.5">
+                      <View className="flex-row items-center justify-between gap-3">
+                        <View className="min-w-0 flex-1 gap-0.5">
+                          <Text className="text-sm font-t3-medium text-foreground">
+                            {usageWindowLabel(window, language)}
+                          </Text>
+                          {reset ? (
+                            <Text className="text-xs tabular-nums text-foreground-muted">
+                              {reset.full}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <Text
+                          numberOfLines={1}
+                          className="shrink-0 text-sm leading-(--text-3xl--line-height) text-foreground-muted"
+                        >
+                          <T>
+                            <Text className="text-3xl font-t3-bold tabular-nums text-foreground">
+                              <Var>{remaining}</Var>%
+                            </Text>{" "}
+                            left
+                          </T>
+                        </Text>
+                      </View>
+                      <View
+                        accessible={false}
+                        className="h-1.5 overflow-hidden rounded-full bg-subtle"
+                      >
+                        <View
+                          className="h-full rounded-full bg-foreground"
+                          style={{ width: `${remaining}%` }}
+                        />
+                      </View>
                     </View>
                   );
                 })}
@@ -599,6 +649,22 @@ export function UsageLimitsSection({
         </View>
       ))}
       <MobileLimitNoticesCard notices={notices} failedLabels={failedLabels} />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("Usage sources")}
+        accessibilityHint={t("Add or edit HTTP usage sources")}
+        onPress={() => navigation.navigate("SettingsUsageSources")}
+        className="min-h-[44px] flex-row items-center gap-2.5 rounded-xl border border-border-subtle px-4 py-3 active:opacity-60"
+      >
+        <SymbolView name="chart.bar" size={16} tintColorClassName="accent-icon" />
+        <View className="min-w-0 flex-1">
+          <Text className="text-sm font-t3-medium text-foreground">{t("Usage sources")}</Text>
+          <Text className="text-xs text-foreground-muted">
+            {t("Add or edit HTTP usage sources")}
+          </Text>
+        </View>
+        <SymbolView name="chevron.right" size={13} tintColorClassName="accent-chevron" />
+      </Pressable>
     </View>
   );
 }
