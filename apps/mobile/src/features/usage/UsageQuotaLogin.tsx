@@ -92,7 +92,9 @@ export function UsageQuotaLogin({
             <Button
               key={url}
               label={t("Sign in to {host}", { host: new URL(url).host })}
-              tone="secondary"
+              tone="text"
+              size="inline"
+              icon="arrow.up.right"
               disabled={!allowed || busy}
               loading={busy}
               onPress={() => void start(url)}
