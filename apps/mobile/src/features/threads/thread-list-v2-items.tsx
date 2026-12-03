@@ -199,6 +199,11 @@ const TABULAR_DURATION_STYLE = {
   fontVariant: ["tabular-nums"],
 } as const;
 
+const THREAD_ROW_ACTION_CLASS_NAME = cn(
+  "flex-row items-center gap-1",
+  Platform.OS === "android" ? "min-h-[48px] min-w-[48px] justify-center px-2" : "-m-2.5 p-2.5",
+);
+
 function ThreadListV2Duration(props: {
   readonly environmentId: EnvironmentId;
   readonly startedAt: string | null;
@@ -254,7 +259,7 @@ export function ThreadRowStatus(props: {
   if (value.kind === "woke") {
     return (
       <Pressable
-        className="-m-2.5 flex-row items-center gap-1 p-2.5"
+        className={THREAD_ROW_ACTION_CLASS_NAME}
         accessibilityRole="button"
         accessibilityLabel={gt("Dismiss Woke notification")}
         onPress={value.onDismiss}
@@ -2034,9 +2039,7 @@ export function threadRowItemNode(
       );
       return content.pullRequestAction ? (
         <Pressable
-          // Padding cancelled by negative margin grows the touch target into
-          // the row padding without moving the badge.
-          className="-m-2.5 flex-row items-center gap-1 p-2.5"
+          className={THREAD_ROW_ACTION_CLASS_NAME}
           accessibilityRole="button"
           accessibilityLabel={content.pullRequestAction.label}
           onPress={content.pullRequestAction.onPress}
