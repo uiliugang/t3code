@@ -1964,8 +1964,9 @@ it.effect.each([
 });
 
 it.effect("rejects an existing worktree on a different branch before starting the run", () => {
+  let checkedOutBranch = "separate-work";
   const harness = makeHarness({
-    git: { currentBranch: () => Effect.succeed("separate-work") },
+    git: { currentBranch: () => Effect.sync(() => checkedOutBranch) },
   });
   return Effect.gen(function* () {
     const launches = yield* ThreadLaunch.ThreadLaunchService;
@@ -1990,6 +1991,46 @@ it.effect("rejects an existing worktree on a different branch before starting th
       "The selected checkout branch changed",
     );
     assert.equal(harness.runSetup.mock.calls.length, 0);
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const followUp = yield* threads.sendToThread({
+      projectId,
+      commandId: CommandId.make("command:launch:switched-worktree:follow-up"),
+      threadId: launched.threadId,
+      messageId: MessageId.make("message:launch:switched-worktree:follow-up"),
+      text: "Follow up on the pull request",
+      attachments: [],
+      mode: "queue",
+      createdBy: "user",
+      creationSource: "web",
+    });
+    assert.equal(followUp.delivery, "queued");
+    const blocked = yield* threads
+      .dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make("command:launch:switched-worktree:resume"),
+        threadId: launched.threadId,
+      })
+      .pipe(Effect.flip);
+    assert.include(String(blocked.cause), "Retry worktree setup");
+
+    checkedOutBranch = "feature/pr";
+    yield* launches.retryPreparation({
+      commandId: CommandId.make("command:launch:switched-worktree:retry"),
+      threadId: launched.threadId,
+      runId: projection.runs[0]!.id,
+    });
+    yield* threads.streamStoredEventsFrom({ threadId: launched.threadId }).pipe(
+      Stream.filter(
+        (stored) =>
+          stored.commandId === "command:launch:switched-worktree:retry:release" &&
+          stored.event.type === "run.updated" &&
+          stored.event.payload.status === "starting",
+      ),
+      Stream.runHead,
+    );
+    const ready = yield* threads.getThreadProjection(launched.threadId);
+    assert.equal(ready.thread.branch, "feature/pr");
+    assert.equal(ready.thread.worktreePath, "/wt/task");
   }).pipe(Effect.provide(harness.layer));
 });
 

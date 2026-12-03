@@ -1,4 +1,7 @@
-import { WORKSPACE_MISSING_ERROR_CODE } from "@t3tools/contracts";
+import {
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  WORKSPACE_MISSING_ERROR_CODE,
+} from "@t3tools/contracts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -824,6 +827,7 @@ export const layer: Layer.Layer<
           readonly error: Error;
           readonly message?: string;
           readonly code?: string;
+          readonly retryable?: boolean;
         }) {
           yield* settleRunBeforeStart({
             run,
@@ -843,6 +847,7 @@ export const layer: Layer.Layer<
                 message: failed.message ?? startFailureMessage(failed.error),
                 class: "provider_error",
                 code: failed.code,
+                ...(failed.retryable === undefined ? {} : { retryable: failed.retryable }),
               }),
             },
           });
@@ -1245,13 +1250,12 @@ export const layer: Layer.Layer<
           providerThread.nativeThreadRef !== null &&
           !(yield* providerSessions.isLive(providerSessionId));
         const preparedWorkspace = run.workspacePreparation;
-        // Preparation can rename its temporary branch and record the new name on the thread.
-        const checkoutBranch = projection.thread.branch ?? preparedWorkspace?.branch;
         if (
+          run.startedAt === null &&
           preparedWorkspace?.type === "existing_worktree" &&
           preparedWorkspace.branch !== undefined &&
           (resolvedRuntimePolicy.cwd === null ||
-            (yield* git.currentBranch(resolvedRuntimePolicy.cwd)) !== checkoutBranch)
+            (yield* git.currentBranch(resolvedRuntimePolicy.cwd)) !== preparedWorkspace.branch)
         ) {
           const message = "The selected checkout branch changed. Prepare the checkout again.";
           yield* settleStartFailure({
@@ -1259,6 +1263,8 @@ export const layer: Layer.Layer<
             title: "The checkout branch changed",
             error: new Error(message),
             message,
+            code: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+            retryable: false,
           });
           return;
         }

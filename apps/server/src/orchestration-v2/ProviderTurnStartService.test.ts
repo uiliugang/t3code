@@ -4366,9 +4366,10 @@ effectIt.effect("does not resume a continuation stopped while recovery was in fl
 );
 
 effectIt.effect.each([
-  { branch: "separate-work", boundBranch: "feature/pr", starts: false },
-  { branch: "feature/pr", boundBranch: "feature/pr", starts: true },
-  { branch: "feature/renamed", boundBranch: "feature/renamed", starts: true },
+  { branch: "separate-work", boundBranch: "feature/pr", started: false, starts: false },
+  { branch: "separate-work", boundBranch: "separate-work", started: false, starts: false },
+  { branch: "feature/pr", boundBranch: "feature/pr", started: false, starts: true },
+  { branch: "separate-work", boundBranch: "feature/pr", started: true, starts: true },
 ])("starts a prepared checkout on $branch with recorded branch $boundBranch", (fixture) =>
   Effect.gen(function* () {
     const worktreePath = "/repo-worktrees/pr";
@@ -4384,6 +4385,7 @@ effectIt.effect.each([
       thread: { ...projection.thread, branch: fixture.boundBranch },
       runs: projection.runs.map((run) => ({
         ...run,
+        startedAt: fixture.started ? projection.thread.createdAt : null,
         workspacePreparation: { type: "existing_worktree", worktreePath, branch: "feature/pr" },
       })),
     });
@@ -4392,6 +4394,11 @@ effectIt.effect.each([
 
     expect(harness.projection().runs.at(-1)?.status).toBe(fixture.starts ? "running" : "failed");
     expect(harness.open).toHaveBeenCalledTimes(fixture.starts ? 1 : 0);
+    if (!fixture.starts) {
+      expect(harness.projection().turnItems.find((item) => item.type === "error")).toMatchObject({
+        failure: { code: "workspace_preparation_failed", retryable: false },
+      });
+    }
   }),
 );
 

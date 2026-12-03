@@ -9,6 +9,7 @@ import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTurn";
 import { useWorktreeSetup } from "./use-worktree-setup";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
+import { workspacePreparationRequiresCheckout } from "@t3tools/shared/orchestrationV2ThreadError";
 import { AppBar } from "../../components/ui/AppBar";
 import {
   StackActions,
@@ -1379,8 +1380,10 @@ function ThreadRouteContent(
   const requiresWorktreePath =
     selectedThreadDetail === null ||
     selectedThreadCreation?.message.creation?.workspaceMode === "worktree" ||
-    selectedThreadDetail.runs.findLast((run) => run.workspacePreparation !== undefined)
-      ?.workspacePreparation?.type === "worktree";
+    workspacePreparationRequiresCheckout(
+      selectedThreadDetail.runs.findLast((run) => run.workspacePreparation !== undefined)
+        ?.workspacePreparation,
+    );
   const serverConfig = routeEnvironmentRuntime?.serverConfig ?? null;
   const forkDestinationMenu =
     canOperateThread &&

@@ -80,8 +80,11 @@ describe("turnItemIsWorkspacePreparation", () => {
 });
 
 describe("workspacePreparationRetryRunIds", () => {
-  it("offers a retry for an interrupted checkout before the provider starts", () => {
-    const stopped = run("interrupted", worktree);
+  it.each([
+    worktree,
+    { type: "existing_worktree", worktreePath: "/wt/task", branch: "feature/pr" } as const,
+  ])("offers a retry for interrupted $type preparation before the provider starts", (strategy) => {
+    const stopped = run("interrupted", strategy);
     const interrupted = { ...command("Preparing workspace"), status: "interrupted" as const };
     expect([...workspacePreparationRetryRunIds([stopped], [interrupted])]).toEqual([stopped.id]);
     expect(

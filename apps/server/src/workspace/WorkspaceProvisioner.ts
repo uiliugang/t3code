@@ -302,15 +302,8 @@ export const layer = Layer.effect(
                       args: ["rev-parse", "--verify", "HEAD^{commit}"],
                     })).stdout.trim();
                     const carryBranch = yield* git
-                      .execute({
-                        operation: "WorkspaceProvisioner.resolveCarryBranch",
-                        cwd: carryCwd,
-                        args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
-                      })
-                      .pipe(
-                        Effect.map((result) => result.stdout.trim()),
-                        Effect.orElseSucceed(() => ""),
-                      );
+                      .readCurrentBranch(carryCwd)
+                      .pipe(Effect.orElseSucceed(() => null));
                     const carryToplevel = yield* fs.realPath(
                       (yield* git.execute({
                         operation: "WorkspaceProvisioner.resolveCarryToplevel",
@@ -319,7 +312,7 @@ export const layer = Layer.effect(
                       })).stdout.replace(/\r?\n$/, ""),
                     );
                     baseRef = headSha;
-                    recordedBaseRef = carryBranch.length > 0 ? carryBranch : headSha;
+                    recordedBaseRef = carryBranch ?? headSha;
                     carryCheckoutByRootId.set(root.id, carryToplevel);
                   }
                   if (
@@ -588,11 +581,7 @@ export const layer = Layer.effect(
                     item = yield* update(index, { branch: created.worktree.refName });
                   }
                   const identity = yield* resolver.inspect(item.path);
-                  const branch = (yield* git.execute({
-                    operation: "WorkspaceProvisioner.verify",
-                    cwd: item.path,
-                    args: ["symbolic-ref", "--short", "HEAD"],
-                  })).stdout.trim();
+                  const branch = yield* git.readCurrentBranch(item.path);
                   const head = (yield* git.execute({
                     operation: "WorkspaceProvisioner.verify",
                     cwd: item.path,
@@ -600,6 +589,7 @@ export const layer = Layer.effect(
                   })).stdout.trim();
                   if (
                     identity.commonDir !== item.source.identity.commonDir ||
+                    branch === null ||
                     branch !== item.branch ||
                     head !== item.baseCommit
                   )
@@ -904,15 +894,8 @@ export const layer = Layer.effect(
                   (entry) => entry.source.id === binding.resourceId,
                 )!;
                 const branch = yield* git
-                  .execute({
-                    operation: "WorkspaceProvisioner.branch",
-                    cwd: item.path,
-                    args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
-                  })
-                  .pipe(
-                    Effect.map((result) => result.stdout.trim()),
-                    Effect.orElseSucceed(() => null),
-                  );
+                  .readCurrentBranch(item.path)
+                  .pipe(Effect.orElseSucceed(() => null));
                 if (
                   input.strategy.type === "existing_worktree" &&
                   input.strategy.branch !== undefined &&

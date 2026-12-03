@@ -71,6 +71,15 @@ export function latestExecutedRun(
   return latest;
 }
 
+export function workspacePreparationRequiresCheckout(
+  preparation: OrchestrationV2Run["workspacePreparation"],
+): boolean {
+  return (
+    preparation?.type === "worktree" ||
+    (preparation?.type === "existing_worktree" && preparation.branch !== undefined)
+  );
+}
+
 /**
  * Work started now would run in the project checkout, not the worktree the thread asked for. A
  * failed or interrupted setup leaves the request standing until a worktree exists or later work
@@ -87,7 +96,7 @@ export function orchestrationV2WorktreePending(
       latest?.status === "failed" ||
       latest?.status === "interrupted") &&
     latest.startedAt === null &&
-    latest.workspacePreparation?.type === "worktree"
+    workspacePreparationRequiresCheckout(latest.workspacePreparation)
   );
 }
 

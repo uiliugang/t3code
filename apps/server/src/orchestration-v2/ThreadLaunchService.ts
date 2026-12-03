@@ -3,6 +3,7 @@ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { workspacePreparationRequiresCheckout } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveVirtualModel } from "@t3tools/shared/virtualModels";
 import {
   CommandId,
@@ -1016,6 +1017,9 @@ const make = Effect.gen(function* () {
     }
 
     const reused = input.reusedWorktree;
+    // A selected checkout already has the branch that the accepted run asked for.
+    const canNameBranch =
+      reused === undefined && input.workspaceStrategy.type !== "existing_worktree";
     const tracked = input.workspaceStrategy.type === "worktree" || reused !== undefined;
     let createdWorktreePath: string | null = null;
     let createdBranch: string | null = null;
@@ -1121,7 +1125,7 @@ const make = Effect.gen(function* () {
       }
       // The agent waits for this LLM call; start it now so it overlaps fetch, checkout and setup.
       const branchName =
-        reused === undefined &&
+        canNameBranch &&
         initialMessage !== undefined &&
         (input.workspaceStrategy.type === "worktree" ||
           worktreePath !== null ||
@@ -1430,7 +1434,7 @@ const make = Effect.gen(function* () {
       }
 
       if (
-        reused === undefined &&
+        canNameBranch &&
         (worktreePath !== null || createdTaskBranch) &&
         branch !== null &&
         initialMessage !== undefined &&
@@ -1786,16 +1790,15 @@ const make = Effect.gen(function* () {
     runId: RunId | null,
   ) {
     // Hold before forking, so a message sent once the launch returns sees the pending worktree.
-    const releaseWorkspace =
-      input.workspaceStrategy.type === "worktree" || input.reusedWorktree !== undefined
-        ? yield* setupTracker.holdWorkspace(threadId)
-        : Effect.void;
+    const waitsForCheckout =
+      workspacePreparationRequiresCheckout(input.workspaceStrategy) ||
+      input.reusedWorktree !== undefined;
+    const releaseWorkspace = waitsForCheckout
+      ? yield* setupTracker.holdWorkspace(threadId)
+      : Effect.void;
     const preparation = Effect.gen(function* () {
       const prepare = prepareInBackground(input, threadId, runId, releaseWorkspace);
-      if (
-        runId === null ||
-        (input.workspaceStrategy.type !== "worktree" && input.reusedWorktree === undefined)
-      ) {
+      if (runId === null || !waitsForCheckout) {
         return yield* prepare;
       }
       const afterSequence = yield* threads.getThreadEventSequence(threadId);
@@ -1962,12 +1965,15 @@ const make = Effect.gen(function* () {
                 },
               )
             : input.workspaceStrategy;
-        const initialBranch =
-          workspaceStrategy.type === "existing_worktree"
-            ? null
-            : yield* Effect.interruptible(launchBranch(workspaceStrategy, project.workspaceRoot));
+        const bindsDuringPreparation =
+          input.initialMessage !== undefined &&
+          workspaceStrategy.type === "existing_worktree" &&
+          workspaceStrategy.branch !== undefined;
+        const initialBranch = bindsDuringPreparation
+          ? null
+          : yield* Effect.interruptible(launchBranch(workspaceStrategy, project.workspaceRoot));
         const initialWorktreePath =
-          workspaceStrategy.type === "existing_worktree" && workspaceStrategy.branch === undefined
+          workspaceStrategy.type === "existing_worktree" && !bindsDuringPreparation
             ? workspaceStrategy.worktreePath
             : null;
         const initialMessage =
