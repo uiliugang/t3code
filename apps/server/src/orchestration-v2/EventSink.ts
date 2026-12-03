@@ -258,6 +258,7 @@ export interface EventSinkV2Shape {
     workspaceRepair?: {
       readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
       readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
+      readonly validateThreads: Effect.Effect<boolean>;
     },
   ) => Effect.Effect<ProjectCommandWriteResult, EventSinkV2Error>;
   readonly commitRejectedProjectCommand: (input: {
@@ -993,6 +994,13 @@ const layerBase: Layer.Layer<
                 threadEvents: [],
                 outcomes: [],
               };
+            }
+            if (workspaceRepair !== undefined && !(yield* workspaceRepair.validateThreads)) {
+              return yield* new EventSinkWriteError({
+                commandId: input.commandId,
+                eventCount: workspaceRepair.events.length,
+                cause: "The project's threads changed. Retry the repair.",
+              });
             }
             const event = yield* eventStore.appendProjectEvent(input.event);
             yield* projectStore.apply(event);

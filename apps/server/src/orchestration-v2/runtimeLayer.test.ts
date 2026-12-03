@@ -14309,11 +14309,40 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
     }).pipe(Effect.scoped),
   );
 
+  it.effect("serializes archive and unarchive with project repair before taking thread locks", () =>
+    Effect.gen(function* () {
+      const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { folder, createThread } = yield* setup("workspace-repair-cascade");
+      const threadId = yield* createThread("main", folder);
+      for (const type of ["thread.archive", "thread.unarchive"] as const) {
+        const operation = yield* executor.withDeletionLock(
+          Effect.gen(function* () {
+            const wasArchived = (yield* shellOf(threadId))?.archivedAt !== null;
+            const dispatched = yield* orchestrator
+              .dispatch({
+                type,
+                commandId: CommandId.make(`workspace-repair-shared-lock:${type}`),
+                threadId,
+              })
+              .pipe(Effect.forkChild({ startImmediately: true }));
+            assert.notInclude(yield* executor.activeKeys, threadId);
+            assert.equal((yield* shellOf(threadId))?.archivedAt !== null, wasArchived);
+            return dispatched;
+          }),
+        );
+        yield* Fiber.join(operation);
+        assert.equal((yield* shellOf(threadId))?.archivedAt !== null, type === "thread.archive");
+      }
+    }),
+  );
+
   it.effect("repairs the configured primary root and keeps an explicit thread directory", () =>
     Effect.gen(function* () {
       const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
       const projects = yield* ProjectService.ProjectService;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
       const fs = yield* FileSystem.FileSystem;
       const missing = yield* fs.makeTempDirectoryScoped({ prefix: "t3-configured-missing-" });
       const replacement = yield* fs.makeTempDirectoryScoped({ prefix: "t3-configured-repair-" });
@@ -14362,6 +14391,26 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         workspaceConfig: { primaryRootId: fixture.primaryRootId, roots },
       });
       const retainedConfigThread = yield* createLegacyThread("zzz-configured-snapshot");
+      const movedThread = yield* createLegacyThread("configured-moved-history");
+      const handoff = {
+        handoffId: "configured-moved",
+        environmentId: EnvironmentId.make("box"),
+        label: "Box",
+      };
+      yield* orchestrator.dispatch({
+        type: "thread.handoff.update",
+        commandId: CommandId.make("configured-history-departing"),
+        threadId: movedThread,
+        expected: null,
+        handoff: { ...handoff, state: "departing", projectId },
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.handoff.update",
+        commandId: CommandId.make("configured-history-departed"),
+        threadId: movedThread,
+        expected: "departing",
+        handoff: { ...handoff, state: "departed", threadId: ThreadId.make("thread-on-box") },
+      });
       const retainedConfig = (yield* shellOf(retainedConfigThread))!.workspaceConfiguration!;
       yield* projects.update({
         commandId: CommandId.make("configured-root-secondary-change"),
@@ -14407,6 +14456,36 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         expected: "pending",
         handoff: null,
       });
+      const { thread } = yield* orchestrator.getThreadProjection(repairThread);
+      const arrived = ThreadId.make("configured-arriving-thread");
+      const commitProject = sink.commitProjectCommand;
+      const addDuringCommit = vi
+        .spyOn(sink, "commitProjectCommand")
+        .mockImplementationOnce((input, prepared) =>
+          sink
+            .writeWithEffects({
+              commandId: CommandId.make("configured-concurrent-create"),
+              events: [
+                {
+                  id: EventId.make("configured-concurrent-create"),
+                  type: "thread.created",
+                  threadId: arrived,
+                  occurredAt: thread.createdAt,
+                  payload: {
+                    ...thread,
+                    id: arrived,
+                    lineage: { ...thread.lineage, rootThreadId: arrived },
+                  },
+                },
+              ],
+              effects: [],
+            })
+            .pipe(Effect.andThen(commitProject(input, prepared))),
+        );
+      yield* repair.pipe(Effect.flip);
+      addDuringCommit.mockRestore();
+      assert.equal(Option.getOrThrow(yield* projects.getById(projectId)).workspaceRoot, missing);
+      assert.equal((yield* shellOf(repairThread))?.projectWorkspaceRoot, missing);
       yield* repair;
 
       const project = Option.getOrThrow(yield* projects.getById(projectId));
@@ -14420,6 +14499,8 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         project.workspaceConfig,
       );
       assert.equal((yield* shellOf(explicitThread))?.worktreePath, yield* fs.realPath(explicit));
+      assert.equal((yield* shellOf(arrived))?.projectWorkspaceRoot, replacement);
+      assert.equal((yield* shellOf(movedThread))?.projectWorkspaceRoot, missing);
       assert.deepEqual(
         (yield* shellOf(retainedConfigThread))?.workspaceConfiguration?.roots.map(
           (root) => root.sourcePath,

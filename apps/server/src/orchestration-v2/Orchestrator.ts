@@ -18225,6 +18225,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const source = yield* findThread(command.sourceThreadId);
       const target = yield* findThread(command.targetThreadId);
       const workspaceThreadId = command.workspaceThreadId;
+      const lockProjectWorkspace = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        command.isolateWorkspace === true && source !== null
+          ? projectWorkspaceDispatch.withLock(source.projectId, effect)
+          : effect;
       const distinctWorkspace =
         workspaceThreadId !== undefined && workspaceThreadId !== command.sourceThreadId;
       if (distinctWorkspace) {
@@ -18240,10 +18244,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) {
           return yield* dispatch;
         }
-        return yield* threadDispatch.withDeletionLock(
-          threadDispatch.withLock(
-            command.sourceThreadId,
-            threadDispatch.withLock(workspaceThreadId, dispatch),
+        return yield* lockProjectWorkspace(
+          threadDispatch.withDeletionLock(
+            threadDispatch.withLock(
+              command.sourceThreadId,
+              threadDispatch.withLock(workspaceThreadId, dispatch),
+            ),
           ),
         );
       }
@@ -18253,7 +18259,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (command.sideChat === true && source.lineage.sideChat === true);
       return yield* skipsSourceLock
         ? dispatch
-        : threadDispatch.withLock(command.sourceThreadId, dispatch);
+        : lockProjectWorkspace(threadDispatch.withLock(command.sourceThreadId, dispatch));
     }
     if (
       command.type === "thread.delete" ||
@@ -18275,9 +18281,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         ),
       );
-      return yield* command.type === "thread.delete"
-        ? threadDispatch.withDeletionLock(cascade)
-        : cascade;
+      return yield* threadDispatch.withDeletionLock(cascade);
     }
     // Taken before the lineage read, so a message whose read yields keeps its
     // place ahead of later messages to the same thread.
@@ -18916,6 +18920,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               thread.worktreePath === null &&
               thread.workspace === undefined &&
               (thread.projectWorkspaceRoot ?? oldRoot) === oldRoot &&
+              thread.handoff?.state !== "departed" &&
               thread.lineage.relationshipToParent !== "subagent",
           )
           .map((thread) => ({ thread, depth: depth(thread) }))
@@ -18926,15 +18931,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.projectId,
         Effect.gen(function* () {
           const original = yield* affected;
+          const stillMatches = (threads: ReadonlyArray<OrchestrationV2ThreadShell>) =>
+            threads.length === original.length &&
+            threads.every((thread, index) => thread.id === original[index]?.id) &&
+            threads.some(
+              (thread) => thread.id === initiatingThreadId && thread.archivedAt === null,
+            );
           const commit = Effect.gen(function* () {
             const current = yield* affected;
-            if (
-              current.length !== original.length ||
-              current.some((thread, index) => thread.id !== original[index]?.id) ||
-              !current.some(
-                (thread) => thread.id === initiatingThreadId && thread.archivedAt === null,
-              )
-            ) {
+            if (!stillMatches(current)) {
               return yield* reject(
                 "The project's threads changed. Reopen the thread and try again.",
               );
@@ -18960,6 +18965,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             return yield* eventSink.commitProjectCommand(command, {
               events: yield* Ref.get(events),
               effects: yield* Ref.get(effects),
+              validateThreads: affected.pipe(
+                Effect.map(stillMatches),
+                Effect.orElseSucceed(() => false),
+              ),
             });
           });
           return yield* threadDispatch.withDeletionLock(
