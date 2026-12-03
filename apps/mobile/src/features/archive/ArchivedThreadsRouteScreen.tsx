@@ -40,11 +40,8 @@ export function ArchivedThreadsRouteScreen({
     [savedConnectionsById],
   );
   const environmentIds = useMemo(
-    () =>
-      environments
-        .map((environment) => environment.environmentId)
-        .filter((id) => selectedEnvironmentId === null || id === selectedEnvironmentId),
-    [environments, selectedEnvironmentId],
+    () => environments.map((environment) => environment.environmentId),
+    [environments],
   );
   const environmentLabels = useMemo(
     () =>
@@ -53,7 +50,10 @@ export function ArchivedThreadsRouteScreen({
       ),
     [environments],
   );
-  const { error, isLoading, refresh, snapshots } = useArchivedThreadSnapshots(environmentIds);
+  const { error, isLoading, refresh, snapshots } = useArchivedThreadSnapshots(
+    environmentIds,
+    selectedEnvironmentId,
+  );
   const groups = useMemo(
     () =>
       buildArchivedThreadGroups({

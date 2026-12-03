@@ -144,7 +144,11 @@ function PaletteRow(props: {
           ? "mx-2 flex-row items-center gap-3 rounded-xl bg-thread-selected px-3"
           : "mx-2 flex-row items-center gap-3 rounded-xl px-3"
       }
-      style={{ height: ROW_HEIGHT }}
+      style={
+        Platform.OS === "android"
+          ? { minHeight: ROW_HEIGHT, paddingVertical: 4 }
+          : { height: ROW_HEIGHT }
+      }
     >
       <View className="w-7 items-center">
         {props.item.project ? (
@@ -707,12 +711,17 @@ export function CommandPalette(props: {
               style={{
                 width: Math.min(600, width - 32 - bounds.left - bounds.right),
                 height: Math.min(520, height - 80),
-                flexShrink: 1,
+                flexShrink: Platform.OS === "android" ? 1 : undefined,
                 borderRadius: 20,
               }}
             >
               <View className="px-3 pb-2.5 pt-3.5">
-                <View className="h-[38px] flex-row items-center gap-1.5 pr-2.5 pl-[11px]">
+                <View
+                  className={cn(
+                    "flex-row items-center gap-1.5 pr-2.5 pl-[11px]",
+                    Platform.OS === "android" ? "min-h-[48px]" : "h-[38px]",
+                  )}
+                >
                   <SymbolView
                     name="magnifyingglass"
                     size={15}
@@ -727,7 +736,10 @@ export function CommandPalette(props: {
                     autoCorrect={false}
                     autoCapitalize="none"
                     clearButtonMode="while-editing"
-                    className="h-[34px] flex-1 px-0 py-0 font-sans text-base text-foreground"
+                    className={cn(
+                      "flex-1 px-0 py-0 font-sans text-base text-foreground",
+                      Platform.OS === "android" ? "min-h-[48px]" : "h-[34px]",
+                    )}
                     value={query}
                     onChangeText={(value) => {
                       setQuery(value);
@@ -755,10 +767,14 @@ export function CommandPalette(props: {
                   contentMatchByKey,
                   query: search.query,
                 }}
-                keyboardShouldPersistTaps="always"
+                keyboardShouldPersistTaps={Platform.OS === "android" ? "always" : "handled"}
                 keyExtractor={(item) => item.key}
-                getFixedItemSize={(_, index) =>
-                  ROW_HEIGHT + (index === firstMessageIndex ? SECTION_LABEL_HEIGHT : 0)
+                estimatedItemSize={Platform.OS === "android" ? ROW_HEIGHT : undefined}
+                getFixedItemSize={
+                  Platform.OS === "android"
+                    ? undefined
+                    : (_, index) =>
+                        ROW_HEIGHT + (index === firstMessageIndex ? SECTION_LABEL_HEIGHT : 0)
                 }
                 recycleItems
                 contentContainerStyle={{ paddingBottom: 8 }}
@@ -784,7 +800,11 @@ export function CommandPalette(props: {
                     {index === firstMessageIndex ? (
                       <Text
                         className="px-5 pt-2 text-xs text-foreground-muted"
-                        style={{ height: SECTION_LABEL_HEIGHT }}
+                        style={
+                          Platform.OS === "android"
+                            ? { minHeight: SECTION_LABEL_HEIGHT }
+                            : { height: SECTION_LABEL_HEIGHT }
+                        }
                       >
                         {t("In messages")}
                       </Text>

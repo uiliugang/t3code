@@ -91,6 +91,7 @@ const reactTests = [
   "src/features/home/WorkspaceConnectionTitle.test.tsx",
   "src/features/home/HomeListFilterMenus.test.tsx",
   "src/features/home/home-route-visibility.test.tsx",
+  "src/features/archive/ArchivedThreadsRouteScreen.test.tsx",
   "src/features/layout/workspace/useSearchScrollRestoration.test.tsx",
   "src/features/connection/useRetryEnvironment.test.tsx",
   "src/features/connection/ConnectionsNewRouteScreen.test.tsx",
