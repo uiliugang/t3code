@@ -13,7 +13,7 @@ import {
   type SettingsSecretValue,
   type UsageLimitSourceConfig,
 } from "@t3tools/contracts";
-import { remainingPercent, usageWindowLabel } from "@t3tools/shared/usageLimits";
+import { remainingPercent } from "@t3tools/shared/usageLimits";
 import { httpQuotaAccountNotice } from "@t3tools/shared/usageLimitsCopy";
 import { useGT, useMessages } from "gt-react-native";
 import { useContext, useState } from "react";
@@ -51,6 +51,7 @@ import { collectUsageSourceGroups, type UsageSourceEntry } from "./usageSources"
 import { refreshEnvironmentLimits } from "./usageLimitsRefresh";
 import { resetLabels } from "./UsageLimitsSection";
 import { UsageQuotaLogin } from "./UsageQuotaLogin";
+import { usageWindowDisplayLabel } from "./usageWindowDisplayLabel";
 
 const NO_PROVIDER_INSTANCE = "__none__";
 const SOURCE_PROVIDER_INSTANCE = "__source__";
@@ -127,7 +128,7 @@ export function UsageSourceAccountScreen({ route }: StaticScreenProps<UsageSourc
                       <View key={window.id} className="gap-1.5">
                         <View className="flex-row items-baseline justify-between gap-3">
                           <Text className="shrink text-sm text-foreground">
-                            {usageWindowLabel(window, language)}
+                            {usageWindowDisplayLabel(window, language)}
                           </Text>
                           <Text className="text-sm font-t3-medium tabular-nums text-foreground">
                             {t("{percent}% left", { percent: remaining })}

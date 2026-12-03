@@ -1,5 +1,5 @@
 import type { EnvironmentId, HttpQuotaAccount, UsageLimitSourceSnapshot } from "@t3tools/contracts";
-import { remainingPercent, usageWindowLabel } from "@t3tools/shared/usageLimits";
+import { remainingPercent } from "@t3tools/shared/usageLimits";
 import { httpQuotaAccountNotice } from "@t3tools/shared/usageLimitsCopy";
 import { T, useMessages, Var } from "gt-react-native";
 import { View } from "react-native";
@@ -7,6 +7,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useUiLanguage, useUiTranslation } from "../../lib/useUiTranslation";
 import { resetLabels } from "./UsageLimitsSection";
 import { UsageQuotaLogin } from "./UsageQuotaLogin";
+import { usageWindowDisplayLabel } from "./usageWindowDisplayLabel";
 
 type HttpQuotaWindow = HttpQuotaAccount["windows"][number];
 
@@ -34,7 +35,7 @@ function QuotaWindowRow({
       <View className="flex-row items-center justify-between gap-3">
         <View className="min-w-0 flex-1 gap-0.5">
           <Text className="text-sm font-t3-medium text-foreground">
-            {usageWindowLabel(window, language)}
+            {usageWindowDisplayLabel(window, language)}
           </Text>
           {reset ? (
             <Text className="text-xs tabular-nums text-foreground-muted">{reset.full}</Text>
