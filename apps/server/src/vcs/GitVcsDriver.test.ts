@@ -1,4 +1,5 @@
 import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -224,6 +225,15 @@ interface CaptureIndexChange {
   readonly cwd: string;
 }
 
+// Machine-wide clean filters (including Git LFS on CI) deliberately disable the status fast path.
+const withIsolatedGitConfig = Effect.updateService(VcsProcess.VcsProcess, (vcs) => ({
+  run: (input) =>
+    vcs.run({
+      ...input,
+      env: { ...input.env, GIT_CONFIG_GLOBAL: NodeOS.devNull, GIT_CONFIG_NOSYSTEM: "1" },
+    }),
+}));
+
 const makeCheckpointFixture = Effect.fn("makeCheckpointFixture")(function* (
   driver: Effect.Success<ReturnType<typeof GitVcsDriver.makeVcsDriverShape>>,
   cwd: string,
@@ -289,14 +299,7 @@ it.effect.each([
             ) {
               staged.push(...input.args);
             }
-            return liveProcess.run({
-              ...input,
-              env: {
-                ...input.env,
-                GIT_CONFIG_GLOBAL: path.join(root, ".git", "empty-global-config"),
-                GIT_CONFIG_NOSYSTEM: "1",
-              },
-            });
+            return liveProcess.run(input);
           },
         }),
       );
@@ -430,7 +433,7 @@ it.effect.each([
         }
         assert.strictEqual((yield* git(["rev-parse", "HEAD"])).stdout.trim(), head);
       }
-    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+    }).pipe(Effect.scoped, withIsolatedGitConfig, Effect.provide(layerGitContract)),
 );
 
 it.effect.each([
@@ -484,14 +487,7 @@ it.effect.each([
     const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
       Effect.provideService(VcsProcess.VcsProcess, {
         run: (input) => {
-          const command = liveProcess.run({
-            ...input,
-            env: {
-              ...input.env,
-              GIT_CONFIG_GLOBAL: path.join(cwd, ".git", "empty-global-config"),
-              GIT_CONFIG_NOSYSTEM: "1",
-            },
-          });
+          const command = liveProcess.run(input);
           if (input.operation === VcsProcess.CHECKPOINT_CAPTURE_OPERATION) {
             if (input.args.includes("add") && input.env?.GIT_INDEX_FILE !== undefined) {
               staged = true;
@@ -635,7 +631,7 @@ it.effect.each([
       .trim()
       .split("\n");
     assert.strictEqual(trees[0], trees[1]);
-  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+  }).pipe(Effect.scoped, withIsolatedGitConfig, Effect.provide(layerGitContract)),
 );
 
 it.effect.each(["interrupt", "timeout", "success"] as const)(
@@ -1871,14 +1867,7 @@ it.effect(
                 targeted: input.args.includes("--pathspec-from-file=-"),
               });
             }
-            return liveProcess.run({
-              ...input,
-              env: {
-                ...input.env,
-                GIT_CONFIG_GLOBAL: path.join(cwd, ".git", "empty-global-config"),
-                GIT_CONFIG_NOSYSTEM: "1",
-              },
-            });
+            return liveProcess.run(input);
           },
         }),
       );
@@ -1939,7 +1928,7 @@ it.effect(
       assert.isFalse(calls.some((call) => call.subcommand === "add"));
       assert.isFalse(calls.some((call) => call.subcommand === "read-tree"));
       yield* verifyTreeMatchesFresh;
-    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+    }).pipe(Effect.scoped, withIsolatedGitConfig, Effect.provide(layerGitContract)),
 );
 
 it.effect.each([
@@ -3203,7 +3192,7 @@ it.effect("an unchanged checkpoint advances the next turn's commit authorship cu
       }),
       new Set(["file.txt"]),
     );
-  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+  }).pipe(Effect.scoped, withIsolatedGitConfig, Effect.provide(layerGitContract)),
 );
 
 it.effect("checkpoint authorship works with git that rejects --diff-merges=remerge", () =>
@@ -4070,7 +4059,7 @@ it.effect("restores and deletes checkpoints inside populated submodules", () =>
       const ref = yield* git(cwd, ["for-each-ref", "refs/t3"]);
       assert.strictEqual(ref.stdout, "");
     }
-  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+  }).pipe(Effect.scoped, withIsolatedGitConfig, Effect.provide(layerGitContract)),
 );
 
 // A rewind deletes refs in every repository of a project; most hold no submodules.
@@ -4242,7 +4231,7 @@ it.effect("copies a checkpoint only while a capture would record the same files"
     yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: ref(ordinal), excludePaths });
     yield* fileSystem.remove(file(".git/t3-checkpoint-indexes"), { recursive: true });
     assert.isFalse(yield* copy(ordinal, { excludePaths }));
-  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+  }).pipe(Effect.scoped, withIsolatedGitConfig, Effect.provide(layerGitContract)),
 );
 
 it.effect.each([false, true])(
@@ -4263,7 +4252,7 @@ it.effect.each([false, true])(
               ) {
                 const entry = yield* liveProcess.run({
                   ...input,
-                  args: ["ls-files", "--debug", "--", "file.txt"],
+                  args: ["-C", input.cwd, "ls-files", "--debug", "--", "file.txt"],
                 });
                 probedStat.push(entry.stdout);
               }
@@ -4304,7 +4293,7 @@ it.effect.each([false, true])(
       );
       assert.lengthOf(probedStat, 1);
       assert.match(probedStat[0]!, /size: 8\b/);
-    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+    }).pipe(Effect.scoped, withIsolatedGitConfig, Effect.provide(layerGitContract)),
 );
 
 it.effect("does not copy a checkpoint whose retained index file disappeared", () =>
@@ -4339,7 +4328,7 @@ it.effect("does not copy a checkpoint whose retained index file disappeared", ()
     assert.isFalse(
       yield* driver.checkpoints.hasCheckpointRef({ cwd, checkpointRef: toCheckpointRef }),
     );
-  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+  }).pipe(Effect.scoped, withIsolatedGitConfig, Effect.provide(layerGitContract)),
 );
 
 // Only Linux file systems take a name that is not UTF-8.
@@ -4376,7 +4365,7 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
           toCheckpointRef: ref(2),
         }),
       );
-    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+    }).pipe(Effect.scoped, withIsolatedGitConfig, Effect.provide(layerGitContract)),
 );
 
 // The real VCS process, spawning `command` wherever the driver runs git.
