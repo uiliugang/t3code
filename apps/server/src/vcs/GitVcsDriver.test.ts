@@ -3146,6 +3146,66 @@ it.effect("checkpoint authorship reads only reflogs of refs holding the turn's c
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("an unchanged checkpoint advances the next turn's commit authorship cutoff", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-authorship-cutoff-" });
+    const other = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-other-worktree-" });
+    const { git } = yield* makeCheckpointFixture(driver, cwd);
+    const gitAt = (cwd: string, args: ReadonlyArray<string>, date?: string) =>
+      driver.execute({
+        operation: "checkpoint-test",
+        cwd,
+        args,
+        ...(date === undefined ? {} : { env: { GIT_COMMITTER_DATE: `@${date} +0000` } }),
+      });
+    const fromCheckpointRef = CheckpointRef.make("refs/t3/checkpoints/cutoff/0");
+    const unchangedRef = CheckpointRef.make("refs/t3/checkpoints/cutoff/1");
+    const toCheckpointRef = CheckpointRef.make("refs/t3/checkpoints/cutoff/2");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: fromCheckpointRef });
+
+    // Backdate the source while preserving the captured tree, parent and reflog mark.
+    const message = (yield* git(["show", "-s", "--format=%B", fromCheckpointRef])).stdout;
+    const original = yield* gitAt(
+      cwd,
+      ["commit-tree", `${fromCheckpointRef}^{tree}`, "-p", `${fromCheckpointRef}^`, "-m", message],
+      "1700000000",
+    );
+    yield* git(["update-ref", fromCheckpointRef, original.stdout.trim()]);
+
+    yield* git(["worktree", "add", "--detach", other, "HEAD"]);
+    yield* fs.writeFileString(path.join(other, "earlier.txt"), "from earlier\n");
+    yield* gitAt(other, ["add", "earlier.txt"]);
+    yield* gitAt(other, ["commit", "-m", "earlier work"], "1700000100");
+    const earlier = (yield* gitAt(other, ["rev-parse", "HEAD"])).stdout.trim();
+
+    assert.isTrue(
+      yield* driver.checkpoints.copyCheckpointRefIfUnchanged({
+        cwd,
+        fromCheckpointRef,
+        toCheckpointRef: unchangedRef,
+      }),
+    );
+    yield* git(["merge", "--ff-only", earlier]);
+    yield* driver.checkpoints.captureCheckpoint({
+      cwd,
+      checkpointRef: toCheckpointRef,
+      previousCheckpointRef: unchangedRef,
+    });
+
+    assert.deepEqual(
+      yield* driver.checkpoints.listAuthoredPaths({
+        cwd,
+        fromCheckpointRef: unchangedRef,
+        toCheckpointRef,
+      }),
+      new Set(["file.txt"]),
+    );
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("checkpoint authorship works with git that rejects --diff-merges=remerge", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -3959,7 +4019,7 @@ it.effect("restores and deletes checkpoints inside populated submodules", () =>
       yield* driver.checkpoints.hasCheckpointRef({ cwd: root, checkpointRef: copyRef }),
     );
 
-    // Left alone, the submodules' refs are copied with the root's; an edit in one stops the copy.
+    // Left alone, submodules also get new checkpoints from their existing trees.
     const copyIfUnchanged = driver.checkpoints.copyCheckpointRefIfUnchanged({
       cwd: root,
       fromCheckpointRef: checkpointRef,
@@ -3967,9 +4027,13 @@ it.effect("restores and deletes checkpoints inside populated submodules", () =>
     });
     assert.isTrue(yield* copyIfUnchanged);
     for (const cwd of [root, path.join(root, "library"), path.join(root, "library", "nested")]) {
-      assert.strictEqual(
+      assert.notStrictEqual(
         (yield* git(cwd, ["rev-parse", copyRef])).stdout,
         (yield* git(cwd, ["rev-parse", checkpointRef])).stdout,
+      );
+      assert.strictEqual(
+        (yield* git(cwd, ["show", "-s", "--format=%T %P", copyRef])).stdout,
+        (yield* git(cwd, ["show", "-s", "--format=%T %P", checkpointRef])).stdout,
       );
     }
     yield* driver.checkpoints.deleteCheckpointRefs({ cwd: root, checkpointRefs: [copyRef] });
@@ -4099,8 +4163,10 @@ it.effect("copies a checkpoint only while a capture would record the same files"
     const write = (name: string, content: string) =>
       fileSystem.writeFileString(file(name), content);
     const ref = (ordinal: number) => CheckpointRef.make(`${checkpointRef}/${ordinal}`);
-    const commitOf = (ordinal: number) =>
-      git(["rev-parse", ref(ordinal)]).pipe(Effect.map((result) => result.stdout));
+    const treeAndHeadOf = (ordinal: number) =>
+      git(["rev-parse", `${ref(ordinal)}^{tree}`, `${ref(ordinal)}^1`]).pipe(
+        Effect.map((result) => result.stdout),
+      );
     const excludePaths = ["nested"];
     const copy = (from: number, options: { readonly excludePaths?: ReadonlyArray<string> }) =>
       driver.checkpoints.copyCheckpointRefIfUnchanged({
@@ -4129,7 +4195,7 @@ it.effect("copies a checkpoint only while a capture would record the same files"
       change: Effect.Effect<unknown, E>,
     ) {
       assert.isTrue(yield* copy(ordinal, { excludePaths }), `before ${label}`);
-      assert.strictEqual(yield* commitOf(ordinal + 1), yield* commitOf(ordinal));
+      assert.strictEqual(yield* treeAndHeadOf(ordinal + 1), yield* treeAndHeadOf(ordinal));
       yield* change;
       assert.isFalse(yield* copy(ordinal + 1, { excludePaths }), label);
       assert.isFalse(
@@ -4165,6 +4231,7 @@ it.effect("copies a checkpoint only while a capture would record the same files"
     // The folder with its own checkpoints is another capture's to watch.
     yield* write("nested/file.txt", "edited\n");
     assert.isTrue(yield* copy(ordinal, { excludePaths }));
+    assert.isTrue(yield* copy(ordinal + 1, { excludePaths }));
     assert.isFalse(yield* copy(ordinal, {}));
     // A commit of the same files still moves HEAD, which a checkpoint records.
     yield* git(["add", "--all", "--", ".", ":(exclude)nested"]);

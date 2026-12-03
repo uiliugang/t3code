@@ -2321,11 +2321,11 @@ describe("pullCurrentBranch", () => {
         }
         const originalHead = yield* git(cwd, ["rev-parse", "HEAD"]);
         yield* git(cwd, ["update-ref", "ORIG_HEAD", remoteHead]);
-        // Read through EOF and observe the new index, even when the hook exits unsuccessfully.
+        // Read through EOF and observe the new index, even when the hook fills the output buffer.
         yield* writeTextFile(
           cwd,
           ".git/custom-hooks/post-merge",
-          '#!/bin/sh\ncat >/dev/null\nprintf "%s\\n" "$1" "$(git rev-parse HEAD)" "$(git diff --cached --name-only)" > .git/observed-post-merge\nexit 1\n',
+          '#!/bin/sh\ncat >/dev/null\nprintf "%s\\n" "$1" "$(git rev-parse HEAD)" "$(git diff --cached --name-only)" > .git/observed-post-merge\nhead -c 1050000 /dev/zero\nexit 1\n',
         );
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -2347,6 +2347,7 @@ describe("pullCurrentBranch", () => {
 
         assert.deepStrictEqual(refreshed, { headCommit: remoteHead, moved: true, onTarget: true });
         assert.equal(yield* git(cwd, ["rev-parse", "ORIG_HEAD"]), originalHead);
+        assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
         const observedHook = path.join(cwd, ".git/observed-post-merge");
         if (kind === "fast-forward") {
           assert.equal(yield* fs.readFileString(observedHook), `0\n${remoteHead}\n\n`);
@@ -2384,7 +2385,7 @@ describe("pullCurrentBranch", () => {
         yield* writeTextFile(
           cwd,
           ".git/hooks/reference-transaction",
-          '#!/bin/sh\n[ "$1" = prepared ] || exit 0\nwhile read -r old new ref; do\n  case "$ref" in\n    refs/heads/*) git diff --cached --quiet "$new" -- || exit 1 ;;\n  esac\ndone\n',
+          '#!/bin/sh\nwhile read -r old new ref; do\n  case "$1:$ref" in\n    prepared:refs/heads/*) git diff --cached --quiet "$new" -- || exit 1 ;;\n    committed:refs/heads/*) head -c 1050000 /dev/zero ;;\n  esac\ndone\n',
         );
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;

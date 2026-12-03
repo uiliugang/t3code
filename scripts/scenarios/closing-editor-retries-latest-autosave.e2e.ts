@@ -73,12 +73,10 @@ test(
     });
 
     await t3.open(thread);
-    await screen
-      .getByRole("button", "Fork from this response", { exact: true })
-      .waitFor({ state: "attached" });
-    await browser.keyboard.press("Control+p");
-    await screen.getByPlaceholder("Search files…").fill("notes.txt");
-    await screen.getByRole("option", "notes.txt", { exact: false }).tap();
+    await screen.getByText("fixture turn complete", { exact: false }).waitFor();
+    await browser.keyboard.press("ControlOrMeta+p");
+    const picker = screen.getByTestId("project-file-picker");
+    await picker.getByRole("option", "notes.txt", { exact: false }).tap();
     const editor = browser.locator('[data-content][contenteditable="true"]');
     await editor.waitFor({ state: "visible", timeout: 30_000 });
     await editor.tap();
@@ -89,7 +87,7 @@ test(
       .waitFor({ state: "attached" });
     await browser.keyboard.press("ControlOrMeta+a");
     await browser.keyboard.type("Final draft");
-    const close = screen.getByRole("button", "Close notes.txt", { exact: true });
+    const close = screen.getByRole("button", /^(?:Close|关闭) notes\.txt$/);
     await close.tap();
     await close.waitFor({ state: "hidden" });
     await browser.evaluate(() => {
@@ -103,13 +101,13 @@ test(
     const savedNotes = () =>
       runPromise(FileSystem.FileSystem.use((fs) => fs.readFileString(`${project}/notes.txt`)));
     try {
-      const diffTab = screen.getByText("Diff", { exact: true });
+      const diffTab = screen.getByText(/^(?:Diff|差异)$/);
       if (!(await diffTab.isVisible())) {
-        await screen.getByRole("button", "Toggle right panel", { exact: true }).tap();
+        await browser.locator("[data-right-panel-toggle]").tap();
       }
       await diffTab.tap();
-      await screen.getByRole("button", "Refresh diff", { exact: true }).tap();
-      await screen.getByRole("button", "Expand all files", { exact: true }).tap();
+      await screen.getByRole("button", /^(?:Refresh diff|刷新差异)$/).tap();
+      await screen.getByRole("button", /^(?:Expand all files|展开所有文件)$/).tap();
       await browser
         .locator('[data-line-type="change-addition"]')
         .getByText(/^(First|Final) draft$/)

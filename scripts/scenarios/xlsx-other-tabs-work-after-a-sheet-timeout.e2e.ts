@@ -31,10 +31,11 @@ test(
   async ({ t3, app, browser, screen }) => {
     await t3.project("demo", { "budget.xlsx": await workbook() });
     await t3.open();
-    await screen.getByRole("button", "New thread in demo", { exact: true }).tap();
-    await browser.keyboard.press("Control+p");
-    await screen.getByPlaceholder("Search files…").fill("budget.xlsx");
-    await screen.getByRole("option", "budget.xlsx", { exact: false }).tap();
+    await screen.getByRole("button", /^(?:New thread in demo|在 demo 中新建会话)$/).tap();
+    await screen.getByTestId("composer-editor").waitFor();
+    await browser.keyboard.press("ControlOrMeta+p");
+    const picker = screen.getByTestId("project-file-picker");
+    await picker.getByRole("option", "budget.xlsx", { exact: false }).tap();
     await screen.getByRole("grid", "Overview").waitFor({ timeout: 120_000 });
 
     await browser.evaluate(() => {
@@ -55,7 +56,9 @@ test(
     });
 
     await screen.getByRole("tab", "Actuals").tap();
-    await screen.getByText("This sheet could not be opened.").waitFor({ timeout: 40_000 });
+    await screen.getByText(/^(?:This sheet could not be opened\.|无法打开此工作表。)$/).waitFor({
+      timeout: 40_000,
+    });
     await screen.getByRole("tab", "Forecast").tap();
     try {
       await expect(screen.getByRole("grid", "Forecast")).toBeVisible();

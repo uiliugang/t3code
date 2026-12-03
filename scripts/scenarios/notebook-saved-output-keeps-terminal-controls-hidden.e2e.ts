@@ -30,11 +30,12 @@ test(
   async ({ t3, app, browser, screen }) => {
     await t3.project("demo", { "analysis.ipynb": notebook });
     await t3.open();
-    await screen.getByRole("button", "New thread in demo", { exact: true }).tap();
+    await screen.getByRole("button", /^(?:New thread in demo|在 demo 中新建会话)$/).tap();
+    await screen.getByTestId("composer-editor").waitFor();
 
-    await browser.keyboard.press("Control+p");
-    await screen.getByPlaceholder("Search files…").fill("analysis.ipynb");
-    await screen.getByRole("option", "analysis.ipynb", { exact: false }).tap();
+    await browser.keyboard.press("ControlOrMeta+p");
+    const picker = screen.getByTestId("project-file-picker");
+    await picker.getByRole("option", "analysis.ipynb", { exact: false }).tap();
     const result = browser
       .locator("pre")
       .filter({ hasText: "Finished", hasNotText: "display(" })

@@ -1331,9 +1331,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       ),
     );
 
-  const writeHeadCheckpoint = Effect.fn("GitVcsDriver.writeHeadCheckpoint")(function* (
+  const writeTreeCheckpoint = Effect.fn("GitVcsDriver.writeTreeCheckpoint")(function* (
     input: VcsDriver.VcsCaptureHeadCheckpointInput,
     headMark: string | undefined,
+    tree = `${input.head}^{tree}`,
   ) {
     const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
     const commit = yield* execute({
@@ -1342,7 +1343,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       args: [
         ...durableWrite,
         "commit-tree",
-        `${input.head}^{tree}`,
+        tree,
         "-p",
         input.head,
         "-m",
@@ -1788,7 +1789,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           "checkpoint.checkout_index_reused": true,
           "checkpoint.head_tree_reused": true,
         });
-        const to = yield* writeHeadCheckpoint(
+        const to = yield* writeTreeCheckpoint(
           { cwd: input.cwd, checkpointRef: input.checkpointRef, head },
           headMark,
         );
@@ -2721,10 +2722,17 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     }, Effect.scoped),
   };
 
-  const planUnchangedCheckpointCopies = Effect.fn("GitVcsDriver.planUnchangedCheckpointCopies")(
+  type UnchangedCheckpointTree = {
+    readonly cwd: string;
+    readonly tree: string;
+    readonly head: string;
+    readonly headMark: string | undefined;
+  };
+
+  const findUnchangedCheckpointTrees = Effect.fn("GitVcsDriver.findUnchangedCheckpointTrees")(
     function* (
       input: Parameters<VcsDriver.VcsCheckpointOps["copyCheckpointRefIfUnchanged"]>[0],
-    ): Effect.fn.Return<ReadonlyArray<{ cwd: string; commit: string }> | null, VcsError> {
+    ): Effect.fn.Return<ReadonlyArray<UnchangedCheckpointTree> | null, VcsError> {
       const { cwd } = input;
       const [{ gitCommonDir, indexPath, topLevel, prefix, head }, previous] = yield* Effect.all(
         [resolveCaptureRepository(cwd), readPreviousCheckpoint(cwd, input.fromCheckpointRef)],
@@ -2807,23 +2815,23 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         if (probe?.paths.length !== 0) return null;
       }
 
-      const copies: Array<{ cwd: string; commit: string }> = [];
+      const trees: UnchangedCheckpointTree[] = [];
       const hasSubmodules = yield* fileSystem
         .exists(path.join(topLevel, ".gitmodules"))
         .pipe(Effect.orElseSucceed(() => true));
       if (hasSubmodules) {
         for (const submodule of yield* listSubmodules(cwd)) {
-          const children = yield* planUnchangedCheckpointCopies({
+          const children = yield* findUnchangedCheckpointTrees({
             ...input,
             cwd: submodule,
             excludePaths: [],
           });
           if (children === null) return null;
-          copies.push(...children);
+          trees.push(...children);
         }
       }
-      copies.push({ cwd, commit: previous.commit });
-      return copies;
+      trees.push({ cwd, tree: previous.tree, head, headMark });
+      return trees;
     },
   );
 
@@ -2871,7 +2879,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           lastMove !== undefined && lastMove.to === input.head
             ? `${lastMove.at} ${headMoves.filter((move) => move.at === lastMove.at).length}`
             : undefined;
-        yield* writeHeadCheckpoint(input, headMark);
+        yield* writeTreeCheckpoint(input, headMark);
       },
     ),
 
@@ -2914,14 +2922,15 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     copyCheckpointRefIfUnchanged: Effect.fn(
       "GitVcsDriver.checkpoints.copyCheckpointRefIfUnchanged",
     )(function* (input) {
-      const copies = yield* planUnchangedCheckpointCopies(input);
-      if (copies === null) return false;
-      for (const { cwd, commit } of copies) {
-        yield* execute({
-          operation: VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
-          cwd,
-          args: [...durableWrite, "update-ref", input.toCheckpointRef, commit],
-        });
+      const trees = yield* findUnchangedCheckpointTrees(input);
+      if (trees === null) return false;
+      for (const { cwd, tree, head, headMark } of trees) {
+        // The next turn uses this commit's time to distinguish earlier work from its own.
+        yield* writeTreeCheckpoint(
+          { cwd, checkpointRef: input.toCheckpointRef, head },
+          headMark,
+          tree,
+        );
       }
       return true;
     }),

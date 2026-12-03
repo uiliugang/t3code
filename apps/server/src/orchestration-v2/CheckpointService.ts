@@ -240,7 +240,7 @@ export interface CheckpointServiceV2Shape {
   /**
    * A tracked repository's checkpoint for a run, with the baseline before it unless that is
    * already recorded. None when the run left the repository as it found it, which costs a status
-   * and, with uncommitted work in it, a copied ref instead of a capture: a project can track
+   * and, with uncommitted work in it, a new checkpoint reusing the previous tree: a project can track
    * dozens of repositories a turn never touches.
    */
   readonly captureRepository: (input: {
@@ -1164,8 +1164,7 @@ export const layer: Layer.Layer<
             scopeId: id,
             ordinalWithinScope: baselineOrdinal,
           });
-          // Uncommitted work the turn left alone is the baseline's snapshot again, so its ref is
-          // copied instead of every file being staged: most repositories of a turn are untouched.
+          // Reuse the baseline's tree without staging the files of repositories the turn left alone.
           if (
             cleanHead === null &&
             cleanAtStart === null &&

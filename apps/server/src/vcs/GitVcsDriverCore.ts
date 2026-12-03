@@ -7986,7 +7986,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           );
         }
 
-        const lockedIndex = { GIT_INDEX_FILE: lockPath };
+        const moveOptions = {
+          env: { GIT_INDEX_FILE: lockPath },
+          // Filters and hooks can keep running after they have updated the checkout.
+          timeoutMs: null,
+          appendTruncationMarker: true,
+        };
         const checkout = (from: string, to: string) =>
           executeGit(
             "GitVcsDriver.refreshCheckedOutBranch.move",
@@ -7994,12 +7999,24 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             // A two-way merge refuses to overwrite edits racing our cleanliness check.
             ["read-tree", "-m", "-u", from, to],
             {
-              env: lockedIndex,
-              // Killing a slow checkout partway through strands a half-updated working tree.
-              timeoutMs: null,
+              ...moveOptions,
               fallbackErrorDetail: "git failed to move the checkout onto the pull request head",
             },
           );
+        const commitAfterMove = resolveCommit({
+          cwd: input.cwd,
+          revision: headRef ?? "HEAD",
+        }).pipe(
+          Effect.map(({ commitSha }) => commitSha),
+          Effect.orElseSucceed(() => null),
+        );
+        const reconcileMoveFailure = Effect.fnUntraced(function* (error: GitCommandError) {
+          const actual = yield* commitAfterMove;
+          // A process or output error may arrive after Git committed the reference.
+          if (actual === input.targetCommit) return;
+          yield* checkout(input.targetCommit, headCommit).pipe(Effect.ignore);
+          return yield* error;
+        });
         // Uninterruptible so a cancelled refresh cannot leave the files, branch and index apart.
         yield* Effect.uninterruptible(
           Effect.gen(function* () {
@@ -8010,13 +8027,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 input.cwd,
                 ["merge", "--ff-only", "--no-squash", "--no-overwrite-ignore", input.targetCommit],
                 {
-                  env: lockedIndex,
-                  timeoutMs: null,
+                  ...moveOptions,
                   fallbackErrorDetail: "git failed to move the checkout onto the pull request head",
                 },
-              ).pipe(
-                Effect.tapError(() => checkout(input.targetCommit, headCommit).pipe(Effect.ignore)),
-              );
+              ).pipe(Effect.catch(reconcileMoveFailure));
             } else {
               yield* checkout(headCommit, input.targetCommit);
               // Apply the branch CAS and its rollback point in one ref transaction.
@@ -8026,8 +8040,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 ["update-ref", "-m", `refresh: moving to ${input.targetCommit}`, "--stdin", "-z"],
                 {
                   // Reference hooks must see the new index and may keep running after the ref is written.
-                  env: lockedIndex,
-                  timeoutMs: null,
+                  ...moveOptions,
                   stdin: [
                     "option no-deref",
                     `update ${headRef ?? "HEAD"}`,
@@ -8041,9 +8054,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                   ].join("\0"),
                   fallbackErrorDetail: "git failed to move the branch onto the pull request head",
                 },
-              ).pipe(
-                Effect.tapError(() => checkout(input.targetCommit, headCommit).pipe(Effect.ignore)),
-              );
+              ).pipe(Effect.catch(reconcileMoveFailure));
             }
             yield* Effect.try({
               try: () => {
