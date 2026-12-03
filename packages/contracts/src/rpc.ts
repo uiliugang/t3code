@@ -517,6 +517,8 @@ import {
 } from "./resourceTelemetry.ts";
 import {
   UsageLimitSourceError,
+  UsageLimitLoginInput,
+  UsageLimitLoginResult,
   ProviderConsumeResetCreditInput,
   ProviderConsumeResetCreditResult,
 } from "./providerUsageLimits.ts";
@@ -667,6 +669,7 @@ export const WS_METHODS = {
   providerMcpSignInComplete: "provider.mcpSignIn.complete",
   providerAuthStart: "provider.auth.start",
   providerEndpointValidate: "provider.endpoint.validate",
+  usageLimitLogin: "usageLimit.login",
   providerConsumeResetCredit: "provider.consumeResetCredit",
   providerAuthComplete: "provider.auth.complete",
   chatGptReconnectProfile: "provider.chatgpt.reconnect-profile",
@@ -1029,6 +1032,12 @@ const WsProviderEndpointValidateRpc = Rpc.make(WS_METHODS.providerEndpointValida
   payload: ProviderEndpointValidateInput,
   success: ProviderEndpointValidation,
   error: ProviderSetupRpcError,
+});
+
+const WsUsageLimitLoginRpc = Rpc.make(WS_METHODS.usageLimitLogin, {
+  payload: UsageLimitLoginInput,
+  success: UsageLimitLoginResult,
+  error: Schema.Union([UsageLimitSourceError, EnvironmentAuthorizationError]),
 });
 
 const WsProviderConsumeResetCreditRpc = Rpc.make(WS_METHODS.providerConsumeResetCredit, {
@@ -3089,6 +3098,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRefreshProvidersRpc,
   WsToolsListRpc,
   WsServerUpdateProviderRpc,
+  WsUsageLimitLoginRpc,
   WsProviderConsumeResetCreditRpc,
   WsProviderAuthStartRpc,
   WsProviderEndpointValidateRpc,

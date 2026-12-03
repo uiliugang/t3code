@@ -2420,6 +2420,27 @@ it.effect("closing a tab with an unsaved-changes guard still closes it", () =>
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect(
+  "keeps quota login profiles persistent while restricting viewers to the initiating session",
+  () =>
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const child = yield* Scope.fork(yield* Effect.scope);
+      const opened = yield* browser
+        .openPrivateTab("https://example.com/sign-in", "owner", "quota-test")
+        .pipe(Scope.provide(child));
+      expect(contextRequests).toEqual([{ profileId: "quota-test", isolated: false }]);
+      const input = { ...viewerInput(opened.tabId, true), threadId: opened.threadId };
+      expect(
+        (yield* Effect.result(browser.attachViewer({ ...input, sessionId: "other" })))._tag,
+      ).toBe("Failure");
+      yield* browser.attachViewer({ ...input, sessionId: "owner" });
+      yield* Scope.close(child, Exit.void);
+      expect(contexts[0]!.page.isClosed()).toBe(true);
+      expect(contexts[0]!.close).not.toHaveBeenCalled();
+    }).pipe(Effect.provide(layer)),
+);
+
 it.effect.each(["committed", "pending"] as const)(
   "recovers a %s private login page without using a regular profile",
   (navigation) =>

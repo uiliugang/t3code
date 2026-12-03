@@ -14,6 +14,12 @@ export type UiTranslator = (
 ) => string;
 
 const zhCN: Readonly<Record<string, string>> = {
+  "Sign in to {host}": "登录 {host}",
+  "Could not start sign-in. Close any existing login window and try again.":
+    "无法开始登录，请关闭已有登录窗口后重试。",
+  "Quota sign-in": "额度账号登录",
+  "Limits refresh automatically after sign-in. This window closes when usage is available.":
+    "登录后将自动刷新额度，成功获取额度后关闭此窗口。",
   "{provider}: {quota}, {percent}% remaining": "{provider}：{quota}，剩余 {percent}%",
   "Account bindings": "账号绑定",
   "Source default": "使用来源关联",

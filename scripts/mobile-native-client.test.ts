@@ -1,13 +1,19 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import { HttpClient } from "effect/http";
+import { ChildProcessSpawner } from "effect/process";
 
 import {
   androidSdk,
   buildRunTitle,
+  buildOnGitHubActions,
   NativeClientError,
   prebuildAndroid,
   remoteBuildState,
@@ -149,5 +155,73 @@ it("finds a GitHub Actions build by its run title and reads its state", () => {
   assert.strictEqual(
     remoteBuildState([run("2026-11-09T12:01:00Z", "completed", "cancelled")], title, since),
     "failed",
+  );
+});
+
+it.layer(NodeServices.layer)("buildOnGitHubActions", (it) => {
+  it.effect.each([
+    { platform: "ios" as const, abi: null, dispatch: false },
+    { platform: "android" as const, abi: "x86_64", dispatch: false },
+    { platform: "android" as const, abi: null, dispatch: false },
+    { platform: "android" as const, abi: "arm64-v8a", dispatch: true },
+  ])("only dispatches Android ARM64: $platform $abi", ({ platform, abi, dispatch }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "native-client-gh-" });
+      const gh = path.join(home, "gh");
+      yield* fs.writeFileString(gh, "");
+      yield* fs.chmod(gh, 0o755);
+      const calls: Array<ReadonlyArray<string>> = [];
+      const sha = "a".repeat(40);
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (command._tag !== "StandardCommand") return Effect.die("Unexpected pipeline");
+        const args = command.args.map(String);
+        calls.push([command.command, ...args]);
+        // Reject dispatch so a supported target returns without polling or touching the network.
+        const rejected = args[0] === "workflow";
+        const output = args[0] === "run" ? "[]" : sha;
+        return Effect.succeed(
+          ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(1),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(rejected ? 1 : 0)),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            unref: Effect.succeed(Effect.void),
+            stdin: Sink.drain,
+            stdout: Stream.make(new TextEncoder().encode(output)),
+            stderr: Stream.empty,
+            all: Stream.empty,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+          }),
+        );
+      });
+      const result = yield* buildOnGitHubActions(
+        { url: "https://unused.invalid", name: "test", token: "test" },
+        platform,
+        abi,
+        sha,
+        "unused",
+        home,
+      ).pipe(
+        Effect.provideService(HostProcess.Environment, { HOME: home, PATH: home }),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make(() => Effect.die("Unexpected HTTP request")),
+        ),
+        Effect.provide(NodeCrypto.layer),
+      );
+      assert.strictEqual(result, false);
+      if (!dispatch) assert.deepStrictEqual(calls, []);
+      else {
+        const dispatched = calls.find((call) => call[1] === "workflow");
+        assert.ok(dispatched);
+        assert.ok(dispatched.includes("platform=android"));
+        assert.ok(dispatched.includes("abi=arm64-v8a"));
+      }
+    }),
   );
 });

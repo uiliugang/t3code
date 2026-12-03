@@ -179,7 +179,6 @@ const browserTestProject = {
       "@tiptap/pm/view",
       "@tiptap/react",
       "@tiptap/starter-kit",
-      "canvas-confetti",
       "effect/reactivity/Atom",
       "hast-util-to-html",
       "hast-util-to-jsx-runtime",

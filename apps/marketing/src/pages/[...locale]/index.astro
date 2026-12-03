@@ -12,13 +12,12 @@ import { tweets } from "../../lib/tweets";
 import { GITHUB_REPOSITORY } from "../../lib/repository";
 import { softwareJsonLd } from "../../lib/seo";
 import { messagesFor } from "../../i18n";
-import { fillTemplate, localeStaticPaths, localizedHref, templateParts } from "../../i18n/locales";
+import { fillTemplate, localeStaticPaths, localizedHref } from "../../i18n/locales";
 
 export const getStaticPaths = localeStaticPaths;
 
 const { locale } = Astro.props;
 const t = messagesFor(locale).home;
-const users = new Intl.NumberFormat(locale).format(Number(MARKETING_STATS.users.replaceAll(",", "")));
 
 const screenshot = await getImage({
   src: desktopScreenshot,
@@ -131,9 +130,7 @@ const mobileEndorsementRows = [
     <div class="container">
       <div class="endorsements-head">
         <h2 id="endorsements-title">
-          {templateParts(t.endorsementsTitle).map((part) =>
-            typeof part === "string" ? part : <span class="endorsements-count">{users}</span>,
-          )}
+          {t.endorsementsTitle}
         </h2>
         <p>{t.endorsementsSub}</p>
       </div>
@@ -826,11 +823,6 @@ const mobileEndorsementRows = [
     letter-spacing: -0.03em;
     line-height: 1.05;
     margin-bottom: 18px;
-  }
-
-  .endorsements-count {
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
   }
 
   .endorsements-head p {

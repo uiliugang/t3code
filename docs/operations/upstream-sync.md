@@ -61,8 +61,9 @@
 
 ### 只保留发行语言
 
-翻译文件按 `**/i18n/translations/<locale>.json` 识别，只保留 `en`、`zh`。若一条提交同时改代码和
-其他语言，归为 `partial`，只取 `en.json` / `zh.json`。不要保留 `de/es/fr/ja/ko/pl/pt-BR/ru/sv`。
+翻译文件按 `**/i18n/translations/<locale>.json` 和营销站 `apps/marketing/src/i18n/<locale>.ts`
+识别，只保留 `en`、`zh`。若一条提交同时改代码和其他语言，归为 `partial`，只取中英文翻译及
+通用代码。营销站的 `index.ts`、`locales.ts` 属于通用代码。不要保留 `de/es/fr/ja/ko/pl/pt-BR/ru/sv`。
 
 营销站使用 `apps/marketing/src/i18n/<locale>.ts`，保留除 `pl.ts` 外的语言；`pl.ts` 已列入
 `paths.skip`，同步时不要重新带回。

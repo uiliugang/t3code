@@ -1,3 +1,4 @@
+import * as UsageLimitLogin from "./usage/UsageLimitLoginService.ts";
 import { NoiseGuestCall } from "./auth/noiseGuestContext.ts";
 import * as WorkItems from "./work-items/WorkItemService.ts";
 import * as DeliveryAutomation from "./work-items/DeliveryAutomationService.ts";
@@ -1601,6 +1602,7 @@ export const layerWsRpc = (
             );
       const usage = yield* UsageService.UsageService;
       const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
+      const usageLimitLogin = yield* UsageLimitLogin.UsageLimitLoginService;
       const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
       const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
       const projectConfigurations = yield* ProjectConfigurationService.ProjectConfigurationService;
@@ -3236,6 +3238,7 @@ export const layerWsRpc = (
           withPullRequestViewer(input, pullRequests.requestReviewers(input)),
         [WS_METHODS.wechatSubscribe]: () => wechat.subscribe,
         [WS_METHODS.wechatMutate]: (input) => wechat.mutate(input),
+        [WS_METHODS.usageLimitLogin]: (input) => usageLimitLogin.mutate(input, currentSessionId),
         [WS_METHODS.daxiangApprovalSubscribe]: (input) =>
           daxiangApproval.subscribe(input.includeKms),
         [WS_METHODS.daxiangApprovalMutate]: (input) =>

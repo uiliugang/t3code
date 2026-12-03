@@ -14,6 +14,7 @@ export class BrowserCookieReader extends Context.Reference<{
   readonly readCookies: (
     urls: ReadonlyArray<string>,
     profileId?: string,
+    runtime?: "server",
   ) => Effect.Effect<Readonly<Record<string, string>>>;
   readonly registerFallback: (fallback: BrowserCookieFallback | null) => Effect.Effect<void>;
 }>("t3/preview/BrowserCookieReader", {
@@ -33,10 +34,11 @@ const make = Effect.gen(function* () {
     readCookies: Effect.fn("BrowserCookieReader.readCookies")(function* (
       urls: ReadonlyArray<string>,
       profileId?: string,
+      runtime?: "server",
     ) {
       if (urls.length === 0) return {};
       const merged: Record<string, string> = {};
-      if (desktopChannel.available) {
+      if (desktopChannel.available && runtime !== "server") {
         const fromDesktop = yield* desktopChannel.readCookies({
           environmentId,
           urls,
@@ -47,8 +49,12 @@ const make = Effect.gen(function* () {
         }
       }
       const missing = urls.filter((url) => !(url in merged));
-      // The Playwright profile is a separate browser; only use it when no desktop browser exists.
-      if (!desktopChannel.available && missing.length > 0 && fallback !== null) {
+      // Default desktop cookies and explicit server profiles belong to separate browsers.
+      if (
+        (!desktopChannel.available || runtime === "server") &&
+        missing.length > 0 &&
+        fallback !== null
+      ) {
         const fromServer = yield* fallback(missing, profileId).pipe(
           Effect.orElseSucceed(() => ({})),
         );

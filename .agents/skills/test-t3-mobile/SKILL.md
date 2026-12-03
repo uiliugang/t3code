@@ -36,9 +36,11 @@ vp run mobile:install <ios|android> <device-id>
 
 This installs the dev client for the checkout's native fingerprint: from the
 device, the local cache, or the shared cache in seconds, building once only
-when no machine has that fingerprint yet: in the `Mobile Dev Client` workflow
-on Blacksmith when HEAD is pushed and `gh` may dispatch it (the command waits),
-otherwise here (5-15 minutes, logged to the file it names). The device id may be omitted when exactly one device is booted. It
+when no machine has that fingerprint yet. Android ARM64 can use the `Mobile Dev Client`
+workflow on GitHub Actions when HEAD is pushed and `gh` may dispatch it (the command waits).
+iOS and other Android ABIs build locally on a cache miss, as does Android ARM64 when
+remote dispatch is unavailable (5-15 minutes, logged to the file it names).
+The device id may be omitted when exactly one device is booted. It
 prints one JSON line; on failure it names the next command. Mobile verification
 includes that step unless the user prohibits it.
 

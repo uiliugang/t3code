@@ -53,6 +53,24 @@ describe("upstream sync classification", () => {
     expect(classifyCommit("33333333", ["apps/web/src/i18n/translations/ru.json"], rules).kind).toBe(
       "skip",
     );
+    expect(classifyCommit("33333334", ["apps/marketing/src/i18n/ru.ts"], rules).kind).toBe("skip");
+  });
+
+  it("keeps marketing infrastructure and shipped locales in mixed changes", () => {
+    const result = classifyCommit(
+      "44444445",
+      [
+        "apps/marketing/src/i18n/index.ts",
+        "apps/marketing/src/i18n/locales.ts",
+        "apps/marketing/src/i18n/en.ts",
+        "apps/marketing/src/i18n/zh.ts",
+        "apps/marketing/src/i18n/pt-BR.ts",
+      ],
+      rules,
+    );
+    expect(result.kind).toBe("partial");
+    expect(result.excluded).toEqual(["apps/marketing/src/i18n/pt-BR.ts"]);
+    expect(result.kept).toHaveLength(4);
   });
 
   it("drops unshipped locales from a mixed commit", () => {
