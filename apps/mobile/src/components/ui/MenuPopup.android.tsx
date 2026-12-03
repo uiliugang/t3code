@@ -74,9 +74,16 @@ export function MenuPopupItems(
             <MenuIcon name="arrow.left" onPress={props.onBack} />
           </DropdownMenuItem.LeadingIcon>
           <DropdownMenuItem.Text>
-            <Text color={foreground} style={{ typography: "bodyLarge", ...body }}>
-              {props.parent.title}
-            </Text>
+            <Column>
+              <Text color={foreground} style={{ typography: "bodyLarge", ...body }}>
+                {props.parent.title}
+              </Text>
+              {props.parent.subtitle ? (
+                <Text color={muted} style={{ typography: "bodySmall", ...caption }}>
+                  {props.parent.subtitle}
+                </Text>
+              ) : null}
+            </Column>
           </DropdownMenuItem.Text>
         </DropdownMenuItem>
       ) : props.title ? (

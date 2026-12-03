@@ -1,12 +1,93 @@
-export function splitAndroidHeaderActions<Action extends { readonly overflowOnly?: boolean }>(
-  actions: ReadonlyArray<Action>,
-  wide: boolean,
+import type { MenuAction } from "@react-native-menu/menu";
+import type { AppBarAction, AppBarMenu, AppBarMenuItem } from "./AppBar.types";
+import { menuActionsFromAppBarItems } from "./menuActionItems";
+
+export function splitAndroidHeaderControls(
+  actions: ReadonlyArray<AppBarAction>,
+  menus: ReadonlyArray<AppBarMenu>,
+  layout: {
+    readonly availableWidth: number;
+    readonly titleFontSize: number;
+    readonly buttonWidth: number;
+    readonly overflowWidth: number | null;
+  },
 ) {
-  const inline = actions.filter((action) => !action.overflowOnly);
-  const directCount = actions.length > 2 ? (wide ? 3 : 1) : inline.length;
-  const visibleActions = inline.slice(0, directCount);
+  const { availableWidth, titleFontSize, buttonWidth, overflowWidth } = layout;
+  const inlineActions = actions.filter((action) => !action.overflowOnly).slice(0, 3);
+  const directCount = inlineActions.length + menus.length;
+  const needsOverflow = inlineActions.length < actions.length;
+  const minimumTitleWidth = 8 * titleFontSize;
+  // A row of three or more tools should leave more of the title readable.
+  const preferredTitleWidth = directCount > 2 ? 12 * titleFontSize : minimumTitleWidth;
+  const allDirectFit =
+    (!needsOverflow && directCount <= 1) ||
+    availableWidth >=
+      preferredTitleWidth +
+        directCount * buttonWidth +
+        (needsOverflow ? (overflowWidth ?? Infinity) : 0);
+  const inlineCount = allDirectFit
+    ? inlineActions.length
+    : overflowWidth === null
+      ? 0
+      : Math.max(0, Math.floor((availableWidth - minimumTitleWidth - overflowWidth) / buttonWidth));
+  const visibleActions = inlineActions.slice(0, inlineCount);
   return {
     visibleActions,
+    visibleMenus: allDirectFit ? menus : [],
     overflowActions: actions.filter((action) => !visibleActions.includes(action)),
+    overflowMenus: allDirectFit ? [] : menus,
+  };
+}
+
+function menuImage(icon: AppBarAction["icon"]): string {
+  return typeof icon === "string" ? icon : icon.ios;
+}
+
+export function createAndroidHeaderOverflow(
+  actions: ReadonlyArray<AppBarAction>,
+  menus: ReadonlyArray<AppBarMenu>,
+) {
+  const handlers = new Map<string, () => void>();
+  const directItems = actions.map((action): MenuAction => {
+    const id = JSON.stringify(["action", action.accessibilityLabel]);
+    const disabled = action.disabled || action.loading;
+    if (!disabled) handlers.set(id, action.onPress);
+    return {
+      id,
+      title: action.accessibilityLabel,
+      image: menuImage(action.icon),
+      subtitle: action.subtitle,
+      state: action.selected ? "on" : undefined,
+      attributes: { disabled, destructive: action.destructive },
+    };
+  });
+  function scopeItems(
+    items: ReadonlyArray<AppBarMenuItem>,
+    path: readonly string[],
+  ): AppBarMenuItem[] {
+    return items.map((item) => {
+      const itemPath = [...path, item.id];
+      const id = JSON.stringify(itemPath);
+      if ("items" in item) return { ...item, id, items: scopeItems(item.items, itemPath) };
+      if (!item.disabled) handlers.set(id, item.onPress);
+      return { ...item, id };
+    });
+  }
+
+  const menuItems = menus.map((menu): MenuAction => {
+    const path = ["menu", menu.title];
+    const subactions = menuActionsFromAppBarItems(scopeItems(menu.items, path));
+    return {
+      id: JSON.stringify(path),
+      title: menu.title,
+      image: menuImage(menu.icon),
+      subtitle: menu.status,
+      subactions,
+      attributes: subactions.length === 0 ? { disabled: true } : undefined,
+    };
+  });
+  return {
+    actions: [...directItems, ...menuItems],
+    select: (id: string) => handlers.get(id)?.(),
   };
 }

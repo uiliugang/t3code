@@ -11,8 +11,11 @@ import { useSidebarToggle } from "../../features/layout/useSidebarToggle";
 import { useAdaptiveWorkspaceLayout } from "../../features/layout/adaptive-workspace-context";
 import { InspectorCloseContext } from "../../features/layout/inspector-bar-store";
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
-import { AndroidHeaderIconButton, AndroidScreenHeader } from "./AndroidScreenHeader.android";
-import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
+import {
+  AndroidHeaderIconButton,
+  AndroidHeaderMenuButton,
+  AndroidScreenHeader,
+} from "./AndroidScreenHeader.android";
 import { ScreenHeaderButton } from "./ScreenHeaderButton.android";
 import { Button } from "./Button";
 import { SearchField } from "./SearchField";
@@ -152,18 +155,6 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
     );
   }
 
-  const menuView = props.menus?.map((menu) => (
-    <AndroidAnchoredMenu
-      key={menu.title}
-      actions={menuActionsFromAppBarItems(menu.items)}
-      title={menu.status ?? menu.title}
-      onPressAction={({ nativeEvent }) => selectMenuItem(menu.items, nativeEvent.event)}
-    >
-      {(open) => (
-        <ScreenHeaderButton accessibilityLabel={menu.title} icon={menu.icon} onPress={open} />
-      )}
-    </AndroidAnchoredMenu>
-  ));
   const confirmButton = props.confirm ? (
     <View className="self-center">
       <Button
@@ -226,10 +217,10 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
             ]
           : actions
       }
+      menus={props.menus}
       trailing={
-        menuView?.length || props.trailing || props.confirm || closeInspector ? (
+        props.trailing || props.confirm || closeInspector ? (
           <>
-            {menuView}
             {props.trailing}
             {confirmButton}
             {closeInspector ? (
@@ -289,7 +280,9 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
               />
             )}
             {searchField}
-            {inline ? menuView : null}
+            {inline
+              ? props.menus?.map((menu) => <AndroidHeaderMenuButton key={menu.title} menu={menu} />)
+              : null}
             {inline ? confirmButton : null}
           </View>
         </View>

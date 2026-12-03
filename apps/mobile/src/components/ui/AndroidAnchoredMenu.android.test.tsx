@@ -1,6 +1,9 @@
-import { act, createContext, type ReactNode } from "react";
+import { act, createContext, useEffectEvent, useImperativeHandle, useLayoutEffect } from "react";
+import type { ReactNode, Ref } from "react";
+import type { MenuAction } from "@react-native-menu/menu";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+import type { MenuPopupProps } from "./MenuPopup";
 
 vi.mock("react-native", () => ({
   View: (props: {
@@ -8,20 +11,36 @@ vi.mock("react-native", () => ({
     readonly importantForAccessibility?: string;
     readonly accessibilityElementsHidden?: boolean;
     readonly hitSlop?: number;
-  }) => (
-    <div
-      data-important={props.importantForAccessibility}
-      data-hidden={props.accessibilityElementsHidden ? "true" : undefined}
-    >
-      {props.children}
-    </div>
-  ),
+    readonly ref?: Ref<{
+      measureInWindow: (
+        measure: (x: number, y: number, width: number, height: number) => void,
+      ) => void;
+    }>;
+    readonly onLayout?: () => void;
+  }) => {
+    useImperativeHandle(
+      props.ref,
+      () => ({ measureInWindow: (measure) => measure(0, 0, 320, 640) }),
+      [],
+    );
+    const layout = useEffectEvent(() => props.onLayout?.());
+    useLayoutEffect(() => layout(), []);
+    return (
+      <div
+        data-important={props.importantForAccessibility}
+        data-hidden={props.accessibilityElementsHidden ? "true" : undefined}
+      >
+        {props.children}
+      </div>
+    );
+  },
   Pressable: (props: {
     readonly children?: ReactNode;
     readonly accessibilityRole?: string;
     readonly accessibilityLabel?: string;
     readonly accessibilityState?: { readonly selected?: boolean; readonly disabled?: boolean };
     readonly hitSlop?: number;
+    readonly onPress?: () => void;
   }) => (
     <button
       type="button"
@@ -29,6 +48,7 @@ vi.mock("react-native", () => ({
       data-label={props.accessibilityLabel}
       data-selected={props.accessibilityState?.selected ? "true" : undefined}
       data-hitslop={props.hitSlop !== undefined ? String(props.hitSlop) : undefined}
+      onClick={props.onPress}
     >
       {props.children}
     </button>
@@ -48,7 +68,25 @@ vi.mock("./useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ scale: 1, menuWidth: 200, menuItemHeight: 48 }),
 }));
 vi.mock("./MenuPopup", () => ({
-  MenuPopup: () => null,
+  MenuPopup: (props: MenuPopupProps) => (
+    <>
+      {props.parent ? (
+        <button type="button" onClick={props.onBack}>
+          {props.parent.title}
+        </button>
+      ) : null}
+      {props.actions.map((action) => (
+        <button
+          type="button"
+          key={action.id}
+          disabled={action.attributes?.disabled}
+          onClick={() => props.onPress(action)}
+        >
+          {action.title}
+        </button>
+      ))}
+    </>
+  ),
 }));
 
 import { Pressable, View } from "react-native";
@@ -154,4 +192,53 @@ it("resolves missing accessibility fields past hitSlop wrappers and across sibli
   const innerButton = outer?.firstElementChild?.querySelector("button");
   expect(innerButton?.getAttribute("data-role")).toBeNull();
   expect(innerButton?.getAttribute("data-label")).toBeNull();
+});
+
+it("shows current permissions in an open submenu and returns to the remaining choices", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+
+  const git: MenuAction = { id: "git", title: "Git" };
+  const terminal = (disabled: boolean): MenuAction => ({
+    id: "terminal",
+    title: "Terminal",
+    subactions: [{ id: "new", title: "New terminal", attributes: { disabled } }],
+  });
+  const render = (actions: MenuAction[]) =>
+    act(() =>
+      root.render(
+        <>
+          <AndroidAnchoredMenu actions={actions}>
+            {(open) => <Pressable onPress={open}>More actions</Pressable>}
+          </AndroidAnchoredMenu>
+          <OverlayPortalHost />
+        </>,
+      ),
+    );
+  const button = (title: string) => {
+    const match = [...container.querySelectorAll("button")].find(
+      (node) => node.textContent === title,
+    );
+    expect(match).toBeDefined();
+    return match!;
+  };
+  const click = (title: string) => act(() => button(title).click());
+
+  render([git, terminal(false)]);
+  click("More actions");
+  click("Terminal");
+  expect(button("New terminal").disabled).toBe(false);
+
+  render([git, terminal(true)]);
+  expect(button("New terminal").disabled).toBe(true);
+  click("Terminal");
+  expect(button("Git").disabled).toBe(false);
+
+  click("Terminal");
+  render([git]);
+  expect(button("Git").disabled).toBe(false);
+  expect(container.textContent).not.toContain("New terminal");
 });
