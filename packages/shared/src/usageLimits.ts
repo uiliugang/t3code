@@ -330,6 +330,7 @@ export function collectHttpQuotaSources(presentations: Parameters<typeof collect
             {
               ...source,
               key: `${environmentId}:${source.id}`,
+              environmentId,
               label:
                 presentations.size > 1
                   ? `${presentation.entry.target.label} · ${source.label}`

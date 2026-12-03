@@ -413,6 +413,7 @@ export class ServerBrowser extends Context.Service<
     readonly openPrivateTab: (
       url: string,
       sessionId: string,
+      persistentProfileId?: string,
     ) => Effect.Effect<
       { readonly threadId: string; readonly tabId: string; readonly port: number },
       ServerBrowserLaunchError,
@@ -4034,7 +4035,7 @@ const make = Effect.gen(function* () {
     });
 
   const openPrivateTab = Effect.fn("ServerBrowser.openPrivateTab")(
-    function* (url: string, sessionId: string) {
+    function* (url: string, sessionId: string, persistentProfileId?: string) {
       const threadId = ThreadId.make(`${PRIVATE_BROWSER_THREAD_PREFIX}${NodeCrypto.randomUUID()}`);
       const directory = yield* Context.get(
         fileServices,
@@ -4042,10 +4043,19 @@ const make = Effect.gen(function* () {
       ).makeTempDirectoryScoped({ prefix: "t3-browser-login-" });
       const { context, port } = yield* Effect.acquireRelease(
         Effect.tryPromise({
-          try: () => contexts.openDebugContext(directory),
+          try: () =>
+            persistentProfileId === undefined
+              ? contexts.openDebugContext(directory)
+              : contexts.withContext(persistentProfileId, undefined, async (context) => ({
+                  context,
+                  port: 0,
+                })),
           catch: (cause) => new ServerBrowserLaunchError({ cause }),
         }),
-        ({ context }) => Effect.promise(() => context.close().catch(constVoid)),
+        ({ context }) =>
+          persistentProfileId === undefined
+            ? Effect.promise(() => context.close().catch(constVoid))
+            : Effect.void,
       );
       yield* Effect.acquireRelease(
         Effect.sync(() => privateSessions.set(threadId, { sessionId, context })),
@@ -4056,7 +4066,10 @@ const make = Effect.gen(function* () {
       );
       yield* Effect.addFinalizer(() => manager.close({ threadId }).pipe(Effect.ignore));
       const page = yield* Effect.tryPromise({
-        try: async () => context.pages()[0] ?? context.newPage(),
+        try: async () =>
+          persistentProfileId === undefined
+            ? (context.pages()[0] ?? context.newPage())
+            : context.newPage(),
         catch: (cause) => new ServerBrowserLaunchError({ cause }),
       });
       const tab = yield* openTab({

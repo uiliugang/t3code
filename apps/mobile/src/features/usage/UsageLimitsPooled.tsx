@@ -1,3 +1,4 @@
+import { UsageQuotaLogin } from "./UsageQuotaLogin";
 import { useUiLanguage, useUiTranslation } from "../../lib/useUiTranslation";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -20,6 +21,7 @@ import {
   collectExternalUsageLinks,
   collectLimitNotices,
   cursorUsageWindowDetails,
+  httpQuotaAccountNotice,
 } from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { Fragment, type ReactNode, use, useId, useState } from "react";
@@ -515,25 +517,34 @@ export function UsageLimitsSection({
       {quotaSources.map((source) => (
         <View key={source.key} className="gap-3 rounded-[24px] bg-grouped-card p-4">
           <Text className="text-base font-t3-medium text-foreground">{source.label}</Text>
-          {source.quotaAccounts?.map((account) => (
-            <View key={account.id} className="gap-1">
-              <Text className="text-sm font-t3-medium text-foreground">{account.label}</Text>
-              {account.windows.map((window) => {
-                const reset = resetLabels(window, now, m);
-                return (
-                  <View key={window.id} className="flex-row justify-between gap-3">
-                    <Text className="shrink text-sm text-foreground-muted">
-                      {usageWindowLabel(window, language)}
-                    </Text>
-                    <Text className="text-sm text-foreground-muted">
-                      {t("{remaining}% left", { remaining: remainingPercent(window) })}
-                      {reset ? ` · ${reset.compact}` : ""}
-                    </Text>
-                  </View>
-                );
-              })}
-            </View>
-          ))}
+          {source.quotaAccounts?.map((account) => {
+            const notice = httpQuotaAccountNotice(account, m);
+            return (
+              <View key={account.id} className="gap-1">
+                <Text className="text-sm font-t3-medium text-foreground">{account.label}</Text>
+                {notice ? <Text className="text-sm text-foreground-muted">{notice}</Text> : null}
+                <UsageQuotaLogin
+                  environmentId={source.environmentId}
+                  source={source}
+                  account={account}
+                />
+                {account.windows.map((window) => {
+                  const reset = resetLabels(window, now, m);
+                  return (
+                    <View key={window.id} className="flex-row justify-between gap-3">
+                      <Text className="shrink text-sm text-foreground-muted">
+                        {usageWindowLabel(window, language)}
+                      </Text>
+                      <Text className="text-sm text-foreground-muted">
+                        {t("{remaining}% left", { remaining: remainingPercent(window) })}
+                        {reset ? ` · ${reset.compact}` : ""}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+            );
+          })}
         </View>
       ))}
       {pools.map((pool) => {

@@ -2,8 +2,8 @@ name: Mobile EAS Preview (Fork)
 run-name: "${{ github.event.label.name == '🚀 Mobile Continuous Deployment' && github.event.pull_request.head.repo.full_name != github.repository && format('Mobile preview of #{0} at {1}', github.event.pull_request.number, github.event.pull_request.head.sha) || '' }}"
 
 # EAS previews for fork PRs. This runs the PR's code with an Expo token: the
-# app config and plugins run on a runner; both clients build on GitHub Actions
-# with preview signing credentials. So every job that does waits for an
+# app config and plugins run on a runner; the Android client builds on GitHub Actions
+# with preview credentials. So every job that does waits for an
 # approval in the `mobile-preview-fork` environment on every run.
 #
 # The label only requests a build, and counts only from someone with write
@@ -136,12 +136,8 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      ios_group: ${{ steps.ios_update.outputs.group }}
-      ios_client: ${{ steps.ios_client.outputs.link }}
       group: ${{ steps.update.outputs.group }}
       client: ${{ steps.client.outputs.link }}
-      ios_build: ${{ steps.ios_client.outputs.build }}
-      ios_fingerprint: ${{ steps.ios_client.outputs.fingerprint }}
       build: ${{ steps.client.outputs.build }}
       fingerprint: ${{ steps.client.outputs.fingerprint }}
     env:
@@ -245,41 +241,6 @@ jobs:
           }
           NODE
 
-      - id: ios_client
-        name: Find the iOS client for this fingerprint
-        if: steps.expo-token.outputs.present == 'true'
-        working-directory: apps/mobile
-        shell: bash
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_PREVIEW_TOKEN }}
-        run: |
-          hash="$(eas env:exec --non-interactive preview "npx expo-updates fingerprint:generate --platform ios" | sed -n '/^{/,$p' | jq -er '.hash | select(type == "string" and length > 0)')"
-          echo "fingerprint=$hash" >> "$GITHUB_OUTPUT"
-          tag="mobile-ios-preview-build/$hash"
-          link=""
-          if git fetch --quiet origin "refs/tags/$tag:refs/tags/$tag" 2>/dev/null; then
-            link="$(git tag -l --format='%(contents)' "$tag" | node "$GITHUB_WORKSPACE/.trusted/.github/scripts/mobile-ios-preview-record.cjs" read)"
-          fi
-          if [ -z "$link" ]; then
-            link="$(eas build:list --platform ios --build-profile preview:dev --runtime-version "$hash" --status finished --limit 5 --json --non-interactive \
-              | sed -n '/^\[/,$p' \
-              | jq -r --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '[.[] | select((.expirationDate // "9999") > $now)][0] | select(. != null) | "https://expo.dev/accounts/pingdotgg/projects/t3-code/builds/\(.id)"')"
-          fi
-          echo "link=$link" >> "$GITHUB_OUTPUT"
-          if [ -z "$link" ]; then echo "build=true" >> "$GITHUB_OUTPUT"; fi
-
-      - id: ios_update
-        name: Publish the iOS update
-        if: steps.expo-token.outputs.present == 'true'
-        working-directory: apps/mobile
-        shell: bash
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_PREVIEW_TOKEN }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          group="$(eas update --auto --branch "pr-$PR" --platform ios --environment preview --non-interactive --json | sed -n '/^\[/,$p' | jq -er '.[0].group')"
-          echo "group=$group" >> "$GITHUB_OUTPUT"
-
       # Android, as in mobile-eas-preview.yml: the same fingerprint command the Expo
       # action runs. A client built for a same-repo PR (its tag) or by EAS is reused.
       - id: client
@@ -339,7 +300,7 @@ jobs:
       MOBILE_VERSION_POLICY: fingerprint
       FINGERPRINT: ${{ needs.preview.outputs.fingerprint }}
       # Phones only: emulators use the development client from the native-client cache.
-      ORG_GRADLE_PROJECT_reactNativeArchitectures: armeabi-v7a,arm64-v8a
+      ORG_GRADLE_PROJECT_reactNativeArchitectures: arm64-v8a
     steps:
       - name: Confirm the PR is still open
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
@@ -397,84 +358,9 @@ jobs:
           fi
           echo "link=$link" >> "$GITHUB_OUTPUT"
 
-  ios-build:
-    name: iOS preview client
-    needs: [request, preview]
-    if: needs.preview.outputs.ios_build == 'true'
-    runs-on: ${{ vars.MOBILE_IOS_RUNNER || 'macos-latest' }}
-    timeout-minutes: 60
-    environment:
-      name: mobile-preview-fork
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      client: ${{ steps.build.outputs.link }}
-    env:
-      APP_VARIANT: preview
-      NODE_OPTIONS: --max-old-space-size=8192
-      MOBILE_VERSION_POLICY: fingerprint
-      FINGERPRINT: ${{ needs.preview.outputs.ios_fingerprint }}
-    steps:
-      - name: Confirm the PR is still open
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
-        with:
-          script: |
-            const { data: pull } = await github.rest.pulls.get({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: context.payload.pull_request.number,
-            });
-            if (pull.state !== "open") core.setFailed(`PR #${pull.number} is no longer open; not building.`);
-
-      - name: Checkout reviewed commit
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.request.outputs.sha }}
-          fetch-depth: 0
-
-      # Scripts and actions come from main, not from the PR.
-      - name: Checkout trusted scripts
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          path: .trusted
-          sparse-checkout: |
-            .github/scripts
-            .github/actions
-
-      # The steps below run dependency and build scripts; they get no token.
-      - name: Drop checkout credentials
-        uses: ./.trusted/.github/actions/drop-checkout-credentials
-
-      # Cold: no build cache or EAS cache that trusted builds would restore.
-      - name: Build
-        uses: ./.trusted/.github/actions/eas-local-build
-        with:
-          platform: ios
-          profile: preview:dev
-          environment: preview
-          expo-token: ${{ secrets.EXPO_PREVIEW_TOKEN }}
-          output: ${{ runner.temp }}/t3code-preview.ipa
-          cache: "false"
-
-      - id: build
-        name: Upload
-        working-directory: apps/mobile
-        shell: bash
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_PREVIEW_TOKEN }}
-        run: |
-          eas upload --platform ios --build-path "$RUNNER_TEMP/t3code-preview.ipa" --fingerprint "$FINGERPRINT" --non-interactive --json | tee "$RUNNER_TEMP/upload.json"
-          link="$(sed -n '/^{/,$p' "$RUNNER_TEMP/upload.json" | jq -r '.url // empty')"
-          if [ -z "$link" ]; then
-            echo "::error::eas upload returned no install link"
-            exit 1
-          fi
-          echo "link=$link" >> "$GITHUB_OUTPUT"
-
   comment:
     name: Mobile preview comment
-    needs: [request, preview, android-build, ios-build]
+    needs: [request, preview, android-build]
     if: always() && !cancelled() && needs.preview.result == 'success'
     runs-on: ubuntu-24.04
     concurrency:
@@ -497,7 +383,4 @@ jobs:
           ANDROID_FINGERPRINT: ${{ needs.preview.outputs.fingerprint }}
           ANDROID_GROUP: ${{ needs.preview.outputs.group }}
           ANDROID_CLIENT: ${{ needs.android-build.outputs.client || needs.preview.outputs.client }}
-          IOS_FINGERPRINT: ${{ needs.preview.outputs.ios_fingerprint }}
-          IOS_GROUP: ${{ needs.preview.outputs.ios_group }}
-          IOS_CLIENT: ${{ needs.ios-build.outputs.client || needs.preview.outputs.ios_client }}
         run: node .github/scripts/mobile-preview-comment.cjs

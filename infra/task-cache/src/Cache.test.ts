@@ -14,6 +14,7 @@ import * as Savings from "./Savings.ts";
 vi.mock("../vendor/vite-plus-remote-cache-cloudflare/src/database.ts", () => ({
   getScope: async () => ({}),
   selectBlob: async () => ({ blob_object: "artifact", blob_size: 4 }),
+  selectEntries: async () => null,
   cleanup: async () => {},
 }));
 
@@ -318,6 +319,38 @@ it.effect("keeps artifacts private and limits CI reader credentials to reads", (
       authorization: `Basic ${btoa("ci-reader:fixture-token-012345678901234567890123456789")}`,
     };
     expect((yield* cache.handle(new Request(blob, { headers }), context)).status).toBe(200);
+    for (const identity of ["ci-reader", "writer"]) {
+      const probe = yield* cache.handle(
+        new Request("https://cache.example/projects/t3code/fetch", {
+          method: "POST",
+          headers: {
+            authorization: `Basic ${btoa(`${identity}:fixture-token-012345678901234567890123456789`)}`,
+            "Content-Type": "application/cbor",
+          },
+          body: Buffer.from("a0", "hex"),
+        }),
+        context,
+      );
+      expect(probe.status).toBe(400);
+      expect(yield* Effect.promise(() => probe.text())).toBe("Invalid request");
+    }
+    for (const authorization of [undefined, `Basic ${btoa("ci-reader:wrong")}`]) {
+      for (const path of ["/projects/t3code/fetch", "/wrong/fetch"]) {
+        const probe = yield* cache.handle(
+          new Request(`https://cache.example${path}`, {
+            method: "POST",
+            headers: {
+              ...(authorization ? { authorization } : {}),
+              "Content-Type": "application/cbor",
+            },
+            body: Buffer.from("a0", "hex"),
+          }),
+          context,
+        );
+        expect(probe.status).toBe(path === "/wrong/fetch" ? 404 : authorization ? 403 : 401);
+      }
+    }
+
     expect(
       (yield* cache.handle(
         new Request("https://cache.example/projects/t3code/store", { method: "POST", headers }),
@@ -329,7 +362,9 @@ it.effect("keeps artifacts private and limits CI reader credentials to reads", (
       Cache.layer.pipe(
         Layer.provide([
           Layer.succeed(Cache.Bindings, {
-            developerKeys: "{}",
+            developerKeys: JSON.stringify({
+              writer: "210eb3d2c67a7207923e1999751300a87a2dd22839b258b80c3d805a6fe64984",
+            }),
             readerKeys: JSON.stringify({
               "ci-reader": "210eb3d2c67a7207923e1999751300a87a2dd22839b258b80c3d805a6fe64984",
             }),
