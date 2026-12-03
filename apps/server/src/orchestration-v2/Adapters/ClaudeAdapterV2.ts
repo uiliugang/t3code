@@ -1,3 +1,4 @@
+import type { NativeSubagentPolicy } from "@t3tools/contracts";
 import {
   RESOURCE_OWNER_ENV,
   resourceOwner,
@@ -2700,6 +2701,7 @@ const subagentDeviceInstructions: HookCallback = () =>
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
   readonly modelCatalog?: ClaudeModelCatalog;
+  readonly nativeSubagentPolicy?: NativeSubagentPolicy;
   readonly nativeThreadId: string;
   readonly title?: string;
   readonly resume: boolean;
@@ -2833,6 +2835,31 @@ export function makeClaudeQueryOptions(input: {
               : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
           },
         } as ClaudeSdkSettings);
+  const nativePolicy = input.nativeSubagentPolicy;
+  const nativeModel = nativePolicy?.mode === "override" ? nativePolicy.model?.trim() : undefined;
+  const nativeEnv = nativeModel
+    ? {
+        CLAUDE_CODE_SUBAGENT_MODEL: compileClaudeModelSelection(
+          {
+            instanceId: input.modelSelection.instanceId,
+            model: nativeModel,
+            ...(nativePolicy?.options === undefined ? {} : { options: nativePolicy.options }),
+          },
+          input.settings
+            ? scopeClaudeModelCatalog(
+                input.modelCatalog ?? BUNDLED_CLAUDE_MODEL_CATALOG,
+                input.settings.customModels,
+                input.settings.customModelsOnly,
+              )
+            : input.modelCatalog,
+        ).apiModelId,
+        ...(nativePolicy?.forceAll === true ? { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1" } : {}),
+      }
+    : undefined;
+  const fallbackNativeEnv =
+    !input.settings?.customModelsOnly && typeof toolSearchQuerySettings === "string"
+      ? nativeEnv
+      : undefined;
   // The runner pins BYOK routing in a private settings file to keep credentials out of argv.
   const effectiveQuerySettings = input.settings?.customModelsOnly
     ? ({
@@ -2855,11 +2882,26 @@ export function makeClaudeQueryOptions(input: {
           ANTHROPIC_DEFAULT_SONNET_MODEL: compiledSelection.apiModelId,
           ANTHROPIC_DEFAULT_OPUS_MODEL: compiledSelection.apiModelId,
           CLAUDE_CODE_SUBAGENT_MODEL: compiledSelection.apiModelId,
+          ...nativeEnv,
         },
       } as ClaudeSdkSettings)
-    : toolSearchQuerySettings;
+    : nativeEnv === undefined || typeof toolSearchQuerySettings === "string"
+      ? toolSearchQuerySettings
+      : {
+          ...(typeof toolSearchQuerySettings === "object" ? toolSearchQuerySettings : {}),
+          env: {
+            ...(typeof toolSearchQuerySettings === "object" ? toolSearchQuerySettings?.env : {}),
+            ...nativeEnv,
+          },
+        };
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
-  const environment = input.environment;
+  const environment =
+    fallbackNativeEnv === undefined
+      ? input.environment
+      : {
+          ...input.environment,
+          ...fallbackNativeEnv,
+        };
   const disableProxyThinking =
     input.settings?.customModelsOnly &&
     environment?.[CLAUDE_BYOK_PROTOCOL_VARIABLE] === "openai" &&
@@ -4378,6 +4420,16 @@ function claudeRuntimeQueryPolicyKey(policy: ClaudeRuntimeQueryPolicy): string {
   });
 }
 
+// Only Claude's own fields matter here, so a Codex-only field cannot reopen a live query.
+function claudeNativeSubagentPolicyKey(
+  policy: NativeSubagentPolicy | undefined,
+): { readonly mode: "override"; readonly model: string; readonly forceAll: boolean } | null {
+  const model = policy?.mode === "override" ? policy.model?.trim() : undefined;
+  return policy?.mode === "override" && model
+    ? { mode: "override", model, forceAll: policy.forceAll === true }
+    : null;
+}
+
 // Live-query reuse must include MCP pre-approvals, which can differ for the same policy key.
 export function claudeEffectiveQueryPolicyKey(
   queryPolicy: ClaudeRuntimeQueryPolicy,
@@ -4389,6 +4441,7 @@ export function claudeEffectiveQueryPolicyKey(
   workspaceRevisionId?: string,
   environment?: Readonly<Record<string, string>>,
   workspaceFolders?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspaceFolders"],
+  nativeSubagentPolicy?: NativeSubagentPolicy,
 ): string {
   return JSON.stringify({
     workspaceRevisionId,
@@ -4403,6 +4456,8 @@ export function claudeEffectiveQueryPolicyKey(
     mcpServers: mcpOverrides.mcpServers,
     // Skill switches load at process start, so a change reopens the query.
     sdkSettings: mcpOverrides.sdkSettings,
+    // The subagent env vars also load at process start, so a change reopens the query.
+    nativeSubagentPolicy: claudeNativeSubagentPolicyKey(nativeSubagentPolicy),
   });
 }
 
@@ -14727,12 +14782,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
+          const nativeSubagentPolicy = Option.isSome(serverSettings)
+            ? yield* serverSettings.value.getSettings.pipe(
+                Effect.map(
+                  (settings) => settings.nativeSubagentDefaults[adapterOptions.instanceId],
+                ),
+                Effect.orElseSucceed(() => undefined),
+              )
+            : undefined;
           const queryPolicyKey = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverrides,
             turnInput.runtimePolicy.workspace?.id,
             turnInput.runtimePolicy.environment,
             turnInput.runtimePolicy.workspaceFolders,
+            nativeSubagentPolicy,
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
@@ -14929,6 +14993,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             mcpOverrides.sdkSettings,
           );
           const queryOptions = makeClaudeQueryOptions({
+            ...(nativeSubagentPolicy === undefined ? {} : { nativeSubagentPolicy }),
             ...(turnInput.runtimePolicy.workspace === undefined
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),

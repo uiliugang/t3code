@@ -10638,6 +10638,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {}
           : { branch: null, worktreePath: null, workspace: undefined }),
       };
+      const profileName = queued?.profileName ?? command.delegationProfileName;
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,
         threadId: command.parentThreadId,
@@ -10654,7 +10655,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         title: queued === undefined ? (command.title ?? null) : taskTitle,
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
-        ...(queued?.profileName === undefined ? {} : { delegationProfileName: queued.profileName }),
+        ...(profileName === undefined ? {} : { delegationProfileName: profileName }),
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
         status: "running",
         result: null,
@@ -10873,6 +10874,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       if (command.profileId !== undefined && profile === undefined) {
         return yield* refuse("This agent profile no longer exists. Choose another agent.");
+      }
+      if (profile?.capabilities?.queuedDelegate === false) {
+        return yield* refuse(
+          "This agent profile is not enabled for queued delegation. Choose another agent.",
+        );
       }
       const modelSelection = profile?.modelSelection ?? parent.thread.modelSelection;
       if (

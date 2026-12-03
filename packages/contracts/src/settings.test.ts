@@ -846,3 +846,47 @@ describe("device UI language", () => {
     expect(() => decodeClientSettingsPatch({ uiLanguage: "invalid" })).toThrow();
   });
 });
+
+describe("native subagent defaults and profile routing", () => {
+  it("decodes older settings and validates per-instance policy bounds", () => {
+    expect(decodeServerSettings({}).nativeSubagentDefaults).toEqual({});
+    expect(
+      decodeServerSettings({ nativeSubagentDefaults: { codex: {} } }).nativeSubagentDefaults[
+        ProviderInstanceId.make("codex")
+      ],
+    ).toEqual({ mode: "inherit" });
+    for (const maxConcurrent of [0, 33, 1.5]) {
+      expect(() =>
+        decodeServerSettings({ nativeSubagentDefaults: { codex: { maxConcurrent } } }),
+      ).toThrow();
+    }
+    expect(
+      decodeServerSettingsPatch({ nativeSubagentDefaults: { codex: null } }).nativeSubagentDefaults,
+    ).toEqual({ codex: null });
+  });
+  it("keeps old profiles valid and rejects duplicate explicit slugs case-insensitively", () => {
+    const profile = {
+      id: "one",
+      name: "Reviewer",
+      modelSelection: { instanceId: "codex", model: "example-model" },
+    };
+    expect(decodeServerSettings({ delegationProfiles: [profile] }).delegationProfiles[0]).toEqual(
+      profile,
+    );
+    expect(() =>
+      decodeServerSettings({
+        delegationProfiles: [
+          { ...profile, slug: "review" },
+          { ...profile, id: "two", slug: "REVIEW" },
+        ],
+      }),
+    ).toThrow();
+    expect(
+      decodeServerSettings({
+        delegationProfiles: [
+          { ...profile, capabilities: { mcpDelegate: false }, description: "Review code" },
+        ],
+      }).delegationProfiles[0]?.capabilities?.mcpDelegate,
+    ).toBe(false);
+  });
+});

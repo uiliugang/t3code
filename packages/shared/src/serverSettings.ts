@@ -508,6 +508,7 @@ export function applyServerSettingsPatch(
     setModelsHidden,
     setProviderModelOrder,
     providerModelPreferences,
+    nativeSubagentDefaults: nativeSubagentDefaultsPatch,
     updateDelegationProfile,
     automaticGitFetchInterval,
     providerHealthRefreshInterval,
@@ -825,6 +826,10 @@ export function applyServerSettingsPatch(
     automaticGitFetchInterval: resolvedBackgroundActivity.automaticGitFetchInterval,
     providerHealthRefreshInterval: resolvedBackgroundActivity.providerHealthRefreshInterval,
     backgroundActivityProfile: resolvedBackgroundActivity.profile,
+    nativeSubagentDefaults: mergeSettingsEntries(
+      current.nativeSubagentDefaults,
+      nativeSubagentDefaultsPatch ?? {},
+    ),
     delegationProfiles: [...delegationProfiles.values()],
   };
   if (!selectionPatch) {

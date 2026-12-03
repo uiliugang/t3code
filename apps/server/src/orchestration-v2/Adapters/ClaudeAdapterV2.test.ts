@@ -39,6 +39,7 @@ import {
   EnvironmentId,
   MessageId,
   type ModelSelection,
+  type NativeSubagentPolicy,
   NodeId,
   type OrchestrationV2AppThread,
   type OrchestrationV2PendingBackgroundTask,
@@ -119,6 +120,7 @@ import {
   PROVIDER_RETRY_BUDGET_MS,
 } from "@t3tools/provider-core/server/failure";
 import * as ClaudeAdapterV2 from "./ClaudeAdapterV2.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderInstallationGate from "../../provider/ProviderInstallationGate.ts";
 import { ClaudeOrchestratorReplayHarness } from "./ClaudeAdapterV2.testkit.ts";
@@ -372,6 +374,106 @@ describe("ClaudeAdapterV2 native resume history", () => {
 });
 
 describe("ClaudeAdapterV2 runtime query policy", () => {
+  it.each([
+    {
+      byok: true,
+      mode: "inherit" as const,
+      forceAll: true,
+      expected: "MainModel",
+      forced: undefined,
+    },
+    { byok: true, mode: "override" as const, forceAll: true, expected: "ChildModel", forced: "1" },
+    {
+      byok: true,
+      mode: "override" as const,
+      forceAll: false,
+      expected: "ChildModel",
+      forced: undefined,
+    },
+    {
+      byok: false,
+      mode: "inherit" as const,
+      forceAll: true,
+      expected: undefined,
+      forced: undefined,
+    },
+    { byok: false, mode: "override" as const, forceAll: true, expected: "ChildModel", forced: "1" },
+    {
+      byok: false,
+      mode: "override" as const,
+      forceAll: false,
+      expected: "ChildModel",
+      forced: undefined,
+    },
+  ])(
+    "applies native model policy for BYOK=$byok mode=$mode force=$forceAll",
+    ({ byok, mode, forceAll, expected, forced }) => {
+      const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+        modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: "MainModel" },
+        nativeThreadId: "policy-thread",
+        resume: true,
+        cwd: "/workspace",
+        settings: {
+          ...DEFAULT_CLAUDE_SETTINGS,
+          customModelsOnly: byok,
+          customModels: ["MainModel", "ChildModel"],
+        },
+        nativeSubagentPolicy: { mode, model: "ChildModel", forceAll },
+        sdkSettings: { env: { KEEP_ENV: "kept" } },
+        toolSearchOverride: "true",
+      });
+      assert.isObject(options.settings);
+      if (typeof options.settings === "object" && options.settings !== null) {
+        assert.equal(options.settings.env?.CLAUDE_CODE_SUBAGENT_MODEL, expected);
+        assert.equal(options.settings.env?.CLAUDE_CODE_SUBAGENT_MODEL_FORCE, forced);
+        assert.equal(options.settings.env?.KEEP_ENV, "kept");
+        assert.equal(options.settings.env?.ENABLE_TOOL_SEARCH, "true");
+        if (byok) assert.equal(options.settings.env?.ANTHROPIC_MODEL, "MainModel");
+      }
+    },
+  );
+
+  it("preserves a settings file path and falls back to process env for native subagent overrides", () => {
+    const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: "MainModel" },
+      nativeThreadId: "policy-path-thread",
+      resume: false,
+      cwd: "/workspace",
+      settings: {
+        ...DEFAULT_CLAUDE_SETTINGS,
+        customModelsOnly: false,
+        customModels: ["MainModel", "ChildModel"],
+      },
+      nativeSubagentPolicy: { mode: "override", model: "ChildModel", forceAll: true },
+      sdkSettings: "/tmp/claude-settings.json",
+      environment: { EXISTING_VAR: "1" },
+    });
+    assert.equal(options.settings, "/tmp/claude-settings.json");
+    assert.equal(options.env?.EXISTING_VAR, "1");
+    assert.equal(options.env?.CLAUDE_CODE_SUBAGENT_MODEL, "ChildModel");
+    assert.equal(options.env?.CLAUDE_CODE_SUBAGENT_MODEL_FORCE, "1");
+  });
+
+  it("trims a native subagent model before applying it", () => {
+    const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: "MainModel" },
+      nativeThreadId: "policy-trim-thread",
+      resume: false,
+      cwd: "/workspace",
+      settings: {
+        ...DEFAULT_CLAUDE_SETTINGS,
+        customModelsOnly: false,
+        customModels: ["MainModel", "ChildModel"],
+      },
+      nativeSubagentPolicy: { mode: "override", model: "  ChildModel  ", forceAll: false },
+      sdkSettings: { env: {} },
+    });
+    assert.isObject(options.settings);
+    if (typeof options.settings === "object" && options.settings !== null) {
+      assert.equal(options.settings.env?.CLAUDE_CODE_SUBAGENT_MODEL, "ChildModel");
+    }
+  });
+
   it("keeps BYOK model IDs opaque and credentials out of flag settings", () => {
     const options = ClaudeAdapterV2.makeClaudeQueryOptions({
       modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: "CaseSensitive" },
@@ -906,6 +1008,47 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     assert.notEqual(keyFor("/repos/api"), initialKey);
     assert.notEqual(keyFor("/repos/api"), keyFor("/repos/api-moved"));
     assert.equal(keyFor("/repos/api"), keyFor("/repos/api"));
+  });
+
+  it("invalidates live-query reuse when Claude's native subagent policy changes", () => {
+    const queryPolicy = ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(
+      ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        cwd: "/workspace",
+      }),
+    );
+    const overrides = ClaudeAdapterV2.claudeMcpQueryOverrides({
+      mcpSession: mcpSessionFor(ThreadId.make("thread-claude-native-subagents")),
+      readOnlySandbox: false,
+    });
+    const keyOf = (policy: NativeSubagentPolicy | undefined) =>
+      ClaudeAdapterV2.claudeEffectiveQueryPolicyKey(
+        queryPolicy,
+        overrides,
+        undefined,
+        undefined,
+        undefined,
+        policy,
+      );
+    const inherited = keyOf(undefined);
+    // Inherit applies no subagent env, so neither the model nor Codex-only fields can change it.
+    assert.equal(keyOf({ mode: "inherit", model: "ChildModel" }), inherited);
+    assert.equal(keyOf({ mode: "inherit", enabled: false, maxConcurrent: 3 }), inherited);
+    const override = keyOf({ mode: "override", model: "ChildModel" });
+    assert.notEqual(override, inherited);
+    assert.equal(keyOf({ mode: "override", model: "  ChildModel  " }), override);
+    // Options are a Codex-only field for Claude's subagent env.
+    assert.equal(
+      keyOf({
+        mode: "override",
+        model: "ChildModel",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      }),
+      override,
+    );
+    assert.notEqual(keyOf({ mode: "override", model: "OtherModel" }), override);
+    assert.notEqual(keyOf({ mode: "override", model: "ChildModel", forceAll: true }), override);
   });
 
   it("adds the user's servers and skill switches next to t3-code, and reopens when they change", () => {
@@ -4727,6 +4870,86 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       Effect.scoped,
       Effect.provide(
         Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("reopens the live query when Claude's native subagent defaults change", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const harness = yield* makeWakeHarnessWithOptions({ freshQueueOnReopen: true });
+      const latest = (): OrchestrationV2ProviderThread => {
+        const event = harness.events.findLast(
+          (candidate) => candidate.type === "provider_thread.updated",
+        );
+        return event?.type === "provider_thread.updated"
+          ? event.providerThread
+          : harness.providerThread;
+      };
+      const turn = (ordinal: number) =>
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: latest(),
+          now: DateTime.makeUnsafe(0),
+          attemptId: RunAttemptId.make(`native-subagents-${ordinal}`),
+          text: `Turn ${ordinal}`,
+          attachments: [],
+          providerTurnOrdinal: ordinal,
+        });
+      const openedEnv = () => {
+        const opened = harness.getOpenedOptions()?.settings;
+        return typeof opened === "object" && opened !== null ? opened.env : undefined;
+      };
+
+      yield* harness.runtime.startTurn(turn(1));
+      yield* harness.offerAndWait(turnOneResult);
+      yield* Queue.take(harness.terminalReceipts);
+      // An unchanged policy keeps the running process.
+      yield* harness.runtime.startTurn(turn(2));
+      assert.equal(harness.processQueues.length, 1);
+      assert.isUndefined(openedEnv()?.CLAUDE_CODE_SUBAGENT_MODEL);
+      yield* harness.offerAndWait(
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000711", result: "Two." }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+
+      yield* settings.updateSettings({
+        nativeSubagentDefaults: {
+          [ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID]: {
+            mode: "override",
+            model: "ChildModel",
+            forceAll: true,
+          },
+        },
+      });
+      yield* harness.runtime.startTurn(turn(3));
+      assert.equal(harness.processQueues.length, 2);
+      assert.equal(openedEnv()?.CLAUDE_CODE_SUBAGENT_MODEL, "ChildModel");
+      assert.equal(openedEnv()?.CLAUDE_CODE_SUBAGENT_MODEL_FORCE, "1");
+      yield* harness.offerAndWait(
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000712", result: "Three." }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+
+      // Reverting to inherit also reopens, since only a new process drops the env vars.
+      yield* settings.updateSettings({
+        nativeSubagentDefaults: {
+          [ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID]: { mode: "inherit" },
+        },
+      });
+      yield* harness.runtime.startTurn(turn(4));
+      assert.equal(harness.processQueues.length, 3);
+      assert.isUndefined(openedEnv()?.CLAUDE_CODE_SUBAGENT_MODEL);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          ServerSettings.layerTest(),
           IdAllocator.layer,
           McpProviderSessions.layer,
           NodeServices.layer,

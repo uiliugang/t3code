@@ -126,6 +126,23 @@ const applyCheckedSettingsPatch = Effect.fn("ServerSettings.applyCheckedPatch")(
       });
     }
   }
+  const delegationProfileUpdate = patch.updateDelegationProfile;
+  if (delegationProfileUpdate?.type === "save") {
+    const incoming = delegationProfileUpdate.profile;
+    const incomingSlug = incoming.slug?.trim().toLowerCase();
+    if (
+      incomingSlug !== undefined &&
+      current.delegationProfiles.some(
+        (entry) => entry.id !== incoming.id && entry.slug?.trim().toLowerCase() === incomingSlug,
+      )
+    ) {
+      return yield* new ServerSettingsError({
+        settingsPath,
+        operation: "write-file",
+        detail: "This slug is already in use.",
+      });
+    }
+  }
   for (const [id, expected] of Object.entries(expectedIssueProjectSources ?? {})) {
     const saved = current.issueProjectSources[ProjectId.make(id)] ?? [];
     if (!issueSourcesMatch(saved, expected)) {
@@ -380,11 +397,20 @@ export function applyProviderInstanceMutation(
       return [projectId, { ...override, providerInstances: remaining }];
     }),
   );
+  const nativeSubagentDefaults =
+    mutation.operation === "delete"
+      ? (Object.fromEntries(
+          Object.entries(settings.nativeSubagentDefaults).filter(
+            ([instanceId]) => instanceId !== mutation.instanceId,
+          ),
+        ) as ServerSettings["nativeSubagentDefaults"])
+      : settings.nativeSubagentDefaults;
   return {
     ...settings,
     providerInstances,
     projectSettingsOverrides,
     removedProviderInstances: [...removedIds],
+    nativeSubagentDefaults,
   };
 }
 
