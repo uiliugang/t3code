@@ -2028,9 +2028,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
   // A terminal nobody reads raw yet keeps this many bytes of an input line and drops the rest
   // (Linux N_TTY, MAX_CANON elsewhere), so a longer command typed into a starting shell is cut.
-  const canonicalLineBytes = platform === "win32" ? undefined : platform === "linux" ? 4095 : 1023;
+  const canonicalLineBytes = platform === "linux" ? 4095 : 1023;
   const exceedsCanonicalLine = (data: string) =>
-    canonicalLineBytes !== undefined &&
     // A UTF-16 code unit is at most three UTF-8 bytes, so keystrokes skip the scan.
     data.length * 3 > canonicalLineBytes &&
     data.split(/[\r\n]/).some((line) => Buffer.byteLength(line) > canonicalLineBytes);

@@ -5,6 +5,7 @@ import {
   IssueDetail,
   IssueListEntry,
   type IssueCreateResult,
+  type IssueError,
   type IssueListState,
   IssueRef,
   type PullRequestAction,
@@ -49,6 +50,15 @@ export class WorkflowForgeError extends Schema.TaggedError<WorkflowForgeError>()
     return this.reason;
   }
 }
+
+const issueWriteFailure = (reason: string) => (cause: IssueError) =>
+  new WorkflowForgeError({
+    reason:
+      cause._tag === "IssueOperationError" && cause.cause === undefined
+        ? `${reason}: ${cause.detail}`
+        : reason,
+    cause,
+  });
 
 /** What an issue trigger gives its run, and what `issues.list` returns rows of. */
 export const Issue = IssueListEntry;
@@ -531,24 +541,14 @@ export const layer = Layer.effect(
           const ref = yield* issueRef(issue);
           const written = yield* issues
             .comment({ ...ref, body })
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new WorkflowForgeError({ reason: "Could not comment on the issue", cause }),
-              ),
-            );
+            .pipe(Effect.mapError(issueWriteFailure("Could not comment on the issue")));
           yield* issueTouched(ref, issue, written);
         }),
         setState: Effect.fn("WorkflowForge.issues.setState")(function* (issue, state) {
           const ref = yield* issueRef(issue);
           const written = yield* issues
             .setState({ ...ref, state })
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new WorkflowForgeError({ reason: "Could not change the issue's state", cause }),
-              ),
-            );
+            .pipe(Effect.mapError(issueWriteFailure("Could not change the issue's state")));
           yield* issueTouched(ref, issue, written);
         }),
         create: Effect.fn("WorkflowForge.issues.create")(function* (input) {
