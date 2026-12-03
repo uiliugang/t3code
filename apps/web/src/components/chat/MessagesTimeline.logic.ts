@@ -1112,7 +1112,7 @@ function isBlankSettledReply(message: ChatMessage): boolean {
   );
 }
 
-/** An empty reply is redundant when the run has an answer after its last work. */
+/** Deduplicate unmarked empty replies without losing a final reply boundary. */
 function withoutSupersededBlankReplies(
   timelineEntries: ReadonlyArray<TimelineEntry>,
 ): ReadonlyArray<TimelineEntry> {
@@ -1120,23 +1120,40 @@ function withoutSupersededBlankReplies(
     entry.kind === "message" && isBlankSettledReply(entry.message);
   if (!timelineEntries.some(isBlank)) return timelineEntries;
   const answeredRunIds = new Set<RunId>();
+  const pendingBlanks = new Map<RunId, TimelineEntry[]>();
+  const superseded = new Set<TimelineEntry>();
   for (const entry of timelineEntries) {
     const runId = blankInterimEntryRunId(entry);
     if (runId == null) continue;
-    if (entry.kind === "message" && entry.message.role === "assistant" && !isBlank(entry)) {
+    if (entry.kind !== "message") {
+      if (
+        isFollowingAssistantOutput(entry) &&
+        !(entry.kind === "work" && entry.entry.itemType === "reasoning")
+      ) {
+        answeredRunIds.delete(runId);
+      }
+      continue;
+    }
+    if (entry.message.role !== "assistant") continue;
+    const item = entry.projectedItem?.item;
+    const phase = item?.type === "assistant_message" ? item.phase : undefined;
+    if (isBlank(entry)) {
+      if (phase === "final_answer") continue;
+      if (answeredRunIds.has(runId)) superseded.add(entry);
+      else {
+        const pending = pendingBlanks.get(runId);
+        if (pending === undefined) pendingBlanks.set(runId, [entry]);
+        else pending.push(entry);
+      }
+    } else if (phase !== "commentary") {
       answeredRunIds.add(runId);
-    } else if (isFollowingAssistantOutput(entry)) {
-      answeredRunIds.delete(runId);
+      for (const blank of pendingBlanks.get(runId) ?? []) superseded.add(blank);
+      pendingBlanks.delete(runId);
     }
   }
-  const kept = timelineEntries.filter(
-    (entry) =>
-      entry.kind !== "message" ||
-      entry.message.runId == null ||
-      !answeredRunIds.has(entry.message.runId) ||
-      !isBlank(entry),
-  );
-  return kept.length === timelineEntries.length ? timelineEntries : kept;
+  return superseded.size === 0
+    ? timelineEntries
+    : timelineEntries.filter((entry) => !superseded.has(entry));
 }
 
 function timelineEntryToTurnFoldReplyEntry(entry: TimelineEntry): TurnFoldReplyEntry | null {
