@@ -2255,6 +2255,105 @@ describe("pullCurrentBranch", () => {
       });
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect.each(["merge", "cherry-pick"] as const)(
+    "leaves an unfinished %s alone even when the working tree is clean",
+    (operation) =>
+      Effect.gen(function* () {
+        const { cwd, initialBranch, remoteHead } = yield* cloneBehindRemote;
+        yield* git(cwd, ["fetch", "origin"]);
+        const originalHead = yield* git(cwd, ["rev-parse", "HEAD"]);
+        yield* git(cwd, ["switch", "-c", "empty-change"]);
+        yield* git(cwd, ["commit", "--allow-empty", "-m", "empty change"]);
+        const pendingHead = yield* git(cwd, ["rev-parse", "HEAD"]);
+        yield* git(cwd, ["switch", initialBranch]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const operationHead = operation === "merge" ? "MERGE_HEAD" : "CHERRY_PICK_HEAD";
+        if (operation === "merge") {
+          yield* git(cwd, ["merge", "--no-commit", "--no-ff", pendingHead]);
+        } else {
+          const cherryPick = yield* driver.execute({
+            operation: "GitVcsDriver.test.cherryPick",
+            cwd,
+            args: ["cherry-pick", pendingHead],
+            allowNonZeroExit: true,
+          });
+          assert.notEqual(cherryPick.exitCode, 0);
+        }
+        assert.equal(yield* git(cwd, ["rev-parse", operationHead]), pendingHead);
+        assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
+
+        const refreshed = yield* driver.refreshCheckedOutBranch({ cwd, targetCommit: remoteHead });
+
+        assert.deepStrictEqual(refreshed, {
+          headCommit: originalHead,
+          moved: false,
+          onTarget: false,
+        });
+        assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), originalHead);
+        assert.equal(yield* git(cwd, ["rev-parse", operationHead]), pendingHead);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["fast-forward", "older Git", "rewritten", "hooks disabled"] as const)(
+    "preserves Git's rollback point and hook policy during a %s refresh",
+    (kind) =>
+      Effect.gen(function* () {
+        const { cwd, remoteHead } = yield* cloneBehindRemote;
+        yield* git(cwd, ["fetch", "origin"]);
+        if (kind === "rewritten") {
+          yield* git(cwd, ["commit", "--allow-empty", "-m", "old published head"]);
+        }
+        const originalHead = yield* git(cwd, ["rev-parse", "HEAD"]);
+        yield* git(cwd, ["update-ref", "ORIG_HEAD", remoteHead]);
+        // Observe the committed index from the hook and return a nonzero exit like a failing hook.
+        yield* writeTextFile(
+          cwd,
+          ".git/custom-hooks/post-merge",
+          '#!/bin/sh\nprintf "%s\\n" "$1" "$(git rev-parse HEAD)" "$(git diff --cached --name-only)" > .git/observed-post-merge\nexit 1\n',
+        );
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* fs.chmod(path.join(cwd, ".git/custom-hooks/post-merge"), 0o755);
+        yield* git(cwd, ["config", "core.hooksPath", ".git/custom-hooks"]);
+        const defaultDriver = yield* GitVcsDriver.GitVcsDriver;
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const driver =
+          kind === "older Git"
+            ? yield* makeGitVcsDriverCore().pipe(
+                Effect.provideService(
+                  ChildProcessSpawner.ChildProcessSpawner,
+                  ChildProcessSpawner.make((command) =>
+                    ChildProcess.isStandardCommand(command) && command.args[0] === "version"
+                      ? Effect.succeed(makeSuccessfulHandle("git version 2.35.0\n"))
+                      : delegate.spawn(command),
+                  ),
+                ),
+              )
+            : defaultDriver;
+
+        const refreshed = yield* driver
+          .refreshCheckedOutBranch({
+            cwd,
+            targetCommit: remoteHead,
+            resetWhenHeadCommit: originalHead,
+          })
+          .pipe(
+            Effect.provideService(GitVcsDriver.RepositoryHooks, {
+              _tag: kind === "hooks disabled" ? "none" : "all",
+            }),
+          );
+
+        assert.deepStrictEqual(refreshed, { headCommit: remoteHead, moved: true, onTarget: true });
+        assert.equal(yield* git(cwd, ["rev-parse", "ORIG_HEAD"]), originalHead);
+        const observedHook = path.join(cwd, ".git/observed-post-merge");
+        if (kind === "fast-forward" || kind === "older Git") {
+          assert.equal(yield* fs.readFileString(observedHook), `0\n${remoteHead}\n\n`);
+        } else {
+          assert.isFalse(yield* fs.exists(observedHook));
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
 });
 
 it.effect.each(["a T3 branch creation", "an external worktree addition"] as const)(

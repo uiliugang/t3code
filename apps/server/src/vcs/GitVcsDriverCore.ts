@@ -410,11 +410,11 @@ function splitNullSeparatedPaths(input: string, truncated: boolean): string[] {
 }
 
 // Parses "git version 2.24.3 (Apple Git-128)" or "git version 2.45.1.windows.1".
-const gitSupportsPathspecFromFile = (versionOutput: string): boolean => {
+const gitVersionAtLeast = (versionOutput: string, minor: number): boolean => {
   const match = /^git version (\d+)\.(\d+)/.exec(versionOutput);
   if (match === null) return false;
   const major = Number(match[1]);
-  return major > 2 || (major === 2 && Number(match[2]) >= 25);
+  return major > 2 || (major === 2 && Number(match[2]) >= minor);
 };
 
 function commitPathspecs(filePaths: readonly string[], fromStdin: boolean) {
@@ -4064,7 +4064,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (pathspecFromFileSupported !== undefined) return pathspecFromFileSupported;
     const version = yield* executeGit("GitVcsDriver.version", cwd, ["version"]).pipe(Effect.option);
     if (Option.isNone(version)) return false;
-    pathspecFromFileSupported = gitSupportsPathspecFromFile(version.value.stdout);
+    pathspecFromFileSupported = gitVersionAtLeast(version.value.stdout, 25);
     return pathspecFromFileSupported;
   });
 
@@ -7899,8 +7899,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           cause,
         });
       // Git's relative paths use the physical cwd, even when the project uses a symlink.
+      const physicalCwd = yield* fileSystem.realPath(input.cwd).pipe(Effect.mapError(lockFailed));
       const indexPath = path.resolve(
-        yield* fileSystem.realPath(input.cwd).pipe(Effect.mapError(lockFailed)),
+        physicalCwd,
         yield* runGitStdout("GitVcsDriver.refreshCheckedOutBranch.indexPath", input.cwd, [
           "rev-parse",
           "--git-path",
@@ -7935,6 +7936,46 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           return { headCommit: lockedHead, moved: false, onTarget: false };
         }
 
+        // A merge of identical trees can leave MERGE_HEAD even with a clean index.
+        const mergeHeadPath = yield* runGitStdout(
+          "GitVcsDriver.refreshCheckedOutBranch.mergeHead",
+          input.cwd,
+          ["rev-parse", "--git-path", "MERGE_HEAD"],
+        );
+        if (
+          yield* fileSystem.exists(path.resolve(physicalCwd, mergeHeadPath.trim())).pipe(
+            Effect.mapError(
+              (cause) =>
+                new GitCommandError({
+                  operation: "GitVcsDriver.refreshCheckedOutBranch.mergeHead",
+                  command: "check MERGE_HEAD",
+                  cwd: input.cwd,
+                  detail: "Could not check whether a merge is in progress.",
+                  cause,
+                }),
+            ),
+          )
+        ) {
+          return { headCommit, moved: false, onTarget: false };
+        }
+        const cherryPickHead = yield* runGitStdout(
+          "GitVcsDriver.refreshCheckedOutBranch.cherryPickHead",
+          input.cwd,
+          [
+            "-c",
+            "core.warnAmbiguousRefs=false",
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--symbolic-full-name",
+            "CHERRY_PICK_HEAD",
+          ],
+          true,
+        );
+        if (cherryPickHead.trim() === "CHERRY_PICK_HEAD") {
+          return { headCommit, moved: false, onTarget: false };
+        }
+
         if (!isAncestor) {
           // Retain the reset-away commit; rewritten remote heads no longer provide a path back.
           yield* executeGit(
@@ -7963,19 +8004,25 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         yield* Effect.uninterruptible(
           Effect.gen(function* () {
             yield* checkout(headCommit, input.targetCommit);
-            // Moves only the branch HEAD named under the lock, and only from the commit just checked.
+            // Apply the branch CAS and its rollback point in one ref transaction.
             yield* executeGit(
               "GitVcsDriver.refreshCheckedOutBranch.moveRef",
               input.cwd,
-              [
-                "update-ref",
-                "-m",
-                `refresh: moving to ${input.targetCommit}`,
-                ...(headRef === null ? ["--no-deref", "HEAD"] : [headRef]),
-                input.targetCommit,
-                headCommit,
-              ],
-              { fallbackErrorDetail: "git failed to move the branch onto the pull request head" },
+              ["update-ref", "-m", `refresh: moving to ${input.targetCommit}`, "--stdin", "-z"],
+              {
+                stdin: [
+                  "option no-deref",
+                  `update ${headRef ?? "HEAD"}`,
+                  input.targetCommit,
+                  headCommit,
+                  "option no-deref",
+                  "update ORIG_HEAD",
+                  headCommit,
+                  "",
+                  "",
+                ].join("\0"),
+                fallbackErrorDetail: "git failed to move the branch onto the pull request head",
+              },
             ).pipe(
               Effect.tapError(() => checkout(input.targetCommit, headCommit).pipe(Effect.ignore)),
             );
@@ -7988,6 +8035,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             });
           }),
         );
+        if (isAncestor && (yield* GitVcsDriver.RepositoryHooks)._tag === "all") {
+          yield* Effect.gen(function* () {
+            const version = yield* runGitStdout("GitVcsDriver.version", input.cwd, ["version"]);
+            // Older Git runs the file hook from the worktree root through the shell alias.
+            const args = gitVersionAtLeast(version, 36)
+              ? ["hook", "run", "--ignore-missing", "post-merge", "--", "0"]
+              : [
+                  "-c",
+                  'alias.t3-run-post-merge=!hook=$(git rev-parse --git-path hooks/post-merge) && if test -f "$hook" && test -x "$hook"; then "$hook" 0; fi',
+                  "t3-run-post-merge",
+                ];
+            yield* executeGit("GitVcsDriver.refreshCheckedOutBranch.postMerge", input.cwd, args, {
+              timeoutMs: null,
+              allowNonZeroExit: true,
+            });
+          }).pipe(Effect.ignore);
+        }
         return { headCommit: input.targetCommit, moved: true, onTarget: true };
       }).pipe(
         Effect.ensuring(
