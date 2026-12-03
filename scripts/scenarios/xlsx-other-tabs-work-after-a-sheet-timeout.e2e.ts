@@ -31,7 +31,10 @@ test(
   async ({ t3, app, browser, screen }) => {
     await t3.project("demo", { "budget.xlsx": await workbook() });
     await t3.open();
-    await screen.getByRole("button", /^(?:New thread in demo|在 demo 中新建会话)$/).tap();
+    await browser
+      .locator("main")
+      .getByRole("button", /^(?:New thread in demo|在 demo 中新建会话)$/)
+      .tap();
     await screen.getByTestId("composer-editor").waitFor();
     await browser.keyboard.press("ControlOrMeta+p");
     const picker = screen.getByTestId("project-file-picker");
@@ -40,6 +43,13 @@ test(
 
     await browser.evaluate(() => {
       const postMessage = Worker.prototype.postMessage;
+      const timers: Window = window;
+      const setTimeout = timers.setTimeout;
+      let expire: (() => void) | undefined;
+      timers.setTimeout = (handler, ms, ...args) => {
+        if (ms === 30_000 && typeof handler === "function") expire = () => handler(...args);
+        return setTimeout.call(timers, handler, ms, ...args);
+      };
       Worker.prototype.postMessage = function (
         this: Worker,
         request: { method?: string; input?: { sheet?: number } },
@@ -48,6 +58,9 @@ test(
         // Simulate one blocked sheet load, with every other worker call allowed.
         if (request.method === "show" && request.input?.sheet === 1) {
           Worker.prototype.postMessage = postMessage;
+          timers.setTimeout = setTimeout;
+          // Fire the blocked RPC's own deadline without holding the shared dev server idle.
+          if (expire) queueMicrotask(expire);
           return;
         }
         Reflect.apply(postMessage, this, [request, options]);

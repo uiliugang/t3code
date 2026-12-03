@@ -30,7 +30,10 @@ test(
   async ({ t3, app, browser, screen }) => {
     await t3.project("demo", { "analysis.ipynb": notebook });
     await t3.open();
-    await screen.getByRole("button", /^(?:New thread in demo|在 demo 中新建会话)$/).tap();
+    await browser
+      .locator("main")
+      .getByRole("button", /^(?:New thread in demo|在 demo 中新建会话)$/)
+      .tap();
     await screen.getByTestId("composer-editor").waitFor();
 
     await browser.keyboard.press("ControlOrMeta+p");

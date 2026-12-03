@@ -451,14 +451,16 @@ const make = Effect.gen(function* () {
           }),
         ),
         Effect.timeout("2 seconds"),
-        Effect.map(() =>
-          new TextDecoder()
-            .decode(prefix.subarray(0, length))
+        Effect.map(() => {
+          const text = new TextDecoder().decode(prefix.subarray(0, length));
+          // A word cut at the read limit can contain only the beginning of a credential.
+          const completeWords = length === prefix.length ? text.replace(/\S+$/, "") : text;
+          return completeWords
             .replaceAll(prepared.relativeUrl, "[redacted upload path]")
             .replaceAll(resolved.token, "[redacted token]")
             .trim()
-            .slice(0, 300),
-        ),
+            .slice(0, 300);
+        }),
         Effect.orElseSucceed(() => ""),
       );
     }

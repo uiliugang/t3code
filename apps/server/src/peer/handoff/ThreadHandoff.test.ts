@@ -1018,6 +1018,14 @@ it.live.each([
     retry: false,
     reflectCredentials: true,
   },
+  {
+    status: 400,
+    type: "text/plain",
+    body: "Upload request was rejected.",
+    retry: false,
+    reflectCredentials: true,
+    bounded: true,
+  },
   { status: 403, type: "text/html", body: "<!DOCTYPE html>Forbidden", retry: false },
 ])(
   "persists an actionable upload failure for HTTP $status",
@@ -1037,7 +1045,10 @@ it.live.each([
             pull(controller) {
               bodyReads++;
               if (bounded && bodyReads === 1) {
-                controller.enqueue(new TextEncoder().encode(body.padEnd(1024, " ")));
+                const firstChunk = reflectCredentials
+                  ? `${body.padStart(992, " ")} ${uploadPath}`
+                  : body.padEnd(1024, " ");
+                controller.enqueue(new TextEncoder().encode(firstChunk));
                 return;
               }
               controller.enqueue(
@@ -1075,7 +1086,8 @@ it.live.each([
           expect(uploadAuthorization).toMatch(/^Bearer \S+$/);
           expect(failed.message).not.toContain(uploadAuthorization);
           expect(failed.message).not.toContain(uploadPath);
-          expect(failed.message).toContain("[redacted upload path]");
+          if (bounded) expect(failed.message).not.toContain(uploadPath.slice(0, 31));
+          else expect(failed.message).toContain("[redacted upload path]");
         }
         expect(bodyReads).toBe(type === "text/html" ? 0 : 1);
         const here = yield* a.orchestrator.getThreadProjection(threadId);

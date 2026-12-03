@@ -4245,6 +4245,68 @@ it.effect("copies a checkpoint only while a capture would record the same files"
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect.each([false, true])(
+  "unchanged checkpoints keep stat data with core.filemode=false (retained=%s)",
+  (retained) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const liveProcess = yield* VcsProcess.VcsProcess;
+      const probedStat: string[] = [];
+      const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+        Effect.provideService(VcsProcess.VcsProcess, {
+          run: (input) =>
+            Effect.gen(function* () {
+              if (
+                input.args.includes("status") &&
+                input.env?.GIT_INDEX_FILE?.includes("t3-checkpoint-status-")
+              ) {
+                const entry = yield* liveProcess.run({
+                  ...input,
+                  args: ["ls-files", "--debug", "--", "file.txt"],
+                });
+                probedStat.push(entry.stdout);
+              }
+              return yield* liveProcess.run(input);
+            }),
+        }),
+      );
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-filemode-" });
+      const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+      yield* git(["reset", "--hard", "HEAD"]);
+      yield* git(["config", "core.filemode", "false"]);
+      // Give the index an executable bit without changing the working file's timestamps.
+      yield* git(["update-index", "--chmod=+x", "file.txt"]);
+      yield* git(["commit", "-m", "record executable mode"]);
+      if (retained) yield* fs.writeFileString(path.join(cwd, "dirty.txt"), "working\n");
+      const fromCheckpointRef = CheckpointRef.make(`${checkpointRef}/0`);
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef: fromCheckpointRef });
+
+      const gitDir = path.join(cwd, ".git");
+      let indexPath = path.join(gitDir, "index");
+      if (retained) {
+        const root = path.join(gitDir, "t3-checkpoint-indexes");
+        const [scope] = yield* fs.readDirectory(root);
+        const directory = path.join(root, scope!);
+        const name = (yield* fs.readDirectory(directory)).find((entry) =>
+          entry.startsWith("index."),
+        );
+        indexPath = path.join(directory, name!);
+      }
+      yield* fs.utimes(indexPath, racyFileTime, racyFileTime);
+
+      assert.isTrue(
+        yield* driver.checkpoints.copyCheckpointRefIfUnchanged({
+          cwd,
+          fromCheckpointRef,
+          toCheckpointRef: CheckpointRef.make(`${checkpointRef}/1`),
+        }),
+      );
+      assert.lengthOf(probedStat, 1);
+      assert.match(probedStat[0]!, /size: 8\b/);
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("does not copy a checkpoint whose retained index file disappeared", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;

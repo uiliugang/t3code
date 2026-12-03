@@ -21,27 +21,37 @@ test(
       const send = WebSocket.prototype.send;
       let writes = 0;
       WebSocket.prototype.send = function (data) {
-        const request: {
+        if (typeof data !== "string") return send.call(this, data);
+        type Request = {
           _tag?: string;
           tag?: string;
           id?: string;
           payload?: { cwd: string; relativePath: string; contents: string };
-        } | null = typeof data === "string" ? JSON.parse(data) : null;
-        if (
-          request?._tag !== "Request" ||
-          request.tag !== "projects.writeFile" ||
-          request.payload?.relativePath !== "notes.txt"
-        ) {
-          return send.call(this, data);
-        }
+        } | null;
+        const packet: Request | Request[] = JSON.parse(data);
+        const request = [packet]
+          .flat()
+          .find(
+            (message) =>
+              message?._tag === "Request" &&
+              message.tag === "projects.writeFile" &&
+              message.payload?.relativePath === "notes.txt",
+          );
+        if (!request?.payload) return send.call(this, data);
         const { cwd, relativePath } = request.payload;
         writes += 1;
+        if (writes > 2) return send.call(this, data);
+        if (Array.isArray(packet)) {
+          const rest = packet.filter((message) => message !== request);
+          if (rest.length > 0) send.call(this, JSON.stringify(rest));
+        }
         if (writes === 1) {
-          window.releaseFirstNotesSave = () => send.call(this, data);
+          window.releaseFirstNotesSave = () =>
+            send.call(this, Array.isArray(packet) ? JSON.stringify([request]) : data);
           document.documentElement.dataset.heldNotesSaveContents = request.payload.contents;
+          document.documentElement.dataset.notesSaveCwd = cwd;
           return;
         }
-        if (writes !== 2) return send.call(this, data);
         document.documentElement.dataset.failedNotesSaveContents = request.payload.contents;
 
         // The first follow-up fails once. Successful writes always reach the real filesystem.
@@ -82,9 +92,11 @@ test(
     await editor.tap();
     await browser.keyboard.press("ControlOrMeta+a");
     await browser.keyboard.type("First draft");
-    await browser
-      .locator('html[data-held-notes-save-contents="First draft"]')
-      .waitFor({ state: "attached" });
+    const saveMarker = (name: string) =>
+      browser.evaluate((name) => document.documentElement.dataset[name] ?? null, name);
+    await expect.poll(() => saveMarker("heldNotesSaveContents")).toBe("First draft");
+    const cwd = await saveMarker("notesSaveCwd");
+    if (!cwd) throw new Error("The held save did not identify a working directory");
     await browser.keyboard.press("ControlOrMeta+a");
     await browser.keyboard.type("Final draft");
     const close = screen.getByRole("button", /^(?:Close|关闭) notes\.txt$/);
@@ -95,11 +107,9 @@ test(
       return null;
     });
 
-    await browser
-      .locator('html[data-failed-notes-save-contents="Final draft"]')
-      .waitFor({ state: "attached" });
+    await expect.poll(() => saveMarker("failedNotesSaveContents")).toBe("Final draft");
     const savedNotes = () =>
-      runPromise(FileSystem.FileSystem.use((fs) => fs.readFileString(`${project}/notes.txt`)));
+      runPromise(FileSystem.FileSystem.use((fs) => fs.readFileString(`${cwd}/notes.txt`)));
     try {
       const diffTab = screen.getByText(/^(?:Diff|差异)$/);
       if (!(await diffTab.isVisible())) {

@@ -1261,11 +1261,13 @@ function deriveFoldRetainedAssistantEntryIds(
   // Cards and events that never fold are still work in the response they sit in.
   const { groupsByRunId } = groupTimelineEntriesByTurn(
     timelineEntries,
-    (entry, runlessKey, responseKey) =>
-      timelineEntryFoldRunId(entry, runlessKey) ??
-      (entry.kind === "work" || entry.kind === "message"
-        ? null
-        : (timelineEntryRunId(entry) ?? responseKey)),
+    (entry, runlessKey, responseKey) => {
+      const runId = timelineEntryFoldRunId(entry, runlessKey);
+      if (runId !== null || entry.kind === "work" || entry.kind === "message") return runId;
+      const explicitRunId =
+        entry.kind === "event" ? entry.projectedItem.item.runId : timelineEntryRunId(entry);
+      return explicitRunId ?? responseKey;
+    },
   );
   const retained = new Set<string>();
   for (const group of groupsByRunId.values()) {

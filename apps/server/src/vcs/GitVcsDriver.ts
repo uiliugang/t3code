@@ -1515,6 +1515,11 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     );
   };
 
+  const ignoresFileMode = (config: VcsProcess.VcsProcessOutput) => {
+    const value = CheckpointCaptureIndex.lastConfigValue(config.stdout, "core.filemode");
+    return value !== undefined && !CheckpointCaptureIndex.gitBool(value);
+  };
+
   const probeCheckoutStatus = Effect.fn("GitVcsDriver.probeCheckoutStatus")(function* (
     cwd: string,
     head: string,
@@ -1540,7 +1545,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     );
     if (start === null || (sparse && rules === null)) return null;
     const statusIndex = verifyFileStats
-      ? yield* captureIndexes.prepareStatusIndex(indexPath, cwd, start.timestamp)
+      ? yield* captureIndexes.prepareStatusIndex(indexPath, cwd, start.timestamp, {
+          ignoreFileMode: ignoresFileMode(config),
+        })
       : undefined;
     if (statusIndex === null) return null;
     const probeStorage = hasFilters
@@ -1964,8 +1971,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               });
         const previousTree = claimedIndex?.tree;
         const trustCtime = CheckpointCaptureIndex.lastConfigValue(config.stdout, "core.trustctime");
-        const fileMode = CheckpointCaptureIndex.lastConfigValue(config.stdout, "core.filemode");
-        const ignoreFileMode = fileMode !== undefined && !CheckpointCaptureIndex.gitBool(fileMode);
+        const ignoreFileMode = ignoresFileMode(config);
         const minimalStat =
           CheckpointCaptureIndex.lastConfigValue(config.stdout, "core.checkstat") === "minimal";
         if (claimedIndex !== undefined) {
@@ -2759,10 +2765,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           checkpointRef: input.toCheckpointRef,
           cwd,
         }),
-        fingerprint: Effect.gen(function* () {
+        configuration: Effect.gen(function* () {
           const current = yield* readCheckpointConfig(cwd);
           if (!canUseKeptIndex(current)) return null;
-          return yield* captureIndexes.fingerprint({
+          const fingerprint = yield* captureIndexes.fingerprint({
             cwd,
             config: `${current.exitCode}\0${current.stdout}`,
             gitCommonDir,
@@ -2770,6 +2776,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             prefix,
             hostEnv,
           });
+          return { fingerprint, ignoreFileMode: ignoresFileMode(current) };
         }),
         topLevel,
         prefix,

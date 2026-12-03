@@ -1046,12 +1046,8 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
         startParagraph();
         html += `<sup>${noteDepth === undefined ? ++noteCount : noteCount}</sup>`;
       } else if (!hidden() && word === "page" && noteDepth === undefined) finishPage();
-      // \pagebb starts the paragraph on a new page; the first paragraph has no page to leave,
-      // and inside a footnote html holds the note, not the page.
-      else if (word === "pagebb" && noteDepth === undefined) {
-        state.pageBreakBefore = arg !== 0;
-        if (!hidden() && arg !== 0 && html) finishPage();
-      } else if (word === "cell" || word === "nestcell") emit("\t", state.skip);
+      else if (word === "pagebb" && noteDepth === undefined) state.pageBreakBefore = arg !== 0;
+      else if (word === "cell" || word === "nestcell") emit("\t", state.skip);
       else if (word === "nestrow" && (!state.skip || state.nestedTableProperties)) {
         html += "<br>";
         nestedRowEnd = html.length;

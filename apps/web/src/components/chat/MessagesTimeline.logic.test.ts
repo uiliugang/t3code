@@ -3222,12 +3222,14 @@ describe("v2 run and attempt history", () => {
         message("assistant-final", "assistant", "Both reviewers approved.", 8),
       ];
       expect(rowIds(turn())).toContain("assistant-plan");
-      const subagent = {
-        id: "subagent-1",
+      const event = (type: OrchestrationV2TurnItem["type"], eventRunId = runId): TimelineEntry => ({
+        id: type,
         kind: "event",
         createdAt: at(5),
-        projectedItem: { item: { id: "subagent-1", type: "subagent", status: "completed", runId } },
-      } as never;
+        projectedItem: {
+          item: { id: type, type, status: "completed", runId: eventRunId },
+        } as never,
+      });
       const render: TimelineEntry = {
         id: "render-1",
         kind: "html-render",
@@ -3255,7 +3257,14 @@ describe("v2 run and attempt history", () => {
           updatedAt: at(5),
         },
       };
-      for (const work of [subagent, render, sent, proposedPlan, tool("work-1", 5)]) {
+      for (const work of [
+        event("subagent"),
+        event("handoff"),
+        render,
+        sent,
+        proposedPlan,
+        tool("work-1", 5),
+      ]) {
         expect(rowIds(turn(work))).not.toContain("assistant-plan");
         expect(rowIds(turn(work), "zen")).not.toContain("assistant-plan");
         expect(rowIds(turn(work), "hideAll")).not.toContain("assistant-plan");
@@ -3265,9 +3274,17 @@ describe("v2 run and attempt history", () => {
         expect(rowIds(partialTurn, "zen")).not.toContain("assistant-plan");
         expect(rowIds(partialTurn, "hideAll")).not.toContain("assistant-plan");
       }
-      const turnsWithUnrelatedWork = turn({ ...sent, runId: RunId.make("other-turn") });
-      expect(rowIds(turnsWithUnrelatedWork)).toContain("assistant-plan");
-      expect(rowIds(turnsWithUnrelatedWork.slice(1))).toContain("assistant-plan");
+      for (const type of ["run_interrupt_request", "run_interrupt_result"] as const) {
+        const interruptedTurn = turn(event(type));
+        expect(rowIds(interruptedTurn, "zen")).not.toContain("assistant-plan");
+        expect(rowIds(interruptedTurn.slice(1), "zen")).not.toContain("assistant-plan");
+      }
+      const otherRunId = RunId.make("other-turn");
+      for (const work of [{ ...sent, runId: otherRunId }, event("handoff", otherRunId)]) {
+        const turnsWithUnrelatedWork = turn(work);
+        expect(rowIds(turnsWithUnrelatedWork)).toContain("assistant-plan");
+        expect(rowIds(turnsWithUnrelatedWork.slice(1))).toContain("assistant-plan");
+      }
     });
   });
 

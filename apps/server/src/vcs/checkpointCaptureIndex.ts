@@ -411,6 +411,7 @@ export const make = Effect.fn("GitVcsDriver.checkpoints.makeCaptureIndexes")(fun
     source: string,
     topLevel: string,
     timestamp: number,
+    options: { readonly ignoreFileMode: boolean },
   ) {
     // Some Git builds only compare whole-second times. Invalidate changed stat data privately.
     const directory = yield* fileSystem.makeTempDirectoryScoped({
@@ -419,7 +420,7 @@ export const make = Effect.fn("GitVcsDriver.checkpoints.makeCaptureIndexes")(fun
     });
     const indexFile = path.join(directory, "index");
     yield* fileSystem.copyFile(source, indexFile);
-    if (!(yield* indexCache.prepare(indexFile, topLevel, timestamp))) return null;
+    if (!(yield* indexCache.prepare(indexFile, topLevel, timestamp, options))) return null;
     yield* fileSystem.utimes(indexFile, timestamp, timestamp);
     return indexFile;
   });
@@ -433,7 +434,13 @@ export const make = Effect.fn("GitVcsDriver.checkpoints.makeCaptureIndexes")(fun
     function* <E>(input: {
       readonly location: Location;
       /** Read only once the index is known to be the tree's. */
-      readonly fingerprint: Effect.Effect<string | null, E>;
+      readonly configuration: Effect.Effect<
+        {
+          readonly fingerprint: string;
+          readonly ignoreFileMode: boolean;
+        } | null,
+        E
+      >;
       readonly topLevel: string;
       readonly prefix: string;
       readonly excludePaths: ReadonlyArray<string>;
@@ -449,17 +456,20 @@ export const make = Effect.fn("GitVcsDriver.checkpoints.makeCaptureIndexes")(fun
       if (
         meta.tree !== input.tree ||
         meta.scope !== input.location.scope ||
-        meta.cwd !== input.location.cwd ||
-        meta.fingerprint !== (yield* input.fingerprint)
+        meta.cwd !== input.location.cwd
       ) {
         return false;
       }
+      const configuration = yield* input.configuration;
+      if (configuration?.fingerprint !== meta.fingerprint) return false;
       const staged = stagedPaths(input);
       if (staged === undefined) return false;
       const indexFile = path.join(directory, `index.${meta.tree}`);
       const index = yield* indexCache.statIndexFingerprint(indexFile);
       if (index === null) return false;
-      const statusIndex = yield* prepareStatusIndex(indexFile, input.topLevel, index.timestamp);
+      const statusIndex = yield* prepareStatusIndex(indexFile, input.topLevel, index.timestamp, {
+        ignoreFileMode: configuration.ignoreFileMode,
+      });
       if (statusIndex === null) return false;
       // The first column compares the index with HEAD, the second the files with the index.
       const status = yield* execute({
@@ -551,7 +561,7 @@ export const make = Effect.fn("GitVcsDriver.checkpoints.makeCaptureIndexes")(fun
       }
       return (
         (yield* indexCache.statIndexFingerprint(indexFile))?.fingerprint === index.fingerprint &&
-        (yield* input.fingerprint) === meta.fingerprint
+        (yield* input.configuration)?.fingerprint === meta.fingerprint
       );
     },
     (effect, input) =>
