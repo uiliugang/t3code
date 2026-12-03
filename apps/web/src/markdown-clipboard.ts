@@ -111,9 +111,9 @@ function serializeTableCell(cell: Element): string {
   return serializeChildren(cell, true).replace(/\n+/g, " ").trim();
 }
 
-function tableSeparatorFor(header: ReadonlyArray<{ cell: Element }>): string {
-  const markers = Array.from(header, (slot) => {
-    const cell = slot?.cell as HTMLElement | undefined;
+function tableSeparatorFor(header: ReadonlyArray<{ cell: Element }>, columns: number): string {
+  const markers = Array.from({ length: columns }, (_, column) => {
+    const cell = header[column]?.cell as HTMLElement | undefined;
     const align = cell?.style?.textAlign ?? cell?.getAttribute("align") ?? "";
     if (align === "center") return ":---:";
     if (align === "right") return "---:";
@@ -126,8 +126,12 @@ function serializeTable(table: Element): string {
   const rows = tableGrid(table, serializeTableCell);
   const header = rows[0];
   if (!header) return "";
-  const lines = rows.map((row) => `| ${Array.from(row, (slot) => slot?.text ?? "").join(" | ")} |`);
-  lines.splice(1, 0, tableSeparatorFor(header));
+  const columns = rows.reduce((width, row) => Math.max(width, row.length), 0);
+  const lines = rows.map(
+    (row) =>
+      `| ${Array.from({ length: columns }, (_, column) => row[column]?.text ?? "").join(" | ")} |`,
+  );
+  lines.splice(1, 0, tableSeparatorFor(header, columns));
   return `${BLOCK_GUARD}${lines.join(`\n${BLOCK_GUARD}`)}\n\n`;
 }
 

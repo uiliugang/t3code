@@ -46,21 +46,13 @@ export const downloadUpdate = DesktopIpc.makeIpcMethod({
 
 export const installUpdate = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.UPDATE_INSTALL_CHANNEL,
-  /** A coordinated update can pin the downloaded build while the servers restart. */
-  payload: Schema.UndefinedOr(
-    Schema.Union([
-      Schema.String,
-      Schema.Struct({ expectedVersion: Schema.String, refresh: Schema.Literal(false) }),
-    ]),
-  ),
+  /** A version installs only that downloaded build, never one that replaced it. */
+  payload: Schema.UndefinedOr(Schema.String),
   result: DesktopUpdateActionResultSchema,
-  handler: Effect.fn("desktop.ipc.updates.install")(function* (input) {
+  handler: Effect.fn("desktop.ipc.updates.install")(function* (expectedVersion) {
     const updates = yield* DesktopUpdates.DesktopUpdates;
-    if (input === undefined) return yield* updates.install;
-    const { accepted, completed, state } =
-      typeof input === "string"
-        ? yield* updates.installPrepared(input)
-        : yield* updates.installPrepared(input.expectedVersion, input);
+    if (expectedVersion === undefined) return yield* updates.install;
+    const { accepted, completed, state } = yield* updates.installPrepared(expectedVersion);
     return { accepted, completed, state };
   }),
 });

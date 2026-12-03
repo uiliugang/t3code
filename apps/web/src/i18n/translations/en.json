@@ -14415,6 +14415,7 @@
   "bf51e139bf7b5f36": "Could not download update",
   "f2b9f0ec0a0cdd88": "Could not start update download",
   "090e7070ddac5217": "Checking for updates…",
+  "de52e865123fd877": "Remote desktop apps use their configured release sources.",
   "59872434619c8cae": [["tooltip"], ": ", ["detail"]],
   "27800417c1db21cd": "Update release notes",
   "9dd53d8800e2c835": "Intel build on Apple Silicon",

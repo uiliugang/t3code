@@ -9,6 +9,7 @@ import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { __setClientSettingsForTests, persistClientSettingsPatch } from "../../hooks/useSettings";
 import type { UpdateEverythingRow } from "./updateEverything.logic";
 import { setUpdateEverythingRun } from "./updateEverythingRun";
+import type { useUpdateEverything } from "./useUpdateEverything";
 import { SidebarChromeFooter } from "./SidebarChrome";
 import { SidebarProvider } from "../ui/sidebar";
 import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
@@ -22,7 +23,7 @@ const mocks = vi.hoisted(() => {
     update: null as DesktopUpdateState | null,
     hasUpdates: false,
     rows: [] as ReadonlyArray<UpdateEverythingRow>,
-    run: vi.fn(),
+    run: vi.fn<ReturnType<typeof useUpdateEverything>["run"]>(),
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -325,16 +326,79 @@ describe("SidebarUpdatePill update everything", () => {
     await expect.element(confirm).toBeEnabled();
   });
 
-  it("leaves servers untouched when the desktop download no longer matches the plan", async () => {
-    const state = nightlyUpdate([]);
+  it.each([
+    { completed: true, skipVersionDependentServers: true, message: "The desktop update changed." },
+    { completed: false, skipVersionDependentServers: false, message: "Offline" },
+  ])(
+    "reports the download outcome without discarding independent updates (completed=$completed)",
+    async ({ completed, skipVersionDependentServers, message }) => {
+      const state = nightlyUpdate([]);
+      const downloadUpdate = vi.fn(async () => ({
+        accepted: true,
+        completed,
+        state: completed
+          ? { ...state, status: "downloaded", downloadedVersion: "0.0.50-nightly.3" }
+          : { ...state, message: "Offline" },
+      }));
+      using _bridge = stubGlobal("desktopBridge", {
+        checkForUpdate: async () => ({ checked: true, state }),
+        downloadUpdate,
+      });
+      setup(state, {
+        hasUpdates: true,
+        rows: [
+          { environmentId: null, label: "This app", app: "this-app", skipped: null, providers: [] },
+        ],
+      });
+      await using screen = await render(<SidebarUpdatePill />);
+      const update = screen.getByRole("button", { name: "Update everything" });
+      await update.click();
+      await page.getByRole("button", { name: "Update", exact: true }).click();
+
+      await expect.element(update).toBeEnabled();
+      expect(downloadUpdate).toHaveBeenCalledOnce();
+      expect(mocks.run).toHaveBeenCalledOnce();
+      const options = mocks.run.mock.calls[0]![0];
+      expect(options.skipVersionDependentServers).toBe(skipVersionDependentServers);
+      const reportError = vi.fn();
+      await expect(options.downloadLocal!(reportError)).resolves.toBe(false);
+      expect(reportError).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.stringContaining(message),
+      );
+    },
+  );
+
+  it("downloads a replacement offer before the coordinated desktop restart", async () => {
+    const state: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      status: "downloaded",
+      downloadedVersion: "0.0.50-nightly.2",
+    };
+    const newer: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      availableVersion: "0.0.50-nightly.3",
+    };
+    const downloaded: DesktopUpdateState = {
+      ...newer,
+      status: "downloaded",
+      downloadedVersion: newer.availableVersion,
+    };
     const downloadUpdate = vi.fn(async () => ({
       accepted: true,
       completed: true,
-      state: { ...state, status: "downloaded", downloadedVersion: "0.0.50-nightly.3" },
+      state: downloaded,
+    }));
+    const installUpdate = vi.fn(async () => ({
+      accepted: true,
+      completed: true,
+      state: downloaded,
     }));
     using _bridge = stubGlobal("desktopBridge", {
-      checkForUpdate: async () => ({ checked: true, state }),
+      getUpdateState: async () => newer,
+      onUpdateState: () => () => {},
       downloadUpdate,
+      installUpdate,
     });
     setup(state, {
       hasUpdates: true,
@@ -342,14 +406,16 @@ describe("SidebarUpdatePill update everything", () => {
         { environmentId: null, label: "This app", app: "this-app", skipped: null, providers: [] },
       ],
     });
+    mocks.run.mockImplementationOnce(async ({ installLocal }) => {
+      await installLocal!(vi.fn());
+    });
     await using screen = await render(<SidebarUpdatePill />);
     const update = screen.getByRole("button", { name: "Update everything" });
     await update.click();
     await page.getByRole("button", { name: "Update", exact: true }).click();
 
     await expect.element(update).toBeEnabled();
-    expect(downloadUpdate).toHaveBeenCalledOnce();
-    expect(mocks.run).not.toHaveBeenCalled();
+    expect(downloadUpdate).toHaveBeenCalledBefore(installUpdate);
   });
 
   it("does not refocus the update button after a pointer cancel", async () => {

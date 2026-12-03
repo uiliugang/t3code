@@ -586,10 +586,7 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
-  it.effect.each([
-    { refresh: true, version: "1.2.5", checks: 1 },
-    { refresh: false, version: "1.2.4", checks: 0 },
-  ])("installs the intended release with refresh=$refresh", ({ refresh, version, checks }) => {
+  it.effect("installs a release published after the retained download", () => {
     let published = "1.2.4";
     let lastChecked: string | undefined;
     let installedVersion: string | null | undefined;
@@ -618,12 +615,12 @@ describe("DesktopUpdates", () => {
 
         published = "1.2.5";
         const checksBefore = harness.checkCount();
-        const result = yield* updates.installPrepared("1.2.4", { refresh });
+        const result = yield* updates.installPrepared("1.2.4");
         assert.isTrue(result.accepted);
         // A second check before downloading could find a stale feed's older release.
-        assert.equal(harness.checkCount(), checksBefore + checks);
+        assert.equal(harness.checkCount(), checksBefore + 1);
         assert.equal(harness.quitAndInstalls(), 1);
-        assert.equal(installedVersion, version);
+        assert.equal(installedVersion, "1.2.5");
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });

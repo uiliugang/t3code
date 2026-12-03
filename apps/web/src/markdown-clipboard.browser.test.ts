@@ -205,6 +205,17 @@ describe("copying rendered Markdown tables", () => {
       "| Item | Qty | Cost |\n| --- | --- | --- |\n| a | 2 | 4 |\n| b | 1 | 5 |\n| Total |  | 9 |",
     );
   });
+
+  it("keeps values past the original header width when Markdown is rendered again", () => {
+    const table = document.createElement("table");
+    table.innerHTML =
+      '<thead><tr><th>Item</th><th>Cost</th></tr></thead><tfoot><tr><td colspan="2">Total</td><td>9</td></tr></tfoot><tbody><tr><td>a</td><td>9</td></tr></tbody>';
+    const pasted = document.createElement("div");
+    pasted.innerHTML = toHtml(markdownTree(serializeTableElementToMarkdown(table)));
+    expect(
+      Array.from(pasted.querySelectorAll("tbody tr:last-child td"), (cell) => cell.textContent),
+    ).toEqual(["Total", "", "9"]);
+  });
 });
 
 describe("copying rendered Markdown details", () => {

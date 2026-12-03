@@ -155,7 +155,7 @@ export async function downloadLocalUpdate(
     readonly reportError?: ReportLocalUpdateError;
     readonly expectedVersion?: string;
   },
-): Promise<boolean> {
+): Promise<"downloaded" | "version-changed" | "failed"> {
   try {
     const result = await bridge.downloadUpdate();
     if (
@@ -167,7 +167,7 @@ export async function downloadLocalUpdate(
         m(msg("Could not update everything")),
         m(msg("The desktop update changed. Review the update again.")),
       );
-      return false;
+      return "version-changed";
     }
     if (result.completed && notifyDownloaded) {
       showDesktopUpdateDownloadedToast(bridge, result.state);
@@ -179,13 +179,13 @@ export async function downloadLocalUpdate(
     else if (!result.completed && expectedVersion !== undefined) {
       reportError(m(msg("Could not download update")), m(msg("An unexpected error occurred.")));
     }
-    return result.completed;
+    return result.completed ? "downloaded" : "failed";
   } catch (error) {
     reportError(
       m(msg("Could not start update download")),
       thrownErrorMessage(error, m) ?? m(msg("An unexpected error occurred.")),
     );
-    return false;
+    return "failed";
   }
 }
 
@@ -193,18 +193,11 @@ export async function installLocalUpdate(
   bridge: DesktopBridge,
   reportError: ReportLocalUpdateError = toastUpdateError,
   expectedVersion?: string,
-  options?: { readonly refresh: false },
 ): Promise<boolean> {
   try {
-    const result = await installDesktopUpdate(bridge, expectedVersion, options);
+    const result = await installDesktopUpdate(bridge, expectedVersion);
     if (!result.accepted) {
       showDesktopUpdateDownloadedToast(bridge, result.state);
-      if (options?.refresh === false) {
-        reportError(
-          m(msg("Could not install update")),
-          m(msg("The desktop update changed. Review the update again.")),
-        );
-      }
       return false;
     }
     const actionError = shouldToastDesktopUpdateActionResult(result)
@@ -431,25 +424,43 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
     setIsConfirmingEverything(false);
     setIsActionPending(true);
     const result = await settlePromise(async () => {
-      if (
-        bridge &&
-        localUpdateVersion !== null &&
-        action === "download" &&
-        !(await downloadLocalUpdate(bridge, {
-          notifyDownloaded: false,
-          expectedVersion: localUpdateVersion,
-        }))
-      ) {
-        return;
-      }
-      await everything.run(
-        bridge && localUpdateVersion !== null
+      const downloadErrors: Parameters<ReportLocalUpdateError>[] = [];
+      const download =
+        bridge && localUpdateVersion !== null && action === "download"
+          ? await downloadLocalUpdate(bridge, {
+              notifyDownloaded: false,
+              expectedVersion: localUpdateVersion,
+              reportError: (...error) => downloadErrors.push(error),
+            })
+          : null;
+      await everything.run({
+        ...(download === null
+          ? {}
+          : {
+              downloadLocal: async (reportError) => {
+                for (const error of downloadErrors) reportError(...error);
+                return download === "downloaded";
+              },
+            }),
+        skipVersionDependentServers: download === "version-changed",
+        ...(bridge && localUpdateVersion !== null
           ? {
-              installLocal: (reportError) =>
-                installLocalUpdate(bridge, reportError, localUpdateVersion, { refresh: false }),
+              installLocal: async (reportError) => {
+                // Background checks can replace the offer while remote machines update.
+                const current = await bridge.getUpdateState().catch(() => null);
+                if (
+                  current !== null &&
+                  resolveDesktopUpdateButtonAction(current) === "download" &&
+                  (await downloadLocalUpdate(bridge, { notifyDownloaded: false, reportError })) !==
+                    "downloaded"
+                ) {
+                  return false;
+                }
+                return installLocalUpdate(bridge, reportError);
+              },
             }
-          : {},
-      );
+          : {}),
+      });
     });
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);
@@ -483,6 +494,11 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
       providerCount={everything.providerCount}
       rows={everything.rows}
       restarts={everything.restarts}
+      notes={
+        everything.rows.some((row) => row.app === "desktop-app")
+          ? [gt`Remote desktop apps use their configured release sources.`]
+          : []
+      }
       checking={providerCheck === "dialog"}
       disabledReason={appVersionPending ? gt`Checking for updates…` : null}
       onConfirm={() => void runEverything()}
