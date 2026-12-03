@@ -4,6 +4,7 @@ import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import {
+  DEFAULT_CLIENT_SETTINGS,
   DEFAULT_UNIFIED_SETTINGS,
   EnvironmentId,
   ProjectId,
@@ -23,11 +24,7 @@ import { createModelCapabilities } from "@t3tools/shared/model";
 import { act, render } from "../../../test/render";
 import { ScheduledTasksSettings } from "./ScheduledTasksSettings";
 import { ConfirmDialogHost } from "../ConfirmDialogHost";
-
-vi.mock(import("../../hooks/useUiTranslation"), async () => {
-  const { translateUi } = await import("@t3tools/shared/uiLocale");
-  return { useUiTranslation: () => translateUi.bind(null, "en") };
-});
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
 
 const environmentId = EnvironmentId.make("laptop");
 const projectId = ProjectId.make("project");
@@ -491,6 +488,10 @@ describe("ScheduledTasksSettings", () => {
 
   it("names the Delete action in the UI language", async () => {
     setup();
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "zh-CN" });
+    using _settings = {
+      [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+    };
     await using screen = await render(<ScheduledTasksSettings />, { locale: "zh" });
     const actionMenu = screen.getByRole("button", { name: "Review issues 的操作" });
     await expect.element(actionMenu).toBeEnabled();

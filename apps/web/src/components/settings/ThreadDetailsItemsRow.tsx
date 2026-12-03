@@ -4,6 +4,7 @@ import { ChevronDownIcon } from "lucide-react";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { ThreadDetailsItemsMenuItems } from "../chat/ThreadDetailsItemsMenu";
 import {
+  isDefaultBranchIssuesSettings,
   isDefaultThreadDetailsOrder,
   isDefaultThreadDetailsVisibility,
   resolveThreadDetailsOrder,
@@ -22,12 +23,7 @@ export function ThreadDetailsItemsRow() {
   const gt = useGT();
   const searchableSetting = useSearchableSetting();
   const visibility = useClientSettings(resolveThreadDetailsVisibility);
-  const issuesDefault = useClientSettings(
-    (settings) =>
-      settings.branchIssuesPlacement === "inline" &&
-      !settings.branchIssuesExpanded &&
-      settings.branchIssuesShowEmpty,
-  );
+  const issuesDefault = useClientSettings(isDefaultBranchIssuesSettings);
   const order = useClientSettings(resolveThreadDetailsOrder);
   const enabled = THREAD_DETAILS_ITEMS.filter((item) => visibility[item.id]).length;
   return (

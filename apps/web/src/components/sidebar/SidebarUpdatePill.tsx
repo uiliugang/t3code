@@ -1,4 +1,3 @@
-import { SidebarMenuItem } from "../ui/sidebar";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
 import { type DesktopBridge, type DesktopUpdateState } from "@t3tools/contracts";
@@ -445,7 +444,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
   );
 
   let control: ReactNode = null;
-  if (isElectron || runsEverything || isRunningEverything) {
+  if (showUpdateDetails && (isElectron || runsEverything || isRunningEverything)) {
     const statusIcon = (
       <DesktopUpdateStatusIcon
         key={showCheckIcon ? checkAnimationKey : iconStatus}
@@ -464,7 +463,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
             ? { status: "downloading", percent: state.downloadPercent }
             : { status: "waiting" };
       control = (
-        <SidebarMenuItem className="@container/sidebar-update ml-auto flex min-w-8 flex-1">
+        <div className="@container/sidebar-update ml-auto flex min-w-8 flex-1">
           <SidebarUpdateCapsule
             run={run}
             current={everything.machines}
@@ -489,7 +488,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
                 }
               : {})}
           />
-        </SidebarMenuItem>
+        </div>
       );
     } else {
       const updateButton = (
@@ -543,7 +542,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
       );
 
       control = (
-        <SidebarMenuItem className="ml-auto shrink-0">
+        <div className="ml-auto shrink-0">
           <Popover
             handle={releaseNotesPopoverHandle}
             open={releaseNotesOpen && showReleaseNotesPopover}
@@ -615,7 +614,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
               </PopoverPopup>
             ) : null}
           </Popover>
-        </SidebarMenuItem>
+        </div>
       );
     }
   }

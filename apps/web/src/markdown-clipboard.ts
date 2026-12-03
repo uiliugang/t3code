@@ -122,7 +122,7 @@ function tableSeparatorFor(headerCells: Element[]): string {
 }
 
 function serializeTable(table: Element): string {
-  const rows = [...table.querySelectorAll(":scope > thead > tr, :scope > tbody > tr, :scope > tr")];
+  const rows = tableRowGroups(table).flat();
   if (rows.length === 0) return "";
   const lines: string[] = [];
   let emittedSeparator = false;
@@ -625,9 +625,7 @@ function padToWidth(text: string, width: number, align: string): string {
 }
 
 /** Each rendered row's cells by column; a spanned slot repeats its cell with empty text. */
-function tableGrid(table: Element): Array<Array<{ text: string; cell: Element }>> {
-  // Lay cells onto the grid the table renders, so values after a span stay under their headers.
-  // As in the HTML table model, a row group bounds every rowspan and an empty row still takes a row.
+function tableRowGroups(table: Element): Element[][] {
   // Row groups in document order, with footers last as rendered; consecutive rows directly in
   // the table form one group.
   const groups: Element[][] = [];
@@ -646,8 +644,13 @@ function tableGrid(table: Element): Array<Array<{ text: string; cell: Element }>
     }
   }
   groups.push(...footers);
+  return groups;
+}
+
+function tableGrid(table: Element): Array<Array<{ text: string; cell: Element }>> {
+  // A row group bounds each rowspan. Empty rows still occupy a row in the grid.
   const grid: Array<{ slots: Array<{ text: string; cell: Element }>; hasCells: boolean }> = [];
-  for (const groupRows of groups) {
+  for (const groupRows of tableRowGroups(table)) {
     const start = grid.length;
     for (const _ of groupRows) grid.push({ slots: [], hasCells: false });
     groupRows.forEach((row, offset) => {

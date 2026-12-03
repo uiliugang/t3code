@@ -915,7 +915,7 @@ export function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
                     {publishResult.status === "pushed"
                       ? t("{branch} is now live on {name}.", {
                           branch: publishResult.branch,
-                          name: publishProviderLabel,
+                          name: publishedProvider.label,
                         })
                       : t(
                           'Remote "{name}" is set up. Make a commit and push it to share your code.',
@@ -937,7 +937,7 @@ export function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
                     void openLink(publishResult.repository.url).catch(() => undefined);
                   }}
                 >
-                  {t("Open on {name}", { name: publishProviderLabel })}
+                  {t("Open on {name}", { name: publishedProvider.label })}
                 </Button>
               </>
             ) : (

@@ -388,6 +388,7 @@ it.each([
 ])("opens a selected repository's changed file at $repository", async ({ repository, surface }) => {
   using context = setup(null);
   const path = "notes.txt";
+  localStorage.setItem("t3code.diffFileTreeOpen", "false");
   const metadata = preview();
   const source = {
     ...metadata.sources[0]!,
@@ -414,7 +415,13 @@ it.each([
       </div>
     </RegistryContext.Provider>,
   );
-  await userEvent.click(screen.getByText(path, { exact: true }));
+  await expect
+    .element(screen.getByRole("button", { name: `Expand ${path}`, exact: true }))
+    .toBeVisible();
+  const title = screen.container
+    .querySelector("diffs-container")!
+    .shadowRoot!.querySelector("[data-title]")!;
+  await userEvent.click(page.elementLocator(title));
   const { activeSurfaceId } = selectThreadRightPanelState(
     useRightPanelStore.getState().byThreadKey,
     context.threadRef,
@@ -909,17 +916,13 @@ it("previews the first file, switches from the tree, and falls back when the fil
       )
       .join("");
   const result = preview();
-  const previewAtom = Atom.make(AsyncResult.success(result));
+  const previewWithFiles = (paths: string[]) =>
+    AsyncResult.success({
+      ...result,
+      sources: result.sources.map((source) => ({ ...source, diff: patch(paths) })),
+    });
+  const previewAtom = Atom.make(previewWithFiles(["a.ts", "b.ts"]));
   state.previews.set(null, previewAtom);
-  const setFiles = (paths: string[]) =>
-    context.registry.set(
-      previewAtom,
-      AsyncResult.success({
-        ...result,
-        sources: result.sources.map((source) => ({ ...source, diff: patch(paths) })),
-      }),
-    );
-  setFiles(["a.ts", "b.ts"]);
   localStorage.removeItem("t3code.diffFileTreeOpen");
   localStorage.setItem("t3code.diffHideTestFiles", "true");
   localStorage.removeItem("t3code.diffHideMarkdownFiles");
@@ -949,7 +952,7 @@ it("previews the first file, switches from the tree, and falls back when the fil
   await expect
     .element(screen.getByRole("button", { name: "Collapse a.ts", exact: true }))
     .not.toBeInTheDocument();
-  setFiles(["a.ts"]);
+  context.registry.set(previewAtom, previewWithFiles(["a.ts"]));
   await expect
     .element(screen.getByRole("button", { name: "Collapse a.ts", exact: true }))
     .toBeVisible();
@@ -986,7 +989,7 @@ it("previews the first file, switches from the tree, and falls back when the fil
   await expect
     .element(screen.getByRole("button", { name: "guide.MD", exact: true }))
     .not.toBeInTheDocument();
-  setFiles(["guide.MD", "a0.test.ts"]);
+  context.registry.set(previewAtom, previewWithFiles(["guide.MD", "a0.test.ts"]));
   await expect.element(screen.getByText("All files are hidden by filters.")).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Show all files", exact: true }));
   await expect

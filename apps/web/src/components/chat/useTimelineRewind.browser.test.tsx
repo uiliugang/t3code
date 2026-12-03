@@ -27,6 +27,11 @@ const otherThreadId = ThreadId.make("other");
 const sourcePath = `/${environmentId}/${sourceThreadId}`;
 const otherPath = `/${environmentId}/${otherThreadId}`;
 
+vi.mock(import("../../state/session"), async (original) => ({
+  ...(await original()),
+  readEnvironmentScope: (id) => id === environmentId,
+}));
+
 function ForkButton({ onFinished }: { onFinished: () => void }) {
   // Like ChatView, the rendered thread follows the committed match, not a pending navigation.
   const pathname = useRouterState({

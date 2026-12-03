@@ -16,7 +16,10 @@ const threadRef = {
   threadId: ThreadId.make("group-thread"),
 };
 vi.mock("../../state/query", () => ({
-  useEnvironmentQuery: (query: unknown) => ({ data: query === null ? undefined : state.snapshot }),
+  useEnvironmentQuery: (query: unknown) => ({
+    data: query === null ? undefined : state.snapshot,
+    isSuccess: query !== null,
+  }),
 }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
 

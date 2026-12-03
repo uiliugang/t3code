@@ -302,7 +302,12 @@ export function usePullRequestCloseBatch(
       type: failures.length > 0 ? "error" : "success",
       title:
         failures.length > 0
-          ? t("Closed {count} of {total} pull requests", { count: closed, total: batch.length })
+          ? t(
+              batch.length === 1
+                ? "Closed {count} of {total} pull request"
+                : "Closed {count} of {total} pull requests",
+              { count: closed, total: batch.length },
+            )
           : t(closed === 1 ? "Closed {count} pull request" : "Closed {count} pull requests", {
               count: closed,
             }),

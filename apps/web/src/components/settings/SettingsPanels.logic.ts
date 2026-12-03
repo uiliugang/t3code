@@ -25,6 +25,14 @@ import * as Equal from "effect/Equal";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
+import {
+  isDefaultBranchIssuesSettings,
+  isDefaultThreadDetailsOrder,
+  isDefaultThreadDetailsVisibility,
+  resolveThreadDetailsOrder,
+  resolveThreadDetailsVisibility,
+} from "../chat/threadDetailsItems";
+import { isDefaultSidebarRowLayout, resolveSidebarRowLayout } from "../sidebar/sidebarRowLayout";
 import { sameSnoozePresets } from "./SnoozePresetsSettings.logic";
 
 export function isProjectGroupingEnabled(mode: SidebarProjectGroupingMode): boolean {
@@ -257,6 +265,14 @@ export function getChangedUnifiedSettingLabels(
       : []),
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
       ? [resolve(msg("Working section"))]
+      : []),
+    ...(!isDefaultSidebarRowLayout(resolveSidebarRowLayout(settings.sidebarRowLayout))
+      ? [resolve(msg("Sidebar thread rows"))]
+      : []),
+    ...(!isDefaultThreadDetailsOrder(resolveThreadDetailsOrder(settings)) ||
+    !isDefaultThreadDetailsVisibility(resolveThreadDetailsVisibility(settings)) ||
+    !isDefaultBranchIssuesSettings(settings)
+      ? [resolve(msg("Thread details"))]
       : []),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
       ? [resolve(msg("Auto-settle inactive threads"))]

@@ -1,4 +1,4 @@
-import type { DesktopUpdateState } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS, type DesktopUpdateState } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -253,6 +253,9 @@ describe("SidebarUpdatePill release notes", () => {
   });
 
   it("opens when release notes arrive while the trigger has keyboard focus", async () => {
+    using _settings = {
+      [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+    };
     setup(nightlyUpdate([]));
     using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-14T12:00:00Z"));
     await using _screen = await render(<SidebarUpdatePill />);

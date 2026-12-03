@@ -1,13 +1,13 @@
-import { EnvironmentId, ProjectId, type PullRequestSummary } from "@t3tools/contracts";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  EnvironmentId,
+  ProjectId,
+  type PullRequestSummary,
+} from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-const locale = vi.hoisted(() => ({ language: "en" as "en" | "zh-CN" }));
-
-vi.mock(import("~/hooks/useUiTranslation"), async () => {
-  const { translateUi } = await import("@t3tools/shared/uiLocale");
-  return { useUiTranslation: () => translateUi.bind(null, locale.language) };
-});
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
 
 const known = vi.hoisted(
   () =>
@@ -150,7 +150,7 @@ it("shows who commented on a linked comment in the active language", async () =>
 
   await userEvent.hover(screen.getByRole("link"));
 
-  await expect.element(page.getByText(/octocat\s*发表了评论/)).toBeVisible();
+  await expect.element(page.getByText(/octocat\s*已评论/)).toBeVisible();
 });
 
 it("shows when a pull request was opened in the active language", async () => {
@@ -168,6 +168,10 @@ it("shows when a pull request was opened in the active language", async () => {
     },
   });
   using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-08-03T00:00:00Z"));
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "zh-CN" });
+  using _settings = {
+    [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+  };
   await using screen = await render(
     <PullRequestLinkPreview
       link={<a href={known.url}>#1</a>}

@@ -135,9 +135,6 @@ vi.mock(import("./ProjectActionsSettings"), async (original) => ({
   ...(await original()),
   ProjectActionsSettings: (() => <div data-testid="project-actions" />) as never,
 }));
-vi.mock(import("./ProjectRepositoriesSettings"), () => ({
-  ProjectRepositoriesSettings: () => <></>,
-}));
 vi.mock(import("./ConfigurationSettings"), () => ({
   ProjectConfigurationSettings: () => <></>,
 }));
@@ -954,7 +951,12 @@ it("shows the saved project name again after an empty name is rejected", async (
 
 it("returns focus to Add folder after submitting a tracked folder with Enter", async () => {
   setup();
-  state.projects = [state.projects[0]!];
+  state.projects = [
+    {
+      ...state.projects[0]!,
+      trackedFolders: [{ path: "/work/legacy", name: "legacy" }],
+    },
+  ];
   await grant(
     primaryId,
     AsyncResult.success(session([AuthOrchestrationOperateScope, AuthFilesystemReadScope])),
@@ -965,10 +967,17 @@ it("returns focus to Add folder after submitting a tracked folder with Enter", a
   const listFoldersAtom = Atom.make(
     Effect.gen(function* () {
       listCalls += 1;
-      if (listCalls === 1) return { folders: [] };
+      if (listCalls === 1) {
+        return { folders: [{ path: "/work/legacy", name: "legacy", state: "git" as const }] };
+      }
       refreshStarted.resolve();
       yield* Effect.promise(() => refreshDone.promise);
-      return { folders: [{ path: "/work/extra", name: "extra", state: "git" as const }] };
+      return {
+        folders: [
+          { path: "/work/legacy", name: "legacy", state: "git" as const },
+          { path: "/work/extra", name: "extra", state: "git" as const },
+        ],
+      };
     }),
   );
   const emptyScanAtom = Atom.make(AsyncResult.success({ folders: [] }));
