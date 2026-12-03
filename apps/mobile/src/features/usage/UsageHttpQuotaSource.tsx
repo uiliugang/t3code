@@ -43,10 +43,13 @@ function QuotaWindowRow({
       {reset ? (
         <Text className="text-xs tabular-nums text-foreground-tertiary">{reset.full}</Text>
       ) : null}
-      <View testID="usage-quota-track" className="h-2 overflow-hidden rounded-full bg-subtle">
+      <View
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        className="h-2 overflow-hidden rounded-full bg-subtle"
+      >
         {remaining > 0 ? (
           <View
-            testID="usage-quota-fill"
             className={`h-full rounded-full ${barColor(remaining)}`}
             style={{ width: `${remaining}%` }}
           />

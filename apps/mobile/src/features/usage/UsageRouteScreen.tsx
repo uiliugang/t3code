@@ -210,21 +210,6 @@ function UsageScreen(props: {
     timeZone: window.timeZone,
   };
   const providers = <ProviderSection merged={merged} metric={metric} compact={wide} />;
-  // The AppBar reuses the same manual refresh as the pull gesture, gated by diagnostics access.
-  const refreshAction = showingLimits
-    ? {
-        accessibilityLabel: gt("Refresh limits"),
-        disabled: limits.refreshing,
-        onPress: () => void limits.refresh(),
-      }
-    : canReadDiagnostics
-      ? {
-          accessibilityLabel: gt("Refresh usage"),
-          disabled: refreshingUsage,
-          onPress: refreshWindow,
-        }
-      : undefined;
-
   const showEnvironmentFilter = environments.length > 0 || selectedEnvironmentIds !== null;
   const environmentMenu = {
     title: gt("Filter usage environments"),
@@ -256,7 +241,18 @@ function UsageScreen(props: {
   return (
     <SettingsScreen
       title={gt("Usage", { $context: "screen title" })}
-      refresh={refreshAction}
+      actions={
+        showingLimits || canReadDiagnostics
+          ? [
+              {
+                icon: "arrow.clockwise",
+                accessibilityLabel: showingLimits ? gt("Refresh limits") : gt("Refresh usage"),
+                disabled: showingLimits ? limits.refreshing : refreshingUsage,
+                onPress: showingLimits ? () => void limits.refresh() : refreshWindow,
+              },
+            ]
+          : undefined
+      }
       menus={showEnvironmentFilter ? [environmentMenu] : undefined}
       workspaceRoot={props.workspace}
     >

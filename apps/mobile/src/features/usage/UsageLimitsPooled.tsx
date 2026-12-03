@@ -204,6 +204,7 @@ function PoolWindowCard({
   const inlineLabels = wide && segmentWidth >= 96;
   const inlineReset = wide && segmentWidth >= 150;
   const inlineName = wide && segmentWidth >= 220;
+  const Segment = inlineLabels ? Pressable : View;
   const nextRefill = pool.resets.find((reset) => reset.at > now && reset.restoresPercent > 0);
   const openAccount = (account: LimitAccount) =>
     navigation.navigate("SettingsUsageAccount", {
@@ -212,7 +213,6 @@ function PoolWindowCard({
       windowKind: pool.kind,
       environmentIds,
     });
-  // Title, remaining percent and the next refill stay above the bar on every width.
   const summary = (
     <View className="gap-1">
       <View className="flex-row items-start justify-between gap-3">
@@ -251,7 +251,7 @@ function PoolWindowCard({
           return (
             <View
               key={member.account.key}
-              className={wide ? "h-9 min-w-0 flex-1" : "h-7 min-w-0 flex-1"}
+              className={inlineLabels ? "h-[48px] min-w-0 flex-1" : "h-7 min-w-0 flex-1"}
             />
           );
         const { account, window } = member;
@@ -259,29 +259,35 @@ function PoolWindowCard({
         const credits = account.limits.resetCredits?.availableCount ?? 0;
         const resetsIn = resetLabels(window, now, m)?.compact;
         return (
-          <Pressable
+          <Segment
             key={account.key}
-            accessibilityRole="button"
+            accessibilityRole={inlineLabels ? "button" : undefined}
             accessibilityLabel={
-              timeLeft === null
-                ? gt("Segment {index}, {account}, {remaining}% left", {
-                    index: index + 1,
-                    account: accountName(account, m),
-                    remaining: remainingPercent(window),
-                  })
-                : gt(
-                    "Segment {index}, {account}, {remaining}% left, {timeLeft}% of the window left",
-                    {
+              !inlineLabels
+                ? undefined
+                : timeLeft === null
+                  ? gt("Segment {index}, {account}, {remaining}% left", {
                       index: index + 1,
                       account: accountName(account, m),
                       remaining: remainingPercent(window),
-                      timeLeft,
-                    },
-                  )
+                    })
+                  : gt(
+                      "Segment {index}, {account}, {remaining}% left, {timeLeft}% of the window left",
+                      {
+                        index: index + 1,
+                        account: accountName(account, m),
+                        remaining: remainingPercent(window),
+                        timeLeft,
+                      },
+                    )
             }
-            accessibilityHint={gt("Show account details")}
-            onPress={() => openAccount(account)}
-            className={wide ? "h-9 min-w-0 flex-1 rounded-md" : "h-7 min-w-0 flex-1 rounded-md"}
+            accessibilityHint={inlineLabels ? gt("Show account details") : undefined}
+            accessibilityElementsHidden={!inlineLabels}
+            importantForAccessibility={inlineLabels ? "auto" : "no-hide-descendants"}
+            onPress={inlineLabels ? () => openAccount(account) : undefined}
+            className={
+              inlineLabels ? "h-[48px] min-w-0 flex-1 rounded-md" : "h-7 min-w-0 flex-1 rounded-md"
+            }
           >
             <PaceGap timeLeft={timeLeft}>
               <View className="absolute inset-0 rounded-md bg-subtle" />
@@ -350,7 +356,7 @@ function PoolWindowCard({
                 </Text>
               </View>
             )}
-          </Pressable>
+          </Segment>
         );
       })}
     </View>
@@ -404,7 +410,7 @@ function PoolWindowCard({
             }
             accessibilityHint={gt("Show account details")}
             onPress={() => openAccount(account)}
-            className="min-h-[44px] flex-row items-center gap-2 py-1 active:opacity-60"
+            className="min-h-[48px] flex-row items-center gap-2 py-1 active:opacity-60"
           >
             <View className="relative size-5 shrink-0 items-center justify-center overflow-hidden rounded-md bg-subtle-strong">
               <View
@@ -499,7 +505,6 @@ export function UsageLimitsSection({
   const colors = useProviderColors();
   return (
     <View className="gap-6">
-      {/* Refresh failures and source notices lead the page, above the quota they describe. */}
       <MobileLimitNoticesCard notices={notices} failedLabels={failedLabels} />
       {pools.length === 0 &&
       notices.length === 0 &&
@@ -585,27 +590,25 @@ function MobileLimitNoticesCard(props: {
   const [expanded, setExpanded] = useState(false);
   const { notices, failedLabels } = props;
   if (notices.length === 0 && failedLabels.length === 0) return null;
-  // A failed refresh states the environments and the cached values directly, even beside notices.
   const failure =
     failedLabels.length > 0
       ? t("{accounts} could not refresh limits. Showing the last known values.", {
           accounts: failedLabels.join(", "),
         })
       : null;
-  const details = [...new Set([...notices, ...(failure === null ? [] : [failure])])];
   const summary =
     failure ??
     (notices.length === 1
       ? summarizeLimitNotice(notices[0]!, t)
       : t("Provider notices ({count})", { count: notices.length }));
-  const expandable = details.length > 1 || summary !== details[0];
+  const details = notices.filter((notice) => notice !== summary);
 
   return (
     <View
       accessibilityLiveRegion="polite"
       className="rounded-xl border border-warning-border bg-warning px-3.5 py-2.5"
     >
-      {expandable ? (
+      {details.length > 0 ? (
         <>
           <Pressable
             accessibilityRole="button"
@@ -613,7 +616,7 @@ function MobileLimitNoticesCard(props: {
             accessibilityState={{ expanded }}
             onPress={() => setExpanded((value) => !value)}
             onLongPress={() => undefined}
-            className="min-h-8 flex-row items-center gap-2.5 active:opacity-70"
+            className="min-h-[48px] flex-row items-center gap-2.5 active:opacity-70"
           >
             <SymbolView
               name="exclamationmark.triangle"
@@ -621,7 +624,7 @@ function MobileLimitNoticesCard(props: {
               tintColorClassName="accent-warning-foreground"
             />
             <Text
-              numberOfLines={2}
+              numberOfLines={failure === null ? 2 : undefined}
               ellipsizeMode="tail"
               className="min-w-0 flex-1 text-xs font-t3-medium text-warning-foreground"
             >
@@ -717,7 +720,7 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
                     revealed ? t("Hide account email") : t("Reveal account email")
                   }
                   onPress={() => setRevealed((value) => !value)}
-                  className="min-h-[44px] justify-center"
+                  className="min-h-[48px] justify-center"
                 >
                   <Text className="text-sm text-foreground-muted">
                     {revealed ? account.email : "••••••@••••••"}

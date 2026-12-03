@@ -12,14 +12,14 @@ const { ui } = vi.hoisted(() => ({ ui: { language: "en" } }));
 vi.mock("react-native", () => ({
   View: ({
     children,
-    testID,
+    className,
     style,
   }: {
     children?: ReactNode;
-    testID?: string;
+    className?: string;
     style?: object;
   }) => (
-    <div data-testid={testID} style={style}>
+    <div className={className} style={style}>
       {children}
     </div>
   ),
@@ -100,8 +100,9 @@ it("shows 0% left with an empty but visible track", async () => {
   );
 
   expect(rendered.container.textContent).toContain("0% left");
-  expect(rendered.container.querySelector('[data-testid="usage-quota-track"]')).not.toBeNull();
-  expect(rendered.container.querySelector('[data-testid="usage-quota-fill"]')).toBeNull();
+  const track = rendered.container.querySelector(".overflow-hidden");
+  expect(track).not.toBeNull();
+  expect(track?.querySelector("[style]")).toBeNull();
   await rendered.unmount();
 });
 
@@ -116,7 +117,7 @@ it("fills the whole track when 100% remains", async () => {
   );
 
   expect(rendered.container.textContent).toContain("100% left");
-  const fill = rendered.container.querySelector('[data-testid="usage-quota-fill"]');
+  const fill = rendered.container.querySelector(".overflow-hidden [style]");
   expect(fill?.getAttribute("style")).toContain("width: 100%");
   await rendered.unmount();
 });
