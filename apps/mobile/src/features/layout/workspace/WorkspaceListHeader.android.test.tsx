@@ -1,18 +1,38 @@
 import { EnvironmentId } from "@t3tools/contracts";
-import { act, useState, type ReactNode } from "react";
+import { act, useLayoutEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import type { LayoutChangeEvent } from "react-native";
 import { expect, it, vi } from "vite-plus/test";
 
 import type { AppBarMenu, AppBarProps } from "../../../components/ui/AppBar.types";
 
-const { windowDimensions } = vi.hoisted(() => ({
-  windowDimensions: { width: 320, height: 640, fontScale: 1 },
+const { controlSizing, filterLayout, windowDimensions } = vi.hoisted(() => ({
+  controlSizing: { scale: 1, buttonSize: 48 },
+  filterLayout: { current: null as ((event: LayoutChangeEvent) => void) | null },
+  windowDimensions: { width: 390, height: 640, fontScale: 1 },
 }));
 
 vi.mock("react-native", () => ({
   BackHandler: { addEventListener: () => ({ remove() {} }) },
   Keyboard: { dismiss: vi.fn(), isVisible: () => false },
-  View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  View: ({
+    children,
+    className,
+    onLayout,
+  }: {
+    children: ReactNode;
+    className?: string;
+    onLayout?: (event: LayoutChangeEvent) => void;
+  }) => {
+    useLayoutEffect(() => {
+      if (!onLayout) return;
+      filterLayout.current = onLayout;
+      return () => {
+        filterLayout.current = null;
+      };
+    }, [onLayout]);
+    return <div className={className}>{children}</div>;
+  },
   useWindowDimensions: () => windowDimensions,
   Pressable: ({
     children,
@@ -79,7 +99,7 @@ vi.mock("../../../components/ui/useControlTheme", () => ({
   useControlTheme: () => ({ colors: {} }),
 }));
 vi.mock("../../../components/ui/useAndroidControlSizing", () => ({
-  useAndroidControlSizing: () => ({ scale: 1 }),
+  useAndroidControlSizing: () => controlSizing,
 }));
 vi.mock("../../../components/ui/Button", () => ({
   Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
@@ -250,6 +270,22 @@ it("preserves other environments' project selections and searches picker rows in
 
   expect(rootElement.querySelector("input")?.value).toBe("needle");
   expect(rootElement.querySelectorAll('[data-icon="chevron.down"]')).toHaveLength(2);
+  const filters = () => button("Filter threads by environment: All environments").parentElement!;
+  const measureFilters = (width: number) =>
+    act(() =>
+      filterLayout.current?.({
+        nativeEvent: { layout: { x: 0, y: 0, width, height: 48 } },
+      } as LayoutChangeEvent),
+    );
+  expect(filters().classList.contains("flex-row")).toBe(true);
+  measureFilters(244);
+  expect(filters().classList.contains("flex-row")).toBe(false);
+  measureFilters(310);
+  expect(filters().classList.contains("flex-row")).toBe(true);
+  controlSizing.scale = 1.25;
+  act(() => root.render(<Probe />));
+  expect(filters().classList.contains("flex-row")).toBe(false);
+  controlSizing.scale = 1;
   click("Filter threads by environment: All environments");
   expect(sheet()?.getAttribute("data-height")).toBe("expanded");
   type("Search environments", "  STUDIO ");
@@ -270,6 +306,9 @@ it("preserves other environments' project selections and searches picker rows in
 
   windowDimensions.fontScale = 2;
   click("Filter threads by project: 2 projects selected");
+  expect(
+    button("Filter threads by environment: Studio").parentElement?.classList.contains("flex-row"),
+  ).toBe(false);
   expect(sheet()?.getAttribute("data-height")).toBe("expanded");
   expect(sheet()?.querySelector("input")).toBeNull();
   click("Clear selection");

@@ -31,6 +31,9 @@ export function AndroidHomeListFilters(
   },
 ) {
   const gt = useGT();
+  const { width: windowWidth, fontScale } = useWindowDimensions();
+  const { scale, buttonSize } = useAndroidControlSizing();
+  const [filterWidth, setFilterWidth] = useState<number | null>(null);
   const [picker, setPicker] = useState<"environments" | "projects" | null>(null);
   const environment = props.environments.find(
     (item) => item.environmentId === props.selectedEnvironmentId,
@@ -43,6 +46,9 @@ export function AndroidHomeListFilters(
       ? gt("{count} projects selected", { count: projectCount })
       : (props.projects.find((project) => project.key === props.selectedProjectKeys[0])?.label ??
         gt("All projects"));
+  // Each button needs typical label space in addition to its padding, gap and chevron.
+  const minimumInlineWidth = 2 * (88 * fontScale * scale + 44) + 8;
+  const stacked = (filterWidth ?? windowWidth - buttonSize - 32) < minimumInlineWidth;
 
   const openPicker = (next: "environments" | "projects") => {
     Keyboard.dismiss();
@@ -53,25 +59,32 @@ export function AndroidHomeListFilters(
   return (
     <>
       <View className="flex-row items-stretch gap-2 bg-header px-3 pb-2">
-        <FilterButton
-          label={environmentLabel}
-          accessibilityLabel={gt("Filter threads by environment: {environment}", {
-            environment: environmentLabel,
-          })}
-          active={environment !== undefined}
-          expanded={picker === "environments"}
-          onPress={() => openPicker("environments")}
-        />
-        <FilterButton
-          label={projectLabel}
-          accessibilityLabel={gt("Filter threads by project: {projects}", {
-            projects: projectLabel,
-          })}
-          active={projectCount > 0}
-          expanded={picker === "projects"}
-          onPress={() => openPicker("projects")}
-        />
-        <View className="justify-center">
+        <View
+          className={cn("min-w-0 flex-1 gap-2", !stacked && "flex-row")}
+          onLayout={(event) => setFilterWidth(event.nativeEvent.layout.width)}
+        >
+          <FilterButton
+            label={environmentLabel}
+            accessibilityLabel={gt("Filter threads by environment: {environment}", {
+              environment: environmentLabel,
+            })}
+            active={environment !== undefined}
+            expanded={picker === "environments"}
+            stacked={stacked}
+            onPress={() => openPicker("environments")}
+          />
+          <FilterButton
+            label={projectLabel}
+            accessibilityLabel={gt("Filter threads by project: {projects}", {
+              projects: projectLabel,
+            })}
+            active={projectCount > 0}
+            expanded={picker === "projects"}
+            stacked={stacked}
+            onPress={() => openPicker("projects")}
+          />
+        </View>
+        <View className="shrink-0 justify-center">
           <AndroidHeaderMenuButton
             menu={{ title: gt("More actions"), icon: "ellipsis", items: props.moreActions }}
           />
@@ -120,13 +133,15 @@ function FilterButton(props: {
   readonly accessibilityLabel: string;
   readonly active: boolean;
   readonly expanded: boolean;
+  readonly stacked: boolean;
   readonly onPress: () => void;
 }) {
   const { colors } = useControlTheme();
   return (
     <Pressable
       className={cn(
-        "min-h-[48px] min-w-0 flex-1 flex-row items-center gap-1 rounded-xl px-2 py-2 active:opacity-70",
+        "min-h-[48px] min-w-[48px] flex-row items-center gap-1 rounded-xl px-2 py-2 active:opacity-70",
+        !props.stacked && "flex-1",
         props.active ? "bg-subtle-strong" : "bg-subtle",
       )}
       accessibilityRole="button"
@@ -136,7 +151,7 @@ function FilterButton(props: {
     >
       <AppText
         className="min-w-0 flex-1 text-sm font-t3-medium text-header-foreground"
-        numberOfLines={2}
+        numberOfLines={props.stacked ? 1 : 2}
       >
         {props.label}
       </AppText>
