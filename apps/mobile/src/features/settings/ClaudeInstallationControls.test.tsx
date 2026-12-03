@@ -564,6 +564,8 @@ it("protects a changed new provider name when closing its sheet", () => {
   } as SettingsTarget;
   const container = document.createElement("div");
   const root = createRoot(container);
+  // The provider list renders the shared client registry's label, which upstream can rename.
+  const cursorLabel = providerClients.get(ProviderDriverKind.make("cursor"))!.label;
   try {
     act(() =>
       root.render(
@@ -574,13 +576,13 @@ it("protects a changed new provider name when closing its sheet", () => {
     );
     act(() => container.querySelector<HTMLButtonElement>('[aria-label="Add provider"]')!.click());
     act(() =>
-      [...container.querySelectorAll("button")].find((b) => b.textContent === "Cursor")!.click(),
+      [...container.querySelectorAll("button")].find((b) => b.textContent === cursorLabel)!.click(),
     );
     act(() => container.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
     expect(Dialog.confirm).not.toHaveBeenCalled();
     act(() => container.querySelector<HTMLButtonElement>('[aria-label="Add provider"]')!.click());
     act(() =>
-      [...container.querySelectorAll("button")].find((b) => b.textContent === "Cursor")!.click(),
+      [...container.querySelectorAll("button")].find((b) => b.textContent === cursorLabel)!.click(),
     );
     const name = container.querySelector<HTMLInputElement>('[aria-label="Display name"]')!;
     act(() => {
