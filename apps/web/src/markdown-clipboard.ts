@@ -111,9 +111,10 @@ function serializeTableCell(cell: Element): string {
   return serializeChildren(cell, true).replace(/\n+/g, " ").trim();
 }
 
-function tableSeparatorFor(headerCells: Element[]): string {
-  const markers = headerCells.map((cell) => {
-    const align = (cell as HTMLElement).style?.textAlign ?? cell.getAttribute("align") ?? "";
+function tableSeparatorFor(header: ReadonlyArray<{ cell: Element }>): string {
+  const markers = Array.from(header, (slot) => {
+    const cell = slot?.cell as HTMLElement | undefined;
+    const align = cell?.style?.textAlign ?? cell?.getAttribute("align") ?? "";
     if (align === "center") return ":---:";
     if (align === "right") return "---:";
     return "---";
@@ -122,21 +123,11 @@ function tableSeparatorFor(headerCells: Element[]): string {
 }
 
 function serializeTable(table: Element): string {
-  const rows = tableRowGroups(table).flat();
-  if (rows.length === 0) return "";
-  const lines: string[] = [];
-  let emittedSeparator = false;
-  for (const row of rows) {
-    const cells = [...row.children].filter(
-      (cell) => cell.tagName === "TH" || cell.tagName === "TD",
-    );
-    if (cells.length === 0) continue;
-    lines.push(`| ${cells.map((cell) => serializeTableCell(cell)).join(" | ")} |`);
-    if (!emittedSeparator) {
-      lines.push(tableSeparatorFor(cells));
-      emittedSeparator = true;
-    }
-  }
+  const rows = tableGrid(table, serializeTableCell);
+  const header = rows[0];
+  if (!header) return "";
+  const lines = rows.map((row) => `| ${Array.from(row, (slot) => slot?.text ?? "").join(" | ")} |`);
+  lines.splice(1, 0, tableSeparatorFor(header));
   return `${BLOCK_GUARD}${lines.join(`\n${BLOCK_GUARD}`)}\n\n`;
 }
 
@@ -585,7 +576,10 @@ export function mathWrapperOf(element: Element | null): Element | null {
 function csvCellText(cell: Element): string {
   const parts: string[] = [];
   collectHtmlCellText(cell, parts, false);
-  return parts.join("").replace(/[\u0001\u0002]+/g, " ");
+  return parts
+    .join("")
+    .replace(/[\u0001\u0002\s]+/g, " ")
+    .trim();
 }
 
 function csvCell(value: string): string {
@@ -595,7 +589,7 @@ function csvCell(value: string): string {
 
 export function serializeTableElementToCsv(table: Element): string {
   // Spanned slots stay as empty fields, so values after a span stay under their headers.
-  return tableGrid(table)
+  return tableGrid(table, csvCellText)
     .map((row) => Array.from(row, (slot) => csvCell(slot?.text ?? "")).join(","))
     .join("\n");
 }
@@ -624,7 +618,6 @@ function padToWidth(text: string, width: number, align: string): string {
   return text + " ".repeat(gap);
 }
 
-/** Each rendered row's cells by column; a spanned slot repeats its cell with empty text. */
 function tableRowGroups(table: Element): Element[][] {
   // Row groups in document order, with footers last as rendered; consecutive rows directly in
   // the table form one group.
@@ -647,7 +640,8 @@ function tableRowGroups(table: Element): Element[][] {
   return groups;
 }
 
-function tableGrid(table: Element): Array<Array<{ text: string; cell: Element }>> {
+/** Each row's cells by column. Spanned slots keep the cell with empty text. */
+function tableGrid(table: Element, cellText: (cell: Element) => string) {
   // A row group bounds each rowspan. Empty rows still occupy a row in the grid.
   const grid: Array<{ slots: Array<{ text: string; cell: Element }>; hasCells: boolean }> = [];
   for (const groupRows of tableRowGroups(table)) {
@@ -660,7 +654,7 @@ function tableGrid(table: Element): Array<Array<{ text: string; cell: Element }>
         if (cell.tagName !== "TH" && cell.tagName !== "TD") continue;
         gridRow.hasCells = true;
         while (gridRow.slots[column]) column++;
-        const text = csvCellText(cell).replace(/\s+/g, " ").trim();
+        const text = cellText(cell);
         const colSpan = Math.max(1, tableCellSpan(cell, "colSpan", "colspan"));
         const remaining = groupRows.length - offset;
         // rowspan="0" runs to the end of its row group.
@@ -685,7 +679,7 @@ function tableGrid(table: Element): Array<Array<{ text: string; cell: Element }>
  * Slack show monospaced; rich targets (Teams, Slack) paste the HTML flavor as a code block.
  */
 export function serializeTableElementForChat(table: Element): MarkdownClipboardPayload {
-  const rows = tableGrid(table);
+  const rows = tableGrid(table, csvCellText);
   if (rows.length === 0) return { text: "", html: "" };
   const columns = Math.max(...rows.map((gridRow) => gridRow.length));
   const texts = rows.map((gridRow) =>

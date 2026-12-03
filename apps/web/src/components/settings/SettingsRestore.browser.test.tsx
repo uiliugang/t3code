@@ -1,14 +1,18 @@
 import {
+  DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SNOOZE_PRESETS,
   DEFAULT_UNIFIED_SETTINGS,
   type UnifiedSettings,
 } from "@t3tools/contracts/settings";
 import { useSyncExternalStore } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
+import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
 import { useSettingsRestore } from "./SettingsPanels";
+import { ThreadDetailsItemsRow } from "./ThreadDetailsItemsRow";
 
 const state = vi.hoisted(() => ({
   settings: null as UnifiedSettings | null,
@@ -45,6 +49,28 @@ function RestoreProbe() {
 }
 
 describe("Restore device defaults", () => {
+  it("resets an isolated linked-issues layout change from the thread details menu", async () => {
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      uiLanguage: "en",
+      branchIssuesPlacement: "inline",
+    });
+    using _settings = {
+      [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+    };
+    await using screen = await render(<ThreadDetailsItemsRow />);
+    const trigger = screen.getByRole("button", { name: /Thread details:/ });
+    const reset = page.getByRole("menuitem", { name: "Reset to default" });
+    await trigger.click();
+    await expect.element(reset).toBeEnabled();
+    await reset.click();
+    expect(getClientSettings().branchIssuesPlacement).toBe(
+      DEFAULT_CLIENT_SETTINGS.branchIssuesPlacement,
+    );
+    await trigger.click();
+    await expect.element(reset).toBeDisabled();
+  });
+
   it("lists and resets the Appearance rows that have their own reset button", async () => {
     state.settings = {
       ...DEFAULT_UNIFIED_SETTINGS,

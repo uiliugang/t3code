@@ -77,8 +77,6 @@ const releaseQueryAtom = (input: ServerNpmReleaseInput) =>
       );
   }).pipe(Atom.withLabel(`release:${input.source ?? "npm"}:${input.spec}`));
 
-export const npmReleaseAtom = Atom.family((spec: string) => releaseQueryAtom({ spec }));
-
 export const githubReleaseAtom = Atom.family((spec: string) =>
   releaseQueryAtom({ spec, source: "github" }),
 );

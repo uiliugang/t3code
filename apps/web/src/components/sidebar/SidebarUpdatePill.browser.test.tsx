@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => {
     update: null as DesktopUpdateState | null,
     hasUpdates: false,
     rows: [] as ReadonlyArray<UpdateEverythingRow>,
+    run: vi.fn(),
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -59,6 +60,7 @@ vi.mock("./useUpdateEverything", async () => {
         rows: mocks.rows,
         machines: [],
         restarts: [],
+        run: mocks.run,
       };
     },
   };
@@ -109,6 +111,7 @@ function setup(
   mocks.update = update;
   mocks.hasUpdates = hasUpdates;
   mocks.rows = rows;
+  mocks.run.mockReset();
 }
 
 function publish(update: DesktopUpdateState | null) {
@@ -301,6 +304,54 @@ describe("SidebarUpdatePill release notes", () => {
 });
 
 describe("SidebarUpdatePill update everything", () => {
+  it("waits for the desktop release check before confirming a coordinated update", async () => {
+    const state = nightlyUpdate([]);
+    const result = Promise.withResolvers<{ checked: boolean; state: DesktopUpdateState }>();
+    const checkForUpdate = vi.fn(() => result.promise);
+    using _bridge = stubGlobal("desktopBridge", { checkForUpdate });
+    setup(state, {
+      hasUpdates: true,
+      rows: [
+        { environmentId: null, label: "This app", app: "this-app", skipped: null, providers: [] },
+      ],
+    });
+    await using screen = await render(<SidebarUpdatePill />);
+    await screen.getByRole("button", { name: "Update everything" }).click();
+
+    const confirm = page.getByRole("button", { name: "Update", exact: true });
+    await expect.element(confirm).toBeDisabled();
+    expect(checkForUpdate).toHaveBeenCalledOnce();
+    result.resolve({ checked: true, state });
+    await expect.element(confirm).toBeEnabled();
+  });
+
+  it("leaves servers untouched when the desktop download no longer matches the plan", async () => {
+    const state = nightlyUpdate([]);
+    const downloadUpdate = vi.fn(async () => ({
+      accepted: true,
+      completed: true,
+      state: { ...state, status: "downloaded", downloadedVersion: "0.0.50-nightly.3" },
+    }));
+    using _bridge = stubGlobal("desktopBridge", {
+      checkForUpdate: async () => ({ checked: true, state }),
+      downloadUpdate,
+    });
+    setup(state, {
+      hasUpdates: true,
+      rows: [
+        { environmentId: null, label: "This app", app: "this-app", skipped: null, providers: [] },
+      ],
+    });
+    await using screen = await render(<SidebarUpdatePill />);
+    const update = screen.getByRole("button", { name: "Update everything" });
+    await update.click();
+    await page.getByRole("button", { name: "Update", exact: true }).click();
+
+    await expect.element(update).toBeEnabled();
+    expect(downloadUpdate).toHaveBeenCalledOnce();
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
   it("does not refocus the update button after a pointer cancel", async () => {
     setup(null, { hasUpdates: true });
     await using screen = await render(<SidebarUpdatePill />);

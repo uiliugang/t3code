@@ -225,6 +225,7 @@ export class DesktopUpdates extends Context.Service<
     readonly install: Effect.Effect<DesktopUpdateActionResult>;
     readonly installPrepared: (
       expectedVersion: string,
+      options?: { readonly refresh: boolean },
     ) => Effect.Effect<DesktopPreparedUpdateInstallResult>;
   }
 >()("@t3tools/desktop/updates/DesktopUpdates") {}
@@ -1029,6 +1030,7 @@ export const make = Effect.gen(function* () {
 
   const installWithExpectedVersion = Effect.fn("desktop.updates.install")(function* (
     expectedVersion?: string,
+    refresh = true,
   ) {
     if (yield* Ref.get(desktopState.quitting)) {
       return {
@@ -1050,6 +1052,14 @@ export const make = Effect.gen(function* () {
         version: retainedVersion,
       });
       yield* updateState(reduceDesktopUpdateStateOnDownloadLost);
+      if (!refresh) {
+        return {
+          accepted: false,
+          completed: false,
+          failed: false,
+          state: yield* Ref.get(updateStateRef),
+        };
+      }
       const download = yield* downloadAvailableUpdate(true);
       if (!download.completed) {
         return {
@@ -1064,6 +1074,7 @@ export const make = Effect.gen(function* () {
       }
     } else if (
       // A download can be hours old: a release published since replaces it before restarting.
+      refresh &&
       retainsExpectedDownload &&
       (yield* checkForUpdates(
         "install",
@@ -1531,9 +1542,11 @@ export const make = Effect.gen(function* () {
     install: installWithExpectedVersion().pipe(
       Effect.map(({ accepted, completed, state }) => ({ accepted, completed, state })),
     ),
-    installPrepared: Effect.fn("DesktopUpdates.installPrepared")(function (expectedVersion) {
-      return installWithExpectedVersion(expectedVersion);
-    }),
+    installPrepared: Effect.fn("DesktopUpdates.installPrepared")(
+      function (expectedVersion, options) {
+        return installWithExpectedVersion(expectedVersion, options?.refresh);
+      },
+    ),
   });
 });
 

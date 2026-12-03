@@ -149,10 +149,26 @@ export async function downloadLocalUpdate(
   {
     notifyDownloaded,
     reportError = toastUpdateError,
-  }: { readonly notifyDownloaded: boolean; readonly reportError?: ReportLocalUpdateError },
+    expectedVersion,
+  }: {
+    readonly notifyDownloaded: boolean;
+    readonly reportError?: ReportLocalUpdateError;
+    readonly expectedVersion?: string;
+  },
 ): Promise<boolean> {
   try {
     const result = await bridge.downloadUpdate();
+    if (
+      result.completed &&
+      expectedVersion !== undefined &&
+      getDesktopUpdateDownloadedVersion(result.state) !== expectedVersion
+    ) {
+      reportError(
+        m(msg("Could not update everything")),
+        m(msg("The desktop update changed. Review the update again.")),
+      );
+      return false;
+    }
     if (result.completed && notifyDownloaded) {
       showDesktopUpdateDownloadedToast(bridge, result.state);
     }
@@ -160,6 +176,9 @@ export async function downloadLocalUpdate(
       ? getDesktopUpdateActionError(result)
       : null;
     if (actionError) reportError(m(msg("Could not download update")), actionError);
+    else if (!result.completed && expectedVersion !== undefined) {
+      reportError(m(msg("Could not download update")), m(msg("An unexpected error occurred.")));
+    }
     return result.completed;
   } catch (error) {
     reportError(
@@ -174,11 +193,18 @@ export async function installLocalUpdate(
   bridge: DesktopBridge,
   reportError: ReportLocalUpdateError = toastUpdateError,
   expectedVersion?: string,
+  options?: { readonly refresh: false },
 ): Promise<boolean> {
   try {
-    const result = await installDesktopUpdate(bridge, expectedVersion);
+    const result = await installDesktopUpdate(bridge, expectedVersion, options);
     if (!result.accepted) {
       showDesktopUpdateDownloadedToast(bridge, result.state);
+      if (options?.refresh === false) {
+        reportError(
+          m(msg("Could not install update")),
+          m(msg("The desktop update changed. Review the update again.")),
+        );
+      }
       return false;
     }
     const actionError = shouldToastDesktopUpdateActionResult(result)
@@ -215,6 +241,8 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
   const [providerCheck, setProviderCheck] = useState<"button" | "dialog" | null>(null);
   const isCheckingProviders = providerCheck === "button";
   const [isConfirmingEverything, setIsConfirmingEverything] = useState(false);
+  const [isCheckingAppVersion, setIsCheckingAppVersion] = useState(false);
+  const appCheckRef = useRef<Promise<unknown> | null>(null);
   const [checkAnimationKey, setCheckAnimationKey] = useState(0);
   const [releaseNotesPopoverHandle] = useState(() => PopoverCreateHandle());
   const suppressReleaseNotesFocusOpen = useRef(false);
@@ -243,7 +271,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
   const isDownloading = state?.status === "downloading";
   const localUpdateVersion =
     state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
-  const everything = useUpdateEverything(localUpdateVersion, undefined, isConfirmingEverything);
+  const everything = useUpdateEverything(localUpdateVersion);
   const checkProviderUpdates = useCheckProviderUpdates();
   const runsEverything = everything.hasUpdates && !isDownloading;
   // A local update alone still confirms through the dialog when it would leave servers behind.
@@ -287,6 +315,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
         ? isDesktopUpdateButtonDisabled(state)
         : !canCheckForUpdate(state);
   const isInteractionDisabled = disabled || isActionPending || isRunningEverything;
+  const appVersionPending = isCheckingAppVersion || state?.status === "checking";
   const showReleaseNotesPopover =
     !isRunningEverything && shouldUseSidebarUpdateReleaseNotesPopover(showUpdateDetails, state);
 
@@ -308,13 +337,21 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
       setIsConfirmingEverything(true);
       // Machines that still cache an older latest version add their rows while the dialog is open.
       setProviderCheck("dialog");
-      // With no app update on offer, a newer build found now adds this app's row too.
-      const appCheck =
-        bridge && action === "none" && canCheckForUpdate(state)
-          ? bridge.checkForUpdate()
-          : undefined;
-      void Promise.allSettled([appCheck, checkProviderUpdates({ quiet: true })]).then(() =>
-        setProviderCheck(null),
+      // Use the updater's configured feed, which may be a fork or a managed mirror.
+      if (
+        bridge &&
+        action !== "install" &&
+        canCheckForUpdate(state) &&
+        appCheckRef.current === null
+      ) {
+        setIsCheckingAppVersion(true);
+        appCheckRef.current = bridge.checkForUpdate().finally(() => {
+          appCheckRef.current = null;
+          setIsCheckingAppVersion(false);
+        });
+      }
+      void Promise.allSettled([appCheckRef.current, checkProviderUpdates({ quiet: true })]).then(
+        () => setProviderCheck(null),
       );
       return;
     }
@@ -389,23 +426,31 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
   };
 
   const runEverything = async () => {
-    if (!everything.hasUpdates && localUpdateVersion === null) return;
+    if (appVersionPending || (!everything.hasUpdates && localUpdateVersion === null)) return;
     const bridge = window.desktopBridge;
     setIsConfirmingEverything(false);
     setIsActionPending(true);
-    const result = await settlePromise(() =>
-      everything.run({
-        ...(bridge && action === "download"
+    const result = await settlePromise(async () => {
+      if (
+        bridge &&
+        localUpdateVersion !== null &&
+        action === "download" &&
+        !(await downloadLocalUpdate(bridge, {
+          notifyDownloaded: false,
+          expectedVersion: localUpdateVersion,
+        }))
+      ) {
+        return;
+      }
+      await everything.run(
+        bridge && localUpdateVersion !== null
           ? {
-              downloadLocal: (reportError) =>
-                downloadLocalUpdate(bridge, { notifyDownloaded: false, reportError }),
+              installLocal: (reportError) =>
+                installLocalUpdate(bridge, reportError, localUpdateVersion, { refresh: false }),
             }
-          : {}),
-        ...(bridge && action !== "none"
-          ? { installLocal: (reportError) => installLocalUpdate(bridge, reportError) }
-          : {}),
-      }),
-    );
+          : {},
+      );
+    });
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);
       toastManager.add(
@@ -439,6 +484,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
       rows={everything.rows}
       restarts={everything.restarts}
       checking={providerCheck === "dialog"}
+      disabledReason={appVersionPending ? gt`Checking for updates…` : null}
       onConfirm={() => void runEverything()}
     />
   );
