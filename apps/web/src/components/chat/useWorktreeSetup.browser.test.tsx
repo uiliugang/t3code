@@ -82,7 +82,7 @@ function SetupProgress({
     activityRun: null,
     localPreparing: preparing,
     sendQueuesBehindSetup: false,
-    followUpSent: false,
+    userMessages: [],
   });
   return (
     <output>

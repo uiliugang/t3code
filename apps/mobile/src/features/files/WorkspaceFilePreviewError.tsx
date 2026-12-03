@@ -30,7 +30,7 @@ export function WorkspaceFilePreviewError(props: {
         <EnvironmentConnectionNotice
           environmentLabel={
             environment.presentation?.entry.target.label ??
-            gt("Environment", { $context: "fallback environment name" })
+            gt({ context: "fallback environment name" })`Environment`
           }
           connection={
             environment.presentation?.connection ?? {

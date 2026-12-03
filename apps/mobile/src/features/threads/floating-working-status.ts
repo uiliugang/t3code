@@ -81,17 +81,12 @@ export function connectionFloatingStatus(
       return unavailable(
         input.connectionError
           ? resolve(
-              msg("Failed to connect to {environment}: {error}", {
-                environment: environmentLabel,
-                error: input.connectionError,
-              }),
+              msg`Failed to connect to ${{ environment: environmentLabel }}: ${{ error: input.connectionError }}`,
             )
-          : resolve(msg("Failed to connect to {environment}", { environment: environmentLabel })),
+          : resolve(msg`Failed to connect to ${{ environment: environmentLabel }}`),
       );
     case "available":
-      return unavailable(
-        resolve(msg("{environment} is not connected", { environment: environmentLabel })),
-      );
+      return unavailable(resolve(msg`${{ environment: environmentLabel }} is not connected`));
     case "connecting":
     case "reconnecting":
     case "connected":

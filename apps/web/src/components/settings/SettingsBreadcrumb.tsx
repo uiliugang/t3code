@@ -35,7 +35,7 @@ export function SettingsBreadcrumb({
 
   return (
     <WorkspaceBreadcrumb
-      ariaLabel={gt("Settings breadcrumb")}
+      ariaLabel={gt`Settings breadcrumb`}
       {...(className !== undefined ? { className } : {})}
     >
       {sectionLabel ? (

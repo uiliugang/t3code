@@ -1,50 +1,41 @@
-import { decodeOptions, getReactI18nCache, gtFallback, type useMessages } from "gt-react-native";
+import { getMessages } from "gt-i18n/internal";
+import {
+  getCurrentMessages,
+  getNativeLocales,
+  initializeGT,
+  mFallback,
+  type M,
+  type Msg,
+} from "gt-react-native";
 
-import { DEFAULT_LOCALE } from "./locales";
+import { resolveLocale } from "@t3tools/client-runtime/locales";
 
-export type MessageResolver = ReturnType<typeof useMessages>;
+import { DEFAULT_LOCALE, settingsLanguageToCatalogPreference, SUPPORTED_LOCALES } from "./locales";
 
-let activeLocale = DEFAULT_LOCALE;
+initializeGT({
+  defaultLocale: DEFAULT_LOCALE,
+  locales: [...SUPPORTED_LOCALES],
+  loadTranslations: async (locale) => (locale === "zh" ? require("./translations/zh.json") : {}),
+});
 
-/** I18nProvider calls this once the locale's catalog is in GT's cache. */
-export function setActiveLocale(locale: string): void {
-  activeLocale = locale;
+export type MessageResolver = M;
+
+export const m = ((message, values) => (getCurrentMessages() ?? mFallback)(message, values)) as M;
+
+export function resolveSavedMessageLocale(
+  language: Parameters<typeof settingsLanguageToCatalogPreference>[0],
+) {
+  return resolveLocale(
+    settingsLanguageToCatalogPreference(language),
+    getNativeLocales(),
+    SUPPORTED_LOCALES,
+    DEFAULT_LOCALE,
+  );
 }
 
-function resolve(
-  message: string,
-  variables: Parameters<MessageResolver>[1] = {},
-  locale = activeLocale,
-): string {
-  const decoded = decodeOptions(message);
-  const options = typeof decoded?.$_source === "string" ? decoded : variables;
-  const source = typeof decoded?.$_source === "string" ? decoded.$_source : message;
-  const target =
-    locale === DEFAULT_LOCALE
-      ? undefined
-      : getReactI18nCache().lookupTranslation(locale, source, { ...options, $format: "ICU" });
-  // Untranslated text is English, so it takes English plural rules.
-  return typeof target === "string"
-    ? gtFallback(target, { ...options, $locale: locale, $_fallback: source })
-    : gtFallback(source, { ...options, $locale: DEFAULT_LOCALE });
+/** Resolve headless notifications without changing the foreground language. */
+export function loadMessageResolver(locale: string): Promise<MessageResolver> {
+  return getMessages({ locale, enableI18n: true });
 }
 
-/**
- * Resolves a `msg()` string in the current UI language, at call time. For code outside React
- * (alerts, stores, notifications). Components use `useMessages()` so they re-render on a switch.
- */
-export const m = ((message, variables) =>
-  typeof message === "string" ? resolve(message, variables) : message) as MessageResolver;
-
-/** Headless tasks have no mounted provider to load their saved language. */
-export async function loadMessageResolver(locale: string): Promise<MessageResolver> {
-  if (locale !== DEFAULT_LOCALE) await getReactI18nCache().loadTranslations(locale);
-  return ((message, variables) =>
-    typeof message === "string" ? resolve(message, variables, locale) : message) as MessageResolver;
-}
-
-/**
- * Keeps `msg()` text unresolved, for helpers whose result is cached past a language switch.
- * Only for helpers that pass a whole `msg()` string; display sites resolve the result.
- */
-export const keepMarked = ((message: string) => message) as MessageResolver;
+export const keepMarked = ((message: string | Msg) => message) as MessageResolver;

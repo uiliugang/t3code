@@ -281,8 +281,8 @@ export function AttachmentFilePreview(props: {
         const cause = Cause.squash(result.cause);
         toastManager.add({
           type: "error",
-          title: gt("Could not save file"),
-          description: thrownErrorMessage(cause, m) ?? gt("Please try again."),
+          title: gt`Could not save file`,
+          description: thrownErrorMessage(cause, m) ?? gt`Please try again.`,
         });
       }
       setSaving(false);
@@ -481,8 +481,8 @@ export function AttachmentFilePreview(props: {
                 .catch((cause: unknown) =>
                   toastManager.add({
                     type: "error",
-                    title: gt("Could not copy file"),
-                    description: thrownErrorMessage(cause, m) ?? gt("Try again."),
+                    title: gt`Could not copy file`,
+                    description: thrownErrorMessage(cause, m) ?? gt`Try again.`,
                   }),
                 );
             }}
@@ -513,10 +513,7 @@ export function AttachmentFilePreview(props: {
       {content?.truncated ? (
         <FileSurfaceNotice>
           {props.sizeBytes > 0
-            ? gt(
-                "Preview limited to the first 1 MB of a {size} byte file. Save the file to read it in full.",
-                { size: sizeFormat.format(props.sizeBytes) },
-              )
+            ? gt`Preview limited to the first 1 MB of a ${{ size: sizeFormat.format(props.sizeBytes) }} byte file. Save the file to read it in full.`
             : t("Preview limited to the first 1 MB. Save the file to read it in full.")}
         </FileSurfaceNotice>
       ) : null}

@@ -19,24 +19,18 @@ export function LinkedEnvironmentEnableSettings({
   return (
     <SettingsRow
       {...setting}
-      description={gt(
-        "Allow agents on the selected machines to work across linked environments. When disabled, running tasks finish and new tasks cannot start over a link.",
-      )}
-      managed={
-        managedBy === undefined
-          ? undefined
-          : gt("Managed by {organization}.", { organization: managedBy })
-      }
+      description={gt`Allow agents on the selected machines to work across linked environments. When disabled, running tasks finish and new tasks cannot start over a link.`}
+      managed={managedBy === undefined ? undefined : gt`Managed by ${{ organization: managedBy }}.`}
       status={
         targets.length === 0
-          ? gt("Connect an environment that supports linking.")
+          ? gt`Connect an environment that supports linking.`
           : !permitted
-            ? gt("This connection lacks permission to change settings on the selected environment.")
+            ? gt`This connection lacks permission to change settings on the selected environment.`
             : undefined
       }
       control={
         <Switch
-          aria-label={gt("Enable linked environments")}
+          aria-label={gt`Enable linked environments`}
           checked={!mixed && checked}
           mixed={mixed}
           disabled={!canWrite}

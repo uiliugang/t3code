@@ -1,4 +1,4 @@
-import { msg, T, useGT, useMessages, Var } from "gt-react-native";
+import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react-native";
 import { useNavigation } from "@react-navigation/native";
 import { SettingsRow } from "./components/SettingsRow";
 import { AuthSettingsWriteScope } from "@t3tools/contracts";
@@ -89,8 +89,8 @@ function RemoteBranchDisplayDaysField(props: {
 
 type SettingsPage = "threads" | "source-control" | "worktrees" | "maintenance";
 
-const PAGE_TITLES: Record<SettingsPage, string> = {
-  threads: msg("Threads", { $context: "settings page title" }),
+const PAGE_TITLES: Record<SettingsPage, string | Msg> = {
+  threads: msg({ context: "settings page title" })`Threads`,
   "source-control": msg("Source control & issues"),
   worktrees: msg("Worktrees"),
   maintenance: msg("Maintenance"),
@@ -125,17 +125,17 @@ const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettin
 
 const SUBMODULE_CHOICES: ReadonlyArray<{
   readonly mode: WorktreeSubmodules | null;
-  readonly label: string;
+  readonly label: string | Msg;
   readonly description: string;
 }> = [
   {
     mode: null,
-    label: msg("Inherit", { $context: "use the inherited value" }),
+    label: msg({ context: "use the inherited value" })`Inherit`,
     description: msg("Use the repository's t3.json, or initialize recursively."),
   },
   {
     mode: "recursive",
-    label: msg("Recursive", { $context: "initialize submodules recursively" }),
+    label: msg({ context: "initialize submodules recursively" })`Recursive`,
     description: msg("Initialize nested submodules too."),
   },
   {
@@ -145,19 +145,19 @@ const SUBMODULE_CHOICES: ReadonlyArray<{
   },
   {
     mode: "none",
-    label: msg("Skip", { $context: "do not initialize submodules" }),
+    label: msg({ context: "do not initialize submodules" })`Skip`,
     description: msg("Leave submodules empty for a setup script."),
   },
 ];
 
 const WORKSPACE_CHOICES: ReadonlyArray<{
   readonly mode: ThreadEnvMode | null;
-  readonly label: string;
+  readonly label: string | Msg;
   readonly description: string;
 }> = [
   {
     mode: null,
-    label: msg("Inherit", { $context: "use the inherited value" }),
+    label: msg({ context: "use the inherited value" })`Inherit`,
     description: msg("Use the repository's t3.json, or the current checkout."),
   },
   {
@@ -341,7 +341,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   // A locked row keeps its explanation and says who manages it.
   const managedSubtitle = (key: string, subtitle: string) => {
     const reason = managed(key);
-    return reason === undefined ? subtitle : gt("{subtitle} {reason}", { subtitle, reason });
+    return reason === undefined ? subtitle : gt`${{ subtitle }} ${{ reason }}`;
   };
   const runtimeModeChoices = withManagedRuntimeModeLimits(
     RUNTIME_MODE_CHOICES,
@@ -368,8 +368,8 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
         {!hasConnectedSelection || reference === null ? (
           <Text className="px-2 text-base text-foreground-muted">
             {projectSelected
-              ? gt("Select a project with a checkout on a connected environment.")
-              : gt("Use the filter above to select a connected environment.")}
+              ? gt`Select a project with a checkout on a connected environment.`
+              : gt`Use the filter above to select a connected environment.`}
           </Text>
         ) : (
           <>
@@ -463,7 +463,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     label={t("Agent browser access")}
                     subtitle={managedSubtitle(
                       "enableAgentBrowserAccess",
-                      gt("Allow agents to use the in-app preview browser."),
+                      gt`Allow agents to use the in-app preview browser.`,
                     )}
                     value={uniform("enableAgentBrowserAccess")}
                     disabled={disabledFor("enableAgentBrowserAccess")}
@@ -498,9 +498,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     label={t("Remove agent credits when merging")}
                     subtitle={managedSubtitle(
                       "removeAgentCreditsOnMerge",
-                      gt(
-                        "Remove recognized agent credits from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits.",
-                      ),
+                      gt`Remove recognized agent credits from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits.`,
                     )}
                     value={uniform("removeAgentCreditsOnMerge")}
                     disabled={disabledFor("removeAgentCreditsOnMerge")}
@@ -513,21 +511,18 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     label={t("Automatically pull")}
                     subtitle={managedSubtitle(
                       "defaultAutoPull",
-                      gt("Keep the default branch current when there are no local changes."),
+                      gt`Keep the default branch current when there are no local changes.`,
                     )}
                     value={uniform("defaultAutoPull")}
                     disabled={disabledFor("defaultAutoPull")}
                     onValueChange={(value) => write({ defaultAutoPull: value })}
                   />
                 </SettingsSection>
-                <SettingsSection title={gt("Clones")}>
+                <SettingsSection title={gt`Clones`}>
                   <SettingsSwitchRow
                     icon="folder"
-                    label={gt("Clone into host folders")}
-                    subtitle={gt("Clones go to {path} under the Add project folder, like {tool}.", {
-                      path: "github.com/owner/repo",
-                      tool: "ghq",
-                    })}
+                    label={gt`Clone into host folders`}
+                    subtitle={gt`Clones go to ${{ path: "github.com/owner/repo" }} under the Add project folder, like ${{ tool: "ghq" }}.`}
                     value={uniform("ghqCloneLayout")}
                     disabled={disabledFor("ghqCloneLayout")}
                     onValueChange={(value) => write({ ghqCloneLayout: value })}
@@ -592,12 +587,10 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     ) && (
                       <SettingsSwitchRow
                         icon="bolt.circle"
-                        label={gt("Fast worktree checkout")}
+                        label={gt`Fast worktree checkout`}
                         subtitle={
                           managed("fastWorktreeCheckout") ??
-                          gt(
-                            "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.",
-                          )
+                          gt`On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache.`
                         }
                         value={uniform("fastWorktreeCheckout")}
                         disabled={disabledFor("fastWorktreeCheckout")}
@@ -721,7 +714,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                         key={target.environmentId}
                         icon="server.rack"
                         label={target.label}
-                        value={gt("Server and provider updates")}
+                        value={gt`Server and provider updates`}
                         onPress={() =>
                           navigation.navigate("SettingsEnvironmentDetail", {
                             environmentId: target.environmentId,
@@ -738,10 +731,8 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     subtitle={managedSubtitle(
                       "enableProviderUpdateChecks",
                       projectSelected
-                        ? gt("Environment-wide setting. Select All projects to change it.")
-                        : gt(
-                            "Check installed provider CLIs for newer versions and fetch model catalog updates. When off, new models may not appear.",
-                          ),
+                        ? gt`Environment-wide setting. Select All projects to change it.`
+                        : gt`Check installed provider CLIs for newer versions and fetch model catalog updates. When off, new models may not appear.`,
                     )}
                     value={uniform("enableProviderUpdateChecks")}
                     disabled={disabledFor("enableProviderUpdateChecks")}
@@ -753,7 +744,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                       label={t("Continue after restart")}
                       subtitle={managedSubtitle(
                         "continueThreadsAfterServerUpdate",
-                        gt("Resume interrupted threads after an update or restart."),
+                        gt`Resume interrupted threads after an update or restart.`,
                       )}
                       value={uniform("continueThreadsAfterServerUpdate")}
                       disabled={disabledFor("continueThreadsAfterServerUpdate")}
@@ -794,8 +785,8 @@ function MixedValuesLabel(props: { readonly projectSelected: boolean }) {
     <Text
       accessibilityLabel={
         props.projectSelected
-          ? gt("Selected project checkouts use different values")
-          : gt("Selected environments use different values")
+          ? gt`Selected project checkouts use different values`
+          : gt`Selected environments use different values`
       }
       className="px-2 text-sm text-foreground-muted android:px-4"
     >

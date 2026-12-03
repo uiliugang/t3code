@@ -24,6 +24,7 @@ export type ThreadActionMenuId =
   | "regenerate-title"
   | "mark-unread"
   | "share-guest"
+  | "move-workspace"
   | "continue-elsewhere"
   | "copy"
   | "copy-path"
@@ -51,7 +52,7 @@ export function buildDraftActionMenuItems(
   return [
     {
       id: "copy",
-      label: resolve(msg("Copy", { $context: "submenu of things to copy" })),
+      label: resolve(msg({ context: "submenu of things to copy" })`Copy`),
       icon: "copy",
       disabled: !options.hasPath && !options.hasBranch,
       children: [
@@ -59,7 +60,7 @@ export function buildDraftActionMenuItems(
           ? [
               {
                 id: "copy-path" as const,
-                label: resolve(msg("Path", { $context: "copy the file path" })),
+                label: resolve(msg({ context: "copy the file path" })`Path`),
                 icon: "folder",
               },
             ]
@@ -68,7 +69,7 @@ export function buildDraftActionMenuItems(
           ? [
               {
                 id: "copy-branch" as const,
-                label: resolve(msg("Branch", { $context: "copy the git branch name" })),
+                label: resolve(msg({ context: "copy the git branch name" })`Branch`),
                 icon: "git-branch",
               },
             ]
@@ -128,6 +129,7 @@ export interface ThreadActionMenuState {
   readonly canShareWithGuest?: boolean;
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
   readonly canContinueElsewhere?: boolean;
+  readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
 }
@@ -245,6 +247,16 @@ export function buildThreadActionMenuItems(
       : []),
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: t("Share with guest"), icon: "user-plus" }]
+      : []),
+    ...(state.canMoveWorkspace
+      ? [
+          {
+            id: "move-workspace" as const,
+            label: t("Move to project…"),
+            icon: "folder",
+            disabled: state.isRunning,
+          },
+        ]
       : []),
     ...(state.canContinueElsewhere
       ? [

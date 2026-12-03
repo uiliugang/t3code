@@ -4,7 +4,7 @@ import {
   getTraitSelectChange,
   isReasoningControl,
 } from "@t3tools/client-runtime/model-traits";
-import { useGT, useLocale, useMessages } from "gt-react-native";
+import { useGT, useLocale, useMessages, plural, part } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { createV5StackNavigator as createNativeStackNavigator } from "../../native/createV5StackNavigator";
 import { useSheetStackOptions } from "../layout/nested-stacks";
@@ -227,13 +227,13 @@ function ProviderHeader(props: {
   );
 
   if (props.collapsible) {
-    const countLabel = gt(
-      "{provider}, {count, plural, one {{count} model} other {{count} models}}",
+    const countLabel = gt`${{ provider: props.label }}, ${plural(
+      { count: props.modelCount },
       {
-        provider: props.label,
-        count: props.modelCount,
+        one: part`${{ count: props.modelCount }} model`,
+        other: part`${{ count: props.modelCount }} models`,
       },
-    );
+    )}`;
     return (
       <Pressable
         accessibilityLabel={
@@ -646,7 +646,6 @@ function ThreadSettingsSessionProvider(
       return;
     }
     if (pendingModel) {
-      rememberModelOptions(pendingModel.selection.instanceId, pendingModel.selection.model, next);
       setPendingModel({
         ...pendingModel,
         selection: { ...pendingModel.selection, options: next },
@@ -861,7 +860,7 @@ function ThreadSettingsFavoritesListHeader(props: {
       icon={
         <SymbolView name="star.fill" size={15} tintColorClassName="accent-icon" type="monochrome" />
       }
-      label={gt("Favorites", { $context: "section heading for favorite models" })}
+      label={gt({ context: "section heading for favorite models" })`Favorites`}
       modelCount={props.item.modelCount}
       onToggle={onToggle}
     />
@@ -1154,11 +1153,11 @@ function ThreadSettingsOptionsItem(props: {
         })}
         <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
           {session.readOnlySideChat ? (
-            <Text className="px-5 py-3 text-sm text-foreground-muted">{gt("Read only")}</Text>
+            <Text className="px-5 py-3 text-sm text-foreground-muted">{gt`Read only`}</Text>
           ) : (
             <DisclosureRow
               isLast
-              label={gt("Runtime", { $context: "agent permission mode setting" })}
+              label={gt({ context: "agent permission mode setting" })`Runtime`}
               value={(() => {
                 const label = session.runtimeModeChoices.find(
                   (choice) => choice.mode === session.runtimeMode,
@@ -1237,7 +1236,7 @@ function ThreadSettingsMainContent(props: {
       .then((result) => {
         setIsRefreshingProviders(false);
         const error = providerCatalogRefreshError(result);
-        if (error) Dialog.alert(gt("Could not refresh models"), error);
+        if (error) Dialog.alert(gt`Could not refresh models`, error);
       });
   };
   const [listLoaded, setListLoaded] = useState(false);
@@ -1480,14 +1479,14 @@ function ThreadSettingsModelsScreen() {
   const search: AppBarSearch = {
     value: session.searchQuery,
     onChangeText: session.setSearchQuery,
-    placeholder: gt("Find a model"),
-    clearAccessibilityLabel: gt("Clear model search"),
+    placeholder: gt`Find a model`,
+    clearAccessibilityLabel: gt`Clear model search`,
     mode: "inline",
     compactToolbar: true,
   };
   const searchToolbarInset = useSearchToolbarInset(search);
   const providerFilters = [
-    { id: "all-providers", title: gt("All providers"), value: null },
+    { id: "all-providers", title: gt`All providers`, value: null },
     ...session.providerGroups.map((group) => ({
       id: `provider:${group.providerKey}`,
       title: group.providerLabel,
@@ -1511,7 +1510,7 @@ function ThreadSettingsModelsScreen() {
             items: [
               {
                 id: "favorites-only",
-                title: gt("Favorites only"),
+                title: gt`Favorites only`,
                 selected: session.favoritesOnly,
                 onPress: () => session.setFavoritesOnly(!session.favoritesOnly),
               },
@@ -1563,9 +1562,9 @@ function ThreadSettingsModelsScreen() {
                 : undefined;
             const title =
               submenu.kind === "runtime"
-                ? gt("Runtime", { $context: "agent permission mode setting" })
+                ? gt({ context: "agent permission mode setting" })`Runtime`
                 : label === undefined
-                  ? gt("Option")
+                  ? gt`Option`
                   : m(t(label));
             navigation.navigate("ThreadSettingsChoice", { ...submenu, title });
           }}
@@ -1691,14 +1690,14 @@ export function ExistingThreadSettingsRouteScreen({
       prompt={prompt}
       onPromptChange={(text) => setComposerDraftText(draftKey, text)}
       reportedModelSelection={reportedModelSelection}
-      onSelectModel={(option) =>
-        updateModelSelection(
-          withStoredThreadModelOptions(
-            withRememberedModelOptions(option.selection),
-            selectedThread.modelSelection,
-          ),
-        )
-      }
+      onSelectModel={(option) => {
+        const selection = withStoredThreadModelOptions(
+          option.selection,
+          selectedThread.modelSelection,
+        );
+        rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
+        updateModelSelection(selection);
+      }}
       restoreSelection={withRememberedModelOptions}
       optionDescriptors={resolveProviderOptionDescriptors({
         capabilities: currentModelOption?.capabilities,

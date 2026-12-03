@@ -138,7 +138,7 @@ const [group] = buildSidebarProjectSnapshots({
 
 async function resetClientSettings() {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-  initializeI18n(() => {});
+  initializeI18n();
   await ensureClientSettingsHydrated();
   await persistClientSettingsPatch(
     { sideThreadOpenTarget: "panel", agentStatusColors: {} },

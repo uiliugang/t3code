@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import { observeResize } from "~/lib/observeResize";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { msg } from "gt-react";
+import { msg, plural, part } from "gt-react";
 import { m } from "~/i18n/messages";
 import {
   cellAtPoint,
@@ -78,9 +78,13 @@ export default function Spreadsheet(props: {
         setPreview({ opened: { ...value, engine } });
         onDetails(
           m(
-            msg("{count, plural, one {{count} sheet} other {{count} sheets}}", {
-              count: value.tabs.length,
-            }),
+            msg`${plural(
+              { count: value.tabs.length },
+              {
+                one: part`${{ count: value.tabs.length }} sheet`,
+                other: part`${{ count: value.tabs.length }} sheets`,
+              },
+            )}`,
           ),
         );
       })

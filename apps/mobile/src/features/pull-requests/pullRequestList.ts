@@ -1,5 +1,9 @@
 import { pullRequestFilterProjects } from "@t3tools/client-runtime/pull-request-project-filter";
-import { parsePullRequestQuery } from "@t3tools/client-runtime/pull-request-query";
+import {
+  boundPullRequestFilters,
+  combinePullRequestFilters,
+  parsePullRequestQuery,
+} from "@t3tools/client-runtime/pull-request-query";
 import {
   ProjectId,
   resolvePullRequestAuthorFilter,
@@ -10,7 +14,7 @@ import {
   type PullRequestListResult,
   type PullRequestListStatsInput,
 } from "@t3tools/contracts";
-import { msg } from "gt-react-native";
+import { msg, plural, part } from "gt-react-native";
 import type { PullRequestListControls } from "../../persistence/mobile-preferences";
 import { compareTimestamps } from "../../lib/time";
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -96,6 +100,13 @@ export const pullRequestStatKey = (row: PullRequestStatIdentity) =>
     row.target?.origin,
     row.target === undefined ? row.host?.trim().toLowerCase() : null,
   ]);
+
+export function readPullRequestStat(
+  stats: ReadonlyMap<string, PullRequestDiffStat>,
+  row: PullRequestStatIdentity,
+) {
+  return stats.get(pullRequestStatKey(row));
+}
 
 // An older server can omit the host. Only the matching request can supply an unambiguous one.
 function qualifyLegacyStats(
@@ -361,7 +372,7 @@ export function pullRequestListInput(
   return {
     state: controls.state,
     involvement: controls.involvement,
-    filters: { ...controls.filters, ...parsed.filters },
+    filters: boundPullRequestFilters(combinePullRequestFilters(controls.filters, parsed.filters)),
     limit: PR_LIST_PAGE_SIZE,
     ...(controls.projectId ? { projectId: ProjectId.make(controls.projectId) } : {}),
     ...(parsed.text ? { query: parsed.text } : {}),
@@ -477,7 +488,7 @@ export function filterPullRequestList<
   const normalize = (value: string) => value.toLowerCase();
   const parsed = parsePullRequestQuery(query);
   const words = parsed.text.normalize("NFC").toLowerCase().split(/\s+/).filter(Boolean);
-  const filters = { ...controls.filters, ...parsed.filters };
+  const filters = combinePullRequestFilters(controls.filters, parsed.filters);
   const filtered = entries.filter((entry) => {
     if (controls.state !== "all" && entry.state !== controls.state) return false;
     if (controls.projectId && entry.projectId !== controls.projectId) return false;
@@ -539,14 +550,14 @@ export function pullRequestListReviewStatus(
 ) {
   if (entry.reviewDecision === "changes-requested")
     return {
-      label: resolve(msg("Changes", { $context: "review status badge: changes requested" })),
+      label: resolve(msg({ context: "review status badge: changes requested" })`Changes`),
       accessibleLabel: resolve(msg("Changes requested")),
       icon: "person.fill.xmark",
       tint: "accent-danger-foreground",
     } as const;
   if (entry.reviewDecision === "approved")
     return {
-      label: resolve(msg("Approved", { $context: "review status badge" })),
+      label: resolve(msg({ context: "review status badge" })`Approved`),
       accessibleLabel: resolve(msg("Reviews approved")),
       icon: "person.fill.checkmark",
       tint: "accent-adaptive-emerald-600-400",
@@ -560,7 +571,7 @@ export function pullRequestListReviewStatus(
     } as const;
   if (entry.reviewDecision === "review-required")
     return {
-      label: resolve(msg("Review", { $context: "review status badge: review required" })),
+      label: resolve(msg({ context: "review status badge: review required" })`Review`),
       accessibleLabel: resolve(msg("Review required")),
       icon: "person.badge.clock",
       tint: "accent-icon-muted",
@@ -573,10 +584,19 @@ export function pullRequestListDiffStatsLabel(
   resolve: MessageResolver = m,
 ) {
   return resolve(
-    msg(
-      "{additions, plural, one {{additions} addition} other {{additions} additions}}, {deletions, plural, one {{deletions} deletion} other {{deletions} deletions}}",
-      { additions: entry.additions, deletions: entry.deletions },
-    ),
+    msg`${plural(
+      { additions: entry.additions },
+      {
+        one: part`${{ additions: entry.additions }} addition`,
+        other: part`${{ additions: entry.additions }} additions`,
+      },
+    )}, ${plural(
+      { deletions: entry.deletions },
+      {
+        one: part`${{ deletions: entry.deletions }} deletion`,
+        other: part`${{ deletions: entry.deletions }} deletions`,
+      },
+    )}`,
   );
 }
 

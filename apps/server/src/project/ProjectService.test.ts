@@ -389,6 +389,13 @@ it.layer(layerTest)("ProjectService", (it) => {
       });
       assert.equal(created.workspaceRoot, "/work/project");
       assert.equal(created.workspaceConfig?.version, 1);
+      assert.deepEqual(created.defaultModelSelection, modelSelection);
+      assert.deepEqual(
+        (yield* (yield* ServerSettings.ServerSettingsService).getSettings).projectSettingsOverrides[
+          projectId
+        ]?.defaultModelSelection,
+        modelSelection,
+      );
       assert.isNull(created.repositoryIdentity);
       assert.isNull(created.faviconPath);
 

@@ -70,7 +70,7 @@ function endpointStatus(
 ) {
   if (url === "") {
     return {
-      label: resolve(msg("Off", { $context: "export disabled" })),
+      label: resolve(msg({ context: "export disabled" })`Off`),
       dot: "bg-muted-foreground/40",
     };
   }
@@ -82,12 +82,12 @@ function endpointStatus(
   switch (result._tag) {
     case "Accepted":
       return {
-        label: resolve(msg("Connected · {latency} ms", { latency: Math.round(result.latencyMs) })),
+        label: resolve(msg`Connected · ${{ latency: Math.round(result.latencyMs) }} ms`),
         dot: "bg-success",
       };
     case "Rejected":
       return {
-        label: resolve(msg("Rejected · HTTP {status}", { status: result.status })),
+        label: resolve(msg`Rejected · HTTP ${{ status: result.status }}`),
         dot: "bg-destructive",
       };
     case "Unreachable":
@@ -197,7 +197,7 @@ function TelemetryExportForm() {
           setSaving(false);
           if (result._tag === "Success") {
             setDraft({});
-            setMessage(gt("Saved. Restart the server to apply."));
+            setMessage(gt`Saved. Restart the server to apply.`);
           }
         }}
       >
@@ -287,9 +287,9 @@ function TelemetryExportForm() {
                       </T>
                     )
                   ) : running?.[key] ? (
-                    gt("Running: {url}", { url: running[key] })
+                    gt`Running: ${{ url: running[key] }}`
                   ) : (
-                    gt("Running: Disabled")
+                    gt`Running: Disabled`
                   )}
                 </p>
               )}

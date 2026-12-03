@@ -174,11 +174,11 @@ export const OpenInPicker = memo(function OpenInPicker({
     remote.mode === "remote-unavailable"
       ? environmentLabel !== null
         ? t("No SSH route to {environment}", { environment: environmentLabel })
-        : gt("No SSH route to this machine")
+        : gt`No SSH route to this machine`
       : remote.mode === "remote-links" && options.length === 0
         ? environmentLabel !== null
           ? t("Open from a computer to edit on {environment}", { environment: environmentLabel })
-          : gt("Open from a computer to edit on this machine")
+          : gt`Open from a computer to edit on this machine`
         : null;
 
   const editorItems = (
@@ -234,7 +234,7 @@ export const OpenInPicker = memo(function OpenInPicker({
                 ? t("Opens over SSH. Needs your key on {environment}", {
                     environment: environmentLabel,
                   })
-                : gt("Opens over SSH. Needs your key on this machine")}
+                : gt`Opens over SSH. Needs your key on this machine`}
             </MenuItem>
           )}
         </>

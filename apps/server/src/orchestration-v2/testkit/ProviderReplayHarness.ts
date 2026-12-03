@@ -434,6 +434,7 @@ export function layerWithRegistry<Error>(
         IdAllocator.layer,
         WorkspaceFolders.layer.pipe(
           Layer.provide(layerStores),
+          Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
           Layer.provide(TaskFolderStore.layer.pipe(Layer.provide(layerDatabase))),
         ),
       ),
@@ -502,7 +503,9 @@ export function layerWithRegistry<Error>(
         layerRuntime,
         layerServerConfig,
         layerServerSettings,
-        Layer.mock(ThreadWorktreeRestore)({ takeRecreated: () => Effect.undefined }),
+        Layer.mock(ThreadWorktreeRestore)({
+          takeRecreated: () => Effect.undefined,
+        }),
       ),
     ),
   );
@@ -573,6 +576,7 @@ export function layerWithRegistry<Error>(
         ProviderRegistryMock.layer(options.providers),
         TaskFolderStore.layer.pipe(Layer.provide(layerDatabase)),
         ThreadForkService.layer,
+        Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       ),
     ),
   );

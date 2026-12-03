@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { msg, useMessages } from "gt-react";
+import { msg, useMessages, plural, part } from "gt-react";
 import { useState } from "react";
 
 import {
@@ -13,11 +13,46 @@ import { InlineButton } from "../ui/button";
 import { useMobileSidebarSheetMounted } from "../ui/sidebar";
 
 const SHORT_SUMMARY = {
-  Settled: msg("{count, plural, =1 {Settled,} other {Settled {count},}}"),
-  Snoozed: msg("{count, plural, =1 {Snoozed,} other {Snoozed {count},}}"),
-  Unpinned: msg("{count, plural, =1 {Unpinned,} other {Unpinned {count},}}"),
-  Archived: msg("{count, plural, =1 {Archived,} other {Archived {count},}}"),
-  Discarded: msg("{count, plural, =1 {Discarded,} other {Discarded {count},}}"),
+  Settled: ({ count }: { count: number }) =>
+    msg`${plural(
+      { count },
+      {
+        "=1": "Settled,",
+        other: part`Settled ${{ count }},`,
+      },
+    )}`,
+  Snoozed: ({ count }: { count: number }) =>
+    msg`${plural(
+      { count },
+      {
+        "=1": "Snoozed,",
+        other: part`Snoozed ${{ count }},`,
+      },
+    )}`,
+  Unpinned: ({ count }: { count: number }) =>
+    msg`${plural(
+      { count },
+      {
+        "=1": "Unpinned,",
+        other: part`Unpinned ${{ count }},`,
+      },
+    )}`,
+  Archived: ({ count }: { count: number }) =>
+    msg`${plural(
+      { count },
+      {
+        "=1": "Archived,",
+        other: part`Archived ${{ count }},`,
+      },
+    )}`,
+  Discarded: ({ count }: { count: number }) =>
+    msg`${plural(
+      { count },
+      {
+        "=1": "Discarded,",
+        other: part`Discarded ${{ count }},`,
+      },
+    )}`,
 };
 
 export function SidebarThreadUndoNotice({ inSidebar = false }: { inSidebar?: boolean }) {
@@ -25,7 +60,8 @@ export function SidebarThreadUndoNotice({ inSidebar = false }: { inSidebar?: boo
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const m = useMessages();
   const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
-  const summary = notice ? m(SHORT_SUMMARY[notice.action], { count: notice.count }) : null;
+  // Short enough to fit beside the utility icons; screen readers hear the full summary.
+  const summary = notice ? m(SHORT_SUMMARY[notice.action]({ count: notice.count })) : null;
 
   // Keeps the last text on screen while it fades out, then unmounts on transitionend.
   const [shownSummary, setShownSummary] = useState(summary);

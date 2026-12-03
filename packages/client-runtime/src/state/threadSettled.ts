@@ -5,7 +5,7 @@ import { translateUi, type UiTranslator } from "@t3tools/shared/uiLocale";
 
 import type { EnvironmentThreadShell, PendingSubagentRequest } from "./models.ts";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 interface SettlementRunLike {
   readonly turnId?: unknown;
@@ -385,21 +385,21 @@ export function pickSnoozePreset(input: {
 export function snoozeWakeLabel(
   snoozedUntil: string,
   options: { readonly now: string },
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string {
   if (isIndefiniteSnooze(snoozedUntil)) return "∞";
   const wakeMs = Date.parse(snoozedUntil);
   const nowMs = Date.parse(options.now);
-  const now = () => resolve(msg("now", { $context: "a snoozed thread wakes now" }));
+  const now = () => resolve(msg({ context: "a snoozed thread wakes now" })`now`);
   if (Number.isNaN(wakeMs) || Number.isNaN(nowMs)) return now();
   if (wakeMs <= nowMs) return now();
   // Count clock minutes: callers pass a minute-floored or live `now`, and durations keep seconds.
   const minutes = Math.max(1, Math.floor(wakeMs / 60_000) - Math.floor(nowMs / 60_000));
-  if (minutes < 60) return resolve(msg("{minutes}m", { minutes: String(minutes) }));
+  if (minutes < 60) return resolve(msg`${{ minutes: String(minutes) }}m`);
   if (minutes < 24 * 60) {
-    return resolve(msg("{hours}h", { hours: String(Math.ceil(minutes / 60)) }));
+    return resolve(msg`${{ hours: String(Math.ceil(minutes / 60)) }}h`);
   }
-  return resolve(msg("{days}d", { days: String(Math.ceil(minutes / (24 * 60))) }));
+  return resolve(msg`${{ days: String(Math.ceil(minutes / (24 * 60))) }}d`);
 }
 
 export type CustomSnoozeInput =

@@ -7,7 +7,7 @@ import {
 } from "@t3tools/shared/model";
 import { REASONING_EFFORT_OPTION_IDS } from "./state/threadExecution.ts";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 const REASONING_DESCRIPTOR_IDS: ReadonlySet<string> = new Set([
   ...REASONING_EFFORT_OPTION_IDS,
@@ -16,7 +16,7 @@ const REASONING_DESCRIPTOR_IDS: ReadonlySet<string> = new Set([
 
 export function getProviderOptionDisplayLabel(
   descriptor: Pick<ProviderOptionDescriptor, "id" | "label">,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string {
   return descriptor.id === "thinking" &&
     ["Thinking", "思考中", "Thinking intensity", "思考强度"].includes(descriptor.label)
@@ -130,7 +130,7 @@ export function buildTraitsTriggerDisplay(
     modelSelection?: ModelSelection | null;
     reportedModelSelection?: ModelSelection | null | undefined;
   },
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): {
   label: string;
   /** "Fast" or "Ultrafast" when a speed option is on. */
@@ -147,8 +147,7 @@ export function buildTraitsTriggerDisplay(
     if (descriptor.id === "fastMode" && descriptor.type === "boolean") {
       speedLabel = descriptor.currentValue === true ? "Fast" : null;
       speedText = speedLabel;
-      fastModeFallbackLabel =
-        speedLabel ?? resolve(msg("Normal", { $context: "model speed tier" }));
+      fastModeFallbackLabel = speedLabel ?? resolve(msg({ context: "model speed tier" })`Normal`);
       continue;
     }
     if (descriptor.id === "ultracode" && descriptor.type === "boolean") {
@@ -169,7 +168,7 @@ export function buildTraitsTriggerDisplay(
         speedLabel = speed;
         speedText = speed ? (currentOption?.label ?? speed) : null;
         fastModeFallbackLabel =
-          currentOption?.label ?? resolve(msg("Normal", { $context: "model speed tier" }));
+          currentOption?.label ?? resolve(msg({ context: "model speed tier" })`Normal`);
         continue;
       }
     }
@@ -179,8 +178,8 @@ export function buildTraitsTriggerDisplay(
         ? "Ultrathink"
         : descriptor.type === "boolean"
           ? descriptor.currentValue === true
-            ? resolve(msg("{label} On", { label: optionLabel }))
-            : resolve(msg("{label} Off", { label: optionLabel }))
+            ? resolve(msg`${{ label: optionLabel }} On`)
+            : resolve(msg`${{ label: optionLabel }} Off`)
           : (getProviderOptionCurrentLabel(
               descriptor,
               input.modelSelection,

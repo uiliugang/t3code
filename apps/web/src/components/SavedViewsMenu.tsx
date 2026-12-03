@@ -1,4 +1,4 @@
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages, select } from "gt-react";
 import { BookmarkIcon, CheckIcon, ChevronDownIcon, PlusIcon } from "lucide-react";
 import { type ComponentProps, useId, useState } from "react";
 import type * as Schema from "effect/Schema";
@@ -76,13 +76,14 @@ export function SavedViewsMenu<Preferences extends Stored, Stored, Encoded>({
   if (selectedView && selectedId !== selectedView.id) setSelectedId(selectedView.id);
   const modified = selectedView !== undefined && !kind.matches(selectedView, preferences);
   const nameError = editor ? savedViewNameError(editor.name, views, editor.id, messages) : null;
-  const requirementLabel = kind.list === "requirement" ? t("requirement") : null;
-  const savedViewsLabel =
-    requirementLabel === null
-      ? gt("{list, select, pullRequest {Saved pull request views} other {Saved issue views}}", {
-          list: kind.list,
-        })
-      : t("Saved {kind} views", { kind: requirementLabel });
+  const savedViewsLabel = gt`${select(
+    { list: kind.list },
+    {
+      pullRequest: "Saved pull request views",
+      requirement: "Saved requirement views",
+      other: "Saved issue views",
+    },
+  )}`;
 
   function persist(
     update: (current: ReadonlyArray<SavedView<Stored>>) => ReadonlyArray<SavedView<Stored>>,
@@ -106,16 +107,15 @@ export function SavedViewsMenu<Preferences extends Stored, Stored, Encoded>({
     }
     toastManager.add({
       type: "error",
-      title:
-        requirementLabel === null
-          ? gt(
-              "{list, select, pullRequest {Could not save PR views} other {Could not save issue views}}",
-              { list: kind.list },
-            )
-          : t("Could not save {kind} views", { kind: requirementLabel }),
-      description: gt(
-        "Local storage is unavailable or full. Try again after freeing space or allowing storage.",
-      ),
+      title: gt`${select(
+        { list: kind.list },
+        {
+          pullRequest: "Could not save PR views",
+          requirement: "Could not save requirement views",
+          other: "Could not save issue views",
+        },
+      )}`,
+      description: gt`Local storage is unavailable or full. Try again after freeing space or allowing storage.`,
     });
     return false;
   }
@@ -163,9 +163,9 @@ export function SavedViewsMenu<Preferences extends Stored, Stored, Encoded>({
         >
           <BookmarkIcon aria-hidden className="size-4" />
           <span className="max-w-40 truncate">
-            {selectedView?.name ?? gt("Views", { $context: "saved filter views menu" })}
+            {selectedView?.name ?? gt({ context: "saved filter views menu" })`Views`}
           </span>
-          {modified ? <span aria-label={gt("Modified view")}>*</span> : null}
+          {modified ? <span aria-label={gt`Modified view`}>*</span> : null}
           <ChevronDownIcon aria-hidden className="size-3 shrink-0" />
         </SharedTooltipTrigger>
         <MenuPopup align="start">
@@ -245,17 +245,23 @@ export function SavedViewsMenu<Preferences extends Stored, Stored, Encoded>({
           >
             <DialogHeader>
               <DialogTitle>
-                {requirementLabel === null
-                  ? editor?.id
-                    ? gt("{list, select, pullRequest {Rename PR view} other {Rename issue view}}", {
-                        list: kind.list,
-                      })
-                    : gt("{list, select, pullRequest {Save PR view} other {Save issue view}}", {
-                        list: kind.list,
-                      })
-                  : t(editor?.id ? "Rename {kind} view" : "Save {kind} view", {
-                      kind: requirementLabel,
-                    })}
+                {editor?.id
+                  ? gt`${select(
+                      { list: kind.list },
+                      {
+                        pullRequest: "Rename PR view",
+                        requirement: "Rename requirement view",
+                        other: "Rename issue view",
+                      },
+                    )}`
+                  : gt`${select(
+                      { list: kind.list },
+                      {
+                        pullRequest: "Save PR view",
+                        requirement: "Save requirement view",
+                        other: "Save issue view",
+                      },
+                    )}`}
               </DialogTitle>
               <DialogDescription>
                 <T>Save your search, filters, and sort order on this device.</T>

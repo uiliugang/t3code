@@ -12,7 +12,7 @@ import {
 } from "@t3tools/contracts";
 import { CheckIcon, ChevronRightIcon, LayersIcon } from "lucide-react";
 import * as Equal from "effect/Equal";
-import { decodeOptions, msg, useGT } from "gt-react";
+import { mFallback, msg, useGT, plural, part, type Msg } from "gt-react";
 
 import { m } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
@@ -43,17 +43,16 @@ const WRITING_STYLE_LABELS: Record<string, string> = {
   custom: msg("Custom instructions"),
 };
 
-const BACKGROUND_ACTIVITY_PROFILE_LABELS: Record<string, string> = {
+const BACKGROUND_ACTIVITY_PROFILE_LABELS: Record<string, string | Msg> = {
   balanced: msg("Balanced"),
   performance: msg("Performance"),
   "battery-saver": msg("Battery saver"),
-  custom: msg("Advanced", { $context: "background activity power profile" }),
+  custom: msg({ context: "background activity power profile" })`Advanced`,
 };
 
 function formatValue(key: keyof ServerSettings, value: unknown, t: UiTranslator): string {
-  const translateLabel = (message: string) => {
-    const decoded = decodeOptions(message)?.$_source;
-    const source = typeof decoded === "string" ? decoded : message;
+  const translateLabel = (message: string | Msg) => {
+    const source = mFallback(message);
     const translated = t(source);
     return translated !== source ? translated : m(message);
   };
@@ -217,10 +216,13 @@ export function SettingInheritance({
   const hasMultipleEnvironments = new Set(targets.map((target) => target.environmentId)).size > 1;
   const overrideSummary =
     overridingProjects.length > 0
-      ? gt(
-          "{summary} · {count, plural, one {{count} project override} other {{count} project overrides}}",
-          { summary: t(summary), count: overridingProjects.length },
-        )
+      ? gt`${{ summary: t(summary) }} · ${plural(
+          { count: overridingProjects.length },
+          {
+            one: part`${{ count: overridingProjects.length }} project override`,
+            other: part`${{ count: overridingProjects.length }} project overrides`,
+          },
+        )}`
       : t(summary);
   const chains = targets.flatMap((target) => {
     const environment = environments.find(
@@ -320,7 +322,7 @@ export function SettingInheritance({
                         layer.effective ? "font-medium text-foreground" : "text-muted-foreground",
                       )}
                     >
-                      {layer.key === "environment" ? gt("Environment") : layer.label}
+                      {layer.key === "environment" ? gt`Environment` : layer.label}
                     </span>
                     <span
                       className={cn(
@@ -373,7 +375,7 @@ export function SettingInheritance({
                           </span>
                           <span className="text-xs text-muted-foreground">
                             {winningLayer?.key === "environment"
-                              ? gt("Environment")
+                              ? gt`Environment`
                               : winningLayer?.label}
                           </span>
                           <ChevronRightIcon

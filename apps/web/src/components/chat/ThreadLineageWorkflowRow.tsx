@@ -6,7 +6,7 @@ import {
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import type { ProviderDriverKind, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
-import { msg, useMessages } from "gt-react";
+import { msg, useMessages, type Msg } from "gt-react";
 import { ChevronDownIcon, SquareIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -44,12 +44,12 @@ function phaseElapsed(phase: SubagentWorkflowGroup["phases"][number]) {
 }
 
 const PHASE_STATUS_LABEL = {
-  running: msg("running", { $context: "workflow phase status" }),
-  failed: msg("failed", { $context: "workflow phase status" }),
-  stopped: msg("stopped", { $context: "workflow phase status" }),
-  done: msg("done", { $context: "workflow phase status" }),
-  "not started": msg("not started", { $context: "workflow phase status" }),
-} satisfies Record<ReturnType<typeof phaseStatusLabel>, string>;
+  running: msg({ context: "workflow phase status" })`running`,
+  failed: msg({ context: "workflow phase status" })`failed`,
+  stopped: msg({ context: "workflow phase status" })`stopped`,
+  done: msg({ context: "workflow phase status" })`done`,
+  "not started": msg({ context: "workflow phase status" })`not started`,
+} satisfies Record<ReturnType<typeof phaseStatusLabel>, string | Msg>;
 
 function phaseStatusLabel(phase: SubagentWorkflowGroup["phases"][number]) {
   if (phase.state === "running") return "running";

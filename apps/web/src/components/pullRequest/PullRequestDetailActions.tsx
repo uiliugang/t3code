@@ -6,7 +6,7 @@ import type {
   PullRequestUpdateMethod,
 } from "@t3tools/contracts";
 import { CheckIcon, ChevronDownIcon, FolderGit2Icon, GitBranchIcon, PlayIcon } from "lucide-react";
-import { Branch, T } from "gt-react";
+import { Select, T } from "gt-react";
 import type { ReactNode } from "react";
 
 import { AnimatedWidth } from "~/components/AnimatedWidth";
@@ -123,9 +123,9 @@ export function PullRequestCheckoutMenu({
           <>
             <T>
               Check out this{" "}
-              <Branch branch={term} mr="merge request" cr="change request">
+              <Select value={term} mr="merge request" cr="change request">
                 pull request
-              </Branch>
+              </Select>
             </T>
           </>
         }

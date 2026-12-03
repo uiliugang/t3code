@@ -302,6 +302,7 @@ export const make = Effect.gen(function* () {
       meituanTools: true,
       toolStatusFollowsSettings: true,
       localServerStop: true,
+      threadWorkspaceMoves: true,
       previewTunnelSetting: true,
       environmentIcon: true,
       environmentName: true,

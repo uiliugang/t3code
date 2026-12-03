@@ -134,8 +134,8 @@ export function describeComposerEffort(
       ? null
       : reasoning.type === "boolean"
         ? reasoning.currentValue === true
-          ? resolve(msg("{option} On", { option: reasoning.label }))
-          : resolve(msg("{option} Off", { option: reasoning.label }))
+          ? resolve(msg`${{ option: reasoning.label }} On`)
+          : resolve(msg`${{ option: reasoning.label }} Off`)
         : ultrathink
           ? "Ultrathink"
           : (getProviderOptionCurrentLabel(
@@ -553,9 +553,7 @@ function OptionSwitchRow(props: {
     <label className={cn(OPTION_ROW, "has-focus-visible:bg-foreground/[0.09]")}>
       <OptionRowText
         label={descriptor.label}
-        value={
-          checked ? gt("On", { $context: "option state" }) : gt("Off", { $context: "option state" })
-        }
+        value={checked ? gt({ context: "option state" })`On` : gt({ context: "option state" })`Off`}
       />
       <Switch
         size="sm"
@@ -590,8 +588,8 @@ export function ComposerEffortHeader(props: { traits: TraitsSelectionInput | nul
         <span className="shrink-0 text-sm font-medium">
           {controls?.effort?.descriptor.label ??
             (controls?.others.length
-              ? gt("Options", { $context: "heading for model options" })
-              : gt("Model"))}
+              ? gt({ context: "heading for model options" })`Options`
+              : gt`Model`)}
         </span>
         <span className="min-w-0 truncate text-xs">{picker.modelLabel}</span>
       </div>
@@ -768,6 +766,14 @@ function PermissionsMenu(props: {
           ) {
             setMenuOpen(false);
           }
+        }}
+        onKeyDown={(event) => {
+          const modified = event.shiftKey || event.altKey || event.ctrlKey || event.metaKey;
+          if (event.key !== "Tab" || modified) return;
+          // Tab past the last footer item hits the popover's guard and focuses its trigger.
+          event.preventDefault();
+          setMenuOpen(false);
+          triggerRef.current?.focus();
         }}
       >
         <ComposerPermissionsSection

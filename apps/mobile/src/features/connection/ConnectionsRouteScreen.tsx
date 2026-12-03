@@ -37,7 +37,7 @@ export function ConnectionsRouteScreen() {
       <AppBar
         title={t("Environments")}
         onClose={() => navigation.goBack()}
-        closeAccessibilityLabel={gt("Close environments")}
+        closeAccessibilityLabel={gt`Close environments`}
         actions={[
           {
             accessibilityLabel: t("Add environment"),

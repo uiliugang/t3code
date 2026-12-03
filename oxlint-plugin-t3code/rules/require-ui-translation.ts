@@ -96,6 +96,21 @@ export default defineRule({
         const name =
           key.type === "Identifier" ? key.name : key.type === "Literal" ? key.value : null;
         if (!node.computed && typeof name === "string" && COPY_PROPS.has(name)) {
+          const options = node.parent;
+          const call = options?.parent;
+          if (
+            name === "context" &&
+            options?.type === "ObjectExpression" &&
+            call?.type === "CallExpression" &&
+            call.arguments.length === 1 &&
+            call.arguments[0] === options &&
+            call.callee.type === "Identifier" &&
+            (call.callee.name === "gt" || call.callee.name === "msg") &&
+            call.parent?.type === "TaggedTemplateExpression" &&
+            call.parent.tag === call
+          ) {
+            return;
+          }
           copyExpression(node.value);
         }
       },

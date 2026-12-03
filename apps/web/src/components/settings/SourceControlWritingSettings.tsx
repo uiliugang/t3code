@@ -328,9 +328,7 @@ export function SourceControlWritingSettingsSection() {
         settingKeys={["reviewGuidesEnabled"]}
         mixed={mixedReviewGuidesEnabled}
         {...setting("review-guides")}
-        description={gt(
-          "Add a Guide tab to pull requests. An agent explains the changes and points out decisions that need review.",
-        )}
+        description={gt`Add a Guide tab to pull requests. An agent explains the changes and points out decisions that need review.`}
         control={
           <Switch
             mixed={mixedReviewGuidesEnabled}
@@ -347,9 +345,7 @@ export function SourceControlWritingSettingsSection() {
             serverScoped
             settingKeys={["reviewGuideModelSelection"]}
             {...setting("review-guide-model")}
-            description={gt(
-              "Must be a coding agent: it reads the pull request over many steps. Off uses the writer model, or Codex or Claude if that model is a text generator.",
-            )}
+            description={gt`Must be a coding agent: it reads the pull request over many steps. Off uses the writer model, or Codex or Claude if that model is a text generator.`}
             control={
               !hasServerTargets ? (
                 <span className="text-sm text-muted-foreground">
@@ -454,13 +450,11 @@ export function SourceControlWritingSettingsSection() {
             serverScoped
             settingKeys={["reviewGuideInstructions"]}
             {...setting("review-guide-instructions")}
-            description={gt(
-              "Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same.",
-            )}
+            description={gt`Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same.`}
             resetAction={
               mixedReviewGuideInstructions || settings.reviewGuideInstructions !== "" ? (
                 <SettingResetButton
-                  ariaLabel={gt("Reset review guide instructions to default")}
+                  ariaLabel={gt`Reset review guide instructions to default`}
                   onClick={() => updateSettings({ reviewGuideInstructions: "" })}
                 />
               ) : null

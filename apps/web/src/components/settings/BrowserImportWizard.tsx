@@ -88,7 +88,7 @@ export function BrowserImportWizard({
     const chosen = resolveWizardTarget(target, newProfileId.current, targetProfiles);
     if (chosen === undefined) {
       setTargetError(
-        gt("That profile is no longer available. Choose where to import these cookies."),
+        gt`That profile is no longer available. Choose where to import these cookies.`,
       );
       setStep({ step: "configure" });
       return;
@@ -271,7 +271,7 @@ function FullDiskAccessStep({
     setOpeningError(null);
     void Promise.resolve()
       .then(onOpenSettings)
-      .catch(() => setOpeningError(gt("Could not open System Settings. Try Allow again.")))
+      .catch(() => setOpeningError(gt`Could not open System Settings. Try Allow again.`))
       .finally(() => setOpening(false));
   };
   return (
@@ -360,9 +360,9 @@ function ConfigureStep({
   const targetFeedback =
     targetError ??
     (targetMissing
-      ? gt("That profile is no longer available. Choose where to import these cookies.")
+      ? gt`That profile is no longer available. Choose where to import these cookies.`
       : targetUncreatable
-        ? gt("You've reached the profile limit. Choose an existing profile to import into.")
+        ? gt`You've reached the profile limit. Choose an existing profile to import into.`
         : undefined);
   return (
     <>

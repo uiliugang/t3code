@@ -121,11 +121,11 @@ export function ProjectFaviconPickerDialog(props: {
                       .catch((error: unknown) => {
                         toastManager.add({
                           type: "error",
-                          title: gt("Could not open image picker"),
+                          title: gt`Could not open image picker`,
                           description:
                             error instanceof Error
                               ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-                              : gt("An error occurred."),
+                              : gt`An error occurred.`,
                         });
                       })
                       .finally(() => setIsPickingExternal(false));

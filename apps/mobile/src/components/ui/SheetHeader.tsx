@@ -49,7 +49,7 @@ function NativeSheetHeader(props: SheetHeaderProps) {
   const gt = useGT();
   const { colors } = useControlTheme();
   const onDismiss = props.onCancel ?? props.onClose;
-  const dismissLabel = props.accessibilityLabel ?? (props.onCancel ? gt("Cancel") : gt("Close"));
+  const dismissLabel = props.accessibilityLabel ?? (props.onCancel ? gt`Cancel` : gt`Close`);
   const confirmation = props.confirm;
 
   // Toolbar children are parsed as native items, so keep the actual Button

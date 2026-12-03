@@ -2,7 +2,7 @@ import { useUiTranslation } from "../../../lib/useUiTranslation";
 import { Button } from "../../../components/ui/Button";
 import type { PullRequestReviewGuide } from "@t3tools/contracts";
 import { stopFilePaths } from "@t3tools/client-runtime/review-guide-tour";
-import { useGT } from "gt-react-native";
+import { useGT, plural, part } from "gt-react-native";
 import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { SymbolView } from "../../../components/ui/AppSymbol";
@@ -29,22 +29,30 @@ export function GuideOutline({
       <View className="mb-5 flex-row items-center justify-between">
         <View className="flex-row items-baseline gap-2">
           <Text className="text-base font-t3-semibold">
-            {gt("{count, plural, one {{count} stop} other {{count} stops}}", {
-              count: guide.stops.length,
-            })}
+            {gt`${plural(
+              { count: guide.stops.length },
+              {
+                one: part`${{ count: guide.stops.length }} stop`,
+                other: part`${{ count: guide.stops.length }} stops`,
+              },
+            )}`}
           </Text>
           <Text className="text-sm text-foreground-muted">
-            {gt("{count, plural, one {through {count} file} other {through {count} files}}", {
-              count: files.size,
-            })}
+            {gt`${plural(
+              { count: files.size },
+              {
+                one: part`through ${{ count: files.size }} file`,
+                other: part`through ${{ count: files.size }} files`,
+              },
+            )}`}
           </Text>
         </View>
         <Menu
-          title={gt("Guide options")}
+          title={gt`Guide options`}
           actions={[
             {
               id: "word-wrap",
-              title: gt("Word wrap"),
+              title: gt`Word wrap`,
               image: "text.alignleft",
               state: appearance.codeWordBreak ? "on" : "off",
             },

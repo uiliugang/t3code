@@ -43,7 +43,7 @@ export function CompactBrandTitle(
         props.fit && showStage ? (event) => setFullWidth(event.nativeEvent.layout.width) : undefined
       }
       aria-level={1}
-      accessibilityLabel={props.accessibilityLabel ?? gt("T3 Code, Threads")}
+      accessibilityLabel={props.accessibilityLabel ?? gt`T3 Code, Threads`}
       accessible
       role="heading"
       className="flex-row items-center gap-1.5"
@@ -79,8 +79,8 @@ export function CompactBrandTitle(
             style={{ fontSize: 9 * scale, letterSpacing: 0.9 * scale }}
           >
             {stage === "dev"
-              ? gt("Dev", { $context: "app release stage badge" })
-              : gt("Nightly", { $context: "app release stage badge" })}
+              ? gt({ context: "app release stage badge" })`Dev`
+              : gt({ context: "app release stage badge" })`Nightly`}
           </Text>
         </View>
       ) : null}

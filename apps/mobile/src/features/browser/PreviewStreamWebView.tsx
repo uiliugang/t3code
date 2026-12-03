@@ -101,7 +101,7 @@ async function sendFilesToPage(chooser: PreviewStreamFileChooser, pick: boolean)
 }
 
 function offerDownload(download: PreviewStreamDownload) {
-  Dialog.alert(m(msg("Downloaded {fileName}", { fileName: download.fileName })), undefined, [
+  Dialog.alert(m(msg`Downloaded ${{ fileName: download.fileName }}`), undefined, [
     { text: m(msg("Not now")), style: "cancel" },
     {
       text: m(msg("Save or share")),
@@ -192,10 +192,10 @@ function AuthorizedPreviewStream({
     interactive: props.interactive,
     background: props.background,
     labels: {
-      page: gt("Browser page"),
-      pageInput: gt("Browser page input"),
-      pictureInPictureNotReady: gt("The page has not shown yet. Try again in a moment."),
-      pictureInPictureUnavailable: gt("Picture in picture is unavailable."),
+      page: gt`Browser page`,
+      pageInput: gt`Browser page input`,
+      pictureInPictureNotReady: gt`The page has not shown yet. Try again in a moment.`,
+      pictureInPictureUnavailable: gt`Picture in picture is unavailable.`,
     },
   } satisfies PreviewStreamConfiguration);
   return (
@@ -347,7 +347,7 @@ function PreviewStreamDocumentView({
     html: previewStreamDocument(
       configuration,
       previewStreamScript,
-      gt("Browser viewer stopped unexpectedly."),
+      gt`Browser viewer stopped unexpectedly.`,
     ),
     baseUrl,
   };
@@ -381,7 +381,7 @@ function PreviewStreamDocumentView({
           </AppText>
           {control?.canOperate ? (
             <Button
-              label={gt("Take control")}
+              label={gt`Take control`}
               tone="secondary"
               disabled={control.controller === "another-viewer" || control.controller === "you"}
               onPress={() => command({ type: "takeControl" })}
@@ -508,7 +508,7 @@ function PreviewStreamDocumentView({
       {!compact && selectMenu && control?.controller === "you" ? (
         <Sheet
           key={selectMenu.id}
-          title={gt("Choose an option")}
+          title={gt`Choose an option`}
           onClose={() =>
             setSelectMenu((current) => (current?.id === selectMenu.id ? null : current))
           }
@@ -557,23 +557,23 @@ function PreviewStreamDocumentView({
               {control.dialog.type === "auth" ? (
                 <>
                   <TextInput
-                    accessibilityLabel={gt("Username")}
+                    accessibilityLabel={gt`Username`}
                     autoCapitalize="none"
                     autoCorrect={false}
                     className="min-h-[48px] rounded-lg border border-input-border bg-input px-3 py-2 text-foreground android:min-h-[50px]"
-                    placeholder={gt("Username")}
+                    placeholder={gt`Username`}
                     placeholderTextColorClassName="accent-placeholder"
                     selectionColorClassName="accent-focus/32"
                     value={promptText}
                     onChangeText={setPromptText}
                   />
                   <TextInput
-                    accessibilityLabel={gt("Password")}
+                    accessibilityLabel={gt`Password`}
                     autoCapitalize="none"
                     autoCorrect={false}
                     secureTextEntry
                     className="min-h-[48px] rounded-lg border border-input-border bg-input px-3 py-2 text-foreground android:min-h-[50px]"
-                    placeholder={gt("Password")}
+                    placeholder={gt`Password`}
                     placeholderTextColorClassName="accent-placeholder"
                     selectionColorClassName="accent-focus/32"
                     value={password}

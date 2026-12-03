@@ -141,14 +141,8 @@ export function ModelRowContent(
         <Pressable
           accessibilityLabel={
             props.option.isHidden
-              ? gt("Show model: {provider}, {model}", {
-                  provider: props.option.providerLabel,
-                  model: props.option.label,
-                })
-              : gt("Hide model: {provider}, {model}", {
-                  provider: props.option.providerLabel,
-                  model: props.option.label,
-                })
+              ? gt`Show model: ${{ provider: props.option.providerLabel }}, ${{ model: props.option.label }}`
+              : gt`Hide model: ${{ provider: props.option.providerLabel }}, ${{ model: props.option.label }}`
           }
           accessibilityRole="button"
           accessibilityState={{ disabled: props.hiddenUpdatePending === true }}
@@ -167,14 +161,8 @@ export function ModelRowContent(
       <Pressable
         accessibilityLabel={
           props.isFavorite
-            ? gt("Remove from favorites: {provider}, {model}", {
-                provider: props.option.providerLabel,
-                model: props.option.label,
-              })
-            : gt("Add to favorites: {provider}, {model}", {
-                provider: props.option.providerLabel,
-                model: props.option.label,
-              })
+            ? gt`Remove from favorites: ${{ provider: props.option.providerLabel }}, ${{ model: props.option.label }}`
+            : gt`Add to favorites: ${{ provider: props.option.providerLabel }}, ${{ model: props.option.label }}`
         }
         accessibilityRole="button"
         accessibilityState={{ disabled: !props.favoritesLoaded, selected: props.isFavorite }}

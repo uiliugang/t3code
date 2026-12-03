@@ -136,16 +136,12 @@ export function ConnectionEnvironmentRow(props: {
   };
 
   const gt = useGT();
-  const editLabel = props.onEditName ? gt("Edit environment name") : t("Edit");
+  const editLabel = props.onEditName ? gt`Edit environment name` : t("Edit");
   const toggleLabel = props.opensDetails
-    ? gt("Manage {environment}", { environment: props.environment.environmentLabel })
+    ? gt`Manage ${{ environment: props.environment.environmentLabel }}`
     : props.expanded
-      ? gt("Collapse details for {environment}", {
-          environment: props.environment.environmentLabel,
-        })
-      : gt("Expand details for {environment}", {
-          environment: props.environment.environmentLabel,
-        });
+      ? gt`Collapse details for ${{ environment: props.environment.environmentLabel }}`
+      : gt`Expand details for ${{ environment: props.environment.environmentLabel }}`;
 
   return (
     <View className="bg-grouped-card">
@@ -261,7 +257,7 @@ export function ConnectionEnvironmentRow(props: {
           {canEditRoute && props.nameEditor && !showRouteEditor ? (
             <View className="items-start">
               <Button
-                label={gt("Edit connection URL")}
+                label={gt`Edit connection URL`}
                 size="compact"
                 tone="text"
                 onPress={openRouteEditor}

@@ -58,9 +58,9 @@ import {
 } from "./models.ts";
 import { commandDisplayText } from "../work-log/commandLabel.ts";
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
-import { mFallback, msg } from "gt-i18n";
+import { mFallback, msg, plural, part } from "gt-i18n";
 import { markedTextEnglish } from "../errors/translatable.ts";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 const ACTIVITY_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
 const INTERRUPTIBLE_RUN_STATUSES = new Set(["preparing", "starting", "running"]);
@@ -140,19 +140,19 @@ function latestMatchingRun(
 function providerStartingPhase(phase: string | undefined, provider: string) {
   switch (phase) {
     case "plugins":
-      return msg("Loading {provider} plugins", { provider });
+      return msg`Loading ${{ provider }} plugins`;
     case "mcp":
-      return msg("Starting {provider} MCP servers", { provider });
+      return msg`Starting ${{ provider }} MCP servers`;
     case "hooks":
-      return msg("Loading {provider} hooks", { provider });
+      return msg`Loading ${{ provider }} hooks`;
     case "skills":
-      return msg("Loading {provider} rules and skills", { provider });
+      return msg`Loading ${{ provider }} rules and skills`;
     case "resume":
-      return msg("Resuming {provider} session", { provider });
+      return msg`Resuming ${{ provider }} session`;
     case "connecting":
-      return msg("Connecting to {provider}", { provider });
+      return msg`Connecting to ${{ provider }}`;
     default:
-      return msg("Starting {provider}", { provider });
+      return msg`Starting ${{ provider }}`;
   }
 }
 
@@ -171,7 +171,7 @@ export function presentProviderStarting(input: {
   const name = input.driver === undefined ? undefined : PROVIDER_DISPLAY_NAMES[input.driver];
   const label =
     name === undefined
-      ? msg("Starting", { $context: "a provider is launching" })
+      ? msg({ context: "a provider is launching" })`Starting`
       : providerStartingPhase(input.phase, name);
   return {
     providerStartingLabel: markedTextEnglish([label]),
@@ -471,7 +471,7 @@ const SUBAGENT_STATUS_LABELS: Record<OrchestrationV2ExecutionNode["status"], str
 export function formatProviderSubagentStatus(
   status: ProviderSubagentStatus | null,
   nowMs: number,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string {
   if (status === null) return resolve(msg("Starting"));
   const label = resolve(SUBAGENT_STATUS_LABELS[status.status]);
@@ -489,8 +489,8 @@ export function formatProviderSubagentStatus(
     resolve,
   );
   return live
-    ? resolve(msg("{label} {elapsed}", { label, elapsed }))
-    : resolve(msg("{label} in {elapsed}", { label, elapsed }));
+    ? resolve(msg`${{ label }} ${{ elapsed }}`)
+    : resolve(msg`${{ label }} in ${{ elapsed }}`);
 }
 
 /** The run a manual continuation resumes; the server holds the queue until it does. */
@@ -928,18 +928,15 @@ function formatGoalTokens(tokens: number): string {
 export function presentProviderGoal(
   goal: OrchestrationV2ProviderGoal,
   working: boolean,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): ProviderGoalPresentation {
   const usage: Array<string> = [];
   if (goal.tokensUsed !== undefined && goal.tokensUsed > 0) {
     usage.push(
       goal.tokenBudget == null
-        ? resolve(msg("{used} tokens", { used: formatGoalTokens(goal.tokensUsed) }))
+        ? resolve(msg`${{ used: formatGoalTokens(goal.tokensUsed) }} tokens`)
         : resolve(
-            msg("{used} / {budget} tokens", {
-              used: formatGoalTokens(goal.tokensUsed),
-              budget: formatGoalTokens(goal.tokenBudget),
-            }),
+            msg`${{ used: formatGoalTokens(goal.tokensUsed) }} / ${{ budget: formatGoalTokens(goal.tokenBudget) }} tokens`,
           ),
     );
   }
@@ -949,7 +946,13 @@ export function presentProviderGoal(
   if (goal.checks !== undefined && goal.checks > 0) {
     usage.push(
       resolve(
-        msg("{count, plural, one {{count} check} other {{count} checks}}", { count: goal.checks }),
+        msg`${plural(
+          { count: goal.checks },
+          {
+            one: part`${{ count: goal.checks }} check`,
+            other: part`${{ count: goal.checks }} checks`,
+          },
+        )}`,
       ),
     );
   }

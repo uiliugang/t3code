@@ -17,7 +17,7 @@ import type {
   ScopedProjectRef,
   ScopedThreadRef,
 } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { msg, select } from "gt-react";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -452,10 +452,14 @@ export function usePullRequestHandoffs({
     const toastId = toastManager.add({
       type: "loading",
       title: m(
-        msg(
-          "Preparing the {term, select, mr {merge request} cr {change request} other {pull request}} checkout...",
+        msg`Preparing the ${select(
           { term: changeRequestTermKind(terminology) },
-        ),
+          {
+            mr: "merge request",
+            cr: "change request",
+            other: "pull request",
+          },
+        )} checkout...`,
       ),
       onClose: () => {
         cancelled = true;

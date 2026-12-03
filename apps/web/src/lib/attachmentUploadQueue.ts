@@ -1,4 +1,4 @@
-import { msg } from "gt-react";
+import { msg, type Msg } from "gt-react";
 import {
   ATTACHMENT_TRANSFER_CHUNK_BYTES,
   type AttachmentCreateUploadUrlInput,
@@ -22,6 +22,7 @@ import {
   type AttachmentUploadCycleResult,
   type PersistedAttachmentVerification,
 } from "@t3tools/client-runtime/state/attachments";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { create } from "zustand";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -152,6 +153,7 @@ function uploadBytes(input: {
   readonly mimeType: string;
   readonly signal: AbortSignal;
   readonly onProgress: (progress: number) => void;
+  readonly onTransportFailure: () => void;
 }): Promise<void> {
   const xhr = new XMLHttpRequest();
   return new Promise<void>((resolve, reject) => {
@@ -167,11 +169,17 @@ function uploadBytes(input: {
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve();
       } else {
-        reject(new Error(m(msg("Upload rejected ({status})", { status: xhr.status }))));
+        reject(new Error(m(msg`Upload rejected (${{ status: xhr.status }})`)));
       }
     });
-    xhr.addEventListener("error", () => reject(new Error(m(msg("Upload failed")))));
-    xhr.addEventListener("timeout", () => reject(new Error(m(msg("Upload timed out")))));
+    xhr.addEventListener("error", () => {
+      input.onTransportFailure();
+      reject(new Error(m(msg("Upload failed"))));
+    });
+    xhr.addEventListener("timeout", () => {
+      input.onTransportFailure();
+      reject(new Error(m(msg("Upload timed out"))));
+    });
     xhr.addEventListener("abort", () => reject(new Error(m(msg("Upload cancelled")))));
     input.signal.addEventListener("abort", () => xhr.abort(), { once: true });
     xhr.send(input.file);
@@ -187,7 +195,7 @@ const uploadFailureReason = (reasonMessage: string) => ({
 });
 
 /** Records the failure the composer shows, then fails the upload with it. */
-const failUpload = (job: UploadJob, reasonMessage: string, attachmentId?: string) =>
+const failUpload = (job: UploadJob, reasonMessage: string | Msg, attachmentId?: string) =>
   Effect.sync(() =>
     setUploadState(job.image.id, {
       status: "failed",
@@ -305,6 +313,7 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
   }
 
   let lastStep = -1;
+  let transportFailed = false;
   const upload: AttachmentCreateUploadUrlInput = {
     ...(job.image.type === "file" ? { type: "file" as const } : {}),
     name: job.image.name,
@@ -345,7 +354,12 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
                 file,
                 mimeType,
                 signal,
-                onProgress,
+                onTransportFailure: () => {
+                  transportFailed = true;
+                },
+                onProgress: (progress) => {
+                  if (!signal.aborted) onProgress(progress);
+                },
               }),
             catch: attachmentUploadError,
           }),
@@ -371,11 +385,22 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
           ? msg("Not connected")
           : msg("This connection cannot upload attachments.")
         : result.error instanceof Error
-          ? msg("{reason}", {
-              reason: errorDisplayMessage(result.error, m) ?? result.error.message,
-            })
+          ? msg`${{ reason: errorDisplayMessage(result.error, m) ?? result.error.message }}`
           : msg("Upload failed"),
     result.attachmentId ?? undefined,
+  ).pipe(
+    Effect.tapError(() =>
+      transportFailed
+        ? Effect.sync(() => {
+            void runAtomCommand(
+              appAtomRegistry,
+              environmentCatalog.checkHttpOrigin,
+              job.environmentId,
+              { reportFailure: false, reportDefect: false },
+            );
+          })
+        : Effect.void,
+    ),
   );
 });
 

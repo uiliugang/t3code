@@ -22,8 +22,8 @@ export function LanguageSettingsSection() {
     <SettingsSection>
       <SettingsRow
         icon="globe"
-        label={gt("Language")}
-        value={nativeLanguageName(language)}
+        label={gt`Language`}
+        value={language === "system" ? gt`System default` : nativeLanguageName(language)}
         target="SettingsLanguage"
       />
     </SettingsSection>
@@ -37,13 +37,13 @@ export function SettingsLanguageRouteScreen() {
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const preferencesReady = AsyncResult.isSuccess(preferencesResult) && !preferencesResult.waiting;
   const language = useLanguagePreference();
-  const options = SUPPORTED_LOCALES.map((locale) => ({
-    language: locale,
-    label: nativeLanguageName(locale),
-  }));
+  const options = [
+    { language: "system", label: gt`System default` },
+    ...SUPPORTED_LOCALES.map((locale) => ({ language: locale, label: nativeLanguageName(locale) })),
+  ];
 
   return (
-    <SettingsScreen title={gt("Language")}>
+    <SettingsScreen title={gt`Language`}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
@@ -60,7 +60,14 @@ export function SettingsLanguageRouteScreen() {
               separated={index > 0}
               disabled={!preferencesReady}
               onPress={() => {
-                void savePreferences({ uiLanguage: option.language === "zh" ? "zh-CN" : "en" });
+                void savePreferences({
+                  uiLanguage:
+                    option.language === "zh"
+                      ? "zh-CN"
+                      : option.language === "system"
+                        ? "system"
+                        : "en",
+                });
               }}
             />
           ))}

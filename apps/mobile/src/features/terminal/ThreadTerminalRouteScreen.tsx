@@ -115,18 +115,18 @@ function TerminalHeader(props: {
   const resolveMessage = useMessages();
   return (
     <AppBar
-      title={gt("Terminal", { $context: "screen title" })}
+      title={gt({ context: "screen title" })`Terminal`}
       subtitle={props.subtitle}
       onBack={props.onBack}
       backInSplitView={{
-        accessibilityLabel: gt("Back to chat"),
+        accessibilityLabel: gt`Back to chat`,
         icon: "chevron.left",
       }}
       actions={
         Platform.OS === "android" && props.isEnvironmentReady
           ? [
               {
-                accessibilityLabel: gt("Close terminal"),
+                accessibilityLabel: gt`Close terminal`,
                 icon: "trash",
                 // Tabler's trash is 18 units tall; the terminal glyph beside it is 16.
                 iconScale: 16 / 18,
@@ -141,35 +141,35 @@ function TerminalHeader(props: {
         props.isEnvironmentReady
           ? [
               {
-                title: gt("Terminal options"),
+                title: gt`Terminal options`,
                 icon: "terminal",
                 status: getTerminalStatusLabel(props.status, resolveMessage),
                 items: [
                   {
                     id: "text-size",
-                    title: gt("Text size"),
+                    title: gt`Text size`,
                     icon: "textformat.size",
                     inline: true,
                     items: [
                       {
                         id: "font-decrease",
-                        title: gt("A- {size} pt", {
+                        title: gt`A- ${{
                           size: Math.max(
                             MIN_TERMINAL_FONT_SIZE,
                             props.fontSize - TERMINAL_FONT_SIZE_STEP,
                           ).toFixed(1),
-                        }),
+                        }} pt`,
                         disabled: props.fontSize <= MIN_TERMINAL_FONT_SIZE,
                         onPress: props.onDecreaseFontSize,
                       },
                       {
                         id: "font-increase",
-                        title: gt("A+ {size} pt", {
+                        title: gt`A+ ${{
                           size: Math.min(
                             MAX_TERMINAL_FONT_SIZE,
                             props.fontSize + TERMINAL_FONT_SIZE_STEP,
                           ).toFixed(1),
-                        }),
+                        }} pt`,
                         disabled: props.fontSize >= MAX_TERMINAL_FONT_SIZE,
                         onPress: props.onIncreaseFontSize,
                       },
@@ -197,13 +197,11 @@ function TerminalHeader(props: {
                   {
                     id: "terminal-new",
                     disabled: !props.canOperateTerminal,
-                    title: gt("Open new terminal"),
+                    title: gt`Open new terminal`,
                     icon: "plus",
                     subtitle: basename(props.workspaceRoot)
-                      ? gt("Start another shell in {folder}", {
-                          folder: basename(props.workspaceRoot),
-                        })
-                      : gt("Start another shell in this workspace"),
+                      ? gt`Start another shell in ${{ folder: basename(props.workspaceRoot) }}`
+                      : gt`Start another shell in this workspace`,
                     onPress: props.onOpenNewTerminal,
                   },
                 ],
@@ -754,11 +752,9 @@ function ThreadTerminal(props: {
 
   const handleCloseTerminal = () => {
     Dialog.confirm({
-      title: gt('Close terminal "{label}"?', {
-        label: resolveTerminalSessionLabel(terminalId, terminal.summary),
-      }),
-      message: gt("This stops the running process and clears its history."),
-      confirmText: gt("Confirm"),
+      title: gt`Close terminal "${{ label: resolveTerminalSessionLabel(terminalId, terminal.summary) }}"?`,
+      message: gt`This stops the running process and clears its history.`,
+      confirmText: gt`Confirm`,
       destructive: true,
       onConfirm: async () => {
         if (!readEnvironmentScope(selectedThread.environmentId, AuthTerminalOperateScope)) return;
@@ -767,7 +763,7 @@ function ThreadTerminal(props: {
           input: { threadId: selectedThread.id, terminalId, deleteHistory: true },
         });
         if (AsyncResult.isSuccess(result)) exitNavigation.exited();
-        else Dialog.alert(gt("Couldn't close terminal"), gt("Check the connection and try again."));
+        else Dialog.alert(gt`Couldn't close terminal`, gt`Check the connection and try again.`);
       },
     });
   };
@@ -928,7 +924,7 @@ function ThreadTerminal(props: {
               environmentLabel={
                 environment.presentation?.entry.target.label ??
                 selectedEnvironmentConnection?.environmentLabel ??
-                gt("Environment", { $context: "fallback environment name" })
+                gt({ context: "fallback environment name" })`Environment`
               }
               connection={
                 environment.presentation?.connection ?? {
@@ -1038,7 +1034,9 @@ function ThreadTerminal(props: {
                     onPress={handleShowKeyboard}
                   />
                 </View>
-              ) : Platform.OS !== "android" && hasNativeTerminalSurface() ? (
+              ) : Platform.OS !== "android" && !isKeyboardVisible && hasNativeTerminalSurface() ? (
+                // Under the keyboard this row is unreachable, and the surface's keyboard inset
+                // already reserves that space, so keeping it would leave a gap above the toolbar.
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {
@@ -1047,11 +1045,7 @@ function ThreadTerminal(props: {
                   }}
                   className="min-h-[44px] justify-center px-4 pt-2"
                   style={{
-                    paddingBottom:
-                      8 +
-                      (isKeyboardVisible
-                        ? 0
-                        : (nativeColumnMetrics?.safeArea.bottom ?? insets.bottom)),
+                    paddingBottom: 8 + (nativeColumnMetrics?.safeArea.bottom ?? insets.bottom),
                   }}
                 >
                   <Text style={{ color: terminalTheme.foreground }}>

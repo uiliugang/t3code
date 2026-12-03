@@ -124,7 +124,7 @@ export function VoiceInputSetup(props: {
                   <div className="flex items-baseline justify-between gap-3">
                     <h3 className="min-w-0 truncate font-medium">{model.name}</h3>
                     <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                      {gt("{size} MB", { size: Math.round(model.size / 1024 / 1024) })}
+                      {gt`${{ size: Math.round(model.size / 1024 / 1024) }} MB`}
                     </span>
                   </div>
                   <p className="text-xs text-muted-foreground">

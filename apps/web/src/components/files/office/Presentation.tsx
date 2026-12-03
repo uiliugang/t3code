@@ -1,6 +1,6 @@
 /* oxlint-disable react/no-unstable-nested-components -- These callbacks return overlays, and are invoked as render functions. */
+import { msg, useGT, plural, part } from "gt-react";
 import { useEffect, useRef, useState } from "react";
-import { msg, useGT } from "gt-react";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import {
   FileSurfaceAction,
@@ -87,9 +87,13 @@ export default function Presentation(props: {
         setOpened({ slides, paint });
         onDetails(
           m(
-            msg("{count, plural, one {{count} slide} other {{count} slides}}", {
-              count: slides.length,
-            }),
+            msg`${plural(
+              { count: slides.length },
+              {
+                one: part`${{ count: slides.length }} slide`,
+                other: part`${{ count: slides.length }} slides`,
+              },
+            )}`,
           ),
         );
       })
@@ -115,13 +119,10 @@ export default function Presentation(props: {
           <ChevronLeftIcon className="size-3.5" />
         </FileSurfaceAction>
         <span className="flex-1 text-center text-xs tabular-nums" aria-live="polite">
-          {gt("Slide {page} of {count}", {
-            page: String(page + 1),
-            count: String(opened.slides.length),
-          })}
+          {gt`Slide ${{ page: String(page + 1) }} of ${{ count: String(opened.slides.length) }}`}
         </span>
         <FileSurfaceAction
-          label={gt("Next slide")}
+          label={gt`Next slide`}
           disabled={page + 1 === opened.slides.length}
           onPress={() => select(page + 1)}
         >

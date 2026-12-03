@@ -1,3 +1,5 @@
+import "~/index.css";
+
 import { RegistryProvider } from "@effect/atom-react";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { describe, expect, it, vi } from "vite-plus/test";

@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vite-plus/test";
-import { getReactI18nCache } from "gt-react-native";
+import { mFallback, type M } from "gt-react-native";
 import { resolveVoiceComposerPresentation } from "../features/voice-input/voiceInputPresentation";
-import { keepMarked, setActiveLocale } from "../i18n/messages";
+import { keepMarked } from "../i18n/messages";
 
 const mocks = vi.hoisted(() => ({
   checkAvailability: vi.fn<() => Promise<boolean>>(),
@@ -100,25 +100,19 @@ it.each([
     onStateChange: () => {},
   });
   const chinese = code === "storage" ? "设备存储空间不足。" : "设备语音配额已用尽。";
-  using _lookup = vi
-    .spyOn(getReactI18nCache(), "lookupTranslation")
-    .mockImplementation((locale, message) =>
-      locale === "zh" && typeof message === "string" && expected.test(message)
-        ? chinese
-        : undefined,
-    );
-  try {
-    setActiveLocale("zh");
-    await controller.start();
-    if (phase === "transcription") await controller.stop();
-    expect(resolveVoiceComposerPresentation(controller.currentState, 0).statusLabel).toBe(chinese);
-    setActiveLocale("en");
-    expect(resolveVoiceComposerPresentation(controller.currentState, 0).statusLabel).toMatch(
-      expected,
-    );
-  } finally {
-    setActiveLocale("en");
-  }
+  const resolveChinese = ((message, values) => {
+    const english = mFallback(message, values);
+    return typeof english === "string" && expected.test(english) ? chinese : english;
+  }) as M;
+  await controller.start();
+  if (phase === "transcription") await controller.stop();
+  expect(
+    resolveVoiceComposerPresentation(controller.currentState, 0, undefined, resolveChinese)
+      .statusLabel,
+  ).toBe(chinese);
+  expect(
+    resolveVoiceComposerPresentation(controller.currentState, 0, undefined, mFallback).statusLabel,
+  ).toMatch(expected);
 
   expect(controller.currentState).toMatchObject({ phase: "error", errorAction: "retry" });
   expect(commit).not.toHaveBeenCalled();

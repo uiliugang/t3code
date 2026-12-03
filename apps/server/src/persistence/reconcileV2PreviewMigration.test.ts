@@ -48,6 +48,10 @@ describe("V2 preview upgrade", () => {
           [139, "PeerLinkReachabilityErrors"],
           [140, "EffectOutboxPruneIndex"],
           [141, "WorkflowOpenedRunReceipts"],
+          [142, "WorkflowRunTagIndex"],
+          [143, "PullRequestThreadIndex"],
+          [144, "WorkflowRunReferenceLookup"],
+          [145, "ScheduledTaskPendingOutcome"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -67,6 +71,10 @@ describe("V2 preview upgrade", () => {
             { name: "PeerLinkReachabilityErrors" },
             { name: "EffectOutboxPruneIndex" },
             { name: "WorkflowOpenedRunReceipts" },
+            { name: "WorkflowRunTagIndex" },
+            { name: "PullRequestThreadIndex" },
+            { name: "WorkflowRunReferenceLookup" },
+            { name: "ScheduledTaskPendingOutcome" },
           ],
         );
         assert.deepStrictEqual(
@@ -102,12 +110,29 @@ describe("V2 preview upgrade", () => {
             ? [
                 [140, "EffectOutboxPruneIndex"],
                 [141, "WorkflowOpenedRunReceipts"],
+                [142, "WorkflowRunTagIndex"],
+                [143, "PullRequestThreadIndex"],
+                [144, "WorkflowRunReferenceLookup"],
+                [145, "ScheduledTaskPendingOutcome"],
               ]
-            : [[141, "WorkflowOpenedRunReceipts"]],
+            : [
+                [141, "WorkflowOpenedRunReceipts"],
+                [142, "WorkflowRunTagIndex"],
+                [143, "PullRequestThreadIndex"],
+                [144, "WorkflowRunReferenceLookup"],
+                [145, "ScheduledTaskPendingOutcome"],
+              ],
         );
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 140 ORDER BY migration_id`,
-          [{ name: "EffectOutboxPruneIndex" }, { name: "WorkflowOpenedRunReceipts" }],
+          [
+            { name: "EffectOutboxPruneIndex" },
+            { name: "WorkflowOpenedRunReceipts" },
+            { name: "WorkflowRunTagIndex" },
+            { name: "PullRequestThreadIndex" },
+            { name: "WorkflowRunReferenceLookup" },
+            { name: "ScheduledTaskPendingOutcome" },
+          ],
         );
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM sqlite_master WHERE name = 'orchestration_v2_effect_outbox_prune_idx'`,
@@ -215,6 +240,10 @@ describe("V2 preview upgrade", () => {
         [139, "PeerLinkReachabilityErrors"],
         [140, "EffectOutboxPruneIndex"],
         [141, "WorkflowOpenedRunReceipts"],
+        [142, "WorkflowRunTagIndex"],
+        [143, "PullRequestThreadIndex"],
+        [144, "WorkflowRunReferenceLookup"],
+        [145, "ScheduledTaskPendingOutcome"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -384,6 +413,10 @@ describe("V2 preview upgrade", () => {
         [139, "PeerLinkReachabilityErrors"],
         [140, "EffectOutboxPruneIndex"],
         [141, "WorkflowOpenedRunReceipts"],
+        [142, "WorkflowRunTagIndex"],
+        [143, "PullRequestThreadIndex"],
+        [144, "WorkflowRunReferenceLookup"],
+        [145, "ScheduledTaskPendingOutcome"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

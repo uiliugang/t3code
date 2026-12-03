@@ -149,8 +149,8 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
       : null;
   const versionMismatchServerLabel =
     versionMismatchServerName !== null
-      ? gt("{environment} server", { environment: versionMismatchServerName })
-      : gt("server", { $context: "noun, the T3 Code server" });
+      ? gt`${{ environment: versionMismatchServerName }} server`
+      : gt({ context: "noun, the T3 Code server" })`server`;
   const serverUpdateEnvironmentId = activeThreadEnvironmentId;
   const versionMismatchSelfUpdate = resolveServerSelfUpdateCapability(serverConfig);
   const versionMismatchInstallation = serverConfig?.environment.capabilities.serverInstallation;

@@ -54,9 +54,7 @@ export function ProjectCloneBanner(props: {
         )}
         numberOfLines={1}
       >
-        {cancelled
-          ? gt("Cancelled cloning {name}", { name })
-          : gt("Failed to clone {name}", { name })}
+        {cancelled ? gt`Cancelled cloning ${{ name }}` : gt`Failed to clone ${{ name }}`}
       </Text>
       {clone.error ? (
         <Text className="mt-0.5 text-xs text-danger-foreground" numberOfLines={3}>

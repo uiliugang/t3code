@@ -111,7 +111,7 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
       setError(
         cause instanceof Error
           ? (errorDisplayMessage(cause, m) ?? cause.message)
-          : gt("The provider could not complete this action."),
+          : gt`The provider could not complete this action.`,
       );
     }
   };
@@ -125,7 +125,7 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
       });
       if (AsyncResult.isFailure(response)) return response;
       setBody((current) => (current === submitted ? "" : current));
-      setNotice(gt("Reply posted."));
+      setNotice(gt`Reply posted.`);
       refresh();
       return response;
     });
@@ -167,8 +167,8 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
       : null;
   const canReply = permissions.canReply && Boolean(thread);
   const resolveLabel = thread?.isResolved
-    ? gt("Unresolve", { $context: "review thread" })
-    : gt("Resolve", { $context: "review thread" });
+    ? gt({ context: "review thread" })`Unresolve`
+    : gt({ context: "review thread" })`Resolve`;
   return (
     <PullRequestMarkdownRepository params={params} changeRequest={detail.data}>
       <View
@@ -228,7 +228,7 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
                     </Text>
                     {filePath === null ? null : (
                       <Button
-                        label={gt("View file diff")}
+                        label={gt`View file diff`}
                         onPress={() =>
                           navigation.navigate("PullRequestFile", { ...params, path: filePath })
                         }

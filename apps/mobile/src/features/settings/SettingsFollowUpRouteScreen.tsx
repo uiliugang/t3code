@@ -1,4 +1,4 @@
-import { msg, useGT, useMessages } from "gt-react-native";
+import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import {
   AuthSettingsWriteScope,
   isManagedSettingPath,
@@ -27,17 +27,17 @@ import { SettingsScreen } from "./components/SettingsScreen";
 
 const FOLLOW_UP_OPTIONS: ReadonlyArray<{
   readonly behavior: FollowUpBehavior;
-  readonly label: string;
+  readonly label: string | Msg;
   readonly description: string;
 }> = [
   {
     behavior: "queue",
-    label: msg("Queue", { $context: "verb, follow-up behavior" }),
+    label: msg({ context: "verb, follow-up behavior" })`Queue`,
     description: msg("Your message waits and runs after the current turn finishes."),
   },
   {
     behavior: "steer",
-    label: msg("Steer", { $context: "verb, follow-up behavior" }),
+    label: msg({ context: "verb, follow-up behavior" })`Steer`,
     description: msg("Your message reaches the agent right away, changing what it is working on."),
   },
 ];
@@ -63,7 +63,7 @@ export function SettingsFollowUpRouteScreen() {
       contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
     >
       <PromptSuggestionSettingsSections />
-      <SettingsSection title={gt("While the agent is running")}>
+      <SettingsSection title={gt`While the agent is running`}>
         {FOLLOW_UP_OPTIONS.map((option, index) => (
           <SettingsChoiceRow
             key={option.behavior}
@@ -127,12 +127,10 @@ function PromptSuggestionSettingsSections() {
         />
       ))}
       {needsDevicePreference && (
-        <SettingsSection title={gt("Composer")}>
+        <SettingsSection title={gt`Composer`}>
           <ListToggleRow
-            label={gt("Show predicted messages")}
-            description={gt(
-              "Uses your text generation model and counts toward its usage when an environment follows this device's preferences.",
-            )}
+            label={gt`Show predicted messages`}
+            description={gt`Uses your text generation model and counts toward its usage when an environment follows this device's preferences.`}
             disabled={!ready}
             value={showPredictedMessages}
             onValueChange={(value) => save({ showPredictedMessages: value })}
@@ -184,36 +182,28 @@ function PromptSuggestionEnvironmentSection({
   };
 
   return (
-    <SettingsSection title={showEnvironment ? gt("Composer · {label}", { label }) : gt("Composer")}>
+    <SettingsSection title={showEnvironment ? gt`Composer · ${{ label }}` : gt`Composer`}>
       <ListToggleRow
-        label={gt("Suggest next prompt")}
+        label={gt`Suggest next prompt`}
         description={
           managed
-            ? gt("Managed by {organization}.", { organization: managedPolicy?.organization ?? "" })
+            ? gt`Managed by ${{ organization: managedPolicy?.organization ?? "" }}.`
             : nativeManaged
-              ? gt("Native suggestions are managed by {organization}.", {
-                  organization: managedPolicy?.organization ?? "",
-                })
+              ? gt`Native suggestions are managed by ${{ organization: managedPolicy?.organization ?? "" }}.`
               : supportsFallback
-                ? gt(
-                    "Show a suggestion in the empty composer after a turn. Try the other source if the preferred one cannot give a suggestion.",
-                  )
-                : gt("Show a suggestion in the empty composer after a turn.")
+                ? gt`Show a suggestion in the empty composer after a turn. Try the other source if the preferred one cannot give a suggestion.`
+                : gt`Show a suggestion in the empty composer after a turn.`
         }
         disabled={disabled || (!supportsFallback && nativeManaged)}
         value={preference.enabled}
         onValueChange={(enabled) => save({ enabled })}
       />
       <SettingsChoiceRow
-        label={supportsFallback ? gt("Native suggestions first") : gt("Native suggestions")}
+        label={supportsFallback ? gt`Native suggestions first` : gt`Native suggestions`}
         description={
           supportsFallback
-            ? gt(
-                "Native suggestions may use plan quota even when the text generation model is preferred. Native suggestions require Codex 0.165 or later when using Codex.",
-              )
-            : gt(
-                "Native suggestions use an extra cached request on your plan. Requires Codex 0.165 or later.",
-              )
+            ? gt`Native suggestions may use plan quota even when the text generation model is preferred. Native suggestions require Codex 0.165 or later when using Codex.`
+            : gt`Native suggestions use an extra cached request on your plan. Requires Codex 0.165 or later.`
         }
         selected={preference.source === "native"}
         disabled={disabled}
@@ -221,19 +211,15 @@ function PromptSuggestionEnvironmentSection({
         onPress={() => save({ source: "native" })}
       />
       <SettingsChoiceRow
-        label={supportsFallback ? gt("Text generation model first") : gt("Text generation model")}
-        description={gt(
-          "Model suggestions use your text generation model and count toward its usage.",
-        )}
+        label={supportsFallback ? gt`Text generation model first` : gt`Text generation model`}
+        description={gt`Model suggestions use your text generation model and count toward its usage.`}
         selected={preference.source === "text-generation"}
         disabled={disabled}
         separated
         onPress={() => save({ source: "text-generation" })}
       />
       <Text className="px-4 pb-3 text-sm text-foreground-muted">
-        {gt(
-          "Restart running Claude sessions after changing suggestion settings. Until restarted, those sessions may still request native suggestions.",
-        )}
+        {gt`Restart running Claude sessions after changing suggestion settings. Until restarted, those sessions may still request native suggestions.`}
       </Text>
     </SettingsSection>
   );

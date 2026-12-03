@@ -6,7 +6,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { msg } from "gt-react";
+import { msg, plural, part } from "gt-react";
 
 import { m } from "../i18n/messages";
 import { stackedThreadToast } from "./ui/toast";
@@ -43,13 +43,13 @@ export function titleRegenerationToast(
         results.length === 1
           ? m(msg("Failed to regenerate thread title"))
           : m(
-              msg(
-                "{total, plural, one {Failed to regenerate {failed} of {total} thread titles} other {Failed to regenerate {failed} of {total} thread titles}}",
+              msg`${plural(
+                { total: results.length },
                 {
-                  failed: failures.length,
-                  total: results.length,
+                  one: part`Failed to regenerate ${{ failed: failures.length }} of ${{ total: results.length }} thread titles`,
+                  other: part`Failed to regenerate ${{ failed: failures.length }} of ${{ total: results.length }} thread titles`,
                 },
-              ),
+              )}`,
             ),
       description: failures[0],
     });

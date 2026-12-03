@@ -148,10 +148,8 @@ export function FontFamilyPicker({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt('"{font}" isn\'t monospace', { font: value }),
-          description: gt(
-            "Code and terminal need a fixed-width font, so the current font was kept.",
-          ),
+          title: gt`"${{ font: value }}" isn't monospace`,
+          description: gt`Code and terminal need a fixed-width font, so the current font was kept.`,
         }),
       );
       return;

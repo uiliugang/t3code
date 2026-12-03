@@ -39,7 +39,7 @@ export function VoiceInputErrorPill(props: {
   const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
-  const message = props.error ?? gt("Voice input failed");
+  const message = props.error ?? gt`Voice input failed`;
   const openSettings = props.errorAction === "settings";
   const compact = props.size === "compact";
   const errorLabel = props.errorCode ? VOICE_ERROR_LABELS[props.errorCode] : undefined;

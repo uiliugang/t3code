@@ -1,7 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react-native";
 import { Pressable, Switch, TextInput, View } from "react-native";
 import {
@@ -37,8 +36,7 @@ import {
   skillSourceFailure,
   type SkillFilter,
 } from "@t3tools/shared/skillsUi";
-import { useUiTranslation } from "../../lib/useUiTranslation";
-import { mobilePreferencesAtom } from "../../state/preferences";
+import { useUiLanguage, useUiTranslation } from "../../lib/useUiTranslation";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { ErrorBanner } from "../../components/ui/ErrorBanner";
@@ -84,8 +82,7 @@ function Field({
 }
 function SkillDate({ value }: { value: string | null }) {
   const t = useUiTranslation();
-  const prefs = useAtomValue(mobilePreferencesAtom);
-  const locale = AsyncResult.isSuccess(prefs) ? (prefs.value.uiLanguage ?? "en") : "en";
+  const locale = useUiLanguage();
   return (
     <Text className="text-xs text-foreground-muted">
       {value ? new Date(value).toLocaleString(locale) : t("Not scheduled")}
@@ -296,7 +293,7 @@ function BatchBindings({
         />
         {operations === null && (
           <Text accessibilityRole="alert" className="text-danger-foreground">
-            {gt("Update this environment to change skills with unavailable usage locations.")}
+            {gt`Update this environment to change skills with unavailable usage locations.`}
           </Text>
         )}
         {skills.length > 200 && (
@@ -1410,11 +1407,11 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
                         subactions: [
                           {
                             id: "location:",
-                            title: gt("All usage locations"),
+                            title: gt`All usage locations`,
                             state: locationFilter === null ? "on" : "off",
                           },
                           ...namedLocations.map(({ directory, name, available, count }) => {
-                            const label = available ? name : gt("{name} (unavailable)", { name });
+                            const label = available ? name : gt`${{ name }} (unavailable)`;
                             const sameName = namedLocations.some(
                               (other) => other.name === name && other.directory !== directory,
                             );

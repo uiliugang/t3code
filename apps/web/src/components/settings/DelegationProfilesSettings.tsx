@@ -89,11 +89,11 @@ export function DelegationProfilesSettings() {
       ) : null}
       {environment == null || config == null ? (
         <p className="text-sm text-muted-foreground">
-          {gt("Connect an environment to manage agent profiles.")}
+          {gt`Connect an environment to manage agent profiles.`}
         </p>
       ) : config.environment.capabilities.queuedRunDelegation !== true ? (
         <p className="text-sm text-muted-foreground">
-          {gt("Update {environment} to manage agent profiles.", { environment: environment.label })}
+          {gt`Update ${{ environment: environment.label }} to manage agent profiles.`}
         </p>
       ) : (
         <DelegationProfilesEditor
@@ -250,7 +250,7 @@ function DelegationProfilesEditor(props: {
         variant="plain"
         title={
           <>
-            {gt("Agent profiles")}
+            {gt`Agent profiles`}
             <span className="text-sm font-normal text-muted-foreground">
               {props.profiles.length}
             </span>
@@ -258,13 +258,13 @@ function DelegationProfilesEditor(props: {
         }
         headerAction={
           <SharedTooltipTrigger
-            label={gt("Add agent profile")}
+            label={gt`Add agent profile`}
             render={
               <Button
                 ref={addRef}
                 size="icon-sm"
                 variant="ghost-muted"
-                aria-label={gt("Add agent profile")}
+                aria-label={gt`Add agent profile`}
                 disabled={!permitted || saving}
                 onClick={(event) => {
                   openerRef.current = event.currentTarget;
@@ -279,7 +279,7 @@ function DelegationProfilesEditor(props: {
       >
         {props.profiles.length === 0 ? (
           <p className="px-4 py-6 text-sm text-muted-foreground sm:px-4">
-            {gt("No agent profiles yet.")}
+            {gt`No agent profiles yet.`}
           </p>
         ) : (
           <ul className="grid gap-6 px-4 py-6">
@@ -303,10 +303,10 @@ function DelegationProfilesEditor(props: {
                   profile.capabilities?.mcpDelegate !== false ? (
                     <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
                       {profile.capabilities?.queuedDelegate !== false ? (
-                        <Badge variant="outline">{gt("Queue")}</Badge>
+                        <Badge variant="outline">{gt`Queue`}</Badge>
                       ) : null}
                       {profile.capabilities?.mcpDelegate !== false ? (
-                        <Badge variant="outline">{gt("MCP delegate_task")}</Badge>
+                        <Badge variant="outline">{gt`MCP delegate_task`}</Badge>
                       ) : null}
                     </div>
                   ) : null}
@@ -328,7 +328,7 @@ function DelegationProfilesEditor(props: {
                           size="icon-sm"
                           variant="ghost-muted"
                           disabled={!permitted || saving}
-                          aria-label={gt("Actions for {name}", { name: profile.name })}
+                          aria-label={gt`Actions for ${{ name: profile.name }}`}
                         />
                       }
                       onClick={(event) => {
@@ -338,9 +338,9 @@ function DelegationProfilesEditor(props: {
                       <MoreVerticalIcon aria-hidden strokeWidth="1.5" className="size-[18px]" />
                     </MenuTrigger>
                     <MenuPopup align="end">
-                      <MenuItem onClick={() => setDraft(profile)}>{gt("Edit")}</MenuItem>
+                      <MenuItem onClick={() => setDraft(profile)}>{gt`Edit`}</MenuItem>
                       <MenuItem variant="destructive" onClick={() => setRemoving(profile)}>
-                        {gt("Delete")}
+                        {gt`Delete`}
                       </MenuItem>
                     </MenuPopup>
                   </Menu>
@@ -358,12 +358,8 @@ function DelegationProfilesEditor(props: {
       >
         <DialogPopup initialFocus={nameRef} finalFocus={finalFocus}>
           <DialogHeader>
-            <DialogTitle>
-              {editing ? gt("Edit agent profile") : gt("Add agent profile")}
-            </DialogTitle>
-            <DialogDescription>
-              {gt("Saved on {environment}", { environment: props.label })}
-            </DialogDescription>
+            <DialogTitle>{editing ? gt`Edit agent profile` : gt`Add agent profile`}</DialogTitle>
+            <DialogDescription>{gt`Saved on ${{ environment: props.label }}`}</DialogDescription>
           </DialogHeader>
           {draft === null ? null : (
             <DialogPanel>
@@ -394,7 +390,7 @@ function DelegationProfilesEditor(props: {
                 }}
               >
                 <div className="grid gap-2">
-                  <Label htmlFor={formId + "-name"}>{gt("Agent profile name")}</Label>
+                  <Label htmlFor={formId + "-name"}>{gt`Agent profile name`}</Label>
                   <Input
                     ref={nameRef}
                     id={formId + "-name"}
@@ -406,7 +402,7 @@ function DelegationProfilesEditor(props: {
                   />
                 </div>
                 <div className="grid gap-2">
-                  <Label htmlFor={formId + "-slug"}>{gt("Slug")}</Label>
+                  <Label htmlFor={formId + "-slug"}>{gt`Slug`}</Label>
                   <Input
                     id={formId + "-slug"}
                     value={draft.slug ?? ""}
@@ -417,12 +413,12 @@ function DelegationProfilesEditor(props: {
                   />
                   {slugConflict ? (
                     <p role="alert" className="text-sm text-destructive">
-                      {gt("This slug is already in use.")}
+                      {gt`This slug is already in use.`}
                     </p>
                   ) : null}
                 </div>
                 <div className="grid gap-2">
-                  <Label htmlFor={formId + "-description"}>{gt("Description")}</Label>
+                  <Label htmlFor={formId + "-description"}>{gt`Description`}</Label>
                   <Input
                     id={formId + "-description"}
                     value={draft.description ?? ""}
@@ -443,7 +439,7 @@ function DelegationProfilesEditor(props: {
                         })
                       }
                     />
-                    {gt("Queued message delegation")}
+                    {gt`Queued message delegation`}
                   </Label>
                   <Label className="flex items-center">
                     <Checkbox
@@ -453,12 +449,12 @@ function DelegationProfilesEditor(props: {
                         setDraft({ ...draft, capabilities: { ...draft.capabilities, mcpDelegate } })
                       }
                     />
-                    {gt("MCP delegate_task")}
+                    {gt`MCP delegate_task`}
                   </Label>
                 </div>
                 <div className="grid gap-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label render={<span />}>{gt("Provider and model")}</Label>
+                    <Label render={<span />}>{gt`Provider and model`}</Label>
                     {selectedOptions?.length ? (
                       <Button
                         size="xs"
@@ -470,23 +466,21 @@ function DelegationProfilesEditor(props: {
                           setDraft({ ...draft, modelSelection: { instanceId, model } });
                         }}
                       >
-                        {gt("Use model defaults")}
+                        {gt`Use model defaults`}
                       </Button>
                     ) : null}
                   </div>
                   {activeInstanceId === undefined ? (
                     <p className="text-sm text-muted-foreground">
-                      {gt("No available models. Set up a provider first.")}
+                      {gt`No available models. Set up a provider first.`}
                     </p>
                   ) : (
                     <ProviderModelPicker
                       environmentId={props.environmentId}
                       activeInstanceId={activeInstanceId}
                       model={draft.modelSelection?.model ?? ""}
-                      {...(draft.modelSelection === null
-                        ? { triggerLabel: gt("Choose model") }
-                        : {})}
-                      triggerAriaLabel={gt("Provider and model")}
+                      {...(draft.modelSelection === null ? { triggerLabel: gt`Choose model` } : {})}
+                      triggerAriaLabel={gt`Provider and model`}
                       triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME + " w-full sm:max-w-none"}
                       lockedProvider={null}
                       instanceEntries={pickerEntries}
@@ -502,7 +496,7 @@ function DelegationProfilesEditor(props: {
                         queuedDelegateEnabled &&
                         entries.find((entry) => entry.instanceId === instanceId)?.snapshot
                           .supportsReadOnly === false
-                          ? gt("This provider does not support read-only delegation.")
+                          ? gt`This provider does not support read-only delegation.`
                           : null
                       }
                       onInstanceModelChange={(instanceId, model) =>
@@ -520,10 +514,8 @@ function DelegationProfilesEditor(props: {
                   {draft.modelSelection !== null && !modelAvailable ? (
                     <p role="alert" className="text-sm text-destructive">
                       {selectedProvider !== undefined && !readOnlySupported
-                        ? gt(
-                            "This provider does not support read-only delegation. Choose another model.",
-                          )
-                        : gt("This model is unavailable. Choose another model.")}
+                        ? gt`This provider does not support read-only delegation. Choose another model.`
+                        : gt`This model is unavailable. Choose another model.`}
                     </p>
                   ) : null}
                   {first === undefined ? (
@@ -532,12 +524,12 @@ function DelegationProfilesEditor(props: {
                       search={{ machine: props.environmentId }}
                       className="w-fit text-sm underline"
                     >
-                      {gt("Manage providers")}
+                      {gt`Manage providers`}
                     </Link>
                   ) : null}
                 </div>
                 <div className="grid gap-2">
-                  <Label htmlFor={formId + "-prompt"}>{gt("Subagent prompt")}</Label>
+                  <Label htmlFor={formId + "-prompt"}>{gt`Subagent prompt`}</Label>
                   <Textarea
                     id={formId + "-prompt"}
                     value={draft.prompt ?? ""}
@@ -552,11 +544,11 @@ function DelegationProfilesEditor(props: {
           )}
           <DialogFooter variant="bare">
             <Button variant="outline" disabled={saving} onClick={() => setDraft(null)}>
-              {gt("Cancel")}
+              {gt`Cancel`}
             </Button>
             <Button type="submit" form={formId} disabled={!canSave}>
               {saving ? <Spinner /> : null}
-              {saving ? gt("Saving…") : editing ? gt("Save changes") : gt("Add agent profile")}
+              {saving ? gt`Saving…` : editing ? gt`Save changes` : gt`Add agent profile`}
             </Button>
           </DialogFooter>
         </DialogPopup>
@@ -569,16 +561,14 @@ function DelegationProfilesEditor(props: {
       >
         <AlertDialogPopup finalFocus={finalFocus}>
           <AlertDialogHeader>
-            <AlertDialogTitle>{gt("Delete agent profile?")}</AlertDialogTitle>
+            <AlertDialogTitle>{gt`Delete agent profile?`}</AlertDialogTitle>
             <AlertDialogDescription>
-              {gt("Delete {name}? Existing delegated tasks will keep running.", {
-                name: removing?.name ?? "",
-              })}
+              {gt`Delete ${{ name: removing?.name ?? "" }}? Existing delegated tasks will keep running.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogClose render={<Button variant="outline" disabled={saving} />}>
-              {gt("Cancel")}
+              {gt`Cancel`}
             </AlertDialogClose>
             <Button
               variant="destructive"
@@ -588,7 +578,7 @@ function DelegationProfilesEditor(props: {
               }}
             >
               {saving ? <Spinner /> : null}
-              {gt("Delete")}
+              {gt`Delete`}
             </Button>
           </AlertDialogFooter>
         </AlertDialogPopup>

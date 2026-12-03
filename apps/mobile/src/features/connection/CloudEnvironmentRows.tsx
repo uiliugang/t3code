@@ -355,9 +355,9 @@ function CloudEnvironmentRowShell(props: {
   };
   const gt = useGT();
   const rowActionLabel = props.onOpen
-    ? gt("Manage {environment}", { environment: props.label })
+    ? gt`Manage ${{ environment: props.label }}`
     : props.onRemove
-      ? gt("Remove {environment} from this device", { environment: props.label })
+      ? gt`Remove ${{ environment: props.label }} from this device`
       : undefined;
   return (
     <View collapsable={false} className="flex-row items-center gap-3 bg-grouped-card px-4 py-3.5">

@@ -23,8 +23,8 @@ import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 
 const KIND_LABELS = {
   subagent: msg("Subagent"),
-  command: msg("Command", { $context: "noun, a running shell command" }),
-  monitor: msg("Monitor", { $context: "noun, a background watcher task" }),
+  command: msg({ context: "noun, a running shell command" })`Command`,
+  monitor: msg({ context: "noun, a background watcher task" })`Monitor`,
   background_task: msg("Background task"),
 } as const;
 
@@ -140,7 +140,7 @@ function BackgroundWorkRow(props: {
   ) : (
     <Pressable
       accessibilityRole="link"
-      accessibilityLabel={gt("Open subagent {label}", { label: item.label })}
+      accessibilityLabel={gt`Open subagent ${{ label: item.label }}`}
       onPress={() => props.onOpen(openTarget, item.label)}
       className="active:opacity-70"
     >

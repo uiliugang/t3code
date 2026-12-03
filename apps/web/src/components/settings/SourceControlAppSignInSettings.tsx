@@ -177,15 +177,15 @@ export function SourceControlAppSignInSettings({
           {t("Signed in as")}
           <RedactedSensitiveText
             value={account}
-            ariaLabel={gt("Signed-in GitHub account")}
+            ariaLabel={gt`Signed-in GitHub account`}
             revealTooltip={t("Show account")}
             hideTooltip={t("Hide account")}
           />
         </span>
       ) : tokenOverrides ? (
-        gt("Signed in, but the token saved below is used while it can be read.")
+        gt`Signed in, but the token saved below is used while it can be read.`
       ) : (
-        gt("Signed in")
+        gt`Signed in`
       );
     action = (
       <Button size="xs" variant="outline" disabled={!canSignIn} onClick={() => void signOut()}>
@@ -193,7 +193,7 @@ export function SourceControlAppSignInSettings({
       </Button>
     );
   } else if (waiting !== null) {
-    subtitle = gt("Approve the app on GitHub to finish signing in.");
+    subtitle = gt`Approve the app on GitHub to finish signing in.`;
     action = (
       <Button
         size="xs"
@@ -207,7 +207,7 @@ export function SourceControlAppSignInSettings({
       </Button>
     );
   } else {
-    subtitle = gt("A far higher GitHub API rate limit than a personal token or gh login.");
+    subtitle = gt`A far higher GitHub API rate limit than a personal token or gh login.`;
     action = (
       <Button
         size="xs"
@@ -215,7 +215,7 @@ export function SourceControlAppSignInSettings({
         onClick={() => void signIn()}
       >
         {state.status === "starting" ? <Spinner /> : null}
-        {state.status === "failed" ? gt("Try again") : gt("Sign in with GitHub")}
+        {state.status === "failed" ? gt`Try again` : gt`Sign in with GitHub`}
       </Button>
     );
   }

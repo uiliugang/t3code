@@ -117,9 +117,7 @@ export function getProviderStatusMessage(
   const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);
   if (!status.installed && hasProviderSetup(status)) {
     return resolve(
-      msg("Open provider setup to install {provider} on this environment.", {
-        provider: formatProviderDriverKindLabel(status.driver),
-      }),
+      msg`Open provider setup to install ${{ provider: formatProviderDriverKindLabel(status.driver) }} on this environment.`,
     );
   }
   if (status.auth.status === "unauthenticated") {
@@ -133,8 +131,8 @@ export function getProviderStatusMessage(
   return status.status === "ready"
     ? resolve(msg("No models are available for this provider."))
     : status.status === "error"
-      ? resolve(msg("{provider} provider is unavailable.", { provider: providerName }))
-      : resolve(msg("{provider} provider has limited availability.", { provider: providerName }));
+      ? resolve(msg`${{ provider: providerName }} provider is unavailable.`)
+      : resolve(msg`${{ provider: providerName }} provider has limited availability.`);
 }
 
 export const ProviderStatusBanner = memo(function ProviderStatusBanner({

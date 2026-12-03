@@ -54,22 +54,20 @@ export function PromptSuggestionSettingsRow({
       (supportsFallback || !supported || preferences[index]?.source === "native") &&
       isManagedSettingPath(serverConfig.managedPolicy, "promptSuggestionsEnabled"),
   )?.serverConfig.managedPolicy?.organization;
-  const label = gt("Suggest next prompt");
-  const sourceLabel = supportsFallback ? gt("Suggestion priority") : gt("Suggestion source");
+  const label = gt`Suggest next prompt`;
+  const sourceLabel = supportsFallback ? gt`Suggestion priority` : gt`Suggestion source`;
   const sources = [
     {
       value: "native",
-      label: supportsFallback ? gt("Native suggestions first") : gt("Native suggestions"),
+      label: supportsFallback ? gt`Native suggestions first` : gt`Native suggestions`,
     },
     {
       value: "text-generation",
-      label: supportsFallback ? gt("Text generation model first") : gt("Text generation model"),
+      label: supportsFallback ? gt`Text generation model first` : gt`Text generation model`,
     },
   ] as const;
   const managed =
-    managedBy === undefined
-      ? undefined
-      : gt("Managed by {organization}.", { organization: managedBy });
+    managedBy === undefined ? undefined : gt`Managed by ${{ organization: managedBy }}.`;
 
   return (
     <>
@@ -77,26 +75,20 @@ export function PromptSuggestionSettingsRow({
         {...setting}
         description={
           supportsFallback
-            ? gt(
-                "Show a suggestion in the empty composer after a turn. Try the other source if the preferred one cannot give a suggestion.",
-              )
+            ? gt`Show a suggestion in the empty composer after a turn. Try the other source if the preferred one cannot give a suggestion.`
             : supported
-              ? gt(
-                  "Show a suggestion in the empty composer after a turn. Choose its source for the selected environment.",
-                )
+              ? gt`Show a suggestion in the empty composer after a turn. Choose its source for the selected environment.`
               : targets.length > 0
-                ? gt("Update the selected environment to choose a single suggestion source.")
-                : gt("Connect an environment to choose a suggestion source.")
+                ? gt`Update the selected environment to choose a single suggestion source.`
+                : gt`Connect an environment to choose a suggestion source.`
         }
         managed={managed}
         status={
           targets.length > 0 && !permitted
-            ? gt("This connection lacks permission to change settings on the selected environment.")
+            ? gt`This connection lacks permission to change settings on the selected environment.`
             : legacyNativeManaged === undefined
               ? undefined
-              : gt("Native suggestions are managed by {organization}.", {
-                  organization: legacyNativeManaged,
-                })
+              : gt`Native suggestions are managed by ${{ organization: legacyNativeManaged }}.`
         }
         control={
           <>
@@ -120,7 +112,7 @@ export function PromptSuggestionSettingsRow({
                   className="w-auto min-w-0 max-w-full"
                   aria-label={sourceLabel}
                 >
-                  <SelectValue placeholder={gt("Mixed")} />
+                  <SelectValue placeholder={gt`Mixed`} />
                 </SelectTrigger>
                 <SelectPopup align="end" alignItemWithTrigger={false}>
                   {sources.map(({ value, label }) => (
@@ -163,29 +155,19 @@ export function PromptSuggestionSettingsRow({
         {supported && (
           <p className="pb-2 text-xs text-muted-foreground">
             {supportsFallback
-              ? gt(
-                  "Native suggestions may use plan quota even when the text generation model is preferred. Native suggestions require Codex 0.165 or later when using Codex.",
-                )
+              ? gt`Native suggestions may use plan quota even when the text generation model is preferred. Native suggestions require Codex 0.165 or later when using Codex.`
               : legacyBothEnabled
-                ? gt(
-                    "This environment is using its previous suggestion preferences. Choose a source to use it exclusively.",
-                  )
+                ? gt`This environment is using its previous suggestion preferences. Choose a source to use it exclusively.`
                 : mixedSource
-                  ? gt("The selected environments use different suggestion sources.")
+                  ? gt`The selected environments use different suggestion sources.`
                   : first?.source === "native"
-                    ? gt(
-                        "Native suggestions use an extra cached request on your plan. Requires Codex 0.165 or later.",
-                      )
-                    : gt(
-                        "Model suggestions use your text generation model and count toward its usage.",
-                      )}
+                    ? gt`Native suggestions use an extra cached request on your plan. Requires Codex 0.165 or later.`
+                    : gt`Model suggestions use your text generation model and count toward its usage.`}
           </p>
         )}
         {supported && (
           <p className="pb-2 text-xs text-muted-foreground">
-            {gt(
-              "Restart running Claude sessions after changing suggestion settings. Until restarted, those sessions may still request native suggestions.",
-            )}
+            {gt`Restart running Claude sessions after changing suggestion settings. Until restarted, those sessions may still request native suggestions.`}
           </p>
         )}
       </SettingsRow>
@@ -196,14 +178,12 @@ export function PromptSuggestionSettingsRow({
           ))) && (
         <SettingsRow
           id="composer-predictions"
-          title={gt("Show predicted messages")}
-          description={gt(
-            "Uses your text generation model and counts toward its usage when an environment follows this device's preferences.",
-          )}
+          title={gt`Show predicted messages`}
+          description={gt`Uses your text generation model and counts toward its usage when an environment follows this device's preferences.`}
           resetAction={
             showPredictedMessages !== DEFAULT_CLIENT_SETTINGS.showPredictedMessages ? (
               <SettingResetButton
-                label={gt("predicted messages")}
+                label={gt`predicted messages`}
                 onClick={() =>
                   updateDevice({
                     showPredictedMessages: DEFAULT_CLIENT_SETTINGS.showPredictedMessages,
@@ -214,7 +194,7 @@ export function PromptSuggestionSettingsRow({
           }
           control={
             <Switch
-              aria-label={gt("Show predicted messages")}
+              aria-label={gt`Show predicted messages`}
               checked={showPredictedMessages}
               onCheckedChange={(checked) => updateDevice({ showPredictedMessages: checked })}
             />

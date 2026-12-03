@@ -57,7 +57,7 @@ function ResolvedWorkspaceFileImagePreview(props: {
               resizeMode="contain"
               onLoadStart={() => setLoadError(null)}
               onError={(event) => {
-                setLoadError(event.nativeEvent.error || gt("The image could not be rendered."));
+                setLoadError(event.nativeEvent.error || gt`The image could not be rendered.`);
               }}
             />
           </PresentationSource>
@@ -83,7 +83,7 @@ export function WorkspaceFileImagePreview(props: {
 }) {
   const gt = useGT();
   if (props.uri === null) {
-    return <FilePreviewLoading message={gt("Preparing image preview...")} background="card" />;
+    return <FilePreviewLoading message={gt`Preparing image preview...`} background="card" />;
   }
 
   return (

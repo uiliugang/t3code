@@ -375,7 +375,7 @@ export function PullRequestsScreen(
                   write={(pullRequestSavedViews) => ({ pullRequestSavedViews })}
                   list="pullRequest"
                   suggestedName={
-                    controls.involvement === "reviewing" ? gt("PRs Requesting My Review") : ""
+                    controls.involvement === "reviewing" ? gt`PRs Requesting My Review` : ""
                   }
                   matches={pullRequestViewMatches}
                   scope={{
@@ -429,7 +429,7 @@ export function PullRequestsScreen(
                     environments.find(
                       (environment) => environment.environmentId === error.environmentId,
                     )?.environmentLabel ||
-                    gt("Environment", { $context: "fallback name for a server" }),
+                    gt({ context: "fallback name for a server" })`Environment`,
                   message: error.message,
                   hasProject: Boolean(error.projectTitle),
                 }))}

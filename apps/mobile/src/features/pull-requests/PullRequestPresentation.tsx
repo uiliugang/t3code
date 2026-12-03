@@ -7,7 +7,7 @@ import { describePullRequestReadFailure } from "@t3tools/client-runtime/pull-req
 import type { PullRequestActor, SourceControlProviderKind } from "@t3tools/contracts";
 import IconAlertTriangle from "@tabler/icons-react-native/IconAlertTriangle";
 import { Image } from "expo-image";
-import { useGT, useMessages } from "gt-react-native";
+import { useGT, useMessages, select } from "gt-react-native";
 import { View } from "react-native";
 import { useResolveClassNames } from "uniwind";
 
@@ -43,12 +43,14 @@ export function PullRequestReadStatus(props: {
     <EmptyState
       title={
         failure?.title ??
-        gt(
-          "Couldn't load this {term, select, mr {merge request} cr {change request} other {pull request}}",
+        gt`Couldn't load this ${select(
+          { term: changeRequestTermKind(props.terminology) },
           {
-            term: changeRequestTermKind(props.terminology),
+            mr: "merge request",
+            cr: "change request",
+            other: "pull request",
           },
-        )
+        )}`
       }
       detail={failure?.description ?? props.error}
       variant="plain"

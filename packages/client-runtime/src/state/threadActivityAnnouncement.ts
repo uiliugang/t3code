@@ -1,7 +1,7 @@
 import type { OrchestrationV2Run, OrchestrationV2RunStatus, RunId } from "@t3tools/contracts";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 export type ThreadActivityStatus = "working" | "approval" | "input" | "idle";
 
@@ -15,10 +15,7 @@ export const THREAD_STATUS_TEXT = {
   stopped: msg("Stopped"),
 } as const;
 
-export function threadRequestText(
-  request: "approval" | "input",
-  resolve: MFunctionType = mFallback,
-) {
+export function threadRequestText(request: "approval" | "input", resolve: M = mFallback) {
   return resolve(THREAD_STATUS_TEXT[request]);
 }
 
@@ -58,7 +55,7 @@ const STARTING_RUN_STATUSES: ReadonlySet<OrchestrationV2RunStatus | null> = new 
 
 export function runOutcomeText(
   status: OrchestrationV2RunStatus | null,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string | null {
   switch (status) {
     case "completed":
@@ -112,7 +109,7 @@ export function announcedRun(
 export function nextThreadAnnouncement(
   previous: ThreadAnnouncementMemory | null,
   next: ThreadActivitySnapshot,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): { readonly memory: ThreadAnnouncementMemory; readonly announcement: string | null } {
   const idle = next.status === "idle";
   // A run still starting up while the thread looks idle (a queued message,

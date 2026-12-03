@@ -34,6 +34,14 @@ describe("t3code/require-ui-translation", () => {
     const node = <T><Text aria-label="More options">Options</Text></T>;
   `,
   );
+  rule.valid(
+    "accepts translation context in tagged templates",
+    'const title = gt({ context: "button" })`Open`; const label = msg({ context: "menu" })`Open`;',
+  );
+  rule.invalid(
+    "rejects untranslated context passed as ordinary UI copy",
+    'const item = makeItem({ context: "Waiting for approval" });',
+  );
   rule.invalid(
     "rejects untranslated copy in an unrelated component named T",
     `

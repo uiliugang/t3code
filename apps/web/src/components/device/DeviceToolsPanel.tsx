@@ -72,14 +72,14 @@ const ANDROID_PERMISSIONS: ReadonlyArray<{ value: DevicePermission; label: strin
 
 const LOCATION_PRESETS = [
   {
-    label: msg("San Francisco", { $context: "city name" }),
+    label: msg({ context: "city name" })`San Francisco`,
     latitude: 37.7749,
     longitude: -122.4194,
   },
-  { label: msg("New York", { $context: "city name" }), latitude: 40.7128, longitude: -74.006 },
-  { label: msg("London", { $context: "city name" }), latitude: 51.5074, longitude: -0.1278 },
-  { label: msg("Stockholm", { $context: "city name" }), latitude: 59.3293, longitude: 18.0686 },
-  { label: msg("Tokyo", { $context: "city name" }), latitude: 35.6762, longitude: 139.6503 },
+  { label: msg({ context: "city name" })`New York`, latitude: 40.7128, longitude: -74.006 },
+  { label: msg({ context: "city name" })`London`, latitude: 51.5074, longitude: -0.1278 },
+  { label: msg({ context: "city name" })`Stockholm`, latitude: 59.3293, longitude: 18.0686 },
+  { label: msg({ context: "city name" })`Tokyo`, latitude: 35.6762, longitude: 139.6503 },
 ] as const;
 
 export function DeviceToolsPanel(props: {
@@ -395,7 +395,7 @@ function ChoiceSelect<V extends string>(props: {
           {current ? (
             m(current.label)
           ) : (
-            <span className="text-muted-foreground">{props.placeholder ?? gt("Unknown")}</span>
+            <span className="text-muted-foreground">{props.placeholder ?? gt`Unknown`}</span>
           )}
         </SelectValue>
       </SelectTrigger>
@@ -498,7 +498,7 @@ function LocationSection(props: {
           value={null}
           disabled={props.disabled}
           onValueChange={(value) => {
-            const preset = LOCATION_PRESETS.find((candidate) => candidate.label === value);
+            const preset = typeof value === "string" ? LOCATION_PRESETS[Number(value)] : undefined;
             if (!preset) return;
             setLatitude(String(preset.latitude));
             setLongitude(String(preset.longitude));
@@ -511,8 +511,9 @@ function LocationSection(props: {
             </SelectValue>
           </SelectTrigger>
           <SelectPopup align="start" alignItemWithTrigger={false}>
-            {LOCATION_PRESETS.map((preset) => (
-              <SelectItem key={preset.label} value={preset.label}>
+            {LOCATION_PRESETS.map((preset, index) => (
+              // oxlint-disable-next-line react/no-array-index-key -- a fixed list, and its labels are messages, not strings
+              <SelectItem key={index} value={String(index)}>
                 {m(preset.label)}
               </SelectItem>
             ))}

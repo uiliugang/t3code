@@ -371,7 +371,7 @@ export function V5StackHeader(props: {
                 placeholder={
                   mailSearch?.placeholder ??
                   searchOptions?.placeholder ??
-                  gt("Search", { $context: "search field placeholder" })
+                  gt({ context: "search field placeholder" })`Search`
                 }
                 onFocus={(event) => {
                   searchOptions?.onFocus?.(event);

@@ -89,7 +89,7 @@ export function AutoSettleSettingsRows(props: {
   return (
     <View className="gap-6">
       {!projectSelected ? (
-        <SettingsSection title={gt("Usage limits")}>
+        <SettingsSection title={gt`Usage limits`}>
           <SettingsSwitchRow
             icon="clock"
             label={t("Resume after usage limits")}
@@ -112,7 +112,7 @@ export function AutoSettleSettingsRows(props: {
           />
         </SettingsSection>
       ) : null}
-      <SettingsSection title={gt("Auto-settle")}>
+      <SettingsSection title={gt`Auto-settle`}>
         <SettingsSwitchRow
           icon="arrow.triangle.branch"
           label={t("Auto-settle merged threads")}
@@ -144,7 +144,7 @@ export function AutoSettleSettingsRows(props: {
         ) : null}
       </SettingsSection>
       {!props.pending && mismatches.length > 0 ? (
-        <SettingsSection title={gt("Across environments")}>
+        <SettingsSection title={gt`Across environments`}>
           <View className="gap-3 p-4">
             <Text className="text-base text-foreground">{t("Auto-settle defaults differ")}</Text>
             <Text className="text-sm text-foreground-muted">
@@ -173,7 +173,7 @@ export function WorkingSectionSettings() {
 
   return (
     <View className="gap-3">
-      <SettingsSection title={gt("Sidebar")}>
+      <SettingsSection title={gt`Sidebar`}>
         <SettingsSwitchRow
           icon="bolt.circle"
           label={t("Working section")}
@@ -201,7 +201,7 @@ export function NewThreadSettingsSection() {
     AsyncResult.isSuccess(preferences) && preferences.value.useLastProjectForNewThreads !== false;
 
   return (
-    <SettingsSection title={gt("New threads")}>
+    <SettingsSection title={gt`New threads`}>
       <SettingsSwitchRow
         icon="square.and.pencil"
         label={t("Use last project")}

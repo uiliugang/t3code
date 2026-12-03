@@ -233,13 +233,13 @@ export function DeviceStreamView(props: {
 
   const phoneUnavailableReason =
     isDuo && !screen?.supportsHingeAngle
-      ? gt("iPhone Duo 3D requires Device Hub {version} or newer", { version: "0.11.0" })
+      ? gt`iPhone Duo 3D requires Device Hub ${{ version: "0.11.0" }} or newer`
       : phoneUnavailable
-        ? gt("3D is unavailable on this browser")
+        ? gt`3D is unavailable on this browser`
         : mjpegUrl
-          ? gt("3D requires the H.264 stream")
+          ? gt`3D requires the H.264 stream`
           : props.axOverlay
-            ? gt("Turn off accessibility frames to use 3D")
+            ? gt`Turn off accessibility frames to use 3D`
             : null;
 
   const keyboardSource = deviceKeyboard(props.platform, props.deviceName ?? "");

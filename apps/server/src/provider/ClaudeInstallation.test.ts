@@ -45,14 +45,14 @@ const harness = Effect.fn("ClaudeInstallation.test.harness")(function* (
         yield* fs.makeDirectory(path.dirname(record), { recursive: true });
         yield* fs.writeFileString(record, JSON.stringify({ version: "2.1.314" }));
       }
+      const exitCode =
+        installing && mode === "blocked"
+          ? Effect.never
+          : Effect.succeed(ChildProcessSpawner.ExitCode(installing && mode === "failure" ? 1 : 0));
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
-        exitCode:
-          installing && mode === "blocked"
-            ? Effect.never
-            : Effect.succeed(
-                ChildProcessSpawner.ExitCode(installing && mode === "failure" ? 1 : 0),
-              ),
+        exitCode,
+        exitStatus: exitCode.pipe(Effect.map((code) => ({ _tag: "Exited", code }))),
         isRunning: Effect.succeed(false),
         kill: () => Deferred.succeed(killed, undefined).pipe(Effect.asVoid),
         unref: Effect.succeed(Effect.void),

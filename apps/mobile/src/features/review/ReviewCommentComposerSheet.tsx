@@ -2,7 +2,7 @@ import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { TextInputWrapper } from "expo-paste-input";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { useGT } from "gt-react-native";
+import { useGT, plural, part } from "gt-react-native";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, View, useWindowDimensions } from "react-native";
 import * as Dialog from "../../components/ui/Dialog";
@@ -101,13 +101,17 @@ export function ReviewCommentComposerSheet(props: ReviewCommentComposerSheetProp
   const selectionLabel =
     selectedLines.length === 1
       ? firstNumber !== null
-        ? gt("Line {line}", { line: firstNumber })
-        : gt("File comment")
+        ? gt`Line ${{ line: firstNumber }}`
+        : gt`File comment`
       : firstNumber !== null && lastNumber !== null && firstNumber < lastNumber
-        ? gt("Lines {first}-{last}", { first: firstNumber, last: lastNumber })
-        : gt("{count, plural, one {{count} lines selected} other {{count} lines selected}}", {
-            count: selectedLines.length,
-          });
+        ? gt`Lines ${{ first: firstNumber }}-${{ last: lastNumber }}`
+        : gt`${plural(
+            { count: selectedLines.length },
+            {
+              one: part`${{ count: selectedLines.length }} lines selected`,
+              other: part`${{ count: selectedLines.length }} lines selected`,
+            },
+          )}`;
   const previewHeight = Math.max(
     Math.min(selectedLines.length, REVIEW_COMMENT_PREVIEW_MAX_LINES) * codeSurface.rowHeight,
     codeSurface.rowHeight,
@@ -129,7 +133,7 @@ export function ReviewCommentComposerSheet(props: ReviewCommentComposerSheetProp
       if (result === null) return;
       appendImages(result.attachments);
       if (result.error && isMountedRef.current) {
-        Dialog.alert(gt("Could not paste image"), result.error);
+        Dialog.alert(gt`Could not paste image`, result.error);
       }
     })();
   });

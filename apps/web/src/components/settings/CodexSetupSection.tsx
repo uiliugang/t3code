@@ -142,23 +142,23 @@ export function CodexSetupSection(props: CodexSetupSectionProps) {
                   Signed in as{" "}
                   <RedactedSensitiveText
                     value={props.provider.auth.email.trim()}
-                    ariaLabel={gt("Toggle account email visibility")}
-                    revealTooltip={gt("Click to reveal email")}
-                    hideTooltip={gt("Click to hide email")}
+                    ariaLabel={gt`Toggle account email visibility`}
+                    revealTooltip={gt`Click to reveal email`}
+                    hideTooltip={gt`Click to hide email`}
                     className="break-all"
                   />
                   .
                 </T>
               </>
             ) : (
-              gt("Connected with your Codex CLI.")
+              gt`Connected with your Codex CLI.`
             )
           ) : existingChecking ? (
-            gt("Checking your Codex CLI...")
+            gt`Checking your Codex CLI...`
           ) : props.provider?.installed ? (
             existingSummary.headline
           ) : (
-            gt("Code with your ChatGPT subscription.")
+            gt`Code with your ChatGPT subscription.`
           )
         }
         control={
@@ -422,7 +422,7 @@ function ManagedCodexSetup({
           setError(
             failure instanceof Error
               ? (thrownErrorMessage(failure, resolveMessage) ?? failure.message)
-              : gt("Codex setup failed. Try again."),
+              : gt`Codex setup failed. Try again.`,
           );
         }
       } else {
@@ -430,7 +430,7 @@ function ManagedCodexSetup({
         onSuccess?.(result.value);
       }
     } catch {
-      setError(gt("Codex setup failed. Try again."));
+      setError(gt`Codex setup failed. Try again.`);
     }
     pendingRef.current = false;
     setPending(false);
@@ -470,8 +470,8 @@ function ManagedCodexSetup({
   ) {
     setError(
       handoffQuery.data?.phase === "auth"
-        ? (handoffQuery.data.state.message ?? gt("ChatGPT sign-in could not finish. Try again."))
-        : gt("ChatGPT sign-in on the primary environment was interrupted. Try again."),
+        ? (handoffQuery.data.state.message ?? gt`ChatGPT sign-in could not finish. Try again.`)
+        : gt`ChatGPT sign-in on the primary environment was interrupted. Try again.`,
     );
     setHandoff(null);
   }
@@ -508,7 +508,7 @@ function ManagedCodexSetup({
         await ensureLocalApi().shell.openExternal(authorizationUrl);
       }
     } catch {
-      setError(gt("Could not finish sign-in on this computer. Try again."));
+      setError(gt`Could not finish sign-in on this computer. Try again.`);
     }
   };
 
@@ -637,37 +637,30 @@ function ManagedCodexSetup({
   const runtimeDescription =
     installation?.phase === "downloading"
       ? installation.totalBytes === null
-        ? gt("Downloading {downloaded} MB.", {
-            downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1),
-          })
-        : gt("Downloading {downloaded} of {total} MB.", {
-            downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1),
-            total: (installation.totalBytes / 1_000_000).toFixed(1),
-          })
+        ? gt`Downloading ${{ downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1) }} MB.`
+        : gt`Downloading ${{ downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1) }} of ${{ total: (installation.totalBytes / 1_000_000).toFixed(1) }} MB.`
       : installation?.phase === "extracting"
-        ? gt("Installing Codex.")
+        ? gt`Installing Codex.`
         : installation?.phase === "verifying"
-          ? gt("Checking Codex.")
+          ? gt`Checking Codex.`
           : installed
             ? installation?.installedVersion
               ? installation?.source === "local"
-                ? gt("Using your installed Codex · v{version}.", {
-                    version: installation.installedVersion,
-                  })
-                : gt("Managed by T3 Code · v{version}.", { version: installation.installedVersion })
+                ? gt`Using your installed Codex · v${{ version: installation.installedVersion }}.`
+                : gt`Managed by T3 Code · v${{ version: installation.installedVersion }}.`
               : installation?.source === "local"
-                ? gt("Using your installed Codex.")
-                : gt("Managed by T3 Code.")
-            : (installation?.message ?? gt("T3 Code downloads and manages Codex for you."));
+                ? gt`Using your installed Codex.`
+                : gt`Managed by T3 Code.`
+            : (installation?.message ?? gt`T3 Code downloads and manages Codex for you.`);
   const accountDescription = finishingSignIn ? (
-    gt("Finishing sign-in...")
+    gt`Finishing sign-in...`
   ) : installActive ? (
     runtimeDescription
   ) : authActive || auth?.phase === "failed" || auth?.phase === "cancelled" ? (
     auth?.phase === "waiting" && requestedAccountEmail ? (
-      gt("Continue as {email} on OpenAI.", { email: requestedAccountEmail })
+      gt`Continue as ${{ email: requestedAccountEmail }} on OpenAI.`
     ) : (
-      (auth?.message ?? gt("Finish signing in in your browser."))
+      (auth?.message ?? gt`Finish signing in in your browser.`)
     )
   ) : authenticated ? (
     provider?.auth.email?.trim() ? (
@@ -676,18 +669,18 @@ function ManagedCodexSetup({
           Signed in as{" "}
           <RedactedSensitiveText
             value={provider.auth.email.trim()}
-            ariaLabel={gt("Toggle account email visibility")}
-            revealTooltip={gt("Click to reveal email")}
-            hideTooltip={gt("Click to hide email")}
+            ariaLabel={gt`Toggle account email visibility`}
+            revealTooltip={gt`Click to reveal email`}
+            hideTooltip={gt`Click to hide email`}
           />
           .
         </T>
       </>
     ) : (
-      gt("Signed in with ChatGPT.")
+      gt`Signed in with ChatGPT.`
     )
   ) : (
-    (reconnectEmail ?? gt("Use your ChatGPT subscription."))
+    (reconnectEmail ?? gt`Use your ChatGPT subscription.`)
   );
 
   const handoffUrl =
@@ -720,18 +713,18 @@ function ManagedCodexSetup({
       }}
     >
       {finishingSignIn
-        ? gt("Finishing sign-in...")
+        ? gt`Finishing sign-in...`
         : handoffQuery.data?.phase === "finished"
           ? transferFailed
-            ? gt("Retry connection")
-            : gt("Finishing sign-in...")
+            ? gt`Retry connection`
+            : gt`Finishing sign-in...`
           : auth?.phase === "waiting"
             ? remoteWeb
-              ? gt("Open ChatGPT sign-in")
-              : gt("Open sign-in page")
+              ? gt`Open ChatGPT sign-in`
+              : gt`Open sign-in page`
             : presentation === "onboarding"
-              ? gt("Open sign-in page")
-              : gt("Signing in...")}
+              ? gt`Open sign-in page`
+              : gt`Signing in...`}
     </Button>
   );
   const callbackCompletion =
@@ -851,7 +844,7 @@ function ManagedCodexSetup({
       logoutWarning ??
       error ??
       (authQuery.error || installQuery.error
-        ? gt("Could not read setup status. Reconnect and try again.")
+        ? gt`Could not read setup status. Reconnect and try again.`
         : installation?.phase === "failed"
           ? installation.message
           : null);
@@ -870,16 +863,16 @@ function ManagedCodexSetup({
                     Signed in as{" "}
                     <RedactedSensitiveText
                       value={provider.auth.email.trim()}
-                      ariaLabel={gt("Toggle account email visibility")}
-                      revealTooltip={gt("Click to reveal email")}
-                      hideTooltip={gt("Click to hide email")}
+                      ariaLabel={gt`Toggle account email visibility`}
+                      revealTooltip={gt`Click to reveal email`}
+                      hideTooltip={gt`Click to hide email`}
                       className="break-all"
                     />
                     .
                   </T>
                 </>
               ) : (
-                gt("Connected to ChatGPT.")
+                gt`Connected to ChatGPT.`
               )
             ) : callbackCompletion && !needsManualCallback ? (
               <CodexSignInDescription
@@ -896,7 +889,7 @@ function ManagedCodexSetup({
             ) : authActive || auth?.phase === "failed" || auth?.phase === "cancelled" ? (
               accountDescription
             ) : (
-              gt("Code with your ChatGPT subscription.")
+              gt`Code with your ChatGPT subscription.`
             )
           }
           control={
@@ -921,10 +914,10 @@ function ManagedCodexSetup({
                 }}
               >
                 {installActive || pending
-                  ? gt("Setting up...")
+                  ? gt`Setting up...`
                   : hasSavedAccount
-                    ? gt("Reconnect account")
-                    : gt("Continue with ChatGPT")}
+                    ? gt`Reconnect account`
+                    : gt`Continue with ChatGPT`}
               </ChatGptConnectionButton>
             )
           }
@@ -1073,10 +1066,10 @@ function ManagedCodexSetup({
                   }}
                 >
                   {pending
-                    ? gt("Setting up...")
+                    ? gt`Setting up...`
                     : hasSavedAccount
-                      ? gt("Reconnect account")
-                      : gt("Continue with ChatGPT")}
+                      ? gt`Reconnect account`
+                      : gt`Continue with ChatGPT`}
                 </ChatGptConnectionButton>
                 {hasSavedAccount ? (
                   <Button
@@ -1119,7 +1112,7 @@ function ManagedCodexSetup({
           {error ??
             (installation?.phase === "failed"
               ? t(installation.message ?? "")
-              : gt("Could not read Codex setup status. Reconnect and try again."))}
+              : gt`Could not read Codex setup status. Reconnect and try again.`)}
         </p>
       ) : null}
     </section>
@@ -1202,9 +1195,7 @@ export function CodexManagedRuntimeFields({
               aria-label={t("Codex binary path")}
               value={executablePath}
               title={executablePath}
-              placeholder={
-                installation.error ? gt("Could not read runtime path") : gt("Not installed")
-              }
+              placeholder={installation.error ? gt`Could not read runtime path` : gt`Not installed`}
               disabled
             />
           </div>
@@ -1229,8 +1220,8 @@ export function CodexManagedRuntimeFields({
         title={t("Shadow home path")}
         description={
           provider?.runtimePaths?.shadowHomePath
-            ? gt("Account-specific home sharing the Codex state above.")
-            : gt("This instance uses the shared Codex home directly.")
+            ? gt`Account-specific home sharing the Codex state above.`
+            : gt`This instance uses the shared Codex home directly.`
         }
         control={
           <div className="w-full sm:w-80">
@@ -1240,8 +1231,8 @@ export function CodexManagedRuntimeFields({
               title={provider?.runtimePaths?.shadowHomePath ?? undefined}
               placeholder={
                 provider?.runtimePaths
-                  ? gt("Not used")
-                  : gt("Unavailable", { $context: "path cannot be read" })
+                  ? gt`Not used`
+                  : gt({ context: "path cannot be read" })`Unavailable`
               }
               disabled
             />
@@ -1265,7 +1256,7 @@ function CodexSignInDescription({
 }) {
   const t = useUiTranslation();
   const gt = useGT();
-  const label = labelOverride ?? gt("Complete sign-in in your browser.");
+  const label = labelOverride ?? gt`Complete sign-in in your browser.`;
   if (!onToggle) return <div className="leading-relaxed">{label}</div>;
   return (
     <button

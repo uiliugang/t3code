@@ -73,7 +73,7 @@ import { DelegationProfilesSettings } from "./DelegationProfilesSettings";
 
 function setup() {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-  initializeI18n(() => {});
+  initializeI18n();
   state.permitted = true;
   state.settings = null;
   state.update.mockReset().mockResolvedValue({ _tag: "Success" });

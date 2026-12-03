@@ -96,10 +96,10 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
   const { themeAppearance, themeId, monoFontFamily } = useAppearancePreferences();
   const theme = props.theme ?? getMobileTerminalTheme(themeId, themeAppearance);
   const statusLabel = props.readOnly
-    ? gt("Viewing terminal output.")
+    ? gt`Viewing terminal output.`
     : props.isRunning
-      ? gt("Native terminal unavailable. Using text fallback.")
-      : gt("Open terminal to start a shell.");
+      ? gt`Native terminal unavailable. Using text fallback.`
+      : gt`Open terminal to start a shell.`;
 
   const handleLayout = (event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;

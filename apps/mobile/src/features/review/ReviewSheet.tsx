@@ -10,7 +10,7 @@ import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import type { ReviewSectionItem } from "./reviewModel";
 import { useReviewHeaderPresentation } from "./useReviewHeaderPresentation";
-import { T, useGT, Var } from "gt-react-native";
+import { T, useGT, Var, plural, part as gtPart } from "gt-react-native";
 import { type Ref, type ReactElement, useImperativeHandle, useRef, useState } from "react";
 import { Pressable, ScrollView, type NativeSyntheticEvent, StyleSheet, View } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
@@ -62,7 +62,7 @@ import { resolveSelectedReviewFileId } from "./reviewPaneSelection";
 import { buildReviewSectionMenu } from "./review-section-menu";
 import { reportShowcaseSceneRendered } from "../showcase/showcaseRenderSignal";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
-import type { usePullRequestFileFilter } from "../pull-requests/usePullRequestFileFilter";
+import type { useHideTestFilesPreference } from "../pull-requests/usePullRequestFileFilter";
 
 function ReviewHeader(
   props: Parameters<typeof useReviewHeaderPresentation>[0] & {
@@ -71,7 +71,7 @@ function ReviewHeader(
     readonly showChangedFilesToggle: boolean;
     readonly selectedRepositoryKey: string | null;
     readonly onSelectRepository: (key: string | null) => void;
-    readonly fileFilter: ReturnType<typeof usePullRequestFileFilter>;
+    readonly fileFilter: ReturnType<typeof useHideTestFilesPreference>;
     readonly onSelectSection: (sectionId: string) => void;
     readonly onReturnToThread: () => void;
   },
@@ -125,13 +125,13 @@ function ReviewHeader(
                     items: [
                       sectionAction(
                         props.sectionMenu.branchChanges,
-                        gt("Changes", { $context: "diff section: branch changes" }),
+                        gt({ context: "diff section: branch changes" })`Changes`,
                       ),
                       sectionAction(
                         props.sectionMenu.workingTree,
-                        gt("Uncommitted", { $context: "diff section: working tree" }),
+                        gt({ context: "diff section: working tree" })`Uncommitted`,
                       ),
-                      sectionAction(props.sectionMenu.latestTurn, gt("Latest turn")),
+                      sectionAction(props.sectionMenu.latestTurn, gt`Latest turn`),
                     ],
                   },
                   {
@@ -140,7 +140,7 @@ function ReviewHeader(
                     items: [
                       {
                         id: "hide-tests",
-                        title: gt("Hide test files"),
+                        title: gt`Hide test files`,
                         icon: "line.3.horizontal.decrease",
                         selected: props.fileFilter.hideTestFiles,
                         onPress: props.fileFilter.toggle,
@@ -166,11 +166,11 @@ function ReviewHeader(
                     ? [
                         {
                           id: "repositories",
-                          title: gt("Repository"),
+                          title: gt`Repository`,
                           items: [
                             {
                               id: "repository:all",
-                              title: gt("All repositories"),
+                              title: gt`All repositories`,
                               selected: props.selectedRepositoryKey === null,
                               onPress: () => props.onSelectRepository(null),
                             },
@@ -375,10 +375,14 @@ function ReviewFileNavigator({ files, sectionId, onSelectFile, ref }: ReviewFile
   return (
     <SheetPane>
       <AppBar
-        title={gt("Changed files")}
-        subtitle={gt("{count, plural, one {{count} file} other {{count} files}}", {
-          count: files.length,
-        })}
+        title={gt`Changed files`}
+        subtitle={gt`${plural(
+          { count: files.length },
+          {
+            one: gtPart`${{ count: files.length }} file`,
+            other: gtPart`${{ count: files.length }} files`,
+          },
+        )}`}
         hideBottomBorder
       />
       <ScreenContent insetHorizontal>
@@ -685,10 +689,10 @@ export function ReviewSheet(props: ReviewSheetProps) {
       children.push(
         <EmptyState
           key="review-tests-hidden"
-          title={gt("Only test files changed")}
-          detail={gt("Test files are hidden from this review.")}
+          title={gt`Only test files changed`}
+          detail={gt`Test files are hidden from this review.`}
           action={
-            <Button label={gt("Show test files")} tone="contrast" onPress={fileFilter.showAll} />
+            <Button label={gt`Show test files`} tone="contrast" onPress={fileFilter.showAll} />
           }
           variant="plain"
         />,
@@ -706,9 +710,13 @@ export function ReviewSheet(props: ReviewSheetProps) {
     headerDiffSummary.additions,
     headerDiffSummary.deletions,
     pendingReviewCommentCount > 0
-      ? gt("{count, plural, one {{count} comment} other {{count} comments}}", {
-          count: pendingReviewCommentCount,
-        })
+      ? gt`${plural(
+          { count: pendingReviewCommentCount },
+          {
+            one: gtPart`${{ count: pendingReviewCommentCount }} comment`,
+            other: gtPart`${{ count: pendingReviewCommentCount }} comments`,
+          },
+        )}`
       : null,
   ]
     .filter(Boolean)

@@ -45,7 +45,7 @@ import { MoreVertical, Plus as PlusIcon } from "lucide-react";
 import { useAtomMount } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
 import { useRef, useState } from "react";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, type Msg } from "gt-react";
 import { m as resolveNow, type MessageResolver } from "../../i18n/messages";
 
 import { ScreenRotationIcon } from "~/browser/ScreenRotationIcon";
@@ -174,10 +174,10 @@ const RESPONSIVE_SEED_SIZE = { width: 1280, height: 800 } as const;
 
 const NO_GROUPING: Intl.NumberFormatOptions = { useGrouping: false };
 
-const APPEARANCE_LABELS: Readonly<Record<PreviewAppearancePreference, string>> = {
-  system: msg("System", { $context: "appearance follows the system" }),
-  light: msg("Light", { $context: "appearance" }),
-  dark: msg("Dark", { $context: "appearance" }),
+const APPEARANCE_LABELS: Readonly<Record<PreviewAppearancePreference, string | Msg>> = {
+  system: msg({ context: "appearance follows the system" })`System`,
+  light: msg({ context: "appearance" })`Light`,
+  dark: msg({ context: "appearance" })`Dark`,
 };
 
 const zoomLabel = (zoomFactor: number) => `${Math.round(zoomFactor * 100)}%`;
@@ -395,7 +395,7 @@ function BrowserViewportSetting({ disabled }: { readonly disabled: boolean }) {
       resetAction={
         !disabled && viewport._tag !== DEFAULT_BROWSER_VIEWPORT._tag ? (
           <SettingResetButton
-            ariaLabel={gt("Reset default browser viewport to default")}
+            ariaLabel={gt`Reset default browser viewport to default`}
             onClick={() => updateSettings({ browserDefaultViewport: DEFAULT_BROWSER_VIEWPORT })}
           />
         ) : null
@@ -509,11 +509,11 @@ function BrowserZoomSetting({ disabled }: { readonly disabled: boolean }) {
     <SettingsRow
       {...searchableSetting("browser-default-zoom")}
       devicePreference
-      description={gt("Page zoom applied to new browser tabs.")}
+      description={gt`Page zoom applied to new browser tabs.`}
       resetAction={
         !disabled && zoomFactor !== DEFAULT_PREVIEW_ZOOM_FACTOR ? (
           <SettingResetButton
-            ariaLabel={gt("Reset default browser zoom to default")}
+            ariaLabel={gt`Reset default browser zoom to default`}
             onClick={() =>
               updateSettings({ browserDefaultZoomFactor: DEFAULT_PREVIEW_ZOOM_FACTOR })
             }
@@ -560,11 +560,11 @@ function BrowserAppearanceSetting({ disabled }: { readonly disabled: boolean }) 
     <SettingsRow
       {...searchableSetting("browser-default-appearance")}
       devicePreference
-      description={gt("The color scheme pages are told to prefer. System follows your OS setting.")}
+      description={gt`The color scheme pages are told to prefer. System follows your OS setting.`}
       resetAction={
         !disabled && appearance !== DEFAULT_PREVIEW_APPEARANCE ? (
           <SettingResetButton
-            ariaLabel={gt("Reset default browser appearance to default")}
+            ariaLabel={gt`Reset default browser appearance to default`}
             onClick={() => updateSettings({ browserDefaultAppearance: DEFAULT_PREVIEW_APPEARANCE })}
           />
         ) : null
@@ -582,7 +582,7 @@ function BrowserAppearanceSetting({ disabled }: { readonly disabled: boolean }) 
           <SelectTrigger
             size="sm"
             className="w-full sm:w-40"
-            aria-label={gt("Default browser appearance")}
+            aria-label={gt`Default browser appearance`}
           >
             <SelectValue>{m(APPEARANCE_LABELS[appearance])}</SelectValue>
           </SelectTrigger>
@@ -654,11 +654,11 @@ function BrowserRecordingFrameRateSetting({ disabled }: { readonly disabled: boo
     <SettingsRow
       {...searchableSetting("browser-recording-frame-rate")}
       devicePreference
-      description={gt("Maximum recording rate. 30 fps saves CPU and storage; 60 fps is smoother.")}
+      description={gt`Maximum recording rate. 30 fps saves CPU and storage; 60 fps is smoother.`}
       resetAction={
         !disabled && frameRate !== DEFAULT_BROWSER_RECORDING_FRAME_RATE ? (
           <SettingResetButton
-            ariaLabel={gt("Reset browser recording frame rate to default")}
+            ariaLabel={gt`Reset browser recording frame rate to default`}
             onClick={() =>
               updateSettings({ browserRecordingFrameRate: DEFAULT_BROWSER_RECORDING_FRAME_RATE })
             }
@@ -723,7 +723,7 @@ function BrowserLinkTargetSetting({ disabled }: { readonly disabled: boolean }) 
       resetAction={
         !disabled && linkTarget !== DEFAULT_BROWSER_LINK_TARGET ? (
           <SettingResetButton
-            ariaLabel={gt("Reset link target to default")}
+            ariaLabel={gt`Reset link target to default`}
             onClick={() => updateSettings({ browserLinkTarget: DEFAULT_BROWSER_LINK_TARGET })}
           />
         ) : null
@@ -738,7 +738,7 @@ function BrowserLinkTargetSetting({ disabled }: { readonly disabled: boolean }) 
             }
           }}
         >
-          <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt("Open links in")}>
+          <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt`Open links in`}>
             <SelectValue>{m(LINK_TARGET_LABELS[linkTarget])}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
@@ -754,14 +754,14 @@ function BrowserLinkTargetSetting({ disabled }: { readonly disabled: boolean }) 
   );
 }
 
-const SEARCH_ENGINE_LABELS: Readonly<Record<BrowserSearchEngine, string>> = {
+const SEARCH_ENGINE_LABELS: Readonly<Record<BrowserSearchEngine, string | Msg>> = {
   duckduckgo: "DuckDuckGo",
   google: "Google",
   bing: "Bing",
   brave: "Brave Search",
   kagi: "Kagi",
   ecosia: "Ecosia",
-  custom: msg("Custom", { $context: "custom search engine" }),
+  custom: msg({ context: "custom search engine" })`Custom`,
 };
 
 function BrowserSearchEngineSetting() {
@@ -778,11 +778,11 @@ function BrowserSearchEngineSetting() {
       <SettingsRow
         {...searchableSetting("browser-search-engine")}
         devicePreference
-        description={gt("What the address bar searches when you type something that isn't a URL.")}
+        description={gt`What the address bar searches when you type something that isn't a URL.`}
         resetAction={
           engine !== DEFAULT_BROWSER_SEARCH_ENGINE || customUrl !== "" ? (
             <SettingResetButton
-              ariaLabel={gt("Reset search engine to default")}
+              ariaLabel={gt`Reset search engine to default`}
               onClick={() =>
                 updateSettings({
                   browserSearchEngine: DEFAULT_BROWSER_SEARCH_ENGINE,
@@ -802,7 +802,7 @@ function BrowserSearchEngineSetting() {
               }
             }}
           >
-            <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt("Search engine")}>
+            <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt`Search engine`}>
               <SelectValue>{m(SEARCH_ENGINE_LABELS[engine])}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
@@ -861,7 +861,7 @@ export function PullRequestLinksOpenInAppSetting() {
       resetAction={
         openInApp ? null : (
           <SettingResetButton
-            ariaLabel={gt("Reset open pull requests in T3 Code to default")}
+            ariaLabel={gt`Reset open pull requests in T3 Code to default`}
             onClick={() => updateSettings({ pullRequestLinksOpenInApp: true })}
           />
         )
@@ -941,24 +941,21 @@ function LocalDeviceSettings({ environmentId }: { environmentId: EnvironmentId |
     hostStatus?.androidDiscoveryIncomplete || (hostStatus?.incompletePlatforms?.length ?? 0) > 0;
   const inventory =
     !environmentId || !loaded
-      ? gt("Local device status is unavailable.")
+      ? gt`Local device status is unavailable.`
       : !enabled
-        ? gt("Turn on device support to see local devices.")
+        ? gt`Turn on device support to see local devices.`
         : error || hostStatus?.status === "failed"
-          ? gt("Local device status is unavailable.")
+          ? gt`Local device status is unavailable.`
           : hostStatus?.status === "ready"
-            ? gt("{total} devices · {running} simulators running or starting", {
-                total: devices.length,
-                running,
-              })
+            ? gt`${{ total: devices.length }} devices · ${{ running }} simulators running or starting`
             : discovering
               ? t("Refreshing…")
-              : gt("Refresh to find local devices.");
+              : gt`Refresh to find local devices.`;
 
   return (
     <SettingsSection
       id="local-devices"
-      title={gt("Local devices")}
+      title={gt`Local devices`}
       headerAction={
         <Button
           size="sm"
@@ -979,16 +976,12 @@ function LocalDeviceSettings({ environmentId }: { environmentId: EnvironmentId |
           {
             key: "localDeviceIdleMinutes",
             setting: searchableSetting("local-device-idle-minutes"),
-            description: gt(
-              "Close local simulators started by T3 Code after this long without agent use. Enter 0 to turn off idle shutdown.",
-            ),
+            description: gt`Close local simulators started by T3 Code after this long without agent use. Enter 0 to turn off idle shutdown.`,
           },
           {
             key: "maxLocalDeviceInstances",
             setting: searchableSetting("max-local-device-instances"),
-            description: gt(
-              "Limits how many local simulators can run or start at once. Enter 0 for no limit.",
-            ),
+            description: gt`Limits how many local simulators can run or start at once. Enter 0 for no limit.`,
           },
         ] as const
       ).map(({ key, setting, description }) => {
@@ -1032,9 +1025,9 @@ function LocalDeviceSettings({ environmentId }: { environmentId: EnvironmentId |
           />
         );
       })}
-      <SettingsRow title={gt("Device inventory")} description={inventory}>
+      <SettingsRow title={gt`Device inventory`} description={inventory}>
         {discoveryIncomplete ? (
-          <p className="text-sm text-muted-foreground">{gt("Some devices could not be listed.")}</p>
+          <p className="text-sm text-muted-foreground">{gt`Some devices could not be listed.`}</p>
         ) : null}
         {devices.length > 0 && enabled ? (
           <ul className="divide-y divide-border">
@@ -1115,10 +1108,8 @@ function DeviceIntegrationControls({
     if (failed.length > 0) {
       toastManager.add({
         type: "error",
-        title: gt("Device settings not saved on all environments"),
-        description: gt("Could not update {environments}.", {
-          environments: failed.map((environment) => environment.label).join(", "),
-        }),
+        title: gt`Device settings not saved on all environments`,
+        description: gt`Could not update ${{ environments: failed.map((environment) => environment.label).join(", ") }}.`,
       });
     }
   };
@@ -1291,7 +1282,7 @@ function AgentBrowserAccessSetting() {
       resetAction={
         settings.enableAgentBrowserAccess !== DEFAULT_SERVER_SETTINGS.enableAgentBrowserAccess ? (
           <SettingResetButton
-            ariaLabel={gt("Reset default browser access to default")}
+            ariaLabel={gt`Reset default browser access to default`}
             onClick={() =>
               updateSettings({
                 enableAgentBrowserAccess: DEFAULT_SERVER_SETTINGS.enableAgentBrowserAccess,
@@ -1329,7 +1320,7 @@ function BrowserAutoShowFloatingPreviewSetting({ disabled }: { readonly disabled
       resetAction={
         !disabled && autoShow !== DEFAULT_BROWSER_AUTO_SHOW_FLOATING_PREVIEW ? (
           <SettingResetButton
-            ariaLabel={gt("Reset auto-show floating preview to default")}
+            ariaLabel={gt`Reset auto-show floating preview to default`}
             onClick={() =>
               updateSettings({
                 browserAutoShowFloatingPreview: DEFAULT_BROWSER_AUTO_SHOW_FLOATING_PREVIEW,
@@ -1446,8 +1437,8 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
     if (!removalAvailable) {
       toastManager.add({
         type: "error",
-        title: gt("Could not clear {name}''s data", { name }),
-        description: gt("You're not connected to a server yet."),
+        title: gt`Could not clear ${{ name }}'s data`,
+        description: gt`You're not connected to a server yet.`,
       });
       return;
     }
@@ -1460,18 +1451,18 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
       .then(() => {
         toastManager.add({
           type: "success",
-          title: gt("Cleared {name}''s cookies and cache", { name }),
+          title: gt`Cleared ${{ name }}'s cookies and cache`,
         });
       })
       .catch(() => {
-        toastManager.add({ type: "error", title: gt("Could not clear {name}''s data", { name }) });
+        toastManager.add({ type: "error", title: gt`Could not clear ${{ name }}'s data` });
       });
   };
 
   const removeProfile = async (id: string) => {
     if (!settingsHydrated || importInFlightRef.current) return;
     if (!removalAvailable) {
-      setProfileRemovalError(gt("Connect to an environment before removing this profile."));
+      setProfileRemovalError(gt`Connect to an environment before removing this profile.`);
       return;
     }
     setProfileRemovalError(null);
@@ -1484,7 +1475,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
         serverProfileData,
       );
     } catch {
-      setProfileRemovalError(gt("Profile data could not be deleted. Try again."));
+      setProfileRemovalError(gt`Profile data could not be deleted. Try again.`);
       setProfileRemovalInFlight(false);
       return;
     }
@@ -1576,7 +1567,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
           <MenuPopup align="end">
             <MenuItem
               disabled={!settingsHydrated || atProfileLimit}
-              onClick={() => createProfile(gt("New profile"))}
+              onClick={() => createProfile(gt`New profile`)}
             >
               {t("Blank profile")}
             </MenuItem>
@@ -1651,7 +1642,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
                     nativeInput
                     size="sm"
                     className="w-full max-w-56"
-                    aria-label={gt("Rename {name}", { name: profile.name })}
+                    aria-label={gt`Rename ${{ name: profile.name }}`}
                     disabled={profileWritesDisabled || importInFlight}
                     maxLength={BROWSER_PROFILE_NAME_MAX_LENGTH}
                     value={profile.name}
@@ -1671,7 +1662,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
                       size="icon-xs"
                       variant="ghost-muted"
                       disabled={profileWritesDisabled || importInFlight}
-                      aria-label={gt("{name} options", { name: profile.name })}
+                      aria-label={gt`${{ name: profile.name }} options`}
                     />
                   }
                 >
@@ -1846,7 +1837,7 @@ export function BrowserSettingsPanel() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const desktopOnly = !isElectron;
-  const desktopOnlyMessage = desktopOnly ? gt("Only available in the desktop app.") : undefined;
+  const desktopOnlyMessage = desktopOnly ? gt`Only available in the desktop app.` : undefined;
 
   return (
     <SettingsPageContainer>

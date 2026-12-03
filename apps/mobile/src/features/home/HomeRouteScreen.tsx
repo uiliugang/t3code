@@ -160,7 +160,7 @@ export function HomeRouteScreen() {
       ).map((scope) => ({
         key: scope.key,
         label: scope.representative.isScratch
-          ? gt("No project")
+          ? gt`No project`
           : formatProjectDisplayName(scope.title, capitalizeProjectNames),
       })),
     [capitalizeProjectNames, gt, projectScopes, threads],
@@ -182,13 +182,13 @@ export function HomeRouteScreen() {
     <AndroidHomeFabLayout onStartNewTask={startNewTask}>
       <>
         <WorkspaceListHeader
-          accessibilityLabel={gt("{appName}, Threads", { appName: "T3 Code" })}
+          accessibilityLabel={gt`${{ appName: "T3 Code" }}, Threads`}
           onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
           search={{
             value: searchQuery,
             onChangeText: setSearchQuery,
-            placeholder: gt("Search", { $context: "search field placeholder" }),
-            accessibilityLabel: gt("Search threads"),
+            placeholder: gt({ context: "search field placeholder" })`Search`,
+            accessibilityLabel: gt`Search threads`,
           }}
           selection={{
             environments,

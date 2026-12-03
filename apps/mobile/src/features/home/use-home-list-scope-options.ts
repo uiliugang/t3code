@@ -62,7 +62,7 @@ export function useHomeListScopeOptions(): HomeListSelection {
       ).map((scope) => ({
         key: scope.key,
         label: scope.representative.isScratch
-          ? gt("No project")
+          ? gt`No project`
           : formatProjectDisplayName(scope.title, capitalizeProjectNames),
       })),
     [capitalizeProjectNames, gt, projectScopes, threads],

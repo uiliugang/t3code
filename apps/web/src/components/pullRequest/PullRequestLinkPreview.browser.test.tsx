@@ -1,5 +1,4 @@
 import { EnvironmentId, ProjectId, type PullRequestSummary } from "@t3tools/contracts";
-import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -56,14 +55,11 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
   };
 });
 
-import { initializeI18n } from "~/i18n/initializeI18n";
 import { render } from "../../../test/render";
 import { PullRequestLinkPreview } from "./PullRequestLinkPreview";
 
 function setup(next: Partial<typeof state> = {}) {
   Object.assign(state, { restoredPreview: null, activity: null }, next);
-  // GTProvider leaves its locale in a cookie; this sets it back to English.
-  initializeI18n(() => {});
 }
 
 function renderPreview() {
@@ -140,18 +136,16 @@ it("shows who commented on a linked comment in the active language", async () =>
       commits: [],
     },
   });
-  const translations = await getTranslationsSnapshot("zh");
   await using screen = await render(
-    <GTProvider locale="zh" translations={translations}>
-      <PullRequestLinkPreview
-        link={<a href={commentUrl}>#1</a>}
-        originalUrl={commentUrl}
-        target={{
-          environmentId: EnvironmentId.make("environment"),
-          input: { projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 },
-        }}
-      />
-    </GTProvider>,
+    <PullRequestLinkPreview
+      link={<a href={commentUrl}>#1</a>}
+      originalUrl={commentUrl}
+      target={{
+        environmentId: EnvironmentId.make("environment"),
+        input: { projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 },
+      }}
+    />,
+    { locale: "zh" },
   );
 
   await userEvent.hover(screen.getByRole("link"));
@@ -173,12 +167,6 @@ it("shows when a pull request was opened in the active language", async () => {
       createdAt: "2026-08-01T00:00:00Z",
     },
   });
-  locale.language = "zh-CN";
-  using _locale = {
-    [Symbol.dispose]() {
-      locale.language = "en";
-    },
-  };
   using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-08-03T00:00:00Z"));
   await using screen = await render(
     <PullRequestLinkPreview
@@ -189,6 +177,7 @@ it("shows when a pull request was opened in the active language", async () => {
         input: { projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 },
       }}
     />,
+    { locale: "zh" },
   );
 
   await userEvent.hover(screen.getByRole("link"));

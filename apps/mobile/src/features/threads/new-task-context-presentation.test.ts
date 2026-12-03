@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { decodeOptions } from "gt-react-native";
+import { isMsg, type Msg } from "gt-react-native";
 
 import type { MessageResolver } from "../../i18n/messages";
 import {
@@ -154,8 +154,8 @@ describe("resolveNewTaskBranchLabel", () => {
   it.each(["Choose branch", "feature/{branch}", "分支/中文"])(
     "keeps the branch name unchanged while translating its source label (%s)",
     (branchName) => {
-      const resolve = ((message: string) =>
-        `来源：${decodeOptions(message)?.branch ?? "选择分支"}`) as MessageResolver;
+      const resolve = ((message: string | Msg) =>
+        `来源：${isMsg(message) ? (message.values.branchName ?? "选择分支") : "选择分支"}`) as MessageResolver;
       expect(
         resolveNewTaskBranchLabel(
           { branchName, startFromOrigin: false, workspaceMode: "local" },

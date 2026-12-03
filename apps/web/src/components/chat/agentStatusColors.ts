@@ -1,4 +1,4 @@
-import { msg } from "gt-react";
+import { msg, type Msg } from "gt-react";
 import type { OrchestrationV2ThreadShell, OrchestrationV2Subagent } from "@t3tools/contracts";
 
 export const AGENT_STATUS_STYLES = {
@@ -23,23 +23,23 @@ export const AGENT_STATUS_STYLES = {
 export type AgentStatus = keyof typeof AGENT_STATUS_STYLES;
 
 export const AGENT_STATUS_LABELS = {
-  running: msg("Working", { $context: "agent tab status" }),
-  preparing: msg("Preparing", { $context: "agent tab status" }),
-  starting: msg("Starting", { $context: "agent tab status" }),
-  queued: msg("Queued", { $context: "agent tab status" }),
-  pending: msg("Waiting to start", { $context: "agent tab status" }),
-  waiting: msg("Waiting", { $context: "agent tab status" }),
-  approval: msg("Approval", { $context: "agent tab status" }),
-  input: msg("Input", { $context: "agent tab status" }),
-  request: msg("Request", { $context: "agent tab status" }),
-  limited: msg("Limited", { $context: "agent tab status" }),
-  completed: msg("Done", { $context: "agent tab status" }),
-  failed: msg("Failed", { $context: "agent tab status" }),
-  cancelled: msg("Cancelled", { $context: "agent tab status" }),
-  interrupted: msg("Interrupted", { $context: "agent tab status" }),
-  idle: msg("Idle", { $context: "agent tab status" }),
-  offline: msg("Offline", { $context: "agent tab status" }),
-} as const satisfies Record<AgentStatus, string>;
+  running: msg({ context: "agent tab status" })`Working`,
+  preparing: msg({ context: "agent tab status" })`Preparing`,
+  starting: msg({ context: "agent tab status" })`Starting`,
+  queued: msg({ context: "agent tab status" })`Queued`,
+  pending: msg({ context: "agent tab status" })`Waiting to start`,
+  waiting: msg({ context: "agent tab status" })`Waiting`,
+  approval: msg({ context: "agent tab status" })`Approval`,
+  input: msg({ context: "agent tab status" })`Input`,
+  request: msg({ context: "agent tab status" })`Request`,
+  limited: msg({ context: "agent tab status" })`Limited`,
+  completed: msg({ context: "agent tab status" })`Done`,
+  failed: msg({ context: "agent tab status" })`Failed`,
+  cancelled: msg({ context: "agent tab status" })`Cancelled`,
+  interrupted: msg({ context: "agent tab status" })`Interrupted`,
+  idle: msg({ context: "agent tab status" })`Idle`,
+  offline: msg({ context: "agent tab status" })`Offline`,
+} as const satisfies Record<AgentStatus, string | Msg>;
 
 export function agentTabStatus(
   shell: OrchestrationV2ThreadShell | undefined,

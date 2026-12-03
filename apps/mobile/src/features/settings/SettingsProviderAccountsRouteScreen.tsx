@@ -117,10 +117,7 @@ function ProviderAccountsScreen() {
                       <T>Limited permissions</T>
                     </Text>
                     <Text className="text-sm text-foreground-muted">
-                      {gt(
-                        "This session can view {environment}''s providers but can't change their settings.",
-                        { environment: environment.label },
-                      )}
+                      {gt`This session can view ${{ environment: environment.label }}''s providers but can't change their settings.`}
                     </Text>
                   </View>
                 </SettingsSection>
@@ -501,7 +498,7 @@ function ProviderAccount({
       setError(
         failure instanceof Error
           ? (errorDisplayMessage(failure, m) ?? failure.message)
-          : gt("Could not update provider sign-in."),
+          : gt`Could not update provider sign-in.`,
       );
     }
     return false;
@@ -554,18 +551,18 @@ function ProviderAccount({
     active || state?.phase === "failed" || state?.phase === "cancelled"
       ? state.message
       : !provider.enabled
-        ? gt("Turned off")
+        ? gt`Turned off`
         : signedIn
-          ? gt("Signed in")
+          ? gt`Signed in`
           : isDiscovering
-            ? gt("Discovering sign-in methods…")
+            ? gt`Discovering sign-in methods…`
             : needsExternalSetup
-              ? gt("No in-app sign-in advertised. Follow the provider's docs to finish setup.")
+              ? gt`No in-app sign-in advertised. Follow the provider's docs to finish setup.`
               : !provider.installed
-                ? gt("Not installed")
+                ? gt`Not installed`
                 : usesCredentials
-                  ? gt("Connect to load models")
-                  : gt("Not signed in");
+                  ? gt`Connect to load models`
+                  : gt`Not signed in`;
   // A provider with several sign-in methods picks one from a menu on the same control.
   const methodActions: MenuAction[] = methods.map((method) => ({
     id: `method:${method.id}`,
@@ -576,7 +573,7 @@ function ProviderAccount({
     ? [
         {
           id: "remove",
-          title: gt("Remove incomplete connection"),
+          title: gt`Remove incomplete connection`,
           attributes: { disabled: disabled || active || !canRemoveMethod },
           subactions: removableMethods.map((method) => ({
             id: `remove:${method.id}`,
@@ -660,7 +657,7 @@ function ProviderAccount({
       label={t("Docs")}
       onPress={() => {
         void tryOpenExternalUrl(provider.setup!.documentationUrl!).then((opened) => {
-          if (!opened) setError(gt("Could not open the provider docs."));
+          if (!opened) setError(gt`Could not open the provider docs.`);
         });
       }}
     />
@@ -703,11 +700,11 @@ function ProviderAccount({
   ) : canSignIn && !signedIn ? (
     <ControlPill
       variant="primary"
-      label={usesCredentials ? gt("Connect") : gt("Sign in")}
+      label={usesCredentials ? gt`Connect` : gt`Sign in`}
       accessibilityLabel={
         usesCredentials
-          ? gt("Connect to {provider}", { provider: name })
-          : gt("Sign in to {provider}", { provider: name })
+          ? gt`Connect to ${{ provider: name }}`
+          : gt`Sign in to ${{ provider: name }}`
       }
       disabled={signInDisabled}
       onPress={() => startSignIn()}

@@ -78,7 +78,7 @@ export function PullRequestMedia(props: {
   const detectedKind = detected._tag === "Success" ? detected.value : null;
   if (kind === null && detectedKind !== null) setKnownKind(detectedKind);
   const name =
-    props.caption || mediaReferenceFileName({ kind: "url", url: props.url }) || gt("Attachment");
+    props.caption || mediaReferenceFileName({ kind: "url", url: props.url }) || gt`Attachment`;
   if (kind === null) {
     return (
       <Pressable

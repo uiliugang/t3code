@@ -5,7 +5,7 @@ import {
 import type { RelayEnvironmentStatusResponse } from "@t3tools/contracts/relay";
 import { translateUi, type UiTranslator } from "@t3tools/shared/uiLocale";
 import { mFallback } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 import { resolveMarkedText } from "../errors/translatable.ts";
 import * as DateTime from "effect/DateTime";
 
@@ -374,7 +374,7 @@ function hopLabel(hop: ConnectionHop, host: string, t: UiTranslator): string {
 export function presentConnectionDiagnosis(
   input: ConnectionDiagnosisInput,
   t: UiTranslator = translateUi.bind(null, "en"),
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): ConnectionDiagnosis | null {
   const located = locate(input);
   if (located === null) return null;

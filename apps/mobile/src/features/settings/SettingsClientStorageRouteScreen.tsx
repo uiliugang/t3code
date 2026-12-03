@@ -103,7 +103,7 @@ export function SettingsClientStorageRouteScreen() {
               )}
             </Text>
           )}
-          <SettingsSection title={gt("Environment caches")}>
+          <SettingsSection title={gt`Environment caches`}>
             {AsyncResult.isFailure(summaryResult) ? (
               <View className="items-center gap-2 px-6 py-8">
                 <SymbolView
@@ -162,7 +162,7 @@ export function SettingsClientStorageRouteScreen() {
           </SettingsSection>
 
           <View className="gap-3">
-            <SettingsSection title={gt("Actions")}>
+            <SettingsSection title={gt`Actions`}>
               <SettingsActionRow
                 icon="trash"
                 label={

@@ -10,7 +10,7 @@ import {
   UserPlusIcon,
   UsersIcon,
 } from "lucide-react";
-import { msg, useGT, useMessages } from "gt-react";
+import { msg, useGT, useMessages, select } from "gt-react";
 import type { ReactNode } from "react";
 import {
   capitalizeTerm,
@@ -49,9 +49,9 @@ export function GhostBar({ className }: { className?: string | undefined }) {
 const TITLE_WIDTHS = ["w-3/5", "w-2/5", "w-1/2", "w-2/3", "w-2/5", "w-3/5", "w-1/2"];
 const META_WIDTHS = ["w-2/5", "w-1/3", "w-2/5", "w-1/4", "w-1/3", "w-2/5", "w-1/3"];
 const DEFAULT_DETAIL_TABS = [
-  { value: "summary", label: msg("Summary", { $context: "pull request tab" }) },
-  { value: "timeline", label: msg("Timeline", { $context: "pull request tab" }) },
-  { value: "code", label: msg("Code", { $context: "pull request tab" }) },
+  { value: "summary", label: msg({ context: "pull request tab" })`Summary` },
+  { value: "timeline", label: msg({ context: "pull request tab" })`Timeline` },
+  { value: "code", label: msg({ context: "pull request tab" })`Code` },
 ] as const;
 
 export function PullRequestListGhost({ rows = 7, caption }: { rows?: number; caption?: string }) {
@@ -251,17 +251,25 @@ export function PullRequestDetailGhost({
                     value={checkout}
                     target={{
                       target: `${terminology.singular} checkout command`,
-                      unavailableMessage: msg(
-                        "Clipboard API is unavailable while copying {term, select, mr {merge request} cr {change request} other {pull request}} checkout command.",
+                      unavailableMessage: msg`Clipboard API is unavailable while copying ${select(
                         { term: changeRequestTermKind(terminology) },
-                      ),
-                      failureMessage: msg(
-                        "Failed to copy {term, select, mr {merge request} cr {change request} other {pull request}} checkout command to the clipboard.",
+                        {
+                          mr: "merge request",
+                          cr: "change request",
+                          other: "pull request",
+                        },
+                      )} checkout command.`,
+                      failureMessage: msg`Failed to copy ${select(
                         { term: changeRequestTermKind(terminology) },
-                      ),
+                        {
+                          mr: "merge request",
+                          cr: "change request",
+                          other: "pull request",
+                        },
+                      )} checkout command to the clipboard.`,
                     }}
-                    copyLabel={gt("Copy checkout command")}
-                    copiedLabel={gt("Checkout command copied")}
+                    copyLabel={gt`Copy checkout command`}
+                    copiedLabel={gt`Checkout command copied`}
                     className="ml-auto font-mono"
                     tooltipSide="bottom"
                     {...(onCheckoutError ? { onError: onCheckoutError } : {})}
@@ -291,11 +299,15 @@ export function PullRequestDetailGhost({
                       ),
                       failureMessage: msg("Failed to copy branch name to the clipboard."),
                     }}
-                    copyLabel={gt(
-                      "Copy {term, select, mr {merge request} cr {change request} other {pull request}} branch",
+                    copyLabel={gt`Copy ${select(
                       { term: changeRequestTermKind(terminology) },
-                    )}
-                    copiedLabel={gt("Branch name copied")}
+                      {
+                        mr: "merge request",
+                        cr: "change request",
+                        other: "pull request",
+                      },
+                    )} branch`}
+                    copiedLabel={gt`Branch name copied`}
                     className="min-w-0 font-mono"
                   />
                 ) : (
@@ -424,7 +436,7 @@ export function PullRequestPeopleGhost({ rows = 4 }: { rows?: number }) {
   return (
     <div
       role="status"
-      aria-label={gt("Loading people")}
+      aria-label={gt`Loading people`}
       className="motion-safe:animate-skeleton space-y-1 p-1"
     >
       {Array.from({ length: rows }, (_, index) => (

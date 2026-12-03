@@ -100,7 +100,7 @@ export function PullRequestGuideTab({
     canWrite ? (
       <Button size={size} variant="outline" disabled={running} onClick={() => void write()}>
         {running ? <Spinner /> : <ScrollTextIcon aria-hidden className="size-3.5" />}
-        {running ? gt("Reading the change...") : label}
+        {running ? gt`Reading the change...` : label}
       </Button>
     ) : null;
 
@@ -142,7 +142,7 @@ export function PullRequestGuideTab({
                 ))
               : resolve(FAILURE_HINT)}
         </p>
-        {writeButton(failure === null ? gt("Write guide") : gt("Try again"), "sm")}
+        {writeButton(failure === null ? gt`Write guide` : gt`Try again`, "sm")}
         {failure === null || running ? null : <FailureDetails detail={failure} />}
       </div>
     );
@@ -159,16 +159,12 @@ export function PullRequestGuideTab({
             t("Written before the latest push.")
           ) : (
             <>
-              {gt(
-                "Could not rewrite this guide. Check the review guide model in Settings → Source control.",
-              )}
+              {gt`Could not rewrite this guide. Check the review guide model in Settings → Source control.`}
               <FailureDetails detail={failure} />
             </>
           )}
         </AlertDescription>
-        {!running && canWrite ? (
-          <AlertAction>{writeButton(gt("Rewrite"), "xs")}</AlertAction>
-        ) : null}
+        {!running && canWrite ? <AlertAction>{writeButton(gt`Rewrite`, "xs")}</AlertAction> : null}
       </Alert>
     ) : null;
 

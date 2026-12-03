@@ -38,7 +38,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
 
 import {
@@ -286,16 +286,20 @@ function AggregateCard({
           {label}
         </div>
         <div className="rounded-md bg-muted/55 px-1.5 py-0.5 font-mono text-3xs tabular-nums text-muted-foreground/70">
-          {gt("{count, plural, one {{count} process} other {{count} processes}}", {
-            count: aggregate.processCount,
-          })}
+          {gt`${plural(
+            { count: aggregate.processCount },
+            {
+              one: part`${{ count: aggregate.processCount }} process`,
+              other: part`${{ count: aggregate.processCount }} processes`,
+            },
+          )}`}
         </div>
       </div>
       <div className="mt-3.5 grid grid-cols-2 gap-x-4 gap-y-2.5">
-        <MetricPair label={gt("CPU")} value={`${aggregate.currentCpuPercent.toFixed(1)}%`} />
-        <MetricPair label={gt("Memory")} value={formatBytes(aggregate.currentRssBytes)} />
-        <MetricPair label={gt("Read")} value={formatRate(aggregate.ioReadBytesPerSecond)} />
-        <MetricPair label={gt("Write")} value={formatRate(aggregate.ioWriteBytesPerSecond)} />
+        <MetricPair label={gt`CPU`} value={`${aggregate.currentCpuPercent.toFixed(1)}%`} />
+        <MetricPair label={gt`Memory`} value={formatBytes(aggregate.currentRssBytes)} />
+        <MetricPair label={gt`Read`} value={formatRate(aggregate.ioReadBytesPerSecond)} />
+        <MetricPair label={gt`Write`} value={formatRate(aggregate.ioWriteBytesPerSecond)} />
       </div>
     </div>
   );
@@ -326,9 +330,9 @@ function HealthSource({ label, health }: { label: string; health: ResourceTeleme
         <div className="text-sm font-medium text-foreground">{label}</div>
         <div className="mt-1 text-2xs leading-relaxed text-muted-foreground/65">
           {expectedInBrowser
-            ? gt("Available when this page runs inside the desktop app.")
+            ? gt`Available when this page runs inside the desktop app.`
             : Option.match(health.lastError, {
-                onNone: () => gt("No reported errors"),
+                onNone: () => gt`No reported errors`,
                 onSome: (error) => error,
               })}
         </div>
@@ -383,7 +387,7 @@ function HistoryWindowSelector({
   const gt = useGT();
   return (
     <ToggleGroup
-      aria-label={gt("Resource history period")}
+      aria-label={gt`Resource history period`}
       variant="segmented"
       value={[String(selectedWindowMs)]}
       onValueChange={(next) => {
@@ -945,11 +949,11 @@ function ResourceTelemetryDiagnosticsBody({
         clearSignaling();
         toastManager.add({
           type: "error",
-          title: gt("Could not confirm signal"),
+          title: gt`Could not confirm signal`,
           description:
             error instanceof Error
               ? (thrownErrorMessage(error, m) ?? error.message)
-              : gt("Failed to send {signal}.", { signal }),
+              : gt`Failed to send ${{ signal }}.`,
         });
         return;
       }
@@ -989,11 +993,11 @@ function ResourceTelemetryDiagnosticsBody({
       .catch((error: unknown) => {
         toastManager.add({
           type: "error",
-          title: gt("Could not send {signal}", { signal }),
+          title: gt`Could not send ${{ signal }}`,
           description:
             error instanceof Error
               ? (thrownErrorMessage(error, m) ?? error.message)
-              : gt("Failed to send {signal}.", { signal }),
+              : gt`Failed to send ${{ signal }}.`,
         });
       })
       .finally(() => {
@@ -1024,11 +1028,11 @@ function ResourceTelemetryDiagnosticsBody({
       .catch((error: unknown) => {
         toastManager.add({
           type: "error",
-          title: gt("Could not restart resource monitor"),
+          title: gt`Could not restart resource monitor`,
           description:
             error instanceof Error
               ? (thrownErrorMessage(error, m) ?? error.message)
-              : gt("The resource monitor retry failed."),
+              : gt`The resource monitor retry failed.`,
         });
       })
       .finally(() => {
@@ -1101,19 +1105,17 @@ function ResourceTelemetryDiagnosticsBody({
               />
               {snapshot
                 ? formatSamplingStatus(snapshot.sampleIntervalMs, messages)
-                : gt("Sampling every ...")}
+                : gt`Sampling every ...`}
             </div>
           </div>
           <div className="grid grid-cols-2 divide-x divide-y divide-border/55 md:grid-cols-3">
             <IconStat
               icon={<CpuIcon className="size-3.5" />}
-              label={gt("Current CPU")}
+              label={gt`Current CPU`}
               value={allT3 ? `${allT3.currentCpuPercent.toFixed(1)}%` : "..."}
               detail={
                 allT3
-                  ? gt("{time} observed CPU time", {
-                      time: formatCpuTime(allT3.cpuTimeMs / 1_000, messages),
-                    })
+                  ? gt`${{ time: formatCpuTime(allT3.cpuTimeMs / 1_000, messages) }} observed CPU time`
                   : undefined
               }
             />
@@ -1133,13 +1135,19 @@ function ResourceTelemetryDiagnosticsBody({
               value={allT3 ? String(allT3.processCount) : "..."}
               detail={
                 allT3
-                  ? gt(
-                      "{processStarts, plural, one {{processStarts} start} other {{processStarts} starts}} · {processExits, plural, one {{processExits} exit} other {{processExits} exits}}",
+                  ? gt`${plural(
+                      { processStarts: allT3.processStarts },
                       {
-                        processStarts: allT3.processStarts,
-                        processExits: allT3.processExits,
+                        one: part`${{ processStarts: allT3.processStarts }} start`,
+                        other: part`${{ processStarts: allT3.processStarts }} starts`,
                       },
-                    )
+                    )} · ${plural(
+                      { processExits: allT3.processExits },
+                      {
+                        one: part`${{ processExits: allT3.processExits }} exit`,
+                        other: part`${{ processExits: allT3.processExits }} exits`,
+                      },
+                    )}`
                   : undefined
               }
             />
@@ -1147,20 +1155,14 @@ function ResourceTelemetryDiagnosticsBody({
               icon={<HardDriveIcon className="size-3.5" />}
               label={t("Read throughput")}
               value={allT3 ? formatRate(allT3.ioReadBytesPerSecond) : "..."}
-              detail={
-                allT3
-                  ? gt("{bytes} observed", { bytes: formatBytes(allT3.ioReadBytes) })
-                  : undefined
-              }
+              detail={allT3 ? gt`${{ bytes: formatBytes(allT3.ioReadBytes) }} observed` : undefined}
             />
             <IconStat
               icon={<DatabaseIcon className="size-3.5" />}
               label={t("Write throughput")}
               value={allT3 ? formatRate(allT3.ioWriteBytesPerSecond) : "..."}
               detail={
-                allT3
-                  ? gt("{bytes} observed", { bytes: formatBytes(allT3.ioWriteBytes) })
-                  : undefined
+                allT3 ? gt`${{ bytes: formatBytes(allT3.ioWriteBytes) }} observed` : undefined
               }
               tone={
                 allT3 && allT3.ioWriteBytesPerSecond >= 10 * 1_024 * 1_024
@@ -1239,28 +1241,28 @@ function ResourceTelemetryDiagnosticsBody({
             {hasHostPowerSignal && snapshot ? (
               <>
                 <DetailRow
-                  label={gt("Power source")}
+                  label={gt`Power source`}
                   value={booleanStateLabel(
                     snapshot.power.onBattery,
-                    { true: gt("Battery"), false: gt("External power") },
+                    { true: gt`Battery`, false: gt`External power` },
                     messages,
                   )}
                 />
                 <DetailRow
-                  label={gt("Low power mode")}
+                  label={gt`Low power mode`}
                   value={booleanStateLabel(
                     snapshot.power.lowPowerMode,
-                    { true: gt("Enabled"), false: gt("Disabled") },
+                    { true: gt`Enabled`, false: gt`Disabled` },
                     messages,
                   )}
                 />
                 <DetailRow
-                  label={gt("Idle")}
+                  label={gt`Idle`}
                   value={`${booleanStateLabel(
                     snapshot.power.idle,
                     {
-                      true: gt("Idle", { $context: "host power state" }),
-                      false: gt("Active", { $context: "host power state" }),
+                      true: gt({ context: "host power state" })`Idle`,
+                      false: gt({ context: "host power state" })`Active`,
                     },
                     messages,
                   )}${
@@ -1270,13 +1272,13 @@ function ResourceTelemetryDiagnosticsBody({
                   }`}
                 />
                 <DetailRow
-                  label={gt("Session")}
+                  label={gt`Session`}
                   value={
                     snapshot.power.suspended
-                      ? gt("Suspended")
+                      ? gt`Suspended`
                       : booleanStateLabel(
                           snapshot.power.locked,
-                          { true: gt("Locked"), false: gt("Unlocked") },
+                          { true: gt`Locked`, false: gt`Unlocked` },
                           messages,
                         )
                   }
@@ -1322,10 +1324,7 @@ function ResourceTelemetryDiagnosticsBody({
                 />
                 <DetailRow
                   label={t("Process scan")}
-                  value={gt("{retained}/{scanned} retained", {
-                    retained: snapshot.health.retainedProcessCount,
-                    scanned: snapshot.health.scannedProcessCount,
-                  })}
+                  value={gt`${{ retained: snapshot.health.retainedProcessCount }}/${{ scanned: snapshot.health.scannedProcessCount }} retained`}
                 />
                 <DetailRow
                   label={t("Inaccessible")}

@@ -15,9 +15,9 @@ export function DraftHeroProjectHeading({
 }) {
   const t = useUiTranslation();
   const gt = useGT();
-  const [before = "", after = ""] = gt("What should we build in {project}?", {
-    project: PROJECT_SLOT,
-  }).split(PROJECT_SLOT);
+  const [before = "", after = ""] = gt`What should we build in ${{ project: PROJECT_SLOT }}?`.split(
+    PROJECT_SLOT,
+  );
   const buildIn = before.trim();
   const buildInSuffix = after.trimEnd();
   const containerRef = useRef<HTMLDivElement>(null);

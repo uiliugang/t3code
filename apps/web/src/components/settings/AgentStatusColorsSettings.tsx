@@ -50,7 +50,7 @@ export function AgentStatusColorsSettings() {
             id={descriptionId}
             className="text-balance text-xs leading-normal text-muted-foreground"
           >
-            {gt("Default colors follow the sidebar. Changes apply to agent tabs.")}
+            {gt`Default colors follow the sidebar. Changes apply to agent tabs.`}
           </span>
         </span>
         <svg
@@ -82,7 +82,7 @@ export function AgentStatusColorsSettings() {
                 setResetVersion((version) => version + 1);
               }}
             >
-              {gt("Restore all defaults")}
+              {gt`Restore all defaults`}
             </Button>
           </div>
         </div>
@@ -134,7 +134,7 @@ function AgentStatusColorRow({ status }: { readonly status: AgentStatus }) {
         </span>
         <input
           type="color"
-          aria-label={gt("{status} color", { status: name })}
+          aria-label={gt`${{ status: name }} color`}
           className="h-8 w-full cursor-pointer rounded-lg border border-input bg-background p-1 focus-visible:outline-2 focus-visible:outline-ring"
           value={resolved}
           onChange={(event) => {
@@ -146,7 +146,7 @@ function AgentStatusColorRow({ status }: { readonly status: AgentStatus }) {
         <Input
           font="mono"
           value={draft ?? resolved}
-          aria-label={gt("{status} HEX", { status: name })}
+          aria-label={gt`${{ status: name }} HEX`}
           aria-invalid={invalid || undefined}
           maxLength={7}
           spellCheck={false}
@@ -163,21 +163,21 @@ function AgentStatusColorRow({ status }: { readonly status: AgentStatus }) {
           variant="ghost"
           size="sm"
           disabled={custom === undefined && draft === null}
-          aria-label={gt("Restore default color for {status}", { status: name })}
+          aria-label={gt`Restore default color for ${{ status: name }}`}
           onClick={() => {
             setDraft(null);
             setInvalid(false);
             setColor(status);
           }}
         >
-          {gt("Restore")}
+          {gt`Restore`}
         </Button>
       </div>
       {invalid || lowContrast ? (
         <p role="status" className="mt-2 text-xs text-muted-foreground">
           {invalid
-            ? gt("Use a six-digit HEX color.")
-            : gt("This color may be hard to see against the current background.")}
+            ? gt`Use a six-digit HEX color.`
+            : gt`This color may be hard to see against the current background.`}
         </p>
       ) : null}
     </div>

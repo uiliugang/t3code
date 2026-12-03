@@ -36,4 +36,5 @@ export const attachmentEnvironment = {
   openNoiseTransfer: commands.openNoiseTransfer,
   createUploadUrl: requireAttachmentWriteAccess(commands.createUploadUrl),
   remove: requireAttachmentWriteAccess(commands.remove),
+  checkHttpOrigin: commands.checkHttpOrigin,
 };

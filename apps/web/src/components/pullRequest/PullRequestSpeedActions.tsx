@@ -105,7 +105,7 @@ export function PullRequestSpeedActions<Entry extends PullRequestSpeedActionEntr
                 variant={action === "close" ? "destructive-outline" : "outline"}
                 size="xs"
                 disabled={!canWrite || busy || (action === "merge" && entry.stack !== undefined)}
-                aria-label={resolve(ACTIONS[action].numbered, { number: entry.number })}
+                aria-label={resolve(ACTIONS[action].numbered({ number: entry.number }))}
                 onClick={() => void perform(action)}
                 onPointerDown={(event) => {
                   if (action !== "close" || !event.isPrimary || event.button !== 0) return;
@@ -179,26 +179,26 @@ function SpeedModeGroup({
 
 const ACTIONS = {
   close: {
-    label: msg("Close", { $context: "verb, close a pull request" }),
-    numbered: msg("Close #{number}"),
+    label: msg({ context: "verb, close a pull request" })`Close`,
+    numbered: ({ number }: { number: number }) => msg`Close #${{ number }}`,
     immediate: msg("Close immediately"),
     Icon: PullRequestGlyph.closed,
   },
   merge: {
-    label: msg("Merge", { $context: "verb, merge a pull request" }),
-    numbered: msg("Merge #{number}"),
+    label: msg({ context: "verb, merge a pull request" })`Merge`,
+    numbered: ({ number }: { number: number }) => msg`Merge #${{ number }}`,
     immediate: msg("Merge immediately"),
     Icon: PullRequestGlyph.merged,
   },
   ready: {
     label: msg("Ready for review"),
-    numbered: msg("Ready for review #{number}"),
+    numbered: ({ number }: { number: number }) => msg`Ready for review #${{ number }}`,
     immediate: msg("Ready for review immediately"),
     Icon: PullRequestGlyph.pullRequest,
   },
   reopen: {
     label: msg("Reopen"),
-    numbered: msg("Reopen #{number}"),
+    numbered: ({ number }: { number: number }) => msg`Reopen #${{ number }}`,
     immediate: msg("Reopen immediately"),
     Icon: PullRequestGlyph.reopen,
   },
