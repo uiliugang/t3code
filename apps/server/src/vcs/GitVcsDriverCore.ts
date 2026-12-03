@@ -2451,13 +2451,27 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     Effect.orElseSucceed(() => null),
   );
 
-  const lastRefSnapshotDigestByCwd = new Map<string, string>();
+  const lastRefSnapshotByCwd = new Map<
+    string,
+    { readonly digest: string; readonly gitCommonDir: string }
+  >();
   const readRefSnapshot: GitVcsDriver.GitVcsDriver["Service"]["readRefSnapshot"] = Effect.fn(
     "GitVcsDriver.readRefSnapshot",
   )(
     function* (cwd, refs) {
-      const gitCommonDir = yield* resolveGitCommonDir(cwd);
       const localRefs = refs ?? (yield* readBranchPickerRefs(cwd));
+      const previous = lastRefSnapshotByCwd.get(cwd);
+      if ((localRefs === null || refs !== undefined) && !(yield* fileSystem.exists(cwd))) {
+        const knownCommonDir =
+          previous?.gitCommonDir ??
+          Option.getOrNull(
+            yield* Cache.getOption(repositoryPathsCache, normalizeRepositoryPathsCacheKey(cwd)),
+          )?.gitCommonDir;
+        lastRefSnapshotByCwd.delete(cwd);
+        if (knownCommonDir !== undefined) yield* invalidateListRefsSnapshot(cwd, knownCommonDir);
+        return null;
+      }
+      const gitCommonDir = yield* resolveGitCommonDir(cwd);
       const worktrees =
         localRefs === null
           ? null
@@ -2470,12 +2484,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       // Clients reload the branch list when this changes or is missing, so a coalesced list read
       // before the change must not answer that reload.
       const snapshotDigest = snapshot === null ? null : yield* sha256Hex(snapshot);
-      if (snapshotDigest === null || lastRefSnapshotDigestByCwd.get(cwd) !== snapshotDigest) {
-        lastRefSnapshotDigestByCwd.delete(cwd);
-        if (snapshotDigest !== null) lastRefSnapshotDigestByCwd.set(cwd, snapshotDigest);
-        if (lastRefSnapshotDigestByCwd.size > REPOSITORY_PATHS_CACHE_CAPACITY) {
-          const oldestCwd = lastRefSnapshotDigestByCwd.keys().next().value;
-          if (oldestCwd !== undefined) lastRefSnapshotDigestByCwd.delete(oldestCwd);
+      if (
+        snapshotDigest === null ||
+        previous?.digest !== snapshotDigest ||
+        previous.gitCommonDir !== gitCommonDir
+      ) {
+        lastRefSnapshotByCwd.delete(cwd);
+        if (snapshotDigest !== null)
+          lastRefSnapshotByCwd.set(cwd, { digest: snapshotDigest, gitCommonDir });
+        if (lastRefSnapshotByCwd.size > REPOSITORY_PATHS_CACHE_CAPACITY) {
+          const oldestCwd = lastRefSnapshotByCwd.keys().next().value;
+          if (oldestCwd !== undefined) lastRefSnapshotByCwd.delete(oldestCwd);
         }
         yield* invalidateListRefsSnapshots(gitCommonDir, currentListRefsGeneration(gitCommonDir));
       }
