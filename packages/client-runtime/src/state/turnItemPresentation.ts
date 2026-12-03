@@ -3,7 +3,6 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import { workspacePreparationRequiresCheckout } from "@t3tools/shared/orchestrationV2ThreadError";
 
 import type { ThreadStructureTurnItem } from "./models.ts";
 
@@ -43,7 +42,7 @@ export function workspacePreparationRetryRunIds(
       run.status === "failed" ||
       (run.status === "interrupted" &&
         run.startedAt === null &&
-        workspacePreparationRequiresCheckout(run.workspacePreparation))
+        run.workspacePreparation.type === "worktree")
     ) {
       stoppedRuns.set(run.id, run.status);
     }

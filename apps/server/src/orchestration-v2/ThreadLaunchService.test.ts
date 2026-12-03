@@ -1963,82 +1963,10 @@ it.effect.each([
   }).pipe(Effect.provide(harness.layer));
 });
 
-it.effect("rejects an existing worktree on a different branch before starting the run", () => {
-  let checkedOutBranch = "separate-work";
-  const harness = makeHarness({
-    git: { currentBranch: () => Effect.sync(() => checkedOutBranch) },
-  });
-  return Effect.gen(function* () {
-    const launches = yield* ThreadLaunch.ThreadLaunchService;
-    const launched = yield* launches.launch(
-      launchInput({
-        command: "command:launch:switched-worktree",
-        thread: "thread:launch:switched-worktree",
-        message: "Review the pull request",
-        workspace: {
-          type: "existing_worktree",
-          worktreePath: "/wt/task",
-          branch: "feature/pr",
-        },
-      }),
-    );
-    const projection = yield* preparationSettled(launched.threadId);
-    assert.equal(projection.runs[0]?.status, "failed");
-    assert.isNull(projection.thread.branch);
-    assert.isNull(projection.thread.worktreePath);
-    assert.include(
-      projection.turnItems.find((item) => item.type === "error")?.failure.message ?? "",
-      "The selected checkout branch changed",
-    );
-    assert.equal(harness.runSetup.mock.calls.length, 0);
-    const threads = yield* ThreadManagement.ThreadManagementService;
-    const followUp = yield* threads.sendToThread({
-      projectId,
-      commandId: CommandId.make("command:launch:switched-worktree:follow-up"),
-      threadId: launched.threadId,
-      messageId: MessageId.make("message:launch:switched-worktree:follow-up"),
-      text: "Follow up on the pull request",
-      attachments: [],
-      mode: "queue",
-      createdBy: "user",
-      creationSource: "web",
-    });
-    assert.equal(followUp.delivery, "queued");
-    const blocked = yield* threads
-      .dispatch({
-        type: "queue.resume",
-        commandId: CommandId.make("command:launch:switched-worktree:resume"),
-        threadId: launched.threadId,
-      })
-      .pipe(Effect.flip);
-    assert.include(String(blocked.cause), "Retry worktree setup");
-
-    checkedOutBranch = "feature/pr";
-    yield* launches.retryPreparation({
-      commandId: CommandId.make("command:launch:switched-worktree:retry"),
-      threadId: launched.threadId,
-      runId: projection.runs[0]!.id,
-    });
-    yield* threads.streamStoredEventsFrom({ threadId: launched.threadId }).pipe(
-      Stream.filter(
-        (stored) =>
-          stored.commandId === "command:launch:switched-worktree:retry:release" &&
-          stored.event.type === "run.updated" &&
-          stored.event.payload.status === "starting",
-      ),
-      Stream.runHead,
-    );
-    const ready = yield* threads.getThreadProjection(launched.threadId);
-    assert.equal(ready.thread.branch, "feature/pr");
-    assert.equal(ready.thread.worktreePath, "/wt/task");
-  }).pipe(Effect.provide(harness.layer));
-});
-
 it.effect("rebuilds a cleaned managed worktree from its branch during preparation", () => {
   const harness = makeHarness({
     git: {
       listLocalBranchNames: () => Effect.succeed(["feature"]),
-      currentBranch: () => Effect.succeed("feature"),
     },
   });
   return Effect.gen(function* () {

@@ -925,7 +925,6 @@ function makeLocalCommandHarness(input: {
   readonly worktreesDir?: string;
   readonly workspaceRoot?: string;
   readonly gitWorkflow?: GitWorkflow.GitWorkflowService["Service"];
-  readonly currentBranch?: string;
   readonly fileSystem?: FileSystem.FileSystem;
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
   readonly recreatedBeforeDispatch?: boolean;
@@ -1929,7 +1928,6 @@ function makeLocalCommandHarness(input: {
           ? Layer.mock(GitWorkflow.GitWorkflowService)({
               pruneWorktrees: () => Effect.void,
               listLocalBranchNames: () => Effect.succeed(["feature/restore"]),
-              currentBranch: () => Effect.succeed(input.currentBranch ?? null),
               createWorktree,
               updateWorktreeSubmodules,
             })
@@ -4362,43 +4360,6 @@ effectIt.effect("does not resume a continuation stopped while recovery was in fl
 
     expect(harness.projection().runs.at(-1)?.status).toBe("interrupted");
     expect(harness.open).not.toHaveBeenCalled();
-  }),
-);
-
-effectIt.effect.each([
-  { branch: "separate-work", boundBranch: "feature/pr", started: false, starts: false },
-  { branch: "separate-work", boundBranch: "separate-work", started: false, starts: false },
-  { branch: "feature/pr", boundBranch: "feature/pr", started: false, starts: true },
-  { branch: "separate-work", boundBranch: "feature/pr", started: true, starts: true },
-])("starts a prepared checkout on $branch with recorded branch $boundBranch", (fixture) =>
-  Effect.gen(function* () {
-    const worktreePath = "/repo-worktrees/pr";
-    const harness = makeLocalCommandHarness({
-      text: "Review the pull request",
-      worktreePath,
-      currentBranch: fixture.branch,
-      failReadsAfterRunning: fixture.starts,
-    });
-    const projection = harness.projection();
-    harness.setProjection({
-      ...projection,
-      thread: { ...projection.thread, branch: fixture.boundBranch },
-      runs: projection.runs.map((run) => ({
-        ...run,
-        startedAt: fixture.started ? projection.thread.createdAt : null,
-        workspacePreparation: { type: "existing_worktree", worktreePath, branch: "feature/pr" },
-      })),
-    });
-
-    yield* harness.start;
-
-    expect(harness.projection().runs.at(-1)?.status).toBe(fixture.starts ? "running" : "failed");
-    expect(harness.open).toHaveBeenCalledTimes(fixture.starts ? 1 : 0);
-    if (!fixture.starts) {
-      expect(harness.projection().turnItems.find((item) => item.type === "error")).toMatchObject({
-        failure: { code: "workspace_preparation_failed", retryable: false },
-      });
-    }
   }),
 );
 

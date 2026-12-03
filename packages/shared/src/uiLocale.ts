@@ -6370,9 +6370,6 @@ const zhCN: Readonly<Record<string, string>> = {
   "Setup continues…": "配置继续进行中…",
   "Worktree setup cancelled": "已取消工作树配置",
   "Worktree setup failed": "工作树配置失败",
-  "The checkout branch changed": "检出目录的分支已变更",
-  "The selected checkout branch changed. Prepare the checkout again.":
-    "所选检出目录的分支已变更，请重新准备工作区。",
   "Setup script failed": "配置脚本失败",
   "Worktree ready": "工作树已就绪",
   "Name branch": "命名分支",
