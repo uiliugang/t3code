@@ -809,6 +809,52 @@ describe("DesktopUpdates", () => {
     },
   );
 
+  it.effect.each(["lost cache", "newer offer"] as const)(
+    "reports the failed installation download after a %s",
+    (reason) => {
+      const downloadedFile = "/cache/pending/T3-Code-arm64.zip";
+      let offered = "1.2.4";
+      let failDownload = false;
+      const harness = makeHarness({
+        checkForUpdates: Effect.sync(() => harness.emit("update-available", { version: offered })),
+        downloadUpdate: Effect.suspend(() =>
+          failDownload
+            ? Effect.fail(
+                new ElectronUpdater.ElectronUpdaterDownloadUpdateError({
+                  channel: "latest",
+                  cause: new Error("mirror offline"),
+                }),
+              )
+            : Effect.sync(() =>
+                harness.emit("update-downloaded", { version: offered, downloadedFile }),
+              ),
+        ),
+      });
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          yield* updates.check("poll");
+          yield* updates.download;
+          yield* flushCallbacks;
+
+          if (reason === "lost cache") harness.deletedFiles.add(downloadedFile);
+          else offered = "1.2.5";
+          failDownload = true;
+          const result = yield* updates.installPrepared("1.2.4");
+          assert.isTrue(result.accepted);
+          assert.isFalse(result.completed);
+          assert.isTrue(result.failed);
+          assert.equal(result.state.status, "available");
+          assert.equal(result.state.errorContext, "download");
+          assert.include(result.state.message ?? "", "mirror offline");
+          assert.equal(harness.quitAndInstalls(), 0);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
+
   it.effect("restores download state and permits retry after interruption", () =>
     Effect.gen(function* () {
       const actionStarted = yield* Deferred.make<void>();

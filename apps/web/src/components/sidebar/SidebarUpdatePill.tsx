@@ -232,15 +232,16 @@ export async function installLocalUpdate(
     if (!result.accepted) {
       const downloaded = result.state.downloadedVersion;
       if (
-        minimumVersion !== undefined &&
-        (result.state.status === "up-to-date" ||
-          (downloaded !== null && !acceptsSameTrackRelease(downloaded, minimumVersion)))
+        result.state.status === "up-to-date" ||
+        (minimumVersion !== undefined &&
+          downloaded !== null &&
+          !acceptsSameTrackRelease(downloaded, minimumVersion))
       ) {
         reportError(
           m(msg("Could not install update")),
           m(msg("The desktop update changed. Review the update again.")),
         );
-      } else {
+      } else if (downloaded !== null) {
         showDesktopUpdateDownloadedToast(bridge, result.state);
       }
       return false;

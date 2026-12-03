@@ -1040,7 +1040,7 @@ export const make = Effect.gen(function* () {
     const state = yield* Ref.get(updateStateRef);
     return {
       // The renderer treats acceptance without a reported error as a pending restart.
-      accepted: downloadAccepted && state.status === "error" && Boolean(state.message?.trim()),
+      accepted: downloadAccepted && Boolean(state.message?.trim()),
       completed: false,
       failed: downloadAccepted,
       state,
