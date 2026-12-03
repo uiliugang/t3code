@@ -410,11 +410,11 @@ function splitNullSeparatedPaths(input: string, truncated: boolean): string[] {
 }
 
 // Parses "git version 2.24.3 (Apple Git-128)" or "git version 2.45.1.windows.1".
-const gitVersionAtLeast = (versionOutput: string, minor: number): boolean => {
+const gitSupportsPathspecFromFile = (versionOutput: string): boolean => {
   const match = /^git version (\d+)\.(\d+)/.exec(versionOutput);
   if (match === null) return false;
   const major = Number(match[1]);
-  return major > 2 || (major === 2 && Number(match[2]) >= minor);
+  return major > 2 || (major === 2 && Number(match[2]) >= 25);
 };
 
 function commitPathspecs(filePaths: readonly string[], fromStdin: boolean) {
@@ -4064,7 +4064,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (pathspecFromFileSupported !== undefined) return pathspecFromFileSupported;
     const version = yield* executeGit("GitVcsDriver.version", cwd, ["version"]).pipe(Effect.option);
     if (Option.isNone(version)) return false;
-    pathspecFromFileSupported = gitVersionAtLeast(version.value.stdout, 25);
+    pathspecFromFileSupported = gitSupportsPathspecFromFile(version.value.stdout);
     return pathspecFromFileSupported;
   });
 
@@ -8003,29 +8003,48 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         // Uninterruptible so a cancelled refresh cannot leave the files, branch and index apart.
         yield* Effect.uninterruptible(
           Effect.gen(function* () {
-            yield* checkout(headCommit, input.targetCommit);
-            // Apply the branch CAS and its rollback point in one ref transaction.
-            yield* executeGit(
-              "GitVcsDriver.refreshCheckedOutBranch.moveRef",
-              input.cwd,
-              ["update-ref", "-m", `refresh: moving to ${input.targetCommit}`, "--stdin", "-z"],
-              {
-                stdin: [
-                  "option no-deref",
-                  `update ${headRef ?? "HEAD"}`,
-                  input.targetCommit,
-                  headCommit,
-                  "option no-deref",
-                  "update ORIG_HEAD",
-                  headCommit,
-                  "",
-                  "",
-                ].join("\0"),
-                fallbackErrorDetail: "git failed to move the branch onto the pull request head",
-              },
-            ).pipe(
-              Effect.tapError(() => checkout(input.targetCommit, headCommit).pipe(Effect.ignore)),
-            );
+            if (isAncestor) {
+              // Use Git's merge policy and hooks on the copy while normal checkouts stay locked out.
+              yield* executeGit(
+                "GitVcsDriver.refreshCheckedOutBranch.fastForward",
+                input.cwd,
+                ["merge", "--ff-only", "--no-squash", "--no-overwrite-ignore", input.targetCommit],
+                {
+                  env: lockedIndex,
+                  timeoutMs: null,
+                  fallbackErrorDetail: "git failed to move the checkout onto the pull request head",
+                },
+              ).pipe(
+                Effect.tapError(() => checkout(input.targetCommit, headCommit).pipe(Effect.ignore)),
+              );
+            } else {
+              yield* checkout(headCommit, input.targetCommit);
+              // Apply the branch CAS and its rollback point in one ref transaction.
+              yield* executeGit(
+                "GitVcsDriver.refreshCheckedOutBranch.moveRef",
+                input.cwd,
+                ["update-ref", "-m", `refresh: moving to ${input.targetCommit}`, "--stdin", "-z"],
+                {
+                  // Reference hooks must see the new index and may keep running after the ref is written.
+                  env: lockedIndex,
+                  timeoutMs: null,
+                  stdin: [
+                    "option no-deref",
+                    `update ${headRef ?? "HEAD"}`,
+                    input.targetCommit,
+                    headCommit,
+                    "option no-deref",
+                    "update ORIG_HEAD",
+                    headCommit,
+                    "",
+                    "",
+                  ].join("\0"),
+                  fallbackErrorDetail: "git failed to move the branch onto the pull request head",
+                },
+              ).pipe(
+                Effect.tapError(() => checkout(input.targetCommit, headCommit).pipe(Effect.ignore)),
+              );
+            }
             yield* Effect.try({
               try: () => {
                 NodeFS.renameSync(lockPath, indexPath);
@@ -8035,23 +8054,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             });
           }),
         );
-        if (isAncestor && (yield* GitVcsDriver.RepositoryHooks)._tag === "all") {
-          yield* Effect.gen(function* () {
-            const version = yield* runGitStdout("GitVcsDriver.version", input.cwd, ["version"]);
-            // Older Git runs the file hook from the worktree root through the shell alias.
-            const args = gitVersionAtLeast(version, 36)
-              ? ["hook", "run", "--ignore-missing", "post-merge", "--", "0"]
-              : [
-                  "-c",
-                  'alias.t3-run-post-merge=!hook=$(git rev-parse --git-path hooks/post-merge) && if test -f "$hook" && test -x "$hook"; then "$hook" 0; fi',
-                  "t3-run-post-merge",
-                ];
-            yield* executeGit("GitVcsDriver.refreshCheckedOutBranch.postMerge", input.cwd, args, {
-              timeoutMs: null,
-              allowNonZeroExit: true,
-            });
-          }).pipe(Effect.ignore);
-        }
         return { headCommit: input.targetCommit, moved: true, onTarget: true };
       }).pipe(
         Effect.ensuring(

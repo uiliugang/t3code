@@ -1520,6 +1520,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     indexPath: string,
     config: VcsProcess.VcsProcessOutput,
     operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
+    verifyFileStats = false,
   ) {
     const value = (key: string) => CheckpointCaptureIndex.lastConfigValue(config.stdout, key);
     const capturing = operation === VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
@@ -1537,6 +1538,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       { concurrency: 2 },
     );
     if (start === null || (sparse && rules === null)) return null;
+    const statusIndex = verifyFileStats
+      ? yield* captureIndexes.prepareStatusIndex(indexPath, cwd, start.timestamp)
+      : undefined;
+    if (statusIndex === null) return null;
     const probeStorage = hasFilters
       ? yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-clean-head-lfs-" })
       : undefined;
@@ -1566,7 +1571,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             capturing ? "--ignore-submodules=dirty" : "--ignore-submodules=none",
             "-z",
           ],
-          env: { GIT_OPTIONAL_LOCKS: "0" },
+          env: {
+            GIT_OPTIONAL_LOCKS: "0",
+            ...(statusIndex === undefined ? {} : { GIT_INDEX_FILE: statusIndex }),
+          },
           maxOutputBytes: CHECKPOINT_STATUS_MAX_OUTPUT_BYTES,
           outputMode: "truncate",
         }),
@@ -1605,7 +1613,40 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     return { paths, ...start };
   });
 
-  const captureIndexes = yield* CheckpointCaptureIndex.make(execute, fileSystem, path);
+  const captureIndexes = yield* CheckpointCaptureIndex.make(
+    execute,
+    fileSystem,
+    path,
+    checkpointIndexes,
+  );
+
+  // Scratch split-index writes can expire sharedindex files still used by the real index.
+  const indexConfig = [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "sparse.expectFilesOutsideOfPatterns=false",
+    "-c",
+    "core.splitIndex=false",
+    "-c",
+    "splitIndex.sharedIndexExpire=never",
+    // ignorestat marks entries update-index or add writes assume-unchanged, so a kept index
+    // would hide later edits of them from add -A.
+    "-c",
+    "core.ignorestat=false",
+    // Untracked cache writes the UNTR extension, which parseIndex rejects.
+    "-c",
+    "core.untrackedCache=false",
+  ];
+
+  // The working-tree root is never ignored. Probe a subdirectory without the trailing slash
+  // Git adds to ".", which a blank or whitespace-only ignore line matches as an empty pattern.
+  const isWorkspaceIgnored = Effect.fnUntraced(function* (cwd: string, prefix: string) {
+    return (
+      prefix !== "" &&
+      (yield* filterIgnoredPaths(cwd, [`../${prefix.slice(0, -1).split("/").at(-1)}`])).length === 0
+    );
+  });
 
   type CaptureInput = VcsDriver.VcsCaptureCheckpointInput & { readonly rebuildIndex?: true };
   // Annotated: the body captures submodules through `checkpoints`, which closes the inference loop.
@@ -1625,24 +1666,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           ? undefined
           : yield* filterIgnoredPaths(input.cwd, input.excludePaths),
       );
-      // Scratch split-index writes can expire sharedindex files still used by the real index.
-      const indexConfig = [
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "sparse.expectFilesOutsideOfPatterns=false",
-        "-c",
-        "core.splitIndex=false",
-        "-c",
-        "splitIndex.sharedIndexExpire=never",
-        // ignorestat marks entries update-index or add writes assume-unchanged, so a kept index
-        // would hide later edits of them from add -A.
-        "-c",
-        "core.ignorestat=false",
-        // Untracked cache writes the UNTR extension, which parseIndex rejects.
-        "-c",
-        "core.untrackedCache=false",
-      ];
       const { gitCommonDir, indexPath, prefix, headExists, worktreeRoot, topLevel, head } =
         yield* resolveCaptureRepository(input.cwd);
       const captureLocation = captureIndexes.locate({
@@ -1906,12 +1929,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const sparseCheckout = sparseConfigured
           ? (sparseCheckoutChecked ?? (yield* supportsSparseAdd(input.cwd)))
           : false;
-        // The working-tree root is never ignored. Probe a subdirectory without the trailing slash
-        // Git adds to ".", which a blank or whitespace-only ignore line matches as an empty pattern.
-        const workspaceIgnored =
-          prefix !== "" &&
-          (yield* filterIgnoredPaths(input.cwd, [`../${prefix.slice(0, -1).split("/").at(-1)}`]))
-            .length === 0;
+        const workspaceIgnored = yield* isWorkspaceIgnored(input.cwd, prefix);
         const captureIndex =
           head === undefined || topLevel === undefined || sparseCheckout || workspaceIgnored
             ? undefined
@@ -2703,6 +2721,112 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     }, Effect.scoped),
   };
 
+  const planUnchangedCheckpointCopies = Effect.fn("GitVcsDriver.planUnchangedCheckpointCopies")(
+    function* (
+      input: Parameters<VcsDriver.VcsCheckpointOps["copyCheckpointRefIfUnchanged"]>[0],
+    ): Effect.fn.Return<ReadonlyArray<{ cwd: string; commit: string }> | null, VcsError> {
+      const { cwd } = input;
+      const [{ gitCommonDir, indexPath, topLevel, prefix, head }, previous] = yield* Effect.all(
+        [resolveCaptureRepository(cwd), readPreviousCheckpoint(cwd, input.fromCheckpointRef)],
+        { concurrency: 2 },
+      );
+      if (topLevel === undefined || head === undefined || previous?.head !== head) return null;
+      if (yield* isWorkspaceIgnored(cwd, prefix)) return null;
+
+      const canUseKeptIndex = (value: VcsProcess.VcsProcessOutput) => {
+        const sparse = CheckpointCaptureIndex.lastConfigValue(value.stdout, "core.sparsecheckout");
+        return (
+          canProbeCheckoutStatus(value, true) &&
+          !value.stdoutInvalidUtf8 &&
+          value.stderr === "" &&
+          !value.stderrTruncated &&
+          (sparse === undefined || !CheckpointCaptureIndex.gitBool(sparse))
+        );
+      };
+      const hostEnv = yield* HostProcess.Environment;
+      const excludePaths = yield* filterIgnoredPaths(cwd, input.excludePaths ?? []);
+      const unchanged = yield* captureIndexes.unchanged({
+        location: captureIndexes.locate({
+          gitCommonDir,
+          checkpointRef: input.toCheckpointRef,
+          cwd,
+        }),
+        fingerprint: Effect.gen(function* () {
+          const current = yield* readCheckpointConfig(cwd);
+          if (!canUseKeptIndex(current)) return null;
+          return yield* captureIndexes.fingerprint({
+            cwd,
+            config: `${current.exitCode}\0${current.stdout}`,
+            gitCommonDir,
+            topLevel,
+            prefix,
+            hostEnv,
+          });
+        }),
+        topLevel,
+        prefix,
+        excludePaths,
+        head,
+        tree: previous.tree,
+        indexConfig,
+      });
+
+      // A switch away and back can affect the turn's starting snapshot even when HEAD agrees.
+      const moves = yield* readHeadMoves(cwd);
+      const lastMove = moves.at(0);
+      const headMark =
+        lastMove?.to === head
+          ? `${lastMove.at} ${moves.filter((move) => move.at === lastMove.at).length}`
+          : undefined;
+      if (headMark !== HEAD_MARK_TRAILER_PATTERN.exec(previous.message)?.slice(1).join(" ")) {
+        return null;
+      }
+      if (!unchanged) {
+        // A clean HEAD capture never saved an index. Prove the checkout again, including for submodules.
+        if (
+          prefix !== "" ||
+          input.excludePaths?.length ||
+          indexPath === undefined ||
+          lastMove?.tree !== previous.tree
+        ) {
+          return null;
+        }
+        const config = yield* readCheckpointConfig(cwd);
+        if (!canUseKeptIndex(config)) return null;
+        const probe = yield* probeCheckoutStatus(
+          cwd,
+          head,
+          indexPath,
+          config,
+          VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
+          true,
+        ).pipe(
+          Effect.orElseSucceed(() => null),
+          Effect.scoped,
+        );
+        if (probe?.paths.length !== 0) return null;
+      }
+
+      const copies: Array<{ cwd: string; commit: string }> = [];
+      const hasSubmodules = yield* fileSystem
+        .exists(path.join(topLevel, ".gitmodules"))
+        .pipe(Effect.orElseSucceed(() => true));
+      if (hasSubmodules) {
+        for (const submodule of yield* listSubmodules(cwd)) {
+          const children = yield* planUnchangedCheckpointCopies({
+            ...input,
+            cwd: submodule,
+            excludePaths: [],
+          });
+          if (children === null) return null;
+          copies.push(...children);
+        }
+      }
+      copies.push({ cwd, commit: previous.commit });
+      return copies;
+    },
+  );
+
   const checkpoints: VcsDriver.VcsCheckpointOps = {
     // A kept index that turns out stale costs one more capture, rebuilt as before.
     captureCheckpoint: (input) =>
@@ -2785,6 +2909,21 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           ),
         ),
       );
+    }),
+
+    copyCheckpointRefIfUnchanged: Effect.fn(
+      "GitVcsDriver.checkpoints.copyCheckpointRefIfUnchanged",
+    )(function* (input) {
+      const copies = yield* planUnchangedCheckpointCopies(input);
+      if (copies === null) return false;
+      for (const { cwd, commit } of copies) {
+        yield* execute({
+          operation: VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
+          cwd,
+          args: [...durableWrite, "update-ref", input.toCheckpointRef, commit],
+        });
+      }
+      return true;
     }),
 
     restoreCheckpoint: Effect.fn("GitVcsDriver.checkpoints.restoreCheckpoint")(function* (input) {

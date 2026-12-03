@@ -381,10 +381,9 @@ interface AgentListener {
 const isServerSpawnedChild = (
   parentPid: number | null,
   serverPid: number,
-  launcherPid?: number,
+  launcherPids?: ReadonlySet<number>,
 ): boolean =>
-  parentPid !== null &&
-  (parentPid === serverPid || (launcherPid !== undefined && parentPid === launcherPid));
+  parentPid !== null && (parentPid === serverPid || launcherPids?.has(parentPid) === true);
 
 /** Reads the parent pid from `/proc/<pid>/stat`, whose command field can hold spaces. */
 const parseProcStatParent = (raw: string): number | null => {
@@ -405,7 +404,7 @@ const parsePsEnvironmentThreads = (
   raw: string,
   owner: string,
   serverPid: number,
-  launcherPid?: number,
+  launcherPids?: ReadonlySet<number>,
 ): ReadonlyMap<number, AgentListener | null> => {
   const threads = new Map<number, AgentListener | null>();
   for (const line of raw.split("\n")) {
@@ -420,7 +419,7 @@ const parsePsEnvironmentThreads = (
       value && !DEVTOOLS_PORT_ARGUMENT.test(match[3]!)
         ? {
             threadId: ThreadId.make(value),
-            isAgentCli: isServerSpawnedChild(Number(match[2]), serverPid, launcherPid),
+            isAgentCli: isServerSpawnedChild(Number(match[2]), serverPid, launcherPids),
           }
         : null,
     );
@@ -494,12 +493,13 @@ export const stoppableProcessGroup = (
   table: ReadonlyMap<number, ProcessTableRow>,
   pid: number,
   serverPid: number,
-  launcherPid?: number,
+  launcherPids?: ReadonlySet<number> | number,
 ): number | null => {
   const group = table.get(pid)?.pgid;
   if (group === undefined || group <= 1) return null;
-  const guarded = new Set([serverPid]);
-  if (launcherPid !== undefined) guarded.add(launcherPid);
+  const launchers = typeof launcherPids === "number" ? new Set([launcherPids]) : launcherPids;
+  const guarded = new Set(launchers);
+  guarded.add(serverPid);
   for (
     let parent = table.get(serverPid)?.ppid;
     parent !== undefined && parent > 1 && !guarded.has(parent);
@@ -510,7 +510,7 @@ export const stoppableProcessGroup = (
   for (const row of table.values()) {
     if (
       row.pgid === group &&
-      (guarded.has(row.pid) || isServerSpawnedChild(row.ppid, serverPid, launcherPid))
+      (guarded.has(row.pid) || isServerSpawnedChild(row.ppid, serverPid, launchers))
     ) {
       return null;
     }
@@ -586,7 +586,7 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
   ) {
     const cached = yield* Ref.get(agentThreadsRef);
     const unread = pids.filter((pid) => !cached.has(pid));
-    const launcherPid = unread.length === 0 ? undefined : yield* processLauncher.currentPid;
+    const launcherPids = unread.length === 0 ? undefined : yield* processLauncher.pids;
     const readProcListener = Effect.fnUntraced(function* (pid: number) {
       const threadId = yield* fileSystem.readFileString(`/proc/${pid}/environ`).pipe(
         Effect.map((raw) => parseProcEnvironThread(raw, owner)),
@@ -604,7 +604,7 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
       );
       return [
         pid,
-        { threadId, isAgentCli: isServerSpawnedChild(parent, process.pid, launcherPid) },
+        { threadId, isAgentCli: isServerSpawnedChild(parent, process.pid, launcherPids) },
       ] as const;
     });
     const read: ReadonlyMap<number, AgentListener | null> =
@@ -621,7 +621,7 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
               })
               .pipe(
                 Effect.map((result) =>
-                  parsePsEnvironmentThreads(result.stdout, owner, process.pid, launcherPid),
+                  parsePsEnvironmentThreads(result.stdout, owner, process.pid, launcherPids),
                 ),
                 Effect.orElseSucceed(() => {
                   agentScanPending = true;
@@ -1188,12 +1188,7 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
     const table = yield* readProcessTable;
     // It exited after the scan, so there is nothing left to stop.
     if (!table.has(input.pid)) return;
-    const group = stoppableProcessGroup(
-      table,
-      input.pid,
-      process.pid,
-      yield* processLauncher.currentPid,
-    );
+    const group = stoppableProcessGroup(table, input.pid, process.pid, yield* processLauncher.pids);
     if (group === null) return yield* new PreviewStopLocalServerError({ reason: "shared-group" });
     // False when the whole group already exited.
     const signalGroup = (signal: "SIGTERM" | "SIGKILL") =>

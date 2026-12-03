@@ -32,7 +32,8 @@
     "97f10b9e56": "relay 账号删除邮件：本 fork 不自建 relay",
     "3fb0a0d4e1": "relay 账号删除邮件（Clerk 地址）：本 fork 不自建 relay",
     "c9bfca6bc3": "TanStack Source：本 fork 已移除该集成",
-    "257baaafe5": "智能体反馈增强：本 fork 已移除该功能并删除 agent_feedback 表"
+    "257baaafe5": "智能体反馈增强：本 fork 已移除该功能并删除 agent_feedback 表",
+    "b020481e35": "官方智能体反馈分类：本 fork 已删除反馈入口和数据表"
   },
   "optionalCommits": {
     "49f8de130a": "Windows 内联路径解析：本 fork 已退役原生 Windows",

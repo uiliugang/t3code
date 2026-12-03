@@ -9,6 +9,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
@@ -143,6 +144,9 @@ const ConnectorConfigBody = Schema.Struct({
 const QUIC_STALLS_BEFORE_HTTP2 = 30;
 const QUIC_STALL_WINDOW_MS = 5 * 60_000;
 const TRANSPORT_WARNING_INTERVAL_MS = 30_000;
+// cloudflared exits when its first QUIC registration times out, before its own fallback runs.
+const QUIC_STARTUP_FAILURES_BEFORE_HTTP2 = 3;
+const CONNECTOR_STARTUP_OUTPUT_DRAIN_TIMEOUT = Duration.millis(250);
 // Retry QUIC on a later startup after transient failures or network changes; reuse never renews this hint.
 const HTTP2_FALLBACK_TTL_MS = 24 * 60 * 60_000;
 const HTTP2_FALLBACK_STATE = "cloud-endpoint-http2-fallback";
@@ -196,6 +200,13 @@ export function isRejectedRelayClientTunnelOutput(line: string): boolean {
     /error="(?:Unauthorized:[^"]*|Failed to get tunnel|Tunnel not found|Record for tunnel not found|Invalid tunnel secret)"/iu.test(
       line,
     )
+  );
+}
+
+function isQuicRegistrationTimeoutOutput(line: string): boolean {
+  return (
+    line.includes("initial tunnel connection failed") &&
+    /context deadline exceeded|rpc: connection closed/u.test(line)
   );
 }
 
@@ -287,6 +298,7 @@ export const make = Effect.gen(function* () {
       now - previousFallback.value.fellBackAt < HTTP2_FALLBACK_TTL_MS,
   );
   const quicStallsRef = yield* Ref.make<ReadonlyArray<number>>([]);
+  const quicStartupFailuresRef = yield* Ref.make(0);
   let reconcileConfig: CloudManagedEndpointRuntime["Service"]["applyConfig"];
 
   const { logsDir } = yield* ServerConfig.ServerConfig;
@@ -358,8 +370,18 @@ export const make = Effect.gen(function* () {
 
   // Lives until connector exit and starts replacements; avoid nested lifetime spans.
   const superviseConnector = Effect.fnUntraced(
-    function* (connector: ActiveConnector) {
+    function* (connector: ActiveConnector, outputObserver: Fiber.Fiber<void>) {
       const result = yield* Effect.result(connector.child.exitCode);
+      // The exit event can precede stderr EOF, and a child process can hold that pipe open.
+      if (
+        !transportChosenByUser &&
+        !(yield* Ref.get(http2Ref)) &&
+        !(yield* Deferred.isDone(connector.registered))
+      ) {
+        yield* Fiber.await(outputObserver).pipe(
+          Effect.timeoutOption(CONNECTOR_STARTUP_OUTPUT_DRAIN_TIMEOUT),
+        );
+      }
       const activeAtExit = yield* Ref.get(activeRef);
       if (
         activeAtExit?.child.pid !== connector.child.pid ||
@@ -648,6 +670,22 @@ export const make = Effect.gen(function* () {
     yield* Effect.forkIn(switchToHttp2(connector), runtimeScope);
   });
 
+  const noteQuicStartupFailure = Effect.fnUntraced(function* (connector: ActiveConnector) {
+    if (transportChosenByUser || (yield* Ref.get(http2Ref))) return;
+    if ((yield* Ref.get(activeRef)) !== connector) return;
+    if (yield* Deferred.isDone(connector.registered)) return;
+    const failures = yield* Ref.updateAndGet(quicStartupFailuresRef, (count) => count + 1);
+    if (failures < QUIC_STARTUP_FAILURES_BEFORE_HTTP2) return;
+    yield* Ref.set(quicStartupFailuresRef, 0);
+    // The exiting connector is restarted by its supervisor, which now picks HTTP/2.
+    yield* rememberHttp2Fallback();
+    yield* Effect.logWarning("Relay client keeps failing QUIC registration; switching to HTTP/2", {
+      pid: Number(connector.child.pid),
+      tunnelId: connector.config.tunnelId,
+      tunnelName: connector.config.tunnelName,
+    });
+  });
+
   const observeConnectorOutput = (connector: ActiveConnector) => {
     let rejectedRegistrations = 0;
     const transportWarnings = new Map<
@@ -684,6 +722,7 @@ export const make = Effect.gen(function* () {
             rejectedRegistrations = 0;
             const protocol = RELAY_CLIENT_PROTOCOL.exec(line)?.[1] ?? null;
             return Deferred.succeed(connector.registered, undefined).pipe(
+              Effect.andThen(Ref.set(quicStartupFailuresRef, 0)),
               Effect.andThen(Ref.set(connector.protocol, protocol)),
               // cloudflared started with `auto` fell back on its own; later starts skip QUIC too.
               Effect.andThen(
@@ -735,6 +774,13 @@ export const make = Effect.gen(function* () {
                 // Every timeout still counts toward transport recovery, including suppressed logs.
                 if (repeatedKind === "QUIC timeouts") yield* noteQuicStall(connector);
               });
+            }
+            if (isQuicRegistrationTimeoutOutput(line)) {
+              return noteQuicStartupFailure(connector).pipe(
+                Effect.andThen(
+                  Effect.logWarning("Relay client reported a transport warning", attributes),
+                ),
+              );
             }
             if (isRejectedRelayClientTunnelOutput(line)) {
               rejectedRegistrations += 1;
@@ -914,8 +960,14 @@ export const make = Effect.gen(function* () {
             protocol: yield* Ref.make<string | null>(null),
           } satisfies ActiveConnector;
           yield* Ref.set(activeRef, connector);
-          yield* Effect.forkIn(restore(observeConnectorOutput(connector)), connectorScope);
-          yield* Effect.forkIn(restore(superviseConnector(connector)), connectorScope);
+          const outputObserver = yield* Effect.forkIn(
+            restore(observeConnectorOutput(connector)),
+            connectorScope,
+          );
+          yield* Effect.forkIn(
+            restore(superviseConnector(connector, outputObserver)),
+            connectorScope,
+          );
           yield* Effect.forkIn(restore(watchConnectorRegistration(connector)), connectorScope);
           yield* Effect.forkIn(restore(watchConnectorReadiness(connector)), connectorScope);
         }),

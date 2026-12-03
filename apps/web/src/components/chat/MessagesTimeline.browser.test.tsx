@@ -666,6 +666,7 @@ describe("MessagesTimeline work rows", () => {
             message(`Earlier context ${index}`, {}, `context-${index}`),
           ),
           message("Progress details\n\n".repeat(50), { role: "assistant", runId }, "progress"),
+          work("work-step", { runId, label: "Ran check", tone: "tool" }),
           message("Done", { role: "assistant", runId }, "final"),
         ]}
         latestRun={{
@@ -715,6 +716,7 @@ describe("MessagesTimeline work rows", () => {
         message(`Earlier context ${index}`, {}, `context-${index}`),
       ),
       message("Progress details\n\n".repeat(50), { role: "assistant", runId }, "progress"),
+      work("work-step", { runId, label: "Ran check", tone: "tool" }),
       message("Done", { role: "assistant", runId }, "final"),
     ];
     await using screen = await render(<MessagesTimeline {...props} timelineEntries={entries} />, {
@@ -1221,6 +1223,32 @@ describe("MessagesTimeline work rows", () => {
 });
 
 describe("MessagesTimeline messages", () => {
+  it("folds an interim plan before a sent message when the turn's prompt is off the loaded page", async () => {
+    setup();
+    const runId = RunId.make("paged-turn");
+    const plan =
+      "Round 2 scope covers the fold guard in client-runtime, the web and mobile timeline mappers, and the ACP closing-segment narration filter. Both reviewers get the same brief before we open the pull request.";
+    await using screen = await renderTimeline([
+      message(plan, { role: "assistant", runId }, "interim-plan"),
+      {
+        kind: "sent-message",
+        id: "sent",
+        createdAt: CREATED_AT,
+        runId,
+        text: "Posted the update.",
+      },
+      message("Both reviewers approved.", { role: "assistant", runId }, "final-reply"),
+    ]);
+    await expect.element(screen.getByText("Both reviewers approved.")).toBeVisible();
+    const interim = screen.getByText(plan, { exact: true });
+    await expect.element(interim).not.toBeInTheDocument();
+    const fold = screen.getByRole("button", { name: /^Worked/ });
+    await fold.click();
+    await expect.element(interim).toBeVisible();
+    await fold.click();
+    await expect.element(interim).not.toBeInTheDocument();
+  });
+
   it("shows the empty-response fallback when a whitespace-only reply finishes streaming", async () => {
     const props = baseProps();
     const timeline = (streaming: boolean) => (

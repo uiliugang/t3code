@@ -451,7 +451,14 @@ const make = Effect.gen(function* () {
           }),
         ),
         Effect.timeout("2 seconds"),
-        Effect.map(() => new TextDecoder().decode(prefix.subarray(0, length)).trim().slice(0, 300)),
+        Effect.map(() =>
+          new TextDecoder()
+            .decode(prefix.subarray(0, length))
+            .replaceAll(prepared.relativeUrl, "[redacted upload path]")
+            .replaceAll(resolved.token, "[redacted token]")
+            .trim()
+            .slice(0, 300),
+        ),
         Effect.orElseSucceed(() => ""),
       );
     }

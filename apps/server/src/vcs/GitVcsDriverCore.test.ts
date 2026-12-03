@@ -2108,19 +2108,27 @@ describe("pullCurrentBranch", () => {
 
   // A slow smudge filter (LFS) can hold the checkout past 30 seconds; killing it there leaves a
   // half-updated working tree. The automatic pulls and pull request refresh use these defaults.
-  it.effect.each(["pull", "read-tree"] as const)(
+  it.effect.each(["pull", "merge", "read-tree", "update-ref"] as const)(
     "lets a slow %s checkout finish instead of killing it at 30 seconds",
     (subcommand) =>
       Effect.gen(function* () {
         const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
         const { cwd, remoteHead } = yield* cloneBehindRemote;
         yield* git(cwd, ["fetch", "origin"]);
+        if (subcommand === "read-tree" || subcommand === "update-ref") {
+          yield* git(cwd, ["commit", "--allow-empty", "-m", "old published head"]);
+        }
+        const originalHead = yield* git(cwd, ["rev-parse", "HEAD"]);
         const checkoutStarted = yield* Deferred.make<void>();
         const releaseCheckout = yield* Deferred.make<void>();
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             const handle = yield* delegate.spawn(command);
-            if (!ChildProcess.isStandardCommand(command) || command.args[0] !== subcommand) {
+            if (
+              !ChildProcess.isStandardCommand(command) ||
+              command.args[0] !== subcommand ||
+              (subcommand === "update-ref" && !command.args.includes("--stdin"))
+            ) {
               return handle;
             }
             yield* Deferred.succeed(checkoutStarted, undefined);
@@ -2137,7 +2145,13 @@ describe("pullCurrentBranch", () => {
         const move =
           subcommand === "pull"
             ? Effect.asVoid(driver.pullCurrentBranch(cwd))
-            : Effect.asVoid(driver.refreshCheckedOutBranch({ cwd, targetCommit: remoteHead }));
+            : Effect.asVoid(
+                driver.refreshCheckedOutBranch({
+                  cwd,
+                  targetCommit: remoteHead,
+                  resetWhenHeadCommit: originalHead,
+                }),
+              );
         const moving = yield* move.pipe(Effect.forkChild({ startImmediately: true }));
         yield* Deferred.await(checkoutStarted);
         yield* TestClock.adjust("60 seconds");
@@ -2145,6 +2159,7 @@ describe("pullCurrentBranch", () => {
 
         yield* Fiber.join(moving);
         assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), remoteHead);
+        assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
       }).pipe(Effect.provide(layerTest)),
   );
 
@@ -2163,7 +2178,7 @@ describe("pullCurrentBranch", () => {
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             const handle = yield* delegate.spawn(command);
-            if (!ChildProcess.isStandardCommand(command) || command.args[0] !== "read-tree") {
+            if (!ChildProcess.isStandardCommand(command) || command.args[0] !== "merge") {
               return handle;
             }
             yield* Deferred.succeed(moveStarted, undefined);
@@ -2295,7 +2310,7 @@ describe("pullCurrentBranch", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect.each(["fast-forward", "older Git", "rewritten", "hooks disabled"] as const)(
+  it.effect.each(["fast-forward", "rewritten", "hooks disabled"] as const)(
     "preserves Git's rollback point and hook policy during a %s refresh",
     (kind) =>
       Effect.gen(function* () {
@@ -2306,31 +2321,17 @@ describe("pullCurrentBranch", () => {
         }
         const originalHead = yield* git(cwd, ["rev-parse", "HEAD"]);
         yield* git(cwd, ["update-ref", "ORIG_HEAD", remoteHead]);
-        // Observe the committed index from the hook and return a nonzero exit like a failing hook.
+        // Read through EOF and observe the new index, even when the hook exits unsuccessfully.
         yield* writeTextFile(
           cwd,
           ".git/custom-hooks/post-merge",
-          '#!/bin/sh\nprintf "%s\\n" "$1" "$(git rev-parse HEAD)" "$(git diff --cached --name-only)" > .git/observed-post-merge\nexit 1\n',
+          '#!/bin/sh\ncat >/dev/null\nprintf "%s\\n" "$1" "$(git rev-parse HEAD)" "$(git diff --cached --name-only)" > .git/observed-post-merge\nexit 1\n',
         );
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         yield* fs.chmod(path.join(cwd, ".git/custom-hooks/post-merge"), 0o755);
         yield* git(cwd, ["config", "core.hooksPath", ".git/custom-hooks"]);
-        const defaultDriver = yield* GitVcsDriver.GitVcsDriver;
-        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const driver =
-          kind === "older Git"
-            ? yield* makeGitVcsDriverCore().pipe(
-                Effect.provideService(
-                  ChildProcessSpawner.ChildProcessSpawner,
-                  ChildProcessSpawner.make((command) =>
-                    ChildProcess.isStandardCommand(command) && command.args[0] === "version"
-                      ? Effect.succeed(makeSuccessfulHandle("git version 2.35.0\n"))
-                      : delegate.spawn(command),
-                  ),
-                ),
-              )
-            : defaultDriver;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
 
         const refreshed = yield* driver
           .refreshCheckedOutBranch({
@@ -2347,11 +2348,58 @@ describe("pullCurrentBranch", () => {
         assert.deepStrictEqual(refreshed, { headCommit: remoteHead, moved: true, onTarget: true });
         assert.equal(yield* git(cwd, ["rev-parse", "ORIG_HEAD"]), originalHead);
         const observedHook = path.join(cwd, ".git/observed-post-merge");
-        if (kind === "fast-forward" || kind === "older Git") {
+        if (kind === "fast-forward") {
           assert.equal(yield* fs.readFileString(observedHook), `0\n${remoteHead}\n\n`);
         } else {
           assert.isFalse(yield* fs.exists(observedHook));
         }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("honors required signatures when refreshing a branch", () =>
+    Effect.gen(function* () {
+      const { cwd, remoteHead } = yield* cloneBehindRemote;
+      yield* git(cwd, ["fetch", "origin"]);
+      const originalHead = yield* git(cwd, ["rev-parse", "HEAD"]);
+      yield* git(cwd, ["config", "merge.verifySignatures", "true"]);
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+
+      yield* driver.refreshCheckedOutBranch({ cwd, targetCommit: remoteHead }).pipe(Effect.flip);
+
+      assert.equal(yield* git(cwd, ["rev-parse", "HEAD"]), originalHead);
+      assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["fast-forward", "rewritten"] as const)(
+    "shows the new index to reference-transaction hooks during a %s refresh",
+    (kind) =>
+      Effect.gen(function* () {
+        const { cwd, remoteHead } = yield* cloneBehindRemote;
+        yield* git(cwd, ["fetch", "origin"]);
+        if (kind === "rewritten") {
+          yield* git(cwd, ["commit", "--allow-empty", "-m", "old published head"]);
+        }
+        const originalHead = yield* git(cwd, ["rev-parse", "HEAD"]);
+        yield* writeTextFile(
+          cwd,
+          ".git/hooks/reference-transaction",
+          '#!/bin/sh\n[ "$1" = prepared ] || exit 0\nwhile read -r old new ref; do\n  case "$ref" in\n    refs/heads/*) git diff --cached --quiet "$new" -- || exit 1 ;;\n  esac\ndone\n',
+        );
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* fs.chmod(path.join(cwd, ".git/hooks/reference-transaction"), 0o755);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        const refreshed = yield* driver.refreshCheckedOutBranch({
+          cwd,
+          targetCommit: remoteHead,
+          resetWhenHeadCommit: originalHead,
+        });
+
+        assert.isTrue(refreshed.onTarget);
+        assert.equal(yield* git(cwd, ["rev-parse", "ORIG_HEAD"]), originalHead);
+        assert.equal(yield* git(cwd, ["status", "--porcelain"]), "");
       }).pipe(Effect.provide(layerTest)),
   );
 });
