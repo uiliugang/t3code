@@ -196,6 +196,9 @@ export function AndroidScreenHeader(props: {
                   />
                 ),
               )}
+              {visibleMenus.map((menu) => (
+                <AndroidHeaderMenuButton key={menu.title} menu={menu} />
+              ))}
               {overflow ? (
                 <AndroidAnchoredMenu
                   actions={overflow.actions}
@@ -210,9 +213,6 @@ export function AndroidScreenHeader(props: {
                   )}
                 </AndroidAnchoredMenu>
               ) : null}
-              {visibleMenus.map((menu) => (
-                <AndroidHeaderMenuButton key={menu.title} menu={menu} />
-              ))}
               {props.trailing ? (
                 <View
                   className="flex-row items-center"
