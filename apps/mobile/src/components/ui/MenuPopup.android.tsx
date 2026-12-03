@@ -83,7 +83,10 @@ export function MenuPopupItems(
   return (
     <>
       {props.parent ? (
-        <DropdownMenuItem onClick={props.onBack} modifiers={itemModifiers}>
+        <DropdownMenuItem
+          onClick={props.onBack}
+          modifiers={[...itemModifiers, semantics({ contentDescription: gt("Navigate up") })]}
+        >
           <DropdownMenuItem.LeadingIcon>
             <MenuIcon name="arrow.left" onPress={props.onBack} />
           </DropdownMenuItem.LeadingIcon>
