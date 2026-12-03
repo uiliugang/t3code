@@ -22,6 +22,7 @@ import { SettingsSwitchRow } from "../../components/SettingsSwitchRow";
 interface FontChoice<Id extends string> {
   readonly id: Id;
   readonly label: string;
+  readonly translateLabel?: false;
   /** A typeface name, or a message for detail copy. */
   readonly detail?: string;
 }
@@ -34,6 +35,12 @@ const FONT_CHOICES: ReadonlyArray<FontChoice<MobileFontId>> = [
     detail: Platform.OS === "ios" ? "SF Pro" : "Roboto",
   },
   { id: "dm-sans", label: msg("DM Sans", { $context: "font choice: the DM Sans typeface name" }) },
+  ...(Platform.OS === "android"
+    ? [
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- Geist is the typeface name
+        { id: "geist", label: "Geist", translateLabel: false } as const,
+      ]
+    : []),
 ];
 
 const MONO_FONT_CHOICES: ReadonlyArray<FontChoice<MobileMonoFontId>> = [
@@ -60,13 +67,15 @@ function FontMenuRow<Id extends string>(props: {
   readonly onSelect: (id: Id) => void;
 }) {
   const m = useMessages();
+  const labelFor = (choice: FontChoice<Id>) =>
+    choice.translateLabel === false ? choice.label : m(choice.label);
   const selected = props.choices.find((choice) => choice.id === props.selected);
   return (
     <Menu
       title={props.label}
       actions={props.choices.map((choice) => ({
         id: choice.id,
-        title: m(choice.label),
+        title: labelFor(choice),
         subtitle: choice.detail === undefined ? undefined : m(choice.detail),
         state: choice.id === props.selected ? ("on" as const) : ("off" as const),
       }))}
@@ -80,7 +89,7 @@ function FontMenuRow<Id extends string>(props: {
         icon={props.icon}
         label={props.label}
         valuePosition="trailing"
-        value={selected === undefined ? undefined : m(selected.label)}
+        value={selected === undefined ? undefined : labelFor(selected)}
       />
     </Menu>
   );

@@ -352,6 +352,7 @@ const config: ExpoConfig = {
   },
   plugins: [
     "expo-asset",
+    "./plugins/withAndroidGeistLicense.cjs",
     [
       "expo-font",
       {
@@ -366,6 +367,27 @@ const config: ExpoConfig = {
         },
         android: {
           fonts: [
+            {
+              fontFamily: "Geist-Regular",
+              path: "./assets/fonts/Geist-Regular.ttf",
+              fontDefinitions: [{ weight: 400 }],
+            },
+            {
+              fontFamily: "Geist-Medium",
+              path: "./assets/fonts/Geist-Medium.ttf",
+              fontDefinitions: [{ weight: 500 }],
+            },
+            {
+              fontFamily: "Geist-SemiBold",
+              path: "./assets/fonts/Geist-SemiBold.ttf",
+              fontDefinitions: [{ weight: 600 }],
+            },
+            {
+              fontFamily: "Geist-Bold",
+              path: "./assets/fonts/Geist-Bold.ttf",
+              // Keep relative bold spans and explicit 700 text on the same face.
+              fontDefinitions: [{ weight: 400 }, { weight: 700 }],
+            },
             {
               fontFamily: "DMSans-Regular",
               fontDefinitions: [{ path: dmSansFonts.regular, weight: 400 }],
