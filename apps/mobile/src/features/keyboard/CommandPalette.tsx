@@ -26,6 +26,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   Text as NativeText,
   TextInput,
@@ -226,7 +227,7 @@ function PaletteRow(props: {
           </Text>
         ) : null}
       </View>
-      {props.index < 9 ? (
+      {Platform.OS === "ios" && props.index < 9 ? (
         <NativeText
           className={cn("w-8 shrink-0 text-right text-sm tabular-nums", mutedForegroundClassName)}
         >
@@ -240,6 +241,7 @@ function PaletteRow(props: {
 /** Mounted only while open, so the app root does not subscribe to the full thread catalog. */
 export function CommandPalette(props: {
   readonly pathname: string;
+  readonly autoFocusSearch: boolean;
   readonly onClose: () => void;
   readonly onCommand: (command: HardwareKeyboardCommand) => void;
 }) {
@@ -681,14 +683,14 @@ export function CommandPalette(props: {
       visible={visible}
       transparent
       animationType="fade"
-      onShow={() => inputRef.current?.focus()}
+      onShow={props.autoFocusSearch ? () => inputRef.current?.focus() : undefined}
       onRequestClose={() => close()}
       onDismiss={handleDismissed}
     >
       <GestureHandlerRootView className="flex-1">
         <T3KeyboardCommands enabledCommands={PALETTE_COMMANDS} onCommand={onCommand}>
           <KeyboardAvoidingView
-            behavior="padding"
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
             className="flex-1 items-center justify-center py-4"
             style={{ paddingLeft: 16 + bounds.left, paddingRight: 16 + bounds.right }}
           >
@@ -705,6 +707,7 @@ export function CommandPalette(props: {
               style={{
                 width: Math.min(600, width - 32 - bounds.left - bounds.right),
                 height: Math.min(520, height - 80),
+                flexShrink: 1,
                 borderRadius: 20,
               }}
             >
@@ -752,7 +755,7 @@ export function CommandPalette(props: {
                   contentMatchByKey,
                   query: search.query,
                 }}
-                keyboardShouldPersistTaps="handled"
+                keyboardShouldPersistTaps="always"
                 keyExtractor={(item) => item.key}
                 getFixedItemSize={(_, index) =>
                   ROW_HEIGHT + (index === firstMessageIndex ? SECTION_LABEL_HEIGHT : 0)

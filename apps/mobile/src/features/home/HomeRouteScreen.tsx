@@ -4,15 +4,18 @@ import { uuidv4 } from "../../lib/uuid";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
 import { use } from "react";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
-import { useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import { useMemo, useState } from "react";
-import { Platform } from "react-native";
+import { Keyboard, Platform } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
 
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 
+import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useProjects } from "../../state/entities";
+import { useEnvironmentsWithScope } from "../../state/session";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useLaunchingThreads, usePendingNewTasks } from "../../state/use-pending-new-tasks";
 import { useWorkspaceState } from "../../state/workspace";
@@ -46,12 +49,14 @@ import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspace
 import { WorkspaceListEmptyDetail } from "../layout/workspace/WorkspaceListEmptyDetail";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { useRetryEnvironment } from "../connection/useRetryEnvironment";
-import { homeListFilterEnvironments } from "./home-list-filter-menu";
+import { useOpenCommandPalette } from "../keyboard/HardwareKeyboardCommandProvider";
+import { homeAddProjectTarget, homeListFilterEnvironments } from "./home-list-filter-menu";
 
 export function HomeRouteScreen() {
   const { capitalizeProjectNames } = useProjectPresentation();
   const gt = useGT();
   const m = useMessages();
+  const t = useUiTranslation();
   const nativePrimaryColumn = use(NativePrimaryColumnContext);
   const { layout, setPrimarySidebarSearchQuery, startNewTask } = useAdaptiveWorkspaceLayout();
   const { primarySidebarSearchQuery } = useWorkspacePaneState();
@@ -65,6 +70,7 @@ export function HomeRouteScreen() {
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const navigation = useNavigation();
+  const openCommandPalette = useOpenCommandPalette();
   const selectTab = useSelectWorkspaceTab();
   const workspace = useWorkspaceTabControls();
   const threadsTab = useWorkspaceTabsSelector((state) => state.tabs.threads);
@@ -115,7 +121,10 @@ export function HomeRouteScreen() {
   const pendingTasks = usePendingNewTasks();
   const { openPendingTask, confirmDeletePendingTask } =
     usePendingTaskListActions(selectThreadRoute);
-  const environments = homeListFilterEnvironments(workspaceEnvironments);
+  const environments = useMemo(
+    () => homeListFilterEnvironments(workspaceEnvironments),
+    [workspaceEnvironments],
+  );
   const retryEnvironment = useRetryEnvironment();
   // The list streams from connected environments, so pulling refreshes the connections that
   // dropped instead of fetching rows again.
@@ -167,6 +176,15 @@ export function HomeRouteScreen() {
   );
   const selectedProjectKey =
     resolveHomeProjectFilterScope(projectScopes, projects, listOptions)?.key ?? null;
+  const permittedProjectEnvironments = useEnvironmentsWithScope(
+    environments,
+    AuthOrchestrationOperateScope,
+  );
+  const addProjectEnvironmentId = homeAddProjectTarget(
+    environments,
+    permittedProjectEnvironments,
+    selectedEnvironmentId,
+  );
 
   if (layout.usesSplitView && !nativePrimaryColumn) {
     return (
@@ -183,7 +201,44 @@ export function HomeRouteScreen() {
       <>
         <WorkspaceListHeader
           accessibilityLabel={gt("{appName}, Threads", { appName: "T3 Code" })}
-          onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
+          onOpenEnvironments={() => {
+            if (Platform.OS === "android") Keyboard.dismiss();
+            openSettings(navigation, "SettingsEnvironments");
+          }}
+          homeActions={
+            Platform.OS === "android"
+              ? [
+                  {
+                    id: "command-palette",
+                    title: t("Command palette"),
+                    icon: "keyboard",
+                    onPress: openCommandPalette,
+                  },
+                  {
+                    id: "add-project",
+                    title: t("Add project"),
+                    icon: "folder.badge.plus",
+                    disabled: addProjectEnvironmentId === null,
+                    onPress: () => {
+                      if (addProjectEnvironmentId === null) return;
+                      Keyboard.dismiss();
+                      navigation.dispatch(
+                        StackActions.push("AddProject", { environmentId: addProjectEnvironmentId }),
+                      );
+                    },
+                  },
+                  {
+                    id: "archive",
+                    title: t("Archive"),
+                    icon: "archivebox",
+                    onPress: () => {
+                      Keyboard.dismiss();
+                      navigation.dispatch(StackActions.push("SettingsArchive"));
+                    },
+                  },
+                ]
+              : undefined
+          }
           search={{
             value: searchQuery,
             onChangeText: setSearchQuery,

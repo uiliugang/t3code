@@ -119,6 +119,16 @@ export function WorkspaceConnectionTitle(props: {
     );
   }
 
+  const StatusContainer = props.onPress === undefined ? View : Pressable;
+  const statusAction =
+    props.onPress === undefined
+      ? { accessible: true }
+      : {
+          accessibilityHint: t("Opens environment settings"),
+          accessibilityRole: "button" as const,
+          hitSlop: 8,
+          onPress: props.onPress,
+        };
   const indicator =
     status === null ? null : (
       <StatusFadeIn
@@ -126,13 +136,9 @@ export function WorkspaceConnectionTitle(props: {
         grow={props.keepBrand ? false : props.grow}
         maxWidth={props.maxWidth}
       >
-        <Pressable
-          accessibilityHint={t("Opens environment settings")}
+        <StatusContainer
+          {...statusAction}
           accessibilityLabel={status.label}
-          accessibilityRole="button"
-          disabled={props.onPress === undefined}
-          hitSlop={8}
-          onPress={props.onPress}
           className="flex-row items-center gap-2"
           style={[
             { flexShrink: 1, marginLeft: props.statusOffset ?? 0 },
@@ -166,7 +172,7 @@ export function WorkspaceConnectionTitle(props: {
               {status.label}
             </Text>
           )}
-        </Pressable>
+        </StatusContainer>
       </StatusFadeIn>
     );
   return props.keepBrand ? (

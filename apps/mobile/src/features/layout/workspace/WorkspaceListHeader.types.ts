@@ -14,10 +14,11 @@ export interface WorkspaceListHeaderProps {
     readonly accessibilityLabel: string;
   };
   /**
-   * The home list's environment and project menus, shown in place of the brand title. Without it
-   * the header keeps the brand.
+   * The thread list's environment and project scopes. The sidebar shows them in the title.
    */
   readonly selection?: HomeListSelection;
+  /** Android phone Home adds these actions after the scope submenus. */
+  readonly homeActions?: ReadonlyArray<AppBarMenuItem>;
   /** Any filters left besides the scope menus. Nothing renders when it is empty. */
   readonly filter?: {
     readonly customized: boolean;
