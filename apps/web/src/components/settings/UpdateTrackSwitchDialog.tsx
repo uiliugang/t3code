@@ -159,10 +159,12 @@ function SwitchPlan({
               ...(local.status === "available"
                 ? {
                     downloadLocal: async (reportError) =>
-                      (await downloadLocalUpdate(bridge, {
-                        notifyDownloaded: false,
-                        reportError,
-                      })) === "downloaded",
+                      (
+                        await downloadLocalUpdate(bridge, {
+                          notifyDownloaded: false,
+                          reportError,
+                        })
+                      ).status === "downloaded",
                   }
                 : {}),
               // Install only a build the database check covers, pinned so nothing replaces it.

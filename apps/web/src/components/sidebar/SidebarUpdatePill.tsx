@@ -1,6 +1,8 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
 import { type DesktopBridge, type DesktopUpdateState } from "@t3tools/contracts";
+import { cliReleaseChannelOf } from "@t3tools/shared/cliRelease";
+import { compareSemverVersions } from "@t3tools/shared/semver";
 import { TriangleAlertIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
@@ -144,31 +146,37 @@ const toastUpdateError: ReportLocalUpdateError = (title, description) => {
   toastManager.add(stackedThreadToast({ type: "error", title, description }));
 };
 
+type LocalDownloadResult =
+  | { readonly status: "downloaded"; readonly version: string | null }
+  | { readonly status: "version-changed" | "failed" };
+
 export async function downloadLocalUpdate(
   bridge: DesktopBridge,
   {
     notifyDownloaded,
     reportError = toastUpdateError,
-    expectedVersion,
+    acceptsVersion,
   }: {
     readonly notifyDownloaded: boolean;
     readonly reportError?: ReportLocalUpdateError;
-    readonly expectedVersion?: string;
+    readonly acceptsVersion?: (version: string) => boolean;
   },
-): Promise<"downloaded" | "version-changed" | "failed"> {
+): Promise<LocalDownloadResult> {
   try {
     const result = await bridge.downloadUpdate();
-    const offeredVersion = getDesktopUpdateDownloadedVersion(result.state);
+    const version = result.completed
+      ? getDesktopUpdateDownloadedVersion(result.state)
+      : (result.state.availableVersion ?? result.state.downloadedVersion);
     if (
-      expectedVersion !== undefined &&
-      (result.completed || offeredVersion !== null) &&
-      offeredVersion !== expectedVersion
+      acceptsVersion &&
+      (result.completed || version !== null) &&
+      (version === null || !acceptsVersion(version))
     ) {
       reportError(
         m(msg("Could not update everything")),
         m(msg("The desktop update changed. Review the update again.")),
       );
-      return "version-changed";
+      return { status: "version-changed" };
     }
     if (result.completed && notifyDownloaded) {
       showDesktopUpdateDownloadedToast(bridge, result.state);
@@ -177,16 +185,16 @@ export async function downloadLocalUpdate(
       ? getDesktopUpdateActionError(result)
       : null;
     if (actionError) reportError(m(msg("Could not download update")), actionError);
-    else if (!result.completed && expectedVersion !== undefined) {
+    else if (!result.completed && acceptsVersion) {
       reportError(m(msg("Could not download update")), m(msg("An unexpected error occurred.")));
     }
-    return result.completed ? "downloaded" : "failed";
+    return result.completed ? { status: "downloaded", version } : { status: "failed" };
   } catch (error) {
     reportError(
       m(msg("Could not start update download")),
       thrownErrorMessage(error, m) ?? m(msg("An unexpected error occurred.")),
     );
-    return "failed";
+    return { status: "failed" };
   }
 }
 
@@ -195,23 +203,35 @@ export async function installLocalUpdate(
   reportError: ReportLocalUpdateError = toastUpdateError,
   {
     expectedVersion,
-    retryOnNewOffer = false,
-  }: { readonly expectedVersion?: string; readonly retryOnNewOffer?: boolean } = {},
+    retryAtOrAbove,
+  }: { readonly expectedVersion?: string; readonly retryAtOrAbove?: string } = {},
 ): Promise<boolean> {
   try {
     let result = await installDesktopUpdate(bridge, expectedVersion);
     if (
-      retryOnNewOffer &&
+      retryAtOrAbove !== undefined &&
       !result.accepted &&
       resolveDesktopUpdateButtonAction(result.state) === "download"
     ) {
-      if (
-        (await downloadLocalUpdate(bridge, { notifyDownloaded: false, reportError })) !==
-        "downloaded"
-      ) {
+      const channel = cliReleaseChannelOf(retryAtOrAbove);
+      const acceptsVersion = (version: string) =>
+        cliReleaseChannelOf(version) === channel &&
+        compareSemverVersions(version, retryAtOrAbove) >= 0;
+      const offer = result.state.availableVersion;
+      if (offer === null || !acceptsVersion(offer)) {
+        reportError(
+          m(msg("Could not install update")),
+          m(msg("The desktop update changed. Review the update again.")),
+        );
         return false;
       }
-      result = await installDesktopUpdate(bridge, expectedVersion);
+      const download = await downloadLocalUpdate(bridge, {
+        notifyDownloaded: false,
+        reportError,
+        acceptsVersion,
+      });
+      if (download.status !== "downloaded" || download.version === null) return false;
+      result = await installDesktopUpdate(bridge, download.version);
     }
     if (!result.accepted) {
       showDesktopUpdateDownloadedToast(bridge, result.state);
@@ -446,7 +466,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
         bridge && localUpdateVersion !== null && action === "download"
           ? await downloadLocalUpdate(bridge, {
               notifyDownloaded: false,
-              expectedVersion: localUpdateVersion,
+              acceptsVersion: (version) => version === localUpdateVersion,
               reportError: (...error) => downloadErrors.push(error),
             })
           : null;
@@ -456,14 +476,14 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
           : {
               downloadLocal: async (reportError) => {
                 for (const error of downloadErrors) reportError(...error);
-                return download === "downloaded";
+                return download.status === "downloaded";
               },
             }),
-        skipVersionDependentServers: download === "version-changed",
+        skipVersionDependentServers: download?.status === "version-changed",
         ...(bridge && localUpdateVersion !== null
           ? {
               installLocal: (reportError) =>
-                installLocalUpdate(bridge, reportError, { retryOnNewOffer: true }),
+                installLocalUpdate(bridge, reportError, { retryAtOrAbove: localUpdateVersion }),
             }
           : {}),
       });
