@@ -3,7 +3,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import type { ThreadRowProviderInstance } from "./thread-provider-instance";
 import {
   THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
-  THREAD_LIST_V2_ROW_DIVIDERS,
+  THREAD_LIST_V2_ROW_DIVIDER_CLASS_NAME,
   selectedThreadRowColors,
   getThreadListV2NewBranchMenuTitle,
   getThreadListV2RowAppearance,
@@ -200,9 +200,12 @@ const TABULAR_DURATION_STYLE = {
   fontVariant: ["tabular-nums"],
 } as const;
 
+// The surrounding text line owns the height. The button extends into the row padding.
 const THREAD_ROW_ACTION_CLASS_NAME = cn(
   "flex-row items-center gap-1",
-  Platform.OS === "android" ? "min-h-[48px] min-w-[48px] justify-center px-2" : "-m-2.5 p-2.5",
+  Platform.OS === "android"
+    ? "-mx-2 -my-[24px] min-h-[48px] min-w-[48px] justify-center px-2"
+    : "-m-2.5 p-2.5",
 );
 
 function ThreadListV2Duration(props: {
@@ -897,8 +900,8 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
               ) : (
                 <View>
                   <View className={THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME}>{rowContent}</View>
-                  {THREAD_LIST_V2_ROW_DIVIDERS && props.showTrailingDivider !== false ? (
-                    <View className="ml-5 h-px bg-border-subtle" />
+                  {props.showTrailingDivider !== false ? (
+                    <View className={THREAD_LIST_V2_ROW_DIVIDER_CLASS_NAME} />
                   ) : null}
                 </View>
               )}
@@ -1755,8 +1758,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         ) : (
           <View>
             <View className={THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME}>{fadedCardContent}</View>
-            {THREAD_LIST_V2_ROW_DIVIDERS && props.showTrailingDivider !== false ? (
-              <View className="ml-5 h-px bg-border-subtle" />
+            {props.showTrailingDivider !== false ? (
+              <View className={THREAD_LIST_V2_ROW_DIVIDER_CLASS_NAME} />
             ) : null}
           </View>
         )}
