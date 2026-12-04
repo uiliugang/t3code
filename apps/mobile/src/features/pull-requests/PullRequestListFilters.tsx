@@ -2,6 +2,7 @@ import { useUiTranslation } from "../../lib/useUiTranslation";
 import { msg, useGT, useMessages, plural, part, type Msg } from "gt-react-native";
 import type { ReactNode } from "react";
 import { Platform, ScrollView } from "react-native";
+import type { AndroidScopeFilter } from "../../components/ui/AndroidScopeFilters.android";
 import type { MenuProps } from "../../components/ui/Menu.types";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
@@ -73,6 +74,10 @@ function choices(
 export interface PullRequestFilterMenu {
   readonly actions: MenuProps["actions"];
   readonly onSelect: (id: string) => void;
+  readonly scope?: {
+    readonly environment: AndroidScopeFilter;
+    readonly project: AndroidScopeFilter;
+  };
   /** Whether any filter, the environment, or a non-default sort is active. */
   readonly customized: boolean;
 }
@@ -124,7 +129,6 @@ export function usePullRequestListFilters(props: {
         break;
       case "reset":
         props.onChange(DEFAULT_PR_LIST_CONTROLS);
-        // The Android header menu also holds the environment, so its reset clears that too.
         if (next === "environment") props.onEnvironmentChange(null);
         break;
       case "state":
@@ -208,6 +212,22 @@ export function usePullRequestListFilters(props: {
     Number(Boolean(value.filters.review)) +
     Number(Boolean(value.filters.checks)) +
     Number(Boolean(value.projectId));
+  const selectedProject = projects.find(
+    (project) =>
+      project.id === value.projectId && project.environmentId === value.projectEnvironmentId,
+  );
+  const allProjectsLabel = t("All projects");
+  const projectActions = choices(
+    "project",
+    Object.fromEntries([
+      ["", allProjectsLabel],
+      ...projects.map((project) => [
+        JSON.stringify([project.environmentId, project.id]),
+        project.title,
+      ]),
+    ]),
+    value.projectId ? JSON.stringify([value.projectEnvironmentId, value.projectId]) : "",
+  );
   const more: MenuProps["actions"] = [
     {
       id: "drafts",
@@ -230,25 +250,15 @@ export function usePullRequestListFilters(props: {
         : m(msg({ context: "filter menu" })`Checks`),
       subactions: choices("checks", resolveOptions(CHECKS, m), value.filters.checks ?? "all"),
     },
-    {
-      id: "projects",
-      title:
-        projects.find(
-          (project) =>
-            project.id === value.projectId && project.environmentId === value.projectEnvironmentId,
-        )?.title ?? t("Project"),
-      subactions: choices(
-        "project",
-        Object.fromEntries([
-          ["", t("All projects")],
-          ...projects.map((project) => [
-            JSON.stringify([project.environmentId, project.id]),
-            project.title,
-          ]),
+    ...(Platform.OS === "android"
+      ? []
+      : [
+          {
+            id: "projects",
+            title: selectedProject?.title ?? t("Project"),
+            subactions: projectActions,
+          },
         ]),
-        value.projectId ? JSON.stringify([value.projectEnvironmentId, value.projectId]) : "",
-      ),
-    },
     {
       id: "sort",
       title: m(SORTS[value.sort]),
@@ -270,10 +280,14 @@ export function usePullRequestListFilters(props: {
     ...(author && author !== "me" ? [author] : []),
     ...props.authors,
   ]).slice(0, 60);
+  const allEnvironmentsLabel = t("All environments");
+  const environmentLabel =
+    props.environments.find((environment) => environment.id === props.environmentId)?.label ??
+    allEnvironmentsLabel;
   const environmentActions = choices(
     "environment",
     Object.fromEntries([
-      ["", t("All environments")],
+      ["", allEnvironmentsLabel],
       ...props.environments.map((environment) => [environment.id, environment.label]),
     ]),
     props.environmentId ?? "",
@@ -315,12 +329,10 @@ export function usePullRequestListFilters(props: {
     ),
   ];
   const customized = count > 0 || value.sort !== "updated" || props.environmentId !== null;
-  // The Android header's filter button opens every filter.
   const headerMenu: PullRequestFilterMenu | null =
     Platform.OS === "android"
       ? {
           actions: [
-            { id: "environment", title: t("Environment"), subactions: environmentActions },
             { id: "state", title: t("State"), subactions: stateActions },
             { id: "involvement", title: t("Involvement"), subactions: involvementActions },
             { id: "labels", title: t("Labels"), subactions: labelActions },
@@ -328,6 +340,20 @@ export function usePullRequestListFilters(props: {
             ...more,
             reset(true),
           ],
+          scope: {
+            environment: {
+              title: t("Choose pull request environment"),
+              label: environmentLabel,
+              active: props.environmentId !== null,
+              actions: environmentActions,
+            },
+            project: {
+              title: t("Project"),
+              label: selectedProject?.title ?? allProjectsLabel,
+              active: value.projectId !== undefined,
+              actions: projectActions,
+            },
+          },
           onSelect: select,
           customized,
         }
@@ -339,10 +365,7 @@ export function usePullRequestListFilters(props: {
     more,
     reset,
     environmentLabel:
-      props.environments.length > 1
-        ? (props.environments.find((environment) => environment.id === props.environmentId)
-            ?.label ?? t("All environments"))
-        : null,
+      Platform.OS !== "android" && props.environments.length > 1 ? environmentLabel : null,
     environmentActions,
     state: value.state,
     stateActions,

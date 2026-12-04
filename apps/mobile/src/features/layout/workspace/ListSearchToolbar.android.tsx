@@ -3,8 +3,10 @@ import { useNavigation } from "@react-navigation/native";
 
 import { useEffect } from "react";
 import { BackHandler, Keyboard } from "react-native";
+import { AndroidScopeFilters } from "../../../components/ui/AndroidScopeFilters.android";
 import { AppBar } from "../../../components/ui/AppBar";
 import { appBarMenuItemsFromActions } from "../../../components/ui/menuActionItems";
+import { WorkspaceConnectionTitle } from "../../home/WorkspaceConnectionTitle";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
 import { WorkspaceBrandTitle } from "./WorkspaceBrandTitle";
 import type { SharedSlotTab } from "./navigation-tab-order";
@@ -58,16 +60,24 @@ export function ListSearchToolbar(props: {
     });
     return () => subscription.remove();
   }, [searching, closeSearch, navigation, isTabActive, section]);
+  const openEnvironments = () => openSettings(navigation, "SettingsEnvironments");
+  const scope = filters?.scope;
+  const scopeFilters = (compact: boolean) =>
+    scope && <AndroidScopeFilters {...scope} compact={compact} onSelect={filters.onSelect} />;
   return (
     <AppBar
-      title="T3 Code"
+      title={scope ? t("Pull requests") : "T3 Code"}
       titleContent={
-        <WorkspaceBrandTitle
-          accessibilityLabel={
-            section === "issues" ? t("T3 Code, Issues") : t("T3 Code, Pull requests")
-          }
-          onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
-        />
+        scope ? (
+          <WorkspaceConnectionTitle grow keepBrand brand={scopeFilters(false)} />
+        ) : (
+          <WorkspaceBrandTitle
+            accessibilityLabel={
+              section === "issues" ? t("T3 Code, Issues") : t("T3 Code, Pull requests")
+            }
+            onOpenEnvironments={openEnvironments}
+          />
+        )
       }
       search={{
         value: tab.query,
@@ -76,6 +86,7 @@ export function ListSearchToolbar(props: {
         active: searching,
         onOpen: openSearch,
         onClose: closeSearch,
+        trailing: scopeFilters(true),
       }}
       menus={
         filters
@@ -85,7 +96,19 @@ export function ListSearchToolbar(props: {
                 icon: filters.customized
                   ? "line.3.horizontal.decrease.circle.fill"
                   : "line.3.horizontal.decrease.circle",
-                items: appBarMenuItemsFromActions(filters.actions, filters.onSelect),
+                items: [
+                  ...appBarMenuItemsFromActions(filters.actions, filters.onSelect),
+                  ...(scope
+                    ? [
+                        {
+                          id: "manage-environments",
+                          title: t("Manage environments"),
+                          icon: "desktopcomputer",
+                          onPress: openEnvironments,
+                        },
+                      ]
+                    : []),
+                ],
               },
             ]
           : undefined

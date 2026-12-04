@@ -45,6 +45,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { AndroidScopeFilters } from "../../components/ui/AndroidScopeFilters.android";
 import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -581,6 +582,29 @@ function UnifiedRequirementBoard({
   const applyFilterSelection = (id: string) => {
     applyFilterState(applyRequirementFilterSelection(filterState, id, allProjects));
   };
+  const environmentLabelText = filterEnvironmentId
+    ? environmentLabel(filterEnvironmentId)
+    : t("All environments");
+  const projectLabel = selectedProject?.title ?? t("All projects");
+  const inlineScope = Platform.OS === "android" && showingList;
+  const scopeFilters = (compact: boolean) => (
+    <AndroidScopeFilters
+      compact={compact}
+      environment={{
+        title: t("Environment"),
+        label: environmentLabelText,
+        active: filterEnvironmentId !== null,
+        actions: environmentActions,
+      }}
+      project={{
+        title: t("Project"),
+        label: projectLabel,
+        active: projectFilter !== null,
+        actions: projectActions,
+      }}
+      onSelect={applyFilterSelection}
+    />
+  );
   const headerActions: ReadonlyArray<AppBarAction> = [
     {
       accessibilityLabel: view === "list" ? t("Switch to board view") : t("Switch to list view"),
@@ -603,7 +627,9 @@ function UnifiedRequirementBoard({
       ...appBarMenuItemsFromActions(
         [
           { id: "source", title: t("Issue source"), subactions: sourceActions },
-          { id: "project", title: t("Project"), subactions: projectActions },
+          ...(!inlineScope
+            ? [{ id: "project", title: t("Project"), subactions: projectActions }]
+            : []),
           ...(source !== "local"
             ? [{ id: "assignee", title: t("Assignee"), subactions: assigneeActions }]
             : []),
@@ -654,6 +680,7 @@ function UnifiedRequirementBoard({
     <SettingsScreen
       workspaceRoot={workspace}
       title={t("Requirements board")}
+      titleContent={inlineScope ? scopeFilters(false) : undefined}
       actions={showingList ? headerActions : undefined}
       menus={showingList ? [headerMenu] : undefined}
       search={
@@ -662,6 +689,7 @@ function UnifiedRequirementBoard({
               value: queryText,
               onChangeText: setQueryText,
               placeholder: t("Search title or number"),
+              trailing: inlineScope ? scopeFilters(true) : undefined,
             }
           : undefined
       }
@@ -751,17 +779,15 @@ function UnifiedRequirementBoard({
                   gap: 8,
                 }}
               >
-                <ListFilterMenu
-                  label={
-                    filterEnvironmentId
-                      ? environmentLabel(filterEnvironmentId)
-                      : t("All environments")
-                  }
-                  accessibilityLabel={t("Environment")}
-                  active={filterEnvironmentId !== null}
-                  actions={environmentActions}
-                  onSelect={applyFilterSelection}
-                />
+                {!inlineScope ? (
+                  <ListFilterMenu
+                    label={environmentLabelText}
+                    accessibilityLabel={t("Environment")}
+                    active={filterEnvironmentId !== null}
+                    actions={environmentActions}
+                    onSelect={applyFilterSelection}
+                  />
+                ) : null}
                 <SavedViewsMenu<RequirementFilters>
                   read={(prefs) => prefs.requirementSavedViews}
                   write={(requirementSavedViews) => ({ requirementSavedViews })}
@@ -816,13 +842,15 @@ function UnifiedRequirementBoard({
                   actions={sourceActions}
                   onSelect={applyFilterSelection}
                 />
-                <ListFilterMenu
-                  label={selectedProject?.title ?? t("All projects")}
-                  accessibilityLabel={t("Project")}
-                  active={projectFilter !== null}
-                  actions={projectActions}
-                  onSelect={applyFilterSelection}
-                />
+                {!inlineScope ? (
+                  <ListFilterMenu
+                    label={projectLabel}
+                    accessibilityLabel={t("Project")}
+                    active={projectFilter !== null}
+                    actions={projectActions}
+                    onSelect={applyFilterSelection}
+                  />
+                ) : null}
                 {source !== "local" ? (
                   <ListFilterMenu
                     label={
