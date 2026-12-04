@@ -50,7 +50,9 @@ export type AndroidAnchoredMenuProps = {
   readonly hitSlop?: PressableProps["hitSlop"];
   readonly className?: string;
   readonly style?: StyleProp<ViewStyle>;
-  readonly children: ReactNode | ((open: () => void) => ReactNode);
+  /** Keeps the menu open for actions that update their own selection, such as a multi-select. */
+  readonly keepOpen?: (action: MenuAction) => boolean;
+  readonly children: ReactNode | ((open: () => void, expanded: boolean) => ReactNode);
 };
 
 type TriggerAccessibilityProps = {
@@ -264,7 +266,7 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
       setPath((current) => [...current, { id: action.id, title: action.title }]);
       return;
     }
-    close();
+    if (!(props.keepOpen?.(action) ?? false)) close();
     if (action.id !== undefined) {
       props.onPressAction?.({
         nativeEvent: { event: action.id },
@@ -289,7 +291,7 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
           className={props.className}
           style={props.style}
         >
-          {props.children(open)}
+          {props.children(open, anchor !== null)}
         </View>
       ) : (
         <Pressable

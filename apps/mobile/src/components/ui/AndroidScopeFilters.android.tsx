@@ -55,12 +55,13 @@ function ScopeFilterMenu(props: {
       actions={filter.actions}
       onPressAction={({ nativeEvent }) => props.onSelect(nativeEvent.event)}
     >
-      {(open) => (
+      {(open, expanded) => (
         <AndroidFilterButton
           label={filter.label}
           accessibilityLabel={filter.title}
           accessibilityValue={filter.label}
           active={filter.active}
+          expanded={expanded}
           icon={props.icon}
           pill={props.pill}
           onPress={open}
