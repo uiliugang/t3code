@@ -1,3 +1,4 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isLinkedThreadWorking, linkedThreadFailure } from "@t3tools/client-runtime/linked-thread";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react";
@@ -177,6 +178,13 @@ export function LinkedThread(props: {
     </p>
   ));
   const working = projection !== null && isLinkedThreadWorking(projection);
+  // The panel title must not outlive the projection: a disconnected read falls back to the
+  // title saved with the surface, which is still the thread's real title.
+  const savedTitle = projection?.thread.title?.trim() ? projection.thread.title : surface.title;
+  const headerTitle =
+    savedTitle !== null && savedTitle.trim() !== ""
+      ? privacy.threadTitle(scopeThreadRef(surface.environmentId, surface.threadId), savedTitle)
+      : null;
   const historyControls: MessagesTimelineHistoryControls | undefined =
     view === null || view.thread.historyCursor === null
       ? undefined
@@ -192,19 +200,7 @@ export function LinkedThread(props: {
       data-chat-canvas
       className="flex h-full min-h-0 flex-col [--chat-lane-inset-end:0px] [--chat-lane-inset-start:0px] [--chat-timeline-gutter:0px]"
     >
-      {props.renderHeader?.(
-        linkedThreadTitle(
-          {
-            title: projection?.thread.title
-              ? privacy.threadTitle(
-                  { environmentId: surface.environmentId, id: surface.threadId },
-                  projection.thread.title,
-                )
-              : surface.title,
-          },
-          gt`Thread on ${{ label }}`,
-        ),
-      )}
+      {props.renderHeader?.(linkedThreadTitle({ title: headerTitle }, gt`Thread on ${{ label }}`))}
       {projection === null ? (
         <>
           <div className="chat-composer-lane min-h-0 flex-1 overflow-y-auto py-3">

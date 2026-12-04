@@ -349,6 +349,7 @@ function RemoteSubagentRow(props: {
   const t = useUiTranslation();
   const gt = useGT();
   const m = useMessages();
+  const privacy = usePrivacyDisplay();
   const { remoteChild } = props.agent;
   const childRef = scopeThreadRef(remoteChild.environmentId, remoteChild.threadId);
   const child = useQuietThreadShell(childRef);
@@ -369,11 +370,15 @@ function RemoteSubagentRow(props: {
     completedAt: props.agent.completedAt ? DateTime.formatIso(props.agent.completedAt) : null,
   };
   const showElapsed = !failed && deriveSubagentElapsedMs(timing, 0) !== null;
-  const title = relationshipThreadTitle({
-    title: child?.title ?? titles.data?.[childRef.threadId] ?? props.agent.title ?? t("Subagent"),
+  const realTitle = child?.title ?? titles.data?.[childRef.threadId] ?? props.agent.title ?? null;
+  const displayTitle = relationshipThreadTitle({
+    title: realTitle ?? t("Subagent"),
     isSubagent: true,
   });
-  const opener = useLinkedThreadOpener(props.parentRef, remoteChild, title);
+  // The generic "Subagent" label names no thread, so it stays; a real title becomes the alias.
+  // The opener still records the real title for the tab it opens.
+  const title = realTitle === null ? displayTitle : privacy.threadTitle(childRef, displayTitle);
+  const opener = useLinkedThreadOpener(props.parentRef, remoteChild, displayTitle);
   const trigger = useSideThreadTrigger();
   return (
     <li className="group relative flex h-8 items-center rounded-lg">
