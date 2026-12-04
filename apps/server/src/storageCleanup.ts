@@ -2608,6 +2608,9 @@ const make = Effect.gen(function* () {
     };
     // One sweep inspects many branches; this query is the same for all of them.
     let cachedWorkspaceReferences: ReadonlyArray<WorkspaceReference> | undefined;
+    // Branch keys derived from that same read. A workspace that names a branch keeps it without
+    // any merge evidence, so an unmerged branch can skip the host pull request lookup.
+    let cachedWorkspaceBranchKeys: ReadonlySet<string> | undefined;
     const loadWorkspaceReferences = Effect.fn("StorageCleanup.workspaceReferences")(function* (
       fresh = false,
     ) {
@@ -2649,8 +2652,23 @@ const make = Effect.gen(function* () {
           WHERE p.deleted_at IS NULL
         `.pipe(NodeSqliteClient.readOnly);
       cachedWorkspaceReferences = references;
+      cachedWorkspaceBranchKeys = undefined;
       return references;
     });
+    const workspaceBranchRetention = Effect.fn("StorageCleanup.workspaceBranchRetention")(
+      function* (commonKey: string, branch: string) {
+        if (cachedWorkspaceBranchKeys === undefined) {
+          const keys = new Set<string>();
+          for (const reference of yield* loadWorkspaceReferences())
+            if (reference.commonDir !== null && reference.branch !== null)
+              keys.add(`${pathKey(reference.commonDir)}\0${reference.branch}`);
+          cachedWorkspaceBranchKeys = keys;
+        }
+        return cachedWorkspaceBranchKeys.has(`${commonKey}\0${branch}`)
+          ? "branch is retained by a multi-repository workspace"
+          : null;
+      },
+    );
     const readBranches = Effect.fn("StorageCleanup.readLocalBranches")(function* (
       cwd: string,
       branch?: string,
@@ -2709,6 +2727,7 @@ const make = Effect.gen(function* () {
         })).stdout.trim();
         if (repositories.has(common)) return;
         repositories.add(common);
+        const commonKey = pathKey(common);
         const branches = yield* readBranches(cwd);
         const candidates = branches.filter((branch) => !isMainOrMasterBranch(branch.name));
         if (candidates.length === 0) return;
@@ -2810,6 +2829,11 @@ const make = Effect.gen(function* () {
               }
             }
             if (!merged) {
+              // A workspace reference keeps this branch regardless of merge evidence, so the host
+              // lookup would only change its report reason. Deletion still re-reads references
+              // under the workspace lease before it removes anything.
+              const retained = yield* workspaceBranchRetention(commonKey, branch.name);
+              if (retained !== null) return keep(retained);
               const pr = yield* gitManager.branchPullRequest(
                 { cwd, branch: branch.name },
                 { freshGitState: true },
@@ -2826,7 +2850,6 @@ const make = Effect.gen(function* () {
               if (!enabled(currentSettings, project.id)) return "automatic cleanup is disabled";
               const latestProjects = yield* projectStore.listShells();
               const worktreePath = branch.worktreePath;
-              const commonKey = pathKey(common);
               const resolvedWorktreePaths =
                 worktreePath === null ? null : yield* worktreePaths(worktreePath);
               // A workspace elsewhere in the multi-repository group keeps its branch and checkout

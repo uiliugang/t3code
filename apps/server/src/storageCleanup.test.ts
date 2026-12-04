@@ -60,6 +60,7 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
   EventId,
+  GitManagerError,
   ProjectId,
   ProviderInstanceId,
   ProviderSessionId,
@@ -493,6 +494,8 @@ const cleanupFixture = (
     let outboxStatus: string | null = null;
     let scheduledThreadIds: string[] = [];
     let branchPullRequests: Record<string, GitManager.GitBranchPullRequest> = {};
+    let branchPullRequestCalls: string[] = [];
+    const branchPullRequestFailures = new Map<string, Error>();
     let fullStatusCalls = 0;
     let statusCommands = 0;
     let gitInspections = 0;
@@ -752,7 +755,13 @@ const cleanupFixture = (
       Effect.provideService(GitManager.GitManager, {
         invalidateStatus: () => Effect.void,
         branchPullRequest: (input: { branch: string }) =>
-          Effect.sync(() => branchPullRequests[input.branch] ?? null),
+          Effect.suspend(() => {
+            branchPullRequestCalls.push(input.branch);
+            const failure = branchPullRequestFailures.get(input.branch);
+            return failure === undefined
+              ? Effect.succeed(branchPullRequests[input.branch] ?? null)
+              : Effect.fail(failure);
+          }),
       } as unknown as GitManager.GitManager["Service"]),
       Effect.provideService(TerminalManager.TerminalManager, {
         listMetadata: Effect.sync(() => terminals),
@@ -848,6 +857,10 @@ const cleanupFixture = (
       sessionLiveChecks: () => sessionLiveChecks,
       setBranchPullRequests: (next: typeof branchPullRequests) => {
         branchPullRequests = next;
+      },
+      branchPullRequestCalls: () => [...branchPullRequestCalls],
+      failBranchPullRequest: (branch: string, error: Error) => {
+        branchPullRequestFailures.set(branch, error);
       },
       threadBranches: () => threads.map((thread) => thread.branch),
       setOnLiveCheck: (hook: Effect.Effect<void>) => {
@@ -1878,6 +1891,243 @@ describe("merged local branch cleanup", () => {
           expect(
             (yield* fixture.command(fixture.repo, ["branch", "--list", name])).stdout,
           ).toContain(name);
+      }),
+    ),
+  );
+
+  it.effect("skips pull request lookups for branches an active workspace retains", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        fixture.disable();
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        fixture.setThreads([]);
+        const checkout = (name: string) =>
+          name === "feature" ? fixture.worktree : `${fixture.config.worktreesDir}/${name}`;
+        for (const name of ["feature", "one", "two"]) {
+          if (name !== "feature")
+            yield* fixture.command(fixture.repo, ["worktree", "add", "-b", name, checkout(name)]);
+          yield* fixture.fs.writeFileString(`${checkout(name)}/${name}.txt`, `${name}\n`);
+          yield* fixture.command(checkout(name), ["add", "."]);
+          yield* fixture.command(checkout(name), ["commit", "-m", name]);
+        }
+        const commonDir = `${fixture.repo}/.git`;
+        fixture.setWorkspaceReferences([
+          { workspacePath: fixture.worktree, commonDir, branch: "feature" },
+          // Two resources of one workspace can name the same branch.
+          { workspacePath: fixture.worktree, commonDir, branch: "feature" },
+          { workspacePath: checkout("one"), commonDir, branch: "one" },
+          { workspacePath: checkout("two"), commonDir, branch: "two" },
+        ]);
+
+        const report = yield* fixture.service.runNow;
+
+        expect(fixture.branchPullRequestCalls()).toEqual([]);
+        expect(fixture.workspaceReferenceQueries()).toBe(1);
+        expect(report.counts.failed).toBe(0);
+        for (const name of ["feature", "one", "two"]) {
+          expect(
+            (yield* fixture.command(fixture.repo, ["branch", "--list", name])).stdout,
+          ).toContain(name);
+          expect(report.entries).toContainEqual(
+            expect.objectContaining({
+              kind: "branch",
+              outcome: "kept",
+              path: name,
+              reason: "Branch is retained by a multi-repository workspace",
+            }),
+          );
+        }
+      }),
+    ),
+  );
+
+  it.effect("queries only unretained branches before removing merged pull request evidence", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        fixture.disable();
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "squashed work\n");
+        yield* fixture.command(fixture.worktree, ["add", "."]);
+        yield* fixture.command(fixture.worktree, ["commit", "-m", "feature"]);
+        const head = (yield* fixture.command(fixture.worktree, [
+          "rev-parse",
+          "HEAD",
+        ])).stdout.trim();
+        yield* fixture.command(fixture.repo, ["merge", "--squash", "feature"]);
+        yield* fixture.command(fixture.repo, ["commit", "-m", "squash merge"]);
+        fixture.setPullRequest({
+          number: 1,
+          title: "Feature",
+          url: "https://example.test/pull/1",
+          headRef: "feature",
+          baseRef: "main",
+          headSha: head,
+          state: "merged",
+          repositoryKey: null,
+          updatedAt: null,
+        });
+        const keptCheckout = `${fixture.config.worktreesDir}/kept`;
+        yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "kept", keptCheckout]);
+        yield* fixture.fs.writeFileString(`${keptCheckout}/kept.txt`, "kept work\n");
+        yield* fixture.command(keptCheckout, ["add", "."]);
+        yield* fixture.command(keptCheckout, ["commit", "-m", "kept"]);
+        fixture.setWorkspaceReferences([
+          {
+            workspacePath: keptCheckout,
+            commonDir: `${fixture.repo}/.git`,
+            branch: "kept",
+          },
+        ]);
+
+        const report = yield* fixture.service.runNow;
+
+        expect(fixture.branchPullRequestCalls()).toEqual(["feature"]);
+        // One read for the sweep plus the fresh read before deleting `feature`.
+        expect(fixture.workspaceReferenceQueries()).toBe(2);
+        expect(report.counts.failed).toBe(0);
+        expect((yield* fixture.command(fixture.repo, ["branch", "--list", "feature"])).stdout).toBe(
+          "",
+        );
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+        expect(
+          (yield* fixture.command(fixture.repo, ["branch", "--list", "kept"])).stdout,
+        ).toContain("kept");
+        expect(report.entries).toContainEqual(
+          expect.objectContaining({
+            kind: "branch",
+            outcome: "kept",
+            path: "kept",
+            reason: "Branch is retained by a multi-repository workspace",
+          }),
+        );
+      }),
+    ),
+  );
+
+  it.effect(
+    "keeps retained branches when the host lookup would fail but reports real failures",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const fixture = yield* cleanupFixture();
+          fixture.disable();
+          fixture.setSettings({ autoDeleteMergedBranches: true });
+          fixture.setThreads([]);
+          yield* fixture.command(fixture.repo, ["worktree", "remove", fixture.worktree]);
+          yield* fixture.command(fixture.repo, ["branch", "-d", "feature"]);
+          for (const name of ["broken", "kept"]) {
+            const checkout = `${fixture.config.worktreesDir}/${name}`;
+            yield* fixture.command(fixture.repo, ["worktree", "add", "-b", name, checkout]);
+            yield* fixture.fs.writeFileString(`${checkout}/work.txt`, `${name}\n`);
+            yield* fixture.command(checkout, ["add", "."]);
+            yield* fixture.command(checkout, ["commit", "-m", name]);
+            fixture.failBranchPullRequest(
+              name,
+              new GitManagerError({
+                operation: "branchPullRequest",
+                cwd: fixture.repo,
+                detail: "host unavailable",
+              }),
+            );
+          }
+          fixture.setWorkspaceReferences([
+            {
+              workspacePath: `${fixture.config.worktreesDir}/kept`,
+              commonDir: `${fixture.repo}/.git`,
+              branch: "kept",
+            },
+          ]);
+
+          const report = yield* fixture.service.runNow;
+
+          expect(fixture.branchPullRequestCalls()).toEqual(["broken"]);
+          expect(report.counts.failed).toBe(1);
+          expect(report.entries).toContainEqual(
+            expect.objectContaining({
+              kind: "branch",
+              outcome: "failed",
+              path: "broken",
+              reason: "Git manager failed in branchPullRequest: host unavailable",
+            }),
+          );
+          expect(report.entries).toContainEqual(
+            expect.objectContaining({
+              kind: "branch",
+              outcome: "kept",
+              path: "kept",
+              reason: "Branch is retained by a multi-repository workspace",
+            }),
+          );
+          expect(
+            (yield* fixture.command(fixture.repo, ["branch", "--list", "kept"])).stdout,
+          ).toContain("kept");
+        }),
+      ),
+  );
+
+  it.effect("re-reads workspace references before deleting a queried merged branch", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        fixture.disable();
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "squashed work\n");
+        yield* fixture.command(fixture.worktree, ["add", "."]);
+        yield* fixture.command(fixture.worktree, ["commit", "-m", "feature"]);
+        const head = (yield* fixture.command(fixture.worktree, [
+          "rev-parse",
+          "HEAD",
+        ])).stdout.trim();
+        yield* fixture.command(fixture.repo, ["merge", "--squash", "feature"]);
+        yield* fixture.command(fixture.repo, ["commit", "-m", "squash merge"]);
+        fixture.setPullRequest({
+          number: 1,
+          title: "Feature",
+          url: "https://example.test/pull/1",
+          headRef: "feature",
+          baseRef: "main",
+          headSha: head,
+          state: "merged",
+          repositoryKey: null,
+          updatedAt: null,
+        });
+        // The workspace appears only after the sweep's first reference read; the fresh read
+        // before deletion must still keep the branch.
+        fixture.setWorkspaceReferences([
+          {
+            workspacePath: fixture.worktree,
+            commonDir: `${fixture.repo}/.git`,
+            branch: "feature",
+          },
+        ]);
+        fixture.setWorkspaceReferencesOwnedByActiveThreads(false);
+        fixture.setSessionLive(false);
+        fixture.setOpenSessionCwd(fixture.worktree);
+        fixture.setOnLiveCheck(
+          Effect.sync(() => fixture.setWorkspaceReferencesOwnedByActiveThreads(true)),
+        );
+
+        const report = yield* fixture.service.runNow;
+
+        expect(fixture.branchPullRequestCalls()).toEqual(["feature"]);
+        expect(report.counts.failed).toBe(0);
+        expect(report.entries).toContainEqual(
+          expect.objectContaining({
+            kind: "branch",
+            outcome: "kept",
+            path: "feature",
+            reason: "Branch is retained by a multi-repository workspace",
+          }),
+        );
+        expect(
+          (yield* fixture.command(fixture.repo, ["branch", "--list", "feature"])).stdout,
+        ).toContain("feature");
       }),
     ),
   );
