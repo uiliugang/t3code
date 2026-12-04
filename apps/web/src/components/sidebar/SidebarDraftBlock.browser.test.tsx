@@ -196,3 +196,68 @@ it("aliases an ad hoc multi-project draft group, then restores its title when pr
   await act(() => setPrivacyModeEnabled(false));
   await expect.element(row).toHaveAccessibleName("Grouped draft, Unsent draft, Frontend + API");
 });
+
+it("aliases ad hoc drafts with the same base project but different members apart", async () => {
+  using _privacy = { [Symbol.dispose]: () => setPrivacyModeEnabled(false) };
+  const initial = useComposerDraftStore.getState();
+  using _store = {
+    [Symbol.dispose]: () => useComposerDraftStore.setState(initial, true),
+  };
+  useComposerDraftStore.setState({
+    draftsByThreadKey: {},
+    draftThreadsByThreadKey: {},
+    logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+  });
+  const environmentId = EnvironmentId.make("draft-cross-group-environment");
+  const primaryProject = ProjectId.make("draft-cross-primary");
+  const secondProject = ProjectId.make("draft-cross-second");
+  const thirdProject = ProjectId.make("draft-cross-third");
+  const primaryRef = scopeProjectRef(environmentId, primaryProject);
+  const firstDraftId = DraftId.make("draft-cross-with-second");
+  const secondDraftId = DraftId.make("draft-cross-with-third");
+  // Each ad hoc combination stores its own logical key, as `deriveAdhocGroupLogicalKey` does.
+  const firstLogicalKey = `${environmentId}:adhoc-group:["/repo/a",["/repo/a","/repo/b"]]`;
+  const secondLogicalKey = `${environmentId}:adhoc-group:["/repo/a",["/repo/a","/repo/c"]]`;
+  await act(() => {
+    initial.setLogicalProjectDraftThreadId(firstLogicalKey, primaryRef, firstDraftId, {
+      threadId: ThreadId.make("draft-cross-thread-second"),
+      selectedProjectIds: [primaryProject, secondProject],
+      groupTitle: "Frontend + API",
+    });
+    initial.setPrompt(firstDraftId, "First grouped draft");
+    initial.setLogicalProjectDraftThreadId(secondLogicalKey, primaryRef, secondDraftId, {
+      threadId: ThreadId.make("draft-cross-thread-third"),
+      selectedProjectIds: [primaryProject, thirdProject],
+      groupTitle: "Frontend + Web",
+    });
+    initial.setPrompt(secondDraftId, "Second grouped draft");
+  });
+  // The three projects belong to different logical groups, so neither combination shares one.
+  const groupKeyByRefKey = new Map([
+    [`${environmentId}:${primaryProject}`, "repository:frontend"],
+    [`${environmentId}:${secondProject}`, "repository:api"],
+    [`${environmentId}:${thirdProject}`, "repository:web"],
+  ]);
+  await using screen = await render(
+    <ul>
+      <DraftBlock projectGroupKeyByRefKey={groupKeyByRefKey} />
+    </ul>,
+  );
+  const rows = screen.getByTestId("sidebar-draft-row");
+  expect(rows.elements()).toHaveLength(2);
+  expect(screen.container.textContent).toContain("Frontend + API");
+  expect(screen.container.textContent).toContain("Frontend + Web");
+
+  await act(() => setPrivacyModeEnabled(true));
+  const firstAlias = `Project ${privacyAliasCode(firstLogicalKey)}`;
+  const secondAlias = `Project ${privacyAliasCode(secondLogicalKey)}`;
+  expect(firstAlias).not.toBe(secondAlias);
+  expect(screen.container.textContent).toContain(firstAlias);
+  expect(screen.container.textContent).toContain(secondAlias);
+  expect(screen.container.textContent).not.toContain("Frontend + API");
+  expect(screen.container.textContent).not.toContain("Frontend + Web");
+
+  await act(() => setPrivacyModeEnabled(false));
+  expect(screen.container.textContent).toContain("Frontend + API");
+  expect(screen.container.textContent).toContain("Frontend + Web");
+});

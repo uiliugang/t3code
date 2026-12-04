@@ -377,6 +377,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
                   environmentId: session.environmentId,
                   projectId: session.projectId,
                   selectedProjectIds: session.selectedProjectIds,
+                  logicalProjectKey: session.logicalProjectKey,
                   groupKeyByRefKey,
                 }),
                 groupTitle,
