@@ -11,15 +11,8 @@ import { useSettingsScopeOptions } from "./SettingsEnvironmentFilterHeader";
 export function useSettingsListScope() {
   const gt = useGT();
   const t = useUiTranslation();
-  const {
-    environments,
-    projects,
-    selectedConfiguredTargets,
-    selectedTargets,
-    selectedIds,
-    projectGroups,
-    selectedProjectKey,
-  } = useSettingsScopeOptions();
+  const { environments, selectedConfiguredTargets, selectedTargets, selectedIds } =
+    useSettingsScopeOptions();
   const selectedEnvironment =
     selectedTargets[0] ?? (selectedIds?.size === 1 ? selectedConfiguredTargets[0] : undefined);
   const environmentLabel =
@@ -29,17 +22,7 @@ export function useSettingsListScope() {
         ? t("{count} selected", { count: selectedTargets.length })
         : (selectedEnvironment?.label ??
           (selectedIds.size === 0 ? t("No environment selected") : t("No environments available")));
-  const projectLabel =
-    selectedProjectKey === null
-      ? gt`All projects`
-      : (projectGroups.find((group) => group.key === selectedProjectKey)?.label ??
-        gt`Unavailable project`);
   const environmentActions = menuActionsFromAppBarItems(environments.items);
-  const projectActions = menuActionsFromAppBarItems(projects.items);
-  const select = (id: string) =>
-    (
-      findAppBarMenuItem(environments.items, id) ?? findAppBarMenuItem(projects.items, id)
-    )?.onPress();
   const controls = (compact: boolean) => (
     <AndroidScopeFilters
       compact={compact}
@@ -50,13 +33,7 @@ export function useSettingsListScope() {
         active: selectedIds !== null,
         actions: environmentActions,
       }}
-      project={{
-        title: projects.title,
-        label: projectLabel,
-        active: selectedProjectKey !== null,
-        actions: projectActions,
-      }}
-      onSelect={select}
+      onSelect={(id) => findAppBarMenuItem(environments.items, id)?.onPress()}
     />
   );
   return { titleContent: controls(false), searchTrailing: controls(true) };

@@ -8,8 +8,8 @@ import {
 } from "../../components/ui/AndroidFilterBar.android";
 import type { HomeListSelection } from "./home-list-filter-menu";
 
-const ALL_PROJECTS = "all";
-const PROJECT_DONE = "done";
+const ALL_PROJECTS = "projects:all";
+const PROJECT_DONE = "projects:done";
 // Project scope keys carry a NUL separator, so ids travel as JSON rather than raw strings.
 const actionId = (field: "environment" | "project", value: string | null) =>
   JSON.stringify([field, value]);
@@ -67,10 +67,11 @@ export function AndroidHomeListFilters(
   ];
   const projectActions = [
     {
-      id: actionId("project", ALL_PROJECTS),
+      id: ALL_PROJECTS,
       title: gt`All projects`,
       state: selectedProjects.size === 0 ? ("on" as const) : ("off" as const),
     },
+    { id: PROJECT_DONE, title: gt`Done` },
     ...props.projects.map((project) => ({
       id: actionId("project", project.key),
       title: project.label,
@@ -85,7 +86,6 @@ export function AndroidHomeListFilters(
           },
         ]
       : []),
-    { id: actionId("project", PROJECT_DONE), title: gt`Done` },
   ];
 
   const selectEnvironment = (id: string) => {
@@ -99,24 +99,26 @@ export function AndroidHomeListFilters(
     else if (selected) props.onEnvironmentChange(selected.environmentId);
   };
   const applyProjectDraft = () => {
-    props.onProjectsChange([
-      ...props.projects.filter((project) => selectedProjects.has(project.key)).map((p) => p.key),
-      ...hiddenProjectKeys,
-    ]);
+    if (projectDraft !== null) {
+      props.onProjectsChange([
+        ...props.projects.filter((project) => selectedProjects.has(project.key)).map((p) => p.key),
+        ...hiddenProjectKeys,
+      ]);
+    }
     setProjectDraft(null);
   };
   const selectProject = (id: string) => {
-    const parsed = parseActionId(id);
-    if (parsed?.[0] !== "project" || parsed[1] === null) return;
-    const key = parsed[1];
-    if (key === ALL_PROJECTS) {
+    if (id === ALL_PROJECTS) {
       setProjectDraft([]);
       return;
     }
-    if (key === PROJECT_DONE) {
+    if (id === PROJECT_DONE) {
       applyProjectDraft();
       return;
     }
+    const parsed = parseActionId(id);
+    if (parsed?.[0] !== "project" || parsed[1] === null) return;
+    const key = parsed[1];
     setProjectDraft((current) => {
       const keys = current ?? props.selectedProjectKeys;
       return keys.includes(key) ? keys.filter((item) => item !== key) : [...keys, key];
@@ -147,10 +149,7 @@ export function AndroidHomeListFilters(
         className="min-w-0 max-w-full shrink"
         title={gt`Filter projects`}
         actions={projectActions}
-        keepOpen={(action) => {
-          const parsed = action.id === undefined ? null : parseActionId(action.id);
-          return parsed?.[0] === "project" && parsed[1] !== PROJECT_DONE;
-        }}
+        keepOpen={(action) => action.id !== PROJECT_DONE}
         onPressAction={({ nativeEvent }) => selectProject(nativeEvent.event)}
       >
         {(open, expanded) => (
@@ -162,7 +161,7 @@ export function AndroidHomeListFilters(
             icon={props.compact ? "folder" : undefined}
             pill={props.pill}
             onPress={() => {
-              setProjectDraft(props.selectedProjectKeys);
+              setProjectDraft(null);
               open();
             }}
           />
