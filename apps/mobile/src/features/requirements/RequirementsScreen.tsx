@@ -45,15 +45,20 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { AndroidHeaderMenuButton } from "../../components/ui/AndroidScreenHeader.android";
 import { AndroidScopeFilters } from "../../components/ui/AndroidScopeFilters.android";
-import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
+import type { AppBarAction, AppBarMenu, AppBarMenuItem } from "../../components/ui/AppBar.types";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { Sheet } from "../../components/ui/Sheet";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
-import { appBarMenuItemsFromActions } from "../../components/ui/menuActionItems";
+import {
+  appBarMenuItemsFromActions,
+  findAppBarMenuItem,
+  menuActionsFromAppBarItems,
+} from "../../components/ui/menuActionItems";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
@@ -586,10 +591,22 @@ function UnifiedRequirementBoard({
     ? environmentLabel(filterEnvironmentId)
     : t("All environments");
   const projectLabel = selectedProject?.title ?? t("All projects");
+  const sourceLabel =
+    sourceChoices.find((option) => option.value === source)?.label ?? t("All sources");
+  const assigneeLabel =
+    assigneeChoices.find((option) => option.value === assignee)?.label ?? assignee;
+  const hasLabelPicker = labels.length > 0 || data.scopes.some((scope) => scope.labels);
+  const openLabelPicker = () =>
+    navigation.navigate("IssueFilterSearch", {
+      kind: "labels",
+      requirements: true,
+      scopes: data.scopes.filter((scope) => scope.labels),
+    });
   const inlineScope = Platform.OS === "android" && showingList;
   const scopeFilters = (compact: boolean) => (
     <AndroidScopeFilters
       compact={compact}
+      pill
       environment={{
         title: t("Environment"),
         label: environmentLabelText,
@@ -605,17 +622,56 @@ function UnifiedRequirementBoard({
       onSelect={applyFilterSelection}
     />
   );
-  const headerActions: ReadonlyArray<AppBarAction> = [
+  const viewAction = {
+    accessibilityLabel: view === "list" ? t("Switch to board view") : t("Switch to list view"),
+    icon: view === "list" ? "list.number" : "square.grid.2x2",
+    onPress: () => setView((current) => (current === "list" ? "board" : "list")),
+  } satisfies AppBarAction;
+  const createAction: AppBarAction = {
+    accessibilityLabel: t("New requirement"),
+    icon: "plus",
+    disabled: projects.length === 0 || busy,
+    onPress: () => setCreateSheetOpen(true),
+  };
+  const filterItems = appBarMenuItemsFromActions(
+    [
+      { id: "source", title: t("Issue source"), subactions: sourceActions },
+      ...(!inlineScope ? [{ id: "project", title: t("Project"), subactions: projectActions }] : []),
+      ...(source !== "local"
+        ? [{ id: "assignee", title: t("Assignee"), subactions: assigneeActions }]
+        : []),
+    ],
+    applyFilterSelection,
+  );
+  const archiveItem: AppBarMenuItem = {
+    id: "archived",
+    title: t("Show archived"),
+    selected: archived,
+    onPress: () => setArchived((value) => !value),
+  };
+  const resetItem: AppBarMenuItem = {
+    id: "reset",
+    title: t("Reset filters"),
+    disabled: !isFiltered,
+    onPress: resetFilters,
+  };
+  const managementItems: ReadonlyArray<AppBarMenuItem> = [
     {
-      accessibilityLabel: view === "list" ? t("Switch to board view") : t("Switch to list view"),
-      icon: view === "list" ? "list.number" : "square.grid.2x2",
-      onPress: () => setView((current) => (current === "list" ? "board" : "list")),
+      id: "refresh",
+      title: t("Refresh issues"),
+      icon: "arrow.clockwise",
+      disabled: data.isPending,
+      onPress: refresh,
     },
     {
-      accessibilityLabel: t("New requirement"),
-      icon: "plus",
-      disabled: projects.length === 0 || busy,
-      onPress: () => setCreateSheetOpen(true),
+      id: "settings",
+      title: t("Requirement settings"),
+      icon: "gearshape",
+      onPress: () =>
+        navigation.navigate(
+          "SettingsRequirements",
+          queryEnvironmentId ? { environmentId: queryEnvironmentId } : undefined,
+        ),
     },
   ];
   const headerMenu: AppBarMenu = {
@@ -623,48 +679,41 @@ function UnifiedRequirementBoard({
     icon: isFiltered
       ? "line.3.horizontal.decrease.circle.fill"
       : "line.3.horizontal.decrease.circle",
+    items: [...filterItems, archiveItem, ...managementItems, resetItem],
+  };
+  const listFilterItems: ReadonlyArray<AppBarMenuItem> = [
+    ...filterItems,
+    ...(hasLabelPicker
+      ? [
+          {
+            id: "labels",
+            title: t("Labels"),
+            subtitle: labels.length > 0 ? labels.join(", ") : undefined,
+            selected: labels.length > 0,
+            onPress: openLabelPicker,
+          },
+        ]
+      : []),
+    archiveItem,
+    resetItem,
+  ];
+  const filterCount = [
+    source !== "all",
+    source !== "local" && assignee !== "me",
+    labels.length > 0,
+    archived,
+  ].filter(Boolean).length;
+  const moreMenu: AppBarMenu = {
+    title: t("More actions"),
+    icon: "ellipsis",
     items: [
-      ...appBarMenuItemsFromActions(
-        [
-          { id: "source", title: t("Issue source"), subactions: sourceActions },
-          ...(!inlineScope
-            ? [{ id: "project", title: t("Project"), subactions: projectActions }]
-            : []),
-          ...(source !== "local"
-            ? [{ id: "assignee", title: t("Assignee"), subactions: assigneeActions }]
-            : []),
-        ],
-        applyFilterSelection,
-      ),
       {
-        id: "archived",
-        title: t("Show archived"),
-        selected: archived,
-        onPress: () => setArchived((value) => !value),
+        id: "switch-view",
+        title: viewAction.accessibilityLabel,
+        icon: viewAction.icon,
+        onPress: viewAction.onPress,
       },
-      {
-        id: "refresh",
-        title: t("Refresh issues"),
-        icon: "arrow.clockwise",
-        disabled: data.isPending,
-        onPress: refresh,
-      },
-      {
-        id: "settings",
-        title: t("Requirement settings"),
-        icon: "gearshape",
-        onPress: () =>
-          navigation.navigate(
-            "SettingsRequirements",
-            queryEnvironmentId ? { environmentId: queryEnvironmentId } : undefined,
-          ),
-      },
-      {
-        id: "reset",
-        title: t("Reset filters"),
-        disabled: !isFiltered,
-        onPress: resetFilters,
-      },
+      ...managementItems,
     ],
   };
 
@@ -681,8 +730,11 @@ function UnifiedRequirementBoard({
       workspaceRoot={workspace}
       title={t("Requirements board")}
       titleContent={inlineScope ? scopeFilters(false) : undefined}
-      actions={showingList ? headerActions : undefined}
-      menus={showingList ? [headerMenu] : undefined}
+      actions={
+        showingList ? (inlineScope ? [createAction] : [viewAction, createAction]) : undefined
+      }
+      trailing={inlineScope ? <AndroidHeaderMenuButton menu={moreMenu} /> : undefined}
+      menus={showingList && !inlineScope ? [headerMenu] : undefined}
       search={
         showingList
           ? {
@@ -779,7 +831,19 @@ function UnifiedRequirementBoard({
                   gap: 8,
                 }}
               >
-                {!inlineScope ? (
+                {inlineScope ? (
+                  <ListFilterMenu
+                    label={filterCount ? `${t("Filters")} · ${filterCount}` : t("Filters")}
+                    accessibilityLabel={t("Filter requirements")}
+                    active={filterCount > 0}
+                    icon
+                    actions={menuActionsFromAppBarItems(listFilterItems)}
+                    onSelect={(id) => {
+                      const item = findAppBarMenuItem(listFilterItems, id);
+                      if (item && !item.disabled) item.onPress();
+                    }}
+                  />
+                ) : (
                   <ListFilterMenu
                     label={environmentLabelText}
                     accessibilityLabel={t("Environment")}
@@ -787,7 +851,7 @@ function UnifiedRequirementBoard({
                     actions={environmentActions}
                     onSelect={applyFilterSelection}
                   />
-                ) : null}
+                )}
                 <SavedViewsMenu<RequirementFilters>
                   read={(prefs) => prefs.requirementSavedViews}
                   write={(requirementSavedViews) => ({ requirementSavedViews })}
@@ -818,51 +882,42 @@ function UnifiedRequirementBoard({
                     });
                   }}
                 />
-                {labels.length || data.scopes.some((scope) => scope.labels) ? (
+                {!inlineScope && hasLabelPicker ? (
                   <Chip
                     label={labels.length ? labels.join(", ") : t("Labels")}
                     accessibilityLabel={t("Labels")}
                     selected={labels.length > 0}
-                    onPress={() =>
-                      navigation.navigate("IssueFilterSearch", {
-                        kind: "labels",
-                        requirements: true,
-                        scopes: data.scopes.filter((scope) => scope.labels),
-                      })
-                    }
+                    onPress={openLabelPicker}
                   />
                 ) : null}
-                <ListFilterMenu
-                  label={
-                    sourceChoices.find((option) => option.value === source)?.label ??
-                    t("All sources")
-                  }
-                  accessibilityLabel={t("Issue source")}
-                  active={source !== "all"}
-                  actions={sourceActions}
-                  onSelect={applyFilterSelection}
-                />
                 {!inlineScope ? (
-                  <ListFilterMenu
-                    label={projectLabel}
-                    accessibilityLabel={t("Project")}
-                    active={projectFilter !== null}
-                    actions={projectActions}
-                    onSelect={applyFilterSelection}
-                  />
+                  <>
+                    <ListFilterMenu
+                      label={sourceLabel}
+                      accessibilityLabel={t("Issue source")}
+                      active={source !== "all"}
+                      actions={sourceActions}
+                      onSelect={applyFilterSelection}
+                    />
+                    <ListFilterMenu
+                      label={projectLabel}
+                      accessibilityLabel={t("Project")}
+                      active={projectFilter !== null}
+                      actions={projectActions}
+                      onSelect={applyFilterSelection}
+                    />
+                    {source !== "local" ? (
+                      <ListFilterMenu
+                        label={assigneeLabel}
+                        accessibilityLabel={t("Assignee")}
+                        active={assignee !== "me"}
+                        actions={assigneeActions}
+                        onSelect={applyFilterSelection}
+                      />
+                    ) : null}
+                  </>
                 ) : null}
-                {source !== "local" ? (
-                  <ListFilterMenu
-                    label={
-                      assigneeChoices.find((option) => option.value === assignee)?.label ?? assignee
-                    }
-                    accessibilityLabel={t("Assignee")}
-                    active={assignee !== "me"}
-                    actions={assigneeActions}
-                    onSelect={applyFilterSelection}
-                  />
-                ) : null}
-                {isFiltered ? (
+                {!inlineScope && isFiltered ? (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t("Reset filters")}

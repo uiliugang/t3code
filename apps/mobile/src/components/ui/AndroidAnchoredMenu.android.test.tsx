@@ -330,3 +330,53 @@ it.each([false, true])(
     expect(onPress).toHaveBeenCalledOnce();
   },
 );
+
+it("reports expanded state and keeps multi-select actions open", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+  const onPressAction = vi.fn();
+
+  act(() =>
+    root.render(
+      <>
+        <AndroidAnchoredMenu
+          actions={[
+            { id: "toggle", title: "Toggle" },
+            { id: "done", title: "Done" },
+          ]}
+          keepOpen={(action) => action.id === "toggle"}
+          onPressAction={onPressAction}
+        >
+          {(open, expanded) => (
+            <Pressable accessibilityLabel="Scope" onPress={open}>
+              {expanded ? "Expanded" : "Collapsed"}
+            </Pressable>
+          )}
+        </AndroidAnchoredMenu>
+        <OverlayPortalHost />
+      </>,
+    ),
+  );
+
+  const button = (label: string) => {
+    const match = [...container.querySelectorAll("button")].find(
+      (node) => (node.getAttribute("data-label") ?? node.textContent) === label,
+    );
+    expect(match).toBeDefined();
+    return match!;
+  };
+
+  act(() => button("Scope").click());
+  expect(container.textContent).toContain("Toggle");
+  expect(container.textContent).toContain("Expanded");
+
+  act(() => button("Toggle").click());
+  expect(onPressAction).toHaveBeenCalledWith({ nativeEvent: { event: "toggle" } });
+  expect(container.textContent).toContain("Done");
+
+  act(() => button("Done").click());
+  expect(container.textContent).not.toContain("Done");
+});

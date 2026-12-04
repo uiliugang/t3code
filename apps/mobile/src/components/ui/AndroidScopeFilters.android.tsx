@@ -17,6 +17,7 @@ export function AndroidScopeFilters(props: {
   readonly project?: AndroidScopeFilter;
   readonly onSelect: (id: string) => void;
   readonly compact?: boolean;
+  readonly pill?: boolean;
 }) {
   const { width, fontScale } = useWindowDimensions();
   const compact = props.compact || width < 380 || fontScale >= 1.5;
@@ -25,12 +26,14 @@ export function AndroidScopeFilters(props: {
       <ScopeFilterMenu
         filter={props.environment}
         icon={compact ? "desktopcomputer" : undefined}
+        pill={props.pill}
         onSelect={props.onSelect}
       />
       {props.project ? (
         <ScopeFilterMenu
           filter={props.project}
           icon={compact ? "folder" : undefined}
+          pill={props.pill}
           onSelect={props.onSelect}
         />
       ) : null}
@@ -42,6 +45,7 @@ function ScopeFilterMenu(props: {
   readonly filter: AndroidScopeFilter;
   readonly onSelect: (id: string) => void;
   readonly icon?: AppSymbolName;
+  readonly pill?: boolean;
 }) {
   const { filter } = props;
   return (
@@ -51,13 +55,15 @@ function ScopeFilterMenu(props: {
       actions={filter.actions}
       onPressAction={({ nativeEvent }) => props.onSelect(nativeEvent.event)}
     >
-      {(open) => (
+      {(open, expanded) => (
         <AndroidFilterButton
           label={filter.label}
           accessibilityLabel={filter.title}
           accessibilityValue={filter.label}
           active={filter.active}
+          expanded={expanded}
           icon={props.icon}
+          pill={props.pill}
           onPress={open}
         />
       )}
