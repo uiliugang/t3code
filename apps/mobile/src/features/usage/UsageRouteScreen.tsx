@@ -268,6 +268,7 @@ function UsageScreen(props: {
       titleContent={
         inlineEnvironmentFilter ? (
           <AndroidScopeFilters
+            pill
             environment={{
               title: environmentMenu.title,
               label: environmentLabel,

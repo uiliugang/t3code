@@ -30,19 +30,6 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
-vi.mock("@legendapp/list/react-native", () => ({
-  LegendList: (props: {
-    data: ReadonlyArray<{ key: string | null; label: string }>;
-    keyExtractor: (item: { key: string | null; label: string }) => string;
-    renderItem: (info: { item: { key: string | null; label: string } }) => ReactNode;
-    ListEmptyComponent: ReactNode;
-  }) =>
-    props.data.length === 0
-      ? props.ListEmptyComponent
-      : props.data.map((item) => (
-          <div key={props.keyExtractor(item)}>{props.renderItem({ item })}</div>
-        )),
-}));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({}),
   useNavigationState: () => true,
@@ -75,9 +62,6 @@ vi.mock("../../../components/ui/AppBar", () => ({
 vi.mock("../../../components/ui/AppText", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));
-vi.mock("reicon-react-native/icons/Check", () => ({
-  default: () => <span data-icon="checkmark" />,
-}));
 vi.mock("reicon-react-native/icons/ChevronDown", () => ({
   default: () => <span data-icon="chevron.down" />,
 }));
@@ -89,11 +73,6 @@ vi.mock("../../../components/ui/useControlTheme", () => ({
 }));
 vi.mock("../../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ scale: 1, buttonSize: 48 }),
-}));
-vi.mock("../../../components/ui/Button", () => ({
-  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <button onClick={onPress}>{label}</button>
-  ),
 }));
 vi.mock("../../../components/ui/AndroidScreenHeader.android", () => ({
   AndroidHeaderMenuButton: ({ menu }: { menu: AppBarMenu }) => {
@@ -118,76 +97,67 @@ vi.mock("../../../components/ui/AndroidScreenHeader.android", () => ({
     );
   },
 }));
-vi.mock("../../../components/ui/SearchField", () => ({
-  SearchField: ({
-    accessibilityLabel,
-    onChangeText,
-    value,
-  }: {
-    accessibilityLabel: string;
-    onChangeText: (value: string) => void;
-    value: string;
-  }) => (
-    <input
-      aria-label={accessibilityLabel}
-      value={value}
-      onInput={(event) => onChangeText(event.currentTarget.value)}
-    />
-  ),
-}));
-vi.mock("../../../components/ui/NavigationRow", () => ({
-  NavigationRow: ({
+vi.mock("../../../components/ui/AndroidAnchoredMenu.android", () => ({
+  AndroidAnchoredMenu: ({
+    actions,
+    onPressAction,
+    keepOpen,
     title,
-    accessibilityRole,
-    accessibilityState,
-    onPress,
-  }: {
-    title: string;
-    accessibilityRole: string;
-    accessibilityState: { checked: boolean };
-    onPress: () => void;
-  }) => (
-    <button role={accessibilityRole} aria-checked={accessibilityState.checked} onClick={onPress}>
-      {title}
-    </button>
-  ),
-}));
-vi.mock("../../../components/ui/Sheet", () => ({
-  Sheet: ({
-    title,
-    halfHeight,
-    expanded,
     children,
-    onClose,
   }: {
-    title: string;
-    halfHeight: boolean;
-    expanded: boolean;
-    children: ReactNode;
-    onClose: () => void;
-  }) => (
-    <section
-      aria-label={title}
-      data-height={halfHeight ? "half" : expanded ? "expanded" : undefined}
-      role="dialog"
-    >
-      <button onClick={onClose}>Close</button>
-      {children}
-    </section>
-  ),
+    actions: ReadonlyArray<{
+      id?: string;
+      title: string;
+      subtitle?: string;
+      state?: "on" | "off";
+      attributes?: { disabled?: boolean };
+    }>;
+    onPressAction?: (event: { nativeEvent: { event: string } }) => void;
+    keepOpen?: (action: { id?: string }) => boolean;
+    title?: string;
+    children: ReactNode | ((open: () => void, expanded: boolean) => ReactNode);
+  }) => {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        {typeof children === "function" ? children(() => setOpen(true), open) : children}
+        {open ? (
+          <div role="menu" aria-label={title}>
+            {actions.map((action, index) => (
+              <button
+                key={action.id ?? index}
+                aria-label={action.title}
+                disabled={action.attributes?.disabled}
+                aria-checked={action.state === "on"}
+                onClick={() => {
+                  if (!(keepOpen?.(action) ?? false)) setOpen(false);
+                  onPressAction?.({ nativeEvent: { event: action.id ?? "" } });
+                }}
+              >
+                {action.title}
+                {action.subtitle ? <span>{action.subtitle}</span> : null}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </>
+    );
+  },
 }));
-vi.mock("../../../components/ui/WorkspaceAppBar.android", () => ({
-  WorkspaceAppBarScope: ({ children }: { children: ReactNode }) => children,
-}));
-vi.mock("../../../native/NativeScrollViewMarker", () => ({ NativeScrollView: () => null }));
 
 import { WorkspaceListHeader } from "./WorkspaceListHeader.android";
 
 const studio = EnvironmentId.make("all");
+const studioUrl = "http://127.0.0.1:25874/";
 const longProject = "Project with a very long name for Android users on a narrow display";
 const environments = [
-  { environmentId: studio, label: "Studio" },
-  ...Array.from({ length: 6 }, (_, index) => ({
+  { environmentId: studio, label: "Studio", displayUrl: studioUrl },
+  {
+    environmentId: EnvironmentId.make("studio-copy"),
+    label: "Studio",
+    displayUrl: "http://10.0.2.2:15236/",
+  },
+  ...Array.from({ length: 5 }, (_, index) => ({
     environmentId: EnvironmentId.make(`env-${index}`),
     label: `Other environment ${index}`,
   })),
@@ -199,7 +169,7 @@ const projects = [
   ...Array.from({ length: 6 }, (_, index) => ({ key: `extra-${index}`, label: `Extra ${index}` })),
 ];
 
-it("preserves other environments' project selections and searches picker rows independently", () => {
+it("applies environment and project scopes from anchored menus", () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
   windowDimensions.fontScale = 1;
@@ -248,14 +218,15 @@ it("preserves other environments' project selections and searches picker rows in
     return match!;
   };
   const click = (label: string) => act(() => button(label).click());
-  const sheet = () => rootElement.querySelector('[role="dialog"]');
-  const type = (label: string, value: string) => {
-    const input = rootElement.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
-    act(() => {
-      input.value = value;
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+  const menu = () => rootElement.querySelector('[role="menu"]');
+  const menuButton = (label: string) => {
+    const match = [...(menu()?.querySelectorAll("button") ?? [])].find(
+      (item) => (item.getAttribute("aria-label") ?? item.textContent) === label,
+    );
+    expect(match, label).toBeDefined();
+    return match!;
   };
+  const clickInMenu = (label: string) => act(() => menuButton(label).click());
 
   expect(rootElement.querySelectorAll('[data-icon="chevron.down"]')).toHaveLength(2);
   expect(rootElement.textContent).not.toContain("Threads");
@@ -276,48 +247,42 @@ it("preserves other environments' project selections and searches picker rows in
   expect(
     button("Filter threads by project: 2 projects selected").querySelector('[data-icon="folder"]'),
   ).not.toBeNull();
+
   click("Filter threads by environment: All environments");
-  expect(sheet()?.getAttribute("data-height")).toBe("expanded");
-  type("Search environments", "  STUDIO ");
-  expect(sheet()?.querySelectorAll('[role="radio"]')).toHaveLength(1);
-  click("Studio");
+  expect(menu()?.getAttribute("aria-label")).toBe("Filter environments");
+  expect(menu()?.textContent).toContain(studioUrl);
+  expect(menu()?.querySelectorAll("button")).toHaveLength(environments.length + 1);
+  clickInMenu("Studio");
+  expect(menu()).toBeNull();
   button("Filter threads by environment: Studio");
+
   click("Filter threads by project: " + longProject);
-  expect(sheet()?.getAttribute("data-height")).toBe("half");
-  expect(sheet()?.querySelector("input")).toBeNull();
-  expect(button(longProject).getAttribute("aria-checked")).toBe("true");
-  click("Beta");
-  expect(button("Beta").getAttribute("aria-checked")).toBe("true");
+  expect(menu()?.getAttribute("aria-label")).toBe("Filter projects");
+  expect(menuButton(longProject).getAttribute("aria-checked")).toBe("true");
+  expect(menuButton("Beta").getAttribute("aria-checked")).toBe("false");
+  clickInMenu("Beta");
+  expect(menu()).not.toBeNull();
+  expect(menuButton("Beta").getAttribute("aria-checked")).toBe("true");
   expect(onProjectsChange).not.toHaveBeenCalled();
-  click("Done");
+  clickInMenu("Done");
   expect(onProjectsChange).toHaveBeenLastCalledWith(["alpha", "beta", "remote"]);
-  expect(rootElement.querySelector('[role="dialog"]')).toBeNull();
+  expect(menu()).toBeNull();
   expect(rootElement.querySelector("input")?.value).toBe("needle");
 
-  windowDimensions.fontScale = 2;
   click("Filter threads by project: 2 projects selected");
-  expect(sheet()?.getAttribute("data-height")).toBe("expanded");
-  expect(sheet()?.querySelector("input")).toBeNull();
-  click("Clear selection");
-  expect(button(longProject).getAttribute("aria-checked")).toBe("false");
-  click("Close");
-  expect(onProjectsChange).toHaveBeenCalledTimes(1);
-  click("Filter threads by project: 2 projects selected");
-  expect(button(longProject).getAttribute("aria-checked")).toBe("true");
-  click("Clear selection");
-  click("Done");
+  clickInMenu("All projects");
+  expect(menu()).not.toBeNull();
+  expect(menuButton(longProject).getAttribute("aria-checked")).toBe("false");
+  clickInMenu("Done");
   expect(onProjectsChange).toHaveBeenLastCalledWith(["remote"]);
   button("Filter threads by project: All projects");
+
   click("Filter threads by environment: Studio");
-  click("All environments");
+  clickInMenu("All environments");
   button("Filter threads by project: Remote project");
   click("Filter threads by project: Remote project");
-  type("Search projects", "unknown");
-  expect(sheet()?.textContent).toContain("No matching projects");
-  type("Search projects", "beta");
-  expect(sheet()?.querySelectorAll('[role="checkbox"]')).toHaveLength(1);
-  click("Beta");
-  click("Done");
+  clickInMenu("Beta");
+  clickInMenu("Done");
   expect(onProjectsChange).toHaveBeenLastCalledWith(["beta", "remote"]);
 
   click("More actions");
