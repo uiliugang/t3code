@@ -14,7 +14,7 @@ export interface AndroidScopeFilter {
 
 export function AndroidScopeFilters(props: {
   readonly environment: AndroidScopeFilter;
-  readonly project: AndroidScopeFilter;
+  readonly project?: AndroidScopeFilter;
   readonly onSelect: (id: string) => void;
   readonly compact?: boolean;
 }) {
@@ -27,11 +27,13 @@ export function AndroidScopeFilters(props: {
         icon={compact ? "desktopcomputer" : undefined}
         onSelect={props.onSelect}
       />
-      <ScopeFilterMenu
-        filter={props.project}
-        icon={compact ? "folder" : undefined}
-        onSelect={props.onSelect}
-      />
+      {props.project ? (
+        <ScopeFilterMenu
+          filter={props.project}
+          icon={compact ? "folder" : undefined}
+          onSelect={props.onSelect}
+        />
+      ) : null}
     </AndroidFilterBar>
   );
 }
