@@ -1,4 +1,5 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
+import { usePrivacyDisplay } from "~/privacy/privacyDisplay";
 import { T, msg, useGT, useMessages, type Msg } from "gt-react";
 import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
@@ -91,6 +92,7 @@ export function V2LifecycleRow(props: {
   const { item } = props;
   const gt = useGT();
   const m = useMessages();
+  const privacy = usePrivacyDisplay();
   if (item.type === "run_interrupt_result") {
     return (
       <>
@@ -131,6 +133,12 @@ export function V2LifecycleRow(props: {
     );
   }
   if (item.type === "thread_created") {
+    const createdTitle = item.title
+      ? privacy.threadTitle(
+          { environmentId: props.environmentId, id: item.targetThreadId },
+          item.title,
+        )
+      : null;
     if (props.resourceSummary) {
       return (
         <div
@@ -141,12 +149,12 @@ export function V2LifecycleRow(props: {
             <MessageSquareIcon className="size-4 text-secondary-label" aria-hidden />
           </span>
           <span className="min-w-0 flex-1 truncate text-sm font-medium">
-            {item.title ?? t("Created thread")}
+            {createdTitle ?? t("Created thread")}
           </span>
           <Button
             size="xs"
             variant="outline"
-            aria-label={t("Open {title}", { title: item.title ?? t("created thread") })}
+            aria-label={t("Open {title}", { title: createdTitle ?? t("created thread") })}
             onClick={() => props.onOpenThread(item.targetThreadId)}
           >
             {t("Open chat")}
@@ -161,12 +169,12 @@ export function V2LifecycleRow(props: {
         label={
           <>
             {t("Created thread")}
-            {item.title ? ` · ${item.title}` : ""}
+            {createdTitle ? ` · ${createdTitle}` : ""}
           </>
         }
         trailing={
           <InlineButton
-            aria-label={t("Open {title}", { title: item.title ?? t("created thread") })}
+            aria-label={t("Open {title}", { title: createdTitle ?? t("created thread") })}
             onClick={() => props.onOpenThread(item.targetThreadId)}
           >
             {t("Open chat")}

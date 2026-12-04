@@ -16,6 +16,7 @@ import {
 } from "../ChatView.logic";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 import { useDeadlinePassed, useNowAfter } from "../../hooks/useDeadline";
 import type { usePendingThreadRequests } from "./usePendingThreadRequests";
 import {
@@ -157,6 +158,7 @@ interface ThreadLifecycleInput {
  */
 export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const t = useUiTranslation();
+  const privacy = usePrivacyDisplay();
   const {
     environmentId,
     routeThreadKey,
@@ -545,6 +547,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     },
     messages,
     t,
+    (child) => privacy.threadTitle(child, child.title),
   );
 
   const sendStandaloneCommand = async (text: string, failureMessage: string) => {

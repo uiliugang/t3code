@@ -17,6 +17,7 @@ import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-mes
 import { Link } from "@tanstack/react-router";
 import { useQuietThreadShell } from "../../state/entities";
 import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
+import { automationMessageSummary } from "./timelineUserMessageSummary";
 import { useEnvironment, useEnvironmentMachines } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { useEnvironmentQuery } from "../../state/query";
@@ -358,9 +359,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
   const privacy = usePrivacyDisplay();
   const { text, scheduledTaskId } = resolveUserMessagePresentation(row.message);
   const taskTitle = useScheduledTaskTitle(ctx.activeThreadEnvironmentId, scheduledTaskId);
-  const summary = privacy.enabled
-    ? privacy.hidden
-    : (taskTitle ?? text.trim().split(/\r?\n/, 1)[0] ?? "");
+  const summary = automationMessageSummary(taskTitle, text, privacy.enabled, privacy.hidden);
 
   const revertTurnCount = row.revertTurnCount;
   const promptLink = promptLinkFor(text);
@@ -1171,7 +1170,12 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                 ))}
               </div>
             ) : null}
-            {fileCardsOnly || audioOnly ? null : (
+            {fileCardsOnly || audioOnly ? (
+              // The attachment cards are hidden, so keep a neutral line instead of an empty bubble.
+              privacy.enabled ? (
+                <p className="text-sm text-muted-foreground">{privacy.hidden}</p>
+              ) : null
+            ) : (
               <div onCopyCapture={onBodyCopyCapture}>
                 <CollapsibleUserMessageBody
                   text={resolvedContext.text}

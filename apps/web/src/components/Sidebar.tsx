@@ -3005,7 +3005,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               toastManager.add({
                 type: "success",
                 title: gt`Project created`,
-                description: thread.title,
+                description: privacy.threadTitle(thread, thread.title),
               });
             } else if (!isAtomCommandInterrupted(result)) {
               const error = squashAtomCommandFailure(result);
@@ -3095,7 +3095,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "archive": {
             if (confirmThreadArchive) {
               const confirmed = await settlePromise(() =>
-                api.dialogs.confirm(t('Archive thread "{title}"?', { title: thread.title })),
+                api.dialogs.confirm(
+                  t('Archive thread "{title}"?', {
+                    title: privacy.threadTitle(thread, thread.title),
+                  }),
+                ),
               );
               if (confirmed._tag === "Failure" || !confirmed.value) return;
             }
@@ -3127,7 +3131,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               const confirmed = await settlePromise(() =>
                 api.dialogs.confirm(
                   [
-                    t('Delete thread "{title}"?', { title: thread.title }),
+                    t('Delete thread "{title}"?', {
+                      title: privacy.threadTitle(thread, thread.title),
+                    }),
                     t("This permanently clears conversation history for this thread."),
                     t(
                       "When cleanup on deletion is enabled, unused managed worktrees may also be removed. Local changes and files are kept.",
