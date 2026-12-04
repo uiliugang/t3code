@@ -5,7 +5,8 @@ import type {
   SelectProviderOptionDescriptor,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react";
-import { useId, useState } from "react";
+import { ChevronDownIcon } from "lucide-react";
+import { useId, useRef, useState } from "react";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import { deriveProviderInstanceEntries, type ProviderInstanceEntry } from "../../providerInstances";
@@ -23,10 +24,18 @@ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { Checkbox } from "../ui/checkbox";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { cn } from "../../lib/utils";
 import { SettingsSection, SETTINGS_PICKER_TRIGGER_CLASSNAME } from "./settingsLayout";
+
+// The panel's labels and controls share one column pair so every row lines up. Below the
+// container threshold the control drops under its label instead of overflowing a narrow pane.
+const PANEL_GRID_CLASSNAME =
+  "grid gap-x-4 gap-y-1.5 @min-[26rem]/native-subagent-row:grid-cols-[minmax(0,10rem)_minmax(0,1fr)] @min-[26rem]/native-subagent-row:items-center";
+const PANEL_CONTROL_CLASSNAME = "@min-[26rem]/native-subagent-row:col-start-2";
 
 function normalizeNativeSubagentPolicy(
   policy: NativeSubagentPolicy,
@@ -75,18 +84,15 @@ export function NativeSubagentDefaultsSettings({
       variant="plain"
       title={gt`Native subagent defaults`}
     >
-      <div className="divide-y divide-border px-4">
+      <div className="divide-y divide-border">
         {entries.length === 0 ? (
-          <p className="py-6 text-sm text-muted-foreground">
+          <p className="px-3 py-6 text-sm text-muted-foreground sm:px-4">
             {gt`Enable a Codex or Claude provider to configure native subagents.`}
           </p>
         ) : (
           entries.map((entry) => (
             <NativeSubagentRow
-              key={
-                entry.instanceId +
-                JSON.stringify(settings.nativeSubagentDefaults?.[entry.instanceId])
-              }
+              key={entry.instanceId}
               environmentId={environmentId}
               entry={entry}
               policy={settings.nativeSubagentDefaults?.[entry.instanceId] ?? { mode: "inherit" }}
@@ -111,7 +117,17 @@ function NativeSubagentRow({
   const messages = useMessages();
   const id = useId();
   const settings = useEnvironmentSettings(environmentId);
-  const [draft, setDraft] = useState(policy);
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [draft, setDraft] = useState<NativeSubagentPolicy>(policy);
+  const policyKey = JSON.stringify(policy);
+  const [syncedPolicyKey, setSyncedPolicyKey] = useState(policyKey);
+  // Another client can save this policy while the row is open; the draft follows the saved
+  // value, but the row keeps its expanded state.
+  if (syncedPolicyKey !== policyKey) {
+    setSyncedPolicyKey(policyKey);
+    setDraft(policy);
+  }
   const [saving, setSaving] = useState(false);
   const update = useAtomCommand(serverEnvironment.updateSettings, "native subagent defaults");
   const permitted = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
@@ -169,185 +185,247 @@ function NativeSubagentRow({
   const savedModelName =
     entry.models.find((candidate) => candidate.slug === policy.model)?.name ?? policy.model;
   const driverLabel = entry.driverKind === "codex" ? "Codex" : "Claude";
-  const showDriverBadge =
-    entry.snapshot.customModelsOnly ||
-    entry.displayName.trim().toLowerCase() !== driverLabel.toLowerCase();
+  const savedSummary = [
+    policy.mode === "override"
+      ? [
+          savedModelName,
+          ...(entry.driverKind === "codex"
+            ? (policy.options?.map((option) => option.value) ?? [])
+            : []),
+        ]
+          .filter(Boolean)
+          .join(" · ") || gt`Custom model`
+      : gt`Inherit parent model`,
+    ...(entry.driverKind === "codex" && policy.enabled === false ? [gt`Disabled`] : []),
+    ...(entry.driverKind === "codex" && policy.maxConcurrent !== undefined
+      ? [gt`Max ${{ count: policy.maxConcurrent }}`]
+      : []),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const showSave = permitted && (isDirty || saving);
+  const showReset = permitted && (isDirty || !isDefault || saving);
+  const focusTrigger = () => {
+    if (triggerRef.current?.isConnected) triggerRef.current.focus();
+  };
   return (
-    <div className="grid gap-4 py-6">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <ProviderInstanceIcon driverKind={entry.driverKind} displayName={entry.displayName} />
-        <span className="font-medium">{entry.displayName}</span>
-        {showDriverBadge ? (
-          <Badge variant="outline">{entry.snapshot.customModelsOnly ? "BYOK" : driverLabel}</Badge>
-        ) : null}
-        <Badge variant="outline" className="max-w-full">
-          <span className="truncate">
-            {[
-              policy.mode === "override"
-                ? [
-                    savedModelName,
-                    ...(entry.driverKind === "codex"
-                      ? (policy.options?.map((option) => option.value) ?? [])
-                      : []),
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")
-                : gt`Inherit parent model`,
-              ...(entry.driverKind === "codex" && policy.enabled === false ? [gt`Disabled`] : []),
-              ...(entry.driverKind === "codex" && policy.maxConcurrent !== undefined
-                ? [gt`Max ${{ count: policy.maxConcurrent }}`]
-                : []),
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </span>
-        </Badge>
-      </div>
-      <div className="grid items-center gap-4 sm:grid-cols-2">
-        <Select
-          value={draft.mode}
-          onValueChange={(mode) => {
-            if (mode === "inherit" || mode === "override") setDraft({ ...draft, mode });
-          }}
-          disabled={saving || !permitted}
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <div className="@container/native-subagent-row">
+        <CollapsibleTrigger
+          ref={triggerRef}
+          className="group flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2 text-left outline-none transition-colors hover:bg-muted/20 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4"
         >
-          <SelectTrigger aria-label={gt`Native subagent model for ${{ name: entry.displayName }}`}>
-            <SelectValue>
-              {draft.mode === "inherit" ? gt`Inherit parent model` : gt`Custom model`}
-            </SelectValue>
-          </SelectTrigger>
-          <SelectPopup>
-            <SelectItem value="inherit">{gt`Inherit parent model`}</SelectItem>
-            <SelectItem value="override">{gt`Custom model`}</SelectItem>
-          </SelectPopup>
-        </Select>
-        {draft.mode === "override" ? (
-          <ProviderModelPicker
-            environmentId={environmentId}
-            activeInstanceId={entry.instanceId}
-            model={draft.model ?? ""}
-            triggerAriaLabel={gt`Native subagent model`}
-            {...(draft.model
-              ? model === undefined
-                ? { triggerLabel: draft.model }
-                : {}
-              : { triggerLabel: gt`Choose model` })}
-            triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME + " h-8 w-full sm:max-w-none"}
-            lockedProvider={entry.driverKind}
-            instanceEntries={[entry]}
-            modelOptionsByInstance={modelOptions}
-            isComposerOwned={false}
-            triggerSuffix={effort.suffix}
-            triggerDetail={effort.detail}
-            effortColumn={<ComposerEffortColumn traits={traits} />}
-            effortHeader={<ComposerEffortHeader traits={traits} />}
-            footer={<ComposerPickerFooter traits={traits} />}
-            disabled={saving || !permitted}
-            onInstanceModelChange={(_instanceId, model) => {
-              const { options: _options, ...rest } = draft;
-              setDraft({ ...rest, model });
-            }}
+          <span className="flex size-5 shrink-0 items-center justify-center">
+            <ProviderInstanceIcon driverKind={entry.driverKind} displayName={entry.displayName} />
+          </span>
+          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="min-w-0 wrap-anywhere text-sm font-medium text-foreground">
+              {entry.displayName}
+            </span>
+            <Badge variant="outline" size="sm">
+              {entry.snapshot.customModelsOnly ? "BYOK" : driverLabel}
+            </Badge>
+            {isDirty ? (
+              <Badge variant="warning" size="sm">
+                {gt`Unsaved changes`}
+              </Badge>
+            ) : null}
+            <span className="min-w-0 basis-full wrap-anywhere text-xs text-muted-foreground @min-[30rem]/native-subagent-row:ms-auto @min-[30rem]/native-subagent-row:basis-auto @min-[30rem]/native-subagent-row:text-right">
+              {savedSummary}
+            </span>
+          </span>
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              "size-4 shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none",
+              open && "rotate-180",
+            )}
           />
-        ) : null}
-      </div>
-      {entry.driverKind === "claudeAgent" ? (
-        <>
-          {entry.snapshot.customModelsOnly ? (
-            <p className="text-sm text-muted-foreground">
-              {gt`Inherit uses the main model. Custom overrides CLAUDE_CODE_SUBAGENT_MODEL.`}
-            </p>
-          ) : null}
-          {draft.mode === "override" ? (
-            <Label className="flex items-center">
-              <Checkbox
-                checked={draft.forceAll ?? false}
-                disabled={saving || !permitted}
-                onCheckedChange={(forceAll) => setDraft({ ...draft, forceAll })}
-              />
-              {gt`Force override built-in subagents (Explore/Plan)`}
-            </Label>
-          ) : null}
-        </>
-      ) : (
-        <>
-          <div className="flex flex-wrap items-center gap-4">
-            <Label className="flex items-center">
-              <Checkbox
-                checked={draft.enabled ?? true}
-                disabled={saving || !permitted}
-                onCheckedChange={(enabled) => setDraft({ ...draft, enabled })}
-              />
-              {gt`Enable native subagents`}
-            </Label>
-            <div className="flex items-center gap-2">
-              <Label htmlFor={id}>{gt`Max concurrent threads`}</Label>
-              <div className="w-20">
-                <Input
-                  id={id}
-                  type="number"
-                  min={1}
-                  max={32}
-                  placeholder="1-32"
-                  value={draft.maxConcurrent ?? ""}
+        </CollapsibleTrigger>
+        <CollapsiblePanel>
+          <div className={cn(PANEL_GRID_CLASSNAME, "border-t border-border/50 px-3 py-4 sm:px-4")}>
+            <Label htmlFor={id + "-mode"}>{gt`Native subagent model`}</Label>
+            <Select
+              value={draft.mode}
+              onValueChange={(mode) => {
+                if (mode === "inherit" || mode === "override") setDraft({ ...draft, mode });
+              }}
+              disabled={saving || !permitted}
+            >
+              <SelectTrigger
+                id={id + "-mode"}
+                aria-label={gt`Native subagent model for ${{ name: entry.displayName }}`}
+                className={PANEL_CONTROL_CLASSNAME}
+              >
+                <SelectValue>
+                  {draft.mode === "inherit" ? gt`Inherit parent model` : gt`Custom model`}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="inherit">{gt`Inherit parent model`}</SelectItem>
+                <SelectItem value="override">{gt`Custom model`}</SelectItem>
+              </SelectPopup>
+            </Select>
+            {draft.mode === "override" ? (
+              <>
+                <Label>{gt`Model`}</Label>
+                <ProviderModelPicker
+                  environmentId={environmentId}
+                  activeInstanceId={entry.instanceId}
+                  model={draft.model ?? ""}
+                  triggerAriaLabel={gt`Native subagent model`}
+                  {...(draft.model
+                    ? model === undefined
+                      ? { triggerLabel: draft.model }
+                      : {}
+                    : { triggerLabel: gt`Choose model` })}
+                  triggerClassName={
+                    SETTINGS_PICKER_TRIGGER_CLASSNAME +
+                    " h-8 w-full sm:max-w-none " +
+                    PANEL_CONTROL_CLASSNAME
+                  }
+                  lockedProvider={entry.driverKind}
+                  instanceEntries={[entry]}
+                  modelOptionsByInstance={modelOptions}
+                  isComposerOwned={false}
+                  triggerSuffix={effort.suffix}
+                  triggerDetail={effort.detail}
+                  effortColumn={<ComposerEffortColumn traits={traits} />}
+                  effortHeader={<ComposerEffortHeader traits={traits} />}
+                  footer={<ComposerPickerFooter traits={traits} />}
                   disabled={saving || !permitted}
-                  onChange={(event) => {
-                    const { maxConcurrent: _max, ...rest } = draft;
-                    const value = event.target.value;
-                    setDraft({
-                      ...rest,
-                      ...(value === "" ? {} : { maxConcurrent: Number(value) }),
-                    });
+                  onInstanceModelChange={(_instanceId, model) => {
+                    const { options: _options, ...rest } = draft;
+                    setDraft({ ...rest, model });
                   }}
                 />
+              </>
+            ) : null}
+            {entry.driverKind === "claudeAgent" ? (
+              <>
+                {entry.snapshot.customModelsOnly ? (
+                  <p
+                    className={cn(
+                      "text-xs text-muted-foreground",
+                      PANEL_CONTROL_CLASSNAME,
+                      "@min-[26rem]/native-subagent-row:col-start-1 @min-[26rem]/native-subagent-row:col-span-2",
+                    )}
+                  >
+                    {gt`Inherit uses the main model. Custom overrides CLAUDE_CODE_SUBAGENT_MODEL.`}
+                  </p>
+                ) : null}
+                {draft.mode === "override" ? (
+                  <Label className={cn("flex items-center", PANEL_CONTROL_CLASSNAME)}>
+                    <Checkbox
+                      checked={draft.forceAll ?? false}
+                      disabled={saving || !permitted}
+                      onCheckedChange={(forceAll) => setDraft({ ...draft, forceAll })}
+                    />
+                    {gt`Force override built-in subagents (Explore/Plan)`}
+                  </Label>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <Label className={cn("flex items-center", PANEL_CONTROL_CLASSNAME)}>
+                  <Checkbox
+                    checked={draft.enabled ?? true}
+                    disabled={saving || !permitted}
+                    onCheckedChange={(enabled) => setDraft({ ...draft, enabled })}
+                  />
+                  {gt`Enable native subagents`}
+                </Label>
+                <Label htmlFor={id + "-max-concurrent"}>{gt`Max concurrent threads`}</Label>
+                <div className={cn("flex items-center gap-2", PANEL_CONTROL_CLASSNAME)}>
+                  <div className="w-24">
+                    <Input
+                      id={id + "-max-concurrent"}
+                      type="number"
+                      min={1}
+                      max={32}
+                      placeholder="1-32"
+                      value={draft.maxConcurrent ?? ""}
+                      disabled={saving || !permitted}
+                      onChange={(event) => {
+                        const { maxConcurrent: _max, ...rest } = draft;
+                        const value = event.target.value;
+                        setDraft({
+                          ...rest,
+                          ...(value === "" ? {} : { maxConcurrent: Number(value) }),
+                        });
+                      }}
+                    />
+                  </div>
+                  {maxConcurrentInvalid ? (
+                    <p role="alert" className="text-sm text-destructive">
+                      {gt`Max concurrent threads must be a whole number between 1 and 32.`}
+                    </p>
+                  ) : null}
+                </div>
+              </>
+            )}
+            {showSave || showReset ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/50 pt-3 @min-[26rem]/native-subagent-row:col-span-2">
+                <span className="text-xs text-warning empty:hidden">
+                  {isDirty ? gt`Unsaved changes` : null}
+                </span>
+                <div className="ms-auto flex items-center gap-2">
+                  {showReset ? (
+                    <Button
+                      size="sm"
+                      variant="ghost-muted"
+                      disabled={saving || !permitted || (isDefault && !isDirty)}
+                      onClick={async () => {
+                        // The server already stores the default; only the draft needs resetting.
+                        if (isDefault) {
+                          setDraft(policy);
+                          focusTrigger();
+                          return;
+                        }
+                        setSaving(true);
+                        const result = await update({
+                          environmentId,
+                          input: {
+                            patch: { nativeSubagentDefaults: { [entry.instanceId]: null } },
+                          },
+                        });
+                        if (result._tag === "Success") {
+                          setDraft({ mode: "inherit" });
+                          focusTrigger();
+                        }
+                        setSaving(false);
+                      }}
+                    >
+                      {gt`Reset`}
+                    </Button>
+                  ) : null}
+                  {showSave ? (
+                    <Button
+                      size="sm"
+                      disabled={saving || !permitted || !valid || !isDirty || maxConcurrentInvalid}
+                      onClick={async () => {
+                        setSaving(true);
+                        const result = await update({
+                          environmentId,
+                          input: {
+                            patch: {
+                              nativeSubagentDefaults: { [entry.instanceId]: normalizedDraft },
+                            },
+                          },
+                        });
+                        if (result._tag === "Success") focusTrigger();
+                        setSaving(false);
+                      }}
+                    >
+                      {saving ? gt`Saving…` : gt`Save changes`}
+                    </Button>
+                  ) : null}
+                </div>
               </div>
-            </div>
+            ) : null}
           </div>
-          {maxConcurrentInvalid ? (
-            <p role="alert" className="text-sm text-destructive">
-              {gt`Max concurrent threads must be a whole number between 1 and 32.`}
-            </p>
-          ) : null}
-        </>
-      )}
-      <div className="flex gap-2">
-        <Button
-          size="sm"
-          disabled={saving || !permitted || !valid || !isDirty || maxConcurrentInvalid}
-          onClick={async () => {
-            setSaving(true);
-            await update({
-              environmentId,
-              input: {
-                patch: { nativeSubagentDefaults: { [entry.instanceId]: normalizedDraft } },
-              },
-            });
-            setSaving(false);
-          }}
-        >
-          {saving ? gt`Saving…` : gt`Save changes`}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost-muted"
-          disabled={saving || !permitted || (isDefault && !isDirty)}
-          onClick={async () => {
-            // The server already stores the default; only the draft needs resetting.
-            if (isDefault) {
-              setDraft(policy);
-              return;
-            }
-            setSaving(true);
-            const result = await update({
-              environmentId,
-              input: { patch: { nativeSubagentDefaults: { [entry.instanceId]: null } } },
-            });
-            if (result._tag === "Success") setDraft({ mode: "inherit" });
-            setSaving(false);
-          }}
-        >
-          {gt`Reset`}
-        </Button>
+        </CollapsiblePanel>
       </div>
-    </div>
+    </Collapsible>
   );
 }
