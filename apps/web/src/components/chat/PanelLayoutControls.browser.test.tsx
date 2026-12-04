@@ -4,7 +4,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts";
 import { Globe2, Smartphone } from "lucide-react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { getWorkspaceFocusRequestVersion, startWorkspaceFocus } from "../../lib/workspaceFocus";
@@ -51,7 +51,11 @@ it("renders shortcuts as plain buttons inside a surfaced group with distinct ARI
     },
   ];
   const props = baseProps({ shortcuts });
-  await using screen = await render(<PanelLayoutControls {...props} />);
+  // The shortcuts expand inline-start of the toggle, so give the controls their real
+  // right-aligned titlebar place instead of leaving them at the viewport's left edge.
+  await using screen = await render(<PanelLayoutControls {...props} />, {
+    container: rightAlignedTitlebar("100vw"),
+  });
 
   const toggle = screen.getByRole("button", { name: "Toggle panel shortcuts" });
   await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
@@ -90,6 +94,97 @@ it("renders shortcuts as plain buttons inside a surfaced group with distinct ARI
   await expect
     .element(screen.getByRole("group", { name: "Panel shortcuts" }))
     .not.toBeInTheDocument();
+});
+
+function shortcutsFixture(count: number): NonNullable<PanelLayoutControlsProps["shortcuts"]> {
+  return Array.from({ length: count }, (_, index) => ({
+    label: `Shortcut ${index + 1}`,
+    icon: <Globe2 className="size-4" />,
+    available: true,
+    onClick: vi.fn(),
+  }));
+}
+
+/** A titlebar strip whose controls hug the inline end, as `WorkspaceTitlebarControls` does. */
+function rightAlignedTitlebar(width: string): HTMLDivElement {
+  const container = document.createElement("div");
+  Object.assign(container.style, {
+    display: "flex",
+    justifyContent: "flex-end",
+    alignItems: "center",
+    width,
+    height: "52px",
+  });
+  return container;
+}
+
+async function useViewport(width: number, height: number) {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(width, height);
+  return { [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height) };
+}
+
+it("opens the shortcuts toward the inline start without moving the toggle or its neighbors", async () => {
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  await using _viewport = await useViewport(1280, 800);
+  const container = rightAlignedTitlebar("600px");
+  await using screen = await render(
+    <PanelLayoutControls {...baseProps({ shortcuts: shortcutsFixture(4) })} />,
+    { container },
+  );
+
+  const toggle = screen.getByRole("button", { name: "Toggle panel shortcuts" });
+  const rightPanelToggle = screen.getByRole("button", { name: "Toggle right panel" });
+  const toggleBefore = toggle.element().getBoundingClientRect();
+  const rightPanelBefore = rightPanelToggle.element().getBoundingClientRect();
+
+  await toggle.click();
+
+  const toggleAfter = toggle.element().getBoundingClientRect();
+  await expect.element(toggle).toHaveFocus();
+  expect(Math.abs(toggleAfter.left - toggleBefore.left)).toBeLessThan(0.5);
+  expect(Math.abs(toggleAfter.right - toggleBefore.right)).toBeLessThan(0.5);
+  expect(
+    Math.abs(rightPanelToggle.element().getBoundingClientRect().left - rightPanelBefore.left),
+  ).toBeLessThan(0.5);
+
+  const group = screen.getByRole("group", { name: "Panel shortcuts" }).element();
+  const groupRect = group.getBoundingClientRect();
+  expect(groupRect.width).toBeGreaterThan(0);
+  // The list grows to the toggle's inline start and never covers it.
+  expect(groupRect.right).toBeLessThanOrEqual(toggleBefore.left);
+
+  await toggle.click();
+  await expect
+    .element(screen.getByRole("group", { name: "Panel shortcuts" }))
+    .not.toBeInTheDocument();
+  expect(Math.abs(toggle.element().getBoundingClientRect().left - toggleBefore.left)).toBeLessThan(
+    0.5,
+  );
+});
+
+it("keeps the expanded shortcuts on screen and clear of the toggle in a narrow window", async () => {
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  await using _viewport = await useViewport(390, 844);
+  const container = rightAlignedTitlebar("100vw");
+  await using screen = await render(
+    <PanelLayoutControls {...baseProps({ shortcuts: shortcutsFixture(8) })} />,
+    { container },
+  );
+
+  const toggle = screen.getByRole("button", { name: "Toggle panel shortcuts" });
+  const toggleBefore = toggle.element().getBoundingClientRect();
+  await toggle.click();
+
+  const group = screen.getByRole("group", { name: "Panel shortcuts" }).element();
+  const groupRect = group.getBoundingClientRect();
+  expect(groupRect.left).toBeGreaterThanOrEqual(0);
+  expect(groupRect.right).toBeLessThanOrEqual(toggleBefore.left);
+  expect(Math.abs(toggle.element().getBoundingClientRect().left - toggleBefore.left)).toBeLessThan(
+    0.5,
+  );
+  // The capped width stays scrollable rather than pushing the controls off screen.
+  expect(group.scrollWidth).toBeGreaterThan(group.clientWidth);
 });
 
 it("never renders panel shortcuts inside ThreadPanelHeaderControl", async () => {

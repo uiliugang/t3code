@@ -111,10 +111,12 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       data-panel-layout-controls
     >
       {hasShortcuts ? (
-        <>
+        // The list is taken out of flow so opening it cannot widen this control cluster and
+        // shift the toggle (or the controls beside it); it grows toward the inline start instead.
+        <span className="relative flex shrink-0 items-center">
           {shortcutsOpen ? (
             <div
-              className="flex max-w-[min(16rem,40vw)] items-center gap-0.5 overflow-x-auto rounded-lg border border-border/80 bg-background/95 p-0.5 shadow-xs backdrop-blur-xs"
+              className="absolute top-1/2 end-full me-1 flex max-w-[min(16rem,40vw)] -translate-y-1/2 items-center gap-0.5 overflow-x-auto rounded-lg border border-border/80 bg-background/95 p-0.5 shadow-xs backdrop-blur-xs [-webkit-app-region:no-drag]"
               role="group"
               aria-label={t("Panel shortcuts")}
             >
@@ -161,7 +163,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
               )}
             </Toggle>
           </SharedTooltipTrigger>
-        </>
+        </span>
       ) : null}
       {showThreadPanelControl ? threadPanelControl : null}
       {showTerminalControl ? (
