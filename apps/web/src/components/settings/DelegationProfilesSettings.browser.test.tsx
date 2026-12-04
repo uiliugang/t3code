@@ -70,6 +70,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
 }));
 
 import { DelegationProfilesSettings } from "./DelegationProfilesSettings";
+import { NativeSubagentDefaultsSettings } from "./NativeSubagentDefaultsSettings";
 
 function setup() {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
@@ -690,6 +691,24 @@ it("keeps an unsaved draft across collapse and resets it locally", async () => {
   await vi.waitFor(() =>
     expect(screen.getByRole("button", { name: "Save changes", exact: true }).query()).toBeNull(),
   );
+});
+
+it("isolates drafts when two environments have the same provider instance", async () => {
+  setup();
+  state.providers = [codexProvider(state.providers[0]!)];
+  await using screen = await render(
+    <NativeSubagentDefaultsSettings environmentId={EnvironmentId.make("remote")} />,
+  );
+  await expandNativeRow(screen, "Example Codex");
+  const limit = screen.getByRole("spinbutton", { name: "Max concurrent threads" });
+  await userEvent.fill(limit, "4");
+  await screen.rerender(
+    <NativeSubagentDefaultsSettings environmentId={EnvironmentId.make("other")} />,
+  );
+  await expandNativeRow(screen, "Example Codex");
+  await expect.element(limit).toHaveValue(null);
+  await expect.element(screen.getByText("Unsaved changes")).not.toBeInTheDocument();
+  expect(state.update).not.toHaveBeenCalled();
 });
 
 it("keeps the row expanded after saving and hides the actions once the draft is clean", async () => {

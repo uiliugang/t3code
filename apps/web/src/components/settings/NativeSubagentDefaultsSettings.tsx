@@ -31,10 +31,8 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { cn } from "../../lib/utils";
 import { SettingsSection, SETTINGS_PICKER_TRIGGER_CLASSNAME } from "./settingsLayout";
 
-// The panel's labels and controls share one column pair so every row lines up. Below the
-// container threshold the control drops under its label instead of overflowing a narrow pane.
 const PANEL_GRID_CLASSNAME =
-  "grid gap-x-4 gap-y-1.5 @min-[26rem]/native-subagent-row:grid-cols-[minmax(0,10rem)_minmax(0,1fr)] @min-[26rem]/native-subagent-row:items-center";
+  "grid gap-x-4 gap-y-3 @min-[26rem]/native-subagent-row:grid-cols-[minmax(0,10rem)_minmax(0,1fr)] @min-[26rem]/native-subagent-row:items-center";
 const PANEL_CONTROL_CLASSNAME = "@min-[26rem]/native-subagent-row:col-start-2";
 
 function normalizeNativeSubagentPolicy(
@@ -92,7 +90,7 @@ export function NativeSubagentDefaultsSettings({
         ) : (
           entries.map((entry) => (
             <NativeSubagentRow
-              key={entry.instanceId}
+              key={environmentId + ":" + entry.instanceId}
               environmentId={environmentId}
               entry={entry}
               policy={settings.nativeSubagentDefaults?.[entry.instanceId] ?? { mode: "inherit" }}
@@ -205,26 +203,26 @@ function NativeSubagentRow({
     .join(" · ");
   const showSave = permitted && (isDirty || saving);
   const showReset = permitted && (isDirty || !isDefault || saving);
-  const focusTrigger = () => {
-    if (triggerRef.current?.isConnected) triggerRef.current.focus();
-  };
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <div className="@container/native-subagent-row">
         <CollapsibleTrigger
           ref={triggerRef}
-          className="group flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2 text-left outline-none transition-colors hover:bg-muted/20 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4"
+          className="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2 text-left outline-none transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:px-4"
         >
-          <span className="flex size-5 shrink-0 items-center justify-center">
+          <span className="flex size-6 shrink-0 items-center justify-center">
             <ProviderInstanceIcon driverKind={entry.driverKind} displayName={entry.displayName} />
           </span>
           <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="min-w-0 wrap-anywhere text-sm font-medium text-foreground">
               {entry.displayName}
             </span>
-            <Badge variant="outline" size="sm">
-              {entry.snapshot.customModelsOnly ? "BYOK" : driverLabel}
-            </Badge>
+            {entry.snapshot.customModelsOnly ||
+            entry.displayName.trim().toLowerCase() !== driverLabel.toLowerCase() ? (
+              <span className="text-xs text-muted-foreground">
+                {entry.snapshot.customModelsOnly ? "BYOK" : driverLabel}
+              </span>
+            ) : null}
             {isDirty ? (
               <Badge variant="warning" size="sm">
                 {gt`Unsaved changes`}
@@ -243,7 +241,7 @@ function NativeSubagentRow({
           />
         </CollapsibleTrigger>
         <CollapsiblePanel>
-          <div className={cn(PANEL_GRID_CLASSNAME, "border-t border-border/50 px-3 py-4 sm:px-4")}>
+          <div className={cn(PANEL_GRID_CLASSNAME, "px-3 pt-1 pb-5 sm:px-4")}>
             <Label htmlFor={id + "-mode"}>{gt`Native subagent model`}</Label>
             <Select
               value={draft.mode}
@@ -306,9 +304,8 @@ function NativeSubagentRow({
                 {entry.snapshot.customModelsOnly ? (
                   <p
                     className={cn(
-                      "text-xs text-muted-foreground",
+                      "wrap-anywhere text-xs text-muted-foreground",
                       PANEL_CONTROL_CLASSNAME,
-                      "@min-[26rem]/native-subagent-row:col-start-1 @min-[26rem]/native-subagent-row:col-span-2",
                     )}
                   >
                     {gt`Inherit uses the main model. Custom overrides CLAUDE_CODE_SUBAGENT_MODEL.`}
@@ -343,6 +340,8 @@ function NativeSubagentRow({
                       type="number"
                       min={1}
                       max={32}
+                      aria-invalid={maxConcurrentInvalid}
+                      aria-describedby={maxConcurrentInvalid ? id + "-error" : undefined}
                       placeholder="1-32"
                       value={draft.maxConcurrent ?? ""}
                       disabled={saving || !permitted}
@@ -357,7 +356,7 @@ function NativeSubagentRow({
                     />
                   </div>
                   {maxConcurrentInvalid ? (
-                    <p role="alert" className="text-sm text-destructive">
+                    <p id={id + "-error"} role="alert" className="text-sm text-destructive">
                       {gt`Max concurrent threads must be a whole number between 1 and 32.`}
                     </p>
                   ) : null}
@@ -365,62 +364,56 @@ function NativeSubagentRow({
               </>
             )}
             {showSave || showReset ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/50 pt-3 @min-[26rem]/native-subagent-row:col-span-2">
-                <span className="text-xs text-warning empty:hidden">
-                  {isDirty ? gt`Unsaved changes` : null}
-                </span>
-                <div className="ms-auto flex items-center gap-2">
-                  {showReset ? (
-                    <Button
-                      size="sm"
-                      variant="ghost-muted"
-                      disabled={saving || !permitted || (isDefault && !isDirty)}
-                      onClick={async () => {
-                        // The server already stores the default; only the draft needs resetting.
-                        if (isDefault) {
-                          setDraft(policy);
-                          focusTrigger();
-                          return;
-                        }
-                        setSaving(true);
-                        const result = await update({
-                          environmentId,
-                          input: {
-                            patch: { nativeSubagentDefaults: { [entry.instanceId]: null } },
+              <div className={cn("flex items-center justify-end gap-2", PANEL_CONTROL_CLASSNAME)}>
+                {showReset ? (
+                  <Button
+                    size="sm"
+                    variant="ghost-muted"
+                    disabled={saving || !permitted || (isDefault && !isDirty)}
+                    onClick={async () => {
+                      triggerRef.current?.focus({ preventScroll: true });
+                      // The server already stores the default; only the draft needs resetting.
+                      if (isDefault) {
+                        setDraft(policy);
+                        return;
+                      }
+                      setSaving(true);
+                      const result = await update({
+                        environmentId,
+                        input: {
+                          patch: { nativeSubagentDefaults: { [entry.instanceId]: null } },
+                        },
+                      });
+                      if (result._tag === "Success") {
+                        setDraft({ mode: "inherit" });
+                      }
+                      setSaving(false);
+                    }}
+                  >
+                    {gt`Reset`}
+                  </Button>
+                ) : null}
+                {showSave ? (
+                  <Button
+                    size="sm"
+                    disabled={saving || !permitted || !valid || !isDirty || maxConcurrentInvalid}
+                    onClick={async () => {
+                      triggerRef.current?.focus({ preventScroll: true });
+                      setSaving(true);
+                      await update({
+                        environmentId,
+                        input: {
+                          patch: {
+                            nativeSubagentDefaults: { [entry.instanceId]: normalizedDraft },
                           },
-                        });
-                        if (result._tag === "Success") {
-                          setDraft({ mode: "inherit" });
-                          focusTrigger();
-                        }
-                        setSaving(false);
-                      }}
-                    >
-                      {gt`Reset`}
-                    </Button>
-                  ) : null}
-                  {showSave ? (
-                    <Button
-                      size="sm"
-                      disabled={saving || !permitted || !valid || !isDirty || maxConcurrentInvalid}
-                      onClick={async () => {
-                        setSaving(true);
-                        const result = await update({
-                          environmentId,
-                          input: {
-                            patch: {
-                              nativeSubagentDefaults: { [entry.instanceId]: normalizedDraft },
-                            },
-                          },
-                        });
-                        if (result._tag === "Success") focusTrigger();
-                        setSaving(false);
-                      }}
-                    >
-                      {saving ? gt`Saving…` : gt`Save changes`}
-                    </Button>
-                  ) : null}
-                </div>
+                        },
+                      });
+                      setSaving(false);
+                    }}
+                  >
+                    {saving ? gt`Saving…` : gt`Save changes`}
+                  </Button>
+                ) : null}
               </div>
             ) : null}
           </div>
