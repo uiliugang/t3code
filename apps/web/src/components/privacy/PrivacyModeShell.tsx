@@ -9,11 +9,20 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { EyeOffIcon, LockIcon } from "lucide-react";
 
+import type { CSSProperties } from "react";
+
 import { isElectron } from "../../env";
 import { cn } from "../../lib/utils";
 import { privacyAliasCode } from "../../privacy/privacyAliases";
 import { resolveThreadStatusPill } from "../Sidebar.logic";
 import { Button } from "../ui/button";
+
+/**
+ * Replaces `SidebarProvider`, so declare its titlebar inset here, taking the larger of the root
+ * controls inset and the macOS traffic-light inset from preload; Windows overlay sets its own.
+ */
+const PRIVACY_TITLEBAR_CONTENT_LEFT =
+  "calc(max(var(--workspace-controls-left), var(--desktop-window-controls-inset, 0px)) + var(--workspace-titlebar-control-size) + var(--workspace-titlebar-control-gap))";
 
 interface PrivacyThreadGroup {
   readonly projectKey: string;
@@ -90,6 +99,9 @@ export function PrivacyModeShell({
     <div
       className="fixed inset-0 z-[100] flex min-h-0 flex-col bg-background text-foreground md:flex-row"
       data-privacy-mode="on"
+      style={
+        { "--workspace-titlebar-content-left": PRIVACY_TITLEBAR_CONTENT_LEFT } as CSSProperties
+      }
     >
       <aside className="flex max-h-[45dvh] min-h-0 w-full shrink-0 flex-col border-b border-border/70 bg-sidebar text-sidebar-foreground md:max-h-none md:w-72 md:border-r md:border-b-0">
         <div
