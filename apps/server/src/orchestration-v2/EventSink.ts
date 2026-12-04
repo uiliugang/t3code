@@ -14,6 +14,7 @@ import {
   type ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
+import { addCurrentSpanEvent, routineSpan } from "@t3tools/shared/observability";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as Context from "effect/Context";
@@ -1166,6 +1167,7 @@ const layerBase: Layer.Layer<
 
     const withProviderBatch: EventSinkV2Shape["withProviderBatch"] = Effect.fn(
       "orchestrationV2.EventSink.providerBatch",
+      { attributes: routineSpan },
     )(function* <A, E, R>(effect: Effect.Effect<A, E, R>) {
       if ((yield* CurrentProviderBatch) !== undefined) return yield* effect;
       const batch: ProviderBatchPublication = {
@@ -1175,6 +1177,7 @@ const layerBase: Layer.Layer<
         projectedSequence: undefined,
       };
       let started = false;
+      let lockTimeouts = 0;
       const result = yield* commitThenPublishNow(
         Effect.sync(() => {
           started = true;
@@ -1197,6 +1200,13 @@ const layerBase: Layer.Layer<
         ),
         () => Effect.forEach(batch.publish, (publish) => publish, { discard: true }),
       ).pipe(
+        // A retry hides the lock wait from the span's outcome, so keep the attempt as an event.
+        Effect.tapError((cause) => {
+          if (!(SqlError.isSqlError(cause) && cause.reason._tag === "LockTimeoutError"))
+            return Effect.void;
+          lockTimeouts++;
+          return addCurrentSpanEvent("provider_batch.lock_wait", { attempt: lockTimeouts });
+        }),
         // Normalization mutates run-local state, so only retry before its transaction body starts.
         Effect.retry({
           while: (cause) =>
@@ -1212,6 +1222,7 @@ const layerBase: Layer.Layer<
       yield* Effect.annotateCurrentSpan({
         "orchestration_v2.event_count": batch.eventCount,
         "orchestration_v2.batch_writes": batch.publish.length,
+        "orchestration_v2.lock_timeouts": lockTimeouts,
       });
       return result;
     });

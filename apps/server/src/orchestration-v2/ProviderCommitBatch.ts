@@ -1,3 +1,4 @@
+import { addCurrentSpanEvent, routineSpan } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
@@ -354,17 +355,29 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
         ).pipe(Effect.exit);
         const committed = taken === 0 ? units : units.slice(0, taken);
         const jobs = committed.flatMap((unit) => [unit.job, ...unit.superseded]);
+        const deferred = units.length - committed.length;
+        const waitMs =
+          (yield* Clock.currentTimeMillis) - Math.min(...jobs.map((job) => job.queuedAt));
         yield* Effect.annotateCurrentSpan({
           "orchestration_v2.work_item_count": committed.length,
           "orchestration_v2.coalesced_work_item_count": jobs.length - committed.length,
-          "orchestration_v2.deferred_work_item_count": units.length - committed.length,
+          "orchestration_v2.deferred_work_item_count": deferred,
           "orchestration_v2.consumer_count": new Set(jobs.map((job) => job.stream)).size,
           "orchestration_v2.raw_json_bytes": jobs.reduce((bytes, job) => bytes + job.bytes, 0),
           "orchestration_v2.batch_flush_reason": reason,
           "orchestration_v2.backlog_batching": true,
-          "orchestration_v2.batch_wait_ms":
-            (yield* Clock.currentTimeMillis) - Math.min(...jobs.map((job) => job.queuedAt)),
+          "orchestration_v2.batch_wait_ms": waitMs,
         });
+        const failedJobs = Array.from(outcomes.values()).filter(Exit.isFailure).length;
+        // A failed job is settled into its caller, so the flush itself can still succeed; keep a
+        // record of it. Backlog and long waits outlive a fast commit and need the same treatment.
+        if (failedJobs > 0 || deferred > 0 || reason === "limit" || waitMs >= STARVATION_MILLIS)
+          yield* addCurrentSpanEvent("provider_batch.diagnostic", {
+            failed_jobs: failedJobs,
+            deferred_jobs: deferred,
+            flush_reason: reason,
+            wait_ms: waitMs,
+          });
         for (const { job, superseded } of committed) {
           const outcome = outcomes.get(job) ?? Exit.void;
           const final = Exit.isSuccess(exit) ? outcome : exit;
@@ -379,7 +392,9 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
         }
         return committed.length;
       }),
-    ).pipe(Effect.withSpan("orchestrationV2.ProviderCommitBatch.flush"));
+    ).pipe(
+      Effect.withSpan("orchestrationV2.ProviderCommitBatch.flush", { attributes: routineSpan }),
+    );
   if (enabled) {
     yield* Effect.forever(
       Effect.gen(function* () {

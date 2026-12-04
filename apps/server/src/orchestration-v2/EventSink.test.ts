@@ -10,8 +10,10 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
+import * as Tracer from "effect/Tracer";
 
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
@@ -113,3 +115,26 @@ it.effect("rejects a planned fork whose source was deleted before it committed",
     assert.instanceOf(missing, ProjectionStore.ProjectionStoreThreadNotFoundError);
   }).pipe(Effect.provide(layer)),
 );
+
+it.effect("marks provider batch spans as routine and keeps their failures", () => {
+  const spans: Array<Tracer.Span> = [];
+  const tracer = Tracer.make({
+    span(options) {
+      const span = new Tracer.NativeSpan(options);
+      spans.push(span);
+      return span;
+    },
+  });
+  return Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const exit = yield* sink.withProviderBatch(Effect.fail("write failed")).pipe(Effect.exit);
+    assert.isTrue(Exit.isFailure(exit));
+    const span = spans.find(
+      (candidate) => candidate.name === "orchestrationV2.EventSink.providerBatch",
+    );
+    assert.isDefined(span);
+    assert.isTrue(span!.attributes.get("t3.trace.routine") === true);
+    assert.equal(span!.status._tag, "Ended");
+    if (span!.status._tag === "Ended") assert.isTrue(Exit.isFailure(span!.status.exit));
+  }).pipe(Effect.provideService(Tracer.Tracer, tracer), Effect.provide(layer));
+});

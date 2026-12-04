@@ -1,6 +1,7 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off - flushSync must write before the process exits.
 import * as NodeFS from "node:fs";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as Exit from "effect/Exit";
@@ -597,6 +598,19 @@ export const withoutRoutineSpans = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     const { [ROUTINE_ATTRIBUTE]: _, ...rest } = annotations;
     return rest;
   });
+
+/**
+ * Records a diagnostic event on the span carrying this effect, which routine sampling keeps.
+ * Does nothing outside a span; no log record is written.
+ */
+export const addCurrentSpanEvent = Effect.fnUntraced(
+  function* (name: string, attributes: Record<string, unknown>) {
+    const span = yield* Effect.currentSpan;
+    const timestamp = yield* Clock.currentTimeNanos;
+    yield* Effect.sync(() => span.event(name, timestamp, compactTraceAttributes(attributes)));
+  },
+  Effect.catchTags({ NoSuchElementError: () => Effect.void }),
+);
 
 const SLOW_ROUTINE_SPAN_NANOS = 10_000_000n;
 

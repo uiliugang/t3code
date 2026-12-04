@@ -332,6 +332,47 @@ function worktreeSettlementChain(
   return chain;
 }
 
+/**
+ * Whether a shared workspace group could still pass every cheap pre-inspection check.
+ * Only definite keeps return false; anything that needs checkout contents stays a candidate.
+ */
+export function workspaceCleanupCandidate(input: {
+  readonly memberIds: ReadonlyArray<ThreadId>;
+  readonly threadsById: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
+  readonly now: number;
+  readonly settings: ServerSettings;
+}): boolean {
+  const { memberIds, threadsById, now, settings } = input;
+  const members = memberIds.map((id) => threadsById.get(id));
+  // A deleted or otherwise unknown member makes the group unsafe to judge without full inspection.
+  if (members.some((member) => member === undefined)) return false;
+  for (const member of members) {
+    if (member === undefined) return false;
+    const rules = resolveWorktreeCleanup(settings, member.projectId);
+    if (!worktreeCleanupEnabled(rules)) return false;
+    if (!threadIdle(member, now, settings)) return false;
+    if (member.workspace?.resources.some((resource) => resource.ownership !== "managed"))
+      return false;
+    const activity = storageCleanupActivityAt(member);
+    const settlement = worktreeSettlementChain(member, threadsById, now, settings).at(-1);
+    const settledAt =
+      settlement?.settledAt == null ? null : DateTime.toEpochMillis(settlement.settledAt);
+    if (
+      settledAt !== null &&
+      now - Math.max(DateTime.toEpochMillis(member.updatedAt), activity) < SETTLE_SCRIPT_GRACE_MS
+    )
+      return false;
+    const old =
+      rules.worktreeAfterDays !== null && activity < now - rules.worktreeAfterDays * DAY_MS;
+    const settled =
+      settledAt !== null &&
+      rules.worktreeSettledAfterDays !== null &&
+      now - Math.max(settledAt, activity) >= rules.worktreeSettledAfterDays * DAY_MS;
+    if (!old && !settled && !rules.worktreeUnchanged && !rules.worktreeOnMerge) return false;
+  }
+  return true;
+}
+
 /** Squash/rebase merges require the merged PR to name this exact head commit. */
 export function storageCleanupPullRequestMerged(
   pullRequest: Pick<
@@ -1677,20 +1718,35 @@ const make = Effect.gen(function* () {
       ),
       ...deletedThreads.filter((_thread, index) => !groups.has(deletedKeys[index]!)),
     ];
+    const candidateThreadIds = new Set(candidates.map((thread) => thread.id));
+    // The whole group must stay in the candidate set: a shared or cross-project member can keep it.
+    const selectWorkspaceGroup = (group: {
+      readonly threads: ReadonlyArray<{ readonly id: ThreadId }>;
+    }) =>
+      group.threads.some((member) => candidateThreadIds.has(member.id)) &&
+      workspaceCleanupCandidate({
+        memberIds: group.threads.map((member) => member.id),
+        threadsById,
+        now,
+        settings: serverSettings,
+      });
     for (const thread of candidates) {
       if (thread.workspace !== undefined) {
         const settings = resolveWorktreeCleanup(serverSettings, thread.projectId);
         if (!("workspaceRoot" in thread)) {
           if (!worktreeCleanupEnabled({ ...settings, worktreeOnDelete: false })) continue;
-          workspaceInventory ??= yield* managedWorktrees.list({
-            projectIds: [
-              ...new Set(
-                snapshot.threads
-                  .filter((member) => member.workspace)
-                  .map((member) => member.projectId),
-              ),
-            ],
-          });
+          workspaceInventory ??= yield* managedWorktrees.list(
+            {
+              projectIds: [
+                ...new Set(
+                  snapshot.threads
+                    .filter((member) => member.workspace)
+                    .map((member) => member.projectId),
+                ),
+              ],
+            },
+            { select: selectWorkspaceGroup },
+          );
           const workspaceGroup = workspaceInventory.find((group) =>
             group.threads.some((member) => member.id === thread.id),
           );

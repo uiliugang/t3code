@@ -11,6 +11,7 @@ import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 
 const driver = ProviderDriverKind.make("codex");
@@ -310,6 +311,61 @@ it.effect.each(["job", "commit"] as const)(
       );
     }),
 );
+
+it.effect("marks routine flush spans and keeps caught job failures as events", () => {
+  const spans: Array<Tracer.NativeSpan> = [];
+  const tracer = Tracer.make({
+    span(options) {
+      const span = new Tracer.NativeSpan(options);
+      spans.push(span);
+      return span;
+    },
+  });
+  const flushSpans = () =>
+    spans.filter((span) => span.name === "orchestrationV2.ProviderCommitBatch.flush");
+  return Effect.gen(function* () {
+    yield* Effect.gen(function* () {
+      const coordinator = yield* ProviderCommitBatch.make((work) => work, true);
+      yield* coordinator.consume(
+        Stream.fromIterable([event(0)]),
+        () => Effect.void,
+        Effect.succeed(true),
+      );
+    });
+    const [fast] = flushSpans();
+    assert.isDefined(fast);
+    assert.isTrue(fast!.attributes.get("t3.trace.routine") === true);
+    assert.lengthOf(fast!.events, 0);
+
+    spans.length = 0;
+    yield* Effect.gen(function* () {
+      const coordinator = yield* ProviderCommitBatch.make((work) => work, true);
+      const inputs = yield* Effect.forEach([0, 1], () =>
+        Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event, Cause.Done>(),
+      );
+      const consumers = yield* Effect.forEach(inputs, (input, index) =>
+        coordinator
+          .consume(
+            Stream.fromQueue(input),
+            () => (index === 1 ? Effect.fail("invalid update") : Effect.void),
+            Effect.succeed(true),
+          )
+          .pipe(Effect.exit, Effect.forkScoped({ startImmediately: true })),
+      );
+      for (const input of inputs) yield* Queue.offer(input, event(0));
+      yield* TestClock.adjust(0);
+      for (const input of inputs) yield* Queue.end(input);
+      yield* Effect.forEach(consumers, (consumer) => Fiber.join(consumer));
+    });
+    const diagnostics = flushSpans().flatMap((span) =>
+      span.events
+        .filter(([name]) => name === "provider_batch.diagnostic")
+        .map(([, , attributes]) => attributes),
+    );
+    assert.isNotEmpty(diagnostics);
+    assert.isAtLeast(Number(diagnostics[0]!.failed_jobs), 1);
+  }).pipe(Effect.provideService(Tracer.Tracer, tracer));
+});
 
 it.effect("keeps a transaction failure when rolling back one failed snapshot", () =>
   Effect.gen(function* () {

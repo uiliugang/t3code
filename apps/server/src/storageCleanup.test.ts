@@ -76,6 +76,7 @@ import {
   storageCleanupActivityAt,
   storageCleanupPullRequestMerged,
   storageCleanupThreadIdle,
+  workspaceCleanupCandidate,
 } from "./storageCleanup.ts";
 
 const NOW_MS = Date.parse("2026-06-10T12:00:00.000Z");
@@ -286,6 +287,92 @@ describe("V2 storage cleanup eligibility", () => {
   }
 });
 
+describe("workspace group screening", () => {
+  const workspace = () => workspaceFixture();
+  const member = (overrides: Partial<OrchestrationV2ThreadShell> = {}) => ({
+    ...shell({ branch: "feature", worktreePath: "/worktrees/feature" }),
+    workspace: workspace(),
+    ...overrides,
+  });
+  const screen = (
+    members: ReadonlyArray<OrchestrationV2ThreadShell>,
+    settings = DEFAULT_SERVER_SETTINGS,
+  ) =>
+    workspaceCleanupCandidate({
+      memberIds: members.map((thread) => thread.id),
+      threadsById: new Map(members.map((thread) => [thread.id, thread])),
+      now: NOW_MS,
+      settings,
+    });
+
+  it("selects an idle group whose members fit a due rule", () => {
+    expect(screen([member()])).toBe(true);
+  });
+
+  it("keeps a group while a shared member is active", () => {
+    expect(screen([member(), member({ id: ThreadId.make("shared"), status: "running" })])).toBe(
+      false,
+    );
+  });
+
+  it("keeps a group whose member is deleted or missing", () => {
+    const owner = member();
+    expect(
+      workspaceCleanupCandidate({
+        memberIds: [owner.id, ThreadId.make("deleted")],
+        threadsById: new Map([[owner.id, owner]]),
+        now: NOW_MS,
+        settings: DEFAULT_SERVER_SETTINGS,
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps a cross-project group when either project has cleanup turned off", () => {
+    const members = [
+      member(),
+      member({ id: ThreadId.make("other"), projectId: ProjectId.make("project-2") }),
+    ];
+    expect(screen(members)).toBe(true);
+    expect(
+      screen(members, {
+        ...DEFAULT_SERVER_SETTINGS,
+        projectSettingsOverrides: {
+          [ProjectId.make("project-2")]: { worktreeCleanup: { mode: "off" } },
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps a group with a borrowed checkout", () => {
+    const borrowed = workspace();
+    const owner = member({
+      workspace: {
+        ...borrowed,
+        resources: borrowed.resources.map((resource) => ({
+          ...resource,
+          ownership: "borrowed" as const,
+        })),
+      },
+    });
+    expect(screen([owner])).toBe(false);
+  });
+
+  it("keeps a group with no due rule", () => {
+    expect(
+      screen([member()], {
+        ...DEFAULT_SERVER_SETTINGS,
+        storageCleanup: {
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeAfterDays: null,
+          worktreeSettledAfterDays: null,
+          worktreeOnMerge: false,
+          worktreeUnchanged: false,
+        },
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("merged pull request cleanup", () => {
   const HEAD_SHA = "a".repeat(40);
   const integrated = {
@@ -431,7 +518,7 @@ const cleanupFixture = (
         ManagedWorktrees.ManagedWorktrees.of({
           listResiduals: Effect.succeed({ directories: [], results: [] }),
           removeResiduals: () => Effect.succeed([]),
-          list: () =>
+          list: (_input, options) =>
             Effect.forEach(
               threads.filter((thread) => thread.workspace),
               (thread) =>
@@ -448,24 +535,36 @@ const cleanupFixture = (
                       };
                     }),
                   );
+                  const members = threads.filter((member) =>
+                    resources.some((resource) => resource.path === member.worktreePath),
+                  );
                   return {
-                    id: thread.workspace!.id,
-                    fingerprint: "inspected",
-                    projectId: thread.projectId,
-                    projectTitle: "Project",
-                    title: thread.title,
-                    threads: threads
-                      .filter((member) =>
-                        resources.some((resource) => resource.path === member.worktreePath),
-                      )
-                      .map(({ id, title }) => ({ id, title })),
-                    resources,
-                    status: "ready" as const,
-                    recoveryPending: false,
-                    reason: null,
+                    members,
+                    report: {
+                      id: thread.workspace!.id,
+                      fingerprint: "inspected",
+                      projectId: thread.projectId,
+                      projectTitle: "Project",
+                      title: thread.title,
+                      threads: members.map(({ id, title }) => ({ id, title })),
+                      resources,
+                      status: "ready" as const,
+                      recoveryPending: false,
+                      reason: null,
+                    },
                   };
                 }),
-            ).pipe(Effect.orDie),
+            ).pipe(
+              Effect.map((groups) =>
+                groups
+                  .filter(
+                    ({ members, report }) =>
+                      options?.select?.({ id: report.id, threads: members }) ?? true,
+                  )
+                  .map(({ report }) => report),
+              ),
+              Effect.orDie,
+            ),
           remove: (_input, options) =>
             Effect.gen(function* () {
               yield* beforeWorkspaceRemoval;

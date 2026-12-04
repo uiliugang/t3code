@@ -84,6 +84,18 @@ const Snapshot = Schema.Struct({
 });
 type Snapshot = typeof Snapshot.Type;
 type CleanupThread = OrchestrationV2AppThreadJson;
+
+/** The cheap membership view automatic cleanup screens before a full inspection. */
+export interface ManagedWorktreeCandidate {
+  readonly id: string;
+  readonly threads: ReadonlyArray<{ readonly id: ThreadId }>;
+}
+
+export interface ManagedWorktreesListOptions {
+  /** Automatic cleanup passes this to skip Git for groups it can already tell it will keep. */
+  readonly select?: (group: ManagedWorktreeCandidate) => boolean;
+}
+
 const snapshotJson = Schema.fromJsonString(Snapshot);
 const decodeThread = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJson),
@@ -118,6 +130,7 @@ export class ManagedWorktrees extends Context.Service<
   {
     readonly list: (
       input: ManagedWorktreesListInput,
+      options?: ManagedWorktreesListOptions,
     ) => Effect.Effect<ReadonlyArray<ManagedWorktreeGroup>, ManagedWorktreeError>;
     readonly remove: (
       input: ManagedWorktreesRemoveInput,
@@ -759,19 +772,30 @@ const make = Effect.gen(function* () {
     };
     return { report, identities, saved, excluded };
   });
-  const list = Effect.fn("ManagedWorktrees.list")(function* (input: ManagedWorktreesListInput) {
+  const list = Effect.fn("ManagedWorktrees.list")(function* (
+    input: ManagedWorktreesListInput,
+    options?: ManagedWorktreesListOptions,
+  ) {
     const { groups, threads } = yield* inventoryWithThreads();
     const filteredGroups = groups.filter(
       (group) =>
         input.projectIds === undefined ||
         group.threads.some((thread) => input.projectIds!.includes(thread.projectId)),
     );
+    const selectedGroups =
+      options?.select === undefined
+        ? filteredGroups
+        : filteredGroups.filter((group) =>
+            options.select!({ id: group.id, threads: group.threads }),
+          );
+    // No candidate needs a repository scan, a worktree registration listing, or a Git read.
+    if (selectedGroups.length === 0) return [];
     const context = yield* inspectionContext({
       threads,
-      targetGroupIds: new Set(filteredGroups.map((group) => group.id)),
+      targetGroupIds: new Set(selectedGroups.map((group) => group.id)),
     });
     return yield* Effect.forEach(
-      filteredGroups,
+      selectedGroups,
       (group) =>
         inspect(group, context).pipe(
           Effect.map((result) => (result.excluded ? null : result.report)),

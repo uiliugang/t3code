@@ -10,6 +10,7 @@ import {
   ThreadId,
   type ThreadWorkspaceRevision,
   type TerminalSummary,
+  WorkspaceRevisionId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -1035,6 +1036,111 @@ it.live("deduplicates shared checkouts, protects nested project roots and filter
       );
       assert.isTrue(yield* fs.exists(nestedCheckout));
     }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("screens workspace groups before inspecting them", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { fs, path, git, resolver, resources, thread, persist, workspace } = context;
+    const extraCheckouts: string[] = [];
+    for (let index = 0; index < 3; index++) {
+      const extraResources: Array<ThreadWorkspaceRevision["resources"][number]> = [];
+      const extraBindings: Array<ThreadWorkspaceRevision["bindings"][number]> = [];
+      for (const resource of workspace.resources) {
+        const source = workspace.bindings.find(
+          (binding) => binding.resourceId === resource.id,
+        )!.sourcePathAtBind;
+        const branch = `feature/extra-${index}/${resource.name}`;
+        const checkout = path.join(context.temp, "worktrees", `extra-${index}`, resource.name);
+        yield* fs.makeDirectory(path.dirname(checkout), { recursive: true });
+        yield* git.execute({
+          operation: "test",
+          cwd: source,
+          args: ["worktree", "add", "-b", branch, checkout],
+        });
+        extraResources.push({
+          ...resource,
+          checkoutRoot: checkout,
+          identity: yield* resolver.inspect(checkout),
+        });
+        extraBindings.push({
+          ...workspace.bindings.find((binding) => binding.resourceId === resource.id)!,
+          executionPath: checkout,
+          launchBranch: branch,
+        });
+        extraCheckouts.push(checkout);
+      }
+      yield* persist({
+        ...thread,
+        id: ThreadId.make(`extra:${index}`),
+        title: `Extra ${index}`,
+        branch: extraBindings[0]!.launchBranch!,
+        worktreePath: extraResources[0]!.checkoutRoot,
+        workspace: workspaceFixture({
+          id: WorkspaceRevisionId.make(`workspace:extra:${index}`),
+          resources: extraResources,
+          bindings: extraBindings,
+        }),
+      });
+    }
+
+    const calls: Array<{ operation: string; cwd: string }> = [];
+    const countingLayer = context.layer.pipe(
+      Layer.provide(
+        Layer.succeed(GitVcsDriver.GitVcsDriver, {
+          ...git,
+          execute: (input: Parameters<typeof git.execute>[0]) =>
+            Effect.sync(() => {
+              calls.push({ operation: input.operation, cwd: input.cwd });
+            }).pipe(Effect.andThen(git.execute(input))),
+        }),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const eligibleCheckouts = resources.map((resource) => resource.checkoutRoot);
+      const excluded = new Set(extraCheckouts);
+      const inspected = (list: typeof calls) =>
+        new Set(
+          list
+            .filter((call) => call.operation === "ManagedWorktrees.inspect")
+            .map((call) => call.cwd),
+        );
+
+      calls.length = 0;
+      assert.lengthOf(yield* service.list({}, { select: () => false }), 0);
+      assert.deepEqual(calls, []);
+
+      calls.length = 0;
+      const selected = yield* service.list(
+        {},
+        { select: (group) => group.threads.some((member) => member.id === thread.id) },
+      );
+      assert.lengthOf(selected, 1);
+      assert.equal(selected[0]!.status, "ready", selected[0]!.reason ?? undefined);
+      assert.deepEqual([...inspected(calls)].sort(), eligibleCheckouts.toSorted());
+      assert.isFalse(calls.some((call) => excluded.has(call.cwd)));
+
+      calls.length = 0;
+      assert.lengthOf(yield* service.list({}), 4);
+      assert.deepEqual(
+        [...inspected(calls)].sort(),
+        [...eligibleCheckouts, ...extraCheckouts].toSorted(),
+      );
+
+      const [removed] = yield* service.remove(
+        { targets: [selected[0]!], deleteIgnoredFiles: true },
+        {
+          beforeRemove: Effect.void,
+          releaseIdleSessions: true,
+          keepWhen: "uncommitted-changes",
+        },
+      );
+      assert.equal(removed!.outcome, "removed", removed!.detail);
+      for (const checkout of extraCheckouts) assert.isTrue(yield* fs.exists(checkout));
+      for (const checkout of eligibleCheckouts) assert.isFalse(yield* fs.exists(checkout));
+    }).pipe(Effect.provide(countingLayer));
   }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
 
