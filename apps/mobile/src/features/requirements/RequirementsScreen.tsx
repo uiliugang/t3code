@@ -610,14 +610,12 @@ function UnifiedRequirementBoard({
       environment={{
         title: t("Environment"),
         label: environmentLabelText,
-        displayLabel: filterEnvironmentId === null ? t("Environment") : environmentLabelText,
         active: filterEnvironmentId !== null,
         actions: environmentActions,
       }}
       project={{
         title: t("Project"),
         label: projectLabel,
-        displayLabel: projectFilter === null ? t("Project") : projectLabel,
         active: projectFilter !== null,
         actions: projectActions,
       }}
