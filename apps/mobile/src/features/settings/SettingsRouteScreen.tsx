@@ -82,7 +82,7 @@ export function SettingsListScreen(props: {
   const gt = useGT();
   const workspace = useWorkspaceTabControls();
   const settingsQuery = useWorkspaceTabsSelector((state) => state.tabs.settings.query);
-  const scope = useSettingsListScope();
+  const { searchTrailing, ...scope } = useSettingsListScope();
   return (
     <SettingsSidebarContext value={props.sidebar ? { selected: props.selected } : null}>
       <View className="flex-1 bg-screen">
@@ -97,6 +97,7 @@ export function SettingsListScreen(props: {
                   onChangeText: (query) =>
                     workspace.dispatch({ type: "query", tab: "settings", query }),
                   placeholder: gt`Search settings`,
+                  trailing: searchTrailing,
                 }
               : undefined
           }

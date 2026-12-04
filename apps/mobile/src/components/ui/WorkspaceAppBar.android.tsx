@@ -45,6 +45,7 @@ export interface WorkspaceAppBarProps {
     readonly accessibilityLabel: string;
     readonly active: boolean;
     readonly field: ReactNode;
+    readonly trailing?: ReactNode;
     readonly onOpen: () => void;
     readonly onClose: () => void;
   };
@@ -193,6 +194,7 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
             onPress={search.onClose}
           />
           {search.field}
+          {search.trailing}
           {filterMenu}
         </View>
       ) : (

@@ -136,6 +136,7 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
                 accessibilityLabel: searchLabel,
                 active: searching,
                 field: searchField,
+                trailing: search.trailing,
                 onOpen: openSearch,
                 onClose: closeSearch,
               }
@@ -280,6 +281,7 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
               />
             )}
             {searchField}
+            {search.trailing}
             {inline
               ? props.menus?.map((menu) => <AndroidHeaderMenuButton key={menu.title} menu={menu} />)
               : null}

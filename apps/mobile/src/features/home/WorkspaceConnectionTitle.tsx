@@ -143,7 +143,7 @@ export function WorkspaceConnectionTitle(props: {
           style={[
             { flexShrink: 1, marginLeft: props.statusOffset ?? 0 },
             props.keepBrand && {
-              minWidth: 48,
+              minWidth: Platform.OS === "android" && props.onPress === undefined ? 24 : 48,
               minHeight: Platform.OS === "android" ? 48 : 44,
               justifyContent: "center",
             },

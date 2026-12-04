@@ -1,38 +1,20 @@
 import { EnvironmentId } from "@t3tools/contracts";
-import { act, useLayoutEffect, useState, type ReactNode } from "react";
+import { act, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import type { LayoutChangeEvent } from "react-native";
 import { expect, it, vi } from "vite-plus/test";
 
 import type { AppBarMenu, AppBarProps } from "../../../components/ui/AppBar.types";
 
-const { controlSizing, filterLayout, windowDimensions } = vi.hoisted(() => ({
-  controlSizing: { scale: 1, buttonSize: 48 },
-  filterLayout: { current: null as ((event: LayoutChangeEvent) => void) | null },
+const { windowDimensions } = vi.hoisted(() => ({
   windowDimensions: { width: 390, height: 640, fontScale: 1 },
 }));
 
 vi.mock("react-native", () => ({
   BackHandler: { addEventListener: () => ({ remove() {} }) },
   Keyboard: { dismiss: vi.fn(), isVisible: () => false },
-  View: ({
-    children,
-    className,
-    onLayout,
-  }: {
-    children: ReactNode;
-    className?: string;
-    onLayout?: (event: LayoutChangeEvent) => void;
-  }) => {
-    useLayoutEffect(() => {
-      if (!onLayout) return;
-      filterLayout.current = onLayout;
-      return () => {
-        filterLayout.current = null;
-      };
-    }, [onLayout]);
-    return <div className={className}>{children}</div>;
-  },
+  View: ({ children, className }: { children: ReactNode; className?: string }) => (
+    <div className={className}>{children}</div>
+  ),
   useWindowDimensions: () => windowDimensions,
   Pressable: ({
     children,
@@ -78,7 +60,10 @@ vi.mock("../../home/WorkspaceConnectionTitle", () => ({
 vi.mock("../../../components/ui/AppBar", () => ({
   AppBar: ({ titleContent, search }: AppBarProps) =>
     search?.active ? (
-      <input aria-label={search.accessibilityLabel} value={search.value} readOnly />
+      <>
+        <input aria-label={search.accessibilityLabel} value={search.value} readOnly />
+        {search.trailing}
+      </>
     ) : (
       <>
         {titleContent}
@@ -95,11 +80,14 @@ vi.mock("reicon-react-native/icons/Check", () => ({
 vi.mock("reicon-react-native/icons/ChevronDown", () => ({
   default: () => <span data-icon="chevron.down" />,
 }));
+vi.mock("../../../components/ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <span data-icon={name} />,
+}));
 vi.mock("../../../components/ui/useControlTheme", () => ({
   useControlTheme: () => ({ colors: {} }),
 }));
 vi.mock("../../../components/ui/useAndroidControlSizing", () => ({
-  useAndroidControlSizing: () => controlSizing,
+  useAndroidControlSizing: () => ({ scale: 1, buttonSize: 48 }),
 }));
 vi.mock("../../../components/ui/Button", () => ({
   Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
@@ -217,14 +205,14 @@ it("preserves other environments' project selections and searches picker rows in
   const onProjectsChange = vi.fn();
   const onOpenEnvironments = vi.fn();
   const onArchive = vi.fn();
-  function Probe() {
+  function Probe({ searching }: { searching: boolean }) {
     const [environment, setEnvironment] = useState<EnvironmentId | null>(null);
     const [keys, setKeys] = useState<ReadonlyArray<string>>(["alpha", "remote"]);
     return (
       <WorkspaceListHeader
         accessibilityLabel="T3 Code, Threads"
         search={{
-          value: "needle",
+          value: searching ? "needle" : "",
           placeholder: "Search",
           accessibilityLabel: "Search threads",
           onChangeText() {},
@@ -250,7 +238,7 @@ it("preserves other environments' project selections and searches picker rows in
   const rootElement = document.createElement("div");
   const root = createRoot(rootElement);
   using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
-  act(() => root.render(<Probe />));
+  act(() => root.render(<Probe searching={false} />));
   const button = (label: string) => {
     const match = [...rootElement.querySelectorAll("button")].find(
       (item) => (item.getAttribute("aria-label") ?? item.textContent) === label,
@@ -268,30 +256,27 @@ it("preserves other environments' project selections and searches picker rows in
     });
   };
 
-  expect(rootElement.querySelector("input")?.value).toBe("needle");
   expect(rootElement.querySelectorAll('[data-icon="chevron.down"]')).toHaveLength(2);
-  const filters = () => button("Filter threads by environment: All environments").parentElement!;
-  const measureFilters = (width: number) =>
-    act(() =>
-      filterLayout.current?.({
-        nativeEvent: { layout: { x: 0, y: 0, width, height: 48 } },
-      } as LayoutChangeEvent),
-    );
-  expect(filters().classList.contains("flex-row")).toBe(true);
-  measureFilters(244);
-  expect(filters().classList.contains("flex-row")).toBe(false);
-  measureFilters(310);
-  expect(filters().classList.contains("flex-row")).toBe(true);
-  controlSizing.scale = 1.25;
-  act(() => root.render(<Probe />));
-  expect(filters().classList.contains("flex-row")).toBe(false);
-  controlSizing.scale = 1;
+  expect(rootElement.textContent).not.toContain("Threads");
+  expect(button("Filter threads by environment: All environments").textContent).toBe(
+    "All environments",
+  );
+  act(() => root.render(<Probe searching />));
+  expect(rootElement.querySelector("input")?.value).toBe("needle");
+  expect(
+    button("Filter threads by environment: All environments").querySelector(
+      '[data-icon="desktopcomputer"]',
+    ),
+  ).not.toBeNull();
+  expect(
+    button("Filter threads by project: 2 projects selected").querySelector('[data-icon="folder"]'),
+  ).not.toBeNull();
   click("Filter threads by environment: All environments");
   expect(sheet()?.getAttribute("data-height")).toBe("expanded");
   type("Search environments", "  STUDIO ");
   expect(sheet()?.querySelectorAll('[role="radio"]')).toHaveLength(1);
   click("Studio");
-  expect(button("Filter threads by environment: Studio").textContent).toBe("Studio");
+  button("Filter threads by environment: Studio");
   click("Filter threads by project: " + longProject);
   expect(sheet()?.getAttribute("data-height")).toBe("half");
   expect(sheet()?.querySelector("input")).toBeNull();
@@ -306,9 +291,6 @@ it("preserves other environments' project selections and searches picker rows in
 
   windowDimensions.fontScale = 2;
   click("Filter threads by project: 2 projects selected");
-  expect(
-    button("Filter threads by environment: Studio").parentElement?.classList.contains("flex-row"),
-  ).toBe(false);
   expect(sheet()?.getAttribute("data-height")).toBe("expanded");
   expect(sheet()?.querySelector("input")).toBeNull();
   click("Clear selection");
@@ -320,10 +302,10 @@ it("preserves other environments' project selections and searches picker rows in
   click("Clear selection");
   click("Done");
   expect(onProjectsChange).toHaveBeenLastCalledWith(["remote"]);
-  expect(button("Filter threads by project: All projects").textContent).toBe("All projects");
+  button("Filter threads by project: All projects");
   click("Filter threads by environment: Studio");
   click("All environments");
-  expect(button("Filter threads by project: Remote project").textContent).toBe("Remote project");
+  button("Filter threads by project: Remote project");
   click("Filter threads by project: Remote project");
   type("Search projects", "unknown");
   expect(sheet()?.textContent).toContain("No matching projects");

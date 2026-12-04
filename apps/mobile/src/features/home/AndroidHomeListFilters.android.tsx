@@ -24,6 +24,7 @@ import type { HomeListSelection } from "./home-list-filter-menu";
 
 export function AndroidHomeListFilters(
   props: HomeListSelection & {
+    readonly compact?: boolean;
     readonly moreActions: ReadonlyArray<AppBarMenuItem>;
   },
 ) {
@@ -61,6 +62,7 @@ export function AndroidHomeListFilters(
           accessibilityLabel={gt`Filter threads by environment: ${{ environment: environmentLabel }}`}
           active={environment !== undefined}
           expanded={picker === "environments"}
+          icon={props.compact ? "desktopcomputer" : undefined}
           onPress={() => openPicker("environments")}
         />
         <AndroidFilterButton
@@ -68,6 +70,7 @@ export function AndroidHomeListFilters(
           accessibilityLabel={gt`Filter threads by project: ${{ projects: projectLabel }}`}
           active={projectCount > 0}
           expanded={picker === "projects"}
+          icon={props.compact ? "folder" : undefined}
           onPress={() => openPicker("projects")}
         />
       </AndroidFilterBar>

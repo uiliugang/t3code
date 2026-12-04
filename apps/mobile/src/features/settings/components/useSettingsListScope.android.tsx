@@ -5,6 +5,7 @@ import {
   AndroidFilterBar,
   AndroidFilterButton,
 } from "../../../components/ui/AndroidFilterBar.android";
+import type { AppSymbolName } from "../../../components/ui/AppSymbol";
 import type { AppBarMenuItem } from "../../../components/ui/AppBar.types";
 import {
   findAppBarMenuItem,
@@ -39,28 +40,30 @@ export function useSettingsListScope() {
       ? gt`All projects`
       : (projectGroups.find((group) => group.key === selectedProjectKey)?.label ??
         gt`Unavailable project`);
-  return {
-    headerAccessory: (
-      <AndroidFilterBar>
-        <ScopeMenuButton
-          group={environments}
-          label={environmentLabel}
-          active={selectedIds !== null}
-        />
-        <ScopeMenuButton
-          group={projects}
-          label={projectLabel}
-          active={selectedProjectKey !== null}
-        />
-      </AndroidFilterBar>
-    ),
-  };
+  const controls = (compact: boolean) => (
+    <AndroidFilterBar>
+      <ScopeMenuButton
+        group={environments}
+        label={environmentLabel}
+        active={selectedIds !== null}
+        icon={compact ? "desktopcomputer" : undefined}
+      />
+      <ScopeMenuButton
+        group={projects}
+        label={projectLabel}
+        active={selectedProjectKey !== null}
+        icon={compact ? "folder" : undefined}
+      />
+    </AndroidFilterBar>
+  );
+  return { titleContent: controls(false), searchTrailing: controls(true) };
 }
 
 function ScopeMenuButton(props: {
   readonly group: { readonly title: string; readonly items: readonly AppBarMenuItem[] };
   readonly label: string;
   readonly active: boolean;
+  readonly icon?: AppSymbolName;
 }) {
   return (
     <AndroidAnchoredMenu
@@ -77,6 +80,7 @@ function ScopeMenuButton(props: {
           accessibilityLabel={props.group.title}
           accessibilityValue={props.label}
           active={props.active}
+          icon={props.icon}
           onPress={open}
         />
       )}
