@@ -1,17 +1,14 @@
 import { LegendList } from "@legendapp/list/react-native";
 import { useRef, useState, type ReactNode } from "react";
-import {
-  Keyboard,
-  Pressable,
-  useWindowDimensions,
-  View,
-  type TextInputInstance,
-} from "react-native";
+import { Keyboard, useWindowDimensions, View, type TextInputInstance } from "react-native";
 import { useGT } from "gt-react-native";
 import ReiconCheck from "reicon-react-native/icons/Check";
-import ReiconChevronDown from "reicon-react-native/icons/ChevronDown";
 
 import { AndroidHeaderMenuButton } from "../../components/ui/AndroidScreenHeader.android";
+import {
+  AndroidFilterBar,
+  AndroidFilterButton,
+} from "../../components/ui/AndroidFilterBar.android";
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -31,9 +28,6 @@ export function AndroidHomeListFilters(
   },
 ) {
   const gt = useGT();
-  const { width: windowWidth, fontScale } = useWindowDimensions();
-  const { scale, buttonSize } = useAndroidControlSizing();
-  const [filterWidth, setFilterWidth] = useState<number | null>(null);
   const [picker, setPicker] = useState<"environments" | "projects" | null>(null);
   const environment = props.environments.find(
     (item) => item.environmentId === props.selectedEnvironmentId,
@@ -46,9 +40,6 @@ export function AndroidHomeListFilters(
       ? gt`${{ count: projectCount }} projects selected`
       : (props.projects.find((project) => project.key === props.selectedProjectKeys[0])?.label ??
         gt`All projects`);
-  // Each button needs typical label space in addition to its padding, gap and chevron.
-  const minimumInlineWidth = 2 * (88 * fontScale * scale + 52) + 8;
-  const stacked = (filterWidth ?? windowWidth - buttonSize - 28) < minimumInlineWidth;
 
   const openPicker = (next: "environments" | "projects") => {
     Keyboard.dismiss();
@@ -58,32 +49,28 @@ export function AndroidHomeListFilters(
 
   return (
     <>
-      <View className="flex-row items-start gap-2 bg-header pb-1 pl-4 pr-1">
-        <View
-          className={cn("min-w-0 flex-1", stacked ? "items-start" : "flex-row gap-2")}
-          onLayout={(event) => setFilterWidth(event.nativeEvent.layout.width)}
-        >
-          <FilterButton
-            label={environmentLabel}
-            accessibilityLabel={gt`Filter threads by environment: ${{ environment: environmentLabel }}`}
-            active={environment !== undefined}
-            expanded={picker === "environments"}
-            onPress={() => openPicker("environments")}
-          />
-          <FilterButton
-            label={projectLabel}
-            accessibilityLabel={gt`Filter threads by project: ${{ projects: projectLabel }}`}
-            active={projectCount > 0}
-            expanded={picker === "projects"}
-            onPress={() => openPicker("projects")}
-          />
-        </View>
-        <View className="min-h-[48px] shrink-0 justify-center">
+      <AndroidFilterBar
+        trailing={
           <AndroidHeaderMenuButton
             menu={{ title: gt`More actions`, icon: "ellipsis", items: props.moreActions }}
           />
-        </View>
-      </View>
+        }
+      >
+        <AndroidFilterButton
+          label={environmentLabel}
+          accessibilityLabel={gt`Filter threads by environment: ${{ environment: environmentLabel }}`}
+          active={environment !== undefined}
+          expanded={picker === "environments"}
+          onPress={() => openPicker("environments")}
+        />
+        <AndroidFilterButton
+          label={projectLabel}
+          accessibilityLabel={gt`Filter threads by project: ${{ projects: projectLabel }}`}
+          active={projectCount > 0}
+          expanded={picker === "projects"}
+          onPress={() => openPicker("projects")}
+        />
+      </AndroidFilterBar>
       {picker === "environments" ? (
         <FilterPickerSheet
           title={gt`Filter environments`}
@@ -119,42 +106,6 @@ export function AndroidHomeListFilters(
         />
       ) : null}
     </>
-  );
-}
-
-function FilterButton(props: {
-  readonly label: string;
-  readonly accessibilityLabel: string;
-  readonly active: boolean;
-  readonly expanded: boolean;
-  readonly onPress: () => void;
-}) {
-  const { colors } = useControlTheme();
-  return (
-    <Pressable
-      className="min-h-[48px] min-w-[48px] max-w-full shrink justify-center active:opacity-70"
-      accessibilityRole="button"
-      accessibilityLabel={props.accessibilityLabel}
-      accessibilityState={{ selected: props.active, expanded: props.expanded }}
-      onPress={props.onPress}
-    >
-      <View
-        className={cn(
-          "min-h-9 flex-row items-center gap-1 rounded-xl px-3 py-1",
-          props.active ? "bg-subtle-strong" : "bg-subtle",
-        )}
-      >
-        <AppText
-          className="min-w-0 shrink text-sm font-t3-medium text-header-foreground"
-          numberOfLines={2}
-        >
-          {props.label}
-        </AppText>
-        <View className="size-6 shrink-0 items-center justify-center">
-          <ReiconChevronDown size={18} color={colors["--color-icon-muted"]} />
-        </View>
-      </View>
-    </Pressable>
   );
 }
 

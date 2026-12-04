@@ -24,6 +24,7 @@ export function SettingsScreen(
     "title" | "actions" | "refresh" | "trailing" | "search" | "menus" | "guardBack"
   > & {
     readonly children: ReactNode;
+    readonly headerAccessory?: ReactNode;
     readonly workspaceRoot?: boolean;
   },
 ) {
@@ -58,6 +59,7 @@ export function SettingsScreen(
         guardBack={props.guardBack}
         hideBottomBorder
       />
+      {props.headerAccessory}
       <KeyboardAvoidingView
         automaticOffset
         behavior="padding"

@@ -33,7 +33,7 @@ import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection, SettingsSidebarContext } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
 
-import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
+import { useSettingsListScope } from "./components/useSettingsListScope";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { filterSettingsSections } from "./settings-search";
 import { usePaneRole } from "../../components/ui/Pane";
@@ -82,14 +82,14 @@ export function SettingsListScreen(props: {
   const gt = useGT();
   const workspace = useWorkspaceTabControls();
   const settingsQuery = useWorkspaceTabsSelector((state) => state.tabs.settings.query);
-  const environmentMenu = useSettingsEnvironmentMenu();
+  const scope = useSettingsListScope();
   return (
     <SettingsSidebarContext value={props.sidebar ? { selected: props.selected } : null}>
       <View className="flex-1 bg-screen">
         <SettingsScreen
           title={gt`Settings`}
           workspaceRoot={props.sidebar}
-          menus={[environmentMenu]}
+          {...scope}
           search={
             workspace
               ? {
