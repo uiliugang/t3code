@@ -41,6 +41,10 @@ export const layer = Layer.unwrap(
 
     const layerTracer = Layer.unwrap(
       Effect.gen(function* () {
+        // The file sink samples routine successes; browser-exported records need the same rule.
+        const sampleRoutineSpans =
+          config.traceTimingEnabled &&
+          LogLevel.isGreaterThanOrEqualTo(config.traceMinLevel, "Info");
         const sink = yield* makeTraceSink({
           filePath: config.serverTracePath,
           maxBytes: config.traceMaxBytes,
@@ -71,9 +75,7 @@ export const layer = Layer.unwrap(
           maxFiles: config.traceMaxFiles,
           batchWindowMs: config.traceBatchWindowMs,
           sink,
-          sampleRoutineSpans:
-            config.traceTimingEnabled &&
-            LogLevel.isGreaterThanOrEqualTo(config.traceMinLevel, "Info"),
+          sampleRoutineSpans,
           ...(delegate ? { delegate } : {}),
         });
 
@@ -82,7 +84,7 @@ export const layer = Layer.unwrap(
 
         return Layer.mergeAll(
           Layer.succeed(Tracer.Tracer, heapAttribution.tracer),
-          BrowserTraceCollector.layer(sink),
+          BrowserTraceCollector.layer({ sink, sampleRoutineSpans }),
         );
       }),
     ).pipe(Layer.provide(OtlpExporter.layerFlusher), Layer.provideMerge(layerSerialization));

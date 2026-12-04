@@ -21,9 +21,11 @@ import {
   compactTraceAttributes,
   decodeOtlpTraceRecords,
   errorTag,
+  isDroppableRoutineTraceRecord,
   makeLocalFileTracer,
   makeTraceSink,
   type EffectTraceRecord,
+  type OtlpTraceRecord,
   type TraceRecord,
   OtlpHeadersFromString,
   truncateTraceAttributes,
@@ -203,6 +205,53 @@ describe("observability", () => {
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  const makeOtlpRecord = (overrides: Partial<OtlpTraceRecord> = {}): OtlpTraceRecord => ({
+    type: "otlp-span",
+    name: "EnvironmentRegistry.getEntry",
+    traceId: "trace",
+    spanId: "0123456789abcdef",
+    sampled: true,
+    kind: "internal",
+    startTimeUnixNano: "1000000",
+    endTimeUnixNano: "2000000",
+    durationMs: 1,
+    attributes: { "t3.trace.routine": true },
+    events: [],
+    links: [],
+    status: { code: "0" },
+    resourceAttributes: {},
+    scope: { attributes: {} },
+    ...overrides,
+  });
+
+  it("drops browser-exported routine records under the same success sampling rule", () => {
+    assert.isTrue(isDroppableRoutineTraceRecord(makeOtlpRecord()));
+    assert.isTrue(
+      isDroppableRoutineTraceRecord(
+        makeOtlpRecord({ attributes: { "db.system.name": "sqlite" }, status: { code: "1" } }),
+      ),
+    );
+
+    assert.isFalse(isDroppableRoutineTraceRecord(makeRecord("effect")));
+    assert.isFalse(isDroppableRoutineTraceRecord(makeOtlpRecord({ attributes: {} })));
+    assert.isFalse(isDroppableRoutineTraceRecord(makeOtlpRecord({ status: { code: "2" } })));
+    assert.isFalse(
+      isDroppableRoutineTraceRecord(
+        makeOtlpRecord({
+          events: [
+            {
+              name: "diagnostic",
+              timeUnixNano: "1500000",
+              attributes: {},
+            },
+          ],
+        }),
+      ),
+    );
+    assert.isFalse(isDroppableRoutineTraceRecord(makeOtlpRecord({ durationMs: 10 })));
+    assert.isFalse(isDroppableRoutineTraceRecord(makeOtlpRecord({ spanId: "0123456789abcd00" })));
+  });
 
   it.effect(
     "preserves successful results without retaining them in sampled or unsampled spans",

@@ -612,7 +612,29 @@ export const addCurrentSpanEvent = Effect.fnUntraced(
   Effect.catchTags({ NoSuchElementError: () => Effect.void }),
 );
 
-const SLOW_ROUTINE_SPAN_NANOS = 10_000_000n;
+const SLOW_ROUTINE_SPAN_MS = 10;
+const SLOW_ROUTINE_SPAN_NANOS = BigInt(SLOW_ROUTINE_SPAN_MS) * 1_000_000n;
+
+/**
+ * Whether the local trace file may omit a browser-exported record. Browser spans reach the file
+ * through `BrowserTraceCollector` without passing the Effect tracer, so they need this check.
+ * It mirrors `LocalFileSpan.isDroppableRoutine`: failures, spans with diagnostic events, slow
+ * spans, and the deterministic sample (span ids ending in `00`) all stay.
+ */
+export const isDroppableRoutineTraceRecord = (record: TraceRecord): boolean => {
+  if (record.type !== "otlp-span") return false;
+  const routine =
+    record.attributes[ROUTINE_ATTRIBUTE] === true ||
+    record.attributes["db.system.name"] === "sqlite";
+  return (
+    routine &&
+    // OTLP status 1 is OK and 0 is unset; only 2 is an error.
+    record.status?.code !== "2" &&
+    record.events.length === 0 &&
+    record.durationMs < SLOW_ROUTINE_SPAN_MS &&
+    !record.spanId.endsWith("00")
+  );
+};
 
 class LocalFileSpan implements Tracer.Span {
   readonly _tag = "Span";
