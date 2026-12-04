@@ -569,7 +569,11 @@ const cleanupFixture = (
                 groups
                   .filter(
                     ({ members, report }) =>
-                      options?.select?.({ id: report.id, threads: members }) ?? true,
+                      options?.select?.({
+                        id: report.id,
+                        paths: report.resources.map((resource) => resource.path),
+                        threads: members,
+                      }) ?? true,
                   )
                   .map(({ report }) => report),
               ),

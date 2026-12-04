@@ -88,6 +88,7 @@ type CleanupThread = OrchestrationV2AppThreadJson;
 /** The cheap membership view automatic cleanup screens before a full inspection. */
 export interface ManagedWorktreeCandidate {
   readonly id: string;
+  readonly paths: ReadonlyArray<string>;
   readonly threads: ReadonlyArray<{ readonly id: ThreadId }>;
 }
 
@@ -791,6 +792,7 @@ const make = Effect.gen(function* () {
         : filteredGroups.filter((group) =>
             options.select!({
               id: group.id,
+              paths: group.paths,
               // Deleted history is not part of the report, so it must not decide the screen.
               threads: group.threads
                 .filter((thread) => thread.deletedAt === null)

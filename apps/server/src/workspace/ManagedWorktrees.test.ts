@@ -1154,6 +1154,15 @@ it.live("screens shared groups by their live members only", () =>
       id: ThreadId.make("deleted-history"),
       deletedAt: thread.createdAt,
     });
+    const workspace = context.workspace;
+    yield* persist({
+      ...thread,
+      workspace: {
+        ...workspace,
+        resources: workspace.resources.slice(0, 1),
+        bindings: workspace.bindings.slice(0, 1),
+      },
+    });
     yield* Effect.gen(function* () {
       const service = yield* ManagedWorktrees.ManagedWorktrees;
       const screened: Array<ReadonlyArray<ThreadId>> = [];
@@ -1162,6 +1171,10 @@ it.live("screens shared groups by their live members only", () =>
         {
           select: (group) => {
             screened.push(group.threads.map((member) => member.id));
+            assert.deepEqual(
+              group.paths,
+              context.resources.map((resource) => resource.checkoutRoot).sort(),
+            );
             return group.threads.every((member) => member.id === thread.id);
           },
         },

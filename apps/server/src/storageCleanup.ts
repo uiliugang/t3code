@@ -1755,7 +1755,19 @@ const make = Effect.gen(function* () {
       ),
       ...deletedThreads.filter((_thread, index) => !groups.has(deletedKeys[index]!)),
     ];
-    const candidateThreadIds = new Set(candidates.map((thread) => thread.id));
+    const workspaceCandidateIds = new Set(
+      candidates
+        .filter(
+          (thread) =>
+            thread.workspace !== undefined &&
+            !("workspaceRoot" in thread) &&
+            worktreeCleanupEnabled({
+              ...resolveWorktreeCleanup(serverSettings, thread.projectId),
+              worktreeOnDelete: false,
+            }),
+        )
+        .map((thread) => thread.id),
+    );
     const workspaceProjectIds = [
       ...new Set(
         snapshot.threads.filter((member) => member.workspace).map((member) => member.projectId),
@@ -1768,7 +1780,8 @@ const make = Effect.gen(function* () {
       if (trigger !== "automatic")
         return yield* managedWorktrees.list({ projectIds: workspaceProjectIds });
       const excluded: Array<{
-        readonly threads: ReadonlyArray<{ readonly id: ThreadId }>;
+        readonly memberId: ThreadId;
+        readonly paths: ReadonlyArray<string>;
         readonly reason: string;
       }> = [];
       const groups = yield* managedWorktrees.list(
@@ -1776,7 +1789,8 @@ const make = Effect.gen(function* () {
         {
           select: (group) => {
             // Groups without a candidate member are not part of this sweep.
-            if (!group.threads.some((member) => candidateThreadIds.has(member.id))) return false;
+            const member = group.threads.find((member) => workspaceCandidateIds.has(member.id));
+            if (!member) return false;
             const reason = workspaceCleanupKeepReason({
               memberIds: group.threads.map((member) => member.id),
               threadsById,
@@ -1784,22 +1798,18 @@ const make = Effect.gen(function* () {
               settings: serverSettings,
             });
             if (reason === null) return true;
-            excluded.push({ threads: group.threads, reason });
+            excluded.push({ memberId: member.id, paths: group.paths, reason });
             return false;
           },
         },
       );
-      for (const { threads: members, reason } of excluded) {
-        const member = members
-          .map(({ id }) => threadsById.get(id))
-          .find((candidate) => candidate !== undefined && candidateThreadIds.has(candidate.id));
+      for (const { memberId, paths, reason } of excluded) {
+        const member = threadsById.get(memberId);
         if (member === undefined || member.worktreePath === null) continue;
-        const resources = member.workspace?.resources ?? [];
-        const present = yield* Effect.forEach(resources, (resource) =>
-          fs.exists(resource.checkoutRoot).pipe(Effect.orElseSucceed(() => true)),
+        const present = yield* Effect.findFirst(paths, (checkout) =>
+          fs.exists(checkout).pipe(Effect.orElseSucceed(() => true)),
         );
-        // A group with no directories left is omitted, exactly as a full inspection would.
-        if (resources.length > 0 && present.every((exists) => !exists)) continue;
+        if (Option.isNone(present)) continue;
         entries.push({
           kind: "worktree",
           outcome: "kept",
@@ -1818,7 +1828,7 @@ const make = Effect.gen(function* () {
       if (thread.workspace !== undefined) {
         const settings = resolveWorktreeCleanup(serverSettings, thread.projectId);
         if (!("workspaceRoot" in thread)) {
-          if (!worktreeCleanupEnabled({ ...settings, worktreeOnDelete: false })) continue;
+          if (!workspaceCandidateIds.has(thread.id)) continue;
           workspaceInventory ??= yield* loadWorkspaceInventory;
           const workspaceGroup = workspaceInventory.find((group) =>
             group.threads.some((member) => member.id === thread.id),
