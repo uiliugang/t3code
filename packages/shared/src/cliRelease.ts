@@ -1,7 +1,7 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { compareSemverVersions } from "./semver.ts";
+import { compareSemverVersions, parseSemver } from "./semver.ts";
 
 const CLI_RELEASE_REPOSITORY = "uiliugang/t3code";
 export const CLI_INSTALL_SCRIPT_URL = `https://raw.githubusercontent.com/${CLI_RELEASE_REPOSITORY}/main/scripts/install.sh`;
@@ -73,6 +73,15 @@ export const CLI_RELEASE_CHANNELS: ReadonlyArray<CliReleaseChannel> = [
 export function cliReleaseChannelOf(version: string): CliReleaseChannel {
   const channel = /^[^-+]+-(nightly|preview)\.\d{8}\.\d+$/.exec(version)?.[1];
   return channel === "nightly" || channel === "preview" ? channel : "stable";
+}
+
+export function acceptsSameTrackRelease(found: string, minimum: string): boolean {
+  return (
+    parseSemver(found) !== null &&
+    parseSemver(minimum) !== null &&
+    cliReleaseChannelOf(found) === cliReleaseChannelOf(minimum) &&
+    compareSemverVersions(found, minimum) >= 0
+  );
 }
 
 /** Whether updating between these versions crosses Stable and Nightly. Preview builds cross nothing.

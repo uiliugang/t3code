@@ -125,11 +125,11 @@ export default function SideThreadPane(props: {
   const mergeRun = projection ? resolveLatestMergeBackRun(projection) : null;
   // A pending merge-back would fail the main thread's queued message, so the server refuses it.
   const bringBackBlockedReason = !canOperate
-    ? gt("This connection cannot change threads.")
+    ? gt`This connection cannot change threads.`
     : threadRuntimeIsActive(parent?.runtime)
-      ? gt("Available when the main thread is idle.")
+      ? gt`Available when the main thread is idle.`
       : mergeRun === null
-        ? gt("Available after a finished reply.")
+        ? gt`Available after a finished reply.`
         : null;
 
   const bringBack = async () => {
@@ -211,8 +211,8 @@ export default function SideThreadPane(props: {
       const confirmed = await settlePromise(() =>
         api.dialogs.confirm(
           [
-            gt('Delete side chat "{title}"?', { title: shell.title }),
-            gt("This permanently clears its conversation history."),
+            gt`Delete side chat "${{ title: shell.title }}"?`,
+            gt`This permanently clears its conversation history.`,
           ].join("\n"),
           { variant: "destructive" },
         ),
@@ -233,7 +233,7 @@ export default function SideThreadPane(props: {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not delete the side chat"),
+        title: gt`Could not delete the side chat`,
         ...(error instanceof Error ? { description: error.message } : {}),
       });
     }
@@ -242,8 +242,8 @@ export default function SideThreadPane(props: {
   const title =
     thread === null
       ? isSideChat
-        ? gt("Side chat")
-        : gt("Subagent")
+        ? gt`Side chat`
+        : gt`Subagent`
       : isSideChat
         ? thread.title
         : formatSubagentDisplayTitle(thread.title);
@@ -296,7 +296,7 @@ export default function SideThreadPane(props: {
               </Button>
             }
             label={
-              bringBackBlockedReason ?? gt("Adds this side chat to the main thread's next message.")
+              bringBackBlockedReason ?? gt`Adds this side chat to the main thread's next message.`
             }
             side="bottom"
           />
@@ -322,7 +322,7 @@ export default function SideThreadPane(props: {
           <Button
             variant="ghost"
             size="icon-xs"
-            aria-label={gt("Delete side chat")}
+            aria-label={gt`Delete side chat`}
             disabled={!canOperate || shell === null || deleting}
             onClick={() => void deleteSideChat()}
           >
@@ -331,7 +331,7 @@ export default function SideThreadPane(props: {
           <Button
             variant="ghost"
             size="icon-xs"
-            aria-label={gt("Close side chat")}
+            aria-label={gt`Close side chat`}
             onClick={props.onClose}
           >
             <XIcon />

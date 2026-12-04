@@ -25,6 +25,15 @@ import * as Equal from "effect/Equal";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
+import {
+  isDefaultBranchIssuesSettings,
+  isDefaultThreadDetailsOrder,
+  isDefaultThreadDetailsVisibility,
+  resolveThreadDetailsOrder,
+  resolveThreadDetailsVisibility,
+} from "../chat/threadDetailsItems";
+import { isDefaultSidebarRowLayout, resolveSidebarRowLayout } from "../sidebar/sidebarRowLayout";
+import { sameSnoozePresets } from "./SnoozePresetsSettings.logic";
 
 export function isProjectGroupingEnabled(mode: SidebarProjectGroupingMode): boolean {
   return mode !== "separate";
@@ -90,6 +99,7 @@ type TypographySettings = Pick<
   | "fontSizePrompt"
   | "fontSizeCode"
   | "fontSizeTerminal"
+  | "fontSmoothing"
 >;
 
 function getChangedTypographySettingLabels(
@@ -112,6 +122,9 @@ function getChangedTypographySettingLabels(
     ...(settings.fontFamilyTerminal !== DEFAULT_UNIFIED_SETTINGS.fontFamilyTerminal ||
     settings.fontSizeTerminal !== DEFAULT_UNIFIED_SETTINGS.fontSizeTerminal
       ? [resolve(msg("Terminal font"))]
+      : []),
+    ...(settings.fontSmoothing !== DEFAULT_UNIFIED_SETTINGS.fontSmoothing
+      ? [resolve(msg("Font smoothing"))]
       : []),
   ];
 }
@@ -253,6 +266,14 @@ export function getChangedUnifiedSettingLabels(
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
       ? [resolve(msg("Working section"))]
       : []),
+    ...(!isDefaultSidebarRowLayout(resolveSidebarRowLayout(settings.sidebarRowLayout))
+      ? [resolve(msg("Sidebar thread rows"))]
+      : []),
+    ...(!isDefaultThreadDetailsOrder(resolveThreadDetailsOrder(settings)) ||
+    !isDefaultThreadDetailsVisibility(resolveThreadDetailsVisibility(settings)) ||
+    !isDefaultBranchIssuesSettings(settings)
+      ? [resolve(msg("Thread details"))]
+      : []),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
       ? [resolve(msg("Auto-settle inactive threads"))]
       : []),
@@ -269,7 +290,7 @@ export function getChangedUnifiedSettingLabels(
     ...(settings.snoozeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads
       ? [resolve(msg("Snooze until limits reset"))]
       : []),
-    ...(!Equal.equals(settings.snoozePresets, DEFAULT_UNIFIED_SETTINGS.snoozePresets)
+    ...(!sameSnoozePresets(settings.snoozePresets, DEFAULT_UNIFIED_SETTINGS.snoozePresets)
       ? [resolve(msg("Snooze options"))]
       : []),
     ...(settings.wordWrap !== DEFAULT_UNIFIED_SETTINGS.wordWrap ? [resolve(msg("Word wrap"))] : []),

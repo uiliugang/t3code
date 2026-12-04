@@ -1011,10 +1011,25 @@ it.live.each([
     retry: false,
     bounded: true,
   },
+  {
+    status: 401,
+    type: "text/plain",
+    body: "Upload authorization was rejected.",
+    retry: false,
+    reflectCredentials: true,
+  },
+  {
+    status: 400,
+    type: "text/plain",
+    body: "Upload request was rejected.",
+    retry: false,
+    reflectCredentials: true,
+    bounded: true,
+  },
   { status: 403, type: "text/html", body: "<!DOCTYPE html>Forbidden", retry: false },
 ])(
   "persists an actionable upload failure for HTTP $status",
-  ({ status, type, body, retry, bounded }) =>
+  ({ status, type, body, retry, bounded, reflectCredentials }) =>
     Effect.scoped(
       Effect.gen(function* () {
         const path = yield* Path.Path;
@@ -1023,28 +1038,39 @@ it.live.each([
         const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
         const fetch = yield* FetchHttpClient.Fetch;
         let bodyReads = 0;
+        let uploadPath = "";
+        let uploadAuthorization = "";
         const responseBody = new ReadableStream<Uint8Array>(
           {
             pull(controller) {
               bodyReads++;
               if (bounded && bodyReads === 1) {
-                controller.enqueue(new TextEncoder().encode(body.padEnd(1024, " ")));
+                const firstChunk = reflectCredentials
+                  ? `${body.padStart(992, " ")} ${uploadPath}`
+                  : body.padEnd(1024, " ");
+                controller.enqueue(new TextEncoder().encode(firstChunk));
                 return;
               }
-              controller.enqueue(new TextEncoder().encode(body));
+              controller.enqueue(
+                new TextEncoder().encode(
+                  reflectCredentials ? `${body} ${uploadAuthorization} ${uploadPath}` : body,
+                ),
+              );
               controller.close();
             },
           },
           { highWaterMark: 0 },
         );
         const a = yield* makeLaptop(laptopRepo, turns).pipe(
-          Effect.provideService(FetchHttpClient.Fetch, (input, init) =>
-            new URL(String(input)).pathname.startsWith("/api/attachments/upload/")
-              ? Promise.resolve(
-                  new Response(responseBody, { status, headers: { "content-type": type } }),
-                )
-              : fetch(input, init),
-          ),
+          Effect.provideService(FetchHttpClient.Fetch, (input, init) => {
+            const url = new URL(String(input));
+            if (!url.pathname.startsWith("/api/attachments/upload/")) return fetch(input, init);
+            uploadPath = `${url.pathname}${url.search}`;
+            uploadAuthorization = new Headers(init?.headers).get("authorization") ?? "";
+            return Promise.resolve(
+              new Response(responseBody, { status, headers: { "content-type": type } }),
+            );
+          }),
         );
         yield* linkTo(a.links, b, "full-access");
         yield* seedThread(a, laptopRepo);
@@ -1056,6 +1082,13 @@ it.live.each([
         if (retry) expect(failed.message).toMatch(/try again/i);
         if (type === "text/html") expect(failed.message).not.toContain(body);
         else expect(failed.message).toContain(body);
+        if (reflectCredentials) {
+          expect(uploadAuthorization).toMatch(/^Bearer \S+$/);
+          expect(failed.message).not.toContain(uploadAuthorization);
+          expect(failed.message).not.toContain(uploadPath);
+          if (bounded) expect(failed.message).not.toContain(uploadPath.slice(0, 31));
+          else expect(failed.message).toContain("[redacted upload path]");
+        }
         expect(bodyReads).toBe(type === "text/html" ? 0 : 1);
         const here = yield* a.orchestrator.getThreadProjection(threadId);
         expect(here.thread.handoff).toMatchObject({ state: "failed", lastError: failed.message });

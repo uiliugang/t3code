@@ -1,6 +1,6 @@
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { FilePasswordPrompt } from "./FilePasswordPrompt";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { errorDisplayMessage, Marked } from "@t3tools/client-runtime/errors";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import {
   ARCHIVE_ENTRY_MAX_BYTES,
@@ -21,7 +21,7 @@ import * as Schema from "effect/Schema";
 import { fetch } from "expo/fetch";
 import { File } from "expo-file-system";
 import { useNavigation, usePreventRemove } from "@react-navigation/native";
-import { msg, T, useGT, useMessages, Var } from "gt-react-native";
+import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Keyboard, Pressable, ScrollView, TextInput, View } from "react-native";
 
@@ -76,16 +76,14 @@ interface ZipArchive {
 // title and detail hold msg() strings; they resolve where they render.
 const ZipFailure = Schema.Struct({
   title: Schema.String,
-  detail: Schema.String,
+  detail: Marked,
   retry: Schema.Boolean,
 });
 type ZipFailure = typeof ZipFailure.Type;
 
 const TOO_LARGE: ZipFailure = {
   title: msg("Too large to browse here"),
-  detail: msg("Browsing works up to {size}. Save the ZIP to open it in another app.", {
-    size: formatAttachmentSize(ARCHIVE_MAX_BYTES),
-  }),
+  detail: msg`Browsing works up to ${{ size: formatAttachmentSize(ARCHIVE_MAX_BYTES) }}. Save the ZIP to open it in another app.`,
   retry: false,
 };
 const CANCELLED: ZipFailure = {
@@ -159,9 +157,7 @@ async function openArchive(bytes: ArrayBuffer, signal: AbortSignal, password?: s
         title: msg("Couldn't browse this ZIP"),
         detail:
           cause instanceof Error
-            ? msg("{error} Save the ZIP to open it in another app.", {
-                error: isZipError(cause) ? zipErrorText(cause.code, m) : cause.message,
-              })
+            ? msg`${{ error: isZipError(cause) ? zipErrorText(cause.code, m) : cause.message }} Save the ZIP to open it in another app.`
             : msg("It may be incomplete or damaged. Save the ZIP to open it in another app."),
         retry: false,
       },
@@ -331,9 +327,13 @@ function ZipTreeRowView(props: {
         {entry
           ? formatAttachmentSize(entry.sizeBytes, messages)
           : props.collapsed
-            ? gt("{count, plural, one {{count} file} other {{count} files}}", {
-                count: node.fileCount,
-              })
+            ? gt`${plural(
+                { count: node.fileCount },
+                {
+                  one: part`${{ count: node.fileCount }} file`,
+                  other: part`${{ count: node.fileCount }} files`,
+                },
+              )}`
             : ""}
       </Text>
     </Pressable>
@@ -366,7 +366,7 @@ function ZipArchiveHeader(props: {
       actions={[
         {
           accessibilityLabel: props.deviceSave
-            ? gt("Share", { $context: "verb, opens the system share sheet" })
+            ? gt({ context: "verb, opens the system share sheet" })`Share`
             : t("Save ZIP"),
           icon: "square.and.arrow.up",
           onPress: props.onSave,
@@ -423,16 +423,14 @@ function ZipArchiveProgress(props: {
       </Text>
       <Progress
         value={props.totalBytes > 0 ? props.receivedBytes / props.totalBytes : undefined}
-        label={gt("ZIP download progress")}
+        label={gt`ZIP download progress`}
       />
       <Text className="text-sm text-foreground-muted">
         {timeLeft
-          ? gt("Downloading the ZIP so its files can be listed. {timeLeft} on this connection.", {
-              timeLeft,
-            })
-          : gt("Downloading the ZIP so its files can be listed.")}
+          ? gt`Downloading the ZIP so its files can be listed. ${{ timeLeft }} on this connection.`
+          : gt`Downloading the ZIP so its files can be listed.`}
       </Text>
-      <Button label={gt("Cancel")} onPress={props.onCancel} />
+      <Button label={gt`Cancel`} onPress={props.onCancel} />
     </View>
   );
 }
@@ -454,11 +452,11 @@ function ZipArchiveFailure(props: {
         action={
           <View className="flex-row gap-3">
             {props.failure.retry ? (
-              <Button tone="primary" label={gt("Try again")} onPress={props.onRetry} />
+              <Button tone="primary" label={gt`Try again`} onPress={props.onRetry} />
             ) : null}
             <Button
               tone={props.failure.retry ? "secondary" : "primary"}
-              label={props.deviceSave?.title ?? gt("Save ZIP")}
+              label={props.deviceSave?.title ?? gt`Save ZIP`}
               disabled={props.deviceSave?.disabled}
               onPress={props.deviceSave?.onPress ?? props.onSave}
             />
@@ -509,13 +507,16 @@ function ZipArchiveList(props: {
             <View className="h-[38px] flex-row items-center gap-2 rounded-[10px] bg-subtle px-3">
               <SymbolView name="magnifyingglass" size={15} tintColorClassName="accent-icon-muted" />
               <TextInput
-                accessibilityLabel={gt("Filter files in ZIP")}
+                accessibilityLabel={gt`Filter files in ZIP`}
                 autoCapitalize="none"
                 autoCorrect={false}
-                placeholder={gt(
-                  "{count, plural, one {Filter {count} file} other {Filter {count} files}}",
+                placeholder={gt`${plural(
                   { count: fileCount },
-                )}
+                  {
+                    one: part`Filter ${{ count: fileCount }} file`,
+                    other: part`Filter ${{ count: fileCount }} files`,
+                  },
+                )}`}
                 placeholderTextColorClassName="accent-placeholder"
                 cursorColorClassName="accent-focus"
                 className="min-w-0 flex-1 font-sans text-[15px] text-foreground"
@@ -604,16 +605,20 @@ export function ZipArchiveView(props: {
           subtitle={
             archive
               ? props.sizeBytes > 0
-                ? gt(
-                    "{count, plural, one {{count} file · {size}} other {{count} files · {size}}}",
+                ? gt`${plural(
+                    { count: archive.fileCount },
                     {
-                      count: archive.fileCount,
-                      size: formatAttachmentSize(props.sizeBytes, messages),
+                      one: part`${{ count: archive.fileCount }} file · ${{ size: formatAttachmentSize(props.sizeBytes, messages) }}`,
+                      other: part`${{ count: archive.fileCount }} files · ${{ size: formatAttachmentSize(props.sizeBytes, messages) }}`,
                     },
-                  )
-                : gt("{count, plural, one {{count} file} other {{count} files}}", {
-                    count: archive.fileCount,
-                  })
+                  )}`
+                : gt`${plural(
+                    { count: archive.fileCount },
+                    {
+                      one: part`${{ count: archive.fileCount }} file`,
+                      other: part`${{ count: archive.fileCount }} files`,
+                    },
+                  )}`
               : props.subtitle
           }
           onSave={props.onSave}
@@ -890,14 +895,12 @@ function ZipEntryView(props: {
           <EmptyState
             variant="plain"
             title={
-              content.reason === "tooBig" ? gt("Too big to preview") : gt("Couldn't read this file")
+              content.reason === "tooBig" ? gt`Too big to preview` : gt`Couldn't read this file`
             }
             detail={
               content.reason === "tooBig"
-                ? gt("Previews stop at {size}. Save the file to open it in another app.", {
-                    size: formatAttachmentSize(ARCHIVE_ENTRY_MAX_BYTES, messages),
-                  })
-                : (content.detail ?? gt("Could not read this file."))
+                ? gt`Previews stop at ${{ size: formatAttachmentSize(ARCHIVE_ENTRY_MAX_BYTES, messages) }}. Save the file to open it in another app.`
+                : (content.detail ?? gt`Could not read this file.`)
             }
             action={
               <Button

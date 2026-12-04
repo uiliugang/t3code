@@ -77,8 +77,8 @@ export function CustomSnoozeSheet(props: {
     if (!snoozedUntil) {
       setError(
         mode === "date"
-          ? gt("Choose a date and time in the future.")
-          : gt("Enter a positive duration."),
+          ? gt`Choose a date and time in the future.`
+          : gt`Enter a positive duration.`,
       );
       return;
     }

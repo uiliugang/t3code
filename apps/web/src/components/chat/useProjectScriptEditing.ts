@@ -41,7 +41,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useProjects } from "../../state/entities";
 import { type NewProjectScriptInput } from "../ProjectScriptsControl";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { useUiTranslation } from "../../hooks/useUiTranslation";
 
 /** Write script settings before reconciling shortcuts in environment keybindings. */
 export function useProjectScriptEditing(input: {
@@ -50,7 +49,6 @@ export function useProjectScriptEditing(input: {
   readonly settings: UnifiedSettings;
 }) {
   const { environmentId, project } = input;
-  const t = useUiTranslation();
   const allProjects = useProjects();
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const acknowledged = useRef<{
@@ -314,7 +312,9 @@ export function useProjectScriptEditing(input: {
     if (result._tag === "Success") {
       toastManager.add({
         type: "success",
-        title: t('Deleted action "{name}"', { name: deletedName ?? t("Unknown") }),
+        title: m(
+          msg`Deleted action "${{ name: deletedName ?? m(msg({ context: "fallback name of a deleted action" })`Unknown`) }}"`,
+        ),
       });
     } else if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);

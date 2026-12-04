@@ -96,7 +96,7 @@ const FileTreeRow = function FileTreeRow(props: {
       {node.kind === "directory" && props.expanded && props.loading ? (
         <AppActivityIndicator
           size="small"
-          accessibilityLabel={gt("Loading {name}", { name: node.name })}
+          accessibilityLabel={gt`Loading ${{ name: node.name }}`}
         />
       ) : null}
     </Pressable>

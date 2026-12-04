@@ -8,7 +8,6 @@ vi.mock("gt-react", () => ({
 vi.mock("../hooks/useSettings", () => ({
   getClientSettings: () => settings,
   subscribeClientSettings: () => () => {},
-  updateClientSettings: async () => {},
 }));
 vi.mock("./initializeI18n", () => ({ initializeI18n: () => {} }));
 vi.mock("./messages", () => ({ setActiveLocale: () => {} }));
@@ -20,12 +19,12 @@ describe("startI18n", () => {
     vi.resetModules();
     languages = ["en-US"];
     vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("document", { documentElement: { lang: "en" } });
     vi.stubGlobal("navigator", {
       get languages() {
         return languages;
       },
     });
-    vi.stubGlobal("document", { documentElement: { lang: "en" } });
   });
 
   afterEach(() => {

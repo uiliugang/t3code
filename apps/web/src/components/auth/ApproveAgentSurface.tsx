@@ -215,7 +215,7 @@ function Message({
   const gt = useGT();
   return (
     <StandalonePage>
-      <StandalonePageHeader context={gt("Agent sign-in")} title={title} description={description} />
+      <StandalonePageHeader context={gt`Agent sign-in`} title={title} description={description} />
       {children}
     </StandalonePage>
   );

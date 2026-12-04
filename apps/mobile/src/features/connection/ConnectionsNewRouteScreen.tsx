@@ -170,10 +170,10 @@ function PairingForm({
     } catch (error) {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       Dialog.alert(
-        gt("Invalid QR code"),
+        gt`Invalid QR code`,
         error instanceof Error
           ? (errorDisplayMessage(error, m) ?? error.message)
-          : gt("Scanned QR code was not recognized."),
+          : gt`Scanned QR code was not recognized.`,
       );
       setTimeout(() => {
         setScannerLocked(false);
@@ -208,11 +208,7 @@ function PairingForm({
 
   return (
     <SettingsScreen
-      title={
-        linked
-          ? gt("Connect to {environment}", { environment: linked.label })
-          : t("Add environment")
-      }
+      title={linked ? gt`Connect to ${{ environment: linked.label }}` : t("Add environment")}
       actions={[
         {
           accessibilityLabel: connecting ? t("Connecting") : t("Add environment"),
@@ -287,13 +283,8 @@ function PairingForm({
             >
               {pairingConnectionError ??
                 (linked
-                  ? gt(
-                      "Create a pairing code on {environment}, in its Settings → Sharing & access or with `t3 auth pairing create`, and enter it here.",
-                      { environment: linked.label },
-                    )
-                  : gt(
-                      "For machines on your local network or tailnet. The machine keeps its own provider credentials.",
-                    ))}
+                  ? gt`Create a pairing code on ${{ environment: linked.label }}, in its Settings → Sharing & access or with \`t3 auth pairing create\`, and enter it here.`
+                  : gt`For machines on your local network or tailnet. The machine keeps its own provider credentials.`)}
             </Text>
           </View>
 
@@ -393,9 +384,7 @@ function PairingScanCard(props: {
           )}
         </View>
         <Text className={cn("text-center text-sm", light ? "text-black/70" : "text-white/80")}>
-          {gt("Scan the code from {command} or desktop Connections settings", {
-            command: "t3 pair",
-          })}
+          {gt`Scan the code from ${{ command: "t3 pair" }} or desktop Connections settings`}
         </Text>
       </View>
     </Pressable>
@@ -434,8 +423,8 @@ function T3ConnectSection({
         />
       ) : (
         <ListRow
-          label={gt("Sign in to {product}", { product: "T3 Connect" })}
-          description={gt("Reach your machines from anywhere, no network setup.")}
+          label={gt`Sign in to ${{ product: "T3 Connect" }}`}
+          description={gt`Reach your machines from anywhere, no network setup.`}
           disabled={!isLoaded}
           onPress={() => navigation.navigate("SettingsAuth")}
         />

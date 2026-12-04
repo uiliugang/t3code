@@ -125,7 +125,7 @@ export function AppBar(props: AppBarProps) {
   const visibleMenus: ReadonlyArray<AppBarMenu> = groupTrailing
     ? [
         {
-          title: gt("More actions"),
+          title: gt`More actions`,
           icon: "ellipsis",
           items: [
             ...(props.actions ?? []).map((action) => ({
@@ -222,7 +222,7 @@ export function AppBar(props: AppBarProps) {
         <Toolbar placement="left">
           <Toolbar.Button
             icon="xmark"
-            accessibilityLabel={props.closeAccessibilityLabel ?? gt("Close")}
+            accessibilityLabel={props.closeAccessibilityLabel ?? gt`Close`}
             onPress={props.onClose}
           />
         </Toolbar>
@@ -230,7 +230,7 @@ export function AppBar(props: AppBarProps) {
         <Toolbar placement="left">
           {rootBack ? (
             <ScreenHeaderButton
-              accessibilityLabel={gt("Back")}
+              accessibilityLabel={gt`Back`}
               icon="chevron.left"
               onPress={rootBack}
               separateBackground
@@ -248,8 +248,8 @@ export function AppBar(props: AppBarProps) {
           ) : null}
           {compose ? (
             <ScreenHeaderButton
-              accessibilityLabel={gt("New task")}
-              label={gt("New task")}
+              accessibilityLabel={gt`New task`}
+              label={gt`New task`}
               icon="square.and.pencil"
               onPress={compose}
               separateBackground

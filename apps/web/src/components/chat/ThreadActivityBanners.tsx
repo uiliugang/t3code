@@ -324,10 +324,7 @@ export function branchMismatchBannerItem(
         </code>
       }
       label={resolve(
-        msg("This thread last ran on {branch}. Sending will continue on {currentBranch}.", {
-          branch: mismatch.threadBranch,
-          currentBranch: mismatch.currentBranch,
-        }),
+        msg`This thread last ran on ${{ branch: mismatch.threadBranch }}. Sending will continue on ${{ currentBranch: mismatch.currentBranch }}.`,
       )}
       side="top"
     />

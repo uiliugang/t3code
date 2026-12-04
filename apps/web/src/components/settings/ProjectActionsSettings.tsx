@@ -113,7 +113,7 @@ export function ProjectActionsSettings() {
         error:
           error instanceof Error
             ? (thrownErrorMessage(error, m) ?? error.message)
-            : gt("Failed to import action."),
+            : gt`Failed to import action.`,
       });
     }
   };

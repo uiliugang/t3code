@@ -192,7 +192,6 @@ vi.mock("@react-navigation/native", () => ({
     harness.callback = callback;
   },
 }));
-vi.mock("gt-react-native", () => ({ T: Children, useGT: () => (s: string) => s }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("../../state/presentation", () => ({
   environmentPresentations: { providersByEnvironmentAtom: "providers" },

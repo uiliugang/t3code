@@ -416,8 +416,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           {shortcuts.map((item) => {
             const pinned = preferences.shortcuts.includes(item.id);
             const pinLabel = pinned
-              ? gt("Unpin {name}", { name: item.label })
-              : gt("Pin {name}", { name: item.label });
+              ? gt`Unpin ${{ name: item.label }}`
+              : gt`Pin ${{ name: item.label }}`;
             return (
               <div key={item.id} className="flex items-center gap-1">
                 <MenuItem className="min-w-0 flex-1" onClick={item.onClick}>

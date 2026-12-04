@@ -1,4 +1,4 @@
-import { msg, useGT, useMessages } from "gt-react-native";
+import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { BranchNamingMode, type ServerSettingsPatch } from "@t3tools/contracts";
 import { useEffect, useEffectEvent, useRef } from "react";
 import { View } from "react-native";
@@ -15,15 +15,13 @@ const MODES = {
   },
   semantic: {
     label: msg("Semantic prefix"),
-    description: msg("Let the model choose {examples}, or another prefix.", {
-      examples: "feat/, fix/, refactor/",
-    }),
+    description: msg`Let the model choose ${{ examples: "feat/, fix/, refactor/" }}, or another prefix.`,
   },
   custom: {
     label: msg("Custom instructions"),
     description: msg("Generate the complete name with no added prefix or suffix."),
   },
-} satisfies Record<BranchNamingMode, { label: string; description: string }>;
+} satisfies Record<BranchNamingMode, { label: string; description: string | Msg }>;
 
 export function BranchNamingSettings(props: {
   mode: BranchNamingMode | null;
@@ -65,7 +63,7 @@ export function BranchNamingSettings(props: {
   useEffect(() => () => saveDrafts(), []);
   return (
     <SettingsSection
-      title={gt("Worktree branch naming")}
+      title={gt`Worktree branch naming`}
       trailing={
         props.mode === null ? (
           <Text className="text-xs text-foreground-muted">{t("Mixed")}</Text>

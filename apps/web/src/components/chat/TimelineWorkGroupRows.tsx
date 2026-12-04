@@ -140,7 +140,7 @@ function useWorkGroupViewedImages(
 ): ReadonlyArray<WorkGroupViewedImage> {
   const { threadRef, workspaceRoot, activeThreadEnvironmentId } = use(TimelineRowCtx);
   const gt = useGT();
-  const fallbackName = gt("image", { $context: "fallback name of an image without alt text" });
+  const fallbackName = gt({ context: "fallback name of an image without alt text" })`image`;
   const viewed = threadRef
     ? workEntriesViewedImagePaths(groupedEntries).flatMap((path) => {
         const asset = resolveViewedImageAsset(path, {
@@ -268,7 +268,9 @@ function ExpandedWorkGroupEntries({
     if (!element) return;
     const updateLayout = () => {
       const overflow = element.scrollHeight - element.clientHeight;
-      setFitsWithAllowance(overflow <= (fitsWithAllowance ? 0 : workGroupOverflowAllowance));
+      // Fractional zoom can round scrollHeight 1px above clientHeight on content that fits;
+      // without this slack the allowance toggles on every layout pass.
+      setFitsWithAllowance(overflow <= (fitsWithAllowance ? 1 : workGroupOverflowAllowance - 1));
       updateScrollFades();
     };
     updateLayout();
@@ -403,7 +405,7 @@ function BackgroundWorktreeSetupChip({ snapshot }: { snapshot: WorktreeSetupSnap
   const terminalId = snapshot.setupScript?.terminalId ?? null;
   const openTerminal = ctx.onOpenWorktreeSetupTerminal;
   const onOpenTerminal = openTerminal && terminalId ? () => openTerminal(terminalId) : null;
-  const scriptName = snapshot.setupScript?.name ?? gt("Setup script");
+  const scriptName = snapshot.setupScript?.name ?? gt`Setup script`;
   return (
     <Popover>
       <PopoverTrigger
@@ -685,7 +687,7 @@ export function LiveWorkEntryTimelineRow({
                 text={thoughtLine}
                 cwd={ctx.markdownCwd}
                 parseRawHtml={false}
-                extensions={thoughtPreviewMarkdown(gt("Thought"))}
+                extensions={thoughtPreviewMarkdown(gt`Thought`)}
               />
             </span>
           }
@@ -708,8 +710,8 @@ export function LiveWorkEntryTimelineRow({
               parseRawHtml={false}
               extensions={
                 row.active
-                  ? thoughtPreviewMarkdown(gt("Thinking"))
-                  : thoughtPreviewMarkdown(gt("Thought"))
+                  ? thoughtPreviewMarkdown(gt`Thinking`)
+                  : thoughtPreviewMarkdown(gt`Thought`)
               }
             />
           ) : threadLabel ? (
@@ -760,9 +762,7 @@ function WorkGroupHeader(props: {
   const gt = useGT();
   return (
     <WorkLogButton
-      aria-label={
-        props.failed ? gt("{label}, tool call failed", { label: props.label }) : props.label
-      }
+      aria-label={props.failed ? gt`${{ label: props.label }}, tool call failed` : props.label}
       aria-expanded={props.expanded}
       onClick={props.onToggle}
       icon={

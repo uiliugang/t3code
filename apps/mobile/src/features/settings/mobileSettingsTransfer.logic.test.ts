@@ -71,3 +71,11 @@ it("transfers presentation preferences without including device state", () => {
   });
   expect(mobilePreferencesFromClientSettings({})).toEqual({});
 });
+
+it("preserves system language in the mobile backup and omits it from shared client settings", () => {
+  const preferences = { uiLanguage: "system" } as const;
+  expect(decodeMobileTransferPreferences(exportMobileTransferPreferences(preferences))).toEqual(
+    preferences,
+  );
+  expect(mobileClientSettingsForExport(preferences)).not.toHaveProperty("uiLanguage");
+});

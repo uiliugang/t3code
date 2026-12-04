@@ -41,9 +41,7 @@ const licenseManifestAtom = Atom.make(
     if (response.status < 200 || response.status >= 300) {
       return yield* new LicenseManifestLoadError({
         message: m(
-          msg("The license manifest request failed with status {status}.", {
-            status: String(response.status),
-          }),
+          msg`The license manifest request failed with status ${{ status: String(response.status) }}.`,
         ),
       });
     }
@@ -259,7 +257,7 @@ export function OpenSourceLicensesPanel() {
   const errorMessage =
     result._tag === "Failure" && !result.waiting
       ? Option.match(Cause.findErrorOption(result.cause), {
-          onNone: () => gt("The license manifest could not load."),
+          onNone: () => gt`The license manifest could not load.`,
           onSome: (error) => error.message,
         })
       : null;

@@ -484,18 +484,6 @@ export const layer: Layer.Layer<
               });
         if (restoreFiles && scope.workspace === undefined)
           yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });
-        const staleScopeCheckpoints = staleCheckpoints.filter(
-          (stale) => stale.scopeId === scope.id,
-        );
-        if (staleScopeCheckpoints.length > 0) {
-          yield* checkpoints.deleteStaleRefs({ scope, checkpoints: staleScopeCheckpoints });
-        }
-        yield* checkpoints.discardRepositorySnapshots({
-          rootScope: scope,
-          thread: context.thread,
-          ordinals: runsToRollback.map((run) => run.ordinal),
-        });
-
         // Lock against full-row thread writes that could restore the old native session after rollback.
         yield* threadCommands.withLock(
           input.threadId,
@@ -609,6 +597,24 @@ export const layer: Layer.Layer<
           finishRollback,
         );
       } else yield* finishRollback;
+
+      // Ref deletion takes the folder lock and can wait for an in-flight capture.
+      const staleScopeCheckpoints = staleCheckpoints.filter((stale) => stale.scopeId === scope.id);
+      if (staleScopeCheckpoints.length > 0) {
+        yield* checkpoints.deleteStaleRefs({ scope, checkpoints: staleScopeCheckpoints }).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Edit from here kept stale checkpoint refs", {
+              threadId: input.threadId,
+              cause,
+            }),
+          ),
+        );
+      }
+      yield* checkpoints.discardRepositorySnapshots({
+        rootScope: scope,
+        thread: context.thread,
+        ordinals: runsToRollback.map((run) => run.ordinal),
+      });
     }, Effect.scoped);
 
     return CheckpointRollbackServiceV2.of({

@@ -1,3 +1,4 @@
+import { resolveSavedUiLocale } from "../../i18n/locales";
 import { Alert } from "react-native";
 import { translateUi } from "@t3tools/shared/uiLocale";
 import { AsyncResult } from "effect/reactivity";
@@ -9,9 +10,9 @@ export type { ConfirmDialogRequest, TextInputDialogRequest } from "./Dialog.type
 
 function defaultButtonText(message: "Cancel" | "OK") {
   const preferences = appAtomRegistry.get(mobilePreferencesAtom);
-  const language = AsyncResult.isSuccess(preferences)
-    ? (preferences.value.uiLanguage ?? "en")
-    : "en";
+  const language = resolveSavedUiLocale(
+    AsyncResult.isSuccess(preferences) ? preferences.value.uiLanguage : undefined,
+  );
   return translateUi(language, message);
 }
 

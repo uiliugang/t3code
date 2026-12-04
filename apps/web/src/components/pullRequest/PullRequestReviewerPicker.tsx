@@ -53,9 +53,7 @@ const TRUNCATED_LABELS: Record<
     ),
   "search-failed": (error, resolve) =>
     resolve(
-      msg("Only the people already listed are matched: the host search failed. {error}", {
-        error: error ?? "",
-      }),
+      msg`Only the people already listed are matched: the host search failed. ${{ error: error ?? "" }}`,
     ),
   "search-truncated": (_error, resolve) =>
     resolve(msg("More people match than the host returned. Keep typing to narrow it down.")),

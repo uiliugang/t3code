@@ -7,7 +7,7 @@ import {
   type LimitPoolWindow,
   type LimitPresentations,
 } from "@t3tools/shared/usageLimits";
-import { msg } from "gt-react-native";
+import { msg, plural, part } from "gt-react-native";
 
 import { m, type MessageResolver } from "../i18n/messages";
 
@@ -99,7 +99,7 @@ function accountName(account: LimitAccount, resolve: MessageResolver) {
   if (account.displayName && !account.displayName.includes("@")) return account.displayName;
   const email = account.email ?? account.displayName;
   if (!email?.includes("@"))
-    return resolve(msg("Account", { $context: "an unnamed provider account" }));
+    return resolve(msg({ context: "an unnamed provider account" })`Account`);
   const [local = "", domain = ""] = email.split("@");
   return `${local[0] ?? ""}${domain[0] ?? ""}`.toUpperCase();
 }
@@ -181,51 +181,36 @@ function subscriptionUsageText(
     subscriptionRemaining: translateUi(language, "Subscription remaining"),
     percentLeft: chinese
       ? "剩余 {remaining}%"
-      : resolve(msg("{remaining}% left", { remaining: "{remaining}" })),
+      : resolve(msg`${{ remaining: "{remaining}" }}% left`),
     windowPercentLeft: chinese
       ? "{window} · 剩余 {remaining}%"
-      : resolve(
-          msg("{window} · {remaining}% left", { window: "{window}", remaining: "{remaining}" }),
-        ),
+      : resolve(msg`${{ window: "{window}" }} · ${{ remaining: "{remaining}" }}% left`),
     left: chinese
       ? "剩余"
-      : resolve(msg("left", { $context: "follows a bold percentage, as in 40% left" })),
+      : resolve(msg({ context: "follows a bold percentage, as in 40% left" })`left`),
     notApplicable: chinese
       ? "暂无数据"
-      : resolve(msg("N/A", { $context: "no usage limit for the chosen period" })),
-    openApp: chinese ? "打开 T3" : resolve(msg("Open {app}", { app: "T3" })),
+      : resolve(msg({ context: "no usage limit for the chosen period" })`N/A`),
+    openApp: chinese ? "打开 T3" : resolve(msg`Open ${{ app: "T3" }}`),
     noLimits: chinese ? "暂无订阅额度数据。" : resolve(msg("No subscription limits available.")),
-    asOf: chinese ? "更新于 {time}" : resolve(msg("As of {time}", { time: "{time}" })),
-    tapToConnect: chinese
-      ? "轻点以在 T3 中连接"
-      : resolve(msg("Tap to connect in {app}", { app: "T3" })),
+    asOf: chinese ? "更新于 {time}" : resolve(msg`As of ${{ time: "{time}" }}`),
+    tapToConnect: chinese ? "轻点以在 T3 中连接" : resolve(msg`Tap to connect in ${{ app: "T3" }}`),
     providerAccessibility: resolve(
       // oxlint-disable-next-line t3code/no-untranslated-copy -- placeholders the widget fills in
-      msg("{provider}. {detail}.", { provider: "{provider}", detail: "{detail}" }),
+      msg`${{ provider: "{provider}" }}. ${{ detail: "{detail}" }}.`,
     ),
     windowAccessibility: chinese
       ? "{provider}，{window}，剩余百分之{remaining}。{reset}。{detail}。"
       : resolve(
-          msg("{provider}, {window}, {remaining} percent remaining. {reset}. {detail}.", {
-            provider: "{provider}",
-            window: "{window}",
-            remaining: "{remaining}",
-            reset: "{reset}",
-            // oxlint-disable-next-line t3code/no-untranslated-copy -- placeholders the widget fills in
-            detail: "{detail}",
-          }),
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- placeholders the widget fills in
+          msg`${{ provider: "{provider}" }}, ${{ window: "{window}" }}, ${{ remaining: "{remaining}" }} percent remaining. ${{ reset: "{reset}" }}. ${{ detail: "{detail}" }}.`,
         ),
     moreInApp: Object.fromEntries(
       Array.from({ length: maxHiddenWindows }, (_, index) => [
         String(index + 1),
         chinese
           ? `另有 ${index + 1} 项，请在 T3 查看`
-          : resolve(
-              msg("{count, plural, one {{count} more in {app}} other {{count} more in {app}}}", {
-                count: index + 1,
-                app: "T3",
-              }),
-            ),
+          : resolve(msg`${{ count: index + 1 }} more in ${{ app: "T3" }}`),
       ]),
     ),
   };
@@ -296,10 +281,13 @@ function subscriptionUsageProps(
               ? chinese
                 ? t("{count} accounts · pooled", { count: pool.accounts.length })
                 : resolve(
-                    msg(
-                      "{count, plural, one {{count} account · pooled} other {{count} accounts · pooled}}",
+                    msg`${plural(
                       { count: pool.accounts.length },
-                    ),
+                      {
+                        one: part`${{ count: pool.accounts.length }} account · pooled`,
+                        other: part`${{ count: pool.accounts.length }} accounts · pooled`,
+                      },
+                    )}`,
                   )
               : t("Subscription remaining"),
           expiresAt: fresh ? expiresAt : 0,

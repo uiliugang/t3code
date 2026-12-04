@@ -272,7 +272,7 @@ export function ThreadHtmlRender(props: {
         {requiresSource || (uri !== null && !failed) ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt("Open {title}", { title })}
+            accessibilityLabel={gt`Open ${{ title }}`}
             hitSlop={8}
             className="h-7 w-7 items-center justify-center rounded-full border border-border/60 bg-card/80"
             onPress={openDocument}
@@ -298,7 +298,7 @@ export function ThreadHtmlRender(props: {
         ) : requiresSource ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt("Open {title}", { title })}
+            accessibilityLabel={gt`Open ${{ title }}`}
             className="flex-1 items-center justify-center"
             onPress={openDocument}
           >
@@ -307,7 +307,7 @@ export function ThreadHtmlRender(props: {
         ) : failed || asset._tag === "Failure" ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt("Reload {title}", { title })}
+            accessibilityLabel={gt`Reload ${{ title }}`}
             className="flex-1 items-center justify-center"
             onPress={() => {
               retried.current = false;

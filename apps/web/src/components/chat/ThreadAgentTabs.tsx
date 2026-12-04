@@ -60,7 +60,7 @@ export function ThreadAgentTabs() {
   };
   return (
     <div className="ms-auto flex min-w-0 max-w-[78%] items-center lg:max-w-[76%]">
-      <div role="tablist" aria-label={gt("Agents")} className="flex min-w-0" onKeyDown={handleKeys}>
+      <div role="tablist" aria-label={gt`Agents`} className="flex min-w-0" onKeyDown={handleKeys}>
         {tabs
           .filter(({ id }) => visibleAgentIds.has(id))
           .map((tab) => (
@@ -104,7 +104,7 @@ function AgentOverflowMenu({
       }}
     >
       <PopoverTrigger
-        aria-label={gt("All agents")}
+        aria-label={gt`All agents`}
         render={
           <button
             type="button"
@@ -130,15 +130,15 @@ function AgentOverflowMenu({
       <PopoverPopup align="end" width="md" touchBackdrop>
         <div className="relative flex min-h-[44px] items-center justify-between gap-3">
           <div className={searchOpen ? "sr-only" : undefined}>
-            <PopoverTitle>{gt("All agents")}</PopoverTitle>
+            <PopoverTitle>{gt`All agents`}</PopoverTitle>
           </div>
           {searchOpen ? (
             <input
               ref={(element) => element?.focus({ preventScroll: true })}
               id={searchId}
               type="search"
-              aria-label={gt("Search agents")}
-              placeholder={gt("Search agents")}
+              aria-label={gt`Search agents`}
+              placeholder={gt`Search agents`}
               value={query}
               onChange={(event) => setQuery(event.currentTarget.value)}
               className="h-[44px] w-full min-w-0 rounded-lg bg-muted ps-3 pe-12 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-search-cancel-button]:appearance-none"
@@ -146,7 +146,7 @@ function AgentOverflowMenu({
           ) : null}
           <button
             type="button"
-            aria-label={gt("Search agents")}
+            aria-label={gt`Search agents`}
             aria-expanded={searchOpen}
             aria-controls={searchOpen ? searchId : undefined}
             onClick={() => {

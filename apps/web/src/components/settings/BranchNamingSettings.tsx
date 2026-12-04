@@ -45,15 +45,13 @@ export function BranchNamingSettings() {
         description={t("Choose how new worktree branches are named from your first message.")}
         status={
           !modeMixed && settings.branchNamingMode === "semantic"
-            ? gt(
-                "The model chooses a prefix that describes the work, such as feat/add-search, fix/login-timeout, or refactor/auth.",
-              )
+            ? gt`The model chooses a prefix that describes the work, such as feat/add-search, fix/login-timeout, or refactor/auth.`
             : undefined
         }
         resetAction={
           settings.branchNamingMode !== DEFAULT_SERVER_SETTINGS.branchNamingMode || modeMixed ? (
             <SettingResetButton
-              ariaLabel={gt("Reset branch naming to default")}
+              ariaLabel={gt`Reset branch naming to default`}
               onClick={() =>
                 updateSettings({ branchNamingMode: DEFAULT_SERVER_SETTINGS.branchNamingMode })
               }
@@ -69,11 +67,11 @@ export function BranchNamingSettings() {
               }
             }}
           >
-            <SelectTrigger size="sm" aria-label={gt("Worktree branch naming")}>
+            <SelectTrigger size="sm" aria-label={gt`Worktree branch naming`}>
               <SelectValue>
                 {(value: BranchNamingMode | null) =>
                   value === null
-                    ? gt("Mixed", { $context: "values differ across targets" })
+                    ? gt({ context: "values differ across targets" })`Mixed`
                     : m(MODES[value])
                 }
               </SelectValue>
@@ -100,7 +98,7 @@ export function BranchNamingSettings() {
             prefixMixed ||
             settings.branchNamePrefix !== DEFAULT_SERVER_SETTINGS.branchNamePrefix ? (
               <SettingResetButton
-                ariaLabel={gt("Reset branch prefix to default")}
+                ariaLabel={gt`Reset branch prefix to default`}
                 onClick={() =>
                   updateSettings({ branchNamePrefix: DEFAULT_SERVER_SETTINGS.branchNamePrefix })
                 }
@@ -139,7 +137,7 @@ export function BranchNamingSettings() {
           resetAction={
             instructionsMixed || settings.branchNameInstructions !== "" ? (
               <SettingResetButton
-                ariaLabel={gt("Reset branch naming instructions to default")}
+                ariaLabel={gt`Reset branch naming instructions to default`}
                 onClick={() => updateSettings({ branchNameInstructions: "" })}
               />
             ) : null

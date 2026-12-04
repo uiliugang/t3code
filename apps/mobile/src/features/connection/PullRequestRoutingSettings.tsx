@@ -1,4 +1,4 @@
-import { msg, useMessages } from "gt-react-native";
+import { msg, useMessages, type Msg } from "gt-react-native";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
@@ -20,12 +20,12 @@ import { useUiTranslation } from "../../lib/useUiTranslation";
 
 const options: ReadonlyArray<{
   value: PullRequestRoutingPermission;
-  label: string;
+  label: string | Msg;
   description: string;
 }> = [
   {
     value: "off",
-    label: msg("Off", { $context: "pull request routing permission" }),
+    label: msg({ context: "pull request routing permission" })`Off`,
     description: msg("Keep source control requests on this environment."),
   },
   {

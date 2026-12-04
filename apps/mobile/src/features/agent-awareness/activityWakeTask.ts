@@ -28,18 +28,20 @@ if (Platform.OS === "android") {
             { readNoiseAgentActivity },
             { noiseActivityNotification },
             { loadMessageResolver },
+            { resolveSavedCatalogLocale },
             { loadPreferences },
           ] = await Promise.all([
             import("../../state/agentActivityWake"),
             import("./noiseActivityNotification"),
             import("../../i18n/messages"),
+            import("../../i18n/locales"),
             import("../../persistence/imperative"),
           ]);
           const { runtime } = await import("../../lib/runtime");
           const [{ states, preferences }, resolve] = await Promise.all([
             runtime.runPromise(readNoiseAgentActivity(environmentId, userId, deviceId)),
             loadPreferences().then((stored) =>
-              loadMessageResolver(stored.uiLanguage === "zh-CN" ? "zh" : "en"),
+              loadMessageResolver(resolveSavedCatalogLocale(stored.uiLanguage)),
             ),
           ]);
           const notification = noiseActivityNotification(

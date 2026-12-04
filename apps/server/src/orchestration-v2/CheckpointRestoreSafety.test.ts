@@ -16,6 +16,7 @@ import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
@@ -114,6 +115,7 @@ it.effect.each([
         Layer.mergeAll(
           NodeServices.layer,
           layerProject,
+          Layer.mock(GitVcsDriver.GitVcsDriver)({}),
           Layer.mock(TaskFolderStore.TaskFolderStore)({
             findContaining: () =>
               Effect.succeed(

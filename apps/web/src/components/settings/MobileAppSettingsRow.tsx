@@ -52,7 +52,7 @@ export function MobileAppSettingsRow() {
                       size={128}
                       level="M"
                       marginSize={1}
-                      title={gt("{store} link", { store })}
+                      title={gt`${{ store }} link`}
                     />
                   </div>
                   <Button

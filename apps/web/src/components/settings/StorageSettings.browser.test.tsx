@@ -1,16 +1,11 @@
 import type { Screen } from "../../../test/render";
-import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import { userEvent } from "vite-plus/test/browser";
 import type { ReactNode } from "react";
 import { act, fakeTimers, render } from "../../../test/render";
 import { RegistryProvider } from "@effect/atom-react";
 import { DEFAULT_SERVER_SETTINGS, ProjectId, type StorageCleanupReport } from "@t3tools/contracts";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
 import { expect, it, vi } from "vite-plus/test";
-import { __setClientSettingsForTests } from "../../hooks/useSettings";
-
-import { initializeI18n } from "~/i18n/initializeI18n";
 
 import "~/index.css";
 
@@ -104,9 +99,6 @@ vi.mock(import("../ui/toast"), async (original) => {
 import { StorageCleanupSections } from "./StorageSettings";
 
 function setup() {
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-  // GTProvider leaves its locale in a cookie; this sets it back to English.
-  initializeI18n(() => {});
   state.settings = {
     ...DEFAULT_SERVER_SETTINGS,
     autoDeleteMergedBranches: false,
@@ -190,12 +182,7 @@ it.each([
   async ({ locale, one, other }) => {
     setup();
     setRetentionValues([1], [8]);
-    const translations = await getTranslationsSnapshot(locale);
-    await using screen = await render(
-      <GTProvider locale={locale} translations={translations}>
-        {panel()}
-      </GTProvider>,
-    );
+    await using screen = await render(panel(), { locale });
 
     const unitBesideAge = (age: string) =>
       Array.from(screen.container.querySelectorAll("input")).find((input) => input.value === age)
@@ -216,6 +203,7 @@ it("saves a newly enabled retention rule only once its age is committed", async 
   await userEvent.fill(daysInput(screen), "30");
   await userEvent.keyboard("{Enter}");
   expect(saves()).toEqual([{ browserArtifactsAfterDays: 30 }]);
+  await expect.element(daysInput(screen)).toHaveFocus();
   await expect.element(ruleSwitch(screen)).toBeChecked();
 });
 

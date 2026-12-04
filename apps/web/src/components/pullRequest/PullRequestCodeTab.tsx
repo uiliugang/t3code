@@ -72,9 +72,9 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
-import { msg, T, Var, useGT, useMessages } from "gt-react";
+import { mFallback, msg, T, useGT, useMessages, Var } from "gt-react";
 
-import { m, type MessageResolver } from "~/i18n/messages";
+import { m } from "~/i18n/messages";
 
 import { observeIntersection } from "~/lib/observeIntersection";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
@@ -221,8 +221,6 @@ const NO_SLICES: ReadonlyArray<DiffSlice> = [];
 // Query results outlive the panel's slices, so their parses survive closing and reopening
 // without retaining anything beyond the query cache's lifetime.
 const sliceParses = new WeakMap<PullRequestDiffResult, Map<string, RenderablePatch | null>>();
-// Cached parses keep a raw patch's reason untranslated; the view resolves it in the UI language.
-const keepMessage = ((message: string) => message) as MessageResolver;
 
 function parseSlice(slice: DiffSlice, cacheKey: string, ignoreWhitespace: boolean) {
   let parses = sliceParses.get(slice.source);
@@ -235,7 +233,8 @@ function parseSlice(slice: DiffSlice, cacheKey: string, ignoreWhitespace: boolea
     slice.patch,
     cacheKey,
     { compactPartialHunkOffsets: true, ignoreWhitespace },
-    keepMessage,
+    // Cached parses keep a raw patch's reason in English; the view resolves it in the UI language.
+    mFallback,
   );
   parses.set(cacheKey, parsed);
   return parsed;
@@ -1214,7 +1213,7 @@ function PullRequestCodeTab({
             </Button>
           </>
         ) : diffQuery.isPending ? (
-          gt("Loading more files...")
+          gt`Loading more files...`
         ) : null}
       </div>
     );
@@ -2070,8 +2069,10 @@ function PullRequestCodeTab({
           <FileExplorerPane
             resizable
             storageKey="t3code:diff-file-tree-width"
+            defaultWidth={320}
+            minWidth={192}
             defaultWidthFraction={0.3}
-            resizeLabel={gt("Resize PR Code files")}
+            resizeLabel={gt`Resize PR Code files`}
           >
             <DiffFileTree
               ariaLabel={t("{term} #{number} files", {

@@ -161,8 +161,8 @@ export function RightPanelSurfaceContent(props: {
       if (!pullRequest.supported) {
         return (
           <PullRequestsUnavailableState
-            title={gt("Pull requests unavailable")}
-            error={gt("Update this environment's T3 Code server to browse pull requests.")}
+            title={gt`Pull requests unavailable`}
+            error={gt`Update this environment's T3 Code server to browse pull requests.`}
           />
         );
       }

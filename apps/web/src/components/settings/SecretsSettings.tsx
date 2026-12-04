@@ -155,9 +155,9 @@ function EnvironmentSecretProviders({
                       <span className="shrink-0">{kind.name} ·</span>
                       <RedactedSensitiveText
                         value={classified.account}
-                        ariaLabel={gt("Toggle account visibility")}
-                        revealTooltip={gt("Click to reveal account")}
-                        hideTooltip={gt("Click to hide account")}
+                        ariaLabel={gt`Toggle account visibility`}
+                        revealTooltip={gt`Click to reveal account`}
+                        hideTooltip={gt`Click to hide account`}
                         className="max-w-full truncate"
                       />
                     </span>

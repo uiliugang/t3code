@@ -1,3 +1,4 @@
+import * as Schema from "effect/Schema";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import {
   errorDisplayMessage,
@@ -28,8 +29,7 @@ import {
   toggleSelection,
 } from "@t3tools/client-runtime/pull-request-selection";
 import { PullRequestOperationError, type PullRequestReviewerCandidate } from "@t3tools/contracts";
-import { Schema } from "effect";
-import { msg, useGT, useMessages } from "gt-react-native";
+import { msg, useGT, useMessages, select } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
@@ -64,9 +64,7 @@ const TRUNCATED_LABELS: Record<
     resolve(msg("The provider has more reviewers than are listed here. Search to find them.")),
   "search-failed": (error, resolve) =>
     resolve(
-      msg("Only listed reviewers are matched: the provider search failed. {error}", {
-        error: error ?? "",
-      }),
+      msg`Only listed reviewers are matched: the provider search failed. ${{ error: error ?? "" }}`,
     ),
   "search-truncated": (_error, resolve) =>
     resolve(msg("More reviewers match than the provider returned. Keep typing to narrow it down.")),
@@ -209,11 +207,11 @@ export function PullRequestReviewersScreen({ route }: StaticScreenProps<PullRequ
           const logins = people.map((person) => person.login).join(", ");
           Dialog.alert(
             requested
-              ? gt("Couldn't request a review from {logins}", { logins })
-              : gt("Couldn't remove the review request from {logins}", { logins }),
+              ? gt`Couldn't request a review from ${{ logins }}`
+              : gt`Couldn't remove the review request from ${{ logins }}`,
             cause instanceof Error
               ? (errorDisplayMessage(cause, resolveMessage) ?? cause.message)
-              : gt("The provider refused the change."),
+              : gt`The provider refused the change.`,
           );
         };
         const send = async (
@@ -326,15 +324,19 @@ export function PullRequestReviewersScreen({ route }: StaticScreenProps<PullRequ
                   {t(
                     "Tap someone to request a review. Tap a requested reviewer to remove the request.",
                   )}{" "}
-                  {gt("Changes are sent when you close this sheet.")}
+                  {gt`Changes are sent when you close this sheet.`}
                 </Text>
               )}
               {!allowed ? (
                 <Text className="text-xs text-foreground-muted">
-                  {gt(
-                    "Requesting reviews requires write access and an open {term, select, mr {merge request} cr {change request} other {pull request}}.",
+                  {gt`Requesting reviews requires write access and an open ${select(
                     { term },
-                  )}
+                    {
+                      mr: "merge request",
+                      cr: "change request",
+                      other: "pull request",
+                    },
+                  )}.`}
                 </Text>
               ) : null}
               {error && !manualWithCandidates ? (
@@ -357,11 +359,11 @@ export function PullRequestReviewersScreen({ route }: StaticScreenProps<PullRequ
                 accessibilityLabel={
                   item.kind === "team"
                     ? requested
-                      ? gt("Remove review request from {login} team", { login: item.login })
-                      : gt("Request review from {login} team", { login: item.login })
+                      ? gt`Remove review request from ${{ login: item.login }} team`
+                      : gt`Request review from ${{ login: item.login }} team`
                     : requested
-                      ? gt("Remove review request from {login}", { login: item.login })
-                      : gt("Request review from {login}", { login: item.login })
+                      ? gt`Remove review request from ${{ login: item.login }}`
+                      : gt`Request review from ${{ login: item.login }}`
                 }
                 accessibilityState={{ disabled }}
                 disabled={disabled}
@@ -377,7 +379,7 @@ export function PullRequestReviewersScreen({ route }: StaticScreenProps<PullRequ
                   </Text>
                   <Text className="text-xs text-foreground-muted" numberOfLines={1}>
                     {item.login}
-                    {item.kind === "team" ? ` · ${gt("Team", { $context: "reviewer kind" })}` : ""}
+                    {item.kind === "team" ? ` · ${gt({ context: "reviewer kind" })`Team`}` : ""}
                   </Text>
                 </View>
                 {requested ? (
@@ -450,10 +452,14 @@ export function PullRequestReviewersScreen({ route }: StaticScreenProps<PullRequ
             ) : (
               <Text className="text-danger-foreground">
                 {detail.error ??
-                  gt(
-                    "Couldn't load this {term, select, mr {merge request} cr {change request} other {pull request}}.",
+                  gt`Couldn't load this ${select(
                     { term },
-                  )}
+                    {
+                      mr: "merge request",
+                      cr: "change request",
+                      other: "pull request",
+                    },
+                  )}.`}
               </Text>
             )
           ) : (

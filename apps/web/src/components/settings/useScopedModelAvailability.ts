@@ -71,9 +71,7 @@ export function useScopedModelDisabledReason(
             "This model is unavailable on {environment}. Select that environment to choose its model separately.",
             { environment: environment.label },
           )
-        : gt(
-            "This model is unavailable on a selected environment. Select that environment to choose its model separately.",
-          );
+        : gt`This model is unavailable on a selected environment. Select that environment to choose its model separately.`;
       const generator = textGeneratorForSelection(candidate.settings, instanceId);
       if (shownGenerator !== undefined || generator !== undefined) {
         // Only the shown environment's model list is loaded; elsewhere it must reach the same API.

@@ -18,6 +18,9 @@ import WorkflowRunTagsMigration from "../../apps/server/src/persistence/Migratio
 import WorkflowMailSenderMigration from "../../apps/server/src/persistence/Migrations/135_WorkflowMailSender.ts";
 import WorkflowPoolsMigration from "../../apps/server/src/persistence/Migrations/136_WorkflowPools.ts";
 import WorkflowRunSubjectMigration from "../../apps/server/src/persistence/Migrations/137_WorkflowRunSubject.ts";
+import WorkflowOpenedRunReceiptsMigration from "../../apps/server/src/persistence/Migrations/141_WorkflowOpenedRunReceipts.ts";
+import WorkflowRunTagIndexMigration from "../../apps/server/src/persistence/Migrations/142_WorkflowRunTagIndex.ts";
+import WorkflowRunReferenceLookupMigration from "../../apps/server/src/persistence/Migrations/144_WorkflowRunReferenceLookup.ts";
 import type { WorkflowDefinition } from "../../apps/server/src/workflows/workflow.ts";
 import {
   type AgentResult,
@@ -88,6 +91,9 @@ const world = Effect.fn("gradeWorkflow.world")(function* (
       Effect.andThen(WorkflowMailSenderMigration),
       Effect.andThen(WorkflowPoolsMigration),
       Effect.andThen(WorkflowRunSubjectMigration),
+      Effect.andThen(WorkflowOpenedRunReceiptsMigration),
+      Effect.andThen(WorkflowRunTagIndexMigration),
+      Effect.andThen(WorkflowRunReferenceLookupMigration),
     ),
     database,
   );

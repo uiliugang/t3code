@@ -1,7 +1,7 @@
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
-import { useGT, useMessages } from "gt-react-native";
+import { useGT, useMessages, select } from "gt-react-native";
 import { memo } from "react";
 import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -89,16 +89,16 @@ export const PullRequestListRow = memo(
     const review = pullRequestListReviewStatus(item, m);
     const checksSpoken = item.checksState
       ? {
-          passing: gt("checks passing"),
-          failing: gt("checks failing"),
-          pending: gt("checks pending"),
+          passing: gt`checks passing`,
+          failing: gt`checks failing`,
+          pending: gt`checks pending`,
         }[item.checksState]
       : null;
     const checksLabel = item.checksState
       ? {
-          passing: gt("Checks passing"),
-          failing: gt("Checks failing"),
-          pending: gt("Checks pending"),
+          passing: gt`Checks passing`,
+          failing: gt`Checks failing`,
+          pending: gt`Checks pending`,
         }[item.checksState]
       : undefined;
     const checks = item.checksState ? pullRequestChecksStatus(item.checksState) : null;
@@ -114,20 +114,23 @@ export const PullRequestListRow = memo(
             accessibilityRole="button"
             accessibilityState={{ selected: props.selected, busy: props.busy }}
             accessibilityLabel={[
-              gt(
-                "{term, select, mr {Merge request} cr {Change request} other {Pull request}} {number}",
+              gt`${select(
                 {
                   term: changeRequestTermKind(
                     sourceControlClients.get(item.provider).changeRequest,
                   ),
-                  number: item.number,
                 },
-              ),
+                {
+                  mr: "Merge request",
+                  cr: "Change request",
+                  other: "Pull request",
+                },
+              )} ${{ number: item.number }}`,
               item.title,
               status.label,
               item.visibility === "private" ? t("Private") : null,
               conflict ? conflict.label.toLowerCase() : null,
-              gt("by {author}", { author: item.author?.login ?? t("Unknown author") }),
+              gt`by ${{ author: item.author?.login ?? t("Unknown author") }}`,
               review ? review.accessibleLabel : null,
               checksSpoken,
               item.stack

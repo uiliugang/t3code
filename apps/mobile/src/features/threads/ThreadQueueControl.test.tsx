@@ -51,14 +51,7 @@ vi.mock("expo-haptics", () => ({ selectionAsync: vi.fn() }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "test-uuid" }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: () => null } }));
 vi.mock("../../lib/assetImageSource", () => ({ assetImageSource: () => ({ uri: "" }) }));
-vi.mock("gt-react-native", () => ({
-  msg: (text: string) => text,
-  useGT: () => (text: string, params?: Record<string, string | number>) =>
-    params
-      ? text.replace(/\{(\w+)\}/g, (_, key: string) => String(params[key] ?? `{${key}}`))
-      : text,
-  useMessages: () => (text: string) => text,
-}));
+vi.mock("./useThreadWorkspace", () => ({ useMissingWorkspace: () => null }));
 vi.mock("../../lib/useUiTranslation", () => ({
   useUiTranslation: () => (text: string) => text,
 }));

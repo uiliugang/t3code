@@ -181,7 +181,7 @@ export function DevicePreviewScreen({
       : []),
     {
       id: "device-tools",
-      title: gt("Device tool versions"),
+      title: gt`Device tool versions`,
       icon: "info.circle",
       onPress: () =>
         Dialog.alert(
@@ -279,7 +279,7 @@ export function DevicePreviewScreen({
             title={preview?.name ?? t("Devices")}
             actions={[
               {
-                accessibilityLabel: gt("Home", { $context: "device home button" }),
+                accessibilityLabel: gt({ context: "device home button" })`Home`,
                 icon: "house",
                 disabled: !inputConnected,
                 onPress: pressHome,
@@ -290,7 +290,7 @@ export function DevicePreviewScreen({
                 onPress: () => onMaximize(preview?.key ?? null),
               },
             ]}
-            menus={[{ title: gt("Device options"), icon: "ellipsis", items: menuItems }]}
+            menus={[{ title: gt`Device options`, icon: "ellipsis", items: menuItems }]}
           />
           <View style={{ height: barOverlap }} />
         </>

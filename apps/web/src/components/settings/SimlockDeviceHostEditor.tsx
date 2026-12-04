@@ -104,7 +104,7 @@ export function SimlockDeviceHostEditor(props: {
     "problem" in plan
       ? plan.problem
       : invalidTokens.size > 0
-        ? gt("Enter a valid secret reference.")
+        ? gt`Enter a valid secret reference.`
         : null;
   const several = props.environments.length > 1;
 
@@ -233,8 +233,8 @@ export function SimlockDeviceHostEditor(props: {
               </p>
             </div>
             <div className="grid grid-cols-2 gap-3 text-sm">
-              {limit("maxLeases", gt("Devices at once"), 1, 20)}
-              {limit("maxLeaseMinutes", gt("Lease minutes"), 5, 240)}
+              {limit("maxLeases", gt`Devices at once`, 1, 20)}
+              {limit("maxLeaseMinutes", gt`Lease minutes`, 5, 240)}
             </div>
             <p className="text-xs text-muted-foreground">
               {t("A lease ends after the lease minutes even while in use.")}

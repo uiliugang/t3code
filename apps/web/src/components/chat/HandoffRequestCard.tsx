@@ -138,7 +138,7 @@ function PendingHandoffRequest(props: {
     });
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     const failure = squashAtomCommandFailure(result);
-    setError(failure instanceof Error ? failure.message : gt("The thread could not be moved."));
+    setError(failure instanceof Error ? failure.message : gt`The thread could not be moved.`);
   };
   const disabled = submitting || !canMove;
 
@@ -189,7 +189,7 @@ function PendingHandoffRequest(props: {
     }
     targets.refresh();
     if (threadHasUnsentDraft(useComposerDraftStore.getState(), threadRef)) {
-      setError(gt("Send or discard the unsent draft before moving."));
+      setError(gt`Send or discard the unsent draft before moving.`);
       return;
     }
     await answer(() => move(machine.environmentId, projectId));
@@ -197,7 +197,7 @@ function PendingHandoffRequest(props: {
 
   const moveToTarget = (projectId?: ProjectId) => {
     if (threadHasUnsentDraft(useComposerDraftStore.getState(), threadRef)) {
-      setError(gt("Send or discard the unsent draft before moving."));
+      setError(gt`Send or discard the unsent draft before moving.`);
       return;
     }
     if (toLink !== undefined) void linkAndMove(toLink, projectId);
@@ -229,12 +229,12 @@ function PendingHandoffRequest(props: {
           if (value) setPicked(value);
         }}
       >
-        <SelectTrigger size="sm" aria-label={gt("Machine to continue on")}>
+        <SelectTrigger size="sm" aria-label={gt`Machine to continue on`}>
           <SelectValue>
             {target?.label ??
               (targets.data === null && targets.error === null
-                ? gt("Asking linked machines…")
-                : gt("Choose a machine"))}
+                ? gt`Asking linked machines…`
+                : gt`Choose a machine`)}
           </SelectValue>
         </SelectTrigger>
         <SelectPopup alignItemWithTrigger={false}>
@@ -251,7 +251,7 @@ function PendingHandoffRequest(props: {
           ))}
           {linkable.map((machine) => (
             <SelectItem key={machine.environmentId} value={machine.environmentId}>
-              {gt("{machine} (not linked yet)", { machine: machine.label })}
+              {gt`${{ machine: machine.label }} (not linked yet)`}
             </SelectItem>
           ))}
         </SelectPopup>
@@ -259,10 +259,7 @@ function PendingHandoffRequest(props: {
       {toLink !== undefined ? (
         <div className="flex min-w-0 flex-col gap-2">
           <p className="text-xs text-muted-foreground">
-            {gt(
-              "This machine is not linked to {machine} yet. Moving the thread links them first, with a code this device creates there. Choose what agents here may do there.",
-              { machine: toLink.label },
-            )}
+            {gt`This machine is not linked to ${{ machine: toLink.label }} yet. Moving the thread links them first, with a code this device creates there. Choose what agents here may do there.`}
           </p>
           <LinkAccessPicker value={access} onChange={setAccess} disabled={disabled} forWriting />
         </div>
@@ -270,12 +267,12 @@ function PendingHandoffRequest(props: {
       {project.picker}
       {hasDraft ? (
         <p role="alert" className="text-xs text-destructive">
-          {gt("Send or discard the unsent draft before moving.")}
+          {gt`Send or discard the unsent draft before moving.`}
         </p>
       ) : null}
       {needsProject && project.picker === null && project.clone === undefined ? (
         <p className="text-xs text-muted-foreground">
-          {chosen?.reason ?? gt("No project is available on this machine.")}
+          {chosen?.reason ?? gt`No project is available on this machine.`}
         </p>
       ) : null}
       {(error ?? targets.error) !== null ? (
@@ -319,7 +316,7 @@ function PendingHandoffRequest(props: {
           }}
         >
           {project.clone ? (
-            gt("Add project and move")
+            gt`Add project and move`
           ) : toLink === undefined ? (
             <T>Move</T>
           ) : (

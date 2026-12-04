@@ -255,8 +255,8 @@ function formatProcessType(
 ): string {
   if (process.depth > 0) return resolve(msg("Subprocess"));
   if (/\b(codex|claude|opencode|cursor)\b/i.test(process.command))
-    return resolve(msg("Agent", { $context: "process type" }));
-  return resolve(msg("Process", { $context: "process type" }));
+    return resolve(msg({ context: "process type" })`Agent`);
+  return resolve(msg({ context: "process type" })`Process`);
 }
 
 function ProcessNameCell({
@@ -560,7 +560,7 @@ function ResourceHistoryWindowSelector({
   const gt = useGT();
   return (
     <ToggleGroup
-      aria-label={gt("Process history period")}
+      aria-label={gt`Process history period`}
       variant="segmented"
       value={[String(selectedWindowMs)]}
       onValueChange={(next) => {
@@ -726,7 +726,7 @@ function DiagnosticsLastChecked({ checkedAt }: { checkedAt: DateTime.Utc | null 
           ago
         </T>
       ) : (
-        gt("Checked {time}", { time: relative.value })
+        gt`Checked ${{ time: relative.value }}`
       )}
     </span>
   );
@@ -856,7 +856,7 @@ function DiagnosticsSettingsBody() {
         setOpenLogsDirectoryError(
           error instanceof Error
             ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-            : gt("Unable to open logs folder."),
+            : gt`Unable to open logs folder.`,
         );
       }
     })();
@@ -904,11 +904,11 @@ function DiagnosticsSettingsBody() {
         clearSignaling();
         toastManager.add({
           type: "error",
-          title: gt("Could not confirm signal"),
+          title: gt`Could not confirm signal`,
           description:
             error instanceof Error
               ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-              : gt("Failed to send {signal}.", { signal }),
+              : gt`Failed to send ${{ signal }}.`,
         });
         return;
       }
@@ -934,11 +934,11 @@ function DiagnosticsSettingsBody() {
         const error = squashAtomCommandFailure(result);
         toastManager.add({
           type: "error",
-          title: gt("Could not send {signal}", { signal }),
+          title: gt`Could not send ${{ signal }}`,
           description:
             error instanceof Error
               ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-              : gt("Failed to send {signal}.", { signal }),
+              : gt`Failed to send ${{ signal }}.`,
         });
       }
       return;
@@ -979,9 +979,9 @@ function DiagnosticsSettingsBody() {
       <SettingsPageContainer>
         <p className="text-sm text-muted-foreground">
           {environmentId === null
-            ? gt("Connect an environment to see diagnostics.")
+            ? gt`Connect an environment to see diagnostics.`
             : diagnosticsAccess.isPending
-              ? gt("Checking diagnostics access…")
+              ? gt`Checking diagnostics access…`
               : diagnosticsAccess.error}
         </p>
       </SettingsPageContainer>
@@ -1011,7 +1011,7 @@ function DiagnosticsSettingsBody() {
             value={processData ? formatCount(processData.processCount) : "..."}
           />
           <StatBlock
-            label={gt("CPU")}
+            label={gt`CPU`}
             value={processData ? `${processData.totalCpuPercent.toFixed(1)}%` : "..."}
             tooltip={t(
               "Total CPU across live child processes of the current server process. The desktop shell and other parent processes are not included.",
@@ -1077,11 +1077,9 @@ function DiagnosticsSettingsBody() {
       >
         <StatsGrid>
           <StatBlock
-            label={gt("CPU Time")}
+            label={gt`CPU Time`}
             value={resourceData ? formatCpuTime(resourceData.totalCpuSecondsApprox, m) : "..."}
-            tooltip={gt(
-              "Approximate active CPU time for the T3 server root process and its descendants during the selected window. It grows only while sampled processes use CPU and older samples leave as the window moves.",
-            )}
+            tooltip={gt`Approximate active CPU time for the T3 server root process and its descendants during the selected window. It grows only while sampled processes use CPU and older samples leave as the window moves.`}
           />
           <StatBlock
             label={t("Samples")}
@@ -1207,10 +1205,7 @@ function DiagnosticsSettingsBody() {
                 <AlertTriangleIcon className="size-3.5 h-lh shrink-0" />
                 <span>
                   {traceDiagnosticsPartialFailure
-                    ? gt(
-                        "Some trace files could not be read, so diagnostics may be incomplete. {message}",
-                        { message: traceDiagnosticsError.message },
-                      )
+                    ? gt`Some trace files could not be read, so diagnostics may be incomplete. ${{ message: traceDiagnosticsError.message }}`
                     : traceDiagnosticsError.message}
                 </span>
               </div>

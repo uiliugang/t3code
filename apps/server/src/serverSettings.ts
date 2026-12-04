@@ -396,15 +396,21 @@ export function applyProviderInstanceMutation(
     if (mutation.operation === "delete") removedIds.add(mutation.instanceId);
     else removedIds.delete(mutation.instanceId);
   }
-  const projectSettingsOverrides = Object.fromEntries(
-    Object.entries(settings.projectSettingsOverrides).map(([projectId, override]) => {
-      if (mutation.operation !== "delete" || !override?.providerInstances) {
-        return [projectId, override];
-      }
-      const { [mutation.instanceId]: _removed, ...remaining } = override.providerInstances;
-      return [projectId, { ...override, providerInstances: remaining }];
-    }),
-  );
+  const removedDriver = settings.providerInstances[mutation.instanceId]?.driver;
+  const clearProjectOverrides =
+    mutation.operation === "delete" ||
+    (mutation.operation === "remove" &&
+      removedDriver !== undefined &&
+      mutation.instanceId !== defaultInstanceIdForDriver(removedDriver));
+  const projectSettingsOverrides = clearProjectOverrides
+    ? Object.fromEntries(
+        Object.entries(settings.projectSettingsOverrides).map(([projectId, override]) => {
+          if (!override?.providerInstances?.[mutation.instanceId]) return [projectId, override];
+          const { [mutation.instanceId]: _removed, ...remaining } = override.providerInstances;
+          return [projectId, { ...override, providerInstances: remaining }];
+        }),
+      )
+    : settings.projectSettingsOverrides;
   const nativeSubagentDefaults =
     mutation.operation === "delete"
       ? (Object.fromEntries(
@@ -969,9 +975,20 @@ function migrateLegacyProviderSettings(
     if (Array.isArray(blob)) continue;
     const driver = kind;
     const instanceId = defaultInstanceIdForDriver(driver);
-    if (Object.hasOwn(providerInstances, instanceId)) continue;
-
     const { enabled: rawEnabled, ...config } = blob as Record<string, unknown>;
+    const existing = providerInstances[instanceId];
+    if (existing !== undefined) {
+      // Older builds saved enabled-only default instances and still read config from the legacy blob.
+      if (
+        existing.config === undefined &&
+        existing.driver === driver &&
+        Object.keys(config).length > 0
+      ) {
+        providerInstances[instanceId] = { ...existing, config };
+      }
+      continue;
+    }
+
     const explicitEnabled = typeof rawEnabled === "boolean" ? rawEnabled : undefined;
     const enabled =
       explicitEnabled ??

@@ -1,3 +1,4 @@
+import { resolveSavedUiLocale } from "../i18n/locales";
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -11,7 +12,7 @@ import {
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
 import { createSteadyShellAtoms } from "@t3tools/client-runtime/state/shell";
-import { DEFAULT_CLIENT_SETTINGS, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
@@ -62,9 +63,9 @@ export const threadEnvironment = createThreadEnvironmentAtoms(
   environmentShell.commandHistoryAtom,
   (registry) => {
     const preferences = registry.get(mobilePreferencesAtom);
-    return AsyncResult.isSuccess(preferences)
-      ? (preferences.value.uiLanguage ?? DEFAULT_CLIENT_SETTINGS.uiLanguage)
-      : DEFAULT_CLIENT_SETTINGS.uiLanguage;
+    return resolveSavedUiLocale(
+      AsyncResult.isSuccess(preferences) ? preferences.value.uiLanguage : undefined,
+    );
   },
 );
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({

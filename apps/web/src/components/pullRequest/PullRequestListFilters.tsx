@@ -67,6 +67,7 @@ import { resolveFilterOptions } from "./pullRequestListOptions";
 import { PullRequestActorAvatar } from "./pullRequestPresentation";
 import { PullRequestGlyph } from "./pullRequestIcons";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import type { Unresolved } from "~/i18n/messages";
 
 export interface PullRequestFilterOption<Value extends string> {
   readonly value: Value;
@@ -171,38 +172,38 @@ export const pullRequestProjectKey = (project: {
 const DRAFT_OPTIONS = [
   {
     value: UNFILTERED_VALUE,
-    label: msg("All", { $context: "pull request filter" }),
+    label: msg({ context: "pull request filter" })`All`,
     Icon: LayersIcon,
   },
   { value: "only", label: msg("Drafts only"), Icon: PullRequestGlyph.draft },
   { value: "hide", label: msg("Hide drafts"), Icon: EyeOffIcon },
-] as const satisfies ReadonlyArray<PullRequestFilterOption<string>>;
+] as const satisfies ReadonlyArray<Unresolved<PullRequestFilterOption<string>>>;
 
 const REVIEW_OPTIONS = [
   {
     value: UNFILTERED_VALUE,
-    label: msg("All", { $context: "pull request filter" }),
+    label: msg({ context: "pull request filter" })`All`,
     Icon: LayersIcon,
   },
   {
     value: "approved",
-    label: msg("Approved", { $context: "review decision" }),
+    label: msg({ context: "review decision" })`Approved`,
     Icon: CircleCheckIcon,
   },
   { value: "changes-requested", label: msg("Changes requested"), Icon: CircleXIcon },
   { value: "review-required", label: msg("Review required"), Icon: CircleDashedIcon },
   { value: "none", label: msg("No reviews"), Icon: CircleSlashIcon },
-] as const satisfies ReadonlyArray<PullRequestFilterOption<string>>;
+] as const satisfies ReadonlyArray<Unresolved<PullRequestFilterOption<string>>>;
 
 const CHECKS_OPTIONS = [
   {
     value: UNFILTERED_VALUE,
-    label: msg("All", { $context: "pull request filter" }),
+    label: msg({ context: "pull request filter" })`All`,
     Icon: LayersIcon,
   },
-  { value: "passing", label: msg("Passing", { $context: "checks filter" }), Icon: CircleCheckIcon },
-  { value: "failing", label: msg("Failing", { $context: "checks filter" }), Icon: CircleXIcon },
-] as const satisfies ReadonlyArray<PullRequestFilterOption<string>>;
+  { value: "passing", label: msg({ context: "checks filter" })`Passing`, Icon: CircleCheckIcon },
+  { value: "failing", label: msg({ context: "checks filter" })`Failing`, Icon: CircleXIcon },
+] as const satisfies ReadonlyArray<Unresolved<PullRequestFilterOption<string>>>;
 
 function PullRequestFilterRadioGroup<Value extends string>({
   label,
@@ -239,7 +240,7 @@ function PullRequestFilterRadioGroup<Value extends string>({
               ) : (
                 <span className="min-w-0 flex-1 truncate">{option.label}</span>
               )}
-              {option.unavailable ? <span className="shrink-0">{t("· Unavailable")}</span> : null}
+              {option.unavailable ? <span className="shrink-0">· {t("Unavailable")}</span> : null}
               <MenuRadioItemIndicator />
             </span>
           </MenuRadioItem>
@@ -363,9 +364,7 @@ function PullRequestAuthorChoices({
                   <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                     {t(
                       option.mergedCount === 1 ? "{count} merge loaded" : "{count} merges loaded",
-                      {
-                        count: option.mergedCount,
-                      },
+                      { count: option.mergedCount },
                     )}
                   </span>
                 ) : null}
@@ -672,19 +671,19 @@ export function PullRequestFiltersMenu({
           }
         />
         <PullRequestFilterRadioSubmenu
-          label={gt("Draft", { $context: "pull request filter" })}
+          label={gt({ context: "pull request filter" })`Draft`}
           value={filters.draft ?? UNFILTERED_VALUE}
           options={resolveFilterOptions(DRAFT_OPTIONS, resolve)}
           onChange={(draft) => updateFilter("draft", draft)}
         />
         <PullRequestFilterRadioSubmenu
-          label={gt("Review", { $context: "pull request filter" })}
+          label={gt({ context: "pull request filter" })`Review`}
           value={filters.review ?? UNFILTERED_VALUE}
           options={resolveFilterOptions(REVIEW_OPTIONS, resolve)}
           onChange={(review) => updateFilter("review", review)}
         />
         <PullRequestFilterRadioSubmenu
-          label={gt("Checks", { $context: "pull request filter" })}
+          label={gt({ context: "pull request filter" })`Checks`}
           value={filters.checks ?? UNFILTERED_VALUE}
           options={resolveFilterOptions(CHECKS_OPTIONS, resolve)}
           onChange={(checks) => updateFilter("checks", checks)}

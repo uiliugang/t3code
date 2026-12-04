@@ -107,7 +107,7 @@ function WorkspaceObserver({ onMembers }: { onMembers?: (ids: readonly string[])
 
 it("keeps one tab selected across a user follow-up and hides both subagent node ids from the main timeline", async () => {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-  initializeI18n(() => {});
+  initializeI18n();
   captured.sideThreadProps.length = 0;
   captured.connectedEnvs.clear();
 
@@ -173,7 +173,7 @@ it("keeps one tab selected across a user follow-up and hides both subagent node 
 
 it("keeps parentRef on the parent's environment when rendering a connected remote child thread", async () => {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-  initializeI18n(() => {});
+  initializeI18n();
   captured.sideThreadProps.length = 0;
   captured.connectedEnvs.clear();
   captured.connectedEnvs.add(remoteEnv);

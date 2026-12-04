@@ -1,5 +1,5 @@
 import { useUiTranslation } from "../../lib/useUiTranslation";
-import { useGT, useMessages } from "gt-react-native";
+import { useGT, useMessages, select } from "gt-react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
@@ -132,10 +132,10 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
   const quickAction = (() => {
     if (!isRepo) {
       return {
-        label: gt("Git unavailable"),
+        label: gt`Git unavailable`,
         disabled: true,
         kind: "show_hint" as const,
-        hint: gt("This workspace is not a git repository."),
+        hint: gt`This workspace is not a git repository.`,
       };
     }
     const action = resolveQuickAction(
@@ -150,13 +150,13 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
       ? {
           ...action,
           disabled: true,
-          hint: gt("This connection cannot change source control."),
+          hint: gt`This connection cannot change source control.`,
         }
       : action;
   })();
 
   const quickActionHint = quickAction.disabled
-    ? (quickAction.hint ?? gt("This action is unavailable."))
+    ? (quickAction.hint ?? gt`This action is unavailable.`)
     : null;
 
   const quickActionIcon: QuickActionIcon = (() => {
@@ -177,26 +177,43 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
     const prUrl = gitStatus?.pr?.state === "open" ? gitStatus.pr.url : null;
     if (!prUrl) {
       Dialog.alert(
-        gt("{term, select, mr {No open MR} cr {No open change request} other {No open PR}}", {
-          term,
-        }),
-        gt(
-          "{term, select, mr {This branch does not have an open merge request.} cr {This branch does not have an open change request.} other {This branch does not have an open pull request.}}",
+        gt`${select(
           { term },
-        ),
+          {
+            mr: "No open MR",
+            cr: "No open change request",
+            other: "No open PR",
+          },
+        )}`,
+        gt`${select(
+          { term },
+          {
+            mr: "This branch does not have an open merge request.",
+            cr: "This branch does not have an open change request.",
+            other: "This branch does not have an open pull request.",
+          },
+        )}`,
       );
       return;
     }
     if (!(await openPullRequest(prUrl))) {
       Dialog.alert(
-        gt(
-          "{term, select, mr {Unable to open MR} cr {Unable to open change request} other {Unable to open PR}}",
+        gt`${select(
           { term },
-        ),
-        gt(
-          "{term, select, mr {The merge request could not be opened.} cr {The change request could not be opened.} other {The pull request could not be opened.}}",
+          {
+            mr: "Unable to open MR",
+            cr: "Unable to open change request",
+            other: "Unable to open PR",
+          },
+        )}`,
+        gt`${select(
           { term },
-        ),
+          {
+            mr: "The merge request could not be opened.",
+            cr: "The change request could not be opened.",
+            other: "The pull request could not be opened.",
+          },
+        )}`,
       );
     }
   };
@@ -219,8 +236,8 @@ function useThreadGitControlModel(props: ThreadGitMenuProps) {
     ) {
       if (props.hasThread === false) {
         Dialog.alert(
-          gt("Choose a feature branch"),
-          gt("Switch branches before publishing changes from this draft."),
+          gt`Choose a feature branch`,
+          gt`Switch branches before publishing changes from this draft.`,
         );
         return;
       }
@@ -360,7 +377,7 @@ export function useThreadGitMenuDefinition(props: ThreadGitMenuProps): AppBarMen
                 title: compactMenuBranchLabel(props.currentBranch),
                 icon: "point.topleft.down.curvedto.point.bottomright.up",
                 disabled: true,
-                subtitle: gt("Repository worktrees"),
+                subtitle: gt`Repository worktrees`,
                 onPress: () => {},
               },
             ]
@@ -391,10 +408,10 @@ export function useThreadGitMenuDefinition(props: ThreadGitMenuProps): AppBarMen
         disabled: !(model.isRepo || repositoriesOnly) || props.hasThread === false,
         subtitle:
           props.hasThread === false
-            ? gt("Available after the first message")
+            ? gt`Available after the first message`
             : repositoriesOnly
-              ? gt("Turn diffs")
-              : gt("Turn diffs and worktree changes"),
+              ? gt`Turn diffs`
+              : gt`Turn diffs and worktree changes`,
         onPress: model.openReview,
       },
       ...(props.onMergeBack
@@ -415,12 +432,12 @@ export function useThreadGitMenuDefinition(props: ThreadGitMenuProps): AppBarMen
         disabled: props.hasThread === false,
         subtitle:
           props.hasThread === false
-            ? gt("Available after the first message")
+            ? gt`Available after the first message`
             : repositoriesOnly
-              ? gt("Repositories")
+              ? gt`Repositories`
               : props.tracksRepositories === true
-                ? gt("Commit, branches, repositories")
-                : gt("Commit, files, branches"),
+                ? gt`Commit, branches, repositories`
+                : gt`Commit, files, branches`,
         onPress: model.openGitInspector,
       },
     ],

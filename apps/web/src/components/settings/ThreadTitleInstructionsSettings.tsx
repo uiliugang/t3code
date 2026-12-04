@@ -28,11 +28,11 @@ export function ThreadTitleInstructionsSettings() {
       serverScoped
       settingKeys={["threadTitleInstructions"]}
       {...searchableSetting("thread-title-instructions")}
-      description={gt("Appended to the prompt for new and regenerated thread titles.")}
+      description={gt`Appended to the prompt for new and regenerated thread titles.`}
       resetAction={
         mixed || settings.threadTitleInstructions !== "" ? (
           <SettingResetButton
-            ariaLabel={gt("Reset thread title instructions to default")}
+            ariaLabel={gt`Reset thread title instructions to default`}
             onClick={() => updateSettings({ threadTitleInstructions: "" })}
           />
         ) : null
@@ -49,8 +49,8 @@ export function ThreadTitleInstructionsSettings() {
           defaultValue={mixed ? "" : settings.threadTitleInstructions}
           placeholder={
             mixed
-              ? gt("Mixed. Enter instructions to apply to all selected targets.")
-              : gt("Keep titles to a few words. Lead with the main subject.")
+              ? gt`Mixed. Enter instructions to apply to all selected targets.`
+              : gt`Keep titles to a few words. Lead with the main subject.`
           }
           onBlur={(event) => {
             const value = event.target.value.trim();

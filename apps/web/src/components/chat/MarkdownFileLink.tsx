@@ -214,15 +214,13 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
 
   const handleCopy = (resolveValue: () => Promise<string>, title: string) => {
     const failureTitle =
-      title === "Relative path"
-        ? gt("Failed to copy relative path")
-        : gt("Failed to copy full path");
+      title === "Relative path" ? gt`Failed to copy relative path` : gt`Failed to copy full path`;
     if (typeof window === "undefined" || !navigator.clipboard?.writeText) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
           title: failureTitle,
-          description: gt("Clipboard API unavailable."),
+          description: gt`Clipboard API unavailable.`,
         }),
       );
       return;
@@ -247,7 +245,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         stackedThreadToast({
           type: "error",
           title: failureTitle,
-          description: error instanceof Error ? error.message : gt("An error occurred."),
+          description: error instanceof Error ? error.message : gt`An error occurred.`,
         }),
       );
     });
@@ -272,7 +270,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
           ...(onReveal && revealLabel ? ([{ id: "reveal", label: revealLabel }] as const) : []),
           ...(onDownload && !isDirectory
             ? ([
-                { id: "download", label: gt("Download", { $context: "verb, saves a file" }) },
+                { id: "download", label: gt({ context: "verb, saves a file" })`Download` },
               ] as const)
             : []),
           ...copyItems.map(({ id, label }) => ({ id, label })),
@@ -375,6 +373,10 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
           return;
         }
         handleOpenInFilePreview();
+      }}
+      onAuxClick={(event) => {
+        // Middle-clicking an <a> skips onClick and would open href as a broken app route.
+        if (event.button === 1) event.preventDefault();
       }}
       onContextMenu={handleContextMenu}
       onKeyDown={openContextMenuFromKeyboard}

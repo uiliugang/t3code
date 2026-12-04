@@ -23,10 +23,8 @@ export function RelayCompatibilitySwitch({
   return (
     <View className="rounded-[24px] bg-grouped-card">
       <ListToggleRow
-        label={gt("Allow T3 Connect without end-to-end encryption")}
-        description={gt(
-          "For official and older hosts. Without end-to-end encryption, the tunnel provider can read chats, files, and terminal traffic.",
-        )}
+        label={gt`Allow T3 Connect without end-to-end encryption`}
+        description={gt`For official and older hosts. Without end-to-end encryption, the tunnel provider can read chats, files, and terminal traffic.`}
         value={ready && preferences.value.allowT3ConnectWithoutE2ee === true}
         disabled={!ready || saving}
         onValueChange={(allowed) => {

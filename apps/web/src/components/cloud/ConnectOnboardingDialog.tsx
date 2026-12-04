@@ -254,7 +254,7 @@ function ConfiguredConnectOnboardingDialog() {
     >
       <WizardPopup>
         <WizardHeader
-          title={gt("Set up T3 Connect")}
+          title={gt`Set up T3 Connect`}
           description={
             <T>
               Mesh your devices together. Publish this environment and connect the rest, all in one

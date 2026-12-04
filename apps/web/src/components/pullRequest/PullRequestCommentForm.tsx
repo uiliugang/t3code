@@ -173,7 +173,7 @@ export function PullRequestCommentForm({
                 </span>
               </span>
             ) : submitting === "reopen" ? (
-              gt("Reopening...")
+              gt`Reopening...`
             ) : (
               t("Reopen with comment")
             )}

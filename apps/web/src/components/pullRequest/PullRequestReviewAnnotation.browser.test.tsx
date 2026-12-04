@@ -7,8 +7,8 @@ import {
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { registerCommands } from "~/shortcuts/dispatcher";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { act, render } from "../../../test/render";
 import { RightPanelSheet } from "../RightPanelSheet";
 import { ReviewThreadCard } from "./PullRequestReviewAnnotation";
@@ -135,10 +135,8 @@ it("Escape cancels a review reply without closing the right panel sheet", async 
 
 it("renders the outdated label in the UI language", async () => {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "zh-CN" });
-  using _locale = {
-    [Symbol.dispose]() {
-      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
-    },
+  using _settings = {
+    [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
   };
   await using screen = await render(
     <ReviewThreadCard
@@ -158,6 +156,7 @@ it("renders the outdated label in the UI language", async () => {
       onToggleResolved={() => {}}
       onReacted={() => {}}
     />,
+    { locale: "zh" },
   );
 
   await expect.element(screen.getByText("已过期", { exact: true })).toBeVisible();

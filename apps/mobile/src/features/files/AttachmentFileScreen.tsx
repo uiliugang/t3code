@@ -219,11 +219,11 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
   const subtitle =
     sizeBytes > 0
       ? draftKey
-        ? gt("Draft attachment · {size}", { size: formatAttachmentSize(sizeBytes, messages) })
-        : gt("Attachment · {size}", { size: formatAttachmentSize(sizeBytes, messages) })
+        ? gt`Draft attachment · ${{ size: formatAttachmentSize(sizeBytes, messages) }}`
+        : gt`Attachment · ${{ size: formatAttachmentSize(sizeBytes, messages) }}`
       : draftKey
-        ? gt("Draft attachment")
-        : gt("Attachment");
+        ? gt`Draft attachment`
+        : gt`Attachment`;
   const refresh = useRefreshAssetUrl(environmentId, resource);
   const capabilities = useEnvironmentServerConfig(environmentId)?.environment.capabilities;
 

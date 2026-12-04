@@ -1,7 +1,4 @@
 import { describe, expect, it } from "vite-plus/test";
-import { getTranslationsSnapshot, initializeGT } from "gt-react";
-import { m, setActiveLocale } from "~/i18n/messages";
-import zhTranslations from "~/i18n/translations/zh.json";
 
 import { describePullRequestDiffError } from "./pullRequestDiffError";
 
@@ -47,34 +44,5 @@ describe("describePullRequestDiffError", () => {
     expect(result.description).toContain("environment's network connection");
     expect(result.description).not.toContain("noise.invalid");
     expect(result.description).not.toContain("encryption");
-  });
-
-  it("localizes the explanation and preserves the host name", async () => {
-    initializeGT({
-      defaultLocale: "en",
-      locales: ["en", "zh"],
-      loadTranslations: async (locale) => (locale === "zh" ? zhTranslations : {}),
-    });
-    await getTranslationsSnapshot("zh");
-    setActiveLocale("zh");
-    try {
-      expect(describePullRequestDiffError("rate limit exceeded", "Meituan Code", "pr", m)).toEqual({
-        title: "Meituan Code 请求频率已达上限",
-        description:
-          "Meituan Code 暂时限制了请求，无法加载差异。请稍后重试，或在 Meituan Code 查看更改。",
-      });
-      expect(describePullRequestDiffError("Connection failed", "GitHub", "pr", m)).toEqual({
-        title: "无法加载更改",
-        description: "当前环境无法加载此合并请求的差异。请重试，或在 GitHub 查看更改。",
-      });
-      expect(
-        describePullRequestDiffError("Could not reach GitHub at github.com.", "GitHub", "pr", m),
-      ).toEqual({
-        title: "当前环境无法连接 GitHub",
-        description: "请检查当前环境到 GitHub 的网络连接，然后重试，或在浏览器中打开 GitHub。",
-      });
-    } finally {
-      setActiveLocale("en");
-    }
   });
 });

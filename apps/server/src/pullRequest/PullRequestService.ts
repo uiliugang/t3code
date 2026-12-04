@@ -512,6 +512,17 @@ function providerDetail(
   return unavailableRequirement(requirementOf, error) ?? error.detail;
 }
 
+/**
+ * Whether a write may have changed the change request: a host can apply part of a write it then
+ * rejects, while a refusal before any host call carries no provider error.
+ */
+function mayHaveWritten(exit: Exit.Exit<void, PullRequestError>): boolean {
+  if (Exit.isSuccess(exit) || Cause.hasInterrupts(exit.cause)) return true;
+  return Option.exists(Cause.findErrorOption(exit.cause), (error) =>
+    isPullRequestProviderError(error.cause),
+  );
+}
+
 function toPullRequestErrorWith(
   requirementOf: UnavailableRequirementOf,
 ): (operation: string) => (error: PullRequestProviderError) => PullRequestError {
@@ -1791,19 +1802,30 @@ export const make = Effect.gen(function* () {
     const legacyCursorKey = (project: SupportedProject) =>
       `${project.host} ${(project.repositoryKey ?? project.repository).toLowerCase()}`;
     const legacyCursorProjects = Map.groupBy(projects, legacyCursorKey);
-    const cursorOf = (project: SupportedProject): ListCursor | undefined => {
+    const inputCursorKey = (project: SupportedProject): string | undefined => {
       if (continuation === null) return undefined;
+      if (continuation.has(project.cursorKey)) return project.cursorKey;
       const legacy = legacyCursorKey(project);
-      return (
-        continuation.get(project.cursorKey) ??
-        (legacyCursorProjects.get(legacy)?.length === 1 ? continuation.get(legacy) : undefined)
-      );
+      return legacyCursorProjects.get(legacy)?.length === 1 && continuation.has(legacy)
+        ? legacy
+        : undefined;
+    };
+    const cursorOf = (project: SupportedProject): ListCursor | undefined => {
+      const key = inputCursorKey(project);
+      return key === undefined ? undefined : continuation?.get(key);
     };
     const selected =
       continuation === null
         ? projects
         : projects.filter((project) => cursorOf(project) !== undefined);
     const readable = selected.filter((project) => viewerOfSource(project) !== undefined);
+    const nextCursors: Record<string, string> = {};
+    for (const project of selected) {
+      if (viewerOfSource(project) !== undefined) continue;
+      const key = inputCursorKey(project);
+      const raw = key === undefined ? undefined : input.cursors?.[key];
+      if (key !== undefined && raw !== undefined) nextCursors[key] = raw;
+    }
     const unreadable = selected
       .filter((project) => viewerOfSource(project) === undefined)
       .map((project) => {
@@ -1821,8 +1843,8 @@ export const make = Effect.gen(function* () {
         providers,
         entries: [],
         errors: unreadable,
-        truncated: false,
-        nextCursors: {},
+        truncated: Object.keys(nextCursors).length > 0,
+        nextCursors,
       };
       const errors = viewerResults.flatMap((result) =>
         result.error === null ||
@@ -1905,9 +1927,10 @@ export const make = Effect.gen(function* () {
               };
             },
           ),
-          Effect.catch((error): Effect.Effect<RepositoryBatch> =>
-            Effect.succeed({
-              key,
+          Effect.catch((error): Effect.Effect<RepositoryBatch> => {
+            const failedCursorKey = inputCursorKey(project);
+            return Effect.succeed({
+              key: failedCursorKey ?? key,
               entries: [],
               errors: [
                 {
@@ -1922,10 +1945,11 @@ export const make = Effect.gen(function* () {
                       : `${project.repository} could not be read. ${error.accessHint}`,
                 },
               ],
-              truncated: false,
-              nextCursor: null,
-            }),
-          ),
+              truncated: cursor !== undefined,
+              nextCursor:
+                failedCursorKey === undefined ? null : (input.cursors?.[failedCursorKey] ?? null),
+            });
+          }),
         );
       }
     };
@@ -1939,6 +1963,7 @@ export const make = Effect.gen(function* () {
         if (
           input.filters === undefined ||
           cursor === null ||
+          batch.errors.length > 0 ||
           batch.entries.length >= limit ||
           reads >= FILTERED_LIST_READS
         ) {
@@ -2071,7 +2096,6 @@ export const make = Effect.gen(function* () {
     }
     const batches = (yield* Effect.all(reads, { concurrency: REPOSITORY_CONCURRENCY })).flat();
 
-    const nextCursors: Record<string, string> = {};
     for (const batch of batches) {
       if (batch.nextCursor !== null) nextCursors[batch.key] = batch.nextCursor;
     }
@@ -2096,7 +2120,7 @@ export const make = Effect.gen(function* () {
         providers,
         entries,
         errors: [...unreadable, ...batches.flatMap((batch) => batch.errors)],
-        truncated: batches.some((batch) => batch.truncated),
+        truncated: batches.some((batch) => batch.truncated) || Object.keys(nextCursors).length > 0,
         nextCursors,
       },
       expiresAt,
@@ -4378,15 +4402,19 @@ export const make = Effect.gen(function* () {
         const ref = yield* canonicalRef(input);
         yield* readCache.invalidate(refScope(ref)).pipe(
           Effect.andThen(method(input)),
-          Effect.ensuring(readCache.invalidate(refScope(ref))),
-          Effect.tap(() =>
-            Effect.sync(() => {
-              bumpRefEpoch(ref);
-              listingsEpoch = ++epochCounter;
-            }),
+          Effect.onExit((exit) =>
+            readCache.invalidate(refScope(ref)).pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  if (!mayHaveWritten(exit)) return Effect.void;
+                  bumpRefEpoch(ref);
+                  listingsEpoch = ++epochCounter;
+                  return SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);
+                }),
+              ),
+            ),
           ),
         );
-        yield* SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);
       });
   const selectChecks = Effect.fn("PullRequestService.selectChecks")(function* (
     project: SupportedProject,

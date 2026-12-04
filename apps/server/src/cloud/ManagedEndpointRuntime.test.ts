@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -107,9 +108,11 @@ function makeHandle(input: {
   readonly exitCode?: Effect.Effect<ChildProcessSpawner.ExitCode>;
   readonly output?: Stream.Stream<Uint8Array>;
 }) {
+  const exitCode = input.exitCode ?? Effect.never;
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(input.pid),
-    exitCode: input.exitCode ?? Effect.never,
+    exitCode,
+    exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
     isRunning: Effect.sync(() => input.isRunning?.() ?? true),
     kill: () =>
       Effect.sync(() => {
@@ -437,7 +440,7 @@ describe("CloudManagedEndpointRuntime", () => {
   ) {
     const spawned: Array<ChildProcess.StandardCommand> = [];
     const killed: Array<number> = [];
-    const outputs: Array<Queue.Queue<Uint8Array>> = [];
+    const outputs: Array<Queue.Queue<Uint8Array, Cause.Done>> = [];
     const exits: Array<Deferred.Deferred<ChildProcessSpawner.ExitCode>> = [];
     const started = yield* Queue.unbounded<number>();
     const spawner = ChildProcessSpawner.make((command) =>
@@ -455,7 +458,7 @@ describe("CloudManagedEndpointRuntime", () => {
             description: "cloudflared temporarily unavailable",
           });
         }
-        const output = yield* Queue.unbounded<Uint8Array>();
+        const output = yield* Queue.unbounded<Uint8Array, Cause.Done>();
         const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
         outputs[index] = output;
         exits[index] = exit;
@@ -478,6 +481,9 @@ describe("CloudManagedEndpointRuntime", () => {
     );
     const emit = (index: number, lines: string) =>
       Queue.offer(outputs[index]!, new TextEncoder().encode(lines));
+    const finishOutput = (index: number) => Queue.end(outputs[index]!);
+    const exit = (index: number, code: number) =>
+      Deferred.succeed(exits[index]!, ChildProcessSpawner.ExitCode(code));
     const observe = (
       runtime: ManagedEndpointRuntime.CloudManagedEndpointRuntime["Service"],
       index: number,
@@ -489,7 +495,7 @@ describe("CloudManagedEndpointRuntime", () => {
       ).pipe(Effect.andThen(Stream.runHead(runtime.tunnelConnected)));
     const env: Record<string, string> =
       options.transport === undefined ? {} : { TUNNEL_TRANSPORT_PROTOCOL: options.transport };
-    return { spawner, env, spawned, killed, exits, started, emit, observe };
+    return { spawner, env, spawned, killed, started, emit, finishOutput, exit, observe };
   });
 
   it.effect("restarts only the inspected connector and supervises its replacement", () =>
@@ -563,6 +569,31 @@ describe("CloudManagedEndpointRuntime", () => {
     );
   });
 
+  it.effect("backs off restarting a relay client that ran 30s but never registered", () =>
+    Effect.gen(function* () {
+      // cloudflared retries edge discovery for ~30s on a dead resolver, then exits.
+      const fixture = yield* makeTransportSpawner();
+      const runtime = yield* buildCloudManagedEndpointRuntime(fixture.spawner);
+      yield* runtime.applyConfig(tunnelConfig);
+      expect(yield* Queue.take(fixture.started)).toBe(0);
+      // A connector that registered and stayed up is replaced at once (e.g. killed on wake).
+      yield* fixture.observe(runtime, 0);
+      yield* TestClock.adjust(Duration.seconds(31));
+      yield* fixture.finishOutput(0);
+      yield* fixture.exit(0, 143);
+      expect(yield* Queue.take(fixture.started)).toBe(1);
+
+      yield* TestClock.adjust(Duration.seconds(31));
+      yield* fixture.finishOutput(1);
+      yield* fixture.exit(1, 1);
+      yield* TestClock.adjust(Duration.millis(500));
+      expect(fixture.spawned).toHaveLength(2);
+
+      yield* TestClock.adjust(Duration.millis(600));
+      expect(fixture.spawned).toHaveLength(3);
+    }),
+  );
+
   it.effect("still owns a relay client when activation is interrupted while recording it", () =>
     Effect.gen(function* () {
       const fixture = yield* makeTransportSpawner();
@@ -597,7 +628,8 @@ describe("CloudManagedEndpointRuntime", () => {
 
       // The handed-over connector is supervised: its exit starts a replacement.
       expect(yield* Queue.take(fixture.started)).toBe(0);
-      yield* Deferred.succeed(fixture.exits[0]!, ChildProcessSpawner.ExitCode(1));
+      yield* fixture.finishOutput(0);
+      yield* fixture.exit(0, 1);
       expect(yield* Queue.take(fixture.started)).toBe(1);
 
       yield* runtime.applyConfig(null);
@@ -684,6 +716,27 @@ describe("CloudManagedEndpointRuntime", () => {
     },
   );
 
+  it.effect("requires post-quantum key agreement unless the user set it themselves", () =>
+    Effect.gen(function* () {
+      for (const chosen of [undefined, " ", "false"]) {
+        yield* Effect.gen(function* () {
+          const fixture = yield* makeTransportSpawner();
+          const runtime = yield* buildCloudManagedEndpointRuntime(
+            fixture.spawner,
+            layerRelayClientAvailable,
+            unusedHttpClient,
+            emptySecretStoreLayer,
+            chosen === undefined ? {} : { TUNNEL_POST_QUANTUM: chosen },
+          );
+          yield* runtime.applyConfig(tunnelConfig);
+          expect(fixture.spawned[0]!.options.env?.TUNNEL_POST_QUANTUM).toBe(
+            chosen?.trim() ? chosen : "true",
+          );
+        }).pipe(Effect.scoped);
+      }
+    }),
+  );
+
   it.effect(
     "retains automatic HTTP/2 fallback across restarts until expiry and respects overrides",
     () =>
@@ -755,6 +808,31 @@ describe("CloudManagedEndpointRuntime", () => {
           expect(next.spawned[1]!.args.slice(-3)).toEqual(["--protocol", "http2", "run"]);
         }).pipe(Effect.scoped);
       }),
+  );
+
+  it.effect("falls back to HTTP/2 when QUIC registration keeps timing out at startup", () =>
+    Effect.gen(function* () {
+      // cloudflared exits after its first QUIC registration fails, before its own fallback runs.
+      const registrationTimeout =
+        '2026-12-03T11:10:31Z ERR Register tunnel error from server side error="context deadline exceeded" connIndex=0 event=0 ip=2606:4700:a0::5\n' +
+        '2026-12-03T11:10:33Z ERR initial tunnel connection failed error="control stream error: context deadline exceeded"\n';
+      const fixture = yield* makeTransportSpawner();
+      const runtime = yield* buildCloudManagedEndpointRuntime(fixture.spawner);
+      yield* runtime.applyConfig(tunnelConfig);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        expect(yield* Queue.take(fixture.started)).toBe(attempt);
+        expect(fixture.spawned[attempt]!.args).not.toContain("--protocol");
+        // Node may deliver the exit event before the final stderr chunk arrives.
+        yield* fixture.exit(attempt, 1);
+        yield* TestClock.adjust(Duration.millis(1));
+        expect(fixture.spawned).toHaveLength(attempt + 1);
+        yield* fixture.emit(attempt, registrationTimeout);
+        yield* fixture.finishOutput(attempt);
+        yield* TestClock.adjust(Duration.seconds(2));
+      }
+      expect(yield* Queue.take(fixture.started)).toBe(3);
+      expect(fixture.spawned[3]!.args.slice(-3)).toEqual(["--protocol", "http2", "run"]);
+    }),
   );
 
   it.effect("remembers an HTTP/2 fallback the relay client made on its own", () =>

@@ -11,6 +11,7 @@ import {
   ComposerDictationStartAction,
   ComposerDictationStatus,
   ComposerDictationToolbar,
+  useDictationAccessibilityFocus,
 } from "../../voice-input/ComposerDictationControl";
 import type { useVoiceInputController } from "../../voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../../voice-input/voiceInputPresentation";
@@ -34,6 +35,12 @@ export function ScheduledTaskPromptField(props: {
   );
   const showsDictation = presentation.statusKind === "active";
   const showsIdleTrigger = voice.isAvailable && !showsDictation;
+  const {
+    startRef: dictationStartRef,
+    finishRef: dictationFinishRef,
+    focusStart,
+    focusFinish,
+  } = useDictationAccessibilityFocus();
 
   return (
     <View className="gap-2 border-t border-border-subtle px-4 py-3">
@@ -55,6 +62,7 @@ export function ScheduledTaskPromptField(props: {
         />
         {showsIdleTrigger ? (
           <ComposerDictationStartAction
+            ref={dictationStartRef}
             state={voice.state}
             isAvailable={voice.isAvailable}
             disabled={props.disabled}
@@ -68,7 +76,7 @@ export function ScheduledTaskPromptField(props: {
         onDismiss={voice.cancel}
       />
       {showsDictation ? (
-        <ComposerDictationToolbar showsDictation>
+        <ComposerDictationToolbar showsDictation onShown={focusFinish} onHidden={focusStart}>
           <View className="h-11 flex-row items-center">
             <ComposerDictationCancelAction presentation={presentation} onCancel={voice.cancel} />
             <ComposerDictationStatus
@@ -78,6 +86,7 @@ export function ScheduledTaskPromptField(props: {
               presentation={presentation}
             />
             <ComposerDictationPrimaryAction
+              ref={dictationFinishRef}
               state={voice.state}
               presentation={presentation}
               isAvailable={voice.isAvailable}

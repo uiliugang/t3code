@@ -43,8 +43,8 @@ import {
   nextPullRequestListInput,
   patchPullRequestListEntry,
   pullRequestListHead,
+  readPullRequestStat,
   shownPullRequestListPages,
-  pullRequestStatKey as statKey,
   scopedPullRequestListKey,
   withShownPullRequestStats,
   type EnvironmentPullRequestListEntry,
@@ -153,16 +153,21 @@ async function loadNextPages(
       const errors = value.errors.filter((error) => error.meituanSignIn === undefined);
       const unrelatedError =
         errors.length > 0 ? new Error(errors.map((error) => error.message).join("\n")) : null;
-      if (unrelatedError && signIn === undefined) throw unrelatedError;
       const next = appendPullRequestListPage(previous, value, input);
-      registry.set(pagesAtom, next);
-      if (unrelatedError) throw unrelatedError;
+      const sameAsSent =
+        JSON.stringify(Object.entries(input.cursors ?? pages.nextCursors).sort()) ===
+        JSON.stringify(Object.entries(next.nextCursors).sort());
       if (
-        input.cursors &&
-        Object.keys(next.nextCursors).length &&
-        JSON.stringify(Object.entries(input.cursors).sort()) ===
-          JSON.stringify(Object.entries(next.nextCursors).sort())
-      )
+        !unrelatedError ||
+        signIn !== undefined ||
+        value.entries.length ||
+        !sameAsSent ||
+        next.truncated !== previous.truncated
+      ) {
+        registry.set(pagesAtom, next);
+      }
+      if (unrelatedError) throw unrelatedError;
+      if (input.cursors && Object.keys(next.nextCursors).length && sameAsSent)
         throw new Error(m(msg("Couldn't advance the list. Try again.")));
     }),
   );
@@ -299,7 +304,7 @@ export function usePullRequestList(targets: readonly ListTarget[]) {
                   pages: {
                     ...pages,
                     entries: pages.entries.map((entry) => {
-                      const stat = stats.stats.get(statKey(entry));
+                      const stat = readPullRequestStat(stats.stats, entry);
                       return stat
                         ? { ...entry, additions: stat.additions, deletions: stat.deletions }
                         : entry;

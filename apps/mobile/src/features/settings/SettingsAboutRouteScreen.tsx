@@ -100,15 +100,15 @@ function AppSettingsSection() {
 
   const statusLabel =
     updateState === "checking"
-      ? gt("Checking…")
+      ? gt`Checking…`
       : updateState === "downloading"
-        ? gt("Downloading…")
+        ? gt`Downloading…`
         : updateState === "ready"
-          ? gt("Update ready")
+          ? gt`Update ready`
           : updateState === "restarting"
-            ? gt("Restarting…")
+            ? gt`Restarting…`
             : updateState === "current"
-              ? gt("Up to date")
+              ? gt`Up to date`
               : null;
 
   const versionRow = (
@@ -125,19 +125,15 @@ function AppSettingsSection() {
   );
 
   return (
-    <SettingsSection title={gt("App", { $context: "settings section about this mobile app" })}>
-      <SettingsRow
-        icon="internaldrive"
-        label={gt("Client Storage")}
-        target="SettingsClientStorage"
-      />
-      <SettingsRow icon="stethoscope" label={gt("Diagnostics")} target="SettingsDiagnostics" />
+    <SettingsSection title={gt({ context: "settings section about this mobile app" })`App`}>
+      <SettingsRow icon="internaldrive" label={gt`Client Storage`} target="SettingsClientStorage" />
+      <SettingsRow icon="stethoscope" label={gt`Diagnostics`} target="SettingsDiagnostics" />
       <SettingsRow
         icon="doc.on.doc"
-        label={gt("Open source licenses")}
+        label={gt`Open source licenses`}
         target="SettingsOpenSourceLicenses"
       />
-      <SettingsRow icon="doc.text" label={gt("Legal")} fullScreenTarget="SettingsLegal" />
+      <SettingsRow icon="doc.text" label={gt`Legal`} fullScreenTarget="SettingsLegal" />
       {updateCheckAvailable ? (
         <Pressable
           accessibilityLabel={t("Version {version}", { version: versionLabel })}

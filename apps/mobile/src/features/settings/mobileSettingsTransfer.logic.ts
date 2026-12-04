@@ -24,10 +24,11 @@ const MobileTransferPreferences = Schema.Struct({
   showRepositoryIcons: Schema.optionalKey(Schema.Boolean),
   showGroupIcons: Schema.optionalKey(Schema.Boolean),
   capitalizeProjectNames: Schema.optionalKey(Schema.Boolean),
-  uiLanguage: Schema.optionalKey(Schema.Literals(["en", "zh-CN"])),
+  uiLanguage: Schema.optionalKey(Schema.Literals(["en", "zh-CN", "system"])),
   navigationTabOrder: Schema.optionalKey(Schema.Array(Schema.String)),
   hiddenNavigationTabs: Schema.optionalKey(Schema.Array(Schema.String)),
   pullRequestHideTestFiles: Schema.optionalKey(Schema.Boolean),
+  pullRequestHideViewedFiles: Schema.optionalKey(Schema.Boolean),
   pullRequestMergeMethod: Schema.optionalKey(PullRequestMergeMethod),
   liveActivitiesEnabled: Schema.optionalKey(Schema.Boolean),
   themeId: Schema.optionalKey(Schema.Literals(MOBILE_THEME_IDS)),
@@ -71,7 +72,6 @@ export const decodeMobileTransferPreferences = Schema.decodeUnknownSync(MobileTr
 export const exportMobileTransferPreferences = Schema.decodeSync(MobileTransferPreferences);
 
 const COMMON_CLIENT_PREFERENCES = [
-  "uiLanguage",
   "showRepositoryIcons",
   "showGroupIcons",
   "capitalizeProjectNames",
@@ -86,6 +86,9 @@ const COMMON_CLIENT_PREFERENCES = [
 export function mobileClientSettingsForExport(preferences: Preferences): Partial<ClientSettings> {
   return {
     ...Struct.pick(preferences, COMMON_CLIENT_PREFERENCES),
+    ...(preferences.uiLanguage === "en" || preferences.uiLanguage === "zh-CN"
+      ? { uiLanguage: preferences.uiLanguage }
+      : {}),
     favorites: preferences.modelFavorites ?? [],
     ...(preferences.branchIssuesSeparate === undefined
       ? {}
@@ -107,7 +110,7 @@ export function mobilePreferencesFromClientSettings(
   settings: Partial<ClientSettings>,
 ): Partial<Preferences> {
   return {
-    ...Struct.pick(settings, COMMON_CLIENT_PREFERENCES),
+    ...Struct.pick(settings, [...COMMON_CLIENT_PREFERENCES, "uiLanguage"]),
     ...(settings.favorites === undefined ? {} : { modelFavorites: settings.favorites }),
     ...(settings.branchIssuesPlacement === undefined
       ? {}

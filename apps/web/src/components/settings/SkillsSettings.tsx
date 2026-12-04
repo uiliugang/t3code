@@ -528,7 +528,7 @@ function BatchBindingDialog({
             />
             {operations === null && (
               <p role="alert" className="text-sm text-destructive">
-                {gt("Update this environment to change skills with unavailable usage locations.")}
+                {gt`Update this environment to change skills with unavailable usage locations.`}
               </p>
             )}
             {skills.length > 200 && (
@@ -1941,12 +1941,12 @@ function EnvironmentSkills({
     sourceFilter,
     selectedLocationFilter,
   );
-  const allLocations = gt("All usage locations");
+  const allLocations = gt`All usage locations`;
   const locationOptions = locations.map(({ directory, targets, available, count }) => {
     const name = skillLocationName(targets, t);
     return {
       value: directory,
-      label: `${available ? name : gt("{name} (unavailable)", { name })} (${count})`,
+      label: `${available ? name : gt`${{ name }} (unavailable)`} (${count})`,
     };
   });
   const sourceOptions = [

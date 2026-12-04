@@ -1,14 +1,13 @@
-import { EnvironmentId, ProjectId, type PullRequestSummary } from "@t3tools/contracts";
-import { getTranslationsSnapshot, GTProvider } from "gt-react";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  EnvironmentId,
+  ProjectId,
+  type PullRequestSummary,
+} from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-const locale = vi.hoisted(() => ({ language: "en" as "en" | "zh-CN" }));
-
-vi.mock(import("~/hooks/useUiTranslation"), async () => {
-  const { translateUi } = await import("@t3tools/shared/uiLocale");
-  return { useUiTranslation: () => translateUi.bind(null, locale.language) };
-});
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
 
 const known = vi.hoisted(
   () =>
@@ -56,14 +55,11 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
   };
 });
 
-import { initializeI18n } from "~/i18n/initializeI18n";
 import { render } from "../../../test/render";
 import { PullRequestLinkPreview } from "./PullRequestLinkPreview";
 
 function setup(next: Partial<typeof state> = {}) {
   Object.assign(state, { restoredPreview: null, activity: null }, next);
-  // GTProvider leaves its locale in a cookie; this sets it back to English.
-  initializeI18n(() => {});
 }
 
 function renderPreview() {
@@ -140,23 +136,21 @@ it("shows who commented on a linked comment in the active language", async () =>
       commits: [],
     },
   });
-  const translations = await getTranslationsSnapshot("zh");
   await using screen = await render(
-    <GTProvider locale="zh" translations={translations}>
-      <PullRequestLinkPreview
-        link={<a href={commentUrl}>#1</a>}
-        originalUrl={commentUrl}
-        target={{
-          environmentId: EnvironmentId.make("environment"),
-          input: { projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 },
-        }}
-      />
-    </GTProvider>,
+    <PullRequestLinkPreview
+      link={<a href={commentUrl}>#1</a>}
+      originalUrl={commentUrl}
+      target={{
+        environmentId: EnvironmentId.make("environment"),
+        input: { projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 },
+      }}
+    />,
+    { locale: "zh" },
   );
 
   await userEvent.hover(screen.getByRole("link"));
 
-  await expect.element(page.getByText(/octocat\s*发表了评论/)).toBeVisible();
+  await expect.element(page.getByText(/octocat\s*已评论/)).toBeVisible();
 });
 
 it("shows when a pull request was opened in the active language", async () => {
@@ -173,13 +167,11 @@ it("shows when a pull request was opened in the active language", async () => {
       createdAt: "2026-08-01T00:00:00Z",
     },
   });
-  locale.language = "zh-CN";
-  using _locale = {
-    [Symbol.dispose]() {
-      locale.language = "en";
-    },
-  };
   using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-08-03T00:00:00Z"));
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "zh-CN" });
+  using _settings = {
+    [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+  };
   await using screen = await render(
     <PullRequestLinkPreview
       link={<a href={known.url}>#1</a>}
@@ -189,6 +181,7 @@ it("shows when a pull request was opened in the active language", async () => {
         input: { projectId: ProjectId.make("project"), repository: "owner/repo", number: 1 },
       }}
     />,
+    { locale: "zh" },
   );
 
   await userEvent.hover(screen.getByRole("link"));

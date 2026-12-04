@@ -146,31 +146,24 @@ function ProviderSetupActions({
   const actionsDisabled = pendingLabel !== null || queryError !== null;
   const installationStatusMessage =
     installation === null
-      ? gt("Checking the Antigravity runtime.")
+      ? gt`Checking the Antigravity runtime.`
       : installation?.phase === "downloading"
         ? installation.totalBytes === null
-          ? gt("Downloading {downloaded} MB.", {
-              downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1),
-            })
-          : gt("Downloading {downloaded} MB of {total} MB.", {
-              downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1),
-              total: (installation.totalBytes / 1_000_000).toFixed(1),
-            })
+          ? gt`Downloading ${{ downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1) }} MB.`
+          : gt`Downloading ${{ downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1) }} MB of ${{ total: (installation.totalBytes / 1_000_000).toFixed(1) }} MB.`
         : installation?.phase === "extracting"
-          ? gt("Extracting Antigravity.")
+          ? gt`Extracting Antigravity.`
           : installation?.phase === "verifying"
-            ? gt("Checking the downloaded runtime.")
+            ? gt`Checking the downloaded runtime.`
             : installed
-              ? gt("Installed.")
+              ? gt`Installed.`
               : usesCustomBinary
                 ? enabled
-                  ? gt("The configured Antigravity runtime is unavailable.")
-                  : gt("The configured Antigravity runtime has not been checked.")
+                  ? gt`The configured Antigravity runtime is unavailable.`
+                  : gt`The configured Antigravity runtime has not been checked.`
                 : installation?.totalBytes
-                  ? gt("{size} MB download.", {
-                      size: Math.ceil(installation.totalBytes / 1_000_000),
-                    })
-                  : gt("Not installed.");
+                  ? gt`${{ size: Math.ceil(installation.totalBytes / 1_000_000) }} MB download.`
+                  : gt`Not installed.`;
 
   async function runCommand<A, E>(
     label: string,
@@ -184,7 +177,7 @@ function ProviderSetupActions({
     pendingRef.current = false;
     setPendingLabel(null);
     if (settled._tag === "Failure") {
-      setError(gt("Provider setup failed. Try again."));
+      setError(gt`Provider setup failed. Try again.`);
       return false;
     }
     const result = settled.value;
@@ -194,7 +187,7 @@ function ProviderSetupActions({
         setError(
           failure instanceof Error
             ? (thrownErrorMessage(failure, m) ?? failure.message)
-            : gt("Provider setup failed."),
+            : gt`Provider setup failed.`,
         );
       }
       return false;
@@ -204,13 +197,10 @@ function ProviderSetupActions({
 
   async function removeRuntime() {
     const confirmed = await ensureLocalApi().dialogs.confirm(
-      gt(
-        "Remove the downloaded Antigravity runtime from {environment}? Google sign-in and thread history are kept.",
-        { environment: environmentLabel },
-      ),
+      gt`Remove the downloaded Antigravity runtime from ${{ environment: environmentLabel }}? Google sign-in and thread history are kept.`,
     );
     if (confirmed) {
-      await runCommand(gt("Removing runtime"), () => removeInstall(target));
+      await runCommand(gt`Removing runtime`, () => removeInstall(target));
     }
   }
 
@@ -279,7 +269,7 @@ function ProviderSetupActions({
                     onClick={() => {
                       const operationId = installation.operationId;
                       if (!operationId) return;
-                      void runCommand(gt("Cancelling installation"), () =>
+                      void runCommand(gt`Cancelling installation`, () =>
                         cancelInstall({ environmentId, input: { instanceId, operationId } }),
                       );
                     }}
@@ -292,19 +282,19 @@ function ProviderSetupActions({
                     variant="outline"
                     disabled={actionsDisabled || authActive}
                     onClick={() =>
-                      void runCommand(gt("Starting installation"), () => startInstall(target))
+                      void runCommand(gt`Starting installation`, () => startInstall(target))
                     }
                   >
                     {installation?.installedVersion
                       ? installation.version &&
                         installation.version !== installation.installedVersion
-                        ? gt("Update Antigravity")
-                        : gt("Reinstall Antigravity")
+                        ? gt`Update Antigravity`
+                        : gt`Reinstall Antigravity`
                       : installation?.phase === "failed" || installation?.phase === "cancelled"
-                        ? gt("Retry installation")
+                        ? gt`Retry installation`
                         : installed
-                          ? gt("Install managed runtime")
-                          : gt("Install Antigravity")}
+                          ? gt`Install managed runtime`
+                          : gt`Install Antigravity`}
                   </Button>
                 ) : null}
               </div>

@@ -30,6 +30,7 @@ export class DeviceError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("DeviceError", {
   message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
 }) {}
 
 export const APP_ID = "com.t3tools.t3code.dev";

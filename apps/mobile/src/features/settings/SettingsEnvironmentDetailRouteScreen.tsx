@@ -151,7 +151,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
       setError(
         cause instanceof Error
           ? (errorDisplayMessage(cause, m) ?? cause.message)
-          : gt("The action could not be completed. Try again."),
+          : gt`The action could not be completed. Try again.`,
       );
     }
   }
@@ -308,18 +308,14 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
               }
             />
             {config?.environment.capabilities.peerLinks === true && (
-              <SettingsSection title={gt("Linking between environments")}>
+              <SettingsSection title={gt`Linking between environments`}>
                 <SettingsSwitchRow
                   icon="link"
-                  label={gt("Enable linked environments")}
+                  label={gt`Enable linked environments`}
                   subtitle={
                     linkingManaged
-                      ? gt("Managed by {organization}.", {
-                          organization: config.managedPolicy?.organization ?? "",
-                        })
-                      : gt(
-                          "Allow agents on this machine to work across linked environments. When disabled, running tasks finish and new tasks cannot start over a link.",
-                        )
+                      ? gt`Managed by ${{ organization: config.managedPolicy?.organization ?? "" }}.`
+                      : gt`Allow agents on this machine to work across linked environments. When disabled, running tasks finish and new tasks cannot start over a link.`
                   }
                   value={config.settings.linkedEnvironmentsEnabled}
                   disabled={!connected || !canWriteSettings || linkingManaged || savingLinking}
@@ -354,7 +350,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                       },
                       messages,
                     )
-                  : gt("This connection does not have permission to manage the environment.")}
+                  : gt`This connection does not have permission to manage the environment.`}
               </Text>
             ) : null}
             {error ? (
@@ -383,8 +379,8 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     {running ? (
                       <Text className="text-sm text-foreground-muted">
                         {updateState.stage === "resuming"
-                          ? gt("Restarting and reconnecting…")
-                          : gt("Downloading update…")}
+                          ? gt`Restarting and reconnecting…`
+                          : gt`Downloading update…`}
                       </Text>
                     ) : updateState.status === "failed" ? (
                       <Text selectable className="text-sm text-danger-foreground">
@@ -487,15 +483,14 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                           </View>
                           <Text className="text-sm text-foreground-muted">
                             {provider.versionAdvisory?.latestVersion
-                              ? gt("{version} · Latest {latest}", {
+                              ? gt`${{
                                   version: provider.installed
-                                    ? (provider.version ?? gt("Version unknown"))
-                                    : gt("Not installed"),
-                                  latest: provider.versionAdvisory.latestVersion,
-                                })
+                                    ? (provider.version ?? gt`Version unknown`)
+                                    : gt`Not installed`,
+                                }} · Latest ${{ latest: provider.versionAdvisory.latestVersion }}`
                               : provider.installed
-                                ? (provider.version ?? gt("Version unknown"))
-                                : gt("Not installed")}
+                                ? (provider.version ?? gt`Version unknown`)
+                                : gt`Not installed`}
                           </Text>
                           {provider.updateState && provider.updateState.status !== "idle" ? (
                             <Text
@@ -508,11 +503,11 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                             >
                               {provider.updateState.message ??
                                 {
-                                  queued: gt("Update queued"),
-                                  running: gt("Update running"),
-                                  succeeded: gt("Update succeeded"),
-                                  failed: gt("Update failed"),
-                                  unchanged: gt("Update unchanged"),
+                                  queued: gt`Update queued`,
+                                  running: gt`Update running`,
+                                  succeeded: gt`Update succeeded`,
+                                  failed: gt`Update failed`,
+                                  unchanged: gt`Update unchanged`,
                                 }[provider.updateState.status]}
                             </Text>
                           ) : null}

@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { getReactI18nCache } from "gt-react-native";
 import type { PreparedVoiceTranscription } from "@t3tools/client-runtime/voice-input";
 import { resetVoiceInputGlobalsForTests } from "../../../../../packages/client-runtime/src/voice-input/controller";
-import { setActiveLocale } from "../../i18n/messages";
+import { mFallback } from "gt-react-native";
+import { chineseTestMessages } from "../../i18n/catalog.test-support";
 import {
   acquireAudioSession,
   activateAudioSession,
@@ -70,27 +70,22 @@ describe("global voice input", () => {
   it("keeps microphone errors translatable after the UI language changes", async () => {
     const english = "Microphone access is required for voice input.";
     const chinese = "语音输入需要麦克风权限。";
-    using _lookup = vi
-      .spyOn(getReactI18nCache(), "lookupTranslation")
-      .mockImplementation((locale, message) =>
-        locale === "zh" && message === english ? chinese : undefined,
-      );
-    try {
-      setActiveLocale("zh");
-      const { session } = createSession({
-        requestPermission: async () => ({ granted: false, canAskAgain: false }),
-      });
-      await session.start(createVoiceInputTarget("first", () => "", vi.fn(), { start: 0, end: 0 }));
-      const { state } = session.getSnapshot();
-      expect(state.errorAction).toBe("settings");
-      expect(resolveVoiceComposerPresentation(state, 0).statusLabel).toBe(chinese);
-      setActiveLocale("en");
-      expect(resolveVoiceComposerPresentation(state, 0).statusLabel).toBe(english);
-      setActiveLocale("zh");
-      expect(resolveVoiceComposerPresentation(state, 0).statusLabel).toBe(chinese);
-    } finally {
-      setActiveLocale("en");
-    }
+    const inChinese = chineseTestMessages();
+    const { session } = createSession({
+      requestPermission: async () => ({ granted: false, canAskAgain: false }),
+    });
+    await session.start(createVoiceInputTarget("first", () => "", vi.fn(), { start: 0, end: 0 }));
+    const { state } = session.getSnapshot();
+    expect(state.errorAction).toBe("settings");
+    expect(resolveVoiceComposerPresentation(state, 0, undefined, inChinese).statusLabel).toBe(
+      chinese,
+    );
+    expect(resolveVoiceComposerPresentation(state, 0, undefined, mFallback).statusLabel).toBe(
+      english,
+    );
+    expect(resolveVoiceComposerPresentation(state, 0, undefined, inChinese).statusLabel).toBe(
+      chinese,
+    );
   });
   it.each(["retry", "takeover"])(
     "handles failed deactivation with %s without notifying a released owner",

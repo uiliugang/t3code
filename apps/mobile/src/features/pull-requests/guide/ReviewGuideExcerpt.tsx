@@ -123,10 +123,8 @@ export function ReviewGuideExcerpt({
         ) : (
           <Text className="p-3 text-xs text-foreground-muted">
             {loading
-              ? gt("Loading {path}…", { path: excerpt.path })
-              : gt("{location} is not in the loaded diff.", {
-                  location: `${excerpt.path}:${excerpt.start}–${excerpt.end}`,
-                })}
+              ? gt`Loading ${{ path: excerpt.path }}…`
+              : gt`${{ location: `${excerpt.path}:${excerpt.start}–${excerpt.end}` }} is not in the loaded diff.`}
           </Text>
         )}
       </View>

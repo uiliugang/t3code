@@ -4425,6 +4425,7 @@ const zhCN: Readonly<Record<string, string>> = {
   "Branch updated with the base branch": "已根据目标分支更新当前分支",
   "Workflows approved": "工作流已获批准",
   "Closed {count} of {total} pull requests": "已关闭 {total} 个合并请求中的 {count} 个",
+  "Closed {count} of {total} pull request": "已关闭 {total} 个合并请求中的 {count} 个",
   "Closed {count} pull request": "已关闭 {count} 个合并请求",
   "Closed {count} pull requests": "已关闭 {count} 个合并请求",
   "Could not merge this {term}": "无法合并此{term}",

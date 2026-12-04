@@ -19,8 +19,8 @@ import type {
   IssueSummary,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
+import { T, useGT, useMessages, Var, plural, part } from "gt-react-native";
 import { useContext, useState, type ReactNode } from "react";
-import { T, useGT, useMessages, Var } from "gt-react-native";
 import { Platform, Pressable, Share, View } from "react-native";
 import { tryOpenExternalUrl, tryOpenWebLink } from "../../lib/openExternalUrl";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
@@ -178,7 +178,7 @@ function IssueIdentity(props: {
       <View className="flex-row items-center gap-2">
         <PullRequestAvatar actor={issue.author} size={20} />
         <Text className="min-w-0 flex-1 text-xs font-t3-medium" numberOfLines={1}>
-          {issue.author?.login ?? gt("Unknown author")}
+          {issue.author?.login ?? gt`Unknown author`}
         </Text>
         <Text className="shrink text-right text-2xs text-foreground-muted" numberOfLines={1}>
           {issue.closedAt ? (
@@ -207,10 +207,10 @@ function IssueIdentity(props: {
           ))}
           {canLabel ? (
             <Chip
-              label={issue.labels.length ? t("Edit") : gt("Add labels")}
+              label={issue.labels.length ? t("Edit") : gt`Add labels`}
               icon="tag"
               size="small"
-              accessibilityLabel={gt("Edit labels")}
+              accessibilityLabel={gt`Edit labels`}
               onPress={props.onEditLabels}
             />
           ) : null}
@@ -232,11 +232,11 @@ function IssueIdentity(props: {
             label={
               issue.assignees.length
                 ? t("Edit")
-                : gt("Assign", { $context: "verb, assigns people to an issue" })
+                : gt({ context: "verb, assigns people to an issue" })`Assign`
             }
             icon="person.badge.plus"
             size="small"
-            accessibilityLabel={gt("Edit assignees")}
+            accessibilityLabel={gt`Edit assignees`}
             onPress={props.onEditAssignees}
           />
         ) : null}
@@ -261,11 +261,7 @@ function LinkedPullRequests(props: {
           <Pressable
             key={link.url}
             accessibilityRole="button"
-            accessibilityLabel={gt("{status} pull request {number}, {title}", {
-              status: status.label,
-              number: String(link.number),
-              title: link.title,
-            })}
+            accessibilityLabel={gt`${{ status: status.label }} pull request ${{ number: String(link.number) }}, ${{ title: link.title }}`}
             onPress={() => openPullRequest(link)}
             className="flex-row items-center gap-2 rounded-2xl bg-grouped-card p-3 active:opacity-70"
           >
@@ -277,7 +273,7 @@ function LinkedPullRequests(props: {
               <Text className="font-mono text-2xs text-foreground-muted" numberOfLines={1}>
                 {link.repository}#{link.number}
                 {link.closesIssue
-                  ? ` · ${gt("closes", { $context: "the pull request closes this issue" })}`
+                  ? ` · ${gt({ context: "the pull request closes this issue" })`closes`}`
                   : ""}
               </Text>
             </View>
@@ -333,12 +329,12 @@ function LinkedThreads(props: {
         <T>Linked threads</T>
       </PullRequestSectionHeading>
       {threads.map((thread) => {
-        const title = thread.title || gt("Untitled thread");
+        const title = thread.title || gt`Untitled thread`;
         return (
           <Pressable
             key={thread.id}
             accessibilityRole="button"
-            accessibilityLabel={gt("Open thread {title}", { title })}
+            accessibilityLabel={gt`Open thread ${{ title }}`}
             onPress={() =>
               openThread({ environmentId: props.params.environmentId, threadId: thread.id })
             }
@@ -375,8 +371,13 @@ function IssueCommentCard(props: {
       <View accessible accessibilityRole="header" className="flex-row items-center gap-2">
         <PullRequestAvatar actor={comment.author} size={22} />
         <Text className="min-w-0 flex-1 text-sm font-t3-medium" numberOfLines={1}>
-          {comment.author?.login ?? gt("Unknown author")}
+          {comment.author?.login ?? gt`Unknown author`}
         </Text>
+        {comment.internal ? (
+          <Text className="text-2xs font-t3-medium text-warning-foreground">
+            {gt`Internal note`}
+          </Text>
+        ) : null}
         <Text className="text-2xs text-foreground-tertiary">
           <RelativeTime timestamp={comment.createdAt} />
         </Text>
@@ -471,7 +472,7 @@ function IssueEventRow({
       <PullRequestAvatar actor={event.actor} size={18} />
       <Text className="min-w-0 flex-1 text-xs text-foreground-muted">
         <Text className="text-xs font-t3-medium">
-          {event.actor?.login ?? gt("Someone", { $context: "an unknown person" })}
+          {event.actor?.login ?? gt({ context: "an unknown person" })`Someone`}
         </Text>{" "}
         {source === undefined || event.detail === null || at < 0 ? (
           sentence
@@ -502,7 +503,7 @@ function IssueLoadingBody() {
   return (
     <View
       className="gap-5"
-      accessibilityLabel={gt("Loading issue")}
+      accessibilityLabel={gt`Loading issue`}
       accessibilityState={{ busy: true }}
     >
       <View className="gap-3">
@@ -607,7 +608,7 @@ export function IssueRoute({
       setOlderCommentsError(null);
       return loadComments({ ...target, input: { ...target.input, cursor } });
     });
-    if (failure) setOlderCommentsError(gt("Older comments could not be read."));
+    if (failure) setOlderCommentsError(gt`Older comments could not be read.`);
   };
   const submitComment = (body: string) =>
     access?.comment === true
@@ -725,7 +726,7 @@ export function IssueRoute({
             {!issue ? (
               detailQuery.error && !detailQuery.isPending ? (
                 <EmptyState
-                  title={gt("Couldn't load this issue")}
+                  title={gt`Couldn't load this issue`}
                   detail={detailQuery.error}
                   variant="plain"
                 />
@@ -750,7 +751,7 @@ export function IssueRoute({
                 {!detail ? (
                   detailQuery.error && !detailQuery.isPending ? (
                     <EmptyState
-                      title={gt("Couldn't load this issue")}
+                      title={gt`Couldn't load this issue`}
                       detail={detailQuery.error}
                       variant="plain"
                     />
@@ -787,33 +788,38 @@ export function IssueRoute({
                         },
                       }}
                     />
-                    {detail.capabilities.comment ||
-                    detail.capabilities.events ||
-                    timeline.length > 0 ||
-                    nextCursor !== null ? (
-                      <View className="gap-3">
-                        <PullRequestSectionHeading>
-                          {detail.commentCount > 0
-                            ? t("Activity ({count})", { count: detail.commentCount })
-                            : t("Activity")}
-                        </PullRequestSectionHeading>
-                        {nextCursor !== null ? (
-                          <Button
-                            label={loadingOlder ? gt("Loading…") : t("Load older comments")}
-                            disabled={busy !== null || !canLoadOlder}
-                            onPress={() => void loadOlder()}
-                          />
-                        ) : null}
-                        {timeline.length === 0 ? (
-                          <Text className="text-sm text-foreground-muted">
-                            {t("Nothing has happened here yet.")}
-                          </Text>
-                        ) : null}
-                        {timeline.map((item) => (
-                          <View key={item.key}>{item.content}</View>
-                        ))}
-                      </View>
-                    ) : null}
+                    <View className="gap-3">
+                      <PullRequestSectionHeading>
+                        {detail.commentCount > 0
+                          ? gt`${plural(
+                              { count: detail.commentCount },
+                              {
+                                one: part`Activity · ${{ count: detail.commentCount }} comment`,
+                                other: part`Activity · ${{ count: detail.commentCount }} comments`,
+                              },
+                            )}`
+                          : gt`Activity`}
+                      </PullRequestSectionHeading>
+                      {nextCursor !== null ? (
+                        <Button
+                          label={loadingOlder ? gt`Loading…` : gt`Load older comments`}
+                          disabled={busy !== null || !canLoadOlder}
+                          onPress={() => void loadOlder()}
+                        />
+                      ) : null}
+                      {detail.commentsUnavailable ? (
+                        <Text className="text-sm text-foreground-muted">
+                          <T>Comments could not be loaded.</T>
+                        </Text>
+                      ) : timeline.length === 0 ? (
+                        <Text className="text-sm text-foreground-muted">
+                          <T>Nothing has happened here yet.</T>
+                        </Text>
+                      ) : null}
+                      {timeline.map((item) => (
+                        <View key={item.key}>{item.content}</View>
+                      ))}
+                    </View>
                   </>
                 )}
               </View>

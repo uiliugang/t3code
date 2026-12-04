@@ -18,6 +18,7 @@ import {
   choiceFromPreset,
   definitionFromDraft,
   descriptorFromPreset,
+  resolveDescriptorPreset,
   descriptorsFromCapabilities,
   draftFromDefinition,
   emptyEditorChoice,
@@ -59,14 +60,8 @@ export function CustomModelEditor({
     onDraftChange();
     setDraft(next);
   };
-  const presets = (driverKind ? (DESCRIPTOR_PRESETS_BY_KIND[driverKind] ?? []) : []).map(
-    (preset) => ({
-      ...preset,
-      label: m(preset.label),
-      ...(preset.choices
-        ? { choices: preset.choices.map((choice) => ({ ...choice, label: m(choice.label) })) }
-        : {}),
-    }),
+  const presets = (driverKind ? (DESCRIPTOR_PRESETS_BY_KIND[driverKind] ?? []) : []).map((preset) =>
+    resolveDescriptorPreset(preset, m),
   );
   const startFromCandidates = builtInModels.filter(
     (model) => (model.capabilities?.optionDescriptors?.length ?? 0) > 0,
@@ -225,7 +220,7 @@ export function CustomModelEditor({
     >
       <div className="flex flex-wrap items-center gap-2">
         <span className="w-14 shrink-0 text-2xs text-muted-foreground">
-          {gt("Option {number}", { number: index + 1 })}
+          {gt`Option ${{ number: index + 1 }}`}
         </span>
         {presets.length > 0 ? (
           <Select
@@ -287,7 +282,7 @@ export function CustomModelEditor({
         <Button
           size="icon-micro"
           variant="ghost-muted"
-          aria-label={gt("Remove option {number}", { number: index + 1 })}
+          aria-label={gt`Remove option ${{ number: index + 1 }}`}
           onClick={() => removeDescriptor(descriptor.key)}
         >
           <XIcon className="size-3" />

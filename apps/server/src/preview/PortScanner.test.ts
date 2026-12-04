@@ -999,6 +999,9 @@ effectIt.effect("stops only a job's own process group", () =>
     for (const pid of [20, 150, 210, 250, 260, 500, 999]) {
       expect(PortScanner.stoppableProcessGroup(table, pid, serverPid, launcherPid)).toBeNull();
     }
+    expect(
+      PortScanner.stoppableProcessGroup(table, 260, serverPid, new Set([151, launcherPid])),
+    ).toBeNull();
     // The tool shell is the command; its `npm run dev &` job only inherited the name.
     const variables = new Map([
       [200, new Map<string, string>()],
@@ -1014,9 +1017,10 @@ effectIt.effect("stops only a job's own process group", () =>
 );
 
 effectIt.effect(
-  "excludes Linux agent CLIs spawned through ProcessLauncher (including after restarts) while keeping their dev servers",
+  "excludes Linux agent CLIs from active and retired launchers while keeping their dev servers",
   () => {
-    let launcherPid = 9_000;
+    const firstLauncherPid = 9_000;
+    let launcherPid = firstLauncherPid;
     const firstDevPort = 43_201;
     const secondDevPort = 43_202;
     let lsofStdout =
@@ -1055,6 +1059,7 @@ effectIt.effect(
           }),
           Layer.succeed(ProcessLauncher.ProcessLauncher, {
             currentPid: Effect.sync(() => launcherPid),
+            pids: Effect.sync(() => new Set([firstLauncherPid, launcherPid])),
           }),
           Layer.succeed(HostProcess.Platform, "linux"),
           FetchHttpClient.layer.pipe(
@@ -1074,15 +1079,20 @@ effectIt.effect(
       const stop = yield* Effect.flip(scanner.stopServer({ pid: 4242, port: firstDevPort }));
       expect(stop.reason).toBe("shared-group");
 
-      // After ProcessLauncher restarts with a new helper PID, new agent CLIs are still excluded.
+      // An older agent CLI can open a port after the helper has already retired.
       launcherPid = 9_001;
+      procFiles["/proc/4302/environ"] =
+        `T3CODE_RESOURCE_OWNER=scanner-state\0${PortScanner.AGENT_THREAD_ENV}=thread-agy\0`;
+      procFiles["/proc/4302/stat"] = `4302 (agy) S ${firstLauncherPid} 4302 4302 0`;
       procFiles["/proc/4400/environ"] =
         `T3CODE_RESOURCE_OWNER=scanner-state\0${PortScanner.AGENT_THREAD_ENV}=thread-agy-2\0`;
       procFiles["/proc/4400/stat"] = `4400 (agy) S ${launcherPid} 4400 4400 0`;
       procFiles["/proc/4401/environ"] =
         `T3CODE_RESOURCE_OWNER=scanner-state\0${PortScanner.AGENT_THREAD_ENV}=thread-agy-2\0`;
       procFiles["/proc/4401/stat"] = "4401 (node) S 4400 4401 4401 0";
-      lsofStdout = `p4400\ncagy\nn127.0.0.1:43210\np4401\ncnode\nn127.0.0.1:${secondDevPort}\n`;
+      lsofStdout =
+        "p4302\ncagy\nn127.0.0.1:43209\np4400\ncagy\nn127.0.0.1:43210\n" +
+        `p4401\ncnode\nn127.0.0.1:${secondDevPort}\n`;
 
       expect(yield* scanner.scan()).toMatchObject([
         { port: secondDevPort, pid: 4401, agent: { threadId: "thread-agy-2" } },

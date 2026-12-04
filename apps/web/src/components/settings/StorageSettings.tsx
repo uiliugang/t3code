@@ -26,7 +26,7 @@ import { useDebouncedValue } from "../../state/queries";
 import { AnimatedHeight } from "../AnimatedHeight";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
-import { T, useGT } from "gt-react";
+import { T, useGT, plural, part } from "gt-react";
 
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -54,6 +54,7 @@ import {
   useUpdateScopedSettings,
 } from "./useScopedSettings";
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
+import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
 
 export function WorktreesDirectoryRow() {
   const t = useUiTranslation();
@@ -77,15 +78,13 @@ export function WorktreesDirectoryRow() {
   return (
     <SettingsRow
       {...setting("storage-worktrees-location")}
-      description={gt(
-        "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the T3 home folder.",
-      )}
+      description={gt`Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the T3 home folder.`}
       serverScoped
       settingKeys={["worktreesDirectory"]}
       resetAction={
         mixed || settings.worktreesDirectory !== "" ? (
           <SettingResetButton
-            ariaLabel={gt("Reset worktree location to default")}
+            ariaLabel={gt`Reset worktree location to default`}
             onClick={() => updateSettings({ worktreesDirectory: "" })}
           />
         ) : null
@@ -214,9 +213,9 @@ function RetentionControl({
           }}
         >
           <NumberFieldGroup>
-            <NumberFieldDecrement aria-label={gt("Decrease {label}", { label })} />
+            <NumberFieldDecrement aria-label={gt`Decrease ${{ label }}`} />
             <NumberFieldInput
-              aria-label={gt("{label} in days", { label })}
+              aria-label={gt`${{ label }} in days`}
               autoFocus={value === null}
               size={5}
               className="w-auto grow-0 text-right"
@@ -233,7 +232,7 @@ function RetentionControl({
                   const shown =
                     draft !== null && input.value === new Intl.NumberFormat().format(draft);
                   if (enabling === "draft" && shown) commit(draft);
-                  input.blur();
+                  commitNumberFieldOnEnter(event);
                 } else if (event.key === "Escape" && (held || typeof enabling === "string")) {
                   // An unhandled Escape closes the settings page.
                   event.preventDefault();
@@ -245,9 +244,9 @@ function RetentionControl({
               }}
             />
             <span aria-hidden="true" className="self-center pr-2 text-xs">
-              {gt("{count, plural, one {day} other {days}}", { count: draft ?? 0 })}
+              {gt`${plural({ count: draft ?? 0 }, { one: "day", other: "days" })}`}
             </span>
-            <NumberFieldIncrement aria-label={gt("Increase {label}", { label })} />
+            <NumberFieldIncrement aria-label={gt`Increase ${{ label }}`} />
           </NumberFieldGroup>
         </NumberField>
       ) : (
@@ -352,10 +351,13 @@ export function CleanupResults({
                 <span className="text-xs text-muted-foreground">
                   {[
                     entry.kind !== "worktree" && entry.files !== null
-                      ? gt("{count, plural, one {{formatted} file} other {{formatted} files}}", {
-                          count: entry.files,
-                          formatted: entry.files.toLocaleString(),
-                        })
+                      ? gt`${plural(
+                          { count: entry.files },
+                          {
+                            one: part`${{ formatted: entry.files.toLocaleString() }} file`,
+                            other: part`${{ formatted: entry.files.toLocaleString() }} files`,
+                          },
+                        )}`
                       : null,
                     entry.bytes !== null ? formatBytes(entry.bytes) : null,
                   ]
@@ -458,10 +460,10 @@ function CleanupSection() {
       description: report
         ? `${t("Last run {time}. {size} recovered.", { time, size: formatBytes(report.bytesFreed) })}${report.counts.failed > 0 ? t(report.counts.failed === 1 ? " {count} item couldn't be removed." : " {count} items couldn't be removed.", { count: report.counts.failed }) : ""}`
         : query?.failed
-          ? gt("Could not load the last run.")
+          ? gt`Could not load the last run.`
           : query?.loading
-            ? gt("Loading last run…")
-            : gt("Cleanup hasn't run yet."),
+            ? gt`Loading last run…`
+            : gt`Cleanup hasn't run yet.`,
     };
   });
   const deleteNow = async () => {
@@ -479,13 +481,13 @@ function CleanupSection() {
             if (failures.length > 0)
               toastManager.add({
                 type: "error",
-                title: gt("Cleanup failed on {label}", { label: environment.label }),
+                title: gt`Cleanup failed on ${{ label: environment.label }}`,
                 description: failures[0]!.reason,
               });
           } else if (!isAtomCommandInterrupted(result)) {
             toastManager.add({
               type: "error",
-              title: gt("Could not run cleanup on {label}", { label: environment.label }),
+              title: gt`Could not run cleanup on ${{ label: environment.label }}`,
               description: String(squashAtomCommandFailure(result)),
             });
           }
@@ -500,7 +502,7 @@ function CleanupSection() {
           description={
             <span>
               {!hasRules
-                ? gt("Turn on a cleanup rule to use this.")
+                ? gt`Turn on a cleanup rule to use this.`
                 : summaries.map(({ environment, label, description }) => (
                     <span key={environment.environmentId} className="block">
                       {supported.length > 1 ? `${label}: ` : ""}
@@ -516,7 +518,7 @@ function CleanupSection() {
               disabled={pending || !hasRules || !state.some((entry) => entry.allowed)}
               onClick={() => void deleteNow()}
             >
-              {pending ? gt("Deleting…") : gt("Delete now")}
+              {pending ? gt`Deleting…` : gt`Delete now`}
             </Button>
           }
         />
@@ -687,10 +689,10 @@ export function WorktreeCleanupSection() {
             title={t("Automatic worktree cleanup")}
             description={
               mode === "off"
-                ? gt("Keep this project's worktrees until you delete them manually.")
+                ? gt`Keep this project's worktrees until you delete them manually.`
                 : mode === "custom"
-                  ? gt("Use these rules for this project.")
-                  : gt("Use each machine's worktree cleanup settings.")
+                  ? gt`Use these rules for this project.`
+                  : gt`Use each machine's worktree cleanup settings.`
             }
             serverScoped
             settingKeys={["worktreeCleanup"]}
@@ -743,6 +745,20 @@ export function WorktreeCleanupSection() {
                   aria-label={t("Delete worktrees with deleted threads")}
                   checked={settings.worktreeOnDelete}
                   onCheckedChange={(worktreeOnDelete) => updateWorktree({ worktreeOnDelete })}
+                />
+              }
+            />
+            <SettingsRow
+              title={gt`Delete merged worktrees`}
+              status={ruleStatus("worktreeOnMerge")}
+              managedPaths={lockablePath("worktreeOnMerge")}
+              description={gt`Remove worktrees whose pull request is merged and whose commits are included in the default branch.`}
+              serverScoped={!isProjectScope}
+              control={
+                <Switch
+                  aria-label={gt`Delete merged worktrees`}
+                  checked={settings.worktreeOnMerge}
+                  onCheckedChange={(worktreeOnMerge) => updateWorktree({ worktreeOnMerge })}
                 />
               }
             />
@@ -825,12 +841,10 @@ export function WorktreeCleanupSection() {
                   managedPaths={lockablePath("worktreeKeepWhen")}
                   description={
                     settings.worktreeKeepWhen === "any-local-files"
-                      ? gt("Includes ignored files, except node_modules.")
+                      ? gt`Includes ignored files, except node_modules.`
                       : settings.worktreeKeepWhen === "tracked-changes"
-                        ? gt("Deletes untracked and ignored files, including .env.")
-                        : gt(
-                            "Keeps edits and untracked files. Deletes ignored files, including .env.",
-                          )
+                        ? gt`Deletes untracked and ignored files, including .env.`
+                        : gt`Keeps edits and untracked files. Deletes ignored files, including .env.`
                   }
                   serverScoped={!isProjectScope}
                   control={
@@ -896,11 +910,11 @@ export function StorageCleanupSections() {
   const settledLogsStatus = useDebouncedValue(`${targetIdsKey}:${logsMixed}`, 300);
   const artifactsStatus =
     targets.length > 1 && settledArtifactsStatus === `${targetIdsKey}:true`
-      ? gt("Mixed across selected machines")
+      ? gt`Mixed across selected machines`
       : undefined;
   const logsStatus =
     targets.length > 1 && settledLogsStatus === `${targetIdsKey}:true`
-      ? gt("Mixed across selected machines")
+      ? gt`Mixed across selected machines`
       : undefined;
   if (scope.kind === "project" || scope.kind === "checkout") return null;
   const update = (patch: Partial<StorageCleanupSettings>, options: SaveOptions) =>

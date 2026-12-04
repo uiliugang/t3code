@@ -288,7 +288,7 @@ function ArchiveError(props: { readonly message: string; readonly onRetry: () =>
       </Text>
       <Text className="mt-1 text-sm text-foreground-muted">{t(props.message)}</Text>
       <View className="mt-3">
-        <Button label={gt("Try again")} tone="secondary" onPress={props.onRetry} />
+        <Button label={gt`Try again`} tone="secondary" onPress={props.onRetry} />
       </View>
     </View>
   );
@@ -404,10 +404,10 @@ export function ArchivedThreadsScreen(props: {
       <EmptyState
         detail={
           isFiltered
-            ? gt("Try another search or environment.")
-            : gt("Threads you archive will appear here.")
+            ? gt`Try another search or environment.`
+            : gt`Threads you archive will appear here.`
         }
-        title={isFiltered ? gt("No matching threads") : gt("No archived threads")}
+        title={isFiltered ? gt`No matching threads` : gt`No archived threads`}
       />
     );
   }, [gt, isFiltered, isInitialLoad, t]);

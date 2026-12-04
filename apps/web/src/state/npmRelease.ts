@@ -36,7 +36,7 @@ export function npmReleaseFailureMessage(
 ): string {
   const error = Option.getOrUndefined(Cause.findErrorOption(cause));
   return isServerNpmReleaseError(error)
-    ? resolve(msg("Could not check releases: {reason}", { reason: resolve(error.reason) }))
+    ? resolve(msg`Could not check releases: ${{ reason: resolve(error.reason) }}`)
     : resolve(msg("Could not check this environment's releases. Check the connection."));
 }
 

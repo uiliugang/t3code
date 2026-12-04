@@ -1,20 +1,13 @@
 #!/usr/bin/env node
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off - A one-shot CI check; synchronous Node APIs keep it small.
-// Fails when a committed GT catalog drifts from the source: `gt generate` would write a different
-// en.json, or a locale catalog's keys differ from en.json. Needs no GT credentials or network.
+// Fails when a committed GT catalog drifts from the source: `gt generate --check` would write a
+// different en.json, or a locale catalog's keys differ from en.json. Needs no GT credentials or network.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 const TRANSLATED_SOURCES = ["apps/web/src", "apps/mobile/src"];
-// Desktop only depends on gt-i18n, so the gt CLI hides `generate` there; its script adds it back.
-const GENERATE: Record<string, readonly [string, ...string[]]> = {
-  "apps/web": ["node_modules/.bin/gt", "generate"],
-  "apps/mobile": ["node_modules/.bin/gt", "generate"],
-  "apps/desktop": [process.execPath, "scripts/i18n-generate.mjs"],
-};
-const APPS = Object.keys(GENERATE);
+const APPS = ["apps/web", "apps/mobile", "apps/desktop"];
 
 // JSX entries (`<T>`) are arrays and objects, so values compare by their JSON text.
 type Catalog = Record<string, unknown>;
@@ -39,6 +32,7 @@ const problems: string[] = [];
 // the shared dictionary's single translation cannot decide them; only enforce it for plain messages.
 const CONTEXT_PATTERNS = [
   /\b(?:msg|gt)\(\s*("(?:[^"\\]|\\.)*")\s*,\s*\{[^}]*\$context\s*:/g,
+  /\b(?:msg|gt)\(\s*\{[^}]*\bcontext\s*:[^}]*\}\s*\)\s*`([^`$]*)`/g,
   /<T\b[^>]*\bcontext\s*=\s*"[^"]*"[^>]*>([^<]*)<\/T>/g,
 ];
 const sourceFilesIn = (baseDir: string, globs: ReadonlyArray<string>): string[] => {
@@ -83,44 +77,21 @@ const contextualMessages = (appDir: string, globs: ReadonlyArray<string>): Set<s
   return messages;
 };
 
-for (const [app, [command, ...args]] of Object.entries(GENERATE)) {
+for (const app of APPS) {
   const appDir = NodePath.join(root, app);
   const config = readJson(NodePath.join(appDir, "gt.config.json"));
   const contextual = contextualMessages(appDir, config.src ?? []);
   const catalogDir = NodePath.join(appDir, NodePath.dirname(config.files.gt.output));
   const source: Catalog = readJson(NodePath.join(catalogDir, `${config.defaultLocale}.json`));
 
-  // Same scan as `vp run i18n:generate`, but it writes only the source catalog, to a temp dir.
-  const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "i18n-check-"));
-  try {
-    const tmpConfig = NodePath.join(tmp, "gt.config.json");
-    NodeFS.writeFileSync(
-      tmpConfig,
-      JSON.stringify({ ...config, locales: [], files: { gt: { output: `${tmp}/[locale].json` } } }),
-    );
-    const gt = NodeChildProcess.spawnSync(command, [...args, "--config", tmpConfig], {
-      cwd: appDir,
-      encoding: "utf8",
-    });
-    if (gt.status !== 0) {
-      problems.push(`${app}: gt generate failed\n${gt.stdout}${gt.stderr}`);
-      continue;
-    }
-    const generated: Catalog = readJson(NodePath.join(tmp, `${config.defaultLocale}.json`));
-    for (const [key, text] of Object.entries(generated)) {
-      if (!Object.hasOwn(source, key)) {
-        problems.push(`${app}: ${key} ${JSON.stringify(text)} is missing from en.json`);
-      } else if (JSON.stringify(source[key]) !== JSON.stringify(text)) {
-        problems.push(
-          `${app}: en.json has ${key} ${JSON.stringify(source[key])}, source says ${JSON.stringify(text)}`,
-        );
-      }
-    }
-    for (const key of missingFrom(source, generated)) {
-      problems.push(`${app}: ${key} ${JSON.stringify(source[key])} in en.json is stale`);
-    }
-  } finally {
-    NodeFS.rmSync(tmp, { recursive: true, force: true });
+  const gt = NodeChildProcess.spawnSync(
+    process.execPath,
+    ["node_modules/gt/bin/main.js", "generate", "--check"],
+    { cwd: appDir, encoding: "utf8" },
+  );
+  if (gt.status !== 0) {
+    problems.push(`${app}: catalogs are out of date\n${gt.stdout}${gt.stderr}`);
+    continue;
   }
 
   for (const locale of config.locales) {

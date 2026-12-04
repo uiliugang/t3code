@@ -46,6 +46,7 @@ import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { uuidv4 } from "../../lib/uuid";
 import { useAssetUrl } from "../../state/assets";
+import { useMissingWorkspace } from "./useThreadWorkspace";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -106,16 +107,15 @@ function QueuedRunSender(props: {
       ? {
           icon: "calendar.badge.clock" as const,
           label:
-            tasks.data?.tasks.find((task) => task.id === scheduledTaskId)?.title ??
-            gt("Automation"),
+            tasks.data?.tasks.find((task) => task.id === scheduledTaskId)?.title ?? gt`Automation`,
         }
       : attribution === "agent"
         ? {
             icon: "bubble.left.and.bubble.right" as const,
-            label: senderShell?.title.trim() || linkedSender?.title.trim() || gt("Agent"),
+            label: senderShell?.title.trim() || linkedSender?.title.trim() || gt`Agent`,
           }
         : attribution === "t3code"
-          ? { icon: null, label: gt("Sent by T3 Code") }
+          ? { icon: null, label: gt`Sent by T3 Code` }
           : null;
   if (sender === null) return null;
   return (
@@ -148,6 +148,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const gt = useGT();
   const m = useMessages();
   const workflow = useThreadQueueWorkflow(target);
+  const workspaceMissing = useMissingWorkspace(useQuietThreadShell(target)) !== null;
   const threadKey = scopedThreadKey(target.environmentId, target.threadId);
   const editing = useQueuedRunEdit(threadKey);
   const pendingRequests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(target));
@@ -239,8 +240,8 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
       setDelegatedChild(result.value.childThreadId ?? null);
     } else if (!isAtomCommandInterrupted(result)) {
       Dialog.alert(
-        gt("Could not delegate queued message"),
-        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt("Try again."),
+        gt`Could not delegate queued message`,
+        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
       );
     }
   };
@@ -280,6 +281,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
       return;
     }
     if (action !== "steer" && action !== "remove") return;
+    if (action === "steer" && workspaceMissing) return;
     busyRef.current = true;
     setBusyAction({ runId, kind: action });
     void Haptics.selectionAsync();
@@ -323,9 +325,9 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           <Text className="text-sm text-foreground-muted">{t("Queue paused")}</Text>
           <Button
             label={t("Resume queue")}
-            disabled={resuming || busyRunId !== null}
+            disabled={workspaceMissing || resuming || busyRunId !== null}
             onPress={async () => {
-              if (busyRef.current) return;
+              if (workspaceMissing || busyRef.current) return;
               busyRef.current = true;
               setResuming(true);
               const result = await resumeHeldQueue({
@@ -338,8 +340,8 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
               if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
                 const error = squashAtomCommandFailure(result);
                 Dialog.alert(
-                  gt("Could not resume queue"),
-                  errorDisplayMessage(error, m) ?? gt("Try again."),
+                  gt`Could not resume queue`,
+                  errorDisplayMessage(error, m) ?? gt`Try again.`,
                 );
               }
             }}
@@ -358,12 +360,12 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
               tintColorClassName="accent-primary"
             />
             <Text className="min-w-0 shrink font-t3-medium text-sm text-foreground">
-              {gt("Message delegated")}
+              {gt`Message delegated`}
             </Text>
           </View>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt("View messages")}
+            accessibilityLabel={gt`View messages`}
             onPress={() => {
               navigation.dispatch(
                 StackActions.replace("Thread", {
@@ -375,7 +377,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
             className="min-h-9 shrink-0 flex-row items-center justify-center rounded-full bg-primary px-3.5 active:opacity-70"
           >
             <Text className="font-t3-medium text-sm text-primary-foreground">
-              {gt("View messages")}
+              {gt`View messages`}
             </Text>
           </Pressable>
         </View>
@@ -390,18 +392,18 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           busy: busyRunId !== null,
           // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
           canPromoteToSteer:
+            !workspaceMissing &&
             (workflow?.canPromoteToSteer ?? false) &&
             !queuedRuns[index]!.stopBlocksPromotion &&
             (run.freshContext !== true || workflow?.promoteSkipsCompaction === true),
-          canSendNow: workflow?.canSendNow ?? false,
+          canSendNow: !workspaceMissing && workflow?.canSendNow === true,
           editBlocked: editBlockedReason !== null,
           isEditing: editing?.runId === run.id,
           isGuestMessage: context?.guest !== undefined,
           text,
         });
         const title =
-          controls.displayText ||
-          (attachments.length > 0 ? gt("Attachments") : gt("Queued message"));
+          controls.displayText || (attachments.length > 0 ? gt`Attachments` : gt`Queued message`);
         const profileId = profileIds.get(run.id);
         const selectedProfile = profileOptions.find((profile) => profile.id === profileId);
         const unavailableProfile = profileId !== undefined && selectedProfile === undefined;
@@ -415,14 +417,14 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           isDelegatableQueuedMessage(message);
         const hasProfileMenu = profileOptions.length > 0 || profileId !== undefined;
         const delegationLabelText = selectedProfile
-          ? gt("Delegate · {name}", { name: selectedProfile.name })
+          ? gt`Delegate · ${{ name: selectedProfile.name }}`
           : unavailableProfile
-            ? gt("Unavailable agent")
+            ? gt`Unavailable agent`
             : hasProfileMenu
-              ? gt("Delegate")
-              : gt("Delegate to new agent");
+              ? gt`Delegate`
+              : gt`Delegate to new agent`;
         const delegationAccessibilityLabel =
-          profileId === undefined ? gt("Delegate to new agent") : delegationLabelText;
+          profileId === undefined ? gt`Delegate to new agent` : delegationLabelText;
         const isSteeringRun = busyAction?.runId === run.id && busyAction.kind === "steer";
         const isDelegatingRun = busyAction?.runId === run.id && busyAction.kind === "delegate";
         const delegateDisabled = busyRunId !== null || unavailableProfile;
@@ -437,9 +439,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
             >
               <View>
                 <Menu
-                  accessibilityLabel={gt("Actions for queued message {number}", {
-                    number: index + 1,
-                  })}
+                  accessibilityLabel={gt`Actions for queued message ${{ number: index + 1 }}`}
                   shouldOpenOnLongPress
                   actions={[
                     ...(showSendNow
@@ -457,8 +457,8 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                           {
                             id: "delegate",
                             title: selectedProfile
-                              ? gt("Delegate · {name}", { name: selectedProfile.name })
-                              : gt("Delegate to new agent"),
+                              ? gt`Delegate · ${{ name: selectedProfile.name }}`
+                              : gt`Delegate to new agent`,
                             attributes: { disabled: delegateDisabled },
                             image: "arrow.triangle.branch",
                           },
@@ -489,7 +489,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                     accessibilityLabel={title}
                     accessibilityHint={
                       controls.canEdit
-                        ? gt("Opens this message in the composer for editing")
+                        ? gt`Opens this message in the composer for editing`
                         : (editBlockedReason ?? undefined)
                     }
                     disabled={!controls.canEdit}
@@ -536,9 +536,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                     {showSendNow ? (
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel={gt("Send now, queued message {number}", {
-                          number: index + 1,
-                        })}
+                        accessibilityLabel={gt`Send now, queued message ${{ number: index + 1 }}`}
                         accessibilityState={{ disabled: !controls.canSend, busy: isSteeringRun }}
                         disabled={!controls.canSend}
                         hitSlop={{ top: 4, bottom: 4 }}
@@ -620,12 +618,12 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                           >
                             <View className="my-2 w-px self-stretch bg-secondary-border" />
                             <Menu
-                              title={gt("Delegation agent")}
-                              accessibilityLabel={gt("Delegation agent")}
+                              title={gt`Delegation agent`}
+                              accessibilityLabel={gt`Delegation agent`}
                               actions={[
                                 {
                                   id: "current",
-                                  title: gt("Follow current thread"),
+                                  title: gt`Follow current thread`,
                                   ...(currentThreadModelLabel
                                     ? { subtitle: currentThreadModelLabel }
                                     : {}),
@@ -654,10 +652,10 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                                 accessibilityRole="button"
                                 accessibilityLabel={
                                   selectedProfile
-                                    ? `${gt("Delegation agent")}: ${selectedProfile.name}`
+                                    ? `${gt`Delegation agent`}: ${selectedProfile.name}`
                                     : unavailableProfile
-                                      ? `${gt("Delegation agent")}: ${gt("Unavailable agent")}`
-                                      : `${gt("Delegation agent")}: ${gt("Follow current thread")}`
+                                      ? `${gt`Delegation agent`}: ${gt`Unavailable agent`}`
+                                      : `${gt`Delegation agent`}: ${gt`Follow current thread`}`
                                 }
                                 accessibilityState={{ disabled: menuDisabled }}
                                 disabled={menuDisabled}
@@ -825,7 +823,7 @@ function QueueAttachmentThumbnail(props: {
     // Its own press target, so tapping an image previews it instead of editing the message.
     <Pressable
       accessibilityRole="imagebutton"
-      accessibilityLabel={gt("Open {name}", { name: props.attachment.name })}
+      accessibilityLabel={gt`Open ${{ name: props.attachment.name }}`}
       hitSlop={6}
       onPress={props.onPress}
       className="active:opacity-70"

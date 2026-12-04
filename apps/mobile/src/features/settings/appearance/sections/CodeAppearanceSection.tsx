@@ -49,7 +49,7 @@ export function CodeAppearanceSection() {
           onChange={setCodeFontSize}
           step={CODE_FONT_SIZE_STEP}
           value={appearance.codeFontSize}
-          valueLabel={gt("{size} pt", { size: appearance.codeFontSize })}
+          valueLabel={gt`${{ size: appearance.codeFontSize }} pt`}
         />
       ) : null}
       <SettingsSwitchRow

@@ -38,7 +38,7 @@ import {
   XIcon,
 } from "lucide-react";
 import * as DateTime from "effect/DateTime";
-import { msg, useGT, useMessages } from "gt-react";
+import { msg, useGT, useMessages, plural, part } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 
@@ -51,6 +51,7 @@ import { useEnvironment } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { isImageAttachment, type ChatImageAttachment, type ChatMessage } from "../../types";
 import { cn, randomUUID } from "~/lib/utils";
+import { markdownProseDirection } from "~/textDirection";
 import { Button, InlineButton } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { m } from "../../i18n/messages";
@@ -114,6 +115,7 @@ export function QueuedRunsControl({
   >;
   readonly editingRunId: RunId | null;
   /** Set while something else holds the composer, such as an open question. */
+  readonly workspaceMissing?: boolean;
   readonly editBlockedReason: string | null;
   readonly onEditQueuedRun: (request: EditQueuedRunRequest) => void;
   readonly onCancelEdit: () => void;
@@ -171,10 +173,11 @@ export function QueuedRunsControl({
   };
   // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
   const canSendRun = (freshContext: boolean, stopBlocksPromotion = false) =>
-    workflow?.canSendNow === true ||
-    (workflow?.canPromoteToSteer === true &&
-      !stopBlocksPromotion &&
-      (!freshContext || workflow.promoteSkipsCompaction === true));
+    !props.workspaceMissing &&
+    (workflow?.canSendNow === true ||
+      (workflow?.canPromoteToSteer === true &&
+        !stopBlocksPromotion &&
+        (!freshContext || workflow.promoteSkipsCompaction === true)));
   const queuedImageUrlById = new Map(
     queuedImageAttachmentUrls.flatMap((url, index) => {
       const resource = queuedImageAttachmentResources[index];
@@ -279,7 +282,7 @@ export function QueuedRunsControl({
       if (!isAtomCommandInterrupted(result))
         toastManager.add({
           type: "error",
-          title: gt("Could not delegate queued message"),
+          title: gt`Could not delegate queued message`,
           description: thrownErrorMessage(squashAtomCommandFailure(result)),
         });
       return;
@@ -288,9 +291,9 @@ export function QueuedRunsControl({
     if (childThreadId !== undefined) {
       toastManager.add({
         type: "success",
-        title: gt("Message delegated"),
+        title: gt`Message delegated`,
         actionProps: {
-          children: gt("View messages"),
+          children: gt`View messages`,
           onClick: () => props.onOpenThread(childThreadId, undefined, "primary"),
         },
       });
@@ -347,13 +350,25 @@ export function QueuedRunsControl({
 
   return (
     <section
-      aria-label={t("{count} queued messages", { count: items.length })}
+      aria-label={gt`${plural(
+        { count: items.length },
+        {
+          one: part`${{ count: items.length }} queued message`,
+          other: part`${{ count: items.length }} queued messages`,
+        },
+      )}`}
       data-thread-queue="true"
       // Anchors the sr-only live region; unanchored, it escapes the timeline scroller and makes the chat column scroll.
       className="relative mx-auto flex w-full max-w-(--chat-content-max-width) flex-col gap-2 pb-4"
     >
       <span className="sr-only" aria-live="polite">
-        {t("{count} queued", { count: items.length })}
+        {gt`${plural(
+          { count: items.length },
+          {
+            one: part`${{ count: items.length }} queued`,
+            other: part`${{ count: items.length }} queued`,
+          },
+        )}`}
       </span>
       <ol className="flex flex-col items-end gap-3" id={queueListId}>
         {visibleItems.map((item, position) => {
@@ -371,10 +386,10 @@ export function QueuedRunsControl({
           const selectedProfile = delegationProfiles.find((profile) => profile.id === profileId);
           const unavailableProfile = profileId !== undefined && selectedProfile === undefined;
           const delegationButtonLabel = selectedProfile
-            ? gt("Delegate · {name}", { name: selectedProfile.name })
+            ? gt`Delegate · ${{ name: selectedProfile.name }}`
             : unavailableProfile
-              ? gt("Unavailable agent")
-              : gt("Delegate");
+              ? gt`Unavailable agent`
+              : gt`Delegate`;
           const showDelegation =
             supportsDelegation &&
             workflow?.canDelegate === true &&
@@ -456,7 +471,7 @@ export function QueuedRunsControl({
                     <SharedTooltipTrigger
                       label={
                         selectedProfile?.name ??
-                        (profileId ? gt("Unavailable agent") : gt("Follow current thread"))
+                        (profileId ? gt`Unavailable agent` : gt`Follow current thread`)
                       }
                       render={<span className="flex items-center pointer-coarse:min-h-11" />}
                     >
@@ -465,7 +480,7 @@ export function QueuedRunsControl({
                         variant="ghost-muted"
                         aria-label={
                           profileId === undefined
-                            ? gt("Delegate to new agent")
+                            ? gt`Delegate to new agent`
                             : delegationButtonLabel
                         }
                         disabled={busyRunId !== null || unavailableProfile}
@@ -487,7 +502,7 @@ export function QueuedRunsControl({
                       <span className="flex shrink-0 items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11">
                         <MenuTrigger
                           render={<Button size="icon-xs" variant="ghost-muted" />}
-                          aria-label={gt("Delegation agent")}
+                          aria-label={gt`Delegation agent`}
                           disabled={busyRunId !== null}
                         >
                           <ChevronDownIcon />
@@ -507,7 +522,7 @@ export function QueuedRunsControl({
                         >
                           <MenuRadioItem value="current" closeOnClick>
                             <span className="flex max-w-64 flex-col pe-4 whitespace-normal wrap-anywhere">
-                              {gt("Follow current thread")}
+                              {gt`Follow current thread`}
                               <span className="text-xs text-muted-foreground">
                                 {delegationLabel(projection.thread.modelSelection)}
                               </span>
@@ -540,7 +555,7 @@ export function QueuedRunsControl({
                             />
                           }
                         >
-                          {gt("Manage agent profiles")}
+                          {gt`Manage agent profiles`}
                         </MenuItem>
                       </MenuPopup>
                     </Menu>
@@ -637,7 +652,15 @@ export function QueuedRunsControl({
             onPointerDown={(event) => event.preventDefault()}
             onClick={() => setShowAll((value) => !value)}
           >
-            {showAll ? t("Show fewer") : t("Show all {count} queued", { count: items.length })}
+            {showAll
+              ? gt`Show fewer`
+              : gt`${plural(
+                  { count: items.length },
+                  {
+                    one: part`Show all ${{ count: items.length }} queued`,
+                    other: part`Show all ${{ count: items.length }} queued`,
+                  },
+                )}`}
             <ChevronDownIcon
               aria-hidden
               className={cn(
@@ -665,7 +688,12 @@ function QueuedMessageText({ text }: { readonly text: string }) {
     cursor = end;
   }
   parts.push(text.slice(cursor));
-  return <p className="whitespace-pre-wrap wrap-anywhere">{parts}</p>;
+  const prose = parts.filter((part) => typeof part === "string").join(" ");
+  return (
+    <p className="whitespace-pre-wrap wrap-anywhere" dir={markdownProseDirection(prose)}>
+      {parts}
+    </p>
+  );
 }
 
 /** A queued turn wears its sent form's attribution; only the dashed edge and controls differ. */

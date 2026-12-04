@@ -79,7 +79,7 @@ export function ThreadAgentWorkspace(props: {
       tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
     });
   });
-  const mainName = gt("Main agent");
+  const mainName = gt`Main agent`;
   const workspace = turn && {
     tabs: [
       { id: MAIN_AGENT_TAB, name: mainName, status: props.status },
@@ -87,7 +87,7 @@ export function ThreadAgentWorkspace(props: {
         .map((id) => members.get(id)!)
         .map((agent) => ({
           id: agentTabKey(agent),
-          name: formatSubagentDisplayTitle(agent.title ?? "").trim() || gt("Subagent"),
+          name: formatSubagentDisplayTitle(agent.title ?? "").trim() || gt`Subagent`,
           status: agent.status,
           threadRef: agent.childThreadId
             ? scopeThreadRef(props.parent.hostRef.environmentId, agent.childThreadId)
@@ -117,7 +117,7 @@ export function ThreadAgentWorkspace(props: {
       <section
         id={panelId}
         role="tabpanel"
-        aria-label={formatSubagentDisplayTitle(selected.title ?? "").trim() || gt("Subagent")}
+        aria-label={formatSubagentDisplayTitle(selected.title ?? "").trim() || gt`Subagent`}
         className="relative flex min-w-0 flex-col pt-3"
       >
         <ThreadAgentTabsContext value={null}>
@@ -233,15 +233,13 @@ function AgentWorkspaceSummary({
     });
     setStopping(false);
     if (result._tag === "Failure") {
-      toastManager.add({ type: "error", title: gt("Could not stop subagent") });
+      toastManager.add({ type: "error", title: gt`Could not stop subagent` });
     }
   };
   return (
     <div className="min-w-0 px-1 py-4 text-sm leading-relaxed">
       {pending ? (
-        <p className="mb-6 text-muted-foreground">
-          {queued ? gt("Queued") : gt("Waiting to start")}
-        </p>
+        <p className="mb-6 text-muted-foreground">{queued ? gt`Queued` : gt`Waiting to start`}</p>
       ) : null}
       {agent.prompt ? <p className="whitespace-pre-wrap wrap-break-word">{agent.prompt}</p> : null}
       {agent.progress && agent.progress !== agent.result ? (
@@ -257,7 +255,7 @@ function AgentWorkspaceSummary({
       (pending || agent.status === "running" || agent.status === "waiting") ? (
         <div className="mt-6">
           <Button variant="outline" disabled={stopping} onClick={() => void interrupt()}>
-            {pending ? gt("Cancel") : gt("Stop subagent")}
+            {pending ? gt`Cancel` : gt`Stop subagent`}
           </Button>
         </div>
       ) : null}

@@ -4,7 +4,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import type { OfficePreviewKind } from "@t3tools/shared/filePreview";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
-import { msg, useGT, useMessages } from "gt-react";
+import { msg, useGT, useMessages, plural, part } from "gt-react";
 import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
 import { m } from "~/i18n/messages";
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -254,26 +254,38 @@ function ExtendedOfficeViewer(props: {
   const navigation = workbook ? "sheet" : (previewDocument?.navigation ?? "slide");
   const documentCount = previewDocument?.pages.length ?? 0;
   const sheetName = (index: number) =>
-    workbook?.sheets[index]?.name ?? gt("Sheet {number}", { number: String(index + 1) });
+    workbook?.sheets[index]?.name ?? gt`Sheet ${{ number: String(index + 1) }}`;
   const pageTitle = (index: number) =>
-    previewDocument?.pages[index]?.title ?? gt("Page {number}", { number: String(index + 1) });
+    previewDocument?.pages[index]?.title ?? gt`Page ${{ number: String(index + 1) }}`;
   const documentDetails =
     navigation === "slide"
-      ? gt("{count, plural, one {{count} slide} other {{count} slides}}", { count: documentCount })
-      : gt("{count, plural, one {{count} page} other {{count} pages}}", { count: documentCount });
+      ? gt`${plural(
+          { count: documentCount },
+          {
+            one: part`${{ count: documentCount }} slide`,
+            other: part`${{ count: documentCount }} slides`,
+          },
+        )}`
+      : gt`${plural(
+          { count: documentCount },
+          {
+            one: part`${{ count: documentCount }} page`,
+            other: part`${{ count: documentCount }} pages`,
+          },
+        )}`;
   const previousLabel = {
-    sheet: gt("Previous sheet"),
-    page: gt("Previous page"),
-    slide: gt("Previous slide"),
+    sheet: gt`Previous sheet`,
+    page: gt`Previous page`,
+    slide: gt`Previous slide`,
   }[navigation];
   const nextLabel = {
-    sheet: gt("Next sheet"),
-    page: gt("Next page"),
-    slide: gt("Next slide"),
+    sheet: gt`Next sheet`,
+    page: gt`Next page`,
+    slide: gt`Next slide`,
   }[navigation];
   const sizeDetails =
     fileSize !== undefined
-      ? ` · ${fileSize === 0 ? gt("0 bytes") : formatAttachmentSize(fileSize, messages)}`
+      ? ` · ${fileSize === 0 ? gt`0 bytes` : formatAttachmentSize(fileSize, messages)}`
       : "";
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -295,7 +307,7 @@ function ExtendedOfficeViewer(props: {
                 }}
               >
                 <SelectTrigger
-                  aria-label={gt("Sheet", { $context: "noun, spreadsheet sheet picker" })}
+                  aria-label={gt({ context: "noun, spreadsheet sheet picker" })`Sheet`}
                   size="xs"
                 >
                   <SelectValue>{sheet ? sheetName(page) : undefined}</SelectValue>
@@ -330,16 +342,22 @@ function ExtendedOfficeViewer(props: {
           className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-1 border-b border-border/60 px-3 py-2 text-xs text-muted-foreground tabular-nums"
           role="status"
         >
-          {gt("Sheet {page} of {count}", { page: String(page + 1), count: String(count) })} ·{" "}
-          {gt("{count, plural, one {{formatted} row} other {{formatted} rows}}", {
-            count: sheet.rowCount,
-            formatted: sheet.rowCount.toLocaleString(),
-          })}{" "}
+          {gt`Sheet ${{ page: String(page + 1) }} of ${{ count: String(count) }}`} ·{" "}
+          {gt`${plural(
+            { count: sheet.rowCount },
+            {
+              one: part`${{ formatted: sheet.rowCount.toLocaleString() }} row`,
+              other: part`${{ formatted: sheet.rowCount.toLocaleString() }} rows`,
+            },
+          )}`}{" "}
           ·{" "}
-          {gt("{count, plural, one {{formatted} column} other {{formatted} columns}}", {
-            count: sheet.columns,
-            formatted: sheet.columns.toLocaleString(),
-          })}
+          {gt`${plural(
+            { count: sheet.columns },
+            {
+              one: part`${{ formatted: sheet.columns.toLocaleString() }} column`,
+              other: part`${{ formatted: sheet.columns.toLocaleString() }} columns`,
+            },
+          )}`}
           {sizeDetails}
         </div>
       ) : null}

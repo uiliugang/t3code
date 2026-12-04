@@ -1,3 +1,4 @@
+import { trimAsciiWhitespace } from "@t3tools/contracts";
 import { useUiTranslation } from "../../../lib/useUiTranslation";
 import { useNewTaskProjectDefaults } from "../use-new-task-project-defaults";
 import { useThreadRepository } from "../../../state/use-thread-repository";
@@ -81,6 +82,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
     (mainBranchOnly
       ? (availableBranches.find((branch) => isMainOrMasterBranch(branch.name))?.name ?? "main")
       : (currentBranch ?? "main"));
+  const baseBranch = trimAsciiWhitespace(worktreeBaseBranch);
   const [worktreeBranchName, setWorktreeBranchName] = useState("");
 
   const isThisCheckout = (branch: (typeof availableBranches)[number]) =>
@@ -138,7 +140,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
           disabled={
             !canChangeThreadBranch ||
             busy ||
-            worktreeBaseBranch.trim().length === 0 ||
+            baseBranch.length === 0 ||
             (mainBranchOnly &&
               !isMainOrMasterBranch(
                 worktreeBaseBranch.trim(),
@@ -148,7 +150,6 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
             worktreeBranchName.trim().length === 0
           }
           onPress={() => {
-            const baseBranch = worktreeBaseBranch.trim();
             const newBranch = worktreeBranchName.trim();
             if (baseBranch.length === 0 || newBranch.length === 0) return;
             void gitActions
@@ -175,11 +176,11 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
         {availableBranches.map((branch, index) => {
           const subtitle = branch.worktreePath
             ? isThisCheckout(branch)
-              ? gt("Checked out in this thread")
-              : gt("Checked out in another worktree")
+              ? gt`Checked out in this thread`
+              : gt`Checked out in another worktree`
             : branch.isDefault
-              ? gt("Default branch")
-              : gt("Local branch");
+              ? gt`Default branch`
+              : gt`Local branch`;
 
           return (
             <ListChoiceRow
@@ -204,7 +205,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
       {branchPages.data?.nextCursor != null ? (
         <SheetActionButton
           icon="arrow.down.circle"
-          label={gt("Load more")}
+          label={gt`Load more`}
           disabled={branchPages.isFetchingNextPage}
           onPress={branchPages.loadNext}
         />

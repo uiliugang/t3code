@@ -282,6 +282,10 @@ export function AddEnvironmentDialog({
       return;
     }
 
+    if (session !== savedBackendSessionRef.current) {
+      setIsAddingSavedBackend(false);
+      return;
+    }
     handleOpenChange(false);
     toastManager.add({
       type: "success",
@@ -321,9 +325,7 @@ export function AddEnvironmentDialog({
       const pin = NoiseApproval.readNoisePin(noiseLink);
       const expected = routeTarget ?? prefill;
       if (!pin || (expected && pin.environmentId !== expected.environmentId)) {
-        onErrorChange(
-          gt("Check the pairing link and that the host supports encrypted connections."),
-        );
+        onErrorChange(gt`Check the pairing link and that the host supports encrypted connections.`);
         setIsAddingSavedBackend(false);
         return;
       }
@@ -332,26 +334,23 @@ export function AddEnvironmentDialog({
       setIsAddingSavedBackend(false);
       if (session !== savedBackendSessionRef.current) return;
       if (reply._tag === "Failure") {
-        onErrorChange(gt("Could not enable the encrypted connection."));
+        onErrorChange(gt`Could not enable the encrypted connection.`);
       } else if (reply.value.status === "changed") {
         setPendingHostKey(noiseLink);
         onErrorChange(
-          gt(
-            "The host key changed. Verify the new link on the host before replacing its saved key.",
-          ),
+          gt`The host key changed. Verify the new link on the host before replacing its saved key.`,
         );
       } else {
         handleOpenChange(false);
         toastManager.add({
           type: "success",
           title: t("Backend added"),
-          description: gt(
-            "Check the environment’s connection status below. If it shows a code, compare it on the host and approve this device.",
-          ),
+          description: gt`Check the environment’s connection status below. If it shows a code, compare it on the host and approve this device.`,
         });
       }
       return;
     }
+    const session = savedBackendSessionRef.current;
     let remotePairingInput: ReturnType<typeof parseRemotePairingFields>;
     try {
       remotePairingInput = parseRemotePairingFields({
@@ -362,7 +361,7 @@ export function AddEnvironmentDialog({
       const message =
         error instanceof Error
           ? (thrownErrorMessage(error, m) ?? error.message)
-          : gt("Failed to add backend.");
+          : gt`Failed to add backend.`;
       onErrorChange(message);
       toastManager.add(
         stackedThreadToast({
@@ -386,7 +385,7 @@ export function AddEnvironmentDialog({
         const message =
           error instanceof Error
             ? (thrownErrorMessage(error, m) ?? error.message)
-            : gt("Failed to add backend.");
+            : gt`Failed to add backend.`;
         onErrorChange(message);
         toastManager.add(
           stackedThreadToast({
@@ -400,6 +399,10 @@ export function AddEnvironmentDialog({
       return;
     }
 
+    if (session !== savedBackendSessionRef.current) {
+      setIsAddingSavedBackend(false);
+      return;
+    }
     handleOpenChange(false);
     toastManager.add(
       routeTarget
@@ -581,7 +584,7 @@ export function AddEnvironmentDialog({
                 ? handleSavedBackendHostChange(event.target.value)
                 : setSavedBackendPairingCode(event.target.value)
             }
-            placeholder={gt("PAIRCODE")}
+            placeholder={gt`PAIRCODE`}
             disabled={isAddingSavedBackend || noiseLink !== null}
             spellCheck={false}
           />
@@ -589,9 +592,7 @@ export function AddEnvironmentDialog({
       </div>
       <div>
         <span className="mt-1 block text-2xs text-muted-foreground">
-          {gt(
-            "Paste a pairing URL, or paste the trusted link from t3 auth connect-device noise-pin to connect with end-to-end encryption.",
-          )}
+          {gt`Paste a pairing URL, or paste the trusted link from t3 auth connect-device noise-pin to connect with end-to-end encryption.`}
         </span>
       </div>
     </div>
@@ -620,7 +621,7 @@ export function AddEnvironmentDialog({
         onErrorChange(
           error instanceof Error
             ? (thrownErrorMessage(error, m) ?? error.message)
-            : gt("Could not add the route."),
+            : gt`Could not add the route.`,
         );
       }
       return;
@@ -665,8 +666,8 @@ export function AddEnvironmentDialog({
           ? t("Adding...")
           : noiseLink !== null
             ? pendingHostKey === noiseLink
-              ? gt("Use the new host key")
-              : gt("Connect with end-to-end encryption")
+              ? gt`Use the new host key`
+              : gt`Connect with end-to-end encryption`
             : t(routeTarget ? "Add route" : "Add environment")}
       </Button>
     </div>
@@ -886,7 +887,7 @@ export function AddEnvironmentDialog({
             {routeTarget
               ? t("Add a route to {environment}", { environment: routeTarget.label })
               : prefill
-                ? gt("Connect to {environment}", { environment: prefill.label })
+                ? gt`Connect to ${{ environment: prefill.label }}`
                 : t("Add Environment")}
           </DialogTitle>
           <DialogDescription>
@@ -895,10 +896,7 @@ export function AddEnvironmentDialog({
                   "Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.",
                 )
               : prefill
-                ? gt(
-                    "Create a pairing code on {environment}, in its Settings → Sharing & access or with `t3 auth pairing create`, and enter it here.",
-                    { environment: prefill.label },
-                  )
+                ? gt`Create a pairing code on ${{ environment: prefill.label }}, in its Settings → Sharing & access or with \`t3 auth pairing create\`, and enter it here.`
                 : t("Pair another environment to this client.")}
           </DialogDescription>
         </DialogHeader>
@@ -915,7 +913,7 @@ export function AddEnvironmentDialog({
                 ? renderConnectionModeCard({
                     mode: "ssh",
                     title: SSH_PROTOCOL_NAME,
-                    description: gt("Use local SSH config, agent, and tunnels for the backend."),
+                    description: gt`Use local SSH config, agent, and tunnels for the backend.`,
                     icon: <TerminalIcon aria-hidden className="size-4" />,
                   })
                 : null}

@@ -18,6 +18,13 @@ import { withKnownPullRequestSummary } from "../state/use-thread-pr";
 let linkNavigationId = 0;
 const nextLinkNavigationId = () => ++linkNavigationId;
 
+// Only the newest press may navigate once its lookups return, so a slow older one cannot cover it.
+let latestPress = 0;
+function takeLatestPress(): () => boolean {
+  const press = ++latestPress;
+  return () => press === latestPress;
+}
+
 type PullRequestContext = { readonly environmentId: string; readonly projectId: string };
 
 // Avoid useRoute so layouts without route context can open any thread's pull requests.
@@ -34,6 +41,7 @@ export function useNavigateToPullRequest(options?: { readonly replace?: boolean 
     reportDefect: false,
   });
   return async (url: string, context: PullRequestContext | null) => {
+    const isLatestPress = takeLatestPress();
     // Read at press time so a config push does not hand every link a new handler.
     const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
     const destination = nativePullRequestDestination(
@@ -54,6 +62,7 @@ export function useNavigateToPullRequest(options?: { readonly replace?: boolean 
         issuesEnabled && environmentId !== null && isStandaloneIssueLink(url)
           ? await readTrackerConnections({ environmentId, input: {} })
           : null;
+      if (!isLatestPress()) return true;
       const issue =
         issuesEnabled && context !== null
           ? resolveIssueLinkTarget({
@@ -69,6 +78,7 @@ export function useNavigateToPullRequest(options?: { readonly replace?: boolean 
       const candidate = pullRequestCandidateForIssueLink(url, issue.ref);
       if (candidate) {
         const preview = await readPreview({ environmentId, input: candidate.target });
+        if (!isLatestPress()) return true;
         if (preview._tag === "Success") {
           const params = withKnownPullRequestSummary({
             ...candidate.target,

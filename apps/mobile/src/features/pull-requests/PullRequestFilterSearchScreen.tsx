@@ -135,17 +135,13 @@ export function PullRequestFilterSearchScreen({
       },
     });
   };
-  const placeholder = kind === "labels" ? gt("Search labels") : gt("Search authors");
+  const placeholder = kind === "labels" ? gt`Search labels` : gt`Search authors`;
   return (
     <PullRequestSearchSheet
       title={kind === "labels" ? t("Filter by label") : t("Filter by author")}
       placeholder={placeholder}
-      closeAccessibilityLabel={
-        kind === "labels" ? gt("Close label filter") : gt("Close author filter")
-      }
-      clearAccessibilityLabel={
-        kind === "labels" ? gt("Clear label search") : gt("Clear author search")
-      }
+      closeAccessibilityLabel={kind === "labels" ? gt`Close label filter` : gt`Close author filter`}
+      clearAccessibilityLabel={kind === "labels" ? gt`Clear label search` : gt`Clear author search`}
       query={query}
       onQueryChange={setQuery}
     >

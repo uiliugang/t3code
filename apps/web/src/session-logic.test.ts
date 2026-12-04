@@ -1323,9 +1323,9 @@ describe("native provider presentation in the v2 timeline", () => {
   });
 
   it.each(["showAll", "zen"] as const)(
-    "keeps the final reply boundary when an unmarked response is whitespace in %s",
+    "keeps final reply boundaries while dropping redundant whitespace in %s",
     (toolCallVisibility) => {
-      const reply = (id: string, text: string) =>
+      const reply = (id: string, text: string, phase?: "commentary" | "final_answer") =>
         visible({
           ...base,
           id: TurnItemId.make(id),
@@ -1333,28 +1333,63 @@ describe("native provider presentation in the v2 timeline", () => {
           messageId: MessageId.make(id),
           text,
           streaming: false,
+          ...(phase === undefined ? {} : { phase }),
         });
-      const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({
-        visibleTurnItems: [
+      const command = (id: string) =>
+        visible({
+          ...base,
+          id: TurnItemId.make(id),
+          type: "command_execution",
+          input: "cat README.md",
+        });
+      const rowIds = (visibleTurnItems: OrchestrationV2ProjectedTurnItem[]) =>
+        deriveMessagesTimelineRows({
+          timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+            visibleTurnItems,
+            optimisticMessages: [],
+          }),
+          toolCallVisibility,
+          isWorking: false,
+          turnDiffSummaries: [],
+          supportsConversationRollback: false,
+        }).flatMap((row) => (row.kind === "message" ? [row.id] : []));
+
+      expect(
+        rowIds([
           reply("progress", "I’ll inspect the README."),
+          command("readme-command"),
+          reply("answer", "\n\n"),
+        ]),
+      ).toEqual(["answer"]);
+      expect(
+        rowIds([
+          command("readme-command"),
+          reply("progress", "Working on it.", "commentary"),
+          reply("answer", "\n\n", "final_answer"),
+        ]),
+      ).toEqual(["answer"]);
+      expect(
+        rowIds([
+          command("readme-command"),
+          reply("answer", "All 42 records imported successfully."),
+          reply("blank", "\n\n"),
+          command("later-command"),
+        ]),
+      ).toEqual(["answer"]);
+      expect(
+        rowIds([
+          command("readme-command"),
+          reply("answer", "All 42 records imported successfully."),
           visible({
             ...base,
-            id: TurnItemId.make("readme-command"),
-            type: "command_execution",
-            input: "cat README.md",
+            id: TurnItemId.make("reasoning"),
+            type: "reasoning",
+            text: "Verifying the count mentally.",
+            streaming: false,
           }),
-          reply("answer", "\n\n"),
-        ],
-        optimisticMessages: [],
-      });
-      const rows = deriveMessagesTimelineRows({
-        timelineEntries,
-        toolCallVisibility,
-        isWorking: false,
-        turnDiffSummaries: [],
-        supportsConversationRollback: false,
-      });
-      expect(rows.flatMap((row) => (row.kind === "message" ? [row.id] : []))).toEqual(["answer"]);
+          reply("blank", "\n\n"),
+        ]),
+      ).toEqual(["answer"]);
     },
   );
 

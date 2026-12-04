@@ -690,7 +690,7 @@ function SourceEditor(props: {
         ) : null}
         {!canSave && canWrite ? (
           <Text className="text-sm text-foreground-muted">
-            {gt("Enter a valid HTTP(S) URL and the fields this source type requires.")}
+            {gt`Enter a valid HTTP(S) URL and the fields this source type requires.`}
           </Text>
         ) : null}
         <View className="flex-row gap-2">

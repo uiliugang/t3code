@@ -7,14 +7,45 @@ import {
 } from "@t3tools/contracts";
 import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
 
-import type { EnvironmentThreadShell } from "./state/models.ts";
+import type { EnvironmentProject, EnvironmentThreadShell } from "./state/models.ts";
 import { toServerClock } from "./clock.ts";
 import { threadSearchSubject, type ThreadSearchShell } from "./state/threadSearch.ts";
 import { resolveThreadActivityTimestamp } from "./state/threadSort.ts";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 const COMPOSER_THREAD_RESULT_LIMIT = 5;
+
+export type ComposerProjectCandidate = Pick<
+  EnvironmentProject,
+  "id" | "environmentId" | "title" | "workspaceRoot" | "archivedAt" | "isScratch"
+>;
+
+export function matchComposerProjectItems(input: {
+  projects: ReadonlyArray<ComposerProjectCandidate>;
+  environmentId: EnvironmentId;
+  query: string;
+}) {
+  const query = foldSearchQuery(input.query);
+  if (query.length === 0) return [];
+  return input.projects
+    .filter(
+      (project) =>
+        project.environmentId === input.environmentId &&
+        !project.archivedAt &&
+        !project.isScratch &&
+        (foldSearchQuery(project.title).includes(query) ||
+          foldSearchQuery(project.workspaceRoot).includes(query)),
+    )
+    .slice(0, 5)
+    .map((project) => ({
+      id: `project:${project.environmentId}:${project.id}`,
+      type: "path" as const,
+      path: project.workspaceRoot,
+      label: project.title,
+      description: project.workspaceRoot,
+    }));
+}
 
 export type ComposerThreadCandidate = ThreadSearchShell &
   Pick<
@@ -46,7 +77,7 @@ const THREAD_STATUS_LABELS: Record<
   rolled_back: msg("Rolled back"),
 };
 
-function threadStatusLabel(shell: ComposerThreadCandidate, resolve: MFunctionType): string {
+function threadStatusLabel(shell: ComposerThreadCandidate, resolve: M): string {
   if (shell.hasPendingApprovals || shell.pendingSubagentRequest === "approval") {
     return resolve(msg("Needs approval"));
   }
@@ -58,13 +89,13 @@ function threadStatusLabel(shell: ComposerThreadCandidate, resolve: MFunctionTyp
   return resolve(status === undefined ? msg("Ready") : THREAD_STATUS_LABELS[status]);
 }
 
-function relativeTime(timestamp: string, now: number, resolve: MFunctionType): string {
+function relativeTime(timestamp: string, now: number, resolve: M): string {
   const minutes = Math.max(0, Math.floor((now - Date.parse(timestamp)) / 60_000));
   if (minutes < 1) return resolve(msg("just now"));
-  if (minutes < 60) return resolve(msg("{count}m ago", { count: minutes }));
+  if (minutes < 60) return resolve(msg`${{ count: minutes }}m ago`);
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return resolve(msg("{count}h ago", { count: hours }));
-  return resolve(msg("{count}d ago", { count: Math.floor(hours / 24) }));
+  if (hours < 24) return resolve(msg`${{ count: hours }}h ago`);
+  return resolve(msg`${{ count: Math.floor(hours / 24) }}d ago`);
 }
 
 export interface ComposerThreadItem {
@@ -93,7 +124,7 @@ export function matchComposerThreadItems(
     /** Recency is measured against this time. */
     now: number;
   },
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): ComposerThreadItem[] {
   const query = foldSearchQuery(input.query);
   if (query.length === 0) return [];
@@ -131,8 +162,8 @@ export function matchComposerThreadItems(
       const time = relativeTime(timestamp, toServerClock(shell.environmentId, input.now), resolve);
       const timestampLabel =
         Date.parse(timestamp) > Date.parse(shell.createdAt)
-          ? resolve(msg("Last active {time}", { time }))
-          : resolve(msg("Created {time}", { time }));
+          ? resolve(msg`Last active ${{ time }}`)
+          : resolve(msg`Created ${{ time }}`);
       return {
         id: `thread:${shell.environmentId}:${shell.id}`,
         type: "thread",
@@ -176,7 +207,7 @@ export function matchComposerEnvironmentItems(
     environmentId: EnvironmentId;
     query: string;
   },
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): ComposerEnvironmentItem[] {
   const query = input.query.trim().toLowerCase();
   if (query.length === 0) return [];
@@ -198,6 +229,6 @@ export function matchComposerEnvironmentItems(
       environmentId: environment.environmentId,
       machine: environment.machine,
       label: environment.label,
-      description: resolve(msg("Machine", { $context: "noun, search result type" })),
+      description: resolve(msg({ context: "noun, search result type" })`Machine`),
     }));
 }

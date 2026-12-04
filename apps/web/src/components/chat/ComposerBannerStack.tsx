@@ -191,8 +191,8 @@ function NoticeCard({
           <NoticeText
             detailsLabel={
               typeof item.title === "string"
-                ? gt("Show full title: {title}", { title: item.title })
-                : gt("Show title details")
+                ? gt`Show full title: ${{ title: item.title }}`
+                : gt`Show title details`
             }
             className="min-w-0 truncate font-medium leading-7 sm:leading-6"
           >
@@ -202,8 +202,8 @@ function NoticeCard({
             <NoticeText
               detailsLabel={
                 typeof item.title === "string"
-                  ? gt("Show details: {title}", { title: item.title })
-                  : gt("Show notice details")
+                  ? gt`Show details: ${{ title: item.title }}`
+                  : gt`Show notice details`
               }
               className="w-0 min-w-0 grow truncate text-muted-foreground @max-[400px]:sr-only"
             >
@@ -216,7 +216,7 @@ function NoticeCard({
             {item.actions}
             {item.onDismiss ? (
               <ComposerBanner.Dismiss
-                aria-label={item.dismissLabel ?? gt("Dismiss warning")}
+                aria-label={item.dismissLabel ?? gt`Dismiss warning`}
                 onClick={item.onDismiss}
               />
             ) : null}

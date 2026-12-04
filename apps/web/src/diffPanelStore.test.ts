@@ -13,6 +13,7 @@ import {
   resolveToolCallDiffTarget,
   selectThreadBranchBaseRef,
   selectThreadDiffPanelSelection,
+  selectThreadGitRepositoryPath,
   useDiffPanelSessionStore,
   useDiffPanelStore,
 } from "./diffPanelStore";
@@ -23,6 +24,7 @@ describe("diffPanelStore", () => {
       selectedRepositoryByThreadKey: {},
       byThreadKey: {},
       branchBaseRefByThreadKey: {},
+      gitRepositoryPathByThreadKey: {},
     });
     useDiffPanelSessionStore.setState({ collapsedFileKeysByScopeKey: {} });
   });
@@ -50,7 +52,7 @@ describe("diffPanelStore", () => {
     expect(
       selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, ref, front),
     ).toEqual({ kind: "branch", baseRef: "main" });
-    store.selectCommit(ref, "front-sha", true);
+    store.selectCommit(ref, "front-sha", { keepSelectionOnOpen: true });
     expect(
       selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, ref, front),
     ).toEqual({
@@ -205,5 +207,27 @@ describe("diffPanelStore", () => {
     store.selectTurnRepository(ref, RunId.make("run-2"), "/work/api");
     store.selectTurnRepository(ref, RunId.make("run-2"), null);
     expect(selection()).not.toHaveProperty("repository");
+  });
+
+  it("keeps a thread's Git repository until another checkout is chosen or the thread is removed", () => {
+    const ref = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
+    const other = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("other") };
+    const repository = (threadRef: typeof ref) =>
+      selectThreadGitRepositoryPath(useDiffPanelStore.getState(), threadRef);
+    const store = useDiffPanelStore.getState();
+    store.selectGitRepository(ref, "/work/api");
+    expect(repository(ref)).toBe("/work/api");
+    expect(repository(other)).toBeNull();
+    store.selectGitRepository(ref, null);
+    expect(repository(ref)).toBeNull();
+
+    store.selectCommit(ref, "abc123", { repositoryPath: "/work/web" });
+    expect(repository(ref)).toBe("/work/web");
+    store.selectCommit(ref, "def456", { repositoryPath: null });
+    expect(repository(ref)).toBeNull();
+
+    store.selectGitRepository(other, "/work/api");
+    store.removeThread(other);
+    expect(repository(other)).toBeNull();
   });
 });

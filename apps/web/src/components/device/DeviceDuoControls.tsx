@@ -95,7 +95,7 @@ export function DeviceDuoControls(props: {
           ),
         )}
       </div>
-      <div role="group" aria-label={gt("Device stance")} className={group}>
+      <div role="group" aria-label={gt`Device stance`} className={group}>
         {STANDS.map(({ id, label }) =>
           button(
             id,
