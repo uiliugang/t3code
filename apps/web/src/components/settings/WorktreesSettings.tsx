@@ -114,7 +114,7 @@ export function WorktreesSettingsPanel() {
     <SettingsPageContainer>
       <SettingsSection
         id="worktree-creation"
-        title={gt("Creation", { $context: "settings section about creating worktrees" })}
+        title={gt({ context: "settings section about creating worktrees" })`Creation`}
       >
         {!isProjectScope && <WorktreesDirectoryRow />}
         <StartFromRemoteRow />

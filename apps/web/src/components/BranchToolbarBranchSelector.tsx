@@ -27,7 +27,7 @@ import {
   type VcsRef,
   type ThreadId,
 } from "@t3tools/contracts";
-import { msg, useGT, useMessages } from "gt-react";
+import { msg, useGT, useMessages, plural, part, select } from "gt-react";
 import { GitBranchIcon } from "lucide-react";
 import {
   useEffect,
@@ -90,6 +90,8 @@ import { ThreadPullRequestBadgeControl } from "./ThreadStatusIndicators";
 import { ComboboxItem, ComboboxTrigger } from "./ui/combobox";
 import { ComposerControl } from "./chat/ComposerControl";
 import { MiddleTruncate } from "./ui/middle-truncate";
+import { closeOpenPopups } from "./ui/open-popups";
+import { PickerRowContent } from "./ui/picker-row-content";
 import { BranchPicker, BranchPickerRefItem } from "./BranchPicker";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 
@@ -407,8 +409,9 @@ export function BranchToolbarBranchSelector({
     branchRefState.data?.nextCursor !== null && branchRefState.data?.nextCursor !== undefined;
   const isFetchingNextPage = branchRefState.isFetchingNextPage;
   const isInitialBranchesLoadPending = branchRefState.isPending && branchRefState.data === null;
-  const currentGitBranch =
-    branchStatusQuery.data?.refName ?? refs.find((refName) => refName.current)?.name ?? null;
+  const currentGitBranch = branchStatusQuery.data?.isRepo
+    ? branchStatusQuery.data.refName
+    : refs.find((refName) => refName.current)?.name;
   const sourceControlPresentation = getSourceControlPresentation(
     branchStatusQuery.data?.sourceControlProvider,
   );
@@ -459,14 +462,17 @@ export function BranchToolbarBranchSelector({
   const [isBranchActionPending, startBranchActionTransition] = useTransition();
   const totalBranchCount = branchRefState.data?.totalCount ?? 0;
   const branchStatusText = branchRefState.isLoadingFirstPage
-    ? gt("Loading refs...")
+    ? gt`Loading refs...`
     : isFetchingNextPage
-      ? gt("Loading more refs...")
+      ? gt`Loading more refs...`
       : hasNextPage
-        ? gt(
-            "{total, plural, one {Showing {shown} of {total} refs} other {Showing {shown} of {total} refs}}",
-            { shown: refs.length, total: totalBranchCount },
-          )
+        ? gt`${plural(
+            { total: totalBranchCount },
+            {
+              one: part`Showing ${{ shown: refs.length }} of ${{ total: totalBranchCount }} refs`,
+              other: part`Showing ${{ shown: refs.length }} of ${{ total: totalBranchCount }} refs`,
+            },
+          )}`
         : null;
 
   const copyBranchName = (branchName: string) => {
@@ -478,7 +484,7 @@ export function BranchToolbarBranchSelector({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Failed to copy branch name"),
+          title: gt`Failed to copy branch name`,
           description: toBranchActionErrorMessage(error),
         }),
       );
@@ -492,7 +498,7 @@ export function BranchToolbarBranchSelector({
     event.preventDefault();
     event.stopPropagation();
     const items: ContextMenuItem<"copy-branch-name">[] = [
-      { id: "copy-branch-name", label: gt("Copy branch name"), icon: "copy" },
+      { id: "copy-branch-name", label: gt`Copy branch name`, icon: "copy" },
     ];
     void api.contextMenu
       .show(items, { x: event.clientX, y: event.clientY }, contextMenuSourceOf(event))
@@ -510,8 +516,8 @@ export function BranchToolbarBranchSelector({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Action unavailable"),
-          description: gt("This connection cannot change the thread's branch."),
+          title: gt`Action unavailable`,
+          description: gt`This connection cannot change the thread's branch.`,
         }),
       );
       return;
@@ -699,7 +705,7 @@ export function BranchToolbarBranchSelector({
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: gt("Failed to switch ref."),
+            title: gt`Failed to switch ref.`,
             description: toBranchActionErrorMessage(squashAtomCommandFailure(checkoutResult)),
           }),
         );
@@ -751,7 +757,7 @@ export function BranchToolbarBranchSelector({
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: gt("Failed to create and switch ref."),
+            title: gt`Failed to create and switch ref.`,
             description: toBranchActionErrorMessage(squashAtomCommandFailure(createBranchResult)),
           }),
         );
@@ -850,11 +856,12 @@ export function BranchToolbarBranchSelector({
     ref,
     () => ({
       open: () => {
-        if (isInitialBranchesLoadPending || isBranchActionPending) return;
+        if (isInitialBranchesLoadPending || isBranchActionPending || isBranchMenuOpen) return;
+        closeOpenPopups();
         handleOpenChange(true);
       },
     }),
-    [handleOpenChange, isBranchActionPending, isInitialBranchesLoadPending],
+    [handleOpenChange, isBranchActionPending, isBranchMenuOpen, isInitialBranchesLoadPending],
   );
 
   const triggerLabel = resolveBranchTriggerLabel(
@@ -941,18 +948,25 @@ export function BranchToolbarBranchSelector({
           value={itemValue}
           onClick={() => selectPickerItem(itemValue)}
         >
-          <div className="flex min-w-0 items-center gap-2 py-1">
-            <SourceControlIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="flex min-w-0 flex-col items-start">
+          <PickerRowContent
+            className="my-1"
+            icon={<SourceControlIcon className="size-3.5 shrink-0 text-muted-foreground" />}
+            title={
               <span className="truncate font-medium">
-                {gt(
-                  "Checkout {term, select, mr {merge request} cr {change request} other {pull request}}",
+                {gt`Checkout ${select(
                   { term: changeRequestTermKind(sourceControlPresentation.terminology) },
-                )}
+                  {
+                    mr: "merge request",
+                    cr: "change request",
+                    other: "pull request",
+                  },
+                )}`}
               </span>
+            }
+            description={
               <span className="truncate text-muted-foreground text-xs">{prReference}</span>
-            </span>
-          </div>
+            }
+          />
         </ComboboxItem>
       );
     }

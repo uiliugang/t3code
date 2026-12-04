@@ -49,6 +49,42 @@ const hostPlatform = HostProcess.Platform.defaultValue();
 const observedPlatforms: ReadonlyArray<NodeJS.Platform> =
   hostPlatform === "linux" ? ["linux", "darwin"] : hostPlatform === "darwin" ? ["darwin"] : [];
 
+it.live("records later relay clients after owner observation recovers", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-relay-ledger-" });
+    const ownerPid = 101;
+    let ownerReads = 0;
+    const ledger = yield* RelayClientLedger.make({ stateDir, ownerPid }).pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        readFileString: (path, encoding) => {
+          if (path === `/proc/${ownerPid}/stat` && ++ownerReads === 1) {
+            return fs.readFileString(`${stateDir}/missing`);
+          }
+          if (path.endsWith("/stat")) {
+            return Effect.succeed(`(process) S ${"0 ".repeat(18)}123`);
+          }
+          if (path.endsWith("/cmdline")) return Effect.succeed("cloudflared\0");
+          return fs.readFileString(path, encoding);
+        },
+      }),
+    );
+
+    yield* Effect.asVoid(ledger.track(102));
+    const forget = yield* ledger.track(103);
+    yield* Effect.asVoid(ledger.track(104));
+    expect((yield* entryNames(stateDir)).sort()).toEqual(["103.json", "104.json"]);
+    expect(ownerReads).toBe(2);
+    yield* forget;
+    expect(yield* entryNames(stateDir)).toEqual(["104.json"]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(HostProcess.Platform, "linux"),
+    Effect.provide(NodeServices.layer),
+  ),
+);
+
 describe.each(observedPlatforms)("RelayClientLedger observing as %s", (platform) => {
   const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(

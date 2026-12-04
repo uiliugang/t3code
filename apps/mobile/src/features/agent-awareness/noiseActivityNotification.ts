@@ -3,18 +3,18 @@ import type {
   RelayAgentAwarenessPreferences,
 } from "@t3tools/contracts/relay";
 
-import { msg } from "gt-react-native";
+import { msg, type Msg } from "gt-react-native";
 import { m, type MessageResolver } from "../../i18n/messages";
 
 const status = {
-  starting: msg("Connecting", { $context: "agent status" }),
-  running: msg("Working", { $context: "agent status" }),
-  stale: msg("Waiting", { $context: "agent status" }),
-  waiting_for_approval: msg("Approval", { $context: "agent waits for an approval" }),
-  waiting_for_input: msg("Input", { $context: "agent waits for user input" }),
-  completed: msg("Done", { $context: "agent work status" }),
-  failed: msg("Failed", { $context: "agent work status" }),
-} satisfies Record<RelayAgentActivityState["phase"], string>;
+  starting: msg({ context: "agent status" })`Connecting`,
+  running: msg({ context: "agent status" })`Working`,
+  stale: msg({ context: "agent status" })`Waiting`,
+  waiting_for_approval: msg({ context: "agent waits for an approval" })`Approval`,
+  waiting_for_input: msg({ context: "agent waits for user input" })`Input`,
+  completed: msg({ context: "agent work status" })`Done`,
+  failed: msg({ context: "agent work status" })`Failed`,
+} satisfies Record<RelayAgentActivityState["phase"], string | Msg>;
 
 function textField(text: string) {
   return text.replace(/\s+/g, " ").trim().slice(0, 120);

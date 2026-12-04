@@ -19,6 +19,10 @@
       "types": "./src/pullRequestDiffFold.ts",
       "default": "./src/pullRequestDiffFold.ts"
     },
+    "./turn-fold-replies": {
+      "types": "./src/turnFoldReplies.ts",
+      "default": "./src/turnFoldReplies.ts"
+    },
     "./highlighting-extensions": {
       "types": "./src/highlightingExtensions.ts",
       "default": "./src/highlightingExtensions.ts"
@@ -74,6 +78,10 @@
     "./model-search": {
       "types": "./src/modelSearch.ts",
       "default": "./src/modelSearch.ts"
+    },
+    "./upload-progress": {
+      "types": "./src/uploadProgress.ts",
+      "default": "./src/uploadProgress.ts"
     },
     "./image-attachment-size": {
       "types": "./src/imageAttachmentSize.ts",
@@ -142,6 +150,10 @@
     "./side-thread": {
       "types": "./src/sideThread.ts",
       "default": "./src/sideThread.ts"
+    },
+    "./unconfirmed-side-chat-fork": {
+      "types": "./src/unconfirmedSideChatFork.ts",
+      "default": "./src/unconfirmedSideChatFork.ts"
     },
     "./scheduled-task-webhook": {
       "types": "./src/scheduledTaskWebhook.ts",
@@ -739,7 +751,7 @@
     "@zip.js/zip.js": "2.25.0",
     "effect": "catalog:",
     "fflate": "0.8.3",
-    "gt-i18n": "1.0.40",
+    "gt-i18n": "2.0.0-samsara.15",
     "jszip": "3.10.1",
     "three": "0.180.0",
     "unbash": "^5.0.0"

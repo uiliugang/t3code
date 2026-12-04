@@ -253,7 +253,7 @@ export const launchesChromium = (file: string) =>
   /^apps[/\\]web[/\\].*\.browser\.test\.[cm]?[jt]sx?$/.test(file) ||
   /^apps[/\\]server[/\\]src[/\\]preview[/\\]ServerBrowser(?:Contexts|Page)?\.test\.ts$/.test(file);
 export const splitTests = (tests: Iterable<string>) => {
-  const all = [...tests];
+  const all = [...new Set([...tests].map((file) => file.replaceAll("\\", "/")))];
   const vitestTests = all.filter((file) => !NODE_TEST.test(file));
   return {
     browserTests: vitestTests.filter(launchesChromium),
@@ -390,7 +390,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     const dir = path.dirname(file);
     const prefix = `${path.basename(file).replace(CODE, "")}.`;
     for (const entry of yield* fs.readDirectory(inRoot(dir))) {
-      if (entry.startsWith(prefix) && TEST.test(entry)) tests.add(path.join(dir, entry));
+      if (entry.startsWith(prefix) && TEST.test(entry)) {
+        tests.add(path.join(dir, entry).replaceAll("\\", "/"));
+      }
     }
   }
   for (const test of docReaderTests(files)) tests.add(test);

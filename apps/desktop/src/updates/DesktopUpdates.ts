@@ -9,6 +9,7 @@ import {
   type DesktopUpdateCheckResult,
   type DesktopUpdateState,
 } from "@t3tools/contracts";
+import { acceptsSameTrackRelease, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { errorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -20,6 +21,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -33,6 +35,7 @@ import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopState from "../app/DesktopState.ts";
+import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as IpcChannels from "../ipc/channels.ts";
@@ -43,7 +46,6 @@ import {
   normalizeDesktopUpdateReleaseNotes,
   releaseNotesOfOfferedVersion,
 } from "./releaseNotes.ts";
-import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import {
   createInitialDesktopUpdateState,
@@ -63,7 +65,8 @@ import {
 const CHANNEL_CHANGE_RETRY_DELAY = Duration.seconds(1);
 const CHANNEL_CHANGE_RETRIES = 30;
 const AUTO_UPDATE_STARTUP_DELAY = "15 seconds";
-const AUTO_UPDATE_POLL_INTERVAL = "4 hours";
+const AUTO_UPDATE_POLL_INTERVAL = "1 hour";
+const AUTO_UPDATE_RETRY_DELAY = "2 minutes";
 const UPDATE_CHECK_WAIT = Duration.seconds(90);
 
 type UpdateAction = "check" | "download" | "install" | "install-recovery" | "channel";
@@ -128,7 +131,7 @@ export class DesktopUpdatePollerError extends Schema.TaggedError<
   DesktopUpdatePollerError,
   { readonly brand: unique symbol }
 >()("DesktopUpdatePollerError", {
-  poller: Schema.Literals(["startup", "poll"]),
+  poller: Schema.Literals(["startup", "poll", "resume"]),
   cause: Schema.Defect(),
 }) {
   override get message(): string {
@@ -221,7 +224,8 @@ export class DesktopUpdates extends Context.Service<
     readonly download: Effect.Effect<DesktopUpdateActionResult>;
     readonly install: Effect.Effect<DesktopUpdateActionResult>;
     readonly installPrepared: (
-      expectedVersion: string,
+      expectedVersion?: string,
+      minimumVersion?: string,
     ) => Effect.Effect<DesktopPreparedUpdateInstallResult>;
   }
 >()("@t3tools/desktop/updates/DesktopUpdates") {}
@@ -391,6 +395,7 @@ export const make = Effect.gen(function* () {
   const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
   const desktopState = yield* DesktopState.DesktopState;
   const electronUpdater = yield* ElectronUpdater.ElectronUpdater;
+  const powerMonitor = yield* ElectronPowerMonitor.ElectronPowerMonitor;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -406,6 +411,7 @@ export const make = Effect.gen(function* () {
   >([]);
   const finishedUpdateActions = yield* PubSub.unbounded<UpdateAction>();
   const updaterConfiguredRef = yield* Ref.make(false);
+  const lastCheckFailedRef = yield* Ref.make(false);
   const lastLoggedDownloadMilestoneRef = yield* Ref.make(-1);
   const notAppliedVersionRef = yield* Ref.make(Option.none<string>());
   const downloadedFileRef = yield* Ref.make(Option.none<string>());
@@ -621,7 +627,10 @@ export const make = Effect.gen(function* () {
       return false;
     }
 
-    if (actionReservation === "acquire" && !(yield* tryStartUpdateAction("check"))) return false;
+    if (actionReservation === "acquire" && !(yield* tryStartUpdateAction("check"))) {
+      yield* logUpdaterInfo("skipping update check while another update action runs", { reason });
+      return false;
+    }
 
     const check = Effect.gen(function* () {
       // An offer stays on screen while re-checking, so finding it again changes nothing.
@@ -631,14 +640,19 @@ export const make = Effect.gen(function* () {
       yield* logUpdaterInfo("checking for updates", { reason });
 
       return yield* runUpdaterCheck(allowDowngrade).pipe(
+        Effect.andThen(Ref.set(lastCheckFailedRef, false)),
         Effect.as(true),
         Effect.catchTags({
           ElectronUpdaterCheckForUpdatesError: Effect.fn(
             "desktop.updates.handleCheckForUpdatesFailure",
           )(function* (error) {
+            yield* Ref.set(lastCheckFailedRef, true);
             const failedAt = yield* currentIsoTimestamp;
             yield* updateState((current) =>
-              reduceDesktopUpdateStateOnCheckFailure(current, error.message, failedAt),
+              // A failed check does not withdraw the offer an earlier check found.
+              current.status === "available"
+                ? { ...current, checkedAt: failedAt }
+                : reduceDesktopUpdateStateOnCheckFailure(current, error.message, failedAt),
             );
             yield* logUpdaterError(error.message, {
               errorTag: error._tag,
@@ -897,20 +911,21 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const installDownloadedUpdate = (expectedVersion?: string) =>
-    Effect.scoped(
+  const installDownloadedUpdate = (expectedVersion?: string, minimumVersion?: string) => {
+    const matchesVersion = (version: string | null) =>
+      version !== null &&
+      (expectedVersion === undefined || version === expectedVersion) &&
+      (minimumVersion === undefined || acceptsSameTrackRelease(version, minimumVersion));
+    return Effect.scoped(
       Effect.gen(function* () {
         const admission = yield* admitAfterCheck(
           Effect.gen(function* () {
             const state = yield* Ref.get(updateStateRef);
             const activeAction = yield* Ref.get(activeUpdateActionRef);
-            const hasExpectedDownload =
-              state.downloadedVersion !== null &&
-              (expectedVersion === undefined || state.downloadedVersion === expectedVersion);
             if (
               (yield* Ref.get(desktopState.quitting)) ||
               !(yield* Ref.get(updaterConfiguredRef)) ||
-              !hasExpectedDownload
+              !matchesVersion(state.downloadedVersion)
             ) {
               return "refused" as const;
             }
@@ -923,10 +938,14 @@ export const make = Effect.gen(function* () {
               state.status === "downloaded" ||
               (state.status === "error" &&
                 (state.errorContext === null || state.errorContext === "install"));
-            if (!hasInstallableDownload) return "refused" as const;
-            return (yield* tryStartUpdateAction("install"))
-              ? ("admitted" as const)
-              : ("refused" as const);
+            if (!hasInstallableDownload || !(yield* tryStartUpdateAction("install"))) {
+              return "refused" as const;
+            }
+            if (!matchesVersion((yield* Ref.get(updateStateRef)).downloadedVersion)) {
+              yield* finishUpdateAction("install");
+              return "refused" as const;
+            }
+            return "admitted" as const;
           }),
         );
         if (admission === "refused") {
@@ -1000,6 +1019,7 @@ export const make = Effect.gen(function* () {
         );
       }),
     ).pipe(Effect.withSpan("desktop.updates.installDownloadedUpdate"));
+  };
 
   const downloadedFileMissing = Ref.get(downloadedFileRef).pipe(
     Effect.flatMap(
@@ -1014,8 +1034,22 @@ export const make = Effect.gen(function* () {
     ),
   );
 
+  const incompleteDownloadResult = Effect.fn("desktop.updates.incompleteDownloadResult")(function* (
+    downloadAccepted: boolean,
+  ) {
+    const state = yield* Ref.get(updateStateRef);
+    return {
+      // The renderer treats acceptance without a reported error as a pending restart.
+      accepted: downloadAccepted && Boolean(state.message?.trim()),
+      completed: false,
+      failed: downloadAccepted,
+      state,
+    };
+  });
+
   const installWithExpectedVersion = Effect.fn("desktop.updates.install")(function* (
     expectedVersion?: string,
+    minimumVersion?: string,
   ) {
     if (yield* Ref.get(desktopState.quitting)) {
       return {
@@ -1039,12 +1073,7 @@ export const make = Effect.gen(function* () {
       yield* updateState(reduceDesktopUpdateStateOnDownloadLost);
       const download = yield* downloadAvailableUpdate(true);
       if (!download.completed) {
-        return {
-          accepted: download.accepted,
-          completed: false,
-          failed: download.accepted,
-          state: yield* Ref.get(updateStateRef),
-        };
+        return yield* incompleteDownloadResult(download.accepted);
       }
       if (expectedVersion !== undefined) {
         installVersion = (yield* Ref.get(updateStateRef)).downloadedVersion ?? expectedVersion;
@@ -1069,19 +1098,14 @@ export const make = Effect.gen(function* () {
       } else {
         const download = yield* downloadAvailableUpdate(false);
         if (!download.completed) {
-          return {
-            accepted: download.accepted,
-            completed: false,
-            failed: download.accepted,
-            state: yield* Ref.get(updateStateRef),
-          };
+          return yield* incompleteDownloadResult(download.accepted);
         }
         if (expectedVersion !== undefined) {
           installVersion = (yield* Ref.get(updateStateRef)).downloadedVersion ?? expectedVersion;
         }
       }
     }
-    const result = yield* installDownloadedUpdate(installVersion);
+    const result = yield* installDownloadedUpdate(installVersion, minimumVersion);
     return {
       accepted: result.accepted,
       completed: result.completed,
@@ -1090,14 +1114,26 @@ export const make = Effect.gen(function* () {
     };
   });
 
-  const startUpdatePollers: Effect.Effect<void, never, Scope.Scope> = Effect.gen(function* () {
-    yield* Effect.sleep(AUTO_UPDATE_STARTUP_DELAY).pipe(
-      Effect.andThen(checkForUpdates("startup")),
+  // A check can fire before the network is back, as right after a wake. It gets one retry.
+  const pollForUpdates = Effect.fn("desktop.updates.pollForUpdates")(function* (
+    poller: DesktopUpdatePollerError["poller"],
+  ) {
+    if (!(yield* checkForUpdates(poller))) return;
+    if (!(yield* Ref.get(lastCheckFailedRef))) return;
+    yield* Effect.sleep(AUTO_UPDATE_RETRY_DELAY);
+    if (yield* Ref.get(lastCheckFailedRef)) yield* checkForUpdates(`${poller}-retry`);
+  });
+
+  const forkPoller = (
+    poller: DesktopUpdatePollerError["poller"],
+    schedule: (poll: Effect.Effect<void>) => Effect.Effect<unknown>,
+  ) =>
+    schedule(pollForUpdates(poller)).pipe(
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) {
           return Effect.void;
         }
-        const error = new DesktopUpdatePollerError({ poller: "startup", cause });
+        const error = new DesktopUpdatePollerError({ poller, cause });
         return logUpdaterError(error.message, {
           errorTag: error._tag,
           cause: describeUpdateErrorCause(error.cause),
@@ -1106,21 +1142,25 @@ export const make = Effect.gen(function* () {
       }),
       Effect.forkScoped,
     );
-    yield* Effect.sleep(AUTO_UPDATE_POLL_INTERVAL).pipe(
-      Effect.andThen(checkForUpdates("poll")),
-      Effect.forever,
-      Effect.catchCause((cause) => {
-        if (Cause.hasInterruptsOnly(cause)) {
-          return Effect.void;
-        }
-        const error = new DesktopUpdatePollerError({ poller: "poll", cause });
-        return logUpdaterError(error.message, {
-          errorTag: error._tag,
-          cause: describeUpdateErrorCause(error.cause),
-          poller: error.poller,
-        });
-      }),
-      Effect.forkScoped,
+
+  const startUpdatePollers: Effect.Effect<void, never, Scope.Scope> = Effect.gen(function* () {
+    yield* forkPoller("startup", (poll) =>
+      Effect.sleep(AUTO_UPDATE_STARTUP_DELAY).pipe(Effect.andThen(poll)),
+    );
+    yield* forkPoller("poll", (poll) =>
+      Effect.sleep(AUTO_UPDATE_POLL_INTERVAL).pipe(Effect.andThen(poll), Effect.forever),
+    );
+    // A machine that slept through releases checks when it wakes, not at the next interval.
+    const resumes = yield* Queue.sliding<void>(1);
+    yield* powerMonitor.onSimpleEvent("resume", () => {
+      Queue.offerUnsafe(resumes, undefined);
+    });
+    yield* forkPoller("resume", (poll) =>
+      Queue.take(resumes).pipe(
+        Effect.andThen(Effect.sleep(AUTO_UPDATE_STARTUP_DELAY)),
+        Effect.andThen(poll),
+        Effect.forever,
+      ),
     );
   }).pipe(Effect.withSpan("desktop.updates.startPollers"));
 
@@ -1145,7 +1185,8 @@ export const make = Effect.gen(function* () {
 
           const checkedAt = yield* currentIsoTimestamp;
           const { releaseNotes, omittedReleaseCount } = normalizeDesktopUpdateReleaseNotes(
-            releaseNotesOfOfferedVersion(info),
+            // A mirror's notes come from the offered version's own manifest, not a GitHub feed entry.
+            policy.feedUrl !== undefined ? info.releaseNotes : releaseNotesOfOfferedVersion(info),
             info.version,
             state.channel,
             info.releaseDate,
@@ -1501,9 +1542,11 @@ export const make = Effect.gen(function* () {
     install: installWithExpectedVersion().pipe(
       Effect.map(({ accepted, completed, state }) => ({ accepted, completed, state })),
     ),
-    installPrepared: Effect.fn("DesktopUpdates.installPrepared")(function (expectedVersion) {
-      return installWithExpectedVersion(expectedVersion);
-    }),
+    installPrepared: Effect.fn("DesktopUpdates.installPrepared")(
+      function (expectedVersion, minimumVersion) {
+        return installWithExpectedVersion(expectedVersion, minimumVersion);
+      },
+    ),
   });
 });
 

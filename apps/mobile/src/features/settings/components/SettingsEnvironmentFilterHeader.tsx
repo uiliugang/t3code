@@ -18,7 +18,7 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
     selectProject,
   } = useSettingsEnvironmentFilter();
   return {
-    title: gt("Settings scope"),
+    title: gt`Settings scope`,
     icon:
       selectedIds === null && selectedProjectKey === null
         ? "line.3.horizontal.decrease"
@@ -26,13 +26,13 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
     items: [
       {
         id: "environments",
-        title: gt("Environments"),
+        title: gt`Environments`,
         inline: true,
         compactSection: true,
         items: [
           {
             id: "all",
-            title: gt("All environments"),
+            title: gt`All connected environments`,
             icon: "server.rack",
             selected: selectedIds === null,
             onPress: selectAll,
@@ -49,13 +49,13 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
       },
       {
         id: "projects",
-        title: gt("Projects"),
+        title: gt`Projects`,
         inline: true,
         compactSection: true,
         items: [
           {
             id: "project:all",
-            title: gt("All projects"),
+            title: gt`All projects`,
             icon: "folder",
             selected: selectedProjectKey === null,
             onPress: () => selectProject(null),
@@ -64,7 +64,7 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
             id: `project:${group.key}`,
             title: group.label,
             icon: group.archived ? "archivebox" : "folder",
-            subtitle: group.archived ? gt("Archived") : undefined,
+            subtitle: group.archived ? gt`Archived` : undefined,
             selected: selectedProjectKey === group.key,
             onPress: () => selectProject(group.key),
           })),

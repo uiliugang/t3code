@@ -1,4 +1,5 @@
-import { msg } from "gt-react";
+import { msg, select } from "gt-react";
+
 import { describePullRequestReadFailure } from "@t3tools/client-runtime/pull-request-errors";
 import { m, type MessageResolver } from "~/i18n/messages";
 import type { ChangeRequestTermKind } from "./changeRequestTerm";
@@ -16,10 +17,14 @@ export function describePullRequestDiffError(
   return {
     title: resolve(msg("Couldn't load the changes")),
     description: resolve(
-      msg(
-        "The environment couldn't load this {term, select, mr {merge request} cr {change request} other {pull request}}'s diff. Try again, or view the changes on {providerName}.",
-        { term, providerName },
-      ),
+      msg`The environment couldn't load this ${select(
+        { term },
+        {
+          mr: "merge request",
+          cr: "change request",
+          other: "pull request",
+        },
+      )}'s diff. Try again, or view the changes on ${{ providerName }}.`,
     ),
   };
 }

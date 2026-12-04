@@ -312,7 +312,7 @@ function ThemeColorPicker({
             }
           />
         }
-        label={gt("Choose {label} color", { label })}
+        label={gt`Choose ${{ label }} color`}
         side="top"
       />
       <PopoverPopup

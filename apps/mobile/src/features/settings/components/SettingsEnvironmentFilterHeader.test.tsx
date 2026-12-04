@@ -40,10 +40,6 @@ vi.mock("../settings-environment-filter", () => ({
 vi.mock("../../../components/EnvironmentMachineSymbol", () => ({
   ENVIRONMENT_MACHINE_SYMBOLS: { server: "server.rack" },
 }));
-vi.mock("gt-react-native", () => ({
-  useGT: () => (message: string, values?: { label: string }) =>
-    message.replace("{label}", values?.label ?? ""),
-}));
 vi.mock("../../../components/ui/NativeThemeHost.android", () => ({ NativeThemeHost: null }));
 vi.mock("../../../components/ui/AppSymbol.android", () => ({
   isAppSymbolName: () => true,

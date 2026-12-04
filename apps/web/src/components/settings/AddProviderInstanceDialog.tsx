@@ -100,7 +100,7 @@ function validateInstanceId(
       msg("Instance ID must start with a letter and use only letters, digits, '-', or '_'."),
     );
   }
-  if (existing.has(id)) return resolve(msg("An instance named ''{id}'' already exists.", { id }));
+  if (existing.has(id)) return resolve(msg`An instance named '${{ id }}' already exists.`);
   return null;
 }
 
@@ -260,7 +260,7 @@ export function AddProviderInstanceDialog({
   const instanceIdError = validateInstanceId(instanceId, existingIds, m);
   const showInstanceIdError = hasAttemptedSubmit && instanceIdError !== null;
   const identityStep = 1;
-  const previewLabel = label.trim() || gt("{provider} Workspace", { provider: driverOption.label });
+  const previewLabel = label.trim() || gt`${{ provider: driverOption.label }} Workspace`;
 
   const configDraft = configByDriver[driver] ?? EMPTY_CONFIG_DRAFT;
   const isByok =
@@ -404,7 +404,7 @@ export function AddProviderInstanceDialog({
     }));
     setIdentityByDriver((existing) =>
       updateProviderIdentityDraft(existing, ACP_REGISTRY_DRIVER_KIND, {
-        label: gt("Local ACP"),
+        label: gt`Local ACP`,
         instanceIdOverride: null,
       }),
     );
@@ -460,11 +460,11 @@ export function AddProviderInstanceDialog({
       setIsSaving(false);
       toastManager.add({
         type: "error",
-        title: gt("Could not add provider instance"),
+        title: gt`Could not add provider instance`,
         description:
           error instanceof Error
             ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-            : gt("The settings update failed."),
+            : gt`The settings update failed.`,
       });
       return;
     }
@@ -477,11 +477,8 @@ export function AddProviderInstanceDialog({
     }
     toastManager.add({
       type: "success",
-      title: gt("Provider instance added"),
-      description: gt("{provider} instance ''{instanceId}'' was added.", {
-        provider: driverOption.label,
-        instanceId,
-      }),
+      title: gt`Provider instance added`,
+      description: gt`${{ provider: driverOption.label }} instance '${{ instanceId }}' was added.`,
     });
     onOpenChange(false);
   };
@@ -507,7 +504,7 @@ export function AddProviderInstanceDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <WizardPopup size="wide">
         <WizardHeader
-          title={gt("Add provider")}
+          title={gt`Add provider`}
           description={
             <T>
               Add an account or configure a provider on <Var>{environmentLabel}</Var>.
@@ -639,16 +636,12 @@ export function AddProviderInstanceDialog({
                           <div className="flex items-start justify-between gap-3">
                             <div>
                               <h3 className="text-sm font-medium text-foreground">
-                                {isLocalAcp ? gt("Local ACP command") : gt("Enter manually")}
+                                {isLocalAcp ? gt`Local ACP command` : gt`Enter manually`}
                               </h3>
                               <p className="mt-0.5 text-xs text-muted-foreground">
                                 {isLocalAcp
-                                  ? gt("Run an installed ACP executable on {environment}.", {
-                                      environment: environmentLabel,
-                                    })
-                                  : gt(
-                                      "Enter an official registry ID and any local executable or auth override.",
-                                    )}
+                                  ? gt`Run an installed ACP executable on ${{ environment: environmentLabel }}.`
+                                  : gt`Enter an official registry ID and any local executable or auth override.`}
                               </p>
                             </div>
                             <Button
@@ -832,7 +825,7 @@ export function AddProviderInstanceDialog({
                     disabled={isSaving}
                   />
                   <SettingsRow
-                    title={gt("Model IDs")}
+                    title={gt`Model IDs`}
                     status={
                       hasAttemptedSubmit && byokError ? (
                         <span role="alert" className="text-destructive">
@@ -929,10 +922,10 @@ export function AddProviderInstanceDialog({
                   onClick={() => void handleSave()}
                 >
                   {isSaving
-                    ? gt("Adding...")
+                    ? gt`Adding...`
                     : isAcpRegistry && !isLocalAcp
-                      ? gt("Continue to sign-in")
-                      : gt("Add instance")}
+                      ? gt`Continue to sign-in`
+                      : gt`Add instance`}
                 </Button>
               )}
             </WizardFooter>

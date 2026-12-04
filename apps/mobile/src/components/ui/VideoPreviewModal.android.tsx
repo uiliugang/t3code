@@ -53,7 +53,7 @@ function useMediaPlayback(source: MediaVideoPreviewSource): PlaybackState {
       (connection._tag === "None" || asset._tag === "Failure"),
     unavailableDetail:
       asset._tag === "Failure" && asset.reason === "missing-file-access"
-        ? gt("This connection cannot read host files. Pair again with a new link to view it.")
+        ? gt`This connection cannot read host files. Pair again with a new link to view it.`
         : undefined,
     error: null,
     actionsSource: source.actionsSource,
@@ -67,7 +67,7 @@ function useLocalPlayback(source: LocalVideoPreviewSource): PlaybackState {
   const preview = useLocalAttachmentPreview(attachment);
   const { uri } = preview;
   const error = preview.error
-    ? errorDisplayMessage(preview.error, messages) || gt("Could not load this video.")
+    ? errorDisplayMessage(preview.error, messages) || gt`Could not load this video.`
     : null;
   const mimeType = videoMimeType(attachment) ?? attachment.mimeType;
   return {

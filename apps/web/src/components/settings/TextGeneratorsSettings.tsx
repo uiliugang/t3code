@@ -245,7 +245,7 @@ export function TextGeneratorsSettings({
   );
 }
 
-const STEPS = [msg("Connect", { $context: "wizard step" }), msg("Use it")] as const;
+const STEPS = [msg({ context: "wizard step" })`Connect`, msg("Use it")] as const;
 
 /** Text tasks a generator can write, in the order the settings pages show them. */
 const TASKS = [
@@ -352,12 +352,10 @@ function TextGeneratorWizard({
         <WizardHeader
           title={
             existing
-              ? gt("Edit {name}", { name: textGeneratorDisplayName(existing, messages) })
-              : gt("Add a text generator")
+              ? gt`Edit ${{ name: textGeneratorDisplayName(existing, messages) }}`
+              : gt`Add a text generator`
           }
-          description={gt(
-            "Writes thread titles, commit messages, and other short text without starting a coding agent. Your API key is stored on this environment.",
-          )}
+          description={gt`Writes thread titles, commit messages, and other short text without starting a coding agent. Your API key is stored on this environment.`}
         >
           <WizardSteps
             steps={STEPS.map((step) => messages(step))}
@@ -476,7 +474,7 @@ function TextGeneratorWizard({
                       existing !== null
                         ? textGeneratorDisplayName(existing, messages)
                         : preset.id === "custom"
-                          ? gt("e.g. My local model")
+                          ? gt`e.g. My local model`
                           : messages(preset.label)
                     }
                     value={label}

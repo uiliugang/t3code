@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useUiTranslation } from "../../lib/useUiTranslation";
+import { useUiLanguage, useUiTranslation } from "../../lib/useUiTranslation";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
@@ -133,8 +133,7 @@ function languageLabel(code: string, locale: string) {
 
 function ModelStats(props: { readonly model: EnvironmentSpeechModel; readonly language: string }) {
   const t = useUiTranslation();
-  const preferences = useAtomValue(mobilePreferencesAtom);
-  const locale = AsyncResult.isSuccess(preferences) ? (preferences.value.uiLanguage ?? "en") : "en";
+  const locale = useUiLanguage();
   const { model, language } = props;
   const data = model.benchmark;
   const code = !data
@@ -351,4 +350,3 @@ export function LocalModelChoice(props: {
     />
   );
 }
-import { mobilePreferencesAtom } from "../../state/preferences";

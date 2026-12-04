@@ -30,8 +30,9 @@ import {
   MessageSquareIcon,
   MessageSquarePlusIcon,
 } from "lucide-react";
+import { T, useGT, useMessages, plural, part } from "gt-react";
+
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
-import { T, useGT, useMessages } from "gt-react";
 
 import { useOpenLink } from "~/browser/useOpenLink";
 import { cn } from "~/lib/utils";
@@ -204,7 +205,7 @@ function AddToChatButton({
           size="icon-xs"
           variant="ghost-muted"
           className="-mt-1 shrink-0"
-          aria-label={gt("Add to chat")}
+          aria-label={gt`Add to chat`}
           onClick={() => onAddToChat(comment)}
         />
       }
@@ -542,10 +543,13 @@ function ReviewThreadEvent({
               <>
                 {" "}
                 ·{" "}
-                {gt("{count, plural, one {{formatted} reply} other {{formatted} replies}}", {
-                  count: replyCount,
-                  formatted: replyCount.toLocaleString(),
-                })}
+                {gt`${plural(
+                  { count: replyCount },
+                  {
+                    one: part`${{ formatted: replyCount.toLocaleString() }} reply`,
+                    other: part`${{ formatted: replyCount.toLocaleString() }} replies`,
+                  },
+                )}`}
               </>
             ) : null}
           </span>
@@ -685,11 +689,11 @@ function staleReviewOutcomeLabel(
 ): string {
   switch (outcome) {
     case "approved":
-      return gt("Approved, before the latest commits");
+      return gt`Approved, before the latest commits`;
     case "changes-requested":
-      return gt("Changes requested, before the latest commits");
+      return gt`Changes requested, before the latest commits`;
     case "dismissed":
-      return gt("Review dismissed, before the latest commits");
+      return gt`Review dismissed, before the latest commits`;
   }
 }
 

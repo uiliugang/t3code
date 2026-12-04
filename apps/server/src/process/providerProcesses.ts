@@ -129,7 +129,7 @@ const make = Effect.gen(function* () {
   // The launcher's own parent is checked so a reused PID of a dead launcher is not trusted.
   const isOwnedParent = (ppid: number) =>
     ppid === process.pid ||
-    (ppid === runSync(processLauncher.currentPid) && identity(ppid)?.ppid === process.pid);
+    (runSync(processLauncher.pids).has(ppid) && identity(ppid)?.ppid === process.pid);
 
   return {
     hasOtherLiveOwner,

@@ -27,7 +27,7 @@ import {
   ScrollTextIcon,
   Trash2Icon,
 } from "lucide-react";
-import { Branch, msg, T, useGT, useMessages } from "gt-react";
+import { Select, msg, T, useGT, useMessages, select } from "gt-react";
 import { useId, useState } from "react";
 
 import { useOpenLink } from "~/browser/useOpenLink";
@@ -284,16 +284,16 @@ export function PullRequestActionsMenu({
         </MenuItem>
         <MenuItem disabled={handoff !== null || !canFixFindings} onClick={startFixFindings}>
           <HammerIcon className="size-3.5" />
-          {handoff === "findings" ? gt("Preparing...") : handoffLabels.fixFindings}
+          {handoff === "findings" ? gt`Preparing...` : handoffLabels.fixFindings}
         </MenuItem>
         {canWriteGuide ? (
           <MenuItem disabled={guideRunning} onClick={writeGuide}>
             <ScrollTextIcon className="size-3.5" />
             {guideRunning
-              ? gt("Writing guide...")
+              ? gt`Writing guide...`
               : !guideWritten
-                ? gt("Write guide")
-                : gt("Rewrite guide")}
+                ? gt`Write guide`
+                : gt`Rewrite guide`}
           </MenuItem>
         ) : null}
         {pickableEnvironments.length > 0 ? (
@@ -312,7 +312,7 @@ export function PullRequestActionsMenu({
               checked={maintainerCanModify === true}
               disabled={!canSaveMaintainerEdits}
               closeOnClick={false}
-              aria-label={gt("Allow edits from maintainers")}
+              aria-label={gt`Allow edits from maintainers`}
               aria-describedby={maintainerEditsHintId}
               onCheckedChange={(value) => void saveMaintainerEdits(value)}
             >
@@ -428,9 +428,14 @@ export function PullRequestActionsMenu({
             copyReference(
               detail.url,
               resolve(
-                msg("Failed to copy {term, select, mr {MR} cr {change request} other {PR}} link", {
-                  term: changeRequestTermKind(terminology),
-                }),
+                msg`Failed to copy ${select(
+                  { term: changeRequestTermKind(terminology) },
+                  {
+                    mr: "MR",
+                    cr: "change request",
+                    other: "PR",
+                  },
+                )} link`,
               ),
             )
           }
@@ -446,10 +451,14 @@ export function PullRequestActionsMenu({
             copyReference(
               `#${reference.number}`,
               resolve(
-                msg(
-                  "Failed to copy {term, select, mr {MR} cr {change request} other {PR}} number",
+                msg`Failed to copy ${select(
                   { term: changeRequestTermKind(terminology) },
-                ),
+                  {
+                    mr: "MR",
+                    cr: "change request",
+                    other: "PR",
+                  },
+                )} number`,
               ),
             )
           }
@@ -457,9 +466,9 @@ export function PullRequestActionsMenu({
           <CopyIcon className="size-3.5" />
           <T>
             Copy{" "}
-            <Branch branch={changeRequestTermKind(terminology)} mr="MR" cr="change request">
+            <Select value={changeRequestTermKind(terminology)} mr="MR" cr="change request">
               PR
-            </Branch>{" "}
+            </Select>{" "}
             number
           </T>
           <MenuShortcut>
@@ -493,13 +502,13 @@ export function PullRequestActionsMenu({
               <PullRequestGlyph.reopen className="size-3.5" />
               <T>
                 Reopen{" "}
-                <Branch
-                  branch={changeRequestTermKind(terminology)}
+                <Select
+                  value={changeRequestTermKind(terminology)}
                   mr="merge request"
                   cr="change request"
                 >
                   pull request
-                </Branch>
+                </Select>
               </T>
             </MenuItem>
           </>

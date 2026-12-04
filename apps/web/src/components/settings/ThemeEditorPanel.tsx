@@ -50,14 +50,14 @@ import {
   showThemeInspectorHover,
   type ThemeElementInspection,
 } from "./themeInspector";
-import { mFallback, msg, useGT, useMessages } from "gt-react";
+import { mFallback, msg, useGT, useMessages, plural, part, type Msg } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
 
 const THEME_EDITOR_SIMPLE_ROLES: ReadonlyArray<ThemeColorRole> = ["canvas", "accent"];
 
 type ThemeEditorColorFamily = Readonly<{
   id: string;
-  label: string;
+  label: string | Msg;
   role: ThemeColorRole;
   roles: ReadonlyArray<ThemeColorRole>;
 }>;
@@ -117,7 +117,7 @@ const THEME_EDITOR_ROLE_GROUPS: ReadonlyArray<{
       },
       {
         id: "input",
-        label: msg("Input", { $context: "theme color for text fields" }),
+        label: msg({ context: "theme color for text fields" })`Input`,
         role: "input",
         roles: ["input"],
       },
@@ -794,7 +794,7 @@ export function ThemeEditorPanel({
 
   const handleSubmit = () => {
     if (!name.trim()) {
-      setError(gt("Name your theme first."));
+      setError(gt`Name your theme first.`);
       return;
     }
 
@@ -933,7 +933,7 @@ export function ThemeEditorPanel({
             if (retiredTheme) installCustomTheme(retiredTheme);
           } catch {}
         }
-        setError(gt("Theme saved, but it could not be made active. Try again."));
+        setError(gt`Theme saved, but it could not be made active. Try again.`);
         return;
       }
       onOpenChange(false);
@@ -942,8 +942,8 @@ export function ThemeEditorPanel({
         cause instanceof Error
           ? (errorDisplayMessage(cause, m) ?? cause.message)
           : isEditing
-            ? gt("Could not save the theme.")
-            : gt("Could not create the theme."),
+            ? gt`Could not save the theme.`
+            : gt`Could not create the theme.`,
       );
     }
   };
@@ -1230,15 +1230,20 @@ export function ThemeEditorPanel({
           {isMinimized ? null : (
             <p className="truncate text-xs text-muted-foreground">
               {isInspecting
-                ? gt("Select an element · Esc to cancel")
+                ? gt`Select an element · Esc to cancel`
                 : selectedRole
-                  ? gt("{label} · {count, plural, one {{count} use} other {{count} uses}}", {
+                  ? gt`${{
                       label: isAdvanced
                         ? themeEditorRoleLabel(selectedRole, messages)
                         : getThemeRoleLabel(selectedRole, messages),
-                      count: usageCount ?? 0,
-                    })
-                  : gt("Select a color below")}
+                    }} · ${plural(
+                      { count: usageCount ?? 0 },
+                      {
+                        one: part`${{ count: usageCount ?? 0 }} use`,
+                        other: part`${{ count: usageCount ?? 0 }} uses`,
+                      },
+                    )}`
+                  : gt`Select a color below`}
             </p>
           )}
         </div>

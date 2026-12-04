@@ -3,7 +3,7 @@ import type { ServerConfig } from "@t3tools/contracts";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as Option from "effect/Option";
 import { mFallback } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 import { type MarkedText, resolveMarkedText } from "../errors/translatable.ts";
 import type { ConnectionCatalogEntry } from "./catalog.ts";
@@ -102,7 +102,7 @@ export function presentConnectionState(
 /** The connection's error in the active language, or null when it has none. */
 export function connectionErrorText(
   connection: Pick<EnvironmentConnectionPresentation, "error" | "i18nError">,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string | null {
   if (connection.error === null) return null;
   return connection.i18nError !== undefined
@@ -113,7 +113,7 @@ export function connectionErrorText(
 export function connectionStatusText(
   connection: EnvironmentConnectionPresentation,
   t: UiTranslator = translateUi.bind(null, "en"),
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string {
   const error = connectionErrorText(connection, resolve);
   switch (connection.phase) {

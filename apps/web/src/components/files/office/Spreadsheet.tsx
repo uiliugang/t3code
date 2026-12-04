@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import { observeResize } from "~/lib/observeResize";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { msg } from "gt-react";
+import { msg, plural, part } from "gt-react";
 import { m } from "~/i18n/messages";
 import {
   cellAtPoint,
@@ -48,6 +48,9 @@ type Opened = {
   layout: SheetLayout;
   target?: CellAddr | undefined;
 };
+type Preview = { opened: Opened; error?: string | undefined };
+type SheetSelection = { sheet: number; target?: CellAddr | undefined; error?: string | undefined };
+
 export default function Spreadsheet(props: {
   bytes: ArrayBuffer;
   view: WorkbookView;
@@ -56,11 +59,28 @@ export default function Spreadsheet(props: {
 }) {
   const t = useUiTranslation();
   const { onError, bytes: source, onDetails, view } = props;
-  const [preview, setPreview] = useState<{ opened: Opened; error?: string }>();
+  const [preview, setPreview] = useState<Preview>();
   const picking = useRef<AbortController | null>(null);
+  const recovery = useRef<{
+    source: ArrayBuffer;
+    selection: SheetSelection;
+    ready?: Preview;
+  } | null>(null);
+  const [workerGeneration, setWorkerGeneration] = useState(0);
+  const recover = (selection: SheetSelection) => {
+    const pending = recovery.current;
+    if (pending?.source === source && !pending.ready) {
+      pending.selection = selection;
+      return;
+    }
+    recovery.current = { source, selection };
+    setWorkerGeneration((generation) => generation + 1);
+  };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Open the workbook worker and cancel workbook and sheet requests when the source changes or unmounts.
   useEffect(() => {
     const controller = new AbortController();
+    if (recovery.current?.source !== source) recovery.current = null;
+    const pending = workerGeneration === 0 ? null : recovery.current;
     const worker = new Worker(new URL("./spreadsheet.worker.ts", import.meta.url), {
       type: "module",
     });
@@ -73,14 +93,51 @@ export default function Spreadsheet(props: {
     const bytes = source.slice(0);
     void engine
       .call("open", { bytes, view }, { transfer: [bytes], signal: controller.signal })
-      .then((value) => {
+      .then(async (value) => {
         if (!value) throw new Error(m(msg("This workbook has no visible sheets.")));
-        setPreview({ opened: { ...value, engine } });
+        const opened: Opened = { ...value, engine };
+        let error: string | undefined;
+        if (pending) {
+          let selection: SheetSelection;
+          do {
+            selection = pending.selection;
+            const { sheet, target } = selection;
+            error = selection.error;
+            if (sheet === opened.layout.info.activeSheet) opened.target = target;
+            else {
+              const layout = await engine
+                .call("show", { sheet }, { signal: controller.signal })
+                .catch(() => undefined);
+              if (controller.signal.aborted) return;
+              if (layout) {
+                opened.layout = layout;
+                opened.target = target;
+              } else {
+                error = m(msg("This sheet could not be opened."));
+                if (engine.failed()) {
+                  // Fall back to the default sheet if the latest request is the one that stopped the worker.
+                  if (pending.selection.sheet === sheet)
+                    pending.selection = { sheet: value.layout.info.activeSheet, error };
+                  setWorkerGeneration((generation) => generation + 1);
+                  return;
+                }
+              }
+            }
+          } while (pending.selection !== selection);
+        }
+        if (controller.signal.aborted) return;
+        const next = { opened, error };
+        if (pending) pending.ready = next;
+        setPreview(next);
         onDetails(
           m(
-            msg("{count, plural, one {{count} sheet} other {{count} sheets}}", {
-              count: value.tabs.length,
-            }),
+            msg`${plural(
+              { count: value.tabs.length },
+              {
+                one: part`${{ count: value.tabs.length }} sheet`,
+                other: part`${{ count: value.tabs.length }} sheets`,
+              },
+            )}`,
           ),
         );
       })
@@ -90,13 +147,21 @@ export default function Spreadsheet(props: {
       picking.current?.abort();
       engine.close();
     };
-  }, [source, view, onDetails, onError]);
+  }, [source, view, onDetails, onError, workerGeneration]);
   const show = (sheet: number, target?: CellAddr) => {
     if (!preview) return;
-    const { opened } = preview;
+    // A click can arrive after the replacement opens but before React publishes its preview.
+    const ready = recovery.current?.source === source ? recovery.current.ready : undefined;
+    const selected =
+      preview.opened.engine.failed() && ready && !ready.opened.engine.failed() ? ready : preview;
+    const { opened } = selected;
     picking.current?.abort();
     // The previous reply may have queued a state update that React has yet to commit.
-    setPreview(preview);
+    setPreview(selected);
+    if (opened.engine.failed()) {
+      recover({ sheet, target });
+      return;
+    }
     if (sheet === opened.layout.info.activeSheet) return;
     const controller = new AbortController();
     picking.current = controller;
@@ -106,8 +171,10 @@ export default function Spreadsheet(props: {
         if (!controller.signal.aborted) setPreview({ opened: { ...opened, layout, target } });
       })
       .catch(() => {
-        if (!controller.signal.aborted)
-          setPreview({ opened, error: t("This sheet could not be opened.") });
+        if (controller.signal.aborted) return;
+        const error = m(msg("This sheet could not be opened."));
+        setPreview({ opened, error });
+        if (opened.engine.failed()) recover({ sheet: opened.layout.info.activeSheet, error });
       });
   };
   if (!preview) return <FileSurfaceLoading />;

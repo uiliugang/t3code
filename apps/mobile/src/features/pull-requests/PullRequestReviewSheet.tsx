@@ -7,7 +7,7 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { PullRequestReviewVerdict } from "@t3tools/contracts";
-import { msg, useGT, useMessages } from "gt-react-native";
+import { msg, useGT, useMessages, plural, part, select } from "gt-react-native";
 import { useRef, useState } from "react";
 import { useFocusEffect } from "@react-navigation/native";
 import { Pressable, View } from "react-native";
@@ -53,7 +53,7 @@ function useActionSubmission(params: PullRequestParams) {
       setError(
         cause instanceof Error
           ? (errorDisplayMessage(cause, resolveMessage) ?? cause.message)
-          : gt("The provider could not complete this action. Try again."),
+          : gt`The provider could not complete this action. Try again.`,
       );
     }
   };
@@ -61,8 +61,8 @@ function useActionSubmission(params: PullRequestParams) {
 }
 
 const VERDICTS = [
-  { value: "comment", title: msg("Comment", { $context: "review verdict" }) },
-  { value: "approve", title: msg("Approve", { $context: "review verdict" }) },
+  { value: "comment", title: msg({ context: "review verdict" })`Comment` },
+  { value: "approve", title: msg({ context: "review verdict" })`Approve` },
   {
     value: "request-changes",
     title: msg("Request changes"),
@@ -131,7 +131,7 @@ export function PullRequestReviewSheet({
   const perform = () =>
     submission.submit(async () => {
       if (!canSubmit)
-        throw new Error(gt("Add your feedback and check your permissions before submitting."));
+        throw new Error(gt`Add your feedback and check your permissions before submitting.`);
       const submitted = store.draft;
       const response =
         reviewing && verdict
@@ -158,10 +158,10 @@ export function PullRequestReviewSheet({
     });
   return (
     <SheetContent
-      title={reviewing ? gt("Submit review") : gt("Add comment")}
+      title={reviewing ? gt`Submit review` : gt`Add comment`}
       subtitle={`#${params.number} · ${
         reviewing && reviewedHeadSha
-          ? gt("reviewing {sha}", { sha: reviewedHeadSha.slice(0, 7) })
+          ? gt`reviewing ${{ sha: reviewedHeadSha.slice(0, 7) }}`
           : params.repository
       }`}
       busy={submission.busy}
@@ -224,10 +224,13 @@ export function PullRequestReviewSheet({
       {reviewing && store.draft.comments.length ? (
         <View className="gap-2">
           <Text className="text-sm font-t3-medium">
-            {gt(
-              "{count, plural, one {{count} pending line comment} other {{count} pending line comments}}",
+            {gt`${plural(
               { count: store.draft.comments.length },
-            )}
+              {
+                one: part`${{ count: store.draft.comments.length }} pending line comment`,
+                other: part`${{ count: store.draft.comments.length }} pending line comments`,
+              },
+            )}`}
           </Text>
           {store.draft.comments.map((draft) => (
             <Pressable
@@ -279,14 +282,18 @@ export function PullRequestReviewSheet({
       ) : null}
       {reviewing && !canSubmitComments ? (
         <Text className="text-sm text-danger-foreground">
-          {gt(
-            "You can no longer submit line comments on this {term, select, mr {merge request} cr {change request} other {pull request}}. Your drafts are kept here.",
+          {gt`You can no longer submit line comments on this ${select(
             {
               term: changeRequestTermKind(
                 sourceControlClients.get(result.data?.provider).changeRequest,
               ),
             },
-          )}
+            {
+              mr: "merge request",
+              cr: "change request",
+              other: "pull request",
+            },
+          )}. Your drafts are kept here.`}
         </Text>
       ) : null}
       {submission.error || result.error || store.error ? (

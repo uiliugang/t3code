@@ -177,7 +177,7 @@ export default function ProjectScriptsControl({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Failed to import {name}.", { name: fileScript.name }),
+          title: gt`Failed to import ${{ name: fileScript.name }}.`,
           ...(message ? { description: message } : {}),
         }),
       );
@@ -186,7 +186,7 @@ export default function ProjectScriptsControl({
     setEditorRequest({
       scriptId: null,
       initial: payload,
-      error: message ?? gt("Failed to import action."),
+      error: message ?? gt`Failed to import action.`,
     });
   };
 
@@ -405,7 +405,7 @@ export default function ProjectScriptsControl({
               size="sm"
               variant="ghost"
               part="primary"
-              aria-label={gt("Project actions")}
+              aria-label={gt`Project actions`}
               onClick={() => openActionsMenu({ scripts: false, imports: true })}
             >
               <WrenchIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} />

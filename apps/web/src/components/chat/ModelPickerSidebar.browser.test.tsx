@@ -50,7 +50,7 @@ const instanceEntries = deriveProviderInstanceEntries([
 
 it("hides the vertical selection indicator instead of highlighting Favorites when the selected provider is not visible", async () => {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-  initializeI18n(() => {});
+  initializeI18n();
 
   await using screen = await render(
     <ModelPickerSidebar

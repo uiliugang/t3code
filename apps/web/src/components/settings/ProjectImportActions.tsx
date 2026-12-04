@@ -47,7 +47,7 @@ export function ProjectImportActions({
           size="sm"
           render={<Link to="/welcome" hash={`projects:${importEnvironmentId}`} />}
         >
-          {gt("Import projects and their threads")}
+          {gt`Import projects and their threads`}
         </Button>
       ) : null}
       <Button

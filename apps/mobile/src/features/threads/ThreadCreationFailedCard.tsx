@@ -19,10 +19,10 @@ export function ThreadCreationFailedCard(props: {
         {props.reason}
       </Text>
       <Text className="font-sans text-xs leading-normal text-foreground-secondary">
-        {gt("Your prompt was kept in the project draft.")}
+        {gt`Your prompt was kept in the project draft.`}
       </Text>
       <View className="flex-row">
-        <Button label={gt("Edit task")} tone="primary" onPress={props.onEditTask} />
+        <Button label={gt`Edit task`} tone="primary" onPress={props.onEditTask} />
       </View>
     </View>
   );

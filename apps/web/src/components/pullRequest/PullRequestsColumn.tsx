@@ -124,7 +124,7 @@ export function PullRequestsColumn({
   const t = useUiTranslation();
   const gt = useGT();
   const resolve = useMessages();
-  const contentArea = workspaceAreaProps("pull-requests", 1, gt("Pull requests"));
+  const contentArea = workspaceAreaProps("pull-requests", 1, gt`Pull requests`);
   const markerRef = useRef<HTMLDivElement | null>(null);
   const [condensed, setCondensed] = useState(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- IntersectionObserver on the scroll marker condenses the topbar
@@ -198,14 +198,14 @@ export function PullRequestsColumn({
             {searchExpanded ? null : <WorkspaceBreadcrumbSeparator />}
             <WorkspaceBreadcrumbItem className="shrink gap-1.5">
               <PullRequestCompactFilterMenu
-                label={gt("Filter by state")}
+                label={gt`Filter by state`}
                 value={state}
                 options={resolveFilterOptions(STATE_TABS, resolve)}
                 onChange={onState}
                 className="shrink-0"
               />
               <PullRequestCompactFilterMenu
-                label={gt("Filter by involvement")}
+                label={gt`Filter by involvement`}
                 value={involvement}
                 options={resolveFilterOptions(INVOLVEMENT_TABS, resolve)}
                 onChange={onInvolvement}

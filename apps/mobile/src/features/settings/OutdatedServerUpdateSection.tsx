@@ -92,17 +92,15 @@ export function OutdatedServerUpdateSection({
         <Text className="text-sm text-foreground-muted">
           {state.status === "running"
             ? state.stage === "resuming"
-              ? gt("Restarting and reconnecting…")
+              ? gt`Restarting and reconnecting…`
               : state.stage === "installing"
-                ? gt("Installing update…")
-                : gt("Downloading update…")
+                ? gt`Installing update…`
+                : gt`Downloading update…`
             : release
               ? release.targetVersion
-                ? gt("Version {version} is available.", { version: release.targetVersion })
-                : gt("No newer version is available yet.")
-              : gt("This app needs a newer version of {product} on this machine.", {
-                  product: "T3 Code",
-                })}
+                ? gt`Version ${{ version: release.targetVersion }} is available.`
+                : gt`No newer version is available yet.`
+              : gt`This app needs a newer version of ${{ product: "T3 Code" }} on this machine.`}
         </Text>
         {error || state.status === "failed" ? (
           <Text selectable accessibilityRole="alert" className="text-sm text-danger-foreground">

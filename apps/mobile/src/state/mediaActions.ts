@@ -151,7 +151,7 @@ export function useMediaActions(
         signal,
         resolveUri: () => hostUri(source, signal),
       });
-      if (saved) ToastAndroid.show(gt("Saved to device"), ToastAndroid.SHORT);
+      if (saved) ToastAndroid.show(gt`Saved to device`, ToastAndroid.SHORT);
     });
 
   const localImageFile = async (source: MediaActionsSource, signal: AbortSignal) => {
@@ -235,7 +235,7 @@ export function useMediaActions(
             ? [
                 {
                   id: "save-image" as const,
-                  title: busy === "save-image" ? gt("Saving image…") : gt("Save image"),
+                  title: busy === "save-image" ? gt`Saving image…` : gt`Save image`,
                   run: saveImage,
                   disabled: busy !== null || !canReadMedia,
                 },
@@ -245,10 +245,10 @@ export function useMediaActions(
             id: "save" as const,
             title:
               busy === "share"
-                ? gt("Opening share sheet…")
+                ? gt`Opening share sheet…`
                 : canSaveImageToLibrary(source.mimeType)
-                  ? gt("Share", { $context: "verb, opens the system share sheet" })
-                  : gt("Save or share"),
+                  ? gt({ context: "verb, opens the system share sheet" })`Share`
+                  : gt`Save or share`,
             run: share,
             disabled: busy !== null || !canReadMedia,
           },

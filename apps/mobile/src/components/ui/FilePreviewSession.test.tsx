@@ -35,10 +35,6 @@ vi.mock("../../state/assets", () => ({
     harness.refreshAssetUrl(environmentId, resource),
 }));
 vi.mock("../../lib/useUiTranslation", () => ({ useUiTranslation: () => (text: string) => text }));
-vi.mock("gt-react-native", async (importOriginal) => {
-  const gt = await importOriginal<typeof import("gt-react-native")>();
-  return { ...gt, useGT: () => gt.mFallback };
-});
 vi.mock("../../lib/localAttachmentPreview", () => ({ loadLocalAttachmentPreview: vi.fn() }));
 vi.mock("../../lib/saveWorkspaceFile", () => ({ saveWorkspaceFile: vi.fn() }));
 vi.mock("../../lib/attachmentDownload", () => ({
@@ -337,6 +333,23 @@ it("closes the preview when the selected image cannot be resolved", async () => 
 
   expect(preview.onRequestClose).toHaveBeenCalledOnce();
   expect(harness.alert).toHaveBeenCalledOnce();
+});
+
+const previewSvgXml =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="100%"><title>café ☕</title></svg>';
+const previewSvgBase64 = Buffer.from(previewSvgXml).toString("base64");
+it.each([
+  `DATA:IMAGE/SVG+XML;BASE64,${previewSvgBase64}#demo`,
+  `data:IMAGE/SVG+XML;charset=utf-8,${encodeURIComponent(previewSvgXml)}`,
+])("passes a canonical inline SVG data URL to the Android viewer: %s", async (uri) => {
+  const selected = { kind: "image", uri } as const;
+  await using preview = await openGallery(selected, [selected], false);
+
+  expect(preview.onRequestClose).not.toHaveBeenCalled();
+  expect(harness.previews.at(-1)).toMatchObject({
+    kind: "image",
+    images: [{ uri: `data:image/svg+xml;base64,${previewSvgBase64}` }],
+  });
 });
 
 it("loads host media directly when the server cannot fetch that host", async () => {

@@ -103,7 +103,7 @@ function QueuedEditAttachmentChip(props: {
       </Text>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={gt("Remove {name}", { name: attachment.name })}
+        accessibilityLabel={gt`Remove ${{ name: attachment.name }}`}
         disabled={props.disabled}
         hitSlop={8}
         onPress={() => props.onRemove(attachment.id)}

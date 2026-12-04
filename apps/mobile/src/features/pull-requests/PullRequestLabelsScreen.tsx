@@ -53,12 +53,12 @@ export function PullRequestLabelsScreen({ route }: StaticScreenProps<PullRequest
     !pr || allowed
       ? null
       : !connected
-        ? gt("Reconnect to change labels.")
+        ? gt`Reconnect to change labels.`
         : !canWrite
-          ? gt("This device isn't allowed to change source control on this environment.")
+          ? gt`This device isn't allowed to change source control on this environment.`
           : pr.capabilities.labels !== true
-            ? gt("This provider doesn't support changing labels.")
-            : gt("Changing labels needs triage access on this repository.");
+            ? gt`This provider doesn't support changing labels.`
+            : gt`Changing labels needs triage access on this repository.`;
   const result = useEnvironmentQuery(composerPullRequests.labelCandidates(target));
   const setLabels = useAtomCommand(composerPullRequests.setLabels, { reportFailure: false });
   const [query, setQuery] = useState("");
@@ -91,11 +91,11 @@ export function PullRequestLabelsScreen({ route }: StaticScreenProps<PullRequest
           const cause = squashAtomCommandFailure(response);
           Dialog.alert(
             applied
-              ? gt("Couldn't add {labels}", { labels: names.join(", ") })
-              : gt("Couldn't remove {labels}", { labels: names.join(", ") }),
+              ? gt`Couldn't add ${{ labels: names.join(", ") }}`
+              : gt`Couldn't remove ${{ labels: names.join(", ") }}`,
             cause instanceof Error
               ? (errorDisplayMessage(cause, m) ?? cause.message)
-              : gt("The provider refused the change."),
+              : gt`The provider refused the change.`,
           );
         };
         const send = async (labels: ReadonlyArray<PullRequestLabelCandidate>, applied: boolean) => {
@@ -108,10 +108,10 @@ export function PullRequestLabelsScreen({ route }: StaticScreenProps<PullRequest
   );
   return (
     <PullRequestSearchSheet
-      title={gt("Labels", { $context: "pull request labels sheet title" })}
-      placeholder={gt("Search labels")}
-      closeAccessibilityLabel={gt("Close labels")}
-      clearAccessibilityLabel={gt("Clear label search")}
+      title={gt({ context: "pull request labels sheet title" })`Labels`}
+      placeholder={gt`Search labels`}
+      closeAccessibilityLabel={gt`Close labels`}
+      clearAccessibilityLabel={gt`Clear label search`}
       query={query}
       onQueryChange={setQuery}
     >

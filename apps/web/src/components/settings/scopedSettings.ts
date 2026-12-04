@@ -337,17 +337,17 @@ export function planScopedSettingsPatch(
               const destinationPatch = mergedWorktreeCleanupPatch(effective, serverPatch, true);
               const next: Record<string, unknown> = { ...current };
               for (const [key, value] of Object.entries<unknown>(destinationPatch)) {
-                if (
-                  key === "worktreeCleanup" &&
-                  destinationPatch.worktreeCleanup?.mode === "custom"
-                ) {
-                  next[key] = {
-                    mode: "custom",
-                    rules: {
-                      ...resolveWorktreeCleanup(settings, projectId),
-                      ...destinationPatch.worktreeCleanup.rules,
-                    },
-                  };
+                if (key === "worktreeCleanup" && destinationPatch.worktreeCleanup != null) {
+                  next[key] =
+                    destinationPatch.worktreeCleanup.mode === "custom"
+                      ? {
+                          mode: "custom",
+                          rules: {
+                            ...resolveWorktreeCleanup(settings, projectId),
+                            ...destinationPatch.worktreeCleanup.rules,
+                          },
+                        }
+                      : { mode: "off" };
                   continue;
                 }
                 // Inherit sends null; remove overrides whose keys cannot store null.
@@ -429,7 +429,7 @@ export function planScopedSettingsPatch(
                 ),
               )
             : scope.kind === "environment"
-              ? m(msg("Connect {environment} to save this setting.", { environment: scope.label }))
+              ? m(msg`Connect ${{ environment: scope.label }} to save this setting.`)
               : m(msg("Connect an environment to save this setting."));
   return { clientPatch, hasClientWrite, serverWrites, unavailableReason };
 }

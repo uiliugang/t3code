@@ -500,7 +500,7 @@ export function ComposerFilePreviewDialog({
           mimeType={file.mimeType}
           sizeBytes={file.sizeBytes}
           file={file.file}
-          origin={gt("Draft", { $context: "where an attachment comes from: the unsent message" })}
+          origin={gt({ context: "where an attachment comes from: the unsent message" })`Draft`}
           {...(file.uploadedAttachmentId && file.uploadEnvironmentId
             ? {
                 asset: {
@@ -656,12 +656,10 @@ export function ComposerQueuedAttachmentRow({
 // footer unmounts, and a detached input never delivers its change event.
 export function ComposerAttachInput({
   ref,
-  addComposerAttachments,
-  focusComposer,
+  onPickFiles,
 }: {
   readonly ref: Ref<HTMLInputElement>;
-  readonly addComposerAttachments: (files: File[]) => Promise<boolean>;
-  readonly focusComposer: () => void;
+  readonly onPickFiles: (files: File[]) => void;
 }) {
   return (
     <input
@@ -672,12 +670,7 @@ export function ComposerAttachInput({
       onChange={(event) => {
         const files = Array.from(event.currentTarget.files ?? []);
         event.currentTarget.value = "";
-        // Inserting a chip refocuses the editor after the draft renders;
-        // focusing synchronously here would report the editor's stale text
-        // over the prompt that was just written.
-        void addComposerAttachments(files).then((inserted) => {
-          if (!inserted) focusComposer();
-        });
+        onPickFiles(files);
       }}
     />
   );
@@ -724,7 +717,7 @@ export function ComposerAttachButton({
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                aria-label={gt("Attach files or a folder")}
+                aria-label={gt`Attach files or a folder`}
               />
             }
           />

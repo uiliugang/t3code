@@ -94,7 +94,7 @@ export function MicrophoneTest({
       typeof AudioWorkletNode === "undefined"
     ) {
       setError(
-        gt("Microphone testing is unavailable in this browser. Use HTTPS or the desktop app."),
+        gt`Microphone testing is unavailable in this browser. Use HTTPS or the desktop app.`,
       );
       setPhase("idle");
       return;
@@ -123,7 +123,7 @@ export function MicrophoneTest({
         releaseCapture();
         setLevel(0);
         if (!blob.size) {
-          setError(gt("No audio was recorded. Try again."));
+          setError(gt`No audio was recorded. Try again.`);
           setPhase("idle");
           return;
         }
@@ -135,7 +135,7 @@ export function MicrophoneTest({
         if (capture.current !== current) return;
         releaseCapture();
         setLevel(0);
-        setError(gt("Could not record microphone audio. Try again."));
+        setError(gt`Could not record microphone audio. Try again.`);
         setPhase("idle");
       };
       recorder.addEventListener("error", onRecordingError);
@@ -144,7 +144,7 @@ export function MicrophoneTest({
           "ended",
           () => {
             if (capture.current !== current) return;
-            setError(gt("The microphone disconnected."));
+            setError(gt`The microphone disconnected.`);
             if (recorder.state !== "inactive") recorder.stop();
           },
           { once: true },
@@ -187,10 +187,10 @@ export function MicrophoneTest({
         name === "NotAllowedError"
           ? messages(MICROPHONE_PERMISSION_ERROR)
           : name === "NotFoundError"
-            ? gt("No microphone found.")
+            ? gt`No microphone found.`
             : cause instanceof Error
               ? (errorDisplayMessage(cause, m) ?? cause.message)
-              : gt("Could not access the microphone."),
+              : gt`Could not access the microphone.`,
       );
     }
   };

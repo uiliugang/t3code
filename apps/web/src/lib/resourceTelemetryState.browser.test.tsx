@@ -10,11 +10,9 @@ import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { initializeI18n } from "../i18n/initializeI18n";
 import { act, render } from "../../test/render";
 
 const monitor = vi.hoisted(() => ({
@@ -78,8 +76,6 @@ const startError = "The resource monitor is not available.";
 const historyError = "Resource history could not start.";
 
 function setup({ retryFails = false, holdRetry = false } = {}) {
-  // GTProvider leaves its locale in a cookie; this sets it back to English.
-  initializeI18n(() => {});
   const readAt = DateTime.makeUnsafe(0);
   const aggregate = {
     processCount: 0,
@@ -372,14 +368,12 @@ it("shows process counts, I/O totals and the process scan in Simplified Chinese"
     }),
   ).pipe(Atom.keepAlive);
   monitor.telemetry.mockImplementation(() => liveTelemetry);
-  const translations = await getTranslationsSnapshot("zh");
 
   await using screen = await render(
-    <GTProvider locale="zh" translations={translations}>
-      <RegistryContext.Provider value={fixture.registry}>
-        <ResourceTelemetryDiagnostics environmentId={environmentId} />
-      </RegistryContext.Provider>
-    </GTProvider>,
+    <RegistryContext.Provider value={fixture.registry}>
+      <ResourceTelemetryDiagnostics environmentId={environmentId} />
+    </RegistryContext.Provider>,
+    { locale: "zh" },
   );
   await expect.element(screen.getByText("3 个进程", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("1 个进程", { exact: true })).toBeVisible();

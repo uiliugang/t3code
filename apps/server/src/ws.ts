@@ -279,7 +279,7 @@ import * as ProjectService from "./project/ProjectService.ts";
 import * as ProjectConfigurationService from "./project/ProjectConfigurationService.ts";
 import { threadWorkspaceRoot } from "./project/threadWorkspaceRoot.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
-import * as ScratchThreadPromotion from "./project/ScratchThreadPromotion.ts";
+import * as ThreadWorkspaceService from "./project/ThreadWorkspaceService.ts";
 import { mutateProjectWithClone } from "./project/ProjectMutation.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
@@ -1360,11 +1360,12 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
             ]),
           );
           const snapshotSequence = yield* applicationEvents.latestApplicationSequence;
-          const changedProjects = (yield* projects.listShells()).flatMap((project) =>
-            identities.has(project.workspaceRoot)
-              ? [{ ...project, repositoryIdentity: identities.get(project.workspaceRoot) ?? null }]
-              : [],
-          );
+          const changedProjects = (yield* projects.listShells({
+            workspaceRoots: [...identities.keys()],
+          })).map((project) => ({
+            ...project,
+            repositoryIdentity: identities.get(project.workspaceRoot) ?? null,
+          }));
           return shellStreamItemFromEnrichmentRefresh({
             snapshot: {
               schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
@@ -1531,6 +1532,7 @@ export const layerWsRpc = (
         socketScope ?? (yield* Effect.scope),
       );
       const sql = yield* SqlClient.SqlClient;
+      const checkoutPath = yield* Path.Path;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
@@ -1544,7 +1546,7 @@ export const layerWsRpc = (
       const projectStore = yield* ProjectStore.ProjectStoreV2;
       const projectService = yield* ProjectService.ProjectService;
       const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
-      const scratchThreadPromotion = yield* ScratchThreadPromotion.ScratchThreadPromotion;
+      const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
       const threadPrediction = yield* ThreadPrediction.ThreadPrediction;
@@ -3327,8 +3329,16 @@ export const layerWsRpc = (
                 (cause) => new OrchestrationDispatchCommandError({ message: cause.message, cause }),
               ),
             ),
+        [WS_METHODS.threadsMoveWorkspace]: (input) =>
+          threadWorkspace
+            .moveWorkspace(input)
+            .pipe(
+              Effect.mapError(
+                (cause) => new OrchestrationDispatchCommandError({ message: cause.message, cause }),
+              ),
+            ),
         [WS_METHODS.projectsCreateFromThread]: (input) =>
-          scratchThreadPromotion
+          threadWorkspace
             .promote(input)
             .pipe(
               Effect.mapError(
@@ -3618,6 +3628,19 @@ export const layerWsRpc = (
                   progressReporter: {
                     publish: (event) => Queue.offer(queue, event).pipe(Effect.asVoid),
                   },
+                  // Checked once the branch name is ready: preparing it can take a while.
+                  beforeCheckout: assertCheckoutIdle(
+                    "GitWorkflowService.runStackedAction",
+                    input.cwd,
+                  ).pipe(
+                    Effect.provideService(GitWorkflowService.GitWorkflowService, gitWorkflow),
+                    Effect.provideService(ProjectService.ProjectService, projectService),
+                    Effect.provideService(Path.Path, checkoutPath),
+                    Effect.provideService(
+                      ThreadManagementService.ThreadManagementService,
+                      threadManagement,
+                    ),
+                  ),
                 }),
               )
               .pipe(

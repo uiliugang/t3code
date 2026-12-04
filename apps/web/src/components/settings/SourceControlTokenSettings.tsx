@@ -134,7 +134,7 @@ export function SourceControlTokenSettings({
             <SecretSourceInput
               id={`${definition.kind}-token-${environmentId}`}
               size="sm"
-              aria-label={gt("{host} token", { host: definition.label })}
+              aria-label={gt`${{ host: definition.label }} token`}
               environmentId={environmentId}
               configured={isSaved && !isSecretReference(savedToken)}
               value={draft}

@@ -1,3 +1,4 @@
+import { useMessages } from "gt-react-native";
 import { useUiTranslation } from "../../../lib/useUiTranslation";
 import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
 import { requireNativeView } from "expo";
@@ -39,6 +40,7 @@ const NativeSidebarTabBar = requireNativeView<
  */
 export function WorkspaceTabDock(props: { readonly placement: "column" | "window" }) {
   const t = useUiTranslation();
+  const resolve = useMessages();
   const workspace = useWorkspaceTabs()!;
   const { layout } = useAdaptiveWorkspaceLayout();
   const deviceType = useDeviceType();
@@ -78,11 +80,11 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         key={tabBarKey}
         tabs={tabs}
         labels={{
-          threads: t(WORKSPACE_TAB_LABELS.threads),
-          requirements: t(WORKSPACE_TAB_LABELS.requirements),
-          pullRequests: t(WORKSPACE_TAB_LABELS.pullRequests),
+          threads: resolve(WORKSPACE_TAB_LABELS.threads),
+          requirements: resolve(WORKSPACE_TAB_LABELS.requirements),
+          pullRequests: resolve(WORKSPACE_TAB_LABELS.pullRequests),
           issues: t("Issues"),
-          usage: t(WORKSPACE_TAB_LABELS.usage),
+          usage: resolve(WORKSPACE_TAB_LABELS.usage),
           settings: t("Settings"),
           newThread: t("New chat"),
         }}

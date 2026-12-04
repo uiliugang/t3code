@@ -1,7 +1,7 @@
 import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@t3tools/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { act, type ReactNode } from "react";
+import { act, useLayoutEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -24,6 +24,17 @@ const harness = vi.hoisted(() => ({
   holds: (_input: VcsListRefsInput): boolean => false,
 }));
 
+// Holds a row or button for as long as it is mounted, with its latest props: React skips a child
+// whose props did not change, so recording on each call would miss what is still on screen.
+function useMounted(mounted: Map<string, PressProps>, props: PressProps) {
+  useLayoutEffect(() => {
+    mounted.set(props.label, props);
+    return () => {
+      if (mounted.get(props.label) === props) mounted.delete(props.label);
+    };
+  });
+}
+
 vi.mock("@react-navigation/native", () => ({
   useFocusEffect: () => {},
   useNavigation: () => ({ goBack: () => {}, isFocused: () => true }),
@@ -44,13 +55,13 @@ vi.mock("../../../components/ui/ListSection", () => ({
 }));
 vi.mock("../../../components/ui/ListChoiceRow", () => ({
   ListChoiceRow: (props: PressProps) => {
-    harness.rows.set(props.label, props);
+    useMounted(harness.rows, props);
     return null;
   },
 }));
 vi.mock("./gitSheetComponents", () => ({
   SheetActionButton: (props: PressProps) => {
-    harness.buttons.set(props.label, props);
+    useMounted(harness.buttons, props);
     return null;
   },
 }));
@@ -158,8 +169,6 @@ function setup() {
   const registry = AtomRegistry.make();
   const root = createRoot(document.createElement("div"));
   const render = () => {
-    harness.rows.clear();
-    harness.buttons.clear();
     act(() =>
       root.render(
         <RegistryContext.Provider value={registry}>

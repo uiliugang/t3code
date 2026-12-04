@@ -69,9 +69,9 @@ function PdfPreviewSession(props: { readonly uri: string }) {
   const [attempt, setAttempt] = useState<{ file: typeof file; password: string } | null>(null);
   const error =
     file !== null && unrenderable === file
-      ? gt("The PDF could not be rendered. It may be damaged.")
+      ? gt`The PDF could not be rendered. It may be damaged.`
       : prepared._tag === "Failure" && !prepared.waiting
-        ? Option.getOrElse(AsyncResult.error(prepared), () => gt("The PDF could not be loaded."))
+        ? Option.getOrElse(AsyncResult.error(prepared), () => gt`The PDF could not be loaded.`)
         : null;
   const localUri = file?.uri ?? null;
 
@@ -86,7 +86,7 @@ function PdfPreviewSession(props: { readonly uri: string }) {
     );
   }
   if (localUri === null)
-    return <FilePreviewLoading message={gt("Loading PDF...")} background="card" />;
+    return <FilePreviewLoading message={gt`Loading PDF...`} background="card" />;
 
   return (
     <View className="flex-1 bg-card">

@@ -137,13 +137,10 @@ export function AppSignInRow(props: {
     void Clipboard.setStringAsync(prompt.userCode).catch(() => undefined);
     Dialog.alert(
       prompt.userCode,
-      gt(
-        "Enter this code on {host}, then approve {app}. It is copied. The server finishes signing in even if you leave the app.",
-        { host: "GitHub", app: appSignIn.appName },
-      ),
+      gt`Enter this code on ${{ host: "GitHub" }}, then approve ${{ app: appSignIn.appName }}. It is copied. The server finishes signing in even if you leave the app.`,
       [
         {
-          text: gt("Cancel"),
+          text: gt`Cancel`,
           style: "cancel",
           onPress: () => {
             attempt.current = null;
@@ -152,7 +149,7 @@ export function AppSignInRow(props: {
           },
         },
         {
-          text: gt("Open {host}", { host: "GitHub" }),
+          text: gt`Open ${{ host: "GitHub" }}`,
           onPress: () => openUrl(prompt.verificationUri),
         },
       ],

@@ -52,7 +52,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { msg, useGT, useMessages } from "gt-react";
+import { msg, useGT, useMessages, select, plural, part, type Msg } from "gt-react";
 
 import { m } from "~/i18n/messages";
 
@@ -233,11 +233,11 @@ const UPDATE_BRANCH_REBASE_FAILURE_HINT = msg(
   "The host refused it. A rebase stops at the first commit that does not apply cleanly; updating with a merge commit may still work.",
 );
 
-const TABS: ReadonlyArray<{ value: PullRequestDetailTab; label: string }> = [
-  { value: "summary", label: msg("Summary", { $context: "pull request tab" }) },
-  { value: "guide", label: msg("Guide", { $context: "pull request tab" }) },
-  { value: "timeline", label: msg("Timeline", { $context: "pull request tab" }) },
-  { value: "code", label: msg("Code", { $context: "pull request tab" }) },
+const TABS: ReadonlyArray<{ value: PullRequestDetailTab; label: string | Msg }> = [
+  { value: "summary", label: msg({ context: "pull request tab" })`Summary` },
+  { value: "guide", label: msg({ context: "pull request tab" })`Guide` },
+  { value: "timeline", label: msg({ context: "pull request tab" })`Timeline` },
+  { value: "code", label: msg({ context: "pull request tab" })`Code` },
 ];
 
 // Defer the diff viewer's worker pool until Code is approached.
@@ -602,14 +602,22 @@ export function PullRequestDetailPanel({
   const { copyToClipboard: copyReference } = useCopyToClipboard<string>({
     target: {
       target: `${terminology.singular} reference`,
-      unavailableMessage: msg(
-        "Clipboard API is unavailable while copying {term, select, mr {merge request} cr {change request} other {pull request}} reference.",
+      unavailableMessage: msg`Clipboard API is unavailable while copying ${select(
         { term: changeRequestTermKind(terminology) },
-      ),
-      failureMessage: msg(
-        "Failed to copy {term, select, mr {merge request} cr {change request} other {pull request}} reference to the clipboard.",
+        {
+          mr: "merge request",
+          cr: "change request",
+          other: "pull request",
+        },
+      )} reference.`,
+      failureMessage: msg`Failed to copy ${select(
         { term: changeRequestTermKind(terminology) },
-      ),
+        {
+          mr: "merge request",
+          cr: "change request",
+          other: "pull request",
+        },
+      )} reference to the clipboard.`,
     },
     onError: (error, failureTitle) =>
       toastManager.add({
@@ -638,9 +646,14 @@ export function PullRequestDetailPanel({
       copyReference(
         `#${reference.number}`,
         m(
-          msg("Failed to copy {term, select, mr {MR} cr {change request} other {PR}} number", {
-            term: changeRequestTermKind(terminology),
-          }),
+          msg`Failed to copy ${select(
+            { term: changeRequestTermKind(terminology) },
+            {
+              mr: "MR",
+              cr: "change request",
+              other: "PR",
+            },
+          )} number`,
         ),
       );
   });
@@ -715,8 +728,8 @@ export function PullRequestDetailPanel({
   const mergeBlockedReason = canMergeSinglePullRequest
     ? null
     : nativeStackQuery.error
-      ? gt("Couldn't check stack membership")
-      : gt("Checking stack membership…");
+      ? gt`Couldn't check stack membership`
+      : gt`Checking stack membership…`;
   const activityPending = activityQuery.isPending && activity === null;
   const activityError = activity === null ? activityQuery.error : null;
   // Reads only the refresh functions: the query views are new whenever a read starts or settles,
@@ -1388,7 +1401,7 @@ export function PullRequestDetailPanel({
   const armedMergeMethod = detail?.autoMergeMethod;
   const armedAutoMergeLabel = armedMergeMethod
     ? resolve(AUTO_MERGE_LABELS[armedMergeMethod])
-    : gt("Auto-merge");
+    : gt`Auto-merge`;
   const workflowApprovalsRequired =
     detail?.state === "open" ? (detail.workflowApprovalsRequired ?? 0) : 0;
   const freshness = detail === null ? null : resolveBaseFreshness(detail);
@@ -1833,17 +1846,25 @@ export function PullRequestDetailPanel({
                       value={checkoutCommand}
                       target={{
                         target: `${terminology.singular} checkout command`,
-                        unavailableMessage: msg(
-                          "Clipboard API is unavailable while copying {term, select, mr {merge request} cr {change request} other {pull request}} checkout command.",
+                        unavailableMessage: msg`Clipboard API is unavailable while copying ${select(
                           { term: changeRequestTermKind(terminology) },
-                        ),
-                        failureMessage: msg(
-                          "Failed to copy {term, select, mr {merge request} cr {change request} other {pull request}} checkout command to the clipboard.",
+                          {
+                            mr: "merge request",
+                            cr: "change request",
+                            other: "pull request",
+                          },
+                        )} checkout command.`,
+                        failureMessage: msg`Failed to copy ${select(
                           { term: changeRequestTermKind(terminology) },
-                        ),
+                          {
+                            mr: "merge request",
+                            cr: "change request",
+                            other: "pull request",
+                          },
+                        )} checkout command to the clipboard.`,
                       }}
-                      copyLabel={gt("Copy checkout command")}
-                      copiedLabel={gt("Checkout command copied")}
+                      copyLabel={gt`Copy checkout command`}
+                      copiedLabel={gt`Checkout command copied`}
                       className="ml-auto font-mono"
                       tooltipSide="bottom"
                       onError={(error) => reportCheckoutCommandError(error, t)}
@@ -1870,17 +1891,24 @@ export function PullRequestDetailPanel({
                       ),
                       failureMessage: msg("Failed to copy branch name to the clipboard."),
                     }}
-                    copyLabel={gt(
-                      "Copy {term, select, mr {merge request} cr {change request} other {pull request}} branch",
+                    copyLabel={gt`Copy ${select(
                       { term: changeRequestTermKind(terminology) },
-                    )}
-                    copiedLabel={gt("Branch name copied")}
+                      {
+                        mr: "merge request",
+                        cr: "change request",
+                        other: "pull request",
+                      },
+                    )} branch`}
+                    copiedLabel={gt`Branch name copied`}
                   />
                 }
-                files={gt("{count, plural, one {{formatted} file} other {{formatted} files}}", {
-                  count: detail.changedFiles,
-                  formatted: detail.changedFiles.toLocaleString(),
-                })}
+                files={gt`${plural(
+                  { count: detail.changedFiles },
+                  {
+                    one: part`${{ formatted: detail.changedFiles.toLocaleString() }} file`,
+                    other: part`${{ formatted: detail.changedFiles.toLocaleString() }} files`,
+                  },
+                )}`}
                 diffStat={
                   <PullRequestChangeBreakdownStat
                     environmentId={environmentId}
@@ -1901,9 +1929,7 @@ export function PullRequestDetailPanel({
             <Alert variant="warning">
               <TriangleAlertIcon />
               <AlertDescription>
-                {gt("New commits were pushed. A merge or review still applies to {sha}.", {
-                  sha: shownHeadSha.slice(0, 7),
-                })}
+                {gt`New commits were pushed. A merge or review still applies to ${{ sha: shownHeadSha.slice(0, 7) }}.`}
               </AlertDescription>
               <AlertAction>
                 <Button
@@ -1917,7 +1943,7 @@ export function PullRequestDetailPanel({
                     );
                   }}
                 >
-                  {gt("Load new commits")}
+                  {gt`Load new commits`}
                 </Button>
               </AlertAction>
             </Alert>
@@ -2014,10 +2040,13 @@ export function PullRequestDetailPanel({
                       <PullRequestReviewOutcomeIcon outcome="approved" className="size-3" />
                       <span aria-hidden>{approvalCount.toLocaleString()}</span>
                       <span className="sr-only">
-                        {gt(
-                          "{count, plural, one {{formatted} approval} other {{formatted} approvals}}",
-                          { count: approvalCount, formatted: approvalCount.toLocaleString() },
-                        )}
+                        {gt`${plural(
+                          { count: approvalCount },
+                          {
+                            one: part`${{ formatted: approvalCount.toLocaleString() }} approval`,
+                            other: part`${{ formatted: approvalCount.toLocaleString() }} approvals`,
+                          },
+                        )}`}
                       </span>
                     </span>
                   ) : null}
@@ -2075,17 +2104,22 @@ export function PullRequestDetailPanel({
           <PullRequestsUnavailableState
             {...(isPullRequestNotFound(detailQuery.failure)
               ? {
-                  title: gt(
-                    "{term, select, mr {Merge request} cr {Change request} other {Pull request}} #{number} not found",
-                    {
-                      term: changeRequestTermKind(terminology),
-                      number: reference.number,
-                    },
-                  ),
-                  error: gt(
-                    "It may be an issue rather than a {term, select, mr {merge request} cr {change request} other {pull request}}, or this account can't see it.",
+                  title: gt`${select(
                     { term: changeRequestTermKind(terminology) },
-                  ),
+                    {
+                      mr: "Merge request",
+                      cr: "Change request",
+                      other: "Pull request",
+                    },
+                  )} #${{ number: reference.number }} not found`,
+                  error: gt`It may be an issue rather than a ${select(
+                    { term: changeRequestTermKind(terminology) },
+                    {
+                      mr: "merge request",
+                      cr: "change request",
+                      other: "pull request",
+                    },
+                  )}, or this account can't see it.`,
                 }
               : { error: detailQuery.error })}
             refreshing={detailQuery.isPending}

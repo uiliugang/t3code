@@ -14,8 +14,8 @@ export function DeviceHostAvailability({
       {platforms.map((platform) => {
         const name = platform.platform === "ios" ? "iOS" : "Android";
         const availability = platform.available
-          ? gt("{platform} available", { platform: name })
-          : gt("{platform} unavailable", { platform: name });
+          ? gt`${{ platform: name }} available`
+          : gt`${{ platform: name }} unavailable`;
         return (
           <SharedTooltipTrigger
             key={platform.platform}

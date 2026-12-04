@@ -130,7 +130,7 @@ function ThreadServersList(props: ThreadServersPanelProps) {
         ? await forwardPort(props.environmentId, server.port).then(
             (forward) => forwardedUrl(forward, server.url),
             (error: unknown) => {
-              reportFailure(gt("Could not forward port {port}", { port: server.port }), error);
+              reportFailure(gt`Could not forward port ${{ port: server.port }}`, error);
               return null;
             },
           )
@@ -144,12 +144,9 @@ function ThreadServersList(props: ThreadServersPanelProps) {
         isLoopbackHost(new URL(url).hostname)
       ) {
         reportFailure(
-          gt("Unable to open in browser"),
+          gt`Unable to open in browser`,
           new Error(
-            gt(
-              "localhost:{port} runs on another machine, and port forwarding isn't available for it right now.",
-              { port: server.port },
-            ),
+            gt`localhost:${{ port: server.port }} runs on another machine, and port forwarding isn't available for it right now.`,
           ),
         );
         return;
@@ -186,7 +183,7 @@ function ThreadServersList(props: ThreadServersPanelProps) {
         ? stopPortForward(props.environmentId, server.port)
         : forwardPort(props.environmentId, server.port)
     ).catch((error: unknown) =>
-      reportFailure(gt("Could not forward port {port}", { port: server.port }), error),
+      reportFailure(gt`Could not forward port ${{ port: server.port }}`, error),
     );
     setForwardingPort(null);
   };
@@ -236,10 +233,9 @@ function ThreadServersList(props: ThreadServersPanelProps) {
                       {[
                         // First, so the narrow panel truncates the less useful parts.
                         forward
-                          ? gt("Forwarded to :{port}", {
-                              $context: "a remote dev server reachable on this machine's port",
-                              port: forward.localPort,
-                            })
+                          ? gt({
+                              context: "a remote dev server reachable on this machine's port",
+                            })`Forwarded to :${{ port: forward.localPort }}`
                           : null,
                         t(server.terminal === null ? "Agent" : "Terminal"),
                         server.processName,
@@ -274,10 +270,8 @@ function ThreadServersList(props: ThreadServersPanelProps) {
                           aria-pressed={forward !== undefined}
                           aria-label={
                             forward
-                              ? gt("Stop forwarding localhost:{port}", { port: server.port })
-                              : gt("Forward localhost:{port} to this machine", {
-                                  port: server.port,
-                                })
+                              ? gt`Stop forwarding localhost:${{ port: server.port }}`
+                              : gt`Forward localhost:${{ port: server.port }} to this machine`
                           }
                           disabled={forwardingPort !== null}
                           onClick={() => void toggleForward(server, forward !== undefined)}

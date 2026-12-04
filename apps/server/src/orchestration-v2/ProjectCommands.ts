@@ -25,6 +25,7 @@ export interface ProjectCreateCommand {
   readonly title: string;
   readonly workspaceRoot: string;
   readonly workspaceConfig?: ProjectWorkspaceConfigInput;
+  readonly defaultModelSelection?: ModelSelection | null;
   readonly scripts?: ReadonlyArray<ProjectScript>;
   readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
 }
@@ -185,7 +186,7 @@ export function planProjectCommand(input: {
           ...(command.workspaceConfig === undefined
             ? {}
             : { workspaceConfig: { ...command.workspaceConfig, version: 1 } }),
-          defaultModelSelection: null,
+          defaultModelSelection: command.defaultModelSelection ?? null,
           faviconPath: null,
           projectIcon: null,
           scripts: command.scripts ?? [],

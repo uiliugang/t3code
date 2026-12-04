@@ -1,3 +1,4 @@
+import { resolveSavedUiLocale } from "../i18n/locales";
 import {
   createVcsActionManager,
   createVcsEnvironmentAtoms,
@@ -10,5 +11,7 @@ import { mobilePreferencesAtom } from "./preferences";
 export const vcsEnvironment = createVcsEnvironmentAtoms(connectionAtomRuntime);
 export const vcsActionManager = createVcsActionManager(connectionAtomRuntime, (registry) => {
   const preferences = registry.get(mobilePreferencesAtom);
-  return AsyncResult.isSuccess(preferences) ? (preferences.value.uiLanguage ?? "en") : "en";
+  return resolveSavedUiLocale(
+    AsyncResult.isSuccess(preferences) ? preferences.value.uiLanguage : undefined,
+  );
 });

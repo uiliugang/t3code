@@ -28,6 +28,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
@@ -131,7 +132,7 @@ const make = Effect.gen(function* () {
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
   const git = yield* HandoffGit.HandoffGit;
-  const httpClient = yield* PeerLinks.peerHttpClient;
+  const httpClient = yield* PeerLinks.peerHttpClient.pipe(Effect.map(HttpClient.withScope));
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
@@ -426,18 +427,48 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-    if (response.status !== 204) {
-      // The route answers a refusal with its reason as text.
-      const detail = (yield* response.text.pipe(Effect.orElseSucceed(() => ""))).trim();
+    if (response.status === 204) return prepared.attachmentId;
+
+    const status = `HTTP ${response.status}`;
+    if ([502, 503, 504, 524].includes(response.status)) {
       return yield* new ThreadHandoffError({
         reason: "failed",
-        message: `The linked environment refused the upload (HTTP ${response.status})${
-          detail === "" ? "." : `: ${detail.slice(0, 300)}`
-        }`,
+        message: `The upload gateway returned a temporary error (${status}). Try again in a moment.`,
       });
     }
-    return prepared.attachmentId;
-  });
+
+    let detail = "";
+    if (/^text\/plain(?:\s*;|$)/i.test(response.headers["content-type"] ?? "")) {
+      const prefix = new Uint8Array(1024);
+      let length = 0;
+      detail = yield* response.stream.pipe(
+        Stream.runForEachWhile((chunk) =>
+          Effect.sync(() => {
+            const part = chunk.subarray(0, prefix.length - length);
+            prefix.set(part, length);
+            length += part.length;
+            return length < prefix.length;
+          }),
+        ),
+        Effect.timeout("2 seconds"),
+        Effect.map(() => {
+          const text = new TextDecoder().decode(prefix.subarray(0, length));
+          // A word cut at the read limit can contain only the beginning of a credential.
+          const completeWords = length === prefix.length ? text.replace(/\S+$/, "") : text;
+          return completeWords
+            .replaceAll(prepared.relativeUrl, "[redacted upload path]")
+            .replaceAll(resolved.token, "[redacted token]")
+            .trim()
+            .slice(0, 300);
+        }),
+        Effect.orElseSucceed(() => ""),
+      );
+    }
+    return yield* new ThreadHandoffError({
+      reason: "failed",
+      message: `The linked environment refused the upload (${status})${detail ? `: ${detail}` : "."}`,
+    });
+  }, Effect.scoped);
 
   /** The move itself, from `departing`: package, send, import, then mark departed. */
   const recovering = new Map<ThreadId, string>();

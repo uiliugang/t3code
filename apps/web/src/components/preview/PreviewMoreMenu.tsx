@@ -1,5 +1,5 @@
 import type { DesktopPreviewColorScheme } from "@t3tools/contracts";
-import { msg, useMessages } from "gt-react";
+import { msg, useMessages, type Msg } from "gt-react";
 import { Minus, MoreVertical, Plus as PlusIcon, RotateCcw } from "lucide-react";
 
 import { useUiTranslation } from "../../hooks/useUiTranslation";
@@ -24,11 +24,11 @@ import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
 const COLOR_SCHEME_OPTIONS: ReadonlyArray<{
   value: DesktopPreviewColorScheme;
-  label: string;
+  label: string | Msg;
 }> = [
-  { value: "system", label: msg("System", { $context: "color scheme" }) },
-  { value: "light", label: msg("Light", { $context: "color scheme" }) },
-  { value: "dark", label: msg("Dark", { $context: "color scheme" }) },
+  { value: "system", label: msg({ context: "color scheme" })`System` },
+  { value: "light", label: msg({ context: "color scheme" })`Light` },
+  { value: "dark", label: msg({ context: "color scheme" })`Dark` },
 ];
 
 export interface PreviewMoreMenuActions {

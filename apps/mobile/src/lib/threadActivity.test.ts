@@ -15,11 +15,9 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import { summarizeToolGroup } from "@t3tools/client-runtime/work-log/presentation";
+import { chineseTestMessages } from "../i18n/catalog.test-support";
 import type { MessageResolver } from "../i18n/messages";
-import englishCatalog from "../i18n/translations/en.json";
-import chineseCatalog from "../i18n/translations/zh.json";
 import * as DateTime from "effect/DateTime";
-import { decodeOptions, gtFallback } from "gt-react-native";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -29,6 +27,7 @@ import {
   createThreadFeedCache,
   deriveThreadFeedPresentation,
   messageFoldRunId,
+  threadFeedEntryMatchesSource,
   type ThreadFeedCache,
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
@@ -37,20 +36,7 @@ import {
 const threadId = ThreadId.make("thread-1");
 const sourceThreadId = ThreadId.make("thread-source");
 const runId = RunId.make("run-1");
-const chineseBySource = new Map<string, string>(
-  Object.entries(englishCatalog).flatMap(([key, source]) => {
-    const translation = chineseCatalog[key as keyof typeof chineseCatalog];
-    return typeof source === "string" && typeof translation === "string"
-      ? [[source, translation]]
-      : [];
-  }),
-);
-const chinese = ((message: string) => {
-  const options = decodeOptions(message);
-  const source = typeof options?.$_source === "string" ? options.$_source : message;
-  const translation = chineseBySource.get(source);
-  return gtFallback(translation ?? source, { ...options, $locale: translation ? "zh" : "en" });
-}) as MessageResolver;
+const chinese = chineseTestMessages();
 
 it.each(["info", "warning", "error", undefined] as const)(
   "renders %s system notice severity",
@@ -150,6 +136,11 @@ it("keeps historical plan detail accessible from its paged turn item", () => {
     "message",
   ]);
   expect(presented[2]).toMatchObject({ activities: [{ projectedItem: { item } }] });
+  expect(presented.findIndex((entry) => threadFeedEntryMatchesSource(entry, item.id))).toBe(2);
+  expect(presented.some((entry) => threadFeedEntryMatchesSource(entry, "missing-plan"))).toBe(
+    false,
+  );
+  expect(messageFoldRunId(entries, item.id, presented)).toBe(runId);
 });
 
 it("shows a compact command as one mobile divider before, during, and after compaction", () => {
@@ -1134,6 +1125,90 @@ describe("buildThreadFeed", () => {
       "message-user",
       "run-fold:run-1",
       "message-assistant",
+    ]);
+  });
+
+  it("drops blank replies and treats subagent items as real work", () => {
+    const subagent: OrchestrationV2TurnItem = {
+      ...base("item-subagent", "2026-06-20T00:00:02.000Z", 2),
+      type: "subagent",
+      subagentId: NodeId.make("child-agent"),
+      origin: "app_owned",
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      childThreadId: sourceThreadId,
+      prompt: "Review the diff",
+      result: "Approved",
+    };
+    const reply = (id: string, updatedAt: string, text: string) => ({
+      ...assistantMessage(updatedAt),
+      id: TurnItemId.make(`item-${id}`),
+      messageId: MessageId.make(`message-${id}`),
+      text,
+    });
+    // Long enough to be kept when nothing but housekeeping follows it.
+    const plan = reply(
+      "plan",
+      "2026-06-20T00:00:01.500Z",
+      "Round 2 scope covers the fold guard in client-runtime, the web and mobile timeline mappers, and the ACP closing-segment narration filter. Both reviewers get the same brief before we open the pull request.",
+    );
+    const presentedIds = (...work: OrchestrationV2TurnItem[]) =>
+      deriveThreadFeedPresentation(
+        buildThreadFeed(
+          [
+            userMessage(),
+            plan,
+            ...work,
+            reply("final", "2026-06-20T00:00:03.000Z", "Both reviewers approved."),
+            reply("blank", "2026-06-20T00:00:04.000Z", "   "),
+          ].map((item, index) => projected(item, index)),
+        ),
+        null,
+        new Set(),
+      ).map((entry) => entry.id);
+
+    expect(presentedIds()).toEqual(["message-user", "message-plan", "message-final"]);
+    expect(presentedIds(subagent)).toEqual(["message-user", "run-fold:run-1", "message-final"]);
+  });
+
+  it("keeps a substantive reply visible before a trailing watch_pull_request wrap-up", () => {
+    const watchTool: OrchestrationV2TurnItem = {
+      ...base("item-watch", "2026-06-20T00:00:03.000Z", 3),
+      type: "dynamic_tool",
+      toolName: "mcp__t3-code__watch_pull_request",
+      input: { number: 25632 },
+      output: { watching: true },
+    };
+    const feed = buildThreadFeed([
+      projected(userMessage(), 0),
+      projected(command("2026-06-20T00:00:01.000Z"), 1),
+      projected(
+        {
+          ...assistantMessage("2026-06-20T00:00:02.000Z"),
+          id: TurnItemId.make("item-summary"),
+          messageId: MessageId.make("message-summary"),
+          text: "Closed #25391, #24213, and #16016 as fixed, plus #16252 since it no longer occurs, each with a reason comment; #25623 was already closed, and #25632 is now updated with main merged in at 0a511f7.",
+        },
+        2,
+      ),
+      projected(watchTool, 3),
+      projected(
+        {
+          ...assistantMessage("2026-06-20T00:00:04.000Z"),
+          id: TurnItemId.make("item-final"),
+          messageId: MessageId.make("message-final"),
+          text: "Watching #25632. I'll continue when checks arrive.",
+        },
+        4,
+      ),
+    ]);
+
+    const presented = deriveThreadFeedPresentation(feed, null, new Set());
+    expect(presented.map((entry) => entry.id)).toEqual([
+      "message-user",
+      "run-fold:run-1",
+      "message-summary",
+      "message-final",
     ]);
   });
 

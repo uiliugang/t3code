@@ -69,6 +69,10 @@ export interface ProjectCreateInput extends ProjectCreatePayload {
 }
 
 export interface ProjectUpdateInput extends ProjectUpdatePayload {
+  readonly expectedMissingWorkspaceRoot?: string;
+  readonly commitDirectoryRepair?: (
+    command: EventSink.ProjectCommandWrite,
+  ) => Effect.Effect<EventSink.ProjectCommandWriteResult, ProjectServiceError>;
   readonly commandId: CommandId;
   readonly projectId: ProjectId;
   /** Added to, and removed by path from, the list the project has when the update commits. */
@@ -497,6 +501,7 @@ export const make = Effect.gen(function* () {
     // Runs under the same lock only when this call commits, so retries skip it and writes keep
     // the commit order.
     onCommitted?: Effect.Effect<void, ProjectOperationError>,
+    commitDirectoryRepair?: ProjectUpdateInput["commitDirectoryRepair"],
   ) {
     const { projectId } = initial;
     const callerScopes = yield* ProjectMutationCallerScopes;
@@ -542,7 +547,9 @@ export const make = Effect.gen(function* () {
         now,
       });
       if (Result.isSuccess(planned)) {
-        const { receipt, committed } = yield* eventSink.commitProjectCommand({
+        const { receipt, committed } = yield* (
+          commitDirectoryRepair ?? eventSink.commitProjectCommand
+        )({
           commandId: command.commandId,
           projectId,
           commandType: command.type,
@@ -570,7 +577,9 @@ export const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.mapError((cause) =>
-          isProjectSetupScriptAuthorizationError(cause) ? cause : dispatchError(cause),
+          isProjectSetupScriptAuthorizationError(cause) || cause._tag === "ProjectInvalidError"
+            ? cause
+            : dispatchError(cause),
         ),
       );
     if (outcome === null) return;
@@ -742,11 +751,17 @@ export const make = Effect.gen(function* () {
           title: input.title,
           workspaceRoot,
           ...(workspaceConfig === undefined ? {} : { workspaceConfig }),
+          ...(input.defaultModelSelection === undefined
+            ? {}
+            : { defaultModelSelection: input.defaultModelSelection }),
           ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
           trackedFolders,
         },
         undefined,
-        saveProjectSettings(input.projectId, { scripts: input.scripts }),
+        saveProjectSettings(input.projectId, {
+          scripts: input.scripts,
+          defaultModelSelection: input.defaultModelSelection,
+        }),
       );
       yield* projectEnrichment.invalidate([workspaceRoot]);
       return yield* readCommitted(input.projectId);
@@ -809,6 +824,7 @@ export const make = Effect.gen(function* () {
           ),
         );
         if (
+          input.expectedMissingWorkspaceRoot === undefined &&
           [...shell.threads, ...shell.archivedThreads].some(
             (thread) =>
               thread.projectId === input.projectId &&
@@ -860,6 +876,29 @@ export const make = Effect.gen(function* () {
         command,
         Effect.fnUntraced(function* (current) {
           if (current === undefined || current.deletedAt !== null) return command;
+          if (input.expectedMissingWorkspaceRoot !== undefined) {
+            const root = yield* fileSystem.stat(current.workspaceRoot).pipe(
+              Effect.map((stat) => (stat.type === "Directory" ? "present" : "missing")),
+              Effect.catch((error) =>
+                Effect.succeed(error.reason._tag === "NotFound" ? "missing" : "unreadable"),
+              ),
+            );
+            if (root === "unreadable") {
+              return yield* new ProjectInvalidError({
+                projectId: input.projectId,
+                detail: `Could not check the project directory: ${current.workspaceRoot}`,
+              });
+            }
+            if (
+              current.workspaceRoot !== input.expectedMissingWorkspaceRoot ||
+              root === "present"
+            ) {
+              return yield* new ProjectInvalidError({
+                projectId: input.projectId,
+                detail: "The project directory is available. Reopen the thread and try again.",
+              });
+            }
+          }
           const root = command.workspaceRoot ?? current.workspaceRoot;
           // Moving the project's folder re-checks the folders it keeps tracking.
           const untracked = new Set(
@@ -893,6 +932,7 @@ export const make = Effect.gen(function* () {
           return { ...command, trackedFolders };
         }),
         saveProjectSettings(input.projectId, input),
+        input.commitDirectoryRepair,
       );
       if (workspaceRoot !== previousRoot || input.faviconPath !== undefined) {
         yield* projectEnrichment.invalidate([previousRoot, workspaceRoot]);

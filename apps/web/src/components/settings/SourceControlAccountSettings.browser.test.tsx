@@ -1,11 +1,11 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS, EnvironmentId } from "@t3tools/contracts";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import * as Option from "effect/Option";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
-import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { SourceControlAccountSettings } from "./SourceControlAccountSettings";
 import { DiscoveryItemRow } from "./SourceControlSettings";
@@ -48,10 +48,10 @@ it("announces the account only while its name is revealed", async () => {
 });
 
 it("names the Git availability switch in the UI language", async () => {
-  const previous = getClientSettings();
-  using settings = new DisposableStack();
-  settings.defer(() => __setClientSettingsForTests(previous));
-  __setClientSettingsForTests({ ...previous, uiLanguage: "zh-CN" });
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "zh-CN" });
+  using _settings = {
+    [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+  };
   await using screen = await render(
     <DiscoveryItemRow
       item={{
@@ -64,6 +64,7 @@ it("names the Git availability switch in the UI language", async () => {
         detail: Option.none(),
       }}
     />,
+    { locale: "zh" },
   );
   await expect.element(screen.getByRole("switch")).toHaveAccessibleName("Git 可用性");
 });

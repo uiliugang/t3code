@@ -64,7 +64,7 @@ function useProviderInstanceMutation(environment: SettingsTarget) {
       setError(
         failure instanceof Error
           ? (errorDisplayMessage(failure, m) ?? failure.message)
-          : gt("Could not save the {provider} account.", { provider: "Claude" }),
+          : gt`Could not save the ${{ provider: "Claude" }} account.`,
       );
     }
     return false;
@@ -328,11 +328,11 @@ function ClaudeAccountForm({
           { environment: environment.label },
         )}
       </Text>
-      {field("name", gt("Account name"), gt("Name, e.g. Work"))}
+      {field("name", gt`Account name`, gt`Name, e.g. Work`)}
       {field(
         "configDir",
-        gt("{provider} config folder", { provider: "Claude" }),
-        gt("Config folder, e.g. {path}", { path: "~/.claude-work" }),
+        gt`${{ provider: "Claude" }} config folder`,
+        gt`Config folder, e.g. ${{ path: "~/.claude-work" }}`,
       )}
       {error ? (
         <Text accessibilityRole="alert" className="text-danger-foreground">

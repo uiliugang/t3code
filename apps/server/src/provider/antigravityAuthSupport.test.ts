@@ -684,6 +684,34 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }),
   );
 
+  it.effect.skipIf(!symlinksSupported)(
+    "links the user's global MCP config over the CLI's empty placeholder only",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(temporaryDirectory, "home");
+        const profileDirectory = path.join(temporaryDirectory, "profile");
+        const userMcpConfig = path.join(userHome, ".gemini", "config", "mcp_config.json");
+        const profileMcpConfig = path.join(profileDirectory, "config", "mcp_config.json");
+        yield* fs.makeDirectory(path.dirname(userMcpConfig), { recursive: true });
+        yield* fs.makeDirectory(path.dirname(profileMcpConfig), { recursive: true });
+        yield* fs.writeFileString(userMcpConfig, '{"mcpServers":{"hub":{"serverUrl":"x"}}}');
+        yield* fs.writeFileString(profileMcpConfig, "");
+
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(yield* fs.readLink(profileMcpConfig)).toBe(userMcpConfig);
+
+        yield* fs.remove(profileMcpConfig);
+        yield* fs.writeFileString(profileMcpConfig, '{"mcpServers":{"own":{"command":"x"}}}');
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(yield* fs.readFileString(profileMcpConfig)).toBe(
+          '{"mcpServers":{"own":{"command":"x"}}}',
+        );
+      }),
+  );
+
   it.effect("rewrites the GCP block on every launch and never stores the API key", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -719,12 +747,14 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
     const spawner = ChildProcessSpawner.make(() =>
       Effect.sync(() => {
         spawns.count += 1;
+        const exitCode = Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(exitDelay),
+          Effect.as(ChildProcessSpawner.ExitCode(0)),
+        );
         return ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(1),
-          exitCode: Deferred.succeed(started, undefined).pipe(
-            Effect.andThen(exitDelay),
-            Effect.as(ChildProcessSpawner.ExitCode(0)),
-          ),
+          exitCode,
+          exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),

@@ -54,6 +54,9 @@ export function usePullRequestFilesViewed(params: PullRequestParams, pr: PullReq
   const reads = useAtomValue(readsAtom);
   const write = useAtomCommand(composerPullRequests.setFilesViewed, { reportFailure: false });
   const [state, setState] = useState<ViewedState>({ key: scopeKey, presses: {}, error: null });
+  // A failed write clears its optimistic value, but its file stays in the current list.
+  const [marked, setMarked] = useState({ key: scopeKey, paths: new Set<string>() });
+  const markedPaths = marked.key === scopeKey ? marked.paths : null;
   const presses = accountReady && state.key === scopeKey ? state.presses : {};
   const error = accountReady && state.key === scopeKey ? state.error : null;
   const overlay = viewedOverlay(presses, reads);
@@ -68,6 +71,10 @@ export function usePullRequestFilesViewed(params: PullRequestParams, pr: PullReq
     if (!supported || !allowed || !query.data) return;
     const viewed = !isViewed(path);
     const version = (presses[path]?.version ?? 0) + 1;
+    setMarked((current) => ({
+      key: scopeKey,
+      paths: new Set(current.key === scopeKey ? current.paths : []).add(path),
+    }));
     update((current) => ({
       ...current,
       error: null,
@@ -108,6 +115,7 @@ export function usePullRequestFilesViewed(params: PullRequestParams, pr: PullReq
     supported,
     canToggle: supported && allowed && Boolean(query.data),
     isViewed,
+    toggledHere: (path: string) => markedPaths?.has(path) === true,
     toggle,
     error: error ?? query.error,
     truncated: query.data?.truncated,

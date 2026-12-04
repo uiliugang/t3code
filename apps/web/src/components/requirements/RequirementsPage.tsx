@@ -994,10 +994,10 @@ export function RequirementBoard({
                         {(
                           [
                             { value: "all", label: t("All sources") },
-                            { value: "meituan", label: gt("MEP ONES") },
-                            { value: "github", label: gt("GitHub Issues") },
+                            { value: "meituan", label: gt`MEP ONES` },
+                            { value: "github", label: gt`GitHub Issues` },
                             { value: "gitlab", label: "GitLab" },
-                            { value: "linear", label: gt("Linear") },
+                            { value: "linear", label: gt`Linear` },
                             { value: "local", label: t("Local work items") },
                           ] as const
                         )

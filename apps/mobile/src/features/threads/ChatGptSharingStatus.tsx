@@ -21,15 +21,11 @@ export function ChatGptSharingStatus({ provider }: { provider: ServerProvider | 
         className="min-h-11 flex-row items-center gap-2"
         onPress={() => {
           Dialog.alert(
-            gt("ChatGPT sharing is on"),
+            gt`ChatGPT sharing is on`,
             [
               provider?.auth.email,
-              gt(
-                "Eligible usage uses your ChatGPT plan. Credit settings and limits are managed in ChatGPT.",
-              ),
-              gt(
-                "Fast and Ultrafast are unavailable with this ChatGPT connection. Use an existing Codex CLI login for speed options your account supports.",
-              ),
+              gt`Eligible usage uses your ChatGPT plan. Credit settings and limits are managed in ChatGPT.`,
+              gt`Fast and Ultrafast are unavailable with this ChatGPT connection. Use an existing Codex CLI login for speed options your account supports.`,
             ]
               .filter(Boolean)
               .join("\n\n"),

@@ -1,6 +1,16 @@
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
-import { resolveSnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
+import { resolveSnoozePreset, snoozePresetId } from "@t3tools/client-runtime/state/thread-settled";
 import * as Equal from "effect/Equal";
+
+// Row order is only display order, so it does not make a list differ from the defaults.
+export function sameSnoozePresets(
+  left: ReadonlyArray<SnoozePresetSetting>,
+  right: ReadonlyArray<SnoozePresetSetting>,
+) {
+  const ids = (presets: ReadonlyArray<SnoozePresetSetting>) =>
+    presets.map(snoozePresetId).toSorted();
+  return Equal.equals(ids(left), ids(right));
+}
 
 /**
  * Reads a server value against the editor's writes still in flight. Matching one acknowledges

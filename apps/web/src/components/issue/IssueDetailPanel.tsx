@@ -45,6 +45,7 @@ import {
 import DocumentPages from "../files/DocumentPages";
 import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { msg, T, useGT, useMessages } from "gt-react";
+import { flushSync } from "react-dom";
 
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { m } from "~/i18n/messages";
@@ -199,15 +200,15 @@ function IssueLabelPicker({
       onOpenChange={onOpenChange}
       query={query}
       onQueryChange={setQuery}
-      searchLabel={gt("Search labels")}
+      searchLabel={gt`Search labels`}
       isPending={candidatesQuery.isPending && candidatesQuery.data === null}
       error={candidatesQuery.data === null ? candidatesQuery.error : null}
       candidates={candidates}
-      emptyLabel={gt("This tracker has no labels.")}
-      noMatchLabel={gt("No label matches that.")}
-      errorLabel={gt("The labels could not be read.")}
+      emptyLabel={gt`This tracker has no labels.`}
+      noMatchLabel={gt`No label matches that.`}
+      errorLabel={gt`The labels could not be read.`}
       truncated={candidatesQuery.data?.truncated === true}
-      truncatedLabel={gt("More labels exist than are listed here.")}
+      truncatedLabel={gt`More labels exist than are listed here.`}
       candidateKey={(candidate) => candidate.name}
       onSelect={(candidate) =>
         setPicks({
@@ -313,15 +314,15 @@ function IssueAssigneePicker({
       onOpenChange={onOpenChange}
       query={query}
       onQueryChange={setQuery}
-      searchLabel={gt("Search people")}
+      searchLabel={gt`Search people`}
       isPending={candidatesQuery.isPending && candidatesQuery.data === null}
       error={candidatesQuery.data === null ? candidatesQuery.error : null}
       candidates={candidates}
-      emptyLabel={gt("Nobody can be assigned here.")}
-      noMatchLabel={gt("Nobody matches that.")}
-      errorLabel={gt("The people could not be read.")}
+      emptyLabel={gt`Nobody can be assigned here.`}
+      noMatchLabel={gt`Nobody matches that.`}
+      errorLabel={gt`The people could not be read.`}
       truncated={candidatesQuery.data?.truncated === true}
-      truncatedLabel={gt("More people exist than are listed here.")}
+      truncatedLabel={gt`More people exist than are listed here.`}
       candidateKey={(candidate) => candidate.id}
       onSelect={(candidate) =>
         setPicks({
@@ -445,10 +446,10 @@ export function IssueLinkUnavailable({ url }: { url?: string | undefined }) {
   const protocol = url ? parseUrl(url)?.protocol : undefined;
   return (
     <PullRequestsUnavailableState
-      title={gt("Issues unavailable")}
-      error={gt("Update this environment's T3 Code server to browse issues.")}
+      title={gt`Issues unavailable`}
+      error={gt`Update this environment's T3 Code server to browse issues.`}
       {...(url && (protocol === "https:" || protocol === "http:")
-        ? { host: { url, openLabel: gt("Open in browser"), threadRef: null } }
+        ? { host: { url, openLabel: gt`Open in browser`, threadRef: null } }
         : {})}
     />
   );
@@ -519,6 +520,8 @@ function IssueDetailContent({
         ]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const restoringScroll = useRef(false);
+  const editTitleButtonRef = useRef<HTMLButtonElement>(null);
+  const editDescriptionButtonRef = useRef<HTMLButtonElement>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores the issue scroller before paint, including when detail loads after a remount
   useLayoutEffect(() => {
     const scroller = scrollRef.current;
@@ -612,6 +615,15 @@ function IssueDetailContent({
     if (failure) {
       toastManager.add({ type: "error", title: m(msg("Older comments could not be read")) });
     }
+  };
+
+  const cancelEditing = (target: "title" | "body") => {
+    flushSync(() => setEditing(null));
+    if (target === "title") {
+      editTitleButtonRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    editDescriptionButtonRef.current?.focus({ preventScroll: true });
   };
 
   const save = async (patch: { title?: string; body?: string }) => {
@@ -773,7 +785,7 @@ function IssueDetailContent({
           {detailQuery.error !== null && !detailQuery.isPending ? (
             <div className="mt-2">
               <Alert variant="error">
-                <AlertTitle>{gt("Could not refresh this issue")}</AlertTitle>
+                <AlertTitle>{gt`Could not refresh this issue`}</AlertTitle>
                 <AlertDescription>{detailQuery.error}</AlertDescription>
               </Alert>
             </div>
@@ -799,7 +811,7 @@ function IssueDetailContent({
                   if (event.key !== "Escape") return;
                   event.preventDefault();
                   event.stopPropagation();
-                  setEditing(null);
+                  cancelEditing("title");
                 }}
               />
               <Button type="submit" size="sm" disabled={saving}>
@@ -810,7 +822,7 @@ function IssueDetailContent({
                 size="sm"
                 variant="outline"
                 disabled={saving}
-                onClick={() => setEditing(null)}
+                onClick={() => cancelEditing("title")}
               >
                 {t("Cancel")}
               </Button>
@@ -822,6 +834,7 @@ function IssueDetailContent({
               </h2>
               {canEdit ? (
                 <PullRequestEditButton
+                  ref={editTitleButtonRef}
                   aria-label={t("Edit title")}
                   onClick={() => {
                     setTitleDraft(detail.title);
@@ -918,11 +931,13 @@ function IssueDetailContent({
 
         <PullRequestSection
           key={`description:${detail.url}`}
+          openKey={`${scrollKey}:description`}
           title={t("Description")}
           keepMounted
           actions={
             canEdit && editing !== "body" ? (
               <PullRequestEditButton
+                ref={editDescriptionButtonRef}
                 aria-label={t("Edit description")}
                 onClick={() => setEditing("body")}
               />
@@ -941,7 +956,7 @@ function IssueDetailContent({
                 saving={saving}
                 allowEmpty
                 onSave={(next) => void save({ body: next })}
-                onCancel={() => setEditing(null)}
+                onCancel={() => cancelEditing("body")}
               />
             ) : detail.bodyFormat === "html" ? (
               <DocumentPages html={detail.body} name={detail.title} output flush />
@@ -966,7 +981,11 @@ function IssueDetailContent({
 
         {renderSupplement?.(detail)}
         {detail.linkedPullRequests.length > 0 ? (
-          <PullRequestSection key={`linked:${detail.url}`} title={t("Linked pull requests")}>
+          <PullRequestSection
+            key={`linked:${detail.url}`}
+            openKey={`${scrollKey}:linked`}
+            title={t("Linked pull requests")}
+          >
             <div className="flex flex-col gap-1">
               {detail.linkedPullRequests.map((link) => {
                 const target = resolveLinkedPullRequest(link);
@@ -991,6 +1010,7 @@ function IssueDetailContent({
         nextCursor !== null ? (
           <PullRequestSection
             key={`activity:${detail.url}`}
+            openKey={`${scrollKey}:activity`}
             title={
               detail.commentCount > 0
                 ? t("Activity ({count})", { count: detail.commentCount })
@@ -1006,7 +1026,7 @@ function IssueDetailContent({
                   disabled={!canLoadOlder}
                   onClick={() => void loadOlder()}
                 >
-                  {loadingOlder ? gt("Loading…") : t("Load older comments")}
+                  {loadingOlder ? gt`Loading…` : t("Load older comments")}
                 </Button>
               ) : null}
               {timeline.length === 0 ? (
@@ -1048,6 +1068,7 @@ function IssueDetailContent({
                       </PullRequestMetaLine>
                     </h3>
                     <PullRequestCommentBody
+                      expandedKey={`${scrollKey}:${item.comment.id}`}
                       text={item.comment.body}
                       cwd={cwd}
                       environmentId={environmentId}
@@ -1091,6 +1112,7 @@ function IssueDetailContent({
           reference={reference}
           issueUrl={detail.url}
           blocked={canComment ? null : (blocked ?? t("You cannot comment here."))}
+          audiences={detail.commentAudiences === true}
         />
       ) : null}
     </div>

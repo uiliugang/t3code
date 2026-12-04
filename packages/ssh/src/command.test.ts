@@ -26,12 +26,14 @@ const makeFailedProcess = (input: {
 }) => {
   const stdoutStream = Stream.make(encoder.encode(input.stdout));
   const stderrStream = input.stderr ? Stream.make(encoder.encode(input.stderr)) : Stream.empty;
+  const exitCode = ChildProcessSpawner.ExitCode(input.exitCode ?? 1);
   return ChildProcessSpawner.makeHandle({
     pid: ChildProcessSpawner.ProcessId(123),
     stdout: stdoutStream,
     stderr: stderrStream,
     all: Stream.empty,
-    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(input.exitCode ?? 1)),
+    exitCode: Effect.succeed(exitCode),
+    exitStatus: Effect.succeed({ _tag: "Exited", code: exitCode }),
     isRunning: Effect.succeed(false),
     kill: () => Effect.void,
     stdin: Sink.drain,
@@ -306,6 +308,7 @@ describe("ssh command", () => {
           ),
           all: Stream.empty,
           exitCode: Effect.never,
+          exitStatus: Effect.never,
           isRunning: Effect.succeed(true),
           kill: () => Effect.void,
           stdin: Sink.drain,

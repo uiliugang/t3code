@@ -38,14 +38,14 @@ export function AndroidHomeListFilters(
   const environment = props.environments.find(
     (item) => item.environmentId === props.selectedEnvironmentId,
   );
-  const allEnvironments = gt("All environments");
+  const allEnvironments = gt`All environments`;
   const environmentLabel = environment?.label ?? allEnvironments;
   const projectCount = props.selectedProjectKeys.length;
   const projectLabel =
     projectCount > 1
-      ? gt("{count} projects selected", { count: projectCount })
+      ? gt`${{ count: projectCount }} projects selected`
       : (props.projects.find((project) => project.key === props.selectedProjectKeys[0])?.label ??
-        gt("All projects"));
+        gt`All projects`);
   // Each button needs typical label space in addition to its padding, gap and chevron.
   const minimumInlineWidth = 2 * (88 * fontScale * scale + 44) + 8;
   const stacked = (filterWidth ?? windowWidth - buttonSize - 32) < minimumInlineWidth;
@@ -65,9 +65,7 @@ export function AndroidHomeListFilters(
         >
           <FilterButton
             label={environmentLabel}
-            accessibilityLabel={gt("Filter threads by environment: {environment}", {
-              environment: environmentLabel,
-            })}
+            accessibilityLabel={gt`Filter threads by environment: ${{ environment: environmentLabel }}`}
             active={environment !== undefined}
             expanded={picker === "environments"}
             stacked={stacked}
@@ -75,9 +73,7 @@ export function AndroidHomeListFilters(
           />
           <FilterButton
             label={projectLabel}
-            accessibilityLabel={gt("Filter threads by project: {projects}", {
-              projects: projectLabel,
-            })}
+            accessibilityLabel={gt`Filter threads by project: ${{ projects: projectLabel }}`}
             active={projectCount > 0}
             expanded={picker === "projects"}
             stacked={stacked}
@@ -86,15 +82,15 @@ export function AndroidHomeListFilters(
         </View>
         <View className="shrink-0 justify-center">
           <AndroidHeaderMenuButton
-            menu={{ title: gt("More actions"), icon: "ellipsis", items: props.moreActions }}
+            menu={{ title: gt`More actions`, icon: "ellipsis", items: props.moreActions }}
           />
         </View>
       </View>
       {picker === "environments" ? (
         <FilterPickerSheet
-          title={gt("Filter environments")}
-          searchLabel={gt("Search environments")}
-          emptyLabel={gt("No matching environments")}
+          title={gt`Filter environments`}
+          searchLabel={gt`Search environments`}
+          emptyLabel={gt`No matching environments`}
           options={[
             { key: null, label: allEnvironments },
             ...props.environments.map((item) => ({
@@ -184,9 +180,9 @@ function ProjectPicker(
 
   return (
     <FilterPickerSheet
-      title={gt("Filter projects")}
-      searchLabel={gt("Search projects")}
-      emptyLabel={props.projects.length === 0 ? gt("No projects yet") : gt("No matching projects")}
+      title={gt`Filter projects`}
+      searchLabel={gt`Search projects`}
+      emptyLabel={props.projects.length === 0 ? gt`No projects yet` : gt`No matching projects`}
       options={props.projects}
       selectedKeys={selected}
       onSelect={(key) => {
@@ -200,7 +196,7 @@ function ProjectPicker(
         <View className="flex-row items-stretch gap-2 px-4 py-3">
           <View className="min-w-0 flex-1">
             <Button
-              label={gt("Clear selection")}
+              label={gt`Clear selection`}
               tone="text"
               fullWidth
               stretch
@@ -208,7 +204,7 @@ function ProjectPicker(
             />
           </View>
           <View className="min-w-0 flex-1">
-            <Button label={gt("Done")} tone="primary" fullWidth stretch onPress={apply} />
+            <Button label={gt`Done`} tone="primary" fullWidth stretch onPress={apply} />
           </View>
         </View>
       }
@@ -263,7 +259,7 @@ function FilterPickerSheet<Key extends string | null>(props: {
               inputRef={inputRef}
               autoFocus={false}
               accessibilityLabel={props.searchLabel}
-              clearAccessibilityLabel={gt("Clear search")}
+              clearAccessibilityLabel={gt`Clear search`}
               placeholder={props.searchLabel}
               value={query}
               onChangeText={setQuery}

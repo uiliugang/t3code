@@ -153,7 +153,7 @@ function SecretCheckButton(props: {
     const response = await checkSecretSource({ environmentId, input: { source: secret } });
     const next: SecretCheck =
       response._tag !== "Success"
-        ? { status: "failed", detail: gt("Could not reach the server") }
+        ? { status: "failed", detail: gt`Could not reach the server` }
         : response.value._tag === "Resolved"
           ? { status: "resolved" }
           : { status: "failed", detail: response.value.detail };
@@ -162,13 +162,13 @@ function SecretCheckButton(props: {
 
   if (!supported) return null;
   const description = !canCheck
-    ? gt("You cannot check secrets on this environment")
+    ? gt`You cannot check secrets on this environment`
     : state === undefined
-      ? gt("Check that the secret resolves")
+      ? gt`Check that the secret resolves`
       : state.status === "checking"
-        ? gt("Checking the secret")
+        ? gt`Checking the secret`
         : state.status === "resolved"
-          ? gt("Secret resolved")
+          ? gt`Secret resolved`
           : state.detail;
   return (
     <SharedTooltipTrigger

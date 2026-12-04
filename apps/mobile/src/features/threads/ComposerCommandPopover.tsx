@@ -230,7 +230,7 @@ const CommandRow = memo(function CommandRow(props: {
       >
         {props.isSlashSkill && props.item.type === "skill" ? (
           <>
-            <Text className="text-foreground-muted">{gt("skill:")}</Text>
+            <Text className="text-foreground-muted">{gt`skill:`}</Text>
             {formatProviderSkillDisplayName(props.item.skill)}
           </>
         ) : (

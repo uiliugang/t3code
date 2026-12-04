@@ -43,16 +43,13 @@ export function PullRequestStackCard(props: {
   return (
     <PullRequestCardGroup>
       <PullRequestCardRow
-        title={gt("Stack", { $context: "stacked pull requests" })}
+        title={gt({ context: "stacked pull requests" })`Stack`}
         icon={PullRequestGlyph.stack}
-        value={gt("{position} of {total}", { position, total: stack.layers.length })}
+        value={gt`${{ position }} of ${{ total: stack.layers.length }}`}
         accessibilityLabel={
           props.state.isFresh
-            ? gt("Stack, {position} of {total}", { position, total: stack.layers.length })
-            : gt("Stack, {position} of {total}, showing saved stack", {
-                position,
-                total: stack.layers.length,
-              })
+            ? gt`Stack, ${{ position }} of ${{ total: stack.layers.length }}`
+            : gt`Stack, ${{ position }} of ${{ total: stack.layers.length }}, showing saved stack`
         }
         expanded={expanded}
         onPress={() => setExpanded(!expanded)}

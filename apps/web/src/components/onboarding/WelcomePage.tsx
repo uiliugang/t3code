@@ -39,7 +39,7 @@ import {
   SmartphoneIcon,
   TerminalIcon,
 } from "lucide-react";
-import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react";
+import { msg, T, useGT, useLocale, useMessages, Var, plural, part } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
@@ -141,7 +141,7 @@ export function WelcomePage({
   const gt = useGT();
   const label =
     environments.find((environment) => environment.environmentId === environmentId)?.label ??
-    gt("this computer");
+    gt`this computer`;
   const agentReady = useWelcomeAgents(environmentId).readyCount > 0;
   // The phone and `t3` on PATH belong to the primary computer, so only it offers them.
   const isPrimary = usePrimaryEnvironmentId() === environmentId;
@@ -175,8 +175,8 @@ export function WelcomePage({
       toastManager.add({
         id: "welcome-finishing",
         type: "info",
-        title: gt("Finishing setup"),
-        description: gt("One moment."),
+        title: gt`Finishing setup`,
+        description: gt`One moment.`,
       });
       return true;
     },
@@ -212,17 +212,20 @@ export function WelcomePage({
         if (importWarning) {
           toastManager.add({
             type: "warning",
-            title: gt("Some history was not imported"),
+            title: gt`Some history was not imported`,
             description: importWarning,
             timeout: 0,
           });
         } else if (importedThreadCount > 0) {
           toastManager.add({
             type: "success",
-            title: gt(
-              "{count, plural, one {Imported {count} thread} other {Imported {count} threads}}",
+            title: gt`${plural(
               { count: importedThreadCount },
-            ),
+              {
+                one: part`Imported ${{ count: importedThreadCount }} thread`,
+                other: part`Imported ${{ count: importedThreadCount }} threads`,
+              },
+            )}`,
           });
         }
         return true;
@@ -231,8 +234,8 @@ export function WelcomePage({
         holdPageRef.current = false;
         const errorToast = {
           type: "error",
-          title: gt("Could not finish setup"),
-          description: gt("Your settings could not be saved. Try again."),
+          title: gt`Could not finish setup`,
+          description: gt`Your settings could not be saved. Try again.`,
         } as const;
         if (completionErrorToastIdRef.current === null) {
           completionErrorToastIdRef.current = toastManager.add(errorToast);
@@ -274,7 +277,7 @@ export function WelcomePage({
 
   return (
     <SidebarInset
-      {...workspaceAreaProps("home", 1, gt("Welcome"))}
+      {...workspaceAreaProps("home", 1, gt`Welcome`)}
       role="main"
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
@@ -329,16 +332,19 @@ export function WelcomePage({
                 <Button disabled={!agentReady || isImporting} onClick={start}>
                   {isImporting
                     ? selected.length > 0
-                      ? gt("Importing…")
-                      : gt("Starting…")
+                      ? gt`Importing…`
+                      : gt`Starting…`
                     : newCount > 0
-                      ? gt(
-                          "{count, plural, one {Import {count} project and start} other {Import {count} projects and start}}",
+                      ? gt`${plural(
                           { count: newCount },
-                        )
+                          {
+                            one: part`Import ${{ count: newCount }} project and start`,
+                            other: part`Import ${{ count: newCount }} projects and start`,
+                          },
+                        )}`
                       : selected.length > 0
-                        ? gt("Import threads and start")
-                        : gt("Start", { $context: "verb, finishes setup" })}
+                        ? gt`Import threads and start`
+                        : gt({ context: "verb, finishes setup" })`Start`}
                 </Button>
               </div>
             </div>
@@ -526,7 +532,7 @@ function AgentsSection({
         const cause = squashAtomCommandFailure(result);
         toastManager.add({
           type: "error",
-          title: gt("Could not turn on {agent}", { agent: agentName(provider) }),
+          title: gt`Could not turn on ${{ agent: agentName(provider) }}`,
           ...(cause instanceof Error ? { description: cause.message } : {}),
         });
       }
@@ -560,7 +566,7 @@ function AgentsSection({
         <Button
           size="xs"
           variant="outline"
-          aria-label={gt("Turn on: {agent}", { agent: name })}
+          aria-label={gt`Turn on: ${{ agent: name }}`}
           disabled={!canManageProviders || serverConfig === null}
           onClick={() => void turnOn(provider)}
         >
@@ -570,14 +576,14 @@ function AgentsSection({
     }
     // Settings updates a broken CLI the way it was installed, including a custom binary path.
     if (isBrokenVersion(provider))
-      return settingsAction(gt("Update", { $context: "verb, updates an agent CLI" }));
+      return settingsAction(gt({ context: "verb, updates an agent CLI" })`Update`);
     if (serverConfig !== null && codexNeedsSetup(provider, serverConfig.settings)) {
       const open = codexSetupId === provider.instanceId;
       return (
         <Button
           size="xs"
           variant="outline"
-          aria-label={gt("Set up: {agent}", { agent: name })}
+          aria-label={gt`Set up: ${{ agent: name }}`}
           aria-expanded={open}
           onClick={() => setCodexSetupId(open ? null : provider.instanceId)}
         >
@@ -600,7 +606,7 @@ function AgentsSection({
       );
     }
     return settingsAction(
-      state === "signIn" ? gt("Sign in") : state === "attention" ? gt("Details") : gt("Set up"),
+      state === "signIn" ? gt`Sign in` : state === "attention" ? gt`Details` : gt`Set up`,
     );
   };
 
@@ -610,7 +616,7 @@ function AgentsSection({
       (provider) =>
         needsInstallOrSignIn(provider) || codexNeedsSetup(provider, serverConfig?.settings),
     )
-      ? gt("This connection cannot control terminals.")
+      ? gt`This connection cannot control terminals.`
       : null,
     !canManageProviders &&
     (acpAllowed ||
@@ -618,7 +624,7 @@ function AgentsSection({
         (provider) =>
           stateOf(provider) === "disabled" || codexNeedsSetup(provider, serverConfig?.settings),
       ))
-      ? gt("This connection cannot manage agents.")
+      ? gt`This connection cannot manage agents.`
       : null,
   ].filter((note) => note !== null);
 
@@ -790,7 +796,7 @@ function ProjectsSection({
   if (scan === undefined) return null;
   if (scan.isPending && candidates.length === 0) {
     return (
-      <WelcomeSection title={gt("Projects")}>
+      <WelcomeSection title={gt`Projects`}>
         <p className="text-sm leading-10 text-muted-foreground">
           <T>
             Looking for projects in your <Var>{importSourcesLabel}</Var> history…
@@ -854,11 +860,14 @@ function ProjectsSection({
           <span className="min-w-0 flex-1">
             <span className="block text-sm font-medium text-foreground">
               {canWrite && selected.length > 0
-                ? gt(
-                    "{count, plural, one {Import {count} project and their threads} other {Import {count} projects and their threads}}",
+                ? gt`${plural(
                     { count: selected.length },
-                  )
-                : gt("Import projects and their threads")}
+                    {
+                      one: part`Import ${{ count: selected.length }} project and their threads`,
+                      other: part`Import ${{ count: selected.length }} projects and their threads`,
+                    },
+                  )}`
+                : gt`Import projects and their threads`}
             </span>
             <span className="block text-xs text-muted-foreground">
               <T>
@@ -875,10 +884,14 @@ function ProjectsSection({
             onClick={() => setReviewing((open) => !open)}
           >
             {reviewing
-              ? gt("Hide")
-              : gt("{count, plural, one {Review all {count}} other {Review all {count}}}", {
-                  count: candidates.length,
-                })}
+              ? gt`Hide`
+              : gt`${plural(
+                  { count: candidates.length },
+                  {
+                    one: part`Review all ${{ count: candidates.length }}`,
+                    other: part`Review all ${{ count: candidates.length }}`,
+                  },
+                )}`}
             <ChevronDownIcon className={cn("size-3.5", reviewing && "rotate-180")} />
           </Button>
         ) : null}
@@ -888,13 +901,13 @@ function ProjectsSection({
         <fieldset className="-mx-1.5 mt-1 min-w-0" disabled={isImporting}>
           <div className="flex items-center justify-between gap-3 px-2 text-xs text-muted-foreground">
             <span role="status">
-              {gt(
-                "{selected, plural, one {{selected} of {total} selected} other {{selected} of {total} selected}}",
+              {gt`${plural(
+                { selected: selected.length },
                 {
-                  selected: selected.length,
-                  total: candidates.length,
+                  one: part`${{ selected: selected.length }} of ${{ total: candidates.length }} selected`,
+                  other: part`${{ selected: selected.length }} of ${{ total: candidates.length }} selected`,
                 },
-              )}
+              )}`}
             </span>
             <div className="flex items-center gap-1">
               <Button
@@ -952,7 +965,7 @@ function PhoneSection({ environmentId }: { readonly environmentId: EnvironmentId
   const gt = useGT();
   const [open, setOpen] = useState(false);
   return (
-    <WelcomeSection title={gt("Phone")}>
+    <WelcomeSection title={gt`Phone`}>
       <Collapsible open={open} onOpenChange={setOpen}>
         <div className="flex min-h-10 items-center gap-3 py-1">
           <RowIcon>
@@ -1201,12 +1214,12 @@ function TerminalAction({
   readonly onClick: () => void;
 }) {
   const gt = useGT();
-  const label = signIn ? gt("Sign in") : gt("Install");
+  const label = signIn ? gt`Sign in` : gt`Install`;
   return (
     <Button
       size="xs"
       variant="outline"
-      aria-label={gt("{action}: {name}", { action: label, name })}
+      aria-label={gt`${{ action: label }}: ${{ name }}`}
       disabled={disabled}
       onClick={onClick}
     >
@@ -1409,7 +1422,7 @@ function AgentInstallTerminal({
       <div className="flex items-center justify-between border-b border-border/60 bg-background/60 px-3 py-1.5">
         <span className="text-2xs font-medium text-muted-foreground">
           {!canOperateTerminal ? (
-            gt("This connection cannot control terminals.")
+            gt`This connection cannot control terminals.`
           ) : setupState === "writeFailed" ? (
             <T>
               Run{" "}
@@ -1419,11 +1432,11 @@ function AgentInstallTerminal({
               in this terminal.
             </T>
           ) : setupState === "ready" ? (
-            gt("Review the command, then press Enter to run it.")
+            gt`Review the command, then press Enter to run it.`
           ) : setupState === "openFailed" ? (
-            gt("Could not open the setup terminal.")
+            gt`Could not open the setup terminal.`
           ) : (
-            gt("Preparing command...")
+            gt`Preparing command...`
           )}
         </span>
         <div className="flex items-center gap-1">
@@ -1452,7 +1465,7 @@ function AgentInstallTerminal({
             threadRef={threadRef}
             threadId={AGENT_ONBOARDING_THREAD_ID}
             terminalId={terminalId}
-            terminalLabel={gt("Install {agent}", { agent: driver })}
+            terminalLabel={gt`Install ${{ agent: driver }}`}
             cwd={cwd}
             providerInstanceId={providerInstanceId}
             advancedTypography={advancedTypography}
@@ -1706,25 +1719,37 @@ function useProjectImport({
     const importedThreadCount = importedThreadTotal();
     if (importedProjectsCount < selection.length) {
       if (importedThreadCount > 0 && skippedThreadCount > 0) {
-        importWarningRef.current = `${gt(
-          "{count, plural, one {Imported {count} thread.} other {Imported {count} threads.}}",
+        importWarningRef.current = `${gt`${plural(
           { count: importedThreadCount },
-        )} ${gt(
-          "{count, plural, one {{count} thread could not be imported.} other {{count} threads could not be imported.}}",
+          {
+            one: part`Imported ${{ count: importedThreadCount }} thread.`,
+            other: part`Imported ${{ count: importedThreadCount }} threads.`,
+          },
+        )}`} ${gt`${plural(
           { count: skippedThreadCount },
-        )}`;
+          {
+            one: part`${{ count: skippedThreadCount }} thread could not be imported.`,
+            other: part`${{ count: skippedThreadCount }} threads could not be imported.`,
+          },
+        )}`}`;
       } else if (skippedThreadCount > 0) {
-        importWarningRef.current = gt(
-          "{count, plural, one {{count} thread could not be imported.} other {{count} threads could not be imported.}}",
+        importWarningRef.current = gt`${plural(
           { count: skippedThreadCount },
-        );
+          {
+            one: part`${{ count: skippedThreadCount }} thread could not be imported.`,
+            other: part`${{ count: skippedThreadCount }} threads could not be imported.`,
+          },
+        )}`;
       } else if (importedThreadCount > 0) {
-        importWarningRef.current = gt(
-          "{count, plural, one {Imported {count} thread. Some thread history could not be imported.} other {Imported {count} threads. Some thread history could not be imported.}}",
+        importWarningRef.current = gt`${plural(
           { count: importedThreadCount },
-        );
+          {
+            one: part`Imported ${{ count: importedThreadCount }} thread. Some thread history could not be imported.`,
+            other: part`Imported ${{ count: importedThreadCount }} threads. Some thread history could not be imported.`,
+          },
+        )}`;
       } else {
-        importWarningRef.current = gt("Could not import thread history.");
+        importWarningRef.current = gt`Could not import thread history.`;
       }
     }
     finishAfterImport();
@@ -1799,9 +1824,13 @@ function ImportCandidateList({
                 <T>Other folders</T>
               </span>
               <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
-                {gt("{count, plural, one {{count} folder} other {{count} folders}}", {
-                  count: other.length,
-                })}
+                {gt`${plural(
+                  { count: other.length },
+                  {
+                    one: part`${{ count: other.length }} folder`,
+                    other: part`${{ count: other.length }} folders`,
+                  },
+                )}`}
               </span>
             </CollapsibleTrigger>
           </div>
@@ -1970,7 +1999,7 @@ function ImportRowMeta({
     relative === null
       ? ""
       : relative.suffix === null
-        ? gt("now", { $context: "relative time" })
+        ? gt({ context: "relative time" })`now`
         : relative.value;
   return (
     <span className="ml-auto grid shrink-0 grid-cols-[1rem_1rem_1rem_2.5rem_2.25rem] items-center gap-x-1 text-xs text-muted-foreground tabular-nums">

@@ -4,7 +4,7 @@ import { translateUi } from "@t3tools/shared/uiLocale";
 import type { EnvironmentId, UsageLimitsReport } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
-import { msg, useMessages } from "gt-react";
+import { msg, useMessages, plural, part } from "gt-react";
 import { GaugeIcon } from "lucide-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -65,9 +65,13 @@ export function usageLimitsBannerItem(
     <AccountSummary account={single} />
   ) : (
     resolve(
-      msg("{count, plural, one {{count} account} other {{count} accounts}}", {
-        count: report.accounts.length,
-      }),
+      msg`${plural(
+        { count: report.accounts.length },
+        {
+          one: part`${{ count: report.accounts.length }} account`,
+          other: part`${{ count: report.accounts.length }} accounts`,
+        },
+      )}`,
     )
   );
   return {
@@ -106,11 +110,10 @@ export function modelFallbackBannerItem(
     id: "fallback-model",
     variant: "info",
     icon: <GaugeIcon />,
-    title: resolve(msg("Using {model}", { model: fallbackModelName })),
+    title: resolve(msg`Using ${{ model: fallbackModelName }}`),
     description: resetsAt
       ? resolve(
-          msg("{provider} is out of usage · resets {time}", {
-            provider: defaultProviderName,
+          msg`${{ provider: defaultProviderName }} is out of usage · resets ${{
             time: formatUpcomingTimestamp(
               resetsAt,
               timestampFormat,
@@ -118,12 +121,12 @@ export function modelFallbackBannerItem(
               undefined,
               resolve,
             ),
-          }),
+          }}`,
         )
-      : resolve(msg("{provider} is out of usage", { provider: defaultProviderName })),
+      : resolve(msg`${{ provider: defaultProviderName }} is out of usage`),
     actions: (
       <Button size="xs" variant="ghost" onClick={onUseDefault}>
-        {resolve(msg("Use {model}", { model: defaultModelName }))}
+        {resolve(msg`Use ${{ model: defaultModelName }}`)}
       </Button>
     ),
     dismissLabel: resolve(msg("Dismiss fallback model notice")),

@@ -1,3 +1,4 @@
+import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import type {
   EnvironmentId,
@@ -62,7 +63,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { T, msg, useGT, useMessages } from "gt-react";
+import { T, msg, useGT, useMessages, type Msg } from "gt-react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { supportsAppleSpeechLocale, useAppleSpeechLocales } from "../../speech/appleSpeech";
@@ -175,22 +176,22 @@ function CloudSpeechLogo({ provider }: { provider: CloudSpeechProvider }) {
   );
 }
 const formatSize = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
-const SHORTCUT_MODES: Record<VoiceShortcutMode, { label: string; hint: string }> = {
+const SHORTCUT_MODES: Record<VoiceShortcutMode, { label: string | Msg; hint: string }> = {
   auto: {
-    label: msg("Auto", { $context: "dictation shortcut mode" }),
+    label: msg({ context: "dictation shortcut mode" })`Auto`,
     hint: msg("Tap to toggle, hold to talk"),
   },
   hold: {
-    label: msg("Hold", { $context: "dictation shortcut mode: record while the key is held" }),
+    label: msg({ context: "dictation shortcut mode: record while the key is held" })`Hold`,
     hint: msg("Record while held"),
   },
   toggle: {
-    label: msg("Toggle", { $context: "dictation shortcut mode: tap to start and stop" }),
+    label: msg({ context: "dictation shortcut mode: tap to start and stop" })`Toggle`,
     hint: msg("Tap to start, tap to stop"),
   },
 };
-const UNLOAD_LABELS: Record<SpeechModelUnloadTimeout, string> = {
-  never: msg("Never", { $context: "unload the speech model" }),
+const UNLOAD_LABELS: Record<SpeechModelUnloadTimeout, string | Msg> = {
+  never: msg({ context: "unload the speech model" })`Never`,
   immediately: msg("Immediately"),
   min_2: msg("After 2 minutes"),
   min_5: msg("After 5 minutes"),
@@ -258,19 +259,15 @@ function ModelCard(props: ModelCardProps) {
                   props.recommendation === "recommended"
                     ? t("Recommended")
                     : props.recommendation === "faster"
-                      ? gt("Faster", { $context: "speech model badge, quicker than Recommended" })
-                      : gt("More accurate")
+                      ? gt({ context: "speech model badge, quicker than Recommended" })`Faster`
+                      : gt`More accurate`
                 }
                 tooltip={
                   props.recommendation === "recommended"
-                    ? gt(
-                        "Balanced accuracy and speed for your selected languages on Handy’s reference benchmarks.",
-                      )
+                    ? gt`Balanced accuracy and speed for your selected languages on Handy’s reference benchmarks.`
                     : props.recommendation === "faster"
-                      ? gt("Quicker than Recommended on this reference tier, with useful accuracy.")
-                      : gt(
-                          "Higher accuracy with a longer reference processing budget for your selected languages.",
-                        )
+                      ? gt`Quicker than Recommended on this reference tier, with useful accuracy.`
+                      : gt`Higher accuracy with a longer reference processing budget for your selected languages.`
                 }
               />
             ) : null}
@@ -853,7 +850,7 @@ function AdvancedSpeechSettings({
             disabled={controlsDisabled}
             onValueChange={(value) => {
               if (value)
-                void run(gt("Could not change transcription hardware"), () =>
+                void run(gt`Could not change transcription hardware`, () =>
                   runEnvironmentSpeech(
                     updateEnvironmentSpeechAcceleration(prepared, value as SpeechAcceleration),
                   ),
@@ -865,7 +862,7 @@ function AdvancedSpeechSettings({
                 {supported.acceleration === "auto"
                   ? t("Auto")
                   : supported.acceleration === "cpu"
-                    ? gt("CPU")
+                    ? gt`CPU`
                     : (supported.gpuDevices.find(
                         (device) => `gpu:${device.id}` === supported.acceleration,
                       )?.name ?? t("Selected GPU"))}
@@ -892,7 +889,7 @@ function AdvancedSpeechSettings({
             disabled={controlsDisabled}
             onValueChange={(value) => {
               if (value)
-                void run(gt("Could not change when the model unloads"), () =>
+                void run(gt`Could not change when the model unloads`, () =>
                   runEnvironmentSpeech(
                     updateEnvironmentSpeechModelUnloadTimeout(
                       prepared,
@@ -956,10 +953,10 @@ function SpeechModelBrowser(props: {
   );
   const accuracyLanguage = selectedLanguages[0] ?? "en";
   const sortLabels: Record<SpeechModelSort, string> = {
-    recommended: gt("Recommended"),
-    size: gt("Smallest"),
-    accuracy: gt("Most accurate"),
-    speed: gt("Fastest"),
+    recommended: gt`Recommended`,
+    size: gt`Smallest`,
+    accuracy: gt`Most accurate`,
+    speed: gt`Fastest`,
   };
   const languagesLabel =
     selectedLanguages.length === 0
@@ -999,11 +996,8 @@ function SpeechModelBrowser(props: {
   return (
     <SettingsRow
       {...setting("speech-models")}
-      title={gt("Models")}
-      description={gt(
-        "Grades and seconds per 30 s use Handy’s reference {tier}, not your hardware. Select languages for balanced recommendations.",
-        { tier: status.benchmarkTier === "cpu" ? "CPU" : "GPU" },
-      )}
+      title={gt`Models`}
+      description={gt`Grades and seconds per 30 s use Handy’s reference ${{ tier: status.benchmarkTier === "cpu" ? "CPU" : "GPU" }}, not your hardware. Select languages for balanced recommendations.`}
       className="@container/voice-models"
     >
       <div className="mt-3 flex min-w-0 gap-2">
@@ -1031,60 +1025,65 @@ function SpeechModelBrowser(props: {
             }}
           />
         </InputGroup>
-        <Menu onOpenChange={(open) => (open ? undefined : setLanguageSearch(""))}>
-          <MenuTrigger
-            render={<Button variant="outline" className="max-w-56" />}
-            aria-label={t("Filter by language: {languages}", { languages: languagesLabel })}
-          >
-            <LanguagesIcon />
-            <span className="hidden truncate @min-[34rem]/voice-models:inline">
-              {languagesLabel}
-            </span>
-          </MenuTrigger>
-          <MenuPopup align="end">
-            <MenuSearchInput
-              autoFocus
-              aria-label={t("Search languages")}
-              placeholder={t("Search languages")}
-              value={languageSearch}
-              onChange={(e) => setLanguageSearch(e.target.value)}
-            />
-            <div
-              role="group"
-              aria-label={t("Browse models by language")}
-              className="max-h-72 overflow-y-auto"
+        <MenuPrimitive.FilterProvider filter={null}>
+          <Menu onOpenChange={(open) => (open ? undefined : setLanguageSearch(""))}>
+            <MenuTrigger
+              render={<Button variant="outline" className="max-w-56" />}
+              aria-label={gt`Filter by language: ${{ languagesLabel }}`}
             >
-              {needle ? null : (
-                <MenuCheckboxItem
-                  checked={selectedLanguages.length === 0}
-                  onCheckedChange={() => setSelection([])}
+              <LanguagesIcon />
+              <span className="hidden truncate @min-[34rem]/voice-models:inline">
+                {languagesLabel}
+              </span>
+            </MenuTrigger>
+            <MenuPopup align="end">
+              <MenuSearchInput
+                autoFocus
+                render={<MenuPrimitive.Input />}
+                aria-label={gt({ context: "spoken languages" })`Search languages`}
+                placeholder={gt({ context: "spoken languages" })`Search languages`}
+                value={languageSearch}
+                onChange={(e) => setLanguageSearch(e.target.value)}
+              />
+              <MenuPrimitive.List>
+                <div
+                  role="group"
+                  aria-label={gt`Browse models by language`}
+                  className="max-h-72 overflow-y-auto"
                 >
-                  {t("All languages")}
-                </MenuCheckboxItem>
-              )}
-              {visibleLanguages.map((code) => (
-                <MenuCheckboxItem
-                  key={code}
-                  checked={selectedLanguages.includes(code)}
-                  onCheckedChange={() =>
-                    setSelection(
-                      selectedLanguages.includes(code)
-                        ? selectedLanguages.filter((language) => language !== code)
-                        : [...selectedLanguages, code],
-                    )
-                  }
-                >
-                  {languageLabel(code, locale)}
-                </MenuCheckboxItem>
-              ))}
-              {visibleLanguages.length === 0 && (
-                <p className="px-2 py-1.5 text-sm text-muted-foreground">
-                  {t("No languages match.")}
-                </p>
-              )}
-            </div>
-          </MenuPopup>
-        </Menu>
+                  {needle ? null : (
+                    <MenuCheckboxItem
+                      checked={selectedLanguages.length === 0}
+                      onCheckedChange={() => setSelection([])}
+                    >
+                      <T>All languages</T>
+                    </MenuCheckboxItem>
+                  )}
+                  {visibleLanguages.map((code) => (
+                    <MenuCheckboxItem
+                      key={code}
+                      checked={selectedLanguages.includes(code)}
+                      onCheckedChange={() =>
+                        setSelection(
+                          selectedLanguages.includes(code)
+                            ? selectedLanguages.filter((language) => language !== code)
+                            : [...selectedLanguages, code],
+                        )
+                      }
+                    >
+                      {languageLabel(code, locale)}
+                    </MenuCheckboxItem>
+                  ))}
+                  {visibleLanguages.length === 0 && (
+                    <p className="px-2 py-1.5 text-sm text-muted-foreground">
+                      <T>No languages match.</T>
+                    </p>
+                  )}
+                </div>
+              </MenuPrimitive.List>
+            </MenuPopup>
+          </Menu>
+        </MenuPrimitive.FilterProvider>
         <Menu>
           <MenuTrigger
             render={<Button variant="outline" />}
@@ -1109,9 +1108,7 @@ function SpeechModelBrowser(props: {
                   <MenuRadioItem key={value} value={value} closeOnClick>
                     <span className="flex items-center justify-between gap-3">
                       {value === "accuracy"
-                        ? gt("Most accurate in {language}", {
-                            language: languageLabel(accuracyLanguage, locale),
-                          })
+                        ? gt`Most accurate in ${{ language: languageLabel(accuracyLanguage, locale) }}`
                         : sortLabels[value]}
                       <MenuRadioItemIndicator />
                     </span>
@@ -1148,20 +1145,20 @@ function SpeechModelBrowser(props: {
             benchmarkTier: status.benchmarkTier,
             onDownload: () =>
               void run(
-                gt("Could not download the model"),
+                gt`Could not download the model`,
                 () => runEnvironmentSpeech(downloadEnvironmentSpeechModel(prepared, model.id)),
                 model.id,
               ),
             onSelect: () =>
-              void run(gt("Could not select the model"), () =>
+              void run(gt`Could not select the model`, () =>
                 runEnvironmentSpeech(selectEnvironmentSpeechModel(prepared, model.id)),
               ),
             onCancel: () =>
-              void run(gt("Could not cancel the download"), () =>
+              void run(gt`Could not cancel the download`, () =>
                 runEnvironmentSpeech(cancelEnvironmentSpeechModelDownload(prepared, model.id)),
               ),
             onDelete: () =>
-              void run(gt("Could not delete the model"), () =>
+              void run(gt`Could not delete the model`, () =>
                 runEnvironmentSpeech(removeEnvironmentSpeechModel(prepared, model.id)),
               ),
           };
@@ -1184,7 +1181,7 @@ function SpeechModelBrowser(props: {
           className="mb-2 flex flex-col items-start gap-2 @min-[28rem]/voice-models:flex-row @min-[28rem]/voice-models:items-center"
           onSubmit={(event) => {
             event.preventDefault();
-            void run(gt("Could not use a model from that path"), async () => {
+            void run(gt`Could not use a model from that path`, async () => {
               await runEnvironmentSpeech(linkEnvironmentSpeechModels(prepared, existingPath));
               setExistingPath("");
             });
@@ -1360,7 +1357,7 @@ export function VoiceSettingsPanel() {
   const appleSpeechAvailable = appleSpeechLocales.length > 0;
   const appleSpeechLabel = appleSpeechAvailable
     ? APPLE_SPEECH_LABEL
-    : gt("Apple Speech (unavailable)");
+    : gt`Apple Speech (unavailable)`;
   const canManageKey = useEnvironmentScope(destination.environmentId, AuthSettingsWriteScope);
   const [pendingCloud, setPendingCloud] = useState<{
     provider: CloudSpeechProvider;
@@ -1704,8 +1701,8 @@ export function VoiceSettingsPanel() {
         )}
         {!destination.cloudProvider && !destination.device && catalog.loading ? (
           <SettingsRow
-            title={gt("Language")}
-            description={gt("Checking which languages the model supports…")}
+            title={gt`Language`}
+            description={gt`Checking which languages the model supports…`}
             control={<Skeleton shape="card" className="h-8 w-40 sm:h-7" />}
           />
         ) : null}
@@ -1715,22 +1712,20 @@ export function VoiceSettingsPanel() {
             title={t("Language")}
             description={
               destination.device
-                ? gt(
-                    "Automatic uses your Mac’s language. The first use of a language downloads it.",
-                  )
+                ? gt`Automatic uses your Mac’s language. The first use of a language downloads it.`
                 : destination.cloudProvider
                   ? t("The provider detects your language automatically.")
                   : model?.supportsLanguageDetection
                     ? t("{model} detects the language automatically.", { model: model.model })
                     : model
                       ? t("{model} uses one fixed language.", { model: model.model })
-                      : gt("This model uses one fixed language.")
+                      : gt`This model uses one fixed language.`
             }
             control={
               <SpeechLanguageSelect
                 automaticLabel={
                   destination.device
-                    ? gt("Auto", { $context: "automatic language detection" })
+                    ? gt({ context: "automatic language detection" })`Auto`
                     : undefined
                 }
                 model={
@@ -1764,7 +1759,7 @@ export function VoiceSettingsPanel() {
           title={t("Silence filtering")}
           description={
             destination.device
-              ? gt("Apple Speech handles silence itself.")
+              ? gt`Apple Speech handles silence itself.`
               : destination.cloudProvider === "openai"
                 ? t("OpenAI handles silence itself.")
                 : t("Skip silence and background noise before transcribing.")
@@ -1785,7 +1780,7 @@ export function VoiceSettingsPanel() {
           title={t("Remove filler words")}
           description={
             destination.device
-              ? gt("Not available with Apple Speech.")
+              ? gt`Not available with Apple Speech.`
               : t("Drop “um” and “uh” from transcripts.")
           }
           control={

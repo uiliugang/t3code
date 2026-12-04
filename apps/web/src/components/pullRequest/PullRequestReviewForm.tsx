@@ -2,7 +2,7 @@ import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { useAtomCommand } from "~/state/use-atom-command";
 import type { EnvironmentId, PullRequestRef, PullRequestReviewVerdict } from "@t3tools/contracts";
 import { CheckIcon, MessageSquareIcon, XCircleIcon } from "lucide-react";
-import { msg, useGT, useMessages } from "gt-react";
+import { msg, useGT, useMessages, select, type Msg } from "gt-react";
 import { useEffect, useState, type ReactNode, type RefObject } from "react";
 
 import { m } from "~/i18n/messages";
@@ -29,25 +29,29 @@ import type { ChangeRequestTermKind } from "./changeRequestTerm";
 
 const VERDICTS: ReadonlyArray<{
   readonly value: PullRequestReviewVerdict;
-  readonly label: string;
+  readonly label: string | Msg;
   readonly sent: (term: ChangeRequestTermKind) => string;
   readonly icon: ReactNode;
 }> = [
   {
     value: "comment",
-    label: msg("Comment", { $context: "review verdict" }),
+    label: msg({ context: "review verdict" })`Comment`,
     sent: () => m(msg("Review submitted")),
     icon: <MessageSquareIcon className="size-3" />,
   },
   {
     value: "approve",
-    label: msg("Approve", { $context: "review verdict" }),
+    label: msg({ context: "review verdict" })`Approve`,
     sent: (term) =>
       m(
-        msg(
-          "{term, select, mr {Merge request} cr {Change request} other {Pull request}} approved",
+        msg`${select(
           { term },
-        ),
+          {
+            mr: "Merge request",
+            cr: "Change request",
+            other: "Pull request",
+          },
+        )} approved`,
       ),
     icon: <CheckIcon className="size-3" />,
   },
@@ -170,10 +174,10 @@ export function PullRequestReviewForm({
       : verdict === "approve" || summary.trim().length > 0 || commentCount > 0;
   const placeholder =
     selectedVerdict === undefined || canSubmit(selectedVerdict.value, "", comments.length)
-      ? gt("Summarize your review (optional)")
+      ? gt`Summarize your review (optional)`
       : selectedVerdict.value === "request-changes" && requestChangesSummaryRequired
-        ? gt("Summarize your review (required to request changes)")
-        : gt("Summarize your review or add line comments");
+        ? gt`Summarize your review (required to request changes)`
+        : gt`Summarize your review or add line comments`;
 
   return (
     <>

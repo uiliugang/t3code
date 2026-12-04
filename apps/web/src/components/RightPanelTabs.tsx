@@ -659,10 +659,7 @@ function surfaceTitle(
       // Until the thread's own title loads.
       return resolve(msg("Thread"));
     case "linked-thread":
-      return linkedThreadTitle(
-        surface,
-        resolve(msg("Thread on {label}", { label: surface.label })),
-      );
+      return linkedThreadTitle(surface, resolve(msg`Thread on ${{ label: surface.label }}`));
     case "workflow-run":
       return surface.title;
     case "preview": {
@@ -780,7 +777,7 @@ function SurfaceIcon({
 const SIDE_CHAT_STATE_LABELS = {
   "needs approval": msg("needs approval"),
   "needs input": msg("needs input"),
-  running: msg("running", { $context: "side chat status" }),
+  running: msg({ context: "side chat status" })`running`,
 } as const;
 
 /** What a side chat tab's dot shows and its title's accessible name says. */
@@ -1183,15 +1180,12 @@ function RightPanelTab(
                   onStartRename(surface.id);
                 }
               }}
-              className="cursor-pointer flex min-w-0 items-center"
+              className="cursor-pointer flex min-w-0 items-center before:absolute before:inset-0 before:-z-10 before:rounded-md"
               aria-pressed={props.active || props.selected}
               aria-label={
                 sideChatState === null
                   ? undefined
-                  : gt("{title}, {state}", {
-                      title,
-                      state: messages(SIDE_CHAT_STATE_LABELS[sideChatState]),
-                    })
+                  : gt`${{ title }}, ${{ state: messages(SIDE_CHAT_STATE_LABELS[sideChatState]) }}`
               }
               onClick={(event) => onActivate(surface, event.shiftKey)}
             >
@@ -1228,7 +1222,7 @@ function RightPanelTab(
       ref={setNodeRef}
       style={{ transform: translation, transition }}
       className={cn(
-        "cursor-pointer group/tab flex h-6 max-w-36 shrink-0 items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs",
+        "cursor-pointer group/tab relative isolate flex h-6 max-w-36 shrink-0 items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs",
         props.ownsDesktopTitleBar && "[-webkit-app-region:no-drag]",
         props.active
           ? "bg-accent text-foreground"
@@ -1454,7 +1448,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
 
     const items: ContextMenuItem<TabContextMenuAction>[] = [];
     if ((surface.kind === "thread" || surface.kind === "linked-thread") && props.onOpenInMainView) {
-      items.push({ id: "open-in-main-view", label: gt("Open in main view") });
+      items.push({ id: "open-in-main-view", label: gt`Open in main view` });
     }
     if (surface.kind === "device" && props.onRenameDevice)
       items.push({ id: "rename", label: t("Rename") });
@@ -1467,7 +1461,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     if (surface.kind === "preview") {
       items.push({
         id: "duplicate",
-        label: gt("Duplicate"),
+        label: gt`Duplicate`,
         disabled: !props.browserAvailable || !menuPreviewTabId || !props.onDuplicateBrowser,
       });
       items.push({
@@ -1483,7 +1477,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     }
     items.push(
       selectedIds.includes(surface.id)
-        ? { id: "close-selected", label: gt("Close selected tabs") }
+        ? { id: "close-selected", label: gt`Close selected tabs` }
         : { id: "close", label: t("Close") },
       {
         id: "close-others",
@@ -1647,7 +1641,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                 messages,
               ),
             })
-          : gt("Workspace panel")
+          : gt`Workspace panel`
       }
       mode={props.mode}
       {...(props.maximized !== undefined ? { maximized: props.maximized } : {})}
@@ -1924,7 +1918,7 @@ function DeviceTabTooltip(props: {
       <span>{props.title}</span>
       {target ? (
         <span className="text-muted-foreground">
-          {host?.label ?? gt("Device host")} ·{" "}
+          {host?.label ?? gt`Device host`} ·{" "}
           {device?.version ?? (target.platform === "ios" ? "iOS" : "Android")}
         </span>
       ) : null}

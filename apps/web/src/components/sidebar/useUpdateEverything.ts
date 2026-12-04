@@ -56,7 +56,6 @@ export function useUpdateEverything(
   localUpdateVersion: string | null,
   channelSwitch?: ChannelSwitchRelease,
 ) {
-  const targetVersion = localUpdateVersion ?? APP_VERSION;
   const { environments } = useEnvironments();
   const resolve = useMessages();
   const environmentIds = environmentIdsKey(environments.map(({ environmentId }) => environmentId));
@@ -74,6 +73,7 @@ export function useUpdateEverything(
     canUpdateOverSsh: canUpdateServerOverSsh(environment.environmentId),
     updateState: updateStates[index]!,
   }));
+  const targetVersion = localUpdateVersion ?? APP_VERSION;
   const { targets: servers, skipped } = channelSwitch
     ? collectChannelSwitchTargets(machines, channelSwitch, resolve)
     : collectServerUpdateTargets(machines, targetVersion, resolve);
@@ -113,10 +113,15 @@ export function useUpdateEverything(
     run: async ({
       downloadLocal,
       installLocal,
+      skipVersionDependentServers = false,
     }: {
       downloadLocal?: (reportError: ReportLocalUpdateError) => Promise<boolean>;
       installLocal?: (reportError: ReportLocalUpdateError) => Promise<boolean>;
+      skipVersionDependentServers?: boolean;
     }) => {
+      const updateTargets = skipVersionDependentServers
+        ? servers.filter((server) => server.selfUpdate === "desktop-managed")
+        : servers;
       const localFailures: Array<string> = [];
       const reportLocalError: ReportLocalUpdateError = (title, description) => {
         localFailures.push(`${title}: ${description}`);
@@ -136,7 +141,7 @@ export function useUpdateEverything(
           providerFailure: null,
         });
       }
-      for (const server of servers) {
+      for (const server of updateTargets) {
         const existing = machinesById.get(server.environmentId);
         machinesById.set(server.environmentId, {
           environmentId: server.environmentId,
@@ -202,7 +207,7 @@ export function useUpdateEverything(
             ? {
                 stageServers: () =>
                   new Map(
-                    servers
+                    updateTargets
                       .filter(
                         (server) =>
                           machines.find((machine) => machine.environmentId === server.environmentId)
@@ -219,7 +224,7 @@ export function useUpdateEverything(
               }
             : {}),
           updateServers: async (staged) => {
-            const runs = servers.map(async (server) => {
+            const runs = updateTargets.map(async (server) => {
               await staged.get(server.environmentId);
               const serverOutcome = await updateServer(server, { quiet: true });
               settleUpdateRunMachine(
@@ -235,7 +240,7 @@ export function useUpdateEverything(
               return finished;
             });
             await Promise.all(
-              servers.map((server, index) =>
+              updateTargets.map((server, index) =>
                 waitForServerUpdateHandoff(server.environmentId, runs[index]!),
               ),
             );

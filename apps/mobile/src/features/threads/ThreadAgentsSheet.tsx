@@ -30,7 +30,11 @@ import { useVisibleSecondClock } from "./use-visible-second-clock";
 import { SubagentStopButton } from "./SubagentStopButton";
 import { ThreadWorkflowGroup } from "./ThreadWorkflowGroup";
 import { ScreenContent } from "../../components/ui/ScreenContent";
-import { subagentThreadTarget, type SubagentThreadTarget } from "./threadAgentsPresentation";
+import {
+  orderAgentsSheetRows,
+  subagentThreadTarget,
+  type SubagentThreadTarget,
+} from "./threadAgentsPresentation";
 import { useLinkedThreadReach } from "../../state/linkedThread";
 
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
@@ -110,7 +114,7 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
           {t("No agents in this turn.")}
         </Text>
       ) : (
-        subagents.map((subagent) => {
+        orderAgentsSheetRows(subagents).map((subagent) => {
           const group = workflowGroups.get(subagent.id);
           return group === undefined ? (
             <View key={subagent.id} className="border-b border-border">
@@ -178,7 +182,7 @@ function AgentRow(props: {
       <View
         accessible
         className="min-w-0 flex-1"
-        accessibilityHint={gt("Provider-managed agent. Its work appears in the transcript.")}
+        accessibilityHint={gt`Provider-managed agent. Its work appears in the transcript.`}
       >
         {row}
       </View>
@@ -188,9 +192,7 @@ function AgentRow(props: {
         accessibilityHint={
           target.linked === undefined
             ? t("Opens this agent's thread")
-            : gt("Opens a read-only view of this agent's thread on {label}", {
-                label: target.linked.label,
-              })
+            : gt`Opens a read-only view of this agent's thread on ${{ label: target.linked.label }}`
         }
         onPress={() => props.onOpen(target, subagent.title)}
         className="min-w-0 flex-1 active:opacity-70"

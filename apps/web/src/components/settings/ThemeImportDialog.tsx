@@ -44,10 +44,7 @@ const MAX_HIGHLIGHTED_JSON_LENGTH = 20_000;
 function describeOversizedThemeFile(bytes: number, resolve: MessageResolver): string | null {
   if (bytes <= MAX_THEME_FILE_BYTES) return null;
   return resolve(
-    msg(
-      "That file is {size}. Theme files are only a few KB, so this one was not read (limit {limit}).",
-      { size: formatBytes(bytes), limit: formatBytes(MAX_THEME_FILE_BYTES) },
-    ),
+    msg`That file is ${{ size: formatBytes(bytes) }}. Theme files are only a few KB, so this one was not read (limit ${{ limit: formatBytes(MAX_THEME_FILE_BYTES) }}).`,
   );
 }
 
@@ -259,7 +256,7 @@ function ThemeImportBody({
     if (!isCurrentRequest(requestId)) return;
     setIsReading(false);
     if (fileText._tag === "Failure") {
-      setError(gt("Could not read that file. Paste the JSON below instead."));
+      setError(gt`Could not read that file. Paste the JSON below instead.`);
       return;
     }
     setJson(fileText.value);
@@ -294,7 +291,7 @@ function ThemeImportBody({
         });
       } catch (cause) {
         failures.push(
-          `${file.name}: ${cause instanceof Error ? (thrownErrorMessage(cause, m) ?? cause.message) : gt("not a theme file")}`,
+          `${file.name}: ${cause instanceof Error ? (thrownErrorMessage(cause, m) ?? cause.message) : gt`not a theme file`}`,
         );
       }
     }
@@ -310,7 +307,7 @@ function ThemeImportBody({
         installed.push(installCustomTheme(theme));
       } catch (cause) {
         failures.push(
-          `${theme.label}: ${cause instanceof Error ? (thrownErrorMessage(cause, m) ?? cause.message) : gt("could not install")}`,
+          `${theme.label}: ${cause instanceof Error ? (thrownErrorMessage(cause, m) ?? cause.message) : gt`could not install`}`,
         );
       }
     }
@@ -407,7 +404,7 @@ function ThemeImportBody({
         );
       } catch (cause) {
         failures.push(
-          `${theme.label}: ${cause instanceof Error ? (thrownErrorMessage(cause, m) ?? cause.message) : gt("failed", { $context: "theme import result" })}`,
+          `${theme.label}: ${cause instanceof Error ? (thrownErrorMessage(cause, m) ?? cause.message) : gt({ context: "theme import result" })`failed`}`,
         );
       }
     }
@@ -444,7 +441,7 @@ function ThemeImportBody({
         try {
           removeCustomTheme(installedTheme.id);
         } catch {}
-        setError(gt("Theme added, but it could not be selected. Try again."));
+        setError(gt`Theme added, but it could not be selected. Try again.`);
         return;
       }
       onClose();
@@ -452,7 +449,7 @@ function ThemeImportBody({
       setError(
         cause instanceof Error
           ? (thrownErrorMessage(cause, m) ?? cause.message)
-          : gt("That theme file is invalid."),
+          : gt`That theme file is invalid.`,
       );
     }
   };
@@ -501,10 +498,11 @@ function ThemeImportBody({
             type="file"
           />
         );
-        const chooseButton = (label = gt("Choose files")) => (
+        const chooseFiles = gt`Choose files`;
+        const chooseButton = (label = chooseFiles) => (
           <Button disabled={isReading} size="sm" variant="outline" onClick={openFilePicker}>
             <DownloadIcon />
-            {isReading ? gt("Reading…") : label}
+            {isReading ? gt`Reading…` : label}
           </Button>
         );
         const editorSection = () => (

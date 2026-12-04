@@ -12,8 +12,8 @@ export function SettingsLegalRouteScreen({
 }: StaticScreenProps<{ document: "terms" | "security" } | undefined>) {
   const gt = useGT();
   const navigation = useNavigation();
-  const terms = gt("Terms of service");
-  const security = gt("Security policy");
+  const terms = gt`Terms of service`;
+  const security = gt`Security policy`;
   const document = route.params?.document;
   if (document === "terms" || document === "security") {
     return (
@@ -28,7 +28,7 @@ export function SettingsLegalRouteScreen({
   return (
     <>
       <SheetHeader
-        title={gt("Legal", { $context: "legal documents page title" })}
+        title={gt({ context: "legal documents page title" })`Legal`}
         onClose={() => navigation.goBack()}
       />
       <ScreenScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName="p-5">

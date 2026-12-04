@@ -9,7 +9,7 @@ import {
   type TextDirection,
 } from "@t3tools/shared/textDirection";
 import { useNavigation } from "@react-navigation/native";
-import { Plural, T, useGT, Var } from "gt-react-native";
+import { Plural, T, useGT, Var, plural, part } from "gt-react-native";
 import { useRef } from "react";
 import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
 import Animated, {
@@ -197,10 +197,13 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={gt(
-          "{count, plural, one {Expand user input, {count} question} other {Expand user input, {count} questions}}",
+        accessibilityLabel={gt`${plural(
           { count: questionCount },
-        )}
+          {
+            one: part`Expand user input, ${{ count: questionCount }} question`,
+            other: part`Expand user input, ${{ count: questionCount }} questions`,
+          },
+        )}`}
         onPress={props.onToggleCollapsed}
         className="min-h-10 flex-1 flex-row items-center gap-2 active:opacity-70"
       >
@@ -216,12 +219,9 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                   <Var>{questionCount}</Var> question
                 </>
               }
-              other={
-                <>
-                  <Var>{questionCount}</Var> questions
-                </>
-              }
-            />
+            >
+              <Var>{questionCount}</Var> questions
+            </Plural>
           </T>
         </Text>
         <View className="flex-1" />

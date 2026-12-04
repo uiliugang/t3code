@@ -158,12 +158,13 @@ export interface Preferences {
   readonly showRepositoryIcons?: boolean;
   readonly showGroupIcons?: boolean;
   readonly capitalizeProjectNames?: boolean;
-  readonly uiLanguage?: "en" | "zh-CN";
+  readonly uiLanguage?: "en" | "zh-CN" | "system";
   readonly navigationTabOrder?: readonly string[];
   readonly hiddenNavigationTabs?: readonly string[];
   /** Whether pull requests or issues last held the tab bar slot they share. */
   readonly sharedSlotTab?: "pullRequests" | "issues";
   readonly pullRequestHideTestFiles?: boolean;
+  readonly pullRequestHideViewedFiles?: boolean;
   /** Which hidden-by-default PR activity is shown: bot comments and resolved or dismissed ones. */
   readonly pullRequestActivityVisibility?: PullRequestActivityVisibility;
   readonly pullRequestMergeMethod?: PullRequestMergeMethod;
@@ -277,13 +278,14 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     hiddenNavigationTabs?: readonly string[];
     sharedSlotTab?: "pullRequests" | "issues";
     pullRequestHideTestFiles?: boolean;
+    pullRequestHideViewedFiles?: boolean;
     pullRequestActivityVisibility?: PullRequestActivityVisibility;
     pullRequestMergeMethod?: PullRequestMergeMethod;
     liveActivitiesEnabled?: boolean;
     themeId?: MobileThemeId;
     lightThemeId?: MobileThemeId;
     darkThemeId?: MobileThemeId;
-    uiLanguage?: "en" | "zh-CN";
+    uiLanguage?: "en" | "zh-CN" | "system";
     themeMode?: MobileThemeMode;
     androidNavigationStyle?: AndroidNavigationStyle;
     baseFontSize?: number;
@@ -347,6 +349,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.sharedSlotTab = parsed.sharedSlotTab;
   }
 
+  if (typeof parsed.pullRequestHideViewedFiles === "boolean") {
+    preferences.pullRequestHideViewedFiles = parsed.pullRequestHideViewedFiles;
+  }
   if (typeof parsed.pullRequestHideTestFiles === "boolean") {
     preferences.pullRequestHideTestFiles = parsed.pullRequestHideTestFiles;
   }
@@ -387,7 +392,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   ) {
     preferences.themeMode = parsed.themeMode;
   }
-  if (parsed.uiLanguage === "en" || parsed.uiLanguage === "zh-CN")
+  if (parsed.uiLanguage === "en" || parsed.uiLanguage === "zh-CN" || parsed.uiLanguage === "system")
     preferences.uiLanguage = parsed.uiLanguage;
   if (typeof parsed.showRepositoryIcons === "boolean")
     preferences.showRepositoryIcons = parsed.showRepositoryIcons;

@@ -284,7 +284,7 @@ export function formatDayAwareTimestamp(
   if (dayDiff === 1)
     return typeof language === "string"
       ? translateUi(language, "yesterday at {time}", { time })
-      : language(msg("yesterday at {time}", { time }));
+      : language(msg`yesterday at ${{ time }}`);
   return `${formatNumericDate(date, messageDay.year === today.year, timeZone)} ${time}`;
 }
 
@@ -310,7 +310,7 @@ export function formatUpcomingTimestamp(
   if (dayDiff === 1)
     return typeof language === "string"
       ? translateUi(language, "tomorrow at {time}", { time })
-      : language(msg("tomorrow at {time}", { time }));
+      : language(msg`tomorrow at ${{ time }}`);
   return `${formatNumericDate(date, targetDay.year === today.year, timeZone)} ${time}`;
 }
 
@@ -354,22 +354,22 @@ export function msUntilRelativeTimeChange(
 }
 
 const secondsLabel = (count: number, resolve: MessageResolver) =>
-  resolve(msg("{count}s", { count, $context: "seconds, abbreviated" }));
+  resolve(msg({ context: "seconds, abbreviated" })`${{ count }}s`);
 const minutesLabel = (count: number, resolve: MessageResolver) =>
-  resolve(msg("{count}m", { count, $context: "minutes, abbreviated" }));
+  resolve(msg({ context: "minutes, abbreviated" })`${{ count }}m`);
 const hoursLabel = (count: number, resolve: MessageResolver) =>
-  resolve(msg("{count}h", { count, $context: "hours, abbreviated" }));
+  resolve(msg({ context: "hours, abbreviated" })`${{ count }}h`);
 const daysLabel = (count: number, resolve: MessageResolver) =>
-  resolve(msg("{count}d", { count, $context: "days, abbreviated" }));
+  resolve(msg({ context: "days, abbreviated" })`${{ count }}d`);
 
 function relativeElapsedLabel(elapsedMs: number, resolve: MessageResolver): string {
   const seconds = Math.floor(elapsedMs / 1000);
   if (seconds < 60) return resolve(msg("just now"));
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return resolve(msg("{count}m ago", { count: minutes }));
+  if (minutes < 60) return resolve(msg`${{ count: minutes }}m ago`);
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return resolve(msg("{count}h ago", { count: hours }));
-  return resolve(msg("{count}d ago", { count: Math.floor(hours / 24) }));
+  if (hours < 24) return resolve(msg`${{ count: hours }}h ago`);
+  return resolve(msg`${{ count: Math.floor(hours / 24) }}d ago`);
 }
 
 export function formatRelativeElapsed(
@@ -468,8 +468,7 @@ export function formatExpiresInLabel(
 
   const totalSeconds = Math.floor(diffMs / 1000);
   if (totalSeconds < 5) return resolve(msg("Expires in a moment"));
-  const expiresIn = (parts: string[]) =>
-    resolve(msg("Expires in {duration}", { duration: parts.join(" ") }));
+  const expiresIn = (parts: string[]) => resolve(msg`Expires in ${{ duration: parts.join(" ") }}`);
   if (totalSeconds < 60) return expiresIn([secondsLabel(totalSeconds, resolve)]);
 
   if (totalSeconds < 3600) {

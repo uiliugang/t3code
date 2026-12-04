@@ -73,12 +73,12 @@ export function NativeSubagentDefaultsSettings({
     <SettingsSection
       id="native-subagent-defaults"
       variant="plain"
-      title={gt("Native subagent defaults")}
+      title={gt`Native subagent defaults`}
     >
       <div className="divide-y divide-border px-4">
         {entries.length === 0 ? (
           <p className="py-6 text-sm text-muted-foreground">
-            {gt("Enable a Codex or Claude provider to configure native subagents.")}
+            {gt`Enable a Codex or Claude provider to configure native subagents.`}
           </p>
         ) : (
           entries.map((entry) => (
@@ -192,10 +192,10 @@ function NativeSubagentRow({
                   ]
                     .filter(Boolean)
                     .join(" · ")
-                : gt("Inherit parent model"),
-              ...(entry.driverKind === "codex" && policy.enabled === false ? [gt("Disabled")] : []),
+                : gt`Inherit parent model`,
+              ...(entry.driverKind === "codex" && policy.enabled === false ? [gt`Disabled`] : []),
               ...(entry.driverKind === "codex" && policy.maxConcurrent !== undefined
-                ? [gt("Max {count}", { count: policy.maxConcurrent })]
+                ? [gt`Max ${{ count: policy.maxConcurrent }}`]
                 : []),
             ]
               .filter(Boolean)
@@ -211,16 +211,14 @@ function NativeSubagentRow({
           }}
           disabled={saving || !permitted}
         >
-          <SelectTrigger
-            aria-label={gt("Native subagent model for {name}", { name: entry.displayName })}
-          >
+          <SelectTrigger aria-label={gt`Native subagent model for ${{ name: entry.displayName }}`}>
             <SelectValue>
-              {draft.mode === "inherit" ? gt("Inherit parent model") : gt("Custom model")}
+              {draft.mode === "inherit" ? gt`Inherit parent model` : gt`Custom model`}
             </SelectValue>
           </SelectTrigger>
           <SelectPopup>
-            <SelectItem value="inherit">{gt("Inherit parent model")}</SelectItem>
-            <SelectItem value="override">{gt("Custom model")}</SelectItem>
+            <SelectItem value="inherit">{gt`Inherit parent model`}</SelectItem>
+            <SelectItem value="override">{gt`Custom model`}</SelectItem>
           </SelectPopup>
         </Select>
         {draft.mode === "override" ? (
@@ -228,12 +226,12 @@ function NativeSubagentRow({
             environmentId={environmentId}
             activeInstanceId={entry.instanceId}
             model={draft.model ?? ""}
-            triggerAriaLabel={gt("Native subagent model")}
+            triggerAriaLabel={gt`Native subagent model`}
             {...(draft.model
               ? model === undefined
                 ? { triggerLabel: draft.model }
                 : {}
-              : { triggerLabel: gt("Choose model") })}
+              : { triggerLabel: gt`Choose model` })}
             triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME + " h-8 w-full sm:max-w-none"}
             lockedProvider={entry.driverKind}
             instanceEntries={[entry]}
@@ -256,7 +254,7 @@ function NativeSubagentRow({
         <>
           {entry.snapshot.customModelsOnly ? (
             <p className="text-sm text-muted-foreground">
-              {gt("Inherit uses the main model. Custom overrides CLAUDE_CODE_SUBAGENT_MODEL.")}
+              {gt`Inherit uses the main model. Custom overrides CLAUDE_CODE_SUBAGENT_MODEL.`}
             </p>
           ) : null}
           {draft.mode === "override" ? (
@@ -266,7 +264,7 @@ function NativeSubagentRow({
                 disabled={saving || !permitted}
                 onCheckedChange={(forceAll) => setDraft({ ...draft, forceAll })}
               />
-              {gt("Force override built-in subagents (Explore/Plan)")}
+              {gt`Force override built-in subagents (Explore/Plan)`}
             </Label>
           ) : null}
         </>
@@ -279,10 +277,10 @@ function NativeSubagentRow({
                 disabled={saving || !permitted}
                 onCheckedChange={(enabled) => setDraft({ ...draft, enabled })}
               />
-              {gt("Enable native subagents")}
+              {gt`Enable native subagents`}
             </Label>
             <div className="flex items-center gap-2">
-              <Label htmlFor={id}>{gt("Max concurrent threads")}</Label>
+              <Label htmlFor={id}>{gt`Max concurrent threads`}</Label>
               <div className="w-20">
                 <Input
                   id={id}
@@ -306,7 +304,7 @@ function NativeSubagentRow({
           </div>
           {maxConcurrentInvalid ? (
             <p role="alert" className="text-sm text-destructive">
-              {gt("Max concurrent threads must be a whole number between 1 and 32.")}
+              {gt`Max concurrent threads must be a whole number between 1 and 32.`}
             </p>
           ) : null}
         </>
@@ -326,7 +324,7 @@ function NativeSubagentRow({
             setSaving(false);
           }}
         >
-          {saving ? gt("Saving…") : gt("Save changes")}
+          {saving ? gt`Saving…` : gt`Save changes`}
         </Button>
         <Button
           size="sm"
@@ -347,7 +345,7 @@ function NativeSubagentRow({
             setSaving(false);
           }}
         >
-          {gt("Reset")}
+          {gt`Reset`}
         </Button>
       </div>
     </div>

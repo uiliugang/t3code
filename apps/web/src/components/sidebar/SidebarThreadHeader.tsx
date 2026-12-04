@@ -152,7 +152,7 @@ export function SidebarThreadHeader({
               <SidebarMenuButton
                 size="icon"
                 type="button"
-                aria-label={gt("New thread or project")}
+                aria-label={gt`New thread or project`}
                 className="relative size-7 shrink-0"
               />
             }

@@ -82,7 +82,7 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
         id: `project-clone:${projectId}`,
         variant: "info",
         icon: <DownloadIcon />,
-        title: gt("Cloning {name}", { name }),
+        title: gt`Cloning ${{ name }}`,
         description: projectCloneProgressSummary(activeProjectClone, messages),
         actions: (
           <Button

@@ -108,7 +108,7 @@ const layerFor = (state: State, options: Options) => {
     Layer.provide(layerNode),
   );
   const layerWorkspaceFolders = WorkspaceFolders.layer.pipe(
-    Layer.provide(Layer.mergeAll(layerProjects, layerTaskFolders, layerNode)),
+    Layer.provide(Layer.mergeAll(layerProjects, layerTaskFolders, layerNode, layerGit)),
   );
   const layerCheckpoints = CheckpointService.layer.pipe(
     Layer.provide(

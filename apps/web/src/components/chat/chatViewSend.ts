@@ -16,7 +16,7 @@ import {
   wasBootstrapThreadNotCreated,
 } from "@t3tools/client-runtime/errors";
 import { Atom } from "effect/reactivity";
-import { msg } from "gt-react";
+import { msg, plural, part } from "gt-react";
 import {
   squashAtomCommandFailure,
   type AtomCommandResult,
@@ -400,10 +400,13 @@ export async function rewindToMessage(input: {
         type: "warning",
         title: m(msg("Some repositories were not rewound")),
         description: m(
-          msg(
-            "{count, plural, one {{repositories} had no snapshot from before these turns, so it keeps the changes. Check the uncommitted changes there.} other {{repositories} had no snapshot from before these turns, so they keep the changes. Check the uncommitted changes there.}}",
-            { repositories: unrestored.join(", "), count: unrestored.length },
-          ),
+          msg`${plural(
+            { count: unrestored.length },
+            {
+              one: part`${{ repositories: unrestored.join(", ") }} had no snapshot from before these turns, so it keeps the changes. Check the uncommitted changes there.`,
+              other: part`${{ repositories: unrestored.join(", ") }} had no snapshot from before these turns, so they keep the changes. Check the uncommitted changes there.`,
+            },
+          )}`,
         ),
       });
     }
@@ -494,7 +497,7 @@ export function resolveMultipleModelTargets(input: {
       (entry) => entry.instanceId === selection.instanceId,
     );
     if (!provider?.enabled || !provider.isAvailable || provider.status !== "ready") {
-      return { error: m(msg("Provider for {model} is unavailable.", { model: selection.model })) };
+      return { error: m(msg`Provider for ${{ model: selection.model }} is unavailable.`) };
     }
     const providerBlockReason = getAntigravitySendBlockReason(provider.snapshot, selection.model);
     if (providerBlockReason) return { error: providerBlockReason };
@@ -543,9 +546,7 @@ export function prepareTurnAttachments(input: {
         });
         const uploaded = getUploadedAttachments({ environmentId, images: [attachment] })?.[0];
         if (!uploaded) {
-          throw new Error(
-            m(msg("Attachment ''{name}'' failed to upload.", { name: attachment.name })),
-          );
+          throw new Error(m(msg`Attachment '${{ name: attachment.name }}' failed to upload.`));
         }
         return uploaded;
       }

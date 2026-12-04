@@ -110,9 +110,7 @@ export function MenuPopupItems(
             ? [
                 ...itemModifiers,
                 semantics({
-                  contentDescription: gt("{label}, selected", {
-                    label: [action.title, action.subtitle].filter(Boolean).join(", "),
-                  }),
+                  contentDescription: gt`${{ label: [action.title, action.subtitle].filter(Boolean).join(", ") }}, selected`,
                 }),
               ]
             : itemModifiers
@@ -182,7 +180,7 @@ export function MenuPopupItems(
       {props.parent ? (
         <DropdownMenuItem
           onClick={props.onBack}
-          modifiers={[...itemModifiers, semantics({ contentDescription: gt("Navigate up") })]}
+          modifiers={[...itemModifiers, semantics({ contentDescription: gt`Navigate up` })]}
         >
           <DropdownMenuItem.LeadingIcon>
             <MenuIcon name="arrow.left" onPress={props.onBack} />

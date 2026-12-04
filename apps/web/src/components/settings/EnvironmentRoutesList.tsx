@@ -76,11 +76,9 @@ export function EnvironmentRoutesList({
     const address = connectionRouteAddress(route);
     const confirmed = await requestConfirmDialog(
       address === null
-        ? gt("Remove {route} route?", { route: connectionRouteLabelText(route, messages) })
-        : gt("Remove {route} route?\n{address}", {
-            route: connectionRouteLabelText(route, messages),
-            address,
-          }),
+        ? gt`Remove ${{ route: connectionRouteLabelText(route, messages) }} route?`
+        : gt`Remove ${{ route: connectionRouteLabelText(route, messages) }} route?
+${{ address }}`,
       { variant: "destructive" },
     );
     if (confirmed !== true) return;

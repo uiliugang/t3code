@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { translateUi } from "@t3tools/shared/uiLocale";
-import { decodeOptions, mFallback } from "gt-react-native";
+import { mFallback } from "gt-react-native";
 
 import type { MessageResolver } from "../../i18n/messages";
 import { filterSettingsSections } from "./settings-search";
@@ -90,10 +90,8 @@ describe("filterSettingsSections", () => {
   it("finds project settings by both translated and fork-specific keywords", () => {
     const sections = [{ rows: [{ id: "SettingsProjectOverview", label: "Project overview" }] }];
     const resolve = ((term: string) => {
-      const options = decodeOptions(term);
-      return options?.$context === "settings search keyword" && options.$_source === "checkouts"
-        ? "检出目录"
-        : mFallback(term);
+      const source = mFallback(term);
+      return source === "checkouts" ? "检出目录" : source;
     }) as MessageResolver;
     for (const query of ["检出目录", "checkouts", "export"]) {
       expect(filterSettingsSections(sections, query, (message) => message, resolve)).toEqual(

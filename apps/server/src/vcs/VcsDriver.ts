@@ -115,6 +115,17 @@ export interface VcsCheckpointOps {
   readonly copyCheckpointRef: (
     input: Omit<VcsListAuthoredPathsInput, "range">,
   ) => Effect.Effect<boolean, VcsError>;
+  /**
+   * Records a new checkpoint from `fromCheckpointRef`'s tree when the folder still matches it,
+   * using status to skip staging. False when the worktree, HEAD or a submodule changed, or when
+   * that cannot be determined without staging.
+   */
+  readonly copyCheckpointRefIfUnchanged: (
+    input: Omit<VcsListAuthoredPathsInput, "range"> & {
+      /** Folders below `cwd` left out, as in a capture. */
+      readonly excludePaths?: ReadonlyArray<string>;
+    },
+  ) => Effect.Effect<boolean, VcsError>;
   readonly restoreCheckpoint: (
     input: VcsRestoreCheckpointInput,
   ) => Effect.Effect<boolean, VcsError>;

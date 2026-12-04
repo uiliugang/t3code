@@ -4,6 +4,7 @@ import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import {
+  DEFAULT_CLIENT_SETTINGS,
   DEFAULT_UNIFIED_SETTINGS,
   EnvironmentId,
   ProjectId,
@@ -15,21 +16,15 @@ import {
   ThreadId,
   type ScheduledTask,
 } from "@t3tools/contracts";
-import { getTranslationsSnapshot, GTProvider } from "gt-react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { initializeI18n } from "~/i18n/initializeI18n";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { act, render } from "../../../test/render";
 import { ScheduledTasksSettings } from "./ScheduledTasksSettings";
 import { ConfirmDialogHost } from "../ConfirmDialogHost";
-
-vi.mock(import("../../hooks/useUiTranslation"), async () => {
-  const { translateUi } = await import("@t3tools/shared/uiLocale");
-  return { useUiTranslation: () => translateUi.bind(null, "en") };
-});
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
 
 const environmentId = EnvironmentId.make("laptop");
 const projectId = ProjectId.make("project");
@@ -92,8 +87,6 @@ function taskList(id: string) {
 }
 
 function setup() {
-  // GTProvider leaves its locale in a cookie; this sets it back to English.
-  initializeI18n(() => {});
   state.connected = true;
   state.tasksLoaded = true;
   state.remove.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
@@ -479,12 +472,7 @@ describe("ScheduledTasksSettings", () => {
     "labels intervals of 1, 15 and 1.5 as $one or $other in $locale",
     async ({ locale, one, other }) => {
       setup();
-      const translations = await getTranslationsSnapshot(locale);
-      await using _screen = await render(
-        <GTProvider locale={locale} translations={translations}>
-          <ScheduledTasksSettings taskId={task.id} />
-        </GTProvider>,
-      );
+      await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />, { locale });
       const interval = page.elementLocator(document.getElementById("scheduled-task-interval")!);
       const unit = () =>
         document.getElementById("scheduled-task-interval")?.parentElement?.nextElementSibling;
@@ -500,12 +488,11 @@ describe("ScheduledTasksSettings", () => {
 
   it("names the Delete action in the UI language", async () => {
     setup();
-    const translations = await getTranslationsSnapshot("zh");
-    await using screen = await render(
-      <GTProvider locale="zh" translations={translations}>
-        <ScheduledTasksSettings />
-      </GTProvider>,
-    );
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "zh-CN" });
+    using _settings = {
+      [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS),
+    };
+    await using screen = await render(<ScheduledTasksSettings />, { locale: "zh" });
     const actionMenu = screen.getByRole("button", { name: "Review issues 的操作" });
     await expect.element(actionMenu).toBeEnabled();
     await userEvent.click(actionMenu);

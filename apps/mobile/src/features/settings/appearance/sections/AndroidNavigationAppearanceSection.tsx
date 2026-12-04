@@ -11,7 +11,7 @@ export function AndroidNavigationAppearanceSection() {
   const gt = useGT();
   const { isReady, androidNavigationStyle, setAndroidNavigationStyle } = useAppearancePreferences();
   return (
-    <SettingsSection title={gt("Navigation", { $context: "navigation bar style" })}>
+    <SettingsSection title={gt({ context: "navigation bar style" })`Navigation`}>
       <View accessibilityRole="radiogroup">
         <SettingsChoiceRow
           label="One UI"

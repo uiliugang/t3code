@@ -74,18 +74,19 @@ export type RecreatedWorktreeAction =
       readonly project?: Project;
     };
 
+type RestoreError =
+  | WorktreeRecreateError
+  | WorktreeRecreateNoBaseError
+  | WorktreeMetadataMissingError
+  | TaskFolderCheckoutBlockedError;
+
 export class ThreadWorktreeRestore extends Context.Service<
   ThreadWorktreeRestore,
   {
-    readonly restore: (
+    readonly restore: (thread: WorktreeThread) => Effect.Effect<void, RestoreError>;
+    readonly restoreLeased: (
       thread: WorktreeThread,
-    ) => Effect.Effect<
-      void,
-      | WorktreeRecreateError
-      | WorktreeRecreateNoBaseError
-      | WorktreeMetadataMissingError
-      | TaskFolderCheckoutBlockedError
-    >;
+    ) => Effect.Effect<RecreatedWorktree | void, RestoreError>;
     readonly takeRecreated: (
       threadId: ThreadId,
       options?: RecreatedWorktreeAction,

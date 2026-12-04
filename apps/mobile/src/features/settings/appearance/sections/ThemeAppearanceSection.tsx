@@ -1,5 +1,5 @@
 import { useUiTranslation } from "../../../../lib/useUiTranslation";
-import { msg, useMessages } from "gt-react-native";
+import { msg, useMessages, type Msg } from "gt-react-native";
 import { memo, useId } from "react";
 import { Pressable, View } from "react-native";
 import Svg, { Circle, Defs, RadialGradient, Stop } from "react-native-svg";
@@ -22,11 +22,11 @@ import type { MessageResolver } from "../../../../i18n/messages";
 import { cn } from "../../../../lib/cn";
 import { useAppearancePreferences } from "../AppearancePreferencesProvider";
 
-const THEME_NAMES: Readonly<Record<string, string>> = {
-  grove: msg("Grove", { $context: "color theme name" }),
-  ocean: msg("Ocean", { $context: "color theme name" }),
-  ember: msg("Ember", { $context: "color theme name" }),
-  iris: msg("Iris", { $context: "color theme name" }),
+const THEME_NAMES: Readonly<Record<string, string | Msg>> = {
+  grove: msg({ context: "color theme name" })`Grove`,
+  ocean: msg({ context: "color theme name" })`Ocean`,
+  ember: msg({ context: "color theme name" })`Ember`,
+  iris: msg({ context: "color theme name" })`Iris`,
 };
 
 function themeName(
@@ -39,11 +39,11 @@ function themeName(
 
 const APPEARANCE_MODES: ReadonlyArray<{
   readonly id: MobileThemeMode;
-  readonly label: string;
+  readonly label: string | Msg;
 }> = [
-  { id: "system", label: msg("System", { $context: "appearance follows the system" }) },
-  { id: "light", label: msg("Light", { $context: "light appearance" }) },
-  { id: "dark", label: msg("Dark", { $context: "dark appearance" }) },
+  { id: "system", label: msg({ context: "appearance follows the system" })`System` },
+  { id: "light", label: msg({ context: "light appearance" })`Light` },
+  { id: "dark", label: msg({ context: "dark appearance" })`Dark` },
 ];
 
 const previewPercentage = (value: number) => `${value * 100}%`;

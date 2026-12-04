@@ -4,10 +4,79 @@ import { page, userEvent } from "vite-plus/test/browser";
 import JSZip from "jszip";
 import "~/index.css";
 import { RightPanelSheet } from "~/components/RightPanelSheet";
-import { act, render } from "../../../../test/render";
+import { act, fakeTimers, render } from "../../../../test/render";
 import Spreadsheet from "./Spreadsheet";
 import { createWorkerClient } from "./worker-rpc";
 import type { SheetMethods } from "./sheet-protocol";
+
+it("reuses a recovering workbook while the selected sheet changes", async () => {
+  const archive = new JSZip();
+  archive.file(
+    "xl/workbook.xml",
+    '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Budget" sheetId="1" r:id="rId1"/><sheet name="Other" sheetId="2" r:id="rId2"/></sheets></workbook>',
+  );
+  archive.file(
+    "xl/_rels/workbook.xml.rels",
+    '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+  );
+  for (const sheet of [1, 2]) {
+    archive.file(`xl/worksheets/sheet${sheet}.xml`, "<worksheet><sheetData/></worksheet>");
+  }
+  const onDetails = vi.fn();
+  const onError = vi.fn();
+  await using screen = await render(
+    createElement(Spreadsheet, {
+      bytes: await archive.generateAsync({ type: "arraybuffer" }),
+      view: { digitWidth: 7, themeFonts: { major: "Calibri Light", minor: "Calibri" } },
+      onDetails,
+      onError,
+    }),
+  );
+  const budget = screen.getByRole("tab", { name: "Budget" });
+  const other = screen.getByRole("tab", { name: "Other" });
+  await expect.element(budget).toHaveAttribute("aria-selected", "true");
+
+  const opens: Array<() => void> = [];
+  const shows: Array<() => void> = [];
+  let timedOut = false;
+  const postMessage = Worker.prototype.postMessage;
+  using _hold = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+    this: Worker,
+    message: { method: string },
+    options?: Transferable[] | StructuredSerializeOptions,
+  ) {
+    const send = () => Reflect.apply(postMessage, this, [message, options]);
+    if (message.method === "open") opens.push(send);
+    else if (message.method !== "show") send();
+    else if (timedOut) shows.push(send);
+    else timedOut = true;
+  });
+
+  const clickTab = (tab: typeof other) =>
+    act(() => {
+      tab.element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+  {
+    using _timers = fakeTimers();
+    await clickTab(other);
+    expect(timedOut).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+  }
+  for (const tab of [other, budget, other]) await clickTab(tab);
+  expect(opens).toHaveLength(1);
+
+  await act(opens[0]!);
+  await vi.waitFor(() => expect(shows).toHaveLength(1));
+  await clickTab(budget);
+  await act(shows[0]!);
+  await vi.waitFor(() => expect(shows).toHaveLength(2));
+  await act(shows[1]!);
+
+  await vi.waitFor(() => expect(onDetails).toHaveBeenCalledTimes(2));
+  await expect.element(budget).toHaveAttribute("aria-selected", "true");
+  expect(opens).toHaveLength(1);
+  expect(onError).not.toHaveBeenCalled();
+});
 
 it.each([
   ["Calibri", 15],

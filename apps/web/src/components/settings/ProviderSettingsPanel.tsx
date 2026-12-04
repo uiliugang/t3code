@@ -286,20 +286,19 @@ function EnvironmentUnavailablePlaceholder({
   readonly deviceTabs?: ReactNode;
   readonly headerAction?: ReactNode;
 }) {
-  const t = useUiTranslation();
   const gt = useGT();
   const m = useMessages();
   const isLoading = access.kind === "loading";
   const title = isLoading
-    ? gt("Loading provider settings")
+    ? gt`Loading provider settings`
     : access.kind === "error"
-      ? gt("Could not connect to this device")
-      : gt("Provider settings are unavailable");
+      ? gt`Could not connect to this device`
+      : gt`Provider settings are unavailable`;
   const description = isLoading
     ? access.reason === "permissions"
-      ? gt("Checking what this session is allowed to change.")
-      : gt("Waiting for {environment}''s configuration.", { environment: environment.label })
-    : connectionStatusTitle(environment.connection, t);
+      ? gt`Checking what this session is allowed to change.`
+      : gt`Waiting for ${{ environment: environment.label }}'s configuration.`
+    : connectionStatusTitle(environment.connection, m);
   const error = isLoading ? null : connectionErrorText(environment.connection, m);
   // Wedged devices can remain here indefinitely; a spinner would continuously repaint.
   return (
@@ -466,11 +465,11 @@ function ProviderSettingsPanelContent(target: ProviderSettingsTarget) {
       {options.length === 0 && !targetEnvironmentMissing ? (
         <ProviderSettingsPlaceholder
           icon={<EnvironmentMachineIcon kind={resolveEnvironmentMachineKind(null)} />}
-          title={isReady ? gt("No connected devices") : gt("Loading devices")}
+          title={isReady ? gt`No connected devices` : gt`Loading devices`}
           description={
             isReady
-              ? gt("Connect an execution environment before configuring providers.")
-              : gt("Reading connected execution environments.")
+              ? gt`Connect an execution environment before configuring providers.`
+              : gt`Reading connected execution environments.`
           }
         />
       ) : null}
@@ -658,7 +657,7 @@ export function EnvironmentProviderSettings({
             description:
               error instanceof Error
                 ? (thrownErrorMessage(error, resolveNow) ?? error.message)
-                : gt("The authentication request expired."),
+                : gt`The authentication request expired.`,
           });
         }
       });
@@ -730,13 +729,11 @@ export function EnvironmentProviderSettings({
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: gt("Could not update {provider}", {
-              provider: PROVIDER_DISPLAY_NAMES[candidate.driver] ?? candidate.driver,
-            }),
+            title: gt`Could not update ${{ provider: PROVIDER_DISPLAY_NAMES[candidate.driver] ?? candidate.driver }}`,
             description:
               error instanceof Error
                 ? (errorDisplayMessage(error, resolveNow) ?? error.message)
-                : gt("The provider update command could not be started."),
+                : gt`The provider update command could not be started.`,
           }),
         );
       }
@@ -857,11 +854,11 @@ export function EnvironmentProviderSettings({
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not update provider instance"),
+        title: gt`Could not update provider instance`,
         description:
           error instanceof Error
             ? (thrownErrorMessage(error, resolveNow) ?? error.message)
-            : gt("The settings update failed."),
+            : gt`The settings update failed.`,
       });
     }
     return result._tag !== "Failure";
@@ -927,7 +924,7 @@ export function EnvironmentProviderSettings({
             error instanceof Error
               ? (thrownErrorMessage(error, resolveNow) ?? error.message)
               : cleanupFailed
-                ? gt("Managed binary cleanup failed.")
+                ? gt`Managed binary cleanup failed.`
                 : t("The settings update failed."),
         });
         return;
@@ -952,11 +949,11 @@ export function EnvironmentProviderSettings({
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not reset provider instance"),
+        title: gt`Could not reset provider instance`,
         description:
           error instanceof Error
             ? (thrownErrorMessage(error, resolveNow) ?? error.message)
-            : gt("The settings update failed."),
+            : gt`The settings update failed.`,
       });
     }
   });
@@ -1096,11 +1093,8 @@ export function EnvironmentProviderSettings({
         {readOnly ? (
           <SettingsGroup divided={false} className="overflow-hidden">
             <SettingsRow
-              title={gt("Limited permissions")}
-              description={gt(
-                "This session can view {environment}''s providers but can't change their settings.",
-                { environment: environmentLabel },
-              )}
+              title={gt`Limited permissions`}
+              description={gt`This session can view ${{ environment: environmentLabel }}'s providers but can't change their settings.`}
             />
           </SettingsGroup>
         ) : null}
@@ -1200,7 +1194,7 @@ export function EnvironmentProviderSettings({
                 className={!canWriteSettings ? "opacity-50" : undefined}
               >
                 <SettingResetButton
-                  ariaLabel={gt("Reset provider health check interval to default")}
+                  ariaLabel={gt`Reset provider health check interval to default`}
                   onClick={() =>
                     updateSettings(
                       backgroundActivityOverrideSettings(
@@ -1225,9 +1219,9 @@ export function EnvironmentProviderSettings({
             >
               <IntervalSecondsField
                 labels={{
-                  decrease: gt("Decrease provider health check interval"),
-                  input: gt("Provider health check interval in seconds"),
-                  increase: gt("Increase provider health check interval"),
+                  decrease: gt`Decrease provider health check interval`,
+                  input: gt`Provider health check interval in seconds`,
+                  increase: gt`Increase provider health check interval`,
                 }}
                 value={providerHealthRefreshIntervalSeconds}
                 min={0}
@@ -1365,8 +1359,8 @@ function ProviderInstanceRow({
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not sync models"),
-        description: thrownErrorMessage(error, resolveNow) ?? gt("The model sync failed."),
+        title: gt`Could not sync models`,
+        description: thrownErrorMessage(error, resolveNow) ?? gt`The model sync failed.`,
       });
     } else if (result._tag === "Success") {
       const provider = result.value.providers.find(
@@ -1375,7 +1369,7 @@ function ProviderInstanceRow({
       if (provider?.status !== "ready" && provider?.message) {
         toastManager.add({
           type: "error",
-          title: gt("Could not sync models"),
+          title: gt`Could not sync models`,
           description: provider.message,
         });
       }
@@ -1530,9 +1524,7 @@ function ProviderInstanceRow({
       headerAction={
         mode === "editor" && isDefault && isDirty ? (
           <SettingResetButton
-            ariaLabel={gt("Reset {provider} provider settings to default", {
-              provider: resetLabel,
-            })}
+            ariaLabel={gt`Reset ${{ provider: resetLabel }} provider settings to default`}
             onClick={() => actions.resetDefaultInstance(driver)}
           />
         ) : null

@@ -86,7 +86,7 @@ export function NewTaskMultipleProjectsPicker(props: {
     } else if (resolveDraftProjectSelection([...selected, project], props.projects)) {
       setSelectedKeys([...validKeys, key]);
     } else {
-      setError(gt("Choose up to 16 repositories from one environment."));
+      setError(gt`Choose up to 16 repositories from one environment.`);
     }
   };
 
@@ -105,7 +105,7 @@ export function NewTaskMultipleProjectsPicker(props: {
       await props.onApply(resolved, request.signal);
     } catch (cause) {
       if (!request.signal.aborted) {
-        setError(errorDisplayMessage(cause, m) ?? gt("Could not open the workspace. Try again."));
+        setError(errorDisplayMessage(cause, m) ?? gt`Could not open the workspace. Try again.`);
       }
     }
     pending.current = null;
@@ -113,20 +113,20 @@ export function NewTaskMultipleProjectsPicker(props: {
   };
 
   const feedback = !selectionAvailable
-    ? gt("A selected project is no longer available. Choose projects again.")
+    ? gt`A selected project is no longer available. Choose projects again.`
     : error;
 
   return (
     <View className="flex-1 bg-sheet">
-      <AppBar title={gt("Select multiple projects")} onBack={cancel} hideBottomBorder />
+      <AppBar title={gt`Select multiple projects`} onBack={cancel} hideBottomBorder />
       <ScreenContent>
         <View className="w-full max-w-[720px] flex-row self-center px-4 pt-4">
           <SearchField
             inputRef={inputRef}
             autoFocus={false}
-            accessibilityLabel={gt("Search projects")}
-            clearAccessibilityLabel={gt("Clear search")}
-            placeholder={gt("Search projects")}
+            accessibilityLabel={gt`Search projects`}
+            clearAccessibilityLabel={gt`Clear search`}
+            placeholder={gt`Search projects`}
             value={search}
             onChangeText={setSearch}
           />
@@ -143,7 +143,7 @@ export function NewTaskMultipleProjectsPicker(props: {
             const environmentLabel = showEnvironments
               ? props.environmentLabels.get(project.environmentId)
               : undefined;
-            const primaryLabel = primary ? gt("Primary project") : undefined;
+            const primaryLabel = primary ? gt`Primary project` : undefined;
             return (
               <Pressable
                 key={key}
@@ -203,7 +203,7 @@ export function NewTaskMultipleProjectsPicker(props: {
           })}
           {visible.length === 0 ? (
             <Text className="px-3 py-4 text-center text-foreground-muted">
-              {gt("No matching projects")}
+              {gt`No matching projects`}
             </Text>
           ) : null}
         </ScreenScrollView>
@@ -213,7 +213,7 @@ export function NewTaskMultipleProjectsPicker(props: {
         >
           {selected.length > 1 ? (
             <Text accessibilityLiveRegion="polite" className="text-sm text-foreground-muted">
-              {gt("{count} projects selected", { count: selected.length })}
+              {gt`${{ count: selected.length }} projects selected`}
             </Text>
           ) : null}
           {feedback ? (
@@ -223,14 +223,14 @@ export function NewTaskMultipleProjectsPicker(props: {
           ) : null}
           <View className="flex-row items-stretch gap-2">
             <View>
-              <Button label={gt("Cancel")} stretch onPress={cancel} />
+              <Button label={gt`Cancel`} stretch onPress={cancel} />
             </View>
             <View className="min-w-0 flex-1">
               <Button
                 label={
                   selection?.kind === "adhoc-group"
-                    ? gt("Create workspace and continue")
-                    : gt("Continue")
+                    ? gt`Create workspace and continue`
+                    : gt`Continue`
                 }
                 tone="primary"
                 fullWidth

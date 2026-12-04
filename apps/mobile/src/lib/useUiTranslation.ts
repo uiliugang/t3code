@@ -1,12 +1,9 @@
-import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import { useLocale } from "gt-react-native";
 import { translateUi } from "@t3tools/shared/uiLocale";
 import { useCallback } from "react";
-import { mobilePreferencesAtom } from "../state/preferences";
 
 export function useUiLanguage() {
-  const result = useAtomValue(mobilePreferencesAtom);
-  return AsyncResult.isSuccess(result) ? (result.value.uiLanguage ?? "en") : "en";
+  return useLocale() === "zh" ? "zh-CN" : "en";
 }
 
 export function useUiTranslation() {

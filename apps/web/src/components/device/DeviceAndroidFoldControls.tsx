@@ -66,8 +66,8 @@ export function DeviceAndroidFoldControls(props: {
         setAngle(foldAngle(fold));
         setError(
           controller.signal.aborted
-            ? gt("Fold command timed out.")
-            : (thrownErrorMessage(cause, m) ?? gt("Could not change fold posture.")),
+            ? gt`Fold command timed out.`
+            : (thrownErrorMessage(cause, m) ?? gt`Could not change fold posture.`),
         );
       })
       .finally(() => {

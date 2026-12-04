@@ -21,7 +21,7 @@ import type {
   IssueListState,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { msg, useGT, useMessages } from "gt-react-native";
+import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { use, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Keyboard, Platform, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -63,20 +63,20 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 
 const DEFAULT_ISSUE_LIST_INPUT = { state: "open", involvement: "all", limit: 50 } as const;
 const STATES = {
-  open: msg("Open", { $context: "issue state" }),
-  closed: msg("Closed", { $context: "issue state" }),
+  open: msg({ context: "issue state" })`Open`,
+  closed: msg({ context: "issue state" })`Closed`,
   all: msg("All states"),
-} as const satisfies Record<IssueListState, string>;
+} as const satisfies Record<IssueListState, string | Msg>;
 const INVOLVEMENT = {
-  all: msg("Everyone", { $context: "issue filter" }),
+  all: msg({ context: "issue filter" })`Everyone`,
   assigned: msg("Assigned to you"),
   authored: msg("Opened by you"),
   mentioned: msg("Mentioning you"),
-} as const satisfies Record<IssueInvolvement, string>;
+} as const satisfies Record<IssueInvolvement, string | Msg>;
 const SORTS = {
   updated: msg("Recently updated"),
-  created: msg("Newest", { $context: "sort order" }),
-} as const satisfies Record<IssueListSort, string>;
+  created: msg({ context: "sort order" })`Newest`,
+} as const satisfies Record<IssueListSort, string | Msg>;
 // A 12dp inset keeps 16dp chips concentric with Android's 28dp ScreenContent corner.
 const FILTER_ROW_STYLE =
   Platform.OS === "android"
@@ -84,13 +84,13 @@ const FILTER_ROW_STYLE =
     : { paddingHorizontal: 16, paddingTop: 2, paddingBottom: 10, gap: 8 };
 
 function choices<Value extends string>(
-  options: Readonly<Record<Value, string>>,
+  options: Readonly<Record<Value, string | Msg>>,
   selected: Value,
   resolve: MessageResolver,
   /** Prefixes the ids, for a menu that holds more than one set of choices. */
   field?: string,
 ) {
-  return (Object.entries(options) as Array<[Value, string]>).map(([id, title]) => ({
+  return (Object.entries(options) as Array<[Value, string | Msg]>).map(([id, title]) => ({
     id: field ? `${field}:${id}` : id,
     title: resolve(title),
     state: id === selected ? ("on" as const) : ("off" as const),
@@ -232,7 +232,7 @@ export function IssuesScreen(
       ...(group.tracker.configured
         ? []
         : [
-            `${group.tracker.host}: ${group.tracker.detail === null ? gt("This tracker cannot be read.") : issueTrackerDetailText(group.tracker.detail, messages)}`,
+            `${group.tracker.host}: ${group.tracker.detail === null ? gt`This tracker cannot be read.` : issueTrackerDetailText(group.tracker.detail, messages)}`,
           ]),
       ...group.errors.map((error) => `${error.projectTitle}: ${error.message}`),
     ]),
@@ -274,12 +274,12 @@ export function IssuesScreen(
           actions: [
             {
               id: "state",
-              title: gt("State", { $context: "issue state filter" }),
+              title: gt({ context: "issue state filter" })`State`,
               subactions: choices(STATES, state, messages, "state"),
             },
             {
               id: "involvement",
-              title: gt("Involvement"),
+              title: gt`Involvement`,
               subactions: choices(INVOLVEMENT, involvement, messages, "involvement"),
             },
             {
@@ -293,17 +293,17 @@ export function IssuesScreen(
               id: "assignee",
               title:
                 assignee === null
-                  ? gt("Assignee…")
-                  : gt("Assignee: {name}…", { name: assignee.name ?? assignee.login }),
+                  ? gt`Assignee…`
+                  : gt`Assignee: ${{ name: assignee.name ?? assignee.login }}…`,
             },
             {
               id: "sort",
-              title: gt("Sort", { $context: "noun, sort order menu" }),
+              title: gt({ context: "noun, sort order menu" })`Sort`,
               subactions: choices(SORTS, sort, messages, "sort"),
             },
             {
               id: "reset",
-              title: gt("Reset filters"),
+              title: gt`Reset filters`,
               attributes: { disabled: !customized },
             },
           ],
@@ -390,7 +390,7 @@ export function IssuesScreen(
                 read={(preferences) => preferences.issueSavedViews}
                 write={(issueSavedViews) => ({ issueSavedViews })}
                 list="issue"
-                suggestedName={involvement === "assigned" ? gt("Issues Assigned to Me") : ""}
+                suggestedName={involvement === "assigned" ? gt`Issues Assigned to Me` : ""}
                 matches={issueViewMatches}
                 scope={{
                   query: tab.searchMode === "resting" ? "" : tab.query,
@@ -418,7 +418,7 @@ export function IssuesScreen(
               <ListFilterMenu
                 label={messages(STATES[state])}
                 active={state !== "open"}
-                accessibilityLabel={gt("Filter by state")}
+                accessibilityLabel={gt`Filter by state`}
                 actions={choices(STATES, state, messages)}
                 onSelect={(id) => {
                   setState(id as IssueListState);
@@ -428,7 +428,7 @@ export function IssuesScreen(
               <ListFilterMenu
                 label={messages(INVOLVEMENT[involvement])}
                 active={involvement !== "all"}
-                accessibilityLabel={gt("Filter by involvement")}
+                accessibilityLabel={gt`Filter by involvement`}
                 actions={choices(INVOLVEMENT, involvement, messages)}
                 onSelect={(id) => {
                   setInvolvement(id as IssueInvolvement);
@@ -469,7 +469,7 @@ export function IssuesScreen(
               <ListFilterMenu
                 label={messages(SORTS[sort])}
                 active={sort !== "updated"}
-                accessibilityLabel={gt("Sort issues")}
+                accessibilityLabel={gt`Sort issues`}
                 actions={choices(SORTS, sort, messages)}
                 onSelect={(id) => {
                   setSort(id as IssueListSort);

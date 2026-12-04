@@ -1,4 +1,4 @@
-import { msg, useGT, useMessages } from "gt-react-native";
+import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import { AsyncResult } from "effect/reactivity";
@@ -13,12 +13,12 @@ import { useUiTranslation } from "../../../../lib/useUiTranslation";
 
 const TOOL_CALL_VISIBILITY_OPTIONS: ReadonlyArray<{
   readonly value: ToolCallVisibility;
-  readonly label: string;
+  readonly label: string | Msg;
 }> = [
   { value: "showAll", label: msg("Show all") },
   { value: "hideSuccessful", label: msg("Hide successful") },
   { value: "hideAll", label: msg("Hide all") },
-  { value: "zen", label: msg("Zen", { $context: "tool call visibility: only final answers" }) },
+  { value: "zen", label: msg({ context: "tool call visibility: only final answers" })`Zen` },
 ];
 
 export function ToolCallsAppearanceSection() {
@@ -33,7 +33,7 @@ export function ToolCallsAppearanceSection() {
 
   return (
     <View className="gap-3">
-      <SettingsSection title={gt("Tool calls in chat")}>
+      <SettingsSection title={gt`Tool calls in chat`}>
         {TOOL_CALL_VISIBILITY_OPTIONS.map((option, index) => (
           <ListChoiceRow
             key={option.value}

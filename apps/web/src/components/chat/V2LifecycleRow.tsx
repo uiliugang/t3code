@@ -1,5 +1,5 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
-import { T, msg, useGT, useMessages } from "gt-react";
+import { T, msg, useGT, useMessages, type Msg } from "gt-react";
 import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { AgentElapsed } from "./AgentElapsed";
@@ -95,7 +95,7 @@ export function V2LifecycleRow(props: {
     return (
       <>
         <TimelineSystemDivider
-          label={gt("Run interrupted")}
+          label={gt`Run interrupted`}
           detail={runStopReasonLabel(item.message, m)}
           icon={CircleStopIcon}
           wrapDetail
@@ -184,7 +184,7 @@ export function V2LifecycleRow(props: {
         origin={item.origin}
         status={item.status}
         driver={item.driver}
-        title={formatSubagentDisplayTitle(item.title ?? gt("Subagent"))}
+        title={formatSubagentDisplayTitle(item.title ?? gt`Subagent`)}
         result={item.result}
         progress={item.progress}
         startedAt={item.startedAt}
@@ -200,24 +200,24 @@ export function V2LifecycleRow(props: {
 
 const STATUS_VISUALS: Record<
   OrchestrationV2TurnItem["status"],
-  { dotClass: string; label: string }
+  { dotClass: string; label: string | Msg }
 > = {
-  pending: { dotClass: "bg-info", label: msg("Queued", { $context: "subagent status" }) },
-  running: { dotClass: "bg-info", label: msg("Running", { $context: "subagent status" }) },
-  waiting: { dotClass: "bg-info", label: msg("Waiting", { $context: "subagent status" }) },
+  pending: { dotClass: "bg-info", label: msg({ context: "subagent status" })`Queued` },
+  running: { dotClass: "bg-info", label: msg({ context: "subagent status" })`Running` },
+  waiting: { dotClass: "bg-info", label: msg({ context: "subagent status" })`Waiting` },
   idle: {
     dotClass: "bg-muted-foreground/50",
-    label: msg("Idle · resumable", { $context: "subagent status" }),
+    label: msg({ context: "subagent status" })`Idle · resumable`,
   },
-  completed: { dotClass: "bg-success", label: msg("Completed", { $context: "subagent status" }) },
-  failed: { dotClass: "bg-destructive", label: msg("Failed", { $context: "subagent status" }) },
+  completed: { dotClass: "bg-success", label: msg({ context: "subagent status" })`Completed` },
+  failed: { dotClass: "bg-destructive", label: msg({ context: "subagent status" })`Failed` },
   cancelled: {
     dotClass: "bg-muted-foreground/60",
-    label: msg("Stopped", { $context: "subagent status" }),
+    label: msg({ context: "subagent status" })`Stopped`,
   },
   interrupted: {
     dotClass: "bg-muted-foreground/60",
-    label: msg("Stopped", { $context: "subagent status" }),
+    label: msg({ context: "subagent status" })`Stopped`,
   },
 };
 
@@ -368,12 +368,12 @@ const NOTIFICATION_OUTCOME_STATUS: Record<
   unknown: null,
 };
 
-const NOTIFICATION_OUTCOME_LABEL: Record<OrchestrationV2Notification["outcome"], string> = {
-  completed: msg("Finished", { $context: "subagent task outcome" }),
-  failed: msg("Failed", { $context: "subagent task outcome" }),
-  cancelled: msg("Stopped", { $context: "subagent task outcome" }),
-  updated: msg("Updated", { $context: "subagent task outcome" }),
-  unknown: msg("Finished", { $context: "subagent task outcome" }),
+const NOTIFICATION_OUTCOME_LABEL: Record<OrchestrationV2Notification["outcome"], string | Msg> = {
+  completed: msg({ context: "subagent task outcome" })`Finished`,
+  failed: msg({ context: "subagent task outcome" })`Failed`,
+  cancelled: msg({ context: "subagent task outcome" })`Stopped`,
+  updated: msg({ context: "subagent task outcome" })`Updated`,
+  unknown: msg({ context: "subagent task outcome" })`Finished`,
 };
 
 export function SubagentNotificationLink(props: {
@@ -414,7 +414,7 @@ export function SubagentNotificationLink(props: {
       origin={agent.origin}
       status={agent.status}
       driver={agent.driver}
-      title={formatSubagentDisplayTitle(agent.title ?? gt("Subagent"))}
+      title={formatSubagentDisplayTitle(agent.title ?? gt`Subagent`)}
       result={agent.result}
       progress={agent.progress}
       startedAt={agent.startedAt}
@@ -514,7 +514,9 @@ function SubagentTimelineLink(props: {
             </span>
           ) : null}
           {remote !== undefined ? (
-            <span className="shrink-0 text-xs text-muted-foreground">{remote.label}</span>
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {t("on {environment}", { environment: remote.label })}
+            </span>
           ) : null}
         </span>
         <span

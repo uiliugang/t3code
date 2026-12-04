@@ -5,10 +5,12 @@ import {
   IssueDetail,
   IssueListEntry,
   type IssueCreateResult,
+  type IssueError,
   type IssueListState,
   IssueRef,
   type PullRequestAction,
   type PullRequestDetail,
+  type PullRequestListCursors,
   PullRequestListEntry,
   type PullRequestListState,
   type PullRequestMergeMethod,
@@ -39,12 +41,24 @@ import type { ReferenceInput } from "./WorkflowStore.ts";
 
 export class WorkflowForgeError extends Schema.TaggedError<WorkflowForgeError>()(
   "WorkflowForgeError",
-  { reason: Schema.String },
+  {
+    reason: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
 ) {
   override get message(): string {
     return this.reason;
   }
 }
+
+const issueWriteFailure = (reason: string) => (cause: IssueError) =>
+  new WorkflowForgeError({
+    reason:
+      cause._tag === "IssueOperationError" && cause.cause === undefined
+        ? `${reason}: ${cause.detail}`
+        : reason,
+    cause,
+  });
 
 /** What an issue trigger gives its run, and what `issues.list` returns rows of. */
 export const Issue = IssueListEntry;
@@ -146,6 +160,12 @@ export interface PullRequestQuery {
   readonly state?: PullRequestListState | undefined;
   readonly query?: string | undefined;
   readonly limit?: number | undefined;
+}
+
+/** One slice of a listing, and where the next one starts; no `cursors` when there is none. */
+export interface PullRequestPage {
+  readonly entries: ReadonlyArray<PullRequest>;
+  readonly cursors: PullRequestListCursors | undefined;
 }
 
 type PullRequestSeen = Parameters<typeof pullRequestReference>[1];
@@ -307,6 +327,9 @@ export class WorkflowForge extends Context.Service<
       readonly list: (
         query: PullRequestQuery,
       ) => Effect.Effect<ReadonlyArray<PullRequest>, WorkflowForgeError>;
+      readonly listPage: (
+        query: PullRequestQuery & { readonly cursors?: PullRequestListCursors | undefined },
+      ) => Effect.Effect<PullRequestPage, WorkflowForgeError>;
       readonly read: (
         pullRequest: PullRequestAddress,
       ) => Effect.Effect<PullRequestDetail, WorkflowForgeError>;
@@ -322,13 +345,6 @@ export class WorkflowForge extends Context.Service<
     };
   }
 >()("t3/workflows/WorkflowForge") {}
-
-const failed =
-  (what: string) =>
-  (cause: unknown): WorkflowForgeError =>
-    new WorkflowForgeError({
-      reason: `${what}: ${cause instanceof Error ? cause.message : String(cause)}`,
-    });
 
 const missing = (what: string) => () =>
   Effect.fail(
@@ -347,6 +363,7 @@ export const unavailable = WorkflowForge.of({
   },
   pullRequests: {
     list: missing("Pull requests"),
+    listPage: missing("Pull requests"),
     read: missing("Pull requests"),
     comment: missing("Pull requests"),
     act: missing("Pull requests"),
@@ -364,7 +381,11 @@ export const layer = Layer.effect(
       if (!isProjectPath(project)) return ProjectId.make(project);
       const found = yield* projects
         .getByWorkspaceRoot(project)
-        .pipe(Effect.mapError(failed("Could not read the project")));
+        .pipe(
+          Effect.mapError(
+            (cause) => new WorkflowForgeError({ reason: "Could not read the project", cause }),
+          ),
+        );
       if (Option.isNone(found)) {
         return yield* new WorkflowForgeError({ reason: `No project is registered at ${project}.` });
       }
@@ -384,7 +405,12 @@ export const layer = Layer.effect(
       }
       const resolved = yield* issues
         .resolveUrl(issue.url, yield* projectIdOf(issue.project))
-        .pipe(Effect.mapError(failed(`Could not find the issue at ${issue.url}`)));
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new WorkflowForgeError({ reason: `Could not find the issue at ${issue.url}`, cause }),
+          ),
+        );
       return {
         projectId: resolved.projectId,
         tracker: resolved.tracker,
@@ -442,6 +468,35 @@ export const layer = Layer.effect(
     const pullRequestTouched = (ref: PullRequestRef, seen: PullRequestSeen) =>
       noteReference(pullRequestReferenceOf(ref, seen));
 
+    const listPullRequestPage = Effect.fn("WorkflowForge.pullRequests.listPage")(function* (
+      query: PullRequestQuery & { readonly cursors?: PullRequestListCursors | undefined },
+    ) {
+      const result = yield* pullRequests
+        .list({
+          projectId: yield* projectIdOf(query.project),
+          state: query.state ?? "open",
+          ...(query.query === undefined ? {} : { query: query.query }),
+          ...(query.limit === undefined ? {} : { limit: query.limit }),
+          ...(query.cursors === undefined ? {} : { cursors: query.cursors }),
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) => new WorkflowForgeError({ reason: "Could not list pull requests", cause }),
+          ),
+        );
+      const problem = result.errors[0];
+      if (result.entries.length === 0 && problem !== undefined) {
+        return yield* new WorkflowForgeError({
+          reason: "Could not list pull requests",
+          cause: problem,
+        });
+      }
+      return {
+        entries: result.entries,
+        cursors: Object.keys(result.nextCursors).length === 0 ? undefined : result.nextCursors,
+      };
+    });
+
     return WorkflowForge.of({
       issues: {
         list: Effect.fn("WorkflowForge.issues.list")(function* (query) {
@@ -455,12 +510,17 @@ export const layer = Layer.effect(
               ...(query.sort === undefined ? {} : { sort: query.sort }),
               ...(query.limit === undefined ? {} : { limit: query.limit }),
             })
-            .pipe(Effect.mapError(failed("Could not list issues")));
+            .pipe(
+              Effect.mapError(
+                (cause) => new WorkflowForgeError({ reason: "Could not list issues", cause }),
+              ),
+            );
           // A listing answers with what it could read. One that read nothing is a failure.
           const problem = result.errors[0];
           if (result.entries.length === 0 && problem !== undefined) {
             return yield* new WorkflowForgeError({
-              reason: `Could not list issues: ${problem.message}`,
+              reason: "Could not list issues",
+              cause: problem,
             });
           }
           return result.entries;
@@ -469,7 +529,11 @@ export const layer = Layer.effect(
           const ref = yield* issueRef(issue);
           const detail = yield* issues
             .detail(ref)
-            .pipe(Effect.mapError(failed("Could not read the issue")));
+            .pipe(
+              Effect.mapError(
+                (cause) => new WorkflowForgeError({ reason: "Could not read the issue", cause }),
+              ),
+            );
           yield* noteReference(issueReference({ ...ref, key: detail.key }, detail));
           return detail;
         }),
@@ -477,20 +541,26 @@ export const layer = Layer.effect(
           const ref = yield* issueRef(issue);
           const written = yield* issues
             .comment({ ...ref, body })
-            .pipe(Effect.mapError(failed("Could not comment on the issue")));
+            .pipe(Effect.mapError(issueWriteFailure("Could not comment on the issue")));
           yield* issueTouched(ref, issue, written);
         }),
         setState: Effect.fn("WorkflowForge.issues.setState")(function* (issue, state) {
           const ref = yield* issueRef(issue);
           const written = yield* issues
             .setState({ ...ref, state })
-            .pipe(Effect.mapError(failed("Could not change the issue's state")));
+            .pipe(Effect.mapError(issueWriteFailure("Could not change the issue's state")));
           yield* issueTouched(ref, issue, written);
         }),
         create: Effect.fn("WorkflowForge.issues.create")(function* (input) {
-          const scope = yield* issues
-            .projectScope(yield* projectIdOf(input.project))
-            .pipe(Effect.mapError(failed("Could not find the project's issue tracker")));
+          const scope = yield* issues.projectScope(yield* projectIdOf(input.project)).pipe(
+            Effect.mapError(
+              (cause) =>
+                new WorkflowForgeError({
+                  reason: "Could not find the project's issue tracker",
+                  cause,
+                }),
+            ),
+          );
           const created = yield* issues
             .create({
               projectId: scope.projectId,
@@ -502,7 +572,11 @@ export const layer = Layer.effect(
               labels: [...(input.labels ?? [])],
               assignees: [...(input.assignees ?? [])],
             })
-            .pipe(Effect.mapError(failed("Could not file the issue")));
+            .pipe(
+              Effect.mapError(
+                (cause) => new WorkflowForgeError({ reason: "Could not file the issue", cause }),
+              ),
+            );
           yield* noteReference(
             issueReference(
               { ...scope, key: created.key, url: created.url },
@@ -517,37 +591,33 @@ export const layer = Layer.effect(
         }),
       },
       pullRequests: {
-        list: Effect.fn("WorkflowForge.pullRequests.list")(function* (query) {
-          const result = yield* pullRequests
-            .list({
-              projectId: yield* projectIdOf(query.project),
-              state: query.state ?? "open",
-              ...(query.query === undefined ? {} : { query: query.query }),
-              ...(query.limit === undefined ? {} : { limit: query.limit }),
-            })
-            .pipe(Effect.mapError(failed("Could not list pull requests")));
-          const problem = result.errors[0];
-          if (result.entries.length === 0 && problem !== undefined) {
-            return yield* new WorkflowForgeError({
-              reason: `Could not list pull requests: ${problem.message}`,
-            });
-          }
-          return result.entries;
-        }),
+        list: (query) => Effect.map(listPullRequestPage(query), (page) => page.entries),
+        listPage: listPullRequestPage,
         read: Effect.fn("WorkflowForge.pullRequests.read")(function* (pullRequest) {
           const ref = yield* pullRequestRef(pullRequest);
           // Fresh, not a held copy: checks that passed before a push must not end a wait after it.
           const detail = yield* pullRequests
             .detail({ ...ref, allowStale: false })
-            .pipe(Effect.mapError(failed("Could not read the pull request")));
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new WorkflowForgeError({ reason: "Could not read the pull request", cause }),
+              ),
+            );
           yield* pullRequestTouched(ref, detail);
           return detail;
         }),
         comment: Effect.fn("WorkflowForge.pullRequests.comment")(function* (pullRequest, body) {
           const ref = yield* pullRequestRef(pullRequest);
-          yield* pullRequests
-            .comment({ ...ref, body })
-            .pipe(Effect.mapError(failed("Could not comment on the pull request")));
+          yield* pullRequests.comment({ ...ref, body }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new WorkflowForgeError({
+                  reason: "Could not comment on the pull request",
+                  cause,
+                }),
+            ),
+          );
           yield* pullRequestTouched(ref, seenOf(pullRequest));
         }),
         act: Effect.fn("WorkflowForge.pullRequests.act")(function* (pullRequest, action, options) {
@@ -558,7 +628,12 @@ export const layer = Layer.effect(
               action,
               ...(options?.mergeMethod === undefined ? {} : { mergeMethod: options.mergeMethod }),
             })
-            .pipe(Effect.mapError(failed(`Could not ${action} the pull request`)));
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new WorkflowForgeError({ reason: `Could not ${action} the pull request`, cause }),
+              ),
+            );
           yield* pullRequestTouched(ref, seenOf(pullRequest));
         }),
       },

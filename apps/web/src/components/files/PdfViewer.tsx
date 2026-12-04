@@ -239,6 +239,10 @@ function PdfPage(props: {
                   event.preventDefault();
                   props.onPageLink(link.page);
                 }}
+                onAuxClick={(event) => {
+                  // Middle-clicking an <a> skips onClick and would open #page=N in a new app tab.
+                  if (event.button === 1) event.preventDefault();
+                }}
               />
             );
           })}
@@ -269,6 +273,14 @@ export default function PdfViewer(props: {
   const [incorrectPassword, setIncorrectPassword] = useState<boolean | null>(null);
   const submitPassword = useRef<((password: string) => void) | null>(null);
   const [revision, setRevision] = useState(0);
+  // Signed URL renewals do not reload the document, but a retry follows them until its fetch succeeds.
+  const [src, setSrc] = useState(props.src);
+  const [retrying, setRetrying] = useState(false);
+  if (retrying && src !== props.src) {
+    setSrc(props.src);
+    setError(null);
+    setPdf(null);
+  }
   const [ratios, setRatios] = useState<readonly number[]>([]);
   const [zoom, setZoom] = useState(initialView.zoom);
   const [pageWidth, setPageWidth] = useState(612);
@@ -296,13 +308,14 @@ export default function PdfViewer(props: {
       }, 30_000);
     let timeout = startTimeout();
     void readBoundedDocument(
-      props.src,
+      src,
       controller.signal,
       50 * 1024 * 1024,
       revision > 0 ? "reload" : "default",
     )
       .then(async (bytes) => {
         controller.signal.throwIfAborted();
+        setRetrying(false);
         task = openPdf(bytes);
         task.onPassword = (updatePassword: (password: string) => void, reason: number) => {
           if (controller.signal.aborted) return;
@@ -350,7 +363,7 @@ export default function PdfViewer(props: {
       clearTimeout(timeout);
       void task?.destroy();
     };
-  }, [props.src, revision, initialPage, savedPosition]);
+  }, [src, revision, initialPage, savedPosition]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure the PDF viewport before paint and observe resizes for fit-width sizing and visible-page selection.
   useLayoutEffect(() => {
     const node = scroll.current;
@@ -410,6 +423,13 @@ export default function PdfViewer(props: {
   const showPage = (index: number) => {
     scroll.current?.scrollTo({ top: pdfPageScrollTop(offsets, index) });
   };
+  const stepPage = (delta: -1 | 1) => {
+    if (!pdf) return;
+    const next = current + delta;
+    const atLimit = delta < 0 ? next <= 0 : next + 1 >= pdf.numPages;
+    if (atLimit) scroll.current?.focus({ preventScroll: true });
+    showPage(next);
+  };
   const changeZoom = (value: number | null) => {
     zoomAnchor.current = {
       page: current,
@@ -417,6 +437,12 @@ export default function PdfViewer(props: {
       width,
     };
     setZoom(value);
+  };
+  const stepZoom = (direction: -1 | 1) => {
+    const next = stepPdfZoom(scale, direction);
+    const atLimit = direction < 0 ? next <= PDF_MIN_ZOOM : next >= PDF_MAX_ZOOM;
+    if (atLimit) scroll.current?.focus({ preventScroll: true });
+    changeZoom(next);
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Restore the DOM scroll anchor after a zoom or resize has committed the new page width.
   useLayoutEffect(() => {
@@ -502,21 +528,21 @@ export default function PdfViewer(props: {
         <FileSurfaceAction
           label={t("Previous page")}
           disabled={!pdf || current === 0}
-          onPress={() => showPage(current - 1)}
+          onPress={() => stepPage(-1)}
         >
           <ChevronUpIcon className="size-3.5" />
         </FileSurfaceAction>
         <FileSurfaceAction
           label={t("Next page")}
           disabled={!pdf || current + 1 >= pdf.numPages}
-          onPress={() => showPage(current + 1)}
+          onPress={() => stepPage(1)}
         >
           <ChevronDownIcon className="size-3.5" />
         </FileSurfaceAction>
         <FileSurfaceAction
           label={t("Zoom out")}
           disabled={scale <= PDF_MIN_ZOOM}
-          onPress={() => changeZoom(stepPdfZoom(scale, -1))}
+          onPress={() => stepZoom(-1)}
         >
           <MinusIcon className="size-3.5" />
         </FileSurfaceAction>
@@ -526,7 +552,7 @@ export default function PdfViewer(props: {
         <FileSurfaceAction
           label={t("Zoom in")}
           disabled={scale >= PDF_MAX_ZOOM}
-          onPress={() => changeZoom(stepPdfZoom(scale, 1))}
+          onPress={() => stepZoom(1)}
         >
           <PlusIcon className="size-3.5" />
         </FileSurfaceAction>
@@ -609,8 +635,10 @@ export default function PdfViewer(props: {
           <FileSurfaceFailure
             message={error}
             onRetry={() => {
+              scroll.current?.focus({ preventScroll: true });
               setError(null);
               setPdf(null);
+              setRetrying(true);
               setRevision((value) => value + 1);
             }}
           />

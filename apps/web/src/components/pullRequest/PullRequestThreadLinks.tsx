@@ -7,7 +7,7 @@ import { visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, PullRequestRef, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { MessageSquareIcon } from "lucide-react";
-import { Branch, T } from "gt-react";
+import { Select, T } from "gt-react";
 import { useState } from "react";
 
 import { m } from "~/i18n/messages";
@@ -192,9 +192,9 @@ function EnabledPullRequestThreadLinks({
             <DialogTitle className="sr-only">
               <T>
                 Link{" "}
-                <Branch branch={term} mr="merge request" cr="change request">
+                <Select value={term} mr="merge request" cr="change request">
                   pull request
-                </Branch>{" "}
+                </Select>{" "}
                 to a thread
               </T>
             </DialogTitle>

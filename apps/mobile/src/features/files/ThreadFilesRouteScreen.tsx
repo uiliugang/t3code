@@ -104,7 +104,7 @@ function FilesBrowserHeader(props: {
   const gt = useGT();
   return (
     <AppBar
-      title={gt("Files", { $context: "screen title, workspace files" })}
+      title={gt({ context: "screen title, workspace files" })`Files`}
       subtitle={props.projectName}
       onBack={props.onBack}
       hideBottomBorder
@@ -112,11 +112,11 @@ function FilesBrowserHeader(props: {
       search={{
         value: props.searchQuery,
         onChangeText: props.onSearchQueryChange,
-        placeholder: gt("Search files"),
-        closeAccessibilityLabel: gt("Close file search"),
-        clearAccessibilityLabel: gt("Clear file search"),
+        placeholder: gt`Search files`,
+        closeAccessibilityLabel: gt`Close file search`,
+        clearAccessibilityLabel: gt`Clear file search`,
       }}
-      refresh={{ accessibilityLabel: gt("Refresh files"), onPress: props.onRefresh }}
+      refresh={{ accessibilityLabel: gt`Refresh files`, onPress: props.onRefresh }}
     />
   );
 }
@@ -446,7 +446,7 @@ function FilesUnavailable({
   return (
     <View className="flex-1 bg-sheet">
       <AppBar
-        title={gt("Files", { $context: "screen title, workspace files" })}
+        title={gt({ context: "screen title, workspace files" })`Files`}
         onBack={onBack}
         onBackToList={onBack}
         hideBottomBorder
@@ -454,8 +454,8 @@ function FilesUnavailable({
       <ScreenContent>
         <View className="flex-1 items-center justify-center px-6">
           <EmptyState
-            title={title ?? gt("Files unavailable")}
-            detail={detail ?? gt("This thread does not have an active workspace path.")}
+            title={title ?? gt`Files unavailable`}
+            detail={detail ?? gt`This thread does not have an active workspace path.`}
           />
         </View>
       </ScreenContent>
@@ -863,7 +863,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const deviceSave =
     Platform.OS === "android" && downloadResource !== null
       ? {
-          title: mediaActions.savingToDevice ? gt("Saving…") : gt("Save to device"),
+          title: mediaActions.savingToDevice ? gt`Saving…` : gt`Save to device`,
           onPress: mediaActions.saveToDevice,
           disabled: mediaActions.saveToDeviceDisabled,
         }
@@ -989,7 +989,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       canSelectText
         ? ({
             id: "select-text",
-            title: selectingText ? gt("Done selecting") : gt("Select text"),
+            title: selectingText ? gt`Done selecting` : gt`Select text`,
             icon: "character.cursor.ibeam",
             inline: false,
             onPress: () => setTextSelectionPath(selectingText ? null : relativePath),
@@ -1010,7 +1010,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
               id: action.id,
               title:
                 deviceSave && action.id === "save" && !mediaActions.sharing
-                  ? gt("Share", { $context: "verb, opens the system share sheet" })
+                  ? gt({ context: "verb, opens the system share sheet" })`Share`
                   : action.title,
               disabled: action.disabled,
               icon:
@@ -1036,7 +1036,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       fileContents !== null
         ? ({
             id: "copy-contents",
-            title: fileTruncated ? gt("Copy preview") : gt("Copy contents"),
+            title: fileTruncated ? gt`Copy preview` : gt`Copy contents`,
             icon: "doc.on.doc",
             inline: false,
             onPress: () => copyTextWithHaptic(fileContents),
@@ -1228,7 +1228,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       <ScreenContent>
         {isEpubFile && (sourceOnlyMedia || previewUri?.startsWith("file:")) ? (
           <FilePreviewNotice title={t("No preview for this file")}>
-            {gt("The file could not be rendered.")}
+            {gt`The file could not be rendered.`}
           </FilePreviewNotice>
         ) : isArchive && assetPreview._tag === "Failure" ? (
           <WorkspaceFilePreviewError
