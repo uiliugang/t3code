@@ -1,3 +1,5 @@
+import { isPrivacyModeEnabled, subscribePrivacyMode } from "../privacy/privacyMode";
+
 // Screen readers skip a live region that appears already filled, and moving focus cuts off
 // whatever they were saying. So the regions exist before the first message lands, and
 // messages wait until focus has stayed put for a moment, then are spoken together.
@@ -51,6 +53,8 @@ function createRegion() {
  * replaces one still waiting from the same `source`, so a superseded status isn't read out.
  */
 export function announce(message: string, source?: string) {
+  // The regions live outside the route tree, so the mask has to reach them too.
+  if (isPrivacyModeEnabled()) return;
   // Stores announce without a mounted owner, so they also run where no DOM exists (unit tests).
   if (typeof document === "undefined") return;
   if (!regions) {
@@ -63,6 +67,13 @@ export function announce(message: string, source?: string) {
   if (pending.at(-1)?.message !== message) pending.push({ message, source });
   scheduleFlush();
 }
+
+subscribePrivacyMode(() => {
+  if (!isPrivacyModeEnabled()) return;
+  // Leftover text in a live region is still read by a screen reader.
+  pending = [];
+  clearSpoken();
+});
 
 /** Drops a message from `source`, waiting or already spoken, once it no longer applies. */
 export function cancelAnnouncement(source: string) {

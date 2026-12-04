@@ -74,6 +74,7 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CornerLeftUpIcon,
+  EyeOffIcon,
   FileSearchIcon,
   FolderGit2Icon,
   FolderIcon,
@@ -124,6 +125,7 @@ import {
   promptLinkRepositoryOf,
 } from "./promptLinks/copyPromptLink";
 import { useClientSettings } from "../hooks/useSettings";
+import { setPrivacyModeEnabled } from "../privacy/privacyMode";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -1679,6 +1681,18 @@ function OpenCommandPaletteDialog(props: {
   }
 
   if (portForwardItem) actionItems.push(portForwardItem);
+
+  actionItems.push({
+    kind: "action",
+    value: "action:privacy-mode",
+    searchTerms: ["privacy", "private", "mask", "hide", "screen share", "presentation"],
+    title: t("Privacy mode"),
+    description: gt`Hide titles and messages in this window`,
+    icon: <EyeOffIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      setPrivacyModeEnabled(true);
+    },
+  });
 
   const promptLinkTarget = paletteRouteTarget
     ? paletteRouteTarget.kind === "server"

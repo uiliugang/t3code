@@ -12,6 +12,7 @@ import {
   takeThumbButtonNavigation,
 } from "~/components/preview/thumbButtons";
 import { usePreviewBridge } from "~/components/preview/usePreviewBridge";
+import { usePrivacyModeEnabled } from "~/privacy/privacyMode";
 import { useThreadPreviewState } from "~/previewStateStore";
 import { useClientSettingsHydrated } from "~/hooks/useSettings";
 import { useViewportSize } from "~/hooks/useViewportSize";
@@ -113,6 +114,7 @@ export function HostedBrowserWebview(props: {
     (state) => (state.activityByTabId[runtimeTabId] ?? 0) > 0,
   );
   const recordingActive = useActiveBrowserRecordingTabIds().has(runtimeTabId);
+  const privacyModeEnabled = usePrivacyModeEnabled();
   usePreviewBridge({ threadRef, tabId, runtimeTabId, serverDriven });
   const viewerSize = useThreadPreviewState(threadRef).desktopByTabId[tabId]?.viewerSize ?? null;
 
@@ -362,7 +364,10 @@ export function HostedBrowserWebview(props: {
     else void previewBridge?.goForward(runtimeTabId);
   };
 
-  const renderingActive = active || backgroundActivity || pictureInPicture || recordingActive;
+  // Guest surfaces sit outside the route tree, so privacy mode reuses the existing
+  // park path instead of covering them: keep the guest alive, off screen.
+  const renderingActive =
+    !privacyModeEnabled && (active || backgroundActivity || pictureInPicture || recordingActive);
   // Electron clips a guest's native surface at the window edge, so a hidden guest draws scaled to fit.
   const fitScale =
     active && lastRect

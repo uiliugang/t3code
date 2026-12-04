@@ -75,3 +75,14 @@ that calls no hook. Lint misses some bailouts, notably `try` with `finally` and
 compiles every file and fails on any skip. Async handlers rarely need `try`: an
 atom command settles into a result, so cleanup can follow the `await`. `useStableCallback` still
 marks handlers that leave a large component, as described above.
+
+## Privacy mode
+
+[`privacyMode.ts`](../../apps/web/src/privacy/privacyMode.ts) keeps the flag in this tab's
+`sessionStorage` and reads it at module load, so a refresh never paints the app before the mask.
+[`PrivacyModeGate`](../../apps/web/src/components/privacy/PrivacyModeGate.tsx) replaces the root
+route's app shell instead of covering it: do not mask mounted content with blur, opacity or an
+overlay, because the DOM, accessibility tree, window title and copy/paste stay readable. Outputs
+that mount outside the route tree — toasts, OS notifications, the document title and screen-reader
+announcements — check `isPrivacyModeEnabled()`; new ones must too. Other OS windows, detached
+previews and native mobile are outside its scope.

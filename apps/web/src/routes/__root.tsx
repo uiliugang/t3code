@@ -34,11 +34,13 @@ import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkC
 import { RunningThreadKeepAlive } from "../components/desktop/RunningThreadKeepAlive";
 import { ReopenClosedViewShortcut } from "../components/ReopenClosedViewShortcut";
 import { ProjectCloneToastCoordinator } from "../components/ProjectCloneToastCoordinator";
+import { PrivacyModeGate } from "../components/privacy/PrivacyModeGate";
 import { RequirementPrefetchCoordinator } from "../components/requirements/RequirementPrefetchCoordinator";
 import { ConnectDeviceApprovalCoordinator } from "../components/ConnectDeviceApprovalCoordinator";
 import { ChatGptWelcomeCoordinator } from "../components/settings/ChatGptWelcomeCoordinator";
 import { ThemeEditorHost } from "../components/settings/ThemeEditorHost";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
+import { usePrivacyModeEnabled } from "../privacy/privacyMode";
 import { Button } from "../components/ui/button";
 import { StandalonePage, StandalonePageHeader } from "../components/ui/standalone-page";
 import { SharedTooltipProvider } from "../components/ui/shared-tooltip";
@@ -157,6 +159,7 @@ function RootRouteBranch() {
   const hostedPromptLinkLanding = useHostedPromptLinkLanding(
     authGateState.status === "hosted-static",
   );
+  const privacyModeEnabled = usePrivacyModeEnabled();
 
   if (pathname === GUEST_PAGE_PATH) return <Outlet />;
 
@@ -167,6 +170,16 @@ function RootRouteBranch() {
     pathname === "/approve-agent"
   ) {
     return <Outlet />;
+  }
+
+  // Replaces the whole app shell instead of covering it: no unmasked view or
+  // dialog is mounted behind the mask. It runs before hosted prompt links so a
+  // landing page cannot surface a thread the user has chosen to hide.
+  if (
+    privacyModeEnabled &&
+    (authGateState.status === "authenticated" || authGateState.status === "hosted-static")
+  ) {
+    return <PrivacyModeGate />;
   }
 
   // Handle links before onboarding redirects lose them.

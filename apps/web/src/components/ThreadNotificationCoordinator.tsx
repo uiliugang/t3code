@@ -27,6 +27,7 @@ import {
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
+import { isPrivacyModeEnabled, subscribePrivacyMode } from "../privacy/privacyMode";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
@@ -144,6 +145,8 @@ export function startThreadNotifications(
     state: NotificationState,
     kind: ThreadNotificationKind,
   ) => {
+    // Desktop notifications, sounds and toasts all name the thread.
+    if (isPrivacyModeEnabled()) return;
     const { thread, status } = state;
     if (
       registry
@@ -337,13 +340,17 @@ export function startThreadNotifications(
             input: { attentionOnly: true, limit: 100 },
           }),
           (result) => {
+            const quiet = isPrivacyModeEnabled();
             const snapshot = AsyncResult.getOrElse(result, () => null);
             for (const item of snapshot?.items ?? []) {
               if (!item.issue || !item.deliverySummary || item.archived) continue;
               const summary = item.deliverySummary;
               const key = `${item.id}:${summary.revision}:${summary.progress}:${summary.error ?? ""}`;
               if (announcedDeliveryAlerts.has(key)) continue;
+              // Still mark it seen while masked, so leaving privacy mode does not
+              // replay a backlog of thread and issue titles.
               announcedDeliveryAlerts.add(key);
+              if (quiet) continue;
               const settings = getClientSettings();
               const title = translateUi(settings.uiLanguage, "Delivery needs attention");
               const open = () => {
@@ -418,6 +425,7 @@ export function startThreadNotifications(
         stopApprovalAlerts = registry.subscribe(
           serverEnvironment.daxiangApproval({ environmentId, input: {} }),
           (result) => {
+            const quiet = isPrivacyModeEnabled();
             const snapshot = AsyncResult.getOrElse(result, () => null);
             if (!snapshot || snapshot.status === "disabled") return;
             if (!approvalAlertsInitialized) {
@@ -430,7 +438,7 @@ export function startThreadNotifications(
             for (const record of snapshot.records) {
               if (announcedApprovalRecords.has(`${record.id}:${record.outcome}`)) continue;
               boundedAdd(announcedApprovalRecords, `${record.id}:${record.outcome}`, 1000);
-              if (record.outcome === "skipped") continue;
+              if (quiet || record.outcome === "skipped") continue;
               const settings = getClientSettings();
               const messageKey =
                 record.outcome === "approved"
@@ -598,6 +606,14 @@ export function startThreadNotifications(
     registry.subscribe(environmentThreadShells.threadRefsAtom, closeHiddenPending),
   ];
   const unsubscribeRoute = router.subscribe("onResolved", closeOpenedThreadToasts);
+  const unsubscribePrivacy = subscribePrivacyMode(() => {
+    if (!isPrivacyModeEnabled()) return;
+    // A notification already on screen would keep naming the masked thread.
+    // Observations keep running while masked, so leaving the mode never
+    // replays a backlog of titles.
+    closeToasts(() => true);
+    clearPending();
+  });
   onSettings();
 
   return () => {
@@ -605,6 +621,7 @@ export function startThreadNotifications(
     unsubscribeEnvironmentIds();
     for (const unsubscribe of unsubscribeHidden) unsubscribe();
     unsubscribeRoute();
+    unsubscribePrivacy();
     for (const entry of watched.values()) entry.unsubscribe();
     watched.clear();
     stopModeListeners();

@@ -5,6 +5,7 @@ import { CircleAlertIcon, CircleCheckIcon } from "lucide-react";
 import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 
 import { getClientSettings } from "~/hooks/useSettings";
+import { isPrivacyModeEnabled } from "~/privacy/privacyMode";
 import { observedPullRequestTitle, pullRequestEnvironment } from "~/state/pullRequests";
 import {
   hasDesktopNotifications,
@@ -88,6 +89,8 @@ function watchGuideRun(
     }
     const store = useGuideRunStore.getState();
     store.settle(runKey);
+    // The notification body names the pull request.
+    if (isPrivacyModeEnabled()) return;
     const looking = document.visibilityState === "visible" && document.hasFocus();
     if (looking && isGuideShown(runKey)) return;
 

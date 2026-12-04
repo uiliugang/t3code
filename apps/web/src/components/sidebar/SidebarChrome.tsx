@@ -21,6 +21,7 @@ import {
   SettingsIcon,
   EllipsisIcon,
   ChevronDownIcon,
+  EyeOffIcon,
   MonitorIcon,
   PinIcon,
   PinOffIcon,
@@ -32,6 +33,7 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
+import { setPrivacyModeEnabled } from "../../privacy/privacyMode";
 import { useConnectedEnvironmentIds, usePullRequestsSupported } from "../../state/environments";
 import { prefetchRequirementIssues } from "@t3tools/client-runtime/state/requirement-board";
 import { serverEnvironment } from "../../state/server";
@@ -401,6 +403,18 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         </SortableContext>
       </DndContext>
       <SidebarUpdatePill placement="footer" />
+      <SharedTooltipTrigger
+        label={t("Privacy mode")}
+        render={
+          <SidebarMenuButton
+            size="icon"
+            aria-label={t("Privacy mode")}
+            onClick={() => setPrivacyModeEnabled(true)}
+          />
+        }
+      >
+        <EyeOffIcon />
+      </SharedTooltipTrigger>
       <Menu>
         <SharedTooltipTrigger
           label={t("Sidebar shortcuts")}

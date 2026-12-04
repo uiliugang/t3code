@@ -6,6 +6,8 @@ import { getClientSettings } from "../hooks/useSettings";
 import type { AnyRouter } from "@tanstack/react-router";
 import type { AtomRegistry } from "effect/reactivity";
 
+import { isPrivacyModeEnabled, subscribePrivacyMode } from "../privacy/privacyMode";
+
 import { useComposerDraftStore } from "../composerDraftStore";
 import { createLiveRegion } from "../hooks/useLiveRegion";
 import { liveShellEnvironmentIdsAtom } from "../state/shell";
@@ -41,6 +43,11 @@ export function startBackgroundThreadAnnouncements(
   let openThreadKey = readOpenThreadKey(router);
 
   const update = () => {
+    // Mode changes are not work the user asked to hear about while masked.
+    if (isPrivacyModeEnabled()) {
+      backgroundThreadLiveRegion.clear();
+      return;
+    }
     const threads = registry.get(environmentThreadShells.quietThreadShellsAtom);
     const liveEnvironmentIds = registry.get(liveShellEnvironmentIdsAtom);
     const now = new Date().toISOString();
@@ -82,6 +89,12 @@ export function startBackgroundThreadAnnouncements(
     registry.subscribe(liveShellEnvironmentIdsAtom, update),
     router.subscribe("onResolved", updateOpenThread),
     useComposerDraftStore.subscribe(updateOpenThread),
+    subscribePrivacyMode(() => {
+      // Drop what was remembered while masked so leaving privacy mode never
+      // announces a backlog of thread titles.
+      memory = new Map();
+      update();
+    }),
   ];
   update();
   return () => {
