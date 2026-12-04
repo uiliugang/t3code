@@ -250,6 +250,7 @@ describe("observability", () => {
       ),
     );
     assert.isFalse(isDroppableRoutineTraceRecord(makeOtlpRecord({ durationMs: 10 })));
+    assert.isFalse(isDroppableRoutineTraceRecord(makeOtlpRecord({ status: { code: "unknown" } })));
     assert.isFalse(isDroppableRoutineTraceRecord(makeOtlpRecord({ spanId: "0123456789abcd00" })));
   });
 

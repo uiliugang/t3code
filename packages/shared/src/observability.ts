@@ -628,8 +628,7 @@ export const isDroppableRoutineTraceRecord = (record: TraceRecord): boolean => {
     record.attributes["db.system.name"] === "sqlite";
   return (
     routine &&
-    // OTLP status 1 is OK and 0 is unset; only 2 is an error.
-    record.status?.code !== "2" &&
+    (record.status?.code === "0" || record.status?.code === "1") &&
     record.events.length === 0 &&
     record.durationMs < SLOW_ROUTINE_SPAN_MS &&
     !record.spanId.endsWith("00")
