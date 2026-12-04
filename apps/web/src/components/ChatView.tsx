@@ -207,6 +207,7 @@ import { FileMetadataThreadProvider } from "../hooks/FileMetadataThreadProvider"
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 import { Button } from "./ui/button";
 import { PopoverCreateHandle } from "./ui/popover";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import {
   selectActiveRightPanel,
   selectActiveRightPanelSurface,
@@ -3836,6 +3837,29 @@ export default function ChatView(props: ChatViewProps) {
   const threadPanelHeaderControl = (
     <ThreadPanelHeaderControl {...panelToggleControlProps} shortcuts={undefined} />
   );
+  // The split replaces the chat's right side, so its titlebar keeps an explicit
+  // browser entry even though the shortcut tray is hidden while the panel is open.
+  const panelOpenBrowserControl = rightPanelOpen ? (
+    <SharedTooltipTrigger
+      render={<span className="flex shrink-0" />}
+      label={gt`Browser`}
+      side="bottom"
+    >
+      <Button
+        type="button"
+        size="icon-sm"
+        variant="ghost"
+        className="shrink-0 [-webkit-app-region:no-drag]"
+        disabled={!canOperatePreview || !browserAvailable}
+        aria-label={gt`Browser`}
+        onClick={() => {
+          void createBrowserSurface();
+        }}
+      >
+        <Globe2 className="size-4" />
+      </Button>
+    </SharedTooltipTrigger>
+  ) : null;
   const panelLayoutControls = (
     <WorkspaceTitlebarControls
       showMaximizeControl={!shouldUsePlanSidebarSheet}
@@ -3844,7 +3868,10 @@ export default function ChatView(props: ChatViewProps) {
       maximized={rightPanelMaximized}
       onToggleMaximized={toggleRightPanelMaximizedStable}
     >
-      {panelToggleControls}
+      <div className="flex h-full items-center gap-1">
+        {panelOpenBrowserControl}
+        {panelToggleControls}
+      </div>
     </WorkspaceTitlebarControls>
   );
   const workspaceFileDropHandlers = makeWorkspaceFileDropHandlers({

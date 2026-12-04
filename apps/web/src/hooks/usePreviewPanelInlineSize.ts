@@ -22,6 +22,11 @@ export function usePreviewPanelInlineSize(
     readonly enabled?: boolean | undefined;
     readonly widthStorageKey?: string | undefined;
     readonly defaultWidth?: number | undefined;
+    /**
+     * Splits the row evenly by default, so the panel starts near half the
+     * available workspace. A width the user dragged stays persisted instead.
+     */
+    readonly defaultWidthFraction?: number | undefined;
     readonly container?: HTMLElement | null | undefined;
   } = {},
 ): PreviewPanelInlineSize {
@@ -30,10 +35,16 @@ export function usePreviewPanelInlineSize(
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window === "undefined" ? 1280 : window.innerWidth,
   );
+  const [rowWidth, setRowWidth] = useState<number | null>(null);
   const [maxWidth, setMaxWidth] = useState(() => getPreviewPanelMaxWidth(viewportWidth));
+  const defaultWidth =
+    options.defaultWidth ??
+    (options.defaultWidthFraction !== undefined && rowWidth !== null && rowWidth > 0
+      ? Math.round(rowWidth * options.defaultWidthFraction)
+      : PREVIEW_PANEL_DEFAULT_WIDTH);
   const { width, handlers } = useResizableWidth({
     storageKey: options.widthStorageKey ?? PREVIEW_PANEL_WIDTH_STORAGE_KEY,
-    defaultWidth: options.defaultWidth ?? PREVIEW_PANEL_DEFAULT_WIDTH,
+    defaultWidth,
     minWidth: Math.min(maxWidth, Math.max(PREVIEW_PANEL_MIN_WIDTH, Math.floor(viewportWidth / 3))),
     maxWidth,
     edge: "left",
@@ -44,6 +55,7 @@ export function usePreviewPanelInlineSize(
     // flash on mount.
     const measure = () => {
       setViewportWidth(window.innerWidth);
+      setRowWidth(row?.clientWidth ?? null);
       setMaxWidth(getPreviewPanelMaxWidth(window.innerWidth, row?.clientWidth));
     };
     measure();

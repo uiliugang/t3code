@@ -442,6 +442,30 @@ async function pressModT() {
 }
 
 describe("add surface launcher", () => {
+  it("opens another browser tab from the add menu while a browser tab is already active", async () => {
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const onAddBrowser = vi.fn();
+    await using _screen = await render(
+      <RightPanelTabs
+        {...(panel(BROWSER_SURFACE).props as RightPanelTabsProps)}
+        open
+        surfaces={[BROWSER_SURFACE]}
+        activeSurfaceId={BROWSER_SURFACE.id}
+        keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+        onAddBrowser={onAddBrowser}
+      >
+        {null}
+      </RightPanelTabs>,
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Add panel surface" }));
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    await userEvent.keyboard("b");
+    await vi.waitFor(() => {
+      expect(onAddBrowser).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("hides the button, closes the open menu and stops taking Mod+T and the desktop menu action once no surface can be added", async () => {
     const menuListeners = new Set<(action: string) => void>();
     using _bridge = stubGlobal("desktopBridge", {
