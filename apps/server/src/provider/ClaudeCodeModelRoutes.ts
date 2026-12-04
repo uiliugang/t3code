@@ -1,14 +1,14 @@
-import {
-  type ModelInfo as ClaudeModelInfo,
-  resolveSettings as resolveClaudeSettings,
-  type SettingSource,
-  type Settings as ClaudeSdkSettings,
+import type {
+  ModelInfo as ClaudeModelInfo,
+  SettingSource,
+  Settings as ClaudeSdkSettings,
 } from "@anthropic-ai/claude-agent-sdk";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
+import { loadClaudeAgentSdk } from "./claudeAgentSdk.ts";
 import { claudeLocalSettingsDirectory } from "./Drivers/ClaudeHome.ts";
 import { type ClaudeModelCatalog, withClaudeCodeModelRoutes } from "./ClaudeModelCatalog.ts";
 
@@ -50,7 +50,10 @@ export const resolveClaudeModelSettingsKey = Effect.fn("resolveClaudeModelSettin
   const localDirectory = cwd === null ? null : yield* claudeLocalSettingsDirectory(cwd);
   if (localDirectory !== null && localDirectory !== cwd) {
     const rootLocal = yield* Effect.tryPromise({
-      try: () => resolveClaudeSettings({ cwd: localDirectory, settingSources: ["local"] }),
+      try: async () => {
+        const { resolveSettings } = await loadClaudeAgentSdk();
+        return resolveSettings({ cwd: localDirectory, settingSources: ["local"] });
+      },
       catch: (cause) => new ClaudeModelSettingsReadError({ cause }),
     }).pipe(
       Effect.map(({ sources }) => sources.find(({ source }) => source === "local")?.settings),
@@ -59,11 +62,13 @@ export const resolveClaudeModelSettingsKey = Effect.fn("resolveClaudeModelSettin
     if (claudeModelSettingsKey(rootLocal ?? {}) !== NO_MODEL_SETTINGS_KEY) return undefined;
   }
   return yield* Effect.tryPromise({
-    try: () =>
-      resolveClaudeSettings({
+    try: async () => {
+      const { resolveSettings } = await loadClaudeAgentSdk();
+      return resolveSettings({
         ...(cwd === null ? {} : { cwd }),
         settingSources: [...settingSources],
-      }),
+      });
+    },
     catch: (cause) => new ClaudeModelSettingsReadError({ cause }),
   }).pipe(
     Effect.map(({ effective }) => claudeModelSettingsKey(effective)),
