@@ -8,11 +8,9 @@ import { environmentThreadShells } from "../../state/threads";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { PrivacyModeShell } from "./PrivacyModeShell";
 
-/**
- * Reads the same authorized, tag-filtered thread list as the sidebar. A thread
- * that is hidden, archived, offline or unlisted therefore never reaches the
- * privacy view even if its URL is the current one.
- */
+/** Same authorized, tag-filtered list as the sidebar: hidden, archived and unlisted threads never
+ * reach it. Cached offline environments stay listed; only titles and live content are replaced,
+ * under the app's regular connection status rules. */
 export function PrivacyModeGate() {
   const router = useRouter();
   const threads = useAtomValue(environmentThreadShells.navigationThreadShellsAtom);

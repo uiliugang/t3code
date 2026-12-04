@@ -9,6 +9,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { EyeOffIcon, LockIcon } from "lucide-react";
 
+import { isElectron } from "../../env";
 import { cn } from "../../lib/utils";
 import { privacyAliasCode } from "../../privacy/privacyAliases";
 import { resolveThreadStatusPill } from "../Sidebar.logic";
@@ -91,7 +92,14 @@ export function PrivacyModeShell({
       data-privacy-mode="on"
     >
       <aside className="flex max-h-[45dvh] min-h-0 w-full shrink-0 flex-col border-b border-border/70 bg-sidebar text-sidebar-foreground md:max-h-none md:w-72 md:border-r md:border-b-0">
-        <div className="flex items-center gap-2 border-b border-border/70 px-4 py-3">
+        <div
+          className={cn(
+            "flex items-center gap-2 border-b border-border/70 px-4 py-3",
+            // Reuse the workspace titlebar: drag the frameless desktop window here and clear
+            // macOS traffic lights, which sit over the top-left of the window.
+            isElectron && "drag-region pl-(--workspace-titlebar-content-left)",
+          )}
+        >
           <EyeOffIcon aria-hidden className="size-4 shrink-0" />
           <span className="text-sm font-semibold">
             <T>Privacy mode</T>
@@ -151,7 +159,13 @@ export function PrivacyModeShell({
       </aside>
 
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 px-4 py-3">
+        <header
+          className={cn(
+            "flex flex-wrap items-center justify-between gap-3 border-b border-border/70 px-4 py-3",
+            // The rest of the titlebar strip is draggable too; its buttons reset to no-drag.
+            isElectron && "drag-region wco:pr-(--workspace-native-controls-inset)",
+          )}
+        >
           <div className="flex min-w-0 flex-col gap-1">
             <span className="flex items-center gap-2">
               <EyeOffIcon aria-hidden className="size-4 text-muted-foreground" />
@@ -227,6 +241,22 @@ export function PrivacyModeShell({
         <T>Privacy mode is on. Titles, messages and tool output are hidden.</T>
       </span>
     </div>
+  );
+}
+
+/**
+ * The safe variant for surfaces that must never touch cached session data: the root error
+ * boundary, guest share links and pairing/connection routes in a tab that has privacy mode on.
+ * It takes no thread, error or path data, so nothing can leak even if the surface failed.
+ */
+export function PrivacyModeFallback({ onExit }: { readonly onExit: () => void }) {
+  return (
+    <PrivacyModeShell
+      currentThreadRef={null}
+      onExit={onExit}
+      onSelectThread={() => {}}
+      threads={[]}
+    />
   );
 }
 

@@ -32,9 +32,11 @@ import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
 import {
+  closePresentedNotifications,
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
+  presentDesktopNotification,
   setNotificationBadge,
   threadNotificationTag,
   unlockNotificationAudio,
@@ -169,8 +171,10 @@ export function startThreadNotifications(
                 ? m(msg("Guest request"))
                 : m(msg("Input needed"));
     if (hasNotificationSound(mode)) {
-      void playNotificationSound(kind, () =>
-        hasNotificationSound(getClientSettings().notificationMode),
+      // The decode can finish after the mask turns on, so re-read both the setting and the flag.
+      void playNotificationSound(
+        kind,
+        () => !isPrivacyModeEnabled() && hasNotificationSound(getClientSettings().notificationMode),
       );
     }
     if (
@@ -377,20 +381,12 @@ export function startThreadNotifications(
                 });
               if (
                 hasDesktopNotifications(settings.notificationMode) &&
-                typeof Notification !== "undefined" &&
-                Notification.permission === "granted" &&
                 document.visibilityState !== "visible"
               ) {
-                try {
-                  const notification = new Notification(title, {
-                    body: item.title,
-                    tag: `delivery:${environmentId}:${item.id}`,
-                    silent: true,
-                  });
-                  notification.addEventListener("click", open);
-                } catch {
-                  /* Notification delivery can be unavailable in a remote browser. */
-                }
+                presentDesktopNotification(`delivery:${environmentId}:${item.id}`, title, {
+                  body: item.title,
+                  silent: true,
+                })?.addEventListener("click", open);
               }
             }
           },
@@ -463,20 +459,12 @@ export function startThreadNotifications(
                 });
               if (
                 hasDesktopNotifications(settings.notificationMode) &&
-                typeof Notification !== "undefined" &&
-                Notification.permission === "granted" &&
                 document.visibilityState !== "visible"
               ) {
-                try {
-                  const notification = new Notification(title, {
-                    body: description,
-                    tag: `approval:${environmentId}:${record.id}`,
-                    silent: true,
-                  });
-                  notification.addEventListener("click", open);
-                } catch {
-                  /* Notification delivery can be unavailable in a remote browser. */
-                }
+                presentDesktopNotification(`approval:${environmentId}:${record.id}`, title, {
+                  body: description,
+                  silent: true,
+                })?.addEventListener("click", open);
               }
             }
           },
@@ -608,11 +596,11 @@ export function startThreadNotifications(
   const unsubscribeRoute = router.subscribe("onResolved", closeOpenedThreadToasts);
   const unsubscribePrivacy = subscribePrivacyMode(() => {
     if (!isPrivacyModeEnabled()) return;
-    // A notification already on screen would keep naming the masked thread.
-    // Observations keep running while masked, so leaving the mode never
-    // replays a backlog of titles.
+    // A notification already on screen would keep naming the masked thread, issue or approval.
+    // Observations keep running while masked, so leaving the mode never replays a backlog.
     closeToasts(() => true);
     clearPending();
+    closePresentedNotifications();
   });
   onSettings();
 

@@ -11,6 +11,7 @@ import {
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
+  presentDesktopNotification,
 } from "~/threadNotifications";
 
 import { toastManager } from "../../ui/toast";
@@ -115,8 +116,10 @@ function watchGuideRun(
     };
     const mode = getClientSettings().notificationMode;
     if (hasNotificationSound(mode)) {
-      void playNotificationSound(failure === null ? "completion" : "input", () =>
-        hasNotificationSound(getClientSettings().notificationMode),
+      // A queued decode may finish after the mask turns on.
+      void playNotificationSound(
+        failure === null ? "completion" : "input",
+        () => !isPrivacyModeEnabled() && hasNotificationSound(getClientSettings().notificationMode),
       );
     }
     if (looking) {
@@ -143,22 +146,16 @@ function watchGuideRun(
       });
       return;
     }
-    if (
-      !hasDesktopNotifications(mode) ||
-      typeof Notification === "undefined" ||
-      Notification.permission !== "granted"
-    )
-      return;
-    try {
-      const notification = new Notification(title, { body, tag: `guide:${runKey}`, silent: true });
-      notification.addEventListener("click", () => {
-        notification.close();
-        window.focus();
-        open();
-      });
-    } catch {
-      // Some browsers expose Notification but reject desktop presentation.
-    }
+    if (!hasDesktopNotifications(mode)) return;
+    const notification = presentDesktopNotification(`guide:${runKey}`, title, {
+      body,
+      silent: true,
+    });
+    notification?.addEventListener("click", () => {
+      notification.close();
+      window.focus();
+      open();
+    });
   };
   const unsubscribe = registry.subscribe(
     atom,

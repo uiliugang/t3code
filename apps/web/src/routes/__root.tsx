@@ -35,12 +35,13 @@ import { RunningThreadKeepAlive } from "../components/desktop/RunningThreadKeepA
 import { ReopenClosedViewShortcut } from "../components/ReopenClosedViewShortcut";
 import { ProjectCloneToastCoordinator } from "../components/ProjectCloneToastCoordinator";
 import { PrivacyModeGate } from "../components/privacy/PrivacyModeGate";
+import { PrivacyModeFallback } from "../components/privacy/PrivacyModeShell";
 import { RequirementPrefetchCoordinator } from "../components/requirements/RequirementPrefetchCoordinator";
 import { ConnectDeviceApprovalCoordinator } from "../components/ConnectDeviceApprovalCoordinator";
 import { ChatGptWelcomeCoordinator } from "../components/settings/ChatGptWelcomeCoordinator";
 import { ThemeEditorHost } from "../components/settings/ThemeEditorHost";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
-import { usePrivacyModeEnabled } from "../privacy/privacyMode";
+import { setPrivacyModeEnabled, usePrivacyModeEnabled } from "../privacy/privacyMode";
 import { Button } from "../components/ui/button";
 import { StandalonePage, StandalonePageHeader } from "../components/ui/standalone-page";
 import { SharedTooltipProvider } from "../components/ui/shared-tooltip";
@@ -160,6 +161,25 @@ function RootRouteBranch() {
     authGateState.status === "hosted-static",
   );
   const privacyModeEnabled = usePrivacyModeEnabled();
+  const hasAuthorizedSurface =
+    authGateState.status === "authenticated" || authGateState.status === "hosted-static";
+
+  // Replaces the whole app shell instead of covering it: no unmasked view or dialog is mounted
+  // behind the mask. This runs before every route branch, so guest share links and pairing or
+  // connection routes opened in this tab stay masked too. Only the authorized shell may read the
+  // cached thread list; every other route gets the safe empty view.
+  if (privacyModeEnabled) {
+    if (!hasAuthorizedSurface) {
+      return <PrivacyModeFallback onExit={() => setPrivacyModeEnabled(false)} />;
+    }
+    return (
+      <>
+        {/* It owns no markup but keeps running-session tracking alive, as in the normal shell. */}
+        {isElectron ? <RunningThreadKeepAlive /> : null}
+        <PrivacyModeGate />
+      </>
+    );
+  }
 
   if (pathname === GUEST_PAGE_PATH) return <Outlet />;
 
@@ -170,16 +190,6 @@ function RootRouteBranch() {
     pathname === "/approve-agent"
   ) {
     return <Outlet />;
-  }
-
-  // Replaces the whole app shell instead of covering it: no unmasked view or
-  // dialog is mounted behind the mask. It runs before hosted prompt links so a
-  // landing page cannot surface a thread the user has chosen to hide.
-  if (
-    privacyModeEnabled &&
-    (authGateState.status === "authenticated" || authGateState.status === "hosted-static")
-  ) {
-    return <PrivacyModeGate />;
   }
 
   // Handle links before onboarding redirects lose them.
@@ -256,12 +266,22 @@ function RootRouteBranch() {
   );
 }
 
-function RootRouteErrorView({ error }: ErrorComponentProps) {
+// Exported for the regression test that pins the errorComponent boundary: the root route's
+// error UI renders outside RootRouteBranch, so it must enforce the mask itself.
+export function RootRouteErrorView({ error }: ErrorComponentProps) {
   const router = useRouter();
   const gt = useGT();
-  const message = errorMessage(error) ?? gt`An unexpected router error occurred.`;
   // Router pathname rather than window.location: desktop uses hash history, where the window path is always "/".
   const pathname = useLocation({ select: (location) => location.pathname });
+  const privacyModeEnabled = usePrivacyModeEnabled();
+
+  // An error message, stack and path can name a thread, project or file. The fallback receives
+  // none of them, so a failing route cannot leak raw text while the screen is shared.
+  if (privacyModeEnabled) {
+    return <PrivacyModeFallback onExit={() => setPrivacyModeEnabled(false)} />;
+  }
+
+  const message = errorMessage(error) ?? gt`An unexpected router error occurred.`;
   const report = errorReport(error, pathname);
 
   return (
