@@ -10096,9 +10096,7 @@
   "1b5bc8f1067541c6": "Unpriced",
   "ed0cb4855d8883bf": "of records, excluded from cost",
   "482bf515e244b65c": [["cost"], " premium"],
-  "fa9f7f538b97854d": [["share"], " of tokens · no known rates"],
-  "cf2ff8847f78cd79": [
-    "no known rates · ",
+  "4dc585042a46a498": [
     ["tokens"],
     " ",
     [
@@ -10110,6 +10108,8 @@
       }
     ]
   ],
+  "9584a87454bdace3": [["tokenAmount"], " · ", ["share"], " of tokens"],
+  "079c134cac3a6dde": [["tokenAmount"], " · ", ["share"], " of cost"],
   "6ae2efb2b48d3ff6": [
     "Counted once across environments sharing a transcript directory:",
     " ",

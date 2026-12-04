@@ -9320,8 +9320,9 @@
   "1b5bc8f1067541c6": "未定价",
   "ed0cb4855d8883bf": "的记录，未计入费用",
   "482bf515e244b65c": [["cost"], " 溢价"],
-  "fa9f7f538b97854d": ["占 token 的 ", ["share"], " · 无已知费率"],
-  "cf2ff8847f78cd79": ["无已知费率 · ", ["tokens"], " token"],
+  "4dc585042a46a498": [["tokens"], " Token"],
+  "9584a87454bdace3": [["tokenAmount"], " · 占 Token 的 ", ["share"]],
+  "079c134cac3a6dde": [["tokenAmount"], " · 占费用的 ", ["share"]],
   "6ae2efb2b48d3ff6": [
     "在共享同一转写目录的环境间只计一次：",
     " ",

@@ -880,62 +880,57 @@ function ModelsSection(props: {
   return (
     <SettingsSection title={t("By model")}>
       <View className="flex-row flex-wrap">
-        {ordered.map((model, index) => (
-          <View
-            key={`${model.provider}:${model.model}`}
-            className={cn(
-              "flex-row items-center gap-3 p-4",
-              index >= props.columns && "border-t border-border-subtle",
-              index % props.columns === 1 && "border-l border-border-subtle",
-            )}
-            style={{ width: `${100 / props.columns}%` }}
-          >
+        {ordered.map((model, index) => {
+          const unpriced = isModelCostUnknown(model);
+          const tokenAmount = gt`${{ tokens: formatTokens(model.totalTokens) }} ${plural(
+            { n: Math.round(model.totalTokens) },
+            { one: "token", other: "tokens" },
+          )}`;
+          const detail =
+            metric === "tokens"
+              ? gt`${{ tokenAmount }} · ${{ share: formatPercent(model.tokenShare) }} of tokens`
+              : unpriced
+                ? tokenAmount
+                : gt`${{ tokenAmount }} · ${{ share: formatPercent(model.costShare) }} of cost`;
+          return (
             <View
-              className="size-2.5 shrink-0 rounded-full"
-              style={{ backgroundColor: colors[model.provider] }}
-            />
-            <View className="min-w-0 flex-1 gap-0.5">
-              <Text className="text-base text-foreground" numberOfLines={1}>
-                {model.model}
-              </Text>
-              <Text className="text-sm text-foreground-muted">
-                {metric === "tokens"
-                  ? isModelCostUnknown(model)
-                    ? gt`${{ share: formatPercent(model.tokenShare) }} of tokens · no known rates`
-                    : gt`${{ share: formatPercent(model.tokenShare) }} of tokens · ${{ cost: formatUsd(model.costUsd) }}`
-                  : isModelCostUnknown(model)
-                    ? gt`no known rates · ${{ tokens: formatTokens(model.totalTokens) }} ${plural(
-                        { n: Math.round(model.totalTokens) },
-                        {
-                          one: "token",
-                          other: "tokens",
-                        },
-                      )}`
-                    : gt`${{ share: formatPercent(model.costShare) }} of cost · ${{ tokens: formatTokens(model.totalTokens) }} ${plural(
-                        { n: Math.round(model.totalTokens) },
-                        {
-                          one: "token",
-                          other: "tokens",
-                        },
-                      )}`}
-              </Text>
-              {model.outputTokensPerSecond === undefined ? null : (
-                <Text className="text-sm tabular-nums text-foreground-muted">
-                  {t("{rate} tokens/s", {
-                    rate: Math.round(model.outputTokensPerSecond * 10) / 10,
-                  })}
-                </Text>
+              key={`${model.provider}:${model.model}`}
+              className={cn(
+                "flex-row items-start gap-3 p-4",
+                index >= props.columns && "border-t border-border-subtle",
+                index % props.columns === 1 && "border-l border-border-subtle",
               )}
+              style={{ width: `${100 / props.columns}%` }}
+            >
+              <View
+                className="mt-2 size-2.5 shrink-0 rounded-full"
+                style={{ backgroundColor: colors[model.provider] }}
+              />
+              <View className="min-w-0 flex-1 gap-1">
+                <View className="flex-row items-baseline justify-between gap-3">
+                  <Text className="min-w-0 flex-1 text-base text-foreground" numberOfLines={1}>
+                    {model.model}
+                  </Text>
+                  <Text className="shrink-0 text-right text-base tabular-nums text-foreground">
+                    {unpriced ? t("Unpriced") : formatUsd(model.costUsd)}
+                  </Text>
+                </View>
+                <View className="flex-row items-baseline justify-between gap-3">
+                  <Text className="min-w-0 flex-1 text-sm text-foreground-muted" numberOfLines={1}>
+                    {detail}
+                  </Text>
+                  {model.outputTokensPerSecond === undefined ? null : (
+                    <Text className="shrink-0 text-right text-sm tabular-nums text-foreground-muted">
+                      {t("{rate} tokens/s", {
+                        rate: Math.round(model.outputTokensPerSecond * 10) / 10,
+                      })}
+                    </Text>
+                  )}
+                </View>
+              </View>
             </View>
-            <Text className="text-base tabular-nums text-foreground">
-              {metric === "tokens"
-                ? formatTokens(model.totalTokens)
-                : isModelCostUnknown(model)
-                  ? t("Unpriced")
-                  : formatUsd(model.costUsd)}
-            </Text>
-          </View>
-        ))}
+          );
+        })}
       </View>
     </SettingsSection>
   );
