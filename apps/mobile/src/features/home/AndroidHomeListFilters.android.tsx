@@ -47,8 +47,8 @@ export function AndroidHomeListFilters(
       : (props.projects.find((project) => project.key === props.selectedProjectKeys[0])?.label ??
         gt`All projects`);
   // Each button needs typical label space in addition to its padding, gap and chevron.
-  const minimumInlineWidth = 2 * (88 * fontScale * scale + 44) + 8;
-  const stacked = (filterWidth ?? windowWidth - buttonSize - 32) < minimumInlineWidth;
+  const minimumInlineWidth = 2 * (88 * fontScale * scale + 52) + 8;
+  const stacked = (filterWidth ?? windowWidth - buttonSize - 28) < minimumInlineWidth;
 
   const openPicker = (next: "environments" | "projects") => {
     Keyboard.dismiss();
@@ -58,9 +58,9 @@ export function AndroidHomeListFilters(
 
   return (
     <>
-      <View className="flex-row items-stretch gap-2 bg-header px-3 pb-2">
+      <View className="flex-row items-start gap-2 bg-header pb-1 pl-4 pr-1">
         <View
-          className={cn("min-w-0 flex-1 gap-2", !stacked && "flex-row")}
+          className={cn("min-w-0 flex-1", stacked ? "items-start" : "flex-row gap-2")}
           onLayout={(event) => setFilterWidth(event.nativeEvent.layout.width)}
         >
           <FilterButton
@@ -68,7 +68,6 @@ export function AndroidHomeListFilters(
             accessibilityLabel={gt`Filter threads by environment: ${{ environment: environmentLabel }}`}
             active={environment !== undefined}
             expanded={picker === "environments"}
-            stacked={stacked}
             onPress={() => openPicker("environments")}
           />
           <FilterButton
@@ -76,11 +75,10 @@ export function AndroidHomeListFilters(
             accessibilityLabel={gt`Filter threads by project: ${{ projects: projectLabel }}`}
             active={projectCount > 0}
             expanded={picker === "projects"}
-            stacked={stacked}
             onPress={() => openPicker("projects")}
           />
         </View>
-        <View className="shrink-0 justify-center">
+        <View className="min-h-[48px] shrink-0 justify-center">
           <AndroidHeaderMenuButton
             menu={{ title: gt`More actions`, icon: "ellipsis", items: props.moreActions }}
           />
@@ -129,30 +127,32 @@ function FilterButton(props: {
   readonly accessibilityLabel: string;
   readonly active: boolean;
   readonly expanded: boolean;
-  readonly stacked: boolean;
   readonly onPress: () => void;
 }) {
   const { colors } = useControlTheme();
   return (
     <Pressable
-      className={cn(
-        "min-h-[48px] min-w-[48px] flex-row items-center gap-1 rounded-xl px-2 py-2 active:opacity-70",
-        !props.stacked && "flex-1",
-        props.active ? "bg-subtle-strong" : "bg-subtle",
-      )}
+      className="min-h-[48px] min-w-[48px] max-w-full shrink justify-center active:opacity-70"
       accessibilityRole="button"
       accessibilityLabel={props.accessibilityLabel}
       accessibilityState={{ selected: props.active, expanded: props.expanded }}
       onPress={props.onPress}
     >
-      <AppText
-        className="min-w-0 flex-1 text-sm font-t3-medium text-header-foreground"
-        numberOfLines={props.stacked ? 1 : 2}
+      <View
+        className={cn(
+          "min-h-9 flex-row items-center gap-1 rounded-xl px-3 py-1",
+          props.active ? "bg-subtle-strong" : "bg-subtle",
+        )}
       >
-        {props.label}
-      </AppText>
-      <View className="size-[24px] shrink-0 items-center justify-center">
-        <ReiconChevronDown size={18} color={colors["--color-icon-muted"]} />
+        <AppText
+          className="min-w-0 shrink text-sm font-t3-medium text-header-foreground"
+          numberOfLines={2}
+        >
+          {props.label}
+        </AppText>
+        <View className="size-6 shrink-0 items-center justify-center">
+          <ReiconChevronDown size={18} color={colors["--color-icon-muted"]} />
+        </View>
       </View>
     </Pressable>
   );

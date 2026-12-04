@@ -739,20 +739,6 @@ function TotalsSection(props: {
             context: "detail under a percentage of usage records that have no known price",
           })`of records, excluded from cost`}
         />
-        <MetricCell
-          columns={props.columns}
-          label={t("Output")}
-          value={formatTokens(merged.outputTokens)}
-          detail={t("incl. {value} reasoning", {
-            value: String(formatTokens(merged.reasoningTokens)),
-          })}
-        />
-        <MetricCell
-          columns={props.columns}
-          label={t("Unpriced")}
-          value={formatPercent(merged.costQuality.unpricedShare)}
-          detail={t("of records, excluded from cost")}
-        />
         {merged.outputTokensPerSecond === undefined ? null : (
           <MetricCell
             columns={props.columns}
