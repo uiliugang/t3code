@@ -368,11 +368,19 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
           "orchestration_v2.backlog_batching": true,
           "orchestration_v2.batch_wait_ms": waitMs,
         });
-        const failedJobs = Array.from(outcomes.values()).filter(Exit.isFailure).length;
-        // A failed job is settled into its caller, so the flush itself can still succeed; keep a
-        // record of it. Backlog and long waits outlive a fast commit and need the same treatment.
-        if (failedJobs > 0 || deferred > 0 || reason === "limit" || waitMs >= STARVATION_MILLIS)
+        let failedJobs = 0;
+        for (const outcome of outcomes.values()) if (Exit.isFailure(outcome)) failedJobs++;
+        // A failed job is settled into its caller, and a failed commit still lets flush succeed,
+        // so keep both visible here. Backlog and long waits outlive a fast commit as well.
+        if (
+          Exit.isFailure(exit) ||
+          failedJobs > 0 ||
+          deferred > 0 ||
+          reason === "limit" ||
+          waitMs >= STARVATION_MILLIS
+        )
           yield* addCurrentSpanEvent("provider_batch.diagnostic", {
+            commit_failed: Exit.isFailure(exit),
             failed_jobs: failedJobs,
             deferred_jobs: deferred,
             flush_reason: reason,

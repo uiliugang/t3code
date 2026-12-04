@@ -92,7 +92,10 @@ export interface ManagedWorktreeCandidate {
 }
 
 export interface ManagedWorktreesListOptions {
-  /** Automatic cleanup passes this to skip Git for groups it can already tell it will keep. */
+  /**
+   * Automatic cleanup passes this to skip Git for groups it can already tell it will keep.
+   * Candidates carry live members only, matching the report the inspection would produce.
+   */
   readonly select?: (group: ManagedWorktreeCandidate) => boolean;
 }
 
@@ -786,7 +789,13 @@ const make = Effect.gen(function* () {
       options?.select === undefined
         ? filteredGroups
         : filteredGroups.filter((group) =>
-            options.select!({ id: group.id, threads: group.threads }),
+            options.select!({
+              id: group.id,
+              // Deleted history is not part of the report, so it must not decide the screen.
+              threads: group.threads
+                .filter((thread) => thread.deletedAt === null)
+                .map((thread) => ({ id: thread.id })),
+            }),
           );
     // No candidate needs a repository scan, a worktree registration listing, or a Git read.
     if (selectedGroups.length === 0) return [];

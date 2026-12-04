@@ -1144,6 +1144,39 @@ it.live("screens workspace groups before inspecting them", () =>
   }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
 
+it.live("screens shared groups by their live members only", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { thread, persist } = context;
+    // A deleted thread kept for history shares this checkout but must not decide the screen.
+    yield* persist({
+      ...thread,
+      id: ThreadId.make("deleted-history"),
+      deletedAt: thread.createdAt,
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const screened: Array<ReadonlyArray<ThreadId>> = [];
+      const reports = yield* service.list(
+        {},
+        {
+          select: (group) => {
+            screened.push(group.threads.map((member) => member.id));
+            return group.threads.every((member) => member.id === thread.id);
+          },
+        },
+      );
+      assert.deepEqual(screened, [[thread.id]]);
+      assert.lengthOf(reports, 1);
+      assert.equal(reports[0]!.status, "ready", reports[0]!.reason ?? undefined);
+      assert.deepEqual(
+        reports[0]!.threads.map((member) => member.id),
+        [thread.id],
+      );
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
 it.live("classifies missing and leftover worktrees without losing historical branches", () =>
   Effect.gen(function* () {
     const context = yield* fixture();

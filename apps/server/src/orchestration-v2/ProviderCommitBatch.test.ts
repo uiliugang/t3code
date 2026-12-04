@@ -367,6 +367,36 @@ it.effect("marks routine flush spans and keeps caught job failures as events", (
   }).pipe(Effect.provideService(Tracer.Tracer, tracer));
 });
 
+it.effect("keeps a fast commit failure as a diagnostic on the routine span", () => {
+  const spans: Array<Tracer.NativeSpan> = [];
+  const tracer = Tracer.make({
+    span(options) {
+      const span = new Tracer.NativeSpan(options);
+      spans.push(span);
+      return span;
+    },
+  });
+  return Effect.gen(function* () {
+    const commitError = new ProviderCommitBatch.CommitBatchError({ cause: "COMMIT failed" });
+    const coordinator = yield* ProviderCommitBatch.make(() => Effect.fail(commitError), true);
+    yield* coordinator
+      .consume(Stream.fromIterable([event(0)]), () => Effect.void, Effect.succeed(true))
+      .pipe(Effect.exit);
+    const [flush] = spans.filter(
+      (span) => span.name === "orchestrationV2.ProviderCommitBatch.flush",
+    );
+    assert.isDefined(flush);
+    // The flush itself still succeeds, so only the event keeps this failure visible.
+    if (flush!.status._tag === "Ended") assert.isTrue(Exit.isSuccess(flush!.status.exit));
+    const diagnostics = flush!.events
+      .filter(([name]) => name === "provider_batch.diagnostic")
+      .map(([, , attributes]) => attributes);
+    assert.lengthOf(diagnostics, 1);
+    assert.isTrue(Boolean(diagnostics[0]!.commit_failed));
+    assert.equal(Number(diagnostics[0]!.failed_jobs), 0);
+  }).pipe(Effect.provideService(Tracer.Tracer, tracer));
+});
+
 it.effect("keeps a transaction failure when rolling back one failed snapshot", () =>
   Effect.gen(function* () {
     const transactionError = new ProviderCommitBatch.CommitBatchError({ cause: "ROLLBACK failed" });

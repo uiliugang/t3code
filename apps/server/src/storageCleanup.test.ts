@@ -77,7 +77,7 @@ import {
   storageCleanupActivityAt,
   storageCleanupPullRequestMerged,
   storageCleanupThreadIdle,
-  workspaceCleanupCandidate,
+  workspaceCleanupKeepReason,
 } from "./storageCleanup.ts";
 
 const NOW_MS = Date.parse("2026-06-10T12:00:00.000Z");
@@ -299,7 +299,7 @@ describe("workspace group screening", () => {
     members: ReadonlyArray<OrchestrationV2ThreadShell>,
     settings = DEFAULT_SERVER_SETTINGS,
   ) =>
-    workspaceCleanupCandidate({
+    workspaceCleanupKeepReason({
       memberIds: members.map((thread) => thread.id),
       threadsById: new Map(members.map((thread) => [thread.id, thread])),
       now: NOW_MS,
@@ -307,25 +307,25 @@ describe("workspace group screening", () => {
     });
 
   it("selects an idle group whose members fit a due rule", () => {
-    expect(screen([member()])).toBe(true);
+    expect(screen([member()])).toBeNull();
   });
 
   it("keeps a group while a shared member is active", () => {
     expect(screen([member(), member({ id: ThreadId.make("shared"), status: "running" })])).toBe(
-      false,
+      "thread is running or has pending work",
     );
   });
 
-  it("keeps a group whose member is deleted or missing", () => {
+  it("keeps a group whose live member is unknown to the snapshot", () => {
     const owner = member();
     expect(
-      workspaceCleanupCandidate({
-        memberIds: [owner.id, ThreadId.make("deleted")],
+      workspaceCleanupKeepReason({
+        memberIds: [owner.id, ThreadId.make("unknown")],
         threadsById: new Map([[owner.id, owner]]),
         now: NOW_MS,
         settings: DEFAULT_SERVER_SETTINGS,
       }),
-    ).toBe(false);
+    ).toBe("workspace membership changed");
   });
 
   it("keeps a cross-project group when either project has cleanup turned off", () => {
@@ -333,7 +333,7 @@ describe("workspace group screening", () => {
       member(),
       member({ id: ThreadId.make("other"), projectId: ProjectId.make("project-2") }),
     ];
-    expect(screen(members)).toBe(true);
+    expect(screen(members)).toBeNull();
     expect(
       screen(members, {
         ...DEFAULT_SERVER_SETTINGS,
@@ -341,7 +341,7 @@ describe("workspace group screening", () => {
           [ProjectId.make("project-2")]: { worktreeCleanup: { mode: "off" } },
         },
       }),
-    ).toBe(false);
+    ).toBe("no rules apply to a shared task");
   });
 
   it("keeps a group with a borrowed checkout", () => {
@@ -355,7 +355,7 @@ describe("workspace group screening", () => {
         })),
       },
     });
-    expect(screen([owner])).toBe(false);
+    expect(screen([owner])).toBe("Borrowed repositories cannot be removed.");
   });
 
   it("keeps a group with no due rule", () => {
@@ -370,7 +370,7 @@ describe("workspace group screening", () => {
           worktreeUnchanged: false,
         },
       }),
-    ).toBe(false);
+    ).toBe("no cleanup rule is due");
   });
 });
 
@@ -513,6 +513,9 @@ const cleanupFixture = (
     let moveBranchBeforeDelete = false;
     let fetchCalls = 0;
     let workspaceRemovals = 0;
+    let workspaceScreenCalls = 0;
+    let workspaceExtraMembers: ReadonlyArray<{ readonly id: ThreadId; readonly title: string }> =
+      [];
     let beforeWorkspaceRemoval: Effect.Effect<void> = Effect.void;
     const activated = yield* Deferred.make<void>();
     const context = yield* Layer.build(StorageCleanup.layer).pipe(
@@ -521,8 +524,9 @@ const cleanupFixture = (
         ManagedWorktrees.ManagedWorktrees.of({
           listResiduals: Effect.succeed({ directories: [], results: [] }),
           removeResiduals: () => Effect.succeed([]),
-          list: (_input, options) =>
-            Effect.forEach(
+          list: (_input, options) => {
+            if (options?.select !== undefined) workspaceScreenCalls++;
+            return Effect.forEach(
               threads.filter((thread) => thread.workspace),
               (thread) =>
                 Effect.gen(function* () {
@@ -538,9 +542,12 @@ const cleanupFixture = (
                       };
                     }),
                   );
-                  const members = threads.filter((member) =>
-                    resources.some((resource) => resource.path === member.worktreePath),
-                  );
+                  const members = [
+                    ...threads.filter((member) =>
+                      resources.some((resource) => resource.path === member.worktreePath),
+                    ),
+                    ...workspaceExtraMembers,
+                  ];
                   return {
                     members,
                     report: {
@@ -567,7 +574,8 @@ const cleanupFixture = (
                   .map(({ report }) => report),
               ),
               Effect.orDie,
-            ),
+            );
+          },
           remove: (_input, options) =>
             Effect.gen(function* () {
               yield* beforeWorkspaceRemoval;
@@ -790,6 +798,10 @@ const cleanupFixture = (
       service: Context.get(context, StorageCleanup.StorageCleanup),
       repo,
       workspaceRemovals: () => workspaceRemovals,
+      workspaceScreenCalls: () => workspaceScreenCalls,
+      setWorkspaceExtraMembers: (members: typeof workspaceExtraMembers) => {
+        workspaceExtraMembers = members;
+      },
       beforeWorkspaceRemoval: (effect: Effect.Effect<void>) => {
         beforeWorkspaceRemoval = effect;
       },
@@ -1178,6 +1190,109 @@ it.effect("keeps a workspace checkout that lost its worktree metadata", () =>
       }),
     );
     expect(yield* fixture.fs.exists(nested)).toBe(true);
+  }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+);
+
+const workspaceReportFixture = (fixture: Effect.Success<ReturnType<typeof cleanupFixture>>) =>
+  Effect.gen(function* () {
+    const second = `${fixture.config.worktreesDir}/second`;
+    yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
+    const base = workspaceFixture();
+    return {
+      ...base,
+      projectId: ProjectId.make("project-1"),
+      resources: base.resources.map((resource, index) => ({
+        ...resource,
+        checkoutRoot: index === 0 ? fixture.worktree : second,
+      })),
+      bindings: base.bindings.map((binding, index) => ({
+        ...binding,
+        sourcePathAtBind: fixture.repo,
+        executionPath: index === 0 ? fixture.worktree : second,
+        launchBranch: index === 0 ? "feature" : "second",
+      })),
+    };
+  });
+
+it.effect("screens automatic workspace sweeps without dropping kept reasons", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW_MS);
+    const fixture = yield* cleanupFixture({ ...disabledCleanup, worktreeAfterDays: 8 });
+    const workspace = yield* workspaceReportFixture(fixture);
+    fixture.setThreads([
+      shell({
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        workspace,
+        latestUserMessageAt: at(-DAY_MS),
+      }),
+    ]);
+    // Dirty files make the manual report state why the group was kept.
+    yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "keep this edit\n");
+
+    const manual = yield* fixture.service.runNow;
+    expect(fixture.workspaceScreenCalls()).toBe(0);
+    expect(manual.entries.find((entry) => entry.path === fixture.worktree)).toMatchObject({
+      outcome: "kept",
+      reason: "Has uncommitted changes (1 file)",
+    });
+
+    yield* fixture.activate(Stream.empty);
+    const automatic = yield* fixture.service.reports.pipe(
+      Stream.filter((report) => report !== null && report.trigger === "automatic"),
+      Stream.map((report) => report!),
+      Stream.take(1),
+      Stream.runHead,
+      Effect.map(Option.getOrThrow),
+    );
+    expect(fixture.workspaceScreenCalls()).toBe(1);
+    expect(automatic.trigger).toBe("automatic");
+    // The cheap screen keeps the reason instead of dropping the group from the report.
+    expect(automatic.entries.find((entry) => entry.path === fixture.worktree)).toMatchObject({
+      outcome: "kept",
+      reason: "No cleanup rule is due",
+    });
+    expect(fixture.workspaceRemovals()).toBe(0);
+  }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+);
+
+it.effect("keeps groups with live members the snapshot does not know", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW_MS);
+    const fixture = yield* cleanupFixture({ ...disabledCleanup, worktreeUnchanged: true });
+    const workspace = yield* workspaceReportFixture(fixture);
+    fixture.setThreads([
+      shell({
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        workspace,
+        latestUserMessageAt: at(-DAY_MS),
+      }),
+    ]);
+    fixture.setWorkspaceExtraMembers([
+      { id: ThreadId.make("unknown-live"), title: "Unknown live member" },
+    ]);
+
+    const manual = yield* fixture.service.runNow;
+    expect(manual.entries.find((entry) => entry.path === fixture.worktree)).toMatchObject({
+      outcome: "kept",
+      reason: "Workspace membership changed",
+    });
+
+    yield* fixture.activate(Stream.empty);
+    const automatic = yield* fixture.service.reports.pipe(
+      Stream.filter((report) => report !== null && report.trigger === "automatic"),
+      Stream.map((report) => report!),
+      Stream.take(1),
+      Stream.runHead,
+      Effect.map(Option.getOrThrow),
+    );
+    expect(fixture.workspaceScreenCalls()).toBe(1);
+    expect(automatic.entries.find((entry) => entry.path === fixture.worktree)).toMatchObject({
+      outcome: "kept",
+      reason: "Workspace membership changed",
+    });
+    expect(fixture.workspaceRemovals()).toBe(0);
   }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
 );
 

@@ -332,45 +332,82 @@ function worktreeSettlementChain(
   return chain;
 }
 
+type WorkspaceCleanupMemberState =
+  | { readonly keep: string }
+  | {
+      readonly keep: null;
+      readonly rules: WorktreeCleanupRules;
+      readonly activity: number;
+      readonly settlementChain: ReadonlyArray<OrchestrationV2ThreadShell>;
+      readonly settlement: OrchestrationV2ThreadShell | undefined;
+      readonly old: boolean;
+      readonly settled: boolean;
+    };
+
 /**
- * Whether a shared workspace group could still pass every cheap pre-inspection check.
- * Only definite keeps return false; anything that needs checkout contents stays a candidate.
+ * The member checks that need no checkout contents, shared by the automatic prefilter and the
+ * full cleanup loop so their policy and reasons cannot drift.
  */
-export function workspaceCleanupCandidate(input: {
+function workspaceCleanupMemberState(
+  member: OrchestrationV2ThreadShell,
+  threadsById: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+  now: number,
+  settings: ServerSettings,
+): WorkspaceCleanupMemberState {
+  const rules = resolveWorktreeCleanup(settings, member.projectId);
+  if (!worktreeCleanupEnabled(rules)) return { keep: "no rules apply to a shared task" };
+  if (!threadIdle(member, now, settings)) return { keep: "thread is running or has pending work" };
+  if (member.workspace?.resources.some((resource) => resource.ownership !== "managed"))
+    return { keep: "Borrowed repositories cannot be removed." };
+  const activity = storageCleanupActivityAt(member);
+  const settlementChain = worktreeSettlementChain(member, threadsById, now, settings);
+  const settlement = settlementChain.at(-1);
+  const settledAt =
+    settlement?.settledAt == null ? null : DateTime.toEpochMillis(settlement.settledAt);
+  if (
+    settledAt !== null &&
+    now - Math.max(DateTime.toEpochMillis(member.updatedAt), activity) < SETTLE_SCRIPT_GRACE_MS
+  )
+    return { keep: "settled moments ago" };
+  const old = rules.worktreeAfterDays !== null && activity < now - rules.worktreeAfterDays * DAY_MS;
+  const settled =
+    settledAt !== null &&
+    rules.worktreeSettledAfterDays !== null &&
+    now - Math.max(settledAt, activity) >= rules.worktreeSettledAfterDays * DAY_MS;
+  return { keep: null, rules, activity, settlementChain, settlement, old, settled };
+}
+
+function workspaceCleanupDueKeepReason(
+  rules: WorktreeCleanupRules,
+  old: boolean,
+  settled: boolean,
+): string | null {
+  return !old && !settled && !rules.worktreeUnchanged && !rules.worktreeOnMerge
+    ? "no cleanup rule is due"
+    : null;
+}
+
+/**
+ * Whether an automatic sweep can skip full inspection for a shared workspace group.
+ * Returns the keep reason when every cheap check keeps it, or null for a candidate.
+ */
+export function workspaceCleanupKeepReason(input: {
   readonly memberIds: ReadonlyArray<ThreadId>;
   readonly threadsById: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
   readonly now: number;
   readonly settings: ServerSettings;
-}): boolean {
+}): string | null {
   const { memberIds, threadsById, now, settings } = input;
-  const members = memberIds.map((id) => threadsById.get(id));
-  // A deleted or otherwise unknown member makes the group unsafe to judge without full inspection.
-  if (members.some((member) => member === undefined)) return false;
-  for (const member of members) {
-    if (member === undefined) return false;
-    const rules = resolveWorktreeCleanup(settings, member.projectId);
-    if (!worktreeCleanupEnabled(rules)) return false;
-    if (!threadIdle(member, now, settings)) return false;
-    if (member.workspace?.resources.some((resource) => resource.ownership !== "managed"))
-      return false;
-    const activity = storageCleanupActivityAt(member);
-    const settlement = worktreeSettlementChain(member, threadsById, now, settings).at(-1);
-    const settledAt =
-      settlement?.settledAt == null ? null : DateTime.toEpochMillis(settlement.settledAt);
-    if (
-      settledAt !== null &&
-      now - Math.max(DateTime.toEpochMillis(member.updatedAt), activity) < SETTLE_SCRIPT_GRACE_MS
-    )
-      return false;
-    const old =
-      rules.worktreeAfterDays !== null && activity < now - rules.worktreeAfterDays * DAY_MS;
-    const settled =
-      settledAt !== null &&
-      rules.worktreeSettledAfterDays !== null &&
-      now - Math.max(settledAt, activity) >= rules.worktreeSettledAfterDays * DAY_MS;
-    if (!old && !settled && !rules.worktreeUnchanged && !rules.worktreeOnMerge) return false;
+  for (const id of memberIds) {
+    const member = threadsById.get(id);
+    // A live member this snapshot does not know needs the full inspection to judge safely.
+    if (member === undefined) return "workspace membership changed";
+    const state = workspaceCleanupMemberState(member, threadsById, now, settings);
+    if (state.keep !== null) return state.keep;
+    const due = workspaceCleanupDueKeepReason(state.rules, state.old, state.settled);
+    if (due !== null) return due;
   }
-  return true;
+  return null;
 }
 
 /** Squash/rebase merges require the merged PR to name this exact head commit. */
@@ -1719,34 +1756,70 @@ const make = Effect.gen(function* () {
       ...deletedThreads.filter((_thread, index) => !groups.has(deletedKeys[index]!)),
     ];
     const candidateThreadIds = new Set(candidates.map((thread) => thread.id));
-    // The whole group must stay in the candidate set: a shared or cross-project member can keep it.
-    const selectWorkspaceGroup = (group: {
-      readonly threads: ReadonlyArray<{ readonly id: ThreadId }>;
-    }) =>
-      group.threads.some((member) => candidateThreadIds.has(member.id)) &&
-      workspaceCleanupCandidate({
-        memberIds: group.threads.map((member) => member.id),
-        threadsById,
-        now,
-        settings: serverSettings,
-      });
+    const workspaceProjectIds = [
+      ...new Set(
+        snapshot.threads.filter((member) => member.workspace).map((member) => member.projectId),
+      ),
+    ];
+    // Automatic sweeps screen a group with member data before any Git work. A manual run always
+    // inspects every group so its report keeps the full, unoptimized reasons. Screened-out groups
+    // still report their cheap keep reason, except when every directory is already gone.
+    const loadWorkspaceInventory = Effect.gen(function* () {
+      if (trigger !== "automatic")
+        return yield* managedWorktrees.list({ projectIds: workspaceProjectIds });
+      const excluded: Array<{
+        readonly threads: ReadonlyArray<{ readonly id: ThreadId }>;
+        readonly reason: string;
+      }> = [];
+      const groups = yield* managedWorktrees.list(
+        { projectIds: workspaceProjectIds },
+        {
+          select: (group) => {
+            // Groups without a candidate member are not part of this sweep.
+            if (!group.threads.some((member) => candidateThreadIds.has(member.id))) return false;
+            const reason = workspaceCleanupKeepReason({
+              memberIds: group.threads.map((member) => member.id),
+              threadsById,
+              now,
+              settings: serverSettings,
+            });
+            if (reason === null) return true;
+            excluded.push({ threads: group.threads, reason });
+            return false;
+          },
+        },
+      );
+      for (const { threads: members, reason } of excluded) {
+        const member = members
+          .map(({ id }) => threadsById.get(id))
+          .find((candidate) => candidate !== undefined && candidateThreadIds.has(candidate.id));
+        if (member === undefined || member.worktreePath === null) continue;
+        const resources = member.workspace?.resources ?? [];
+        const present = yield* Effect.forEach(resources, (resource) =>
+          fs.exists(resource.checkoutRoot).pipe(Effect.orElseSucceed(() => true)),
+        );
+        // A group with no directories left is omitted, exactly as a full inspection would.
+        if (resources.length > 0 && present.every((exists) => !exists)) continue;
+        entries.push({
+          kind: "worktree",
+          outcome: "kept",
+          reason: sentence(reason),
+          path: member.worktreePath,
+          projectPath: null,
+          threadId: member.id,
+          threadTitle: member.title,
+          bytes: null,
+          files: null,
+        });
+      }
+      return groups;
+    });
     for (const thread of candidates) {
       if (thread.workspace !== undefined) {
         const settings = resolveWorktreeCleanup(serverSettings, thread.projectId);
         if (!("workspaceRoot" in thread)) {
           if (!worktreeCleanupEnabled({ ...settings, worktreeOnDelete: false })) continue;
-          workspaceInventory ??= yield* managedWorktrees.list(
-            {
-              projectIds: [
-                ...new Set(
-                  snapshot.threads
-                    .filter((member) => member.workspace)
-                    .map((member) => member.projectId),
-                ),
-              ],
-            },
-            { select: selectWorkspaceGroup },
-          );
+          workspaceInventory ??= yield* loadWorkspaceInventory;
           const workspaceGroup = workspaceInventory.find((group) =>
             group.threads.some((member) => member.id === thread.id),
           );
@@ -1786,33 +1859,9 @@ const make = Effect.gen(function* () {
                 : "tracked-changes";
             for (const member of members) {
               if (!member) continue;
-              const rules = resolveWorktreeCleanup(serverSettings, member.projectId);
-              if (!worktreeCleanupEnabled(rules)) return "no rules apply to a shared task";
-              if (!threadIdle(member, now, serverSettings))
-                return "thread is running or has pending work";
-              const activity = storageCleanupActivityAt(member);
-              const settlementChain = worktreeSettlementChain(
-                member,
-                threadsById,
-                now,
-                serverSettings,
-              );
-              const settlement = settlementChain.at(-1);
-              const settledAt =
-                settlement?.settledAt == null ? null : DateTime.toEpochMillis(settlement.settledAt);
-              if (
-                settledAt !== null &&
-                now - Math.max(DateTime.toEpochMillis(member.updatedAt), activity) <
-                  SETTLE_SCRIPT_GRACE_MS
-              )
-                return "settled moments ago";
-              const old =
-                rules.worktreeAfterDays !== null &&
-                activity < now - rules.worktreeAfterDays * DAY_MS;
-              const settled =
-                settledAt !== null &&
-                rules.worktreeSettledAfterDays !== null &&
-                now - Math.max(settledAt, activity) >= rules.worktreeSettledAfterDays * DAY_MS;
+              const state = workspaceCleanupMemberState(member, threadsById, now, serverSettings);
+              if (state.keep !== null) return state.keep;
+              const { rules, settlementChain, settlement, old, settled } = state;
               for (const resource of workspaceGroup.resources) {
                 if (!resource.present) return "some working directories are missing";
                 const binding = bindings.get(resource.path);
@@ -1824,8 +1873,8 @@ const make = Effect.gen(function* () {
                 const changes = yield* localChangesReason(resource.path, rules);
                 if (changes !== null) return changes;
                 if (!old && !settled) {
-                  if (!rules.worktreeUnchanged && !rules.worktreeOnMerge)
-                    return "no cleanup rule is due";
+                  const due = workspaceCleanupDueKeepReason(rules, old, settled);
+                  if (due !== null) return due;
                   const integrated = yield* integrationReason(
                     resource.path,
                     binding.sourcePathAtBind,
