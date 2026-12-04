@@ -41,6 +41,7 @@ export interface WorkspaceAppBarProps {
   readonly title: string;
   readonly titleContent?: ReactNode;
   readonly actions?: ReadonlyArray<WorkspaceAppBarAction>;
+  readonly trailing?: ReactNode;
   readonly search?: {
     readonly accessibilityLabel: string;
     readonly active: boolean;
@@ -200,6 +201,7 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
       ) : (
         <View>
           <NativeAppBar
+            actions={props.trailing ? <View collapsable={false}>{props.trailing}</View> : undefined}
             title={
               <RNHostView matchContents={{ vertical: true }}>
                 <View collapsable={false} className="justify-center" style={{ height }}>

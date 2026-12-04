@@ -1,4 +1,5 @@
 import { useUiTranslation } from "../../../lib/useUiTranslation";
+import { useGT } from "gt-react-native";
 
 import { useEffect, useState } from "react";
 import { useNavigation, useNavigationState } from "@react-navigation/native";
@@ -6,6 +7,7 @@ import { BackHandler, Keyboard } from "react-native";
 
 import { AppBar } from "../../../components/ui/AppBar";
 import type { AppBarMenu } from "../../../components/ui/AppBar.types";
+import { AndroidHeaderMenuButton } from "../../../components/ui/AndroidScreenHeader.android";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
 import { AndroidHomeListFilters } from "../../home/AndroidHomeListFilters.android";
 import { WorkspaceBrandTitle } from "./WorkspaceBrandTitle";
@@ -18,6 +20,7 @@ import {
 
 export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
   const t = useUiTranslation();
+  const gt = useGT();
 
   const navigation = useNavigation();
   const workspace = useWorkspaceTabControls();
@@ -71,19 +74,29 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
         }
       : undefined;
 
+  const more = selection ? (
+    <AndroidHeaderMenuButton
+      menu={{
+        title: gt`More actions`,
+        icon: "ellipsis",
+        items: [
+          {
+            id: "manage-environments",
+            title: t("Manage environments"),
+            icon: "desktopcomputer",
+            onPress: props.onOpenEnvironments,
+          },
+          ...(homeActions ?? []),
+        ],
+      }}
+    />
+  ) : null;
   const filters = selection ? (
     <AndroidHomeListFilters
       {...selection}
       compact={searching}
-      moreActions={[
-        {
-          id: "manage-environments",
-          title: t("Manage environments"),
-          icon: "desktopcomputer",
-          onPress: props.onOpenEnvironments,
-        },
-        ...(homeActions ?? []),
-      ]}
+      pill={!sidebar}
+      trailing={sidebar || searching ? more : undefined}
     />
   ) : null;
 
@@ -100,6 +113,7 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
           />
         )
       }
+      trailing={sidebar ? undefined : more}
       search={{
         value: search.value,
         onChangeText: onSearchQueryChange,

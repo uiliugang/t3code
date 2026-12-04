@@ -4,12 +4,10 @@ import { Keyboard, useWindowDimensions, View, type TextInputInstance } from "rea
 import { useGT } from "gt-react-native";
 import ReiconCheck from "reicon-react-native/icons/Check";
 
-import { AndroidHeaderMenuButton } from "../../components/ui/AndroidScreenHeader.android";
 import {
   AndroidFilterBar,
   AndroidFilterButton,
 } from "../../components/ui/AndroidFilterBar.android";
-import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { NavigationRow } from "../../components/ui/NavigationRow";
@@ -25,7 +23,8 @@ import type { HomeListSelection } from "./home-list-filter-menu";
 export function AndroidHomeListFilters(
   props: HomeListSelection & {
     readonly compact?: boolean;
-    readonly moreActions: ReadonlyArray<AppBarMenuItem>;
+    readonly pill?: boolean;
+    readonly trailing?: ReactNode;
   },
 ) {
   const gt = useGT();
@@ -50,19 +49,14 @@ export function AndroidHomeListFilters(
 
   return (
     <>
-      <AndroidFilterBar
-        trailing={
-          <AndroidHeaderMenuButton
-            menu={{ title: gt`More actions`, icon: "ellipsis", items: props.moreActions }}
-          />
-        }
-      >
+      <AndroidFilterBar trailing={props.trailing}>
         <AndroidFilterButton
           label={environmentLabel}
           accessibilityLabel={gt`Filter threads by environment: ${{ environment: environmentLabel }}`}
           active={environment !== undefined}
           expanded={picker === "environments"}
           icon={props.compact ? "desktopcomputer" : undefined}
+          pill={props.pill}
           onPress={() => openPicker("environments")}
         />
         <AndroidFilterButton
@@ -71,6 +65,7 @@ export function AndroidHomeListFilters(
           active={projectCount > 0}
           expanded={picker === "projects"}
           icon={props.compact ? "folder" : undefined}
+          pill={props.pill}
           onPress={() => openPicker("projects")}
         />
       </AndroidFilterBar>

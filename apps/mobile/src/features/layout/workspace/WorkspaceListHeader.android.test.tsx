@@ -58,7 +58,7 @@ vi.mock("../../home/WorkspaceConnectionTitle", () => ({
   WorkspaceConnectionTitle: ({ brand }: { brand: ReactNode }) => brand,
 }));
 vi.mock("../../../components/ui/AppBar", () => ({
-  AppBar: ({ titleContent, search }: AppBarProps) =>
+  AppBar: ({ titleContent, search, trailing }: AppBarProps) =>
     search?.active ? (
       <>
         <input aria-label={search.accessibilityLabel} value={search.value} readOnly />
@@ -68,6 +68,7 @@ vi.mock("../../../components/ui/AppBar", () => ({
       <>
         {titleContent}
         <button onClick={search?.onOpen}>Search</button>
+        {trailing}
       </>
     ),
 }));
@@ -261,6 +262,10 @@ it("preserves other environments' project selections and searches picker rows in
   expect(button("Filter threads by environment: All environments").textContent).toBe(
     "All environments",
   );
+  expect([...rootElement.querySelectorAll("button")].slice(-2)).toEqual([
+    button("Search"),
+    button("More actions"),
+  ]);
   act(() => root.render(<Probe searching />));
   expect(rootElement.querySelector("input")?.value).toBe("needle");
   expect(

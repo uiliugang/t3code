@@ -26,6 +26,7 @@ export function AndroidFilterButton(props: {
   readonly active: boolean;
   readonly expanded?: boolean;
   readonly icon?: AppSymbolName;
+  readonly pill?: boolean;
   readonly onPress: () => void;
 }) {
   const { colors } = useControlTheme();
@@ -52,7 +53,8 @@ export function AndroidFilterButton(props: {
       ) : (
         <View
           className={cn(
-            "min-h-9 flex-row items-center gap-1 rounded-xl px-2 py-1",
+            "min-h-9 flex-row items-center gap-1 px-2 py-1",
+            props.pill ? "rounded-full" : "rounded-xl",
             props.active ? "bg-subtle-strong" : "bg-subtle",
           )}
         >
