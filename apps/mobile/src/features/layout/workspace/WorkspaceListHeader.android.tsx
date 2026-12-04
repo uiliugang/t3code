@@ -1,4 +1,5 @@
 import { useUiTranslation } from "../../../lib/useUiTranslation";
+import { useGT } from "gt-react-native";
 
 import { useEffect, useState } from "react";
 import { useNavigation, useNavigationState } from "@react-navigation/native";
@@ -6,7 +7,7 @@ import { BackHandler, Keyboard } from "react-native";
 
 import { AppBar } from "../../../components/ui/AppBar";
 import type { AppBarMenu } from "../../../components/ui/AppBar.types";
-import { AppText } from "../../../components/ui/AppText";
+import { AndroidHeaderMenuButton } from "../../../components/ui/AndroidScreenHeader.android";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
 import { AndroidHomeListFilters } from "../../home/AndroidHomeListFilters.android";
 import { WorkspaceBrandTitle } from "./WorkspaceBrandTitle";
@@ -19,6 +20,7 @@ import {
 
 export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
   const t = useUiTranslation();
+  const gt = useGT();
 
   const navigation = useNavigation();
   const workspace = useWorkspaceTabControls();
@@ -72,58 +74,57 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
         }
       : undefined;
 
+  const more = selection ? (
+    <AndroidHeaderMenuButton
+      menu={{
+        title: gt`More actions`,
+        icon: "ellipsis",
+        items: [
+          {
+            id: "manage-environments",
+            title: t("Manage environments"),
+            icon: "desktopcomputer",
+            onPress: props.onOpenEnvironments,
+          },
+          ...(homeActions ?? []),
+        ],
+      }}
+    />
+  ) : null;
+  const filters = selection ? (
+    <AndroidHomeListFilters
+      {...selection}
+      compact={searching}
+      pill={!sidebar}
+      trailing={sidebar || searching ? more : undefined}
+    />
+  ) : null;
+
   return (
-    <>
-      <AppBar
-        title={title}
-        titleContent={
-          selection ? (
-            <WorkspaceConnectionTitle
-              grow
-              keepBrand
-              brand={
-                <AppText
-                  accessibilityRole="header"
-                  textRole="headline"
-                  numberOfLines={1}
-                  className="min-w-0 shrink font-t3-semibold text-header-foreground"
-                >
-                  {title}
-                </AppText>
-              }
-            />
-          ) : (
-            <WorkspaceBrandTitle
-              accessibilityLabel={props.accessibilityLabel}
-              onOpenEnvironments={props.onOpenEnvironments}
-            />
-          )
-        }
-        search={{
-          value: search.value,
-          onChangeText: onSearchQueryChange,
-          placeholder: search.placeholder,
-          accessibilityLabel: search.accessibilityLabel,
-          active: searching,
-          onOpen: openSearch,
-          onClose: closeSearch,
-        }}
-        menus={menu ? [menu] : undefined}
-      />
-      {selection ? (
-        <AndroidHomeListFilters
-          {...selection}
-          moreActions={[
-            {
-              id: "manage-environments",
-              title: t("Manage environments"),
-              icon: "desktopcomputer",
-              onPress: props.onOpenEnvironments,
-            },
-            ...(homeActions ?? []),
-          ]}
-        />
-      ) : null}
-    </>
+    <AppBar
+      title={title}
+      titleContent={
+        filters ? (
+          <WorkspaceConnectionTitle grow keepBrand brand={filters} />
+        ) : (
+          <WorkspaceBrandTitle
+            accessibilityLabel={props.accessibilityLabel}
+            onOpenEnvironments={props.onOpenEnvironments}
+          />
+        )
+      }
+      trailing={sidebar ? undefined : more}
+      search={{
+        value: search.value,
+        onChangeText: onSearchQueryChange,
+        placeholder: search.placeholder,
+        accessibilityLabel: search.accessibilityLabel,
+        active: searching,
+        onOpen: openSearch,
+        onClose: closeSearch,
+        trailing: filters,
+      }}
+      menus={menu ? [menu] : undefined}
+    />
   );
 }

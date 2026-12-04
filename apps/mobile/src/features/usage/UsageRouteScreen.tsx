@@ -1,5 +1,6 @@
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { AndroidScopeFilters } from "../../components/ui/AndroidScopeFilters.android";
 import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { EnvironmentId, USAGE_CONTRACT_VERSION, type UsageProviderKind } from "@t3tools/contracts";
@@ -37,7 +38,7 @@ import {
   type Msg,
 } from "gt-react-native";
 import { use, useRef, useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -45,6 +46,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { AppText as Text } from "../../components/ui/AppText";
+import {
+  findAppBarMenuItem,
+  menuActionsFromAppBarItems,
+} from "../../components/ui/menuActionItems";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
 import { cn } from "../../lib/cn";
 import type { MessageResolver } from "../../i18n/messages";
@@ -108,6 +113,7 @@ function UsageScreen(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const t = useUiTranslation();
   const viewOptions = VIEW_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
   const windowOptions = WINDOW_OPTIONS.map((option) => ({
     ...option,
@@ -221,6 +227,7 @@ function UsageScreen(props: {
   };
   const providers = <ProviderSection merged={merged} metric={metric} compact={wide} />;
   const showEnvironmentFilter = environments.length > 0 || selectedEnvironmentIds !== null;
+  const allEnvironmentsLabel = gt`All environments`;
   const environmentMenu = {
     title: gt`Filter usage environments`,
     icon:
@@ -230,7 +237,7 @@ function UsageScreen(props: {
     items: [
       {
         id: "all",
-        title: gt`All environments`,
+        title: allEnvironmentsLabel,
         selected: selectedEnvironmentIds === null,
         onPress: () => setSelectedEnvironmentIds(null),
       },
@@ -247,10 +254,31 @@ function UsageScreen(props: {
       })),
     ],
   };
+  const environmentLabel =
+    selectedEnvironmentIds === null
+      ? allEnvironmentsLabel
+      : selectedEnvironments.length > 1
+        ? t("{count} selected", { count: selectedEnvironments.length })
+        : (selectedEnvironments[0]?.label ?? t("No environment selected"));
+  const inlineEnvironmentFilter = Platform.OS === "android";
 
   return (
     <SettingsScreen
       title={gt({ context: "screen title" })`Usage`}
+      titleContent={
+        inlineEnvironmentFilter ? (
+          <AndroidScopeFilters
+            pill
+            environment={{
+              title: environmentMenu.title,
+              label: environmentLabel,
+              active: selectedEnvironmentIds !== null,
+              actions: menuActionsFromAppBarItems(environmentMenu.items),
+            }}
+            onSelect={(id) => findAppBarMenuItem(environmentMenu.items, id)?.onPress()}
+          />
+        ) : undefined
+      }
       actions={
         showingLimits || canReadDiagnostics
           ? [
@@ -263,7 +291,7 @@ function UsageScreen(props: {
             ]
           : undefined
       }
-      menus={showEnvironmentFilter ? [environmentMenu] : undefined}
+      menus={!inlineEnvironmentFilter && showEnvironmentFilter ? [environmentMenu] : undefined}
       workspaceRoot={props.workspace}
     >
       {headerOnly ? null : (
@@ -739,20 +767,6 @@ function TotalsSection(props: {
             context: "detail under a percentage of usage records that have no known price",
           })`of records, excluded from cost`}
         />
-        <MetricCell
-          columns={props.columns}
-          label={t("Output")}
-          value={formatTokens(merged.outputTokens)}
-          detail={t("incl. {value} reasoning", {
-            value: String(formatTokens(merged.reasoningTokens)),
-          })}
-        />
-        <MetricCell
-          columns={props.columns}
-          label={t("Unpriced")}
-          value={formatPercent(merged.costQuality.unpricedShare)}
-          detail={t("of records, excluded from cost")}
-        />
         {merged.outputTokensPerSecond === undefined ? null : (
           <MetricCell
             columns={props.columns}
@@ -894,62 +908,57 @@ function ModelsSection(props: {
   return (
     <SettingsSection title={t("By model")}>
       <View className="flex-row flex-wrap">
-        {ordered.map((model, index) => (
-          <View
-            key={`${model.provider}:${model.model}`}
-            className={cn(
-              "flex-row items-center gap-3 p-4",
-              index >= props.columns && "border-t border-border-subtle",
-              index % props.columns === 1 && "border-l border-border-subtle",
-            )}
-            style={{ width: `${100 / props.columns}%` }}
-          >
+        {ordered.map((model, index) => {
+          const unpriced = isModelCostUnknown(model);
+          const tokenAmount = gt`${{ tokens: formatTokens(model.totalTokens) }} ${plural(
+            { n: Math.round(model.totalTokens) },
+            { one: "token", other: "tokens" },
+          )}`;
+          const detail =
+            metric === "tokens"
+              ? gt`${{ tokenAmount }} · ${{ share: formatPercent(model.tokenShare) }} of tokens`
+              : unpriced
+                ? tokenAmount
+                : gt`${{ tokenAmount }} · ${{ share: formatPercent(model.costShare) }} of cost`;
+          return (
             <View
-              className="size-2.5 shrink-0 rounded-full"
-              style={{ backgroundColor: colors[model.provider] }}
-            />
-            <View className="min-w-0 flex-1 gap-0.5">
-              <Text className="text-base text-foreground" numberOfLines={1}>
-                {model.model}
-              </Text>
-              <Text className="text-sm text-foreground-muted">
-                {metric === "tokens"
-                  ? isModelCostUnknown(model)
-                    ? gt`${{ share: formatPercent(model.tokenShare) }} of tokens · no known rates`
-                    : gt`${{ share: formatPercent(model.tokenShare) }} of tokens · ${{ cost: formatUsd(model.costUsd) }}`
-                  : isModelCostUnknown(model)
-                    ? gt`no known rates · ${{ tokens: formatTokens(model.totalTokens) }} ${plural(
-                        { n: Math.round(model.totalTokens) },
-                        {
-                          one: "token",
-                          other: "tokens",
-                        },
-                      )}`
-                    : gt`${{ share: formatPercent(model.costShare) }} of cost · ${{ tokens: formatTokens(model.totalTokens) }} ${plural(
-                        { n: Math.round(model.totalTokens) },
-                        {
-                          one: "token",
-                          other: "tokens",
-                        },
-                      )}`}
-              </Text>
-              {model.outputTokensPerSecond === undefined ? null : (
-                <Text className="text-sm tabular-nums text-foreground-muted">
-                  {t("{rate} tokens/s", {
-                    rate: Math.round(model.outputTokensPerSecond * 10) / 10,
-                  })}
-                </Text>
+              key={`${model.provider}:${model.model}`}
+              className={cn(
+                "flex-row items-start gap-3 p-4",
+                index >= props.columns && "border-t border-border-subtle",
+                index % props.columns === 1 && "border-l border-border-subtle",
               )}
+              style={{ width: `${100 / props.columns}%` }}
+            >
+              <View
+                className="mt-2 size-2.5 shrink-0 rounded-full"
+                style={{ backgroundColor: colors[model.provider] }}
+              />
+              <View className="min-w-0 flex-1 gap-1">
+                <View className="flex-row items-baseline justify-between gap-3">
+                  <Text className="min-w-0 flex-1 text-base text-foreground" numberOfLines={1}>
+                    {model.model}
+                  </Text>
+                  <Text className="shrink-0 text-right text-base tabular-nums text-foreground">
+                    {unpriced ? t("Unpriced") : formatUsd(model.costUsd)}
+                  </Text>
+                </View>
+                <View className="flex-row items-baseline justify-between gap-3">
+                  <Text className="min-w-0 flex-1 text-sm text-foreground-muted" numberOfLines={1}>
+                    {detail}
+                  </Text>
+                  {model.outputTokensPerSecond === undefined ? null : (
+                    <Text className="shrink-0 text-right text-sm tabular-nums text-foreground-muted">
+                      {t("{rate} tokens/s", {
+                        rate: Math.round(model.outputTokensPerSecond * 10) / 10,
+                      })}
+                    </Text>
+                  )}
+                </View>
+              </View>
             </View>
-            <Text className="text-base tabular-nums text-foreground">
-              {metric === "tokens"
-                ? formatTokens(model.totalTokens)
-                : isModelCostUnknown(model)
-                  ? t("Unpriced")
-                  : formatUsd(model.costUsd)}
-            </Text>
-          </View>
-        ))}
+          );
+        })}
       </View>
     </SettingsSection>
   );

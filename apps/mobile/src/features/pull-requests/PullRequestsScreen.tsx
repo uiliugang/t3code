@@ -141,8 +141,7 @@ export function PullRequestsScreen(
     readonly sidebar?: boolean;
     readonly selectedPullRequestKey?: string | null;
     /**
-     * Places the list under a header that opens the full filter menu (the Android toolbar). The
-     * filters live here, so the header gets them in the same render as the list.
+     * Places the list under the Android toolbar. Its scope and sort share the list's controls.
      */
     readonly renderFrame?: (filters: PullRequestFilterMenu | null, list: ReactNode) => ReactNode;
   } = {},

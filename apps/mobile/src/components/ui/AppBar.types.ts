@@ -71,6 +71,7 @@ export interface AppBarSearch {
   readonly compactToolbar?: boolean;
   readonly compactPlaceholder?: string;
   readonly closeAccessibilityLabel?: string;
+  readonly trailing?: ReactNode;
   readonly clearAccessibilityLabel?: string;
   /** Controlled open state. The owner then also handles back and the keyboard shortcut. */
   readonly active?: boolean;
