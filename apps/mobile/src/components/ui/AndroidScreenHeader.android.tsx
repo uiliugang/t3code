@@ -3,30 +3,24 @@ import { AppActivityIndicator } from "./AppActivityIndicator";
 import { Column, Text as NativeText, RNHostView } from "@expo/ui/jetpack-compose";
 
 import { use, useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { useWindowDimensions, View } from "react-native";
 
 import type { AppSymbolName } from "./AppSymbol";
 import { NativeAppBar } from "./NativeAppBar.android";
 import { IconButton } from "./IconButton";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
-import { splitAndroidHeaderActions } from "./headerMenu.android";
+import { createAndroidHeaderOverflow, splitAndroidHeaderControls } from "./headerMenu.android";
+import { findAppBarMenuItem, menuActionsFromAppBarItems } from "./menuActionItems";
+import type { AppBarAction, AppBarMenu } from "./AppBar.types";
+import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
 import { useScaledTextRole } from "../../features/settings/appearance/useScaledTextRole";
 import { useToolbarLayout } from "./useToolbarLayout";
 import { useControlTheme } from "./useControlTheme";
+import { useAndroidControlSizing } from "./useAndroidControlSizing";
 import { RoutedFormSheetContext } from "./RoutedFormSheetContext";
 
-export interface AndroidHeaderAction {
-  readonly accessibilityLabel: string;
-  readonly icon: AppSymbolName;
-  readonly onPress: () => void;
-  readonly disabled?: boolean;
-  readonly loading?: boolean;
-  readonly selected?: boolean;
-  readonly subtitle?: string;
-  readonly destructive?: boolean;
-  readonly iconScale?: number;
-  readonly overflowOnly?: boolean;
-}
+// Material TopAppBar's navigation, title and actions have 4dp slot insets.
+const APP_BAR_SLOT_INSETS = 16;
 
 export function AndroidHeaderIconButton(props: {
   readonly accessibilityLabel: string;
@@ -36,14 +30,38 @@ export function AndroidHeaderIconButton(props: {
   readonly selected?: boolean;
   readonly iconScale?: number;
 }) {
-  return <IconButton {...props} tintColorClassName="accent-header-foreground" />;
+  return (
+    <IconButton
+      {...props}
+      iconScale={props.iconScale ?? 5 / 6}
+      tintColorClassName="accent-header-foreground"
+    />
+  );
+}
+
+export function AndroidHeaderMenuButton({ menu }: { readonly menu: AppBarMenu }) {
+  return (
+    <AndroidAnchoredMenu
+      actions={menuActionsFromAppBarItems(menu.items)}
+      title={menu.status ?? menu.title}
+      onPressAction={({ nativeEvent }) => {
+        const item = findAppBarMenuItem(menu.items, nativeEvent.event);
+        if (item && !item.disabled) item.onPress();
+      }}
+    >
+      {(open) => (
+        <AndroidHeaderIconButton accessibilityLabel={menu.title} icon={menu.icon} onPress={open} />
+      )}
+    </AndroidAnchoredMenu>
+  );
 }
 
 export function AndroidScreenHeader(props: {
   readonly title: string;
   readonly titleContent?: ReactNode;
   readonly subtitle?: string | null;
-  readonly actions?: ReadonlyArray<AndroidHeaderAction>;
+  readonly actions?: ReadonlyArray<AppBarAction>;
+  readonly menus?: ReadonlyArray<AppBarMenu>;
   readonly leading?: ReactNode;
   readonly trailing?: ReactNode;
   readonly onBack?: () => void;
@@ -53,15 +71,33 @@ export function AndroidScreenHeader(props: {
   const t = useUiTranslation();
 
   const { colors } = useControlTheme();
-  const titleTypography = useScaledTextRole("title");
+  const { fontFamilies } = useAppearancePreferences();
+  const titleTypography = useScaledTextRole("headline");
   const subtitleTypography = useScaledTextRole("label");
+  const { scale, buttonSize } = useAndroidControlSizing();
+  const { width: windowWidth, fontScale } = useWindowDimensions();
   const inFormSheet = use(RoutedFormSheetContext);
   const { paddingTop, paddingBottom } = useToolbarLayout(props.embedded || inFormSheet);
   const [headerWidth, setHeaderWidth] = useState(0);
-  const { visibleActions, overflowActions } = splitAndroidHeaderActions(
-    props.actions ?? [],
-    headerWidth >= 600,
-  );
+  const [navigationWidth, setNavigationWidth] = useState<number | null>(null);
+  const [trailingWidth, setTrailingWidth] = useState<number | null>(null);
+  const hasNavigation = Boolean(props.onBack || props.leading);
+  const availableWidth =
+    headerWidth -
+    (hasNavigation ? (navigationWidth ?? buttonSize) : 0) -
+    (props.trailing ? (trailingWidth ?? buttonSize) : 0) -
+    APP_BAR_SLOT_INSETS;
+  const { visibleActions, visibleMenus, overflowActions, overflowMenus } =
+    splitAndroidHeaderControls(props.actions ?? [], props.menus ?? [], {
+      availableWidth,
+      titleFontSize: titleTypography.fontSize * fontScale,
+      buttonWidth: buttonSize,
+      windowWidth,
+    });
+  const overflow =
+    overflowActions.length > 0 || overflowMenus.length > 0
+      ? createAndroidHeaderOverflow(overflowActions, overflowMenus)
+      : null;
 
   return (
     <View
@@ -81,8 +117,12 @@ export function AndroidScreenHeader(props: {
       ) : null}
       <NativeAppBar
         navigationIcon={
-          props.onBack || props.leading ? (
-            <View collapsable={false} className="flex-row items-center">
+          hasNavigation ? (
+            <View
+              collapsable={false}
+              className="flex-row items-center"
+              onLayout={(event) => setNavigationWidth(event.nativeEvent.layout.width)}
+            >
               {props.onBack ? (
                 <IconButton
                   accessibilityLabel={t("Navigate up")}
@@ -106,42 +146,41 @@ export function AndroidScreenHeader(props: {
               color={colors["--color-header-foreground"]}
               maxLines={1}
               overflow="ellipsis"
-              style={titleTypography}
+              style={{ ...titleTypography, fontFamily: fontFamilies.semibold, fontWeight: "600" }}
             >
               {props.title}
             </NativeText>
           ) : (
-            <Column>
+            <Column horizontalAlignment="start" verticalArrangement={{ spacedBy: 4 * scale }}>
               <NativeText
                 color={colors["--color-header-foreground"]}
                 maxLines={1}
                 overflow="ellipsis"
-                style={titleTypography}
+                style={{ ...titleTypography, fontFamily: fontFamilies.semibold, fontWeight: "600" }}
               >
                 {props.title}
               </NativeText>
-              {props.subtitle ? (
-                <NativeText
-                  color={colors["--color-foreground-muted"]}
-                  maxLines={1}
-                  overflow="ellipsis"
-                  style={subtitleTypography}
-                >
-                  {props.subtitle}
-                </NativeText>
-              ) : null}
+              <NativeText
+                color={colors["--color-foreground-muted"]}
+                maxLines={1}
+                overflow="ellipsis"
+                style={{ ...subtitleTypography, fontFamily: fontFamilies.regular }}
+              >
+                {props.subtitle}
+              </NativeText>
             </Column>
           )
         }
         actions={
-          visibleActions.length > 0 || overflowActions.length > 0 || props.trailing ? (
+          visibleActions.length > 0 || visibleMenus.length > 0 || overflow || props.trailing ? (
             <View collapsable={false} className="flex-row items-center">
               {visibleActions.map((action) =>
                 action.loading ? (
                   <View
                     key={action.accessibilityLabel}
                     accessibilityLabel={action.accessibilityLabel}
-                    className="size-12 items-center justify-center"
+                    className="items-center justify-center"
+                    style={{ width: buttonSize, height: buttonSize }}
                   >
                     <AppActivityIndicator colorClassName="accent-header-foreground" />
                   </View>
@@ -157,33 +196,31 @@ export function AndroidScreenHeader(props: {
                   />
                 ),
               )}
-              {overflowActions.length > 0 ? (
+              {visibleMenus.map((menu) => (
+                <AndroidHeaderMenuButton key={menu.title} menu={menu} />
+              ))}
+              {overflow ? (
                 <AndroidAnchoredMenu
-                  actions={overflowActions.map((action, index) => ({
-                    id: String(index),
-                    title: action.accessibilityLabel,
-                    subtitle: action.subtitle,
-                    state: action.selected ? "on" : undefined,
-                    attributes: {
-                      disabled: Boolean(action.disabled),
-                      destructive: action.destructive,
-                    },
-                  }))}
-                  onPressAction={({ nativeEvent }) =>
-                    overflowActions[Number(nativeEvent.event)]?.onPress()
-                  }
+                  actions={overflow.actions}
+                  onPressAction={({ nativeEvent }) => overflow.select(nativeEvent.event)}
                 >
                   {(open) => (
-                    <IconButton
+                    <AndroidHeaderIconButton
                       accessibilityLabel={t("More actions")}
                       icon="ellipsis"
-                      tintColorClassName="accent-header-foreground"
                       onPress={open}
                     />
                   )}
                 </AndroidAnchoredMenu>
               ) : null}
-              {props.trailing}
+              {props.trailing ? (
+                <View
+                  className="flex-row items-center"
+                  onLayout={(event) => setTrailingWidth(event.nativeEvent.layout.width)}
+                >
+                  {props.trailing}
+                </View>
+              ) : null}
             </View>
           ) : undefined
         }

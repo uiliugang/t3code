@@ -77,7 +77,10 @@ vi.mock("../../native/StackHeader", () => ({
   nativeHeaderScrollEdgeEffects: () => undefined,
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: state.alert }));
-vi.mock("../../components/ui/NavigationRow", () => ({ NavigationRow: "NavigationRow" }));
+vi.mock("../../components/ui/NavigationRow", () => ({
+  NavigationRow: ({ title, subtitle }: { title: string; subtitle?: string | null }) =>
+    createElement("div", null, title, subtitle),
+}));
 vi.mock("../../components/ui/Button", () => ({ Button: "Button" }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: "ScrollView" }));
 vi.mock("../settings/components/SettingsScreen", () => ({ SettingsScreen: "SettingsScreen" }));

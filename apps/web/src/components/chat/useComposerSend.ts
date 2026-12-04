@@ -77,7 +77,10 @@ import { newMessageId, newProjectId, newThreadId } from "~/lib/utils";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { readProjects } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
-import { resolveDraftProjectSelection, workspaceCreateInput } from "../createWorkspace";
+import {
+  resolveDraftProjectSelection,
+  workspaceCreateInput,
+} from "@t3tools/client-runtime/operations/create-workspace";
 import {
   readPendingWorkspaceDefault,
   readPendingDraftCheckout,

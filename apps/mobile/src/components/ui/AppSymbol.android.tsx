@@ -142,6 +142,22 @@ import IconWifi from "@tabler/icons-react-native/IconWifi";
 import IconWifiOff from "@tabler/icons-react-native/IconWifiOff";
 import IconWorld from "@tabler/icons-react-native/IconWorld";
 import IconX from "@tabler/icons-react-native/IconX";
+import ReiconArchiveBox from "reicon-react-native/icons/ArchiveBox";
+import ReiconArrowLeft from "reicon-react-native/icons/ArrowLeft";
+import ReiconBellRing from "reicon-react-native/icons/BellRing";
+import ReiconBrush from "reicon-react-native/icons/Brush";
+import ReiconChevronRight from "reicon-react-native/icons/ChevronRight";
+import ReiconFolder from "reicon-react-native/icons/Folder";
+import ReiconFolderPlus from "reicon-react-native/icons/FolderPlus";
+import ReiconKeyboard from "reicon-react-native/icons/Keyboard";
+import ReiconSearch from "reicon-react-native/icons/Search";
+import ReiconMicrophone from "reicon-react-native/icons/Microphone";
+import ReiconMonitor from "reicon-react-native/icons/Monitor";
+import ReiconMore from "reicon-react-native/icons/More";
+import ReiconSettings from "reicon-react-native/icons/Settings";
+import ReiconSliders from "reicon-react-native/icons/Sliders";
+import ReiconTerminalSquare from "reicon-react-native/icons/TerminalSquare";
+import ReiconUserCircle from "reicon-react-native/icons/UserCircle";
 import type { AndroidSymbol, SFSymbol, SymbolViewProps } from "expo-symbols";
 import { StyleSheet, View } from "react-native";
 import { withUniwind } from "uniwind";
@@ -373,6 +389,26 @@ export function isAppSymbolName(name: string): name is Extract<AppSymbolName, st
   return Object.prototype.hasOwnProperty.call(ANDROID_ICON_BY_SF_SYMBOL, name);
 }
 
+const NAVIGATION_ICONS: Partial<Record<string, typeof ReiconArrowLeft>> = {
+  "arrow.left": ReiconArrowLeft,
+  "chevron.right": ReiconChevronRight,
+  keyboard: ReiconKeyboard,
+  archivebox: ReiconArchiveBox,
+  folder: ReiconFolder,
+  "folder.badge.plus": ReiconFolderPlus,
+  gearshape: ReiconSettings,
+  "bell.badge": ReiconBellRing,
+  paintbrush: ReiconBrush,
+  mic: ReiconMicrophone,
+  "person.crop.circle": ReiconUserCircle,
+  desktopcomputer: ReiconMonitor,
+  magnifyingglass: ReiconSearch,
+  "line.3.horizontal.decrease.circle": ReiconSliders,
+  "line.3.horizontal.decrease.circle.fill": ReiconSliders,
+  terminal: ReiconTerminalSquare,
+  ellipsis: ReiconMore,
+};
+
 function AppSymbolView(props: AppSymbolViewProps) {
   const materialName = typeof props.name === "string" ? undefined : props.name.android;
   const sfSymbol = typeof props.name === "string" ? props.name : props.name.ios;
@@ -387,16 +423,27 @@ function AppSymbolView(props: AppSymbolViewProps) {
   // react-native-svg applies style.transform to its inner path around (0,0), so a
   // rotated icon draws outside its box. Transform a wrapping View instead.
   const transformed = StyleSheet.flatten(props.style)?.transform !== undefined;
-  const icon = (
-    <AndroidIcon
-      accessibilityLabel={props.accessibilityLabel}
-      color={props.tintColor}
-      size={props.size}
-      strokeWidth={2}
-      style={transformed ? undefined : props.style}
-      testID={props.testID}
-    />
-  );
+  const NavigationIcon = NAVIGATION_ICONS[materialName ?? sfSymbol ?? ""];
+  const icon =
+    NavigationIcon && typeof props.tintColor === "string" ? (
+      <NavigationIcon
+        accessibilityLabel={props.accessibilityLabel}
+        color={props.tintColor}
+        size={props.size}
+        weight={sfSymbol?.endsWith(".fill") ? "Filled" : "Outline"}
+        style={transformed ? undefined : props.style}
+        testID={props.testID}
+      />
+    ) : (
+      <AndroidIcon
+        accessibilityLabel={props.accessibilityLabel}
+        color={props.tintColor}
+        size={props.size}
+        strokeWidth={1.5}
+        style={transformed ? undefined : props.style}
+        testID={props.testID}
+      />
+    );
   return transformed ? <View style={props.style}>{icon}</View> : icon;
 }
 

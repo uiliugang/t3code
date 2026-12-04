@@ -155,7 +155,7 @@ function extractTriggerAccessibility(
 export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
   const { scale, menuWidth: desiredMenuWidth, menuItemHeight } = useAndroidControlSizing();
   const [anchor, setAnchor] = useState<AnchorSnapshot | null>(null);
-  const [path, setPath] = useState<readonly MenuAction[]>([]);
+  const [path, setPath] = useState<readonly Pick<MenuAction, "id" | "title">[]>([]);
   const [overlay, setOverlay] = useState<OverlayFrame | null>(null);
   const windowHinge = use(WindowHingeContext);
   // State, not a ref: `open` reaches render-prop children, and the compiler
@@ -170,9 +170,31 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
     setPath([]);
     setOverlay(null);
   };
+  // Resolve the open path against the latest actions so permissions can change in-place.
+  let parent: MenuAction | null = null;
+  let depth = 0;
+  for (const step of path) {
+    const level: readonly MenuAction[] = parent?.subactions ?? props.actions;
+    const current = level.find((item) =>
+      step.id === undefined
+        ? item.id === undefined && item.title === step.title
+        : item.id === step.id,
+    );
+    if (
+      !current?.subactions?.length ||
+      current.attributes?.disabled ||
+      current.attributes?.hidden
+    ) {
+      break;
+    }
+    parent = current;
+    depth += 1;
+  }
   // The in-window menu is pinned to the trigger's spot above the keyboard, which is stale once it hides.
   if (anchor?.keyboardWasVisible === true && !keyboardVisible) {
     close();
+  } else if (depth < path.length) {
+    setPath(path.slice(0, depth));
   }
 
   const open = () => {
@@ -198,7 +220,6 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
     return true;
   });
 
-  const parent = path[path.length - 1] ?? null;
   const levelActions = (parent?.subactions ?? props.actions).filter(
     (action) => !(action.attributes?.hidden ?? false),
   );
@@ -238,8 +259,9 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
         });
 
   const onPressItem = (action: MenuAction) => {
+    if (action.attributes?.disabled || action.attributes?.hidden) return;
     if ((action.subactions?.length ?? 0) > 0) {
-      setPath((current) => [...current, action]);
+      setPath((current) => [...current, { id: action.id, title: action.title }]);
       return;
     }
     close();

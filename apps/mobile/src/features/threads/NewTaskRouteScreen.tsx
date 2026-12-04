@@ -16,9 +16,13 @@ import {
 import { SymbolView } from "../../components/ui/AppSymbol";
 import {
   groupIconFallbacks,
+  isPickableProjectMember,
   pickableProjectGroups,
 } from "@t3tools/client-runtime/state/project-grouping";
-import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { isScratchProject, type CreateProjectInput } from "@t3tools/client-runtime/state/projects";
+import { workspaceCreateInput } from "@t3tools/client-runtime/operations/create-workspace";
+import { AuthOrchestrationOperateScope, CommandId, ProjectId } from "@t3tools/contracts";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -37,8 +41,10 @@ import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { ProjectLabel } from "../../components/ProjectLabel";
 import { formatProjectDisplayName } from "@t3tools/shared/projectPresentation";
 import { useProjectPresentation } from "../../lib/useProjectPresentation";
-import { useProjects, useServerConfigs } from "../../state/entities";
+import { useProjects, useServerConfigs, waitForProject } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
+import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
+import { uuidv4 } from "../../lib/uuid";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { retargetSavedNewTaskDraft } from "../../state/use-composer-drafts";
 import { useRemoteConnectionStatus } from "../../state/use-remote-environment-registry";
@@ -51,9 +57,14 @@ import { useNewTaskFlow } from "./new-task-flow-provider";
 import {
   filterProjectScopes,
   getProjectScopeSelectionTarget,
+  listCombinableProjects,
   resolveNewTaskScratchOption,
 } from "./new-task-project-selection";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import {
+  NewTaskMultipleProjectsPicker,
+  type WorkspaceProjectSelection,
+} from "./NewTaskMultipleProjectsPicker";
 
 type NewTaskRouteParams = {
   readonly incomingShareId?: string | string[];
@@ -182,6 +193,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const m = useMessages();
   const projects = useProjects();
   const [searchText, setSearchText] = useState("");
+  const [choosingMultiple, setChoosingMultiple] = useState(false);
   const { projectScopes, selectedEnvironmentId, setProject } = useNewTaskFlow();
   const { state: catalogState } = useWorkspaceState();
   const navigation = useNavigation();
@@ -241,6 +253,23 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       .filter((environment) => environment.connectionState === "connected")
       .map((environment) => environment.environmentId),
   );
+  const permittedEnvironments = useEnvironmentsWithScope(
+    connectedEnvironments,
+    AuthOrchestrationOperateScope,
+  );
+  const allowedToChooseMultiple =
+    Platform.OS === "android" && !routeShareId && routeDraftId === undefined;
+  const combinableProjects = allowedToChooseMultiple
+    ? listCombinableProjects({
+        projects,
+        connectedEnvironmentIds,
+        permittedEnvironments,
+        serverConfigs,
+      })
+    : [];
+  const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
+  // The server can commit before the app receives either the response or the updated project list.
+  const groupAttempts = useRef(new Map<string, { projectId: ProjectId; commandId: CommandId }>());
   const openScratch = useAtomCommand(projectEnvironment.openScratch, {
     reportFailure: false,
   });
@@ -320,6 +349,54 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     void selectProject(project);
   }
 
+  async function applyProjectSelection(
+    selection: WorkspaceProjectSelection,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (selection.kind !== "adhoc-group") {
+      await selectProject(selection.project, signal);
+      return;
+    }
+    const { environmentId } = selection.primaryProject;
+    if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
+      throw new Error(gt`This connection cannot create a workspace right now.`);
+    }
+    const { roots, primaryRootId } = selection.flattened;
+    const rootOptions = roots
+      .map((root) =>
+        JSON.stringify([
+          normalizeProjectPathForComparison(root.sourcePath),
+          root.accessIntent,
+          root.defaultBaseRef ?? "HEAD",
+        ]),
+      )
+      .sort();
+    const key = JSON.stringify([selection.logicalProjectKey, rootOptions]);
+    let attempt = groupAttempts.current.get(key);
+    if (!attempt) {
+      attempt = { projectId: ProjectId.make(uuidv4()), commandId: CommandId.make(uuidv4()) };
+      groupAttempts.current.set(key, attempt);
+    }
+    const input: CreateProjectInput = {
+      ...workspaceCreateInput({
+        projectId: attempt.projectId,
+        title: selection.title,
+        roots,
+        primaryRootId,
+      }),
+      commandId: attempt.commandId,
+    };
+    const result = await createProject({ environmentId, input });
+    if (signal.aborted) return;
+    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+    const project = await waitForProject({ environmentId, projectId: attempt.projectId }, 15_000);
+    if (signal.aborted) return;
+    if (!project || !isPickableProjectMember(project)) {
+      throw new Error(gt`The workspace is not available on this device yet. Try again.`);
+    }
+    await selectProject(project, signal);
+  }
+
   async function startScratch(): Promise<void> {
     if (!canStartScratch || !scratchOption || pendingScratchRef.current) return;
     const environmentId = scratchOption.environmentId;
@@ -376,6 +453,25 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     });
   }, [incomingShare, isFocused, reservedDestinationProject, selectDetail]);
 
+  if (choosingMultiple && allowedToChooseMultiple) {
+    return (
+      <NewTaskMultipleProjectsPicker
+        candidates={combinableProjects}
+        projects={projects}
+        environmentLabels={
+          new Map(
+            connectedEnvironments.map((environment) => [
+              environment.environmentId,
+              environment.environmentLabel,
+            ]),
+          )
+        }
+        onCancel={() => setChoosingMultiple(false)}
+        onApply={applyProjectSelection}
+      />
+    );
+  }
+
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <NewTaskHeader
@@ -403,6 +499,19 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
               : {}),
           }}
         >
+          {combinableProjects.length > 0 ? (
+            <NavigationRow
+              className="rounded-xl bg-grouped-card"
+              title={gt`Select multiple projects`}
+              leading={
+                <SymbolView name="folder" size={18} tintColorClassName="accent-icon-muted" />
+              }
+              onPress={() => {
+                cancelPendingScratch();
+                setChoosingMultiple(true);
+              }}
+            />
+          ) : null}
           {scratchOption !== null && listScopes.length > 0 ? (
             Platform.OS === "android" ? (
               <View collapsable={false} className="overflow-hidden rounded-[28px] bg-grouped-card">

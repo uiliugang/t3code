@@ -1,6 +1,6 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { msg, useMessages } from "gt-react-native";
-import { Platform } from "react-native";
+import { Keyboard, Platform } from "react-native";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import {
   createContext,
@@ -44,10 +44,15 @@ const EMPTY_COPY_FEEDBACK: GitActionProgress = {
 const COPY_FEEDBACK_DISMISS_MS = 3_000;
 
 const CommandPaletteContext = createContext<ReactNode>(null);
+const OpenCommandPaletteContext = createContext<() => void>(() => {});
 
 /** Render inside the workspace so palette actions share its navigation and pane state. */
 export function HardwareKeyboardCommandOverlay() {
   return use(CommandPaletteContext);
+}
+
+export function useOpenCommandPalette() {
+  return use(OpenCommandPaletteContext);
 }
 
 export function HardwareKeyboardCommandProvider({
@@ -56,8 +61,12 @@ export function HardwareKeyboardCommandProvider({
 }: PropsWithChildren<{ readonly pathname: string }>) {
   const navigation = useNavigation();
   const messages = useMessages();
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const closePalette = useCallback(() => setPaletteOpen(false), []);
+  const [paletteTrigger, setPaletteTrigger] = useState<"keyboard" | "touch" | null>(null);
+  const openPaletteFromTouch = useCallback(() => {
+    Keyboard.dismiss();
+    setPaletteTrigger("touch");
+  }, []);
+  const closePalette = useCallback(() => setPaletteTrigger(null), []);
   const activeThreadRef = useMemo(() => parseActiveThreadPath(pathname), [pathname]);
   const activeThread = useThreadShell(activeThreadRef);
   const copyTarget = useMemo(
@@ -133,7 +142,7 @@ export function HardwareKeyboardCommandProvider({
   const onCommand = useCallback(
     (command: HardwareKeyboardCommand) => {
       if (command === "commandPalette") {
-        setPaletteOpen(true);
+        setPaletteTrigger("keyboard");
         return;
       }
       if (dispatchHardwareKeyboardCommand(command)) return;
@@ -193,17 +202,24 @@ export function HardwareKeyboardCommandProvider({
 
   const palette = useMemo(
     () =>
-      paletteOpen ? (
-        <CommandPalette pathname={pathname} onClose={closePalette} onCommand={onCommand} />
+      paletteTrigger ? (
+        <CommandPalette
+          pathname={pathname}
+          autoFocusSearch={paletteTrigger === "keyboard"}
+          onClose={closePalette}
+          onCommand={onCommand}
+        />
       ) : null,
-    [closePalette, onCommand, paletteOpen, pathname],
+    [closePalette, onCommand, paletteTrigger, pathname],
   );
 
   return (
     <CommandPaletteContext value={palette}>
-      <T3KeyboardCommands enabledCommands={enabledCommands} onCommand={onCommand}>
-        {children}
-      </T3KeyboardCommands>
+      <OpenCommandPaletteContext value={openPaletteFromTouch}>
+        <T3KeyboardCommands enabledCommands={enabledCommands} onCommand={onCommand}>
+          {children}
+        </T3KeyboardCommands>
+      </OpenCommandPaletteContext>
       <GitActionProgressOverlay progress={copyFeedback} onDismiss={dismissCopyFeedback} />
     </CommandPaletteContext>
   );

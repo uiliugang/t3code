@@ -6030,6 +6030,7 @@
   "0a58171324dc365f": "Could not open preview",
   "adb036f0d403a9a7": ["Set ", ["label"], " off for selected environments"],
   "263ba5964fbd81ec": ["Set ", ["label"], " on for selected environments"],
+  "747726b231f0889c": [["label"], ", selected"],
   "95e2dbc011342486": ["Decrease ", ["label"]],
   "fb9a968239b0bfc2": [["label"], ": ", ["value"]],
   "878dfa56ffa95ed2": ["Increase ", ["label"]],
@@ -6556,6 +6557,20 @@
       }
     ]
   ],
+  "51bac5d7ec223674": "All environments",
+  "f44ec598646accf0": [["count"], " projects selected"],
+  "b80b9f86f2172c46": "All projects",
+  "2ab9120108217066": ["Filter threads by environment: ", ["environment"]],
+  "43ce76ce529e969b": ["Filter threads by project: ", ["projects"]],
+  "6595ad358d877e28": "Filter environments",
+  "6a89b55580e58502": "Search environments",
+  "b952e870e15fafd2": "No matching environments",
+  "216e31aa2e6a06b0": "Filter projects",
+  "985e9f1dac7c604e": "Search projects",
+  "784b49560c5d717d": "No projects yet",
+  "fb17f286078b53e1": "No matching projects",
+  "b149fb469599d6d0": "Clear selection",
+  "7396d44bd1e6a2d7": "Clear search",
   "ed052a9db03205a9": [["appName"], ", Threads"],
   "8b479a8cc85ec5d8": "Search threads",
   "91dd9851247de1ac": "this environment",
@@ -6565,6 +6580,7 @@
     ["query"],
     "\". Change the search to try again."
   ],
+  "37d7ca14bf018946": "No threads in selected projects",
   "48fd5559566d388a": "Dismiss notice",
   "0f504cbe523e5f00": "Until it clears",
   "51bc0e376d49308f": "1 hour",
@@ -8270,10 +8286,12 @@
   "5b7a10450b9b39b8": "No results",
   "a2e7c3bdcb180f43": ["No settings match “", ["query"], "”."],
   "3a062e698b951ddc": "Unavailable project",
+  "aba29d437ae25c42": "Preferences",
   "009cca2f3dd7fb4d": "Chat",
   "ee4d104c54e60bd3": "Agents",
   "6eefc4a4a2fea182": "Code",
   "c3b53d05717c10dd": "Source control",
+  "d33f651549e2ca41": "Application",
   "3da73251e71a30f9": "Archive",
   "e0aa6fd386bfdbbc": "New thread each run",
   "2c4a1f91841daf05": "One thread, same conversation",
@@ -8983,6 +9001,12 @@
     },
     " has no model available. Install or sign in to a provider there to choose one."
   ],
+  "2f1d9218634088f7": "Choose up to 16 repositories from one environment.",
+  "a12c4d98eb28dd89": "Could not open the workspace. Try again.",
+  "6935ba47f6081b00": "A selected project is no longer available. Choose projects again.",
+  "f1685e776bb3b6a2": "Select multiple projects",
+  "3ab12297befe6757": "Primary project",
+  "e24b142317117dc3": "Create workspace and continue",
   "8110118e77641eb1": "Add an environment before creating a task.",
   "bcac0eb9a240997a": "Loading projects from the saved environment.",
   "ead55509946ea5e7": "Choose a project for what you shared",
@@ -9010,6 +9034,8 @@
   "c8167d85aa7c6334": "Could not change project",
   "37f13f7bf80e0cb6": "The shared content reservation could not be updated.",
   "65981672e5826f72": "Saved drafts could not be loaded. Try again.",
+  "3cc4835286921ff3": "This connection cannot create a workspace right now.",
+  "28c18a27070480bd": "The workspace is not available on this device yet. Try again.",
   "331454758e2521c6": "Add new project",
   "63c57b7d07576ea9": "Start without a project",
   "57068f635a61dfa4": [
@@ -10009,7 +10035,6 @@
   "76e9afff0ee7238b": "Updating usage…",
   "ce252445ae0cc578": "Usage up to date",
   "a271445be61b4592": "Filter usage environments",
-  "51bac5d7ec223674": "All environments",
   "85cec19205032d9a": "Usage",
   "5261e23d30fab800": "Refresh limits",
   "956bbf714c7aa12a": "Refresh usage",
@@ -10229,6 +10254,7 @@
   "ae256243ff39801c": "A workflow ties agents, code, schedules and questions to you into one run that survives restarts. Write one on your computer, under Workflows, then Definitions.",
   "4a5656545d7afcc7": "All kinds",
   "4ac409f8bf70ce6e": "Other",
+  "781466bb276261ec": "Board",
   "1cddd78588e82fc5": "Chats",
   "51e4c77f8ed218f0": [
     [
@@ -10361,18 +10387,9 @@
   "ff4857d648aecb3d": "Connect",
   "15c195c21d74e854": [["tracker"], " ", ["scope"], " for ", ["project"]],
   "08cbda46f4044edb": "Not bound",
-  "2cc08647bf57a097": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " environment"],
-        "other": [["count"], " environments"]
-      }
-    ]
-  ],
+  "b678c9ad3f7e322a": "Settings scope",
   "02696cd6db3aca1f": "All connected environments",
-  "b80b9f86f2172c46": "All projects",
+  "512c0fd8ae5f4b68": "Archived",
   "0c6a492b49c4667c": ["Manage ", ["provider"]],
   "4167f1bf8f061fad": "The settings could not be saved.",
   "6e0ac92f285866e9": ["Not available on this server: ", ["hint"]],

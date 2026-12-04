@@ -11,7 +11,7 @@ import type { HomeProjectSortOrder } from "./homeThreadList";
 
 export interface HomeListOptions {
   readonly selectedEnvironmentId: EnvironmentId | null;
-  readonly selectedProjectKey: string | null;
+  readonly selectedProjectKeys: ReadonlyArray<string>;
   readonly projectSortOrder: HomeProjectSortOrder;
 }
 
@@ -22,7 +22,8 @@ export interface ResolvedHomeListOptions extends HomeListOptions {
 function defaultHomeListOptions(filters?: ThreadListFilters): HomeListOptions {
   return {
     selectedEnvironmentId: filters?.environmentId ?? null,
-    selectedProjectKey: filters?.projectKey ?? null,
+    selectedProjectKeys:
+      filters?.projectKeys ?? (filters?.projectKey == null ? [] : [filters.projectKey]),
     projectSortOrder:
       DEFAULT_SIDEBAR_PROJECT_SORT_ORDER === "manual"
         ? "updated_at"
@@ -58,12 +59,14 @@ export function HomeListOptionsProvider({
     registry.set(optionsAtom, next);
     if (
       next.selectedEnvironmentId !== current.selectedEnvironmentId ||
-      next.selectedProjectKey !== current.selectedProjectKey
+      next.selectedProjectKeys !== current.selectedProjectKeys
     ) {
       void savePreferences({
         threadListFilters: {
           environmentId: next.selectedEnvironmentId,
-          projectKey: next.selectedProjectKey,
+          // A single project can still seed a new task's destination.
+          projectKey: next.selectedProjectKeys.length === 1 ? next.selectedProjectKeys[0]! : null,
+          ...(next.selectedProjectKeys.length > 1 ? { projectKeys: next.selectedProjectKeys } : {}),
         },
       });
     }
@@ -96,8 +99,8 @@ export function useHomeListOptions(availableEnvironmentIds: ReadonlySet<Environm
   const setSelectedEnvironmentId = (value: EnvironmentId | null) => {
     updateOptions({ selectedEnvironmentId: value });
   };
-  const setSelectedProjectKey = (value: string | null) => {
-    updateOptions({ selectedProjectKey: value });
+  const setSelectedProjectKeys = (value: ReadonlyArray<string>) => {
+    updateOptions({ selectedProjectKeys: value });
   };
   const setProjectSortOrder = (value: HomeProjectSortOrder) => {
     updateOptions({ projectSortOrder: value });
@@ -105,7 +108,7 @@ export function useHomeListOptions(availableEnvironmentIds: ReadonlySet<Environm
   return {
     options: resolvedOptions,
     setSelectedEnvironmentId,
-    setSelectedProjectKey,
+    setSelectedProjectKeys,
     setProjectSortOrder,
   } as const;
 }

@@ -26,6 +26,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   Text as NativeText,
   TextInput,
@@ -91,6 +92,7 @@ const PALETTE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "paletteDismiss",
   "paletteNext",
   "palettePrevious",
+  "paletteConfirm",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
 ];
 const ROW_MIN_HEIGHT = 50;
@@ -122,6 +124,7 @@ function PaletteRow(props: {
   readonly selected: boolean;
   readonly searchMatch?: EnvironmentThreadSearchMatch;
   readonly searchQuery: string;
+  readonly onFocus?: () => void;
   readonly onSelect: () => void;
 }) {
   const foregroundClassName = props.selected
@@ -158,6 +161,7 @@ function PaletteRow(props: {
       accessibilityRole="button"
       interactionOpacity={props.selected ? 0 : 1}
       accessibilityState={{ selected: props.selected }}
+      onFocus={props.onFocus}
       onPress={props.onSelect}
       className={cn(
         "mx-2 flex-row items-center gap-3 rounded-xl px-3 py-1",
@@ -228,7 +232,7 @@ function PaletteRow(props: {
         </View>
         {detail ? <View className="ps-10">{detail}</View> : null}
       </View>
-      {props.index < 9 ? (
+      {Platform.OS === "ios" && props.index < 9 ? (
         <NativeText
           numberOfLines={1}
           className={cn(
@@ -246,6 +250,7 @@ function PaletteRow(props: {
 /** Mounted only while open, so the app root does not subscribe to the full thread catalog. */
 export function CommandPalette(props: {
   readonly pathname: string;
+  readonly autoFocusSearch: boolean;
   readonly onClose: () => void;
   readonly onCommand: (command: HardwareKeyboardCommand) => void;
 }) {
@@ -685,9 +690,16 @@ export function CommandPalette(props: {
     dismissFallback.current = setTimeout(handleDismissed, 400);
   }
 
+  function confirmSelection() {
+    const item = results[selectedIndex];
+    if (item) close(() => runResult(item));
+  }
+
   function onCommand(command: HardwareKeyboardCommand) {
     if (command === "commandPalette" || command === "paletteDismiss") {
       close();
+    } else if (command === "paletteConfirm") {
+      confirmSelection();
     } else if (command === "paletteNext" || command === "palettePrevious") {
       setSelection(
         results[nextPaletteIndex(selectedIndex, command === "paletteNext" ? 1 : -1, results.length)]
@@ -704,14 +716,14 @@ export function CommandPalette(props: {
       visible={visible}
       transparent
       animationType="fade"
-      onShow={() => inputRef.current?.focus()}
+      onShow={props.autoFocusSearch ? () => inputRef.current?.focus() : undefined}
       onRequestClose={() => close()}
       onDismiss={handleDismissed}
     >
       <GestureHandlerRootView className="flex-1">
         <T3KeyboardCommands enabledCommands={PALETTE_COMMANDS} onCommand={onCommand}>
           <KeyboardAvoidingView
-            behavior="padding"
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
             className="flex-1 items-center justify-center py-4"
             style={{
               paddingTop: Math.max(16, layout?.safeArea.top ?? 0),
@@ -737,7 +749,12 @@ export function CommandPalette(props: {
               }}
             >
               <View className="px-3 pb-2.5 pt-3.5">
-                <View className="min-h-[38px] flex-row items-center gap-1.5 pr-2.5 pl-[11px]">
+                <View
+                  className={cn(
+                    "flex-row items-center gap-1.5 pr-2.5 pl-[11px]",
+                    Platform.OS === "android" ? "min-h-[48px]" : "min-h-[38px]",
+                  )}
+                >
                   <SymbolView
                     name="magnifyingglass"
                     size={15}
@@ -752,7 +769,10 @@ export function CommandPalette(props: {
                     autoCorrect={false}
                     autoCapitalize="none"
                     clearButtonMode="while-editing"
-                    className="min-h-[34px] flex-1 px-0 py-0 font-sans text-base text-foreground"
+                    className={cn(
+                      "flex-1 px-0 py-0 font-sans text-base text-foreground",
+                      Platform.OS === "android" ? "min-h-[48px]" : "min-h-[34px]",
+                    )}
                     value={query}
                     onChangeText={(value) => {
                       setQuery(value);
@@ -763,10 +783,7 @@ export function CommandPalette(props: {
                     }}
                     returnKeyType="go"
                     submitBehavior="submit"
-                    onSubmitEditing={() => {
-                      const item = results[selectedIndex];
-                      if (item) close(() => runResult(item));
-                    }}
+                    onSubmitEditing={confirmSelection}
                   />
                 </View>
               </View>
@@ -780,7 +797,7 @@ export function CommandPalette(props: {
                   contentMatchByKey,
                   query: search.query,
                 }}
-                keyboardShouldPersistTaps="handled"
+                keyboardShouldPersistTaps={Platform.OS === "android" ? "always" : "handled"}
                 keyExtractor={(item) => item.key}
                 estimatedItemSize={ROW_MIN_HEIGHT}
                 recycleItems
@@ -818,6 +835,7 @@ export function CommandPalette(props: {
                       selected={item.key === selectedKey}
                       searchMatch={item.fromMessages ? contentMatchByKey.get(item.key) : undefined}
                       searchQuery={search.query}
+                      onFocus={Platform.OS === "android" ? () => setSelection(item.key) : undefined}
                       onSelect={() => close(() => runResult(item))}
                     />
                   </>

@@ -1,20 +1,16 @@
-import { useGT, plural, part } from "gt-react-native";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import { useGT } from "gt-react-native";
 
 import type { AppBarMenu } from "../../../components/ui/AppBar.types";
 import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../../components/EnvironmentMachineSymbol";
 import { useSettingsEnvironmentFilter } from "../settings-environment-filter";
-import { useUiTranslation } from "../../../lib/useUiTranslation";
-import type { UiTranslator } from "@t3tools/shared/uiLocale";
 
 /** The settings scope filter, as an `AppBar` menu. */
 export function useSettingsEnvironmentMenu(): AppBarMenu {
-  const t = useUiTranslation();
   const gt = useGT();
   const {
     availableTargets,
     selectedIds,
-    selectedTargets,
     selectAll,
     toggleEnvironment,
     selectableProjectGroups,
@@ -22,7 +18,7 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
     selectProject,
   } = useSettingsEnvironmentFilter();
   return {
-    title: t("Filter settings environments and projects"),
+    title: gt`Settings scope`,
     icon:
       selectedIds === null && selectedProjectKey === null
         ? "line.3.horizontal.decrease"
@@ -30,26 +26,20 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
     items: [
       {
         id: "environments",
-        title:
-          selectedIds === null
-            ? gt`All environments`
-            : gt`${plural(
-                { count: selectedTargets.length },
-                {
-                  one: part`${{ count: selectedTargets.length }} environment`,
-                  other: part`${{ count: selectedTargets.length }} environments`,
-                },
-              )}`,
+        title: gt`Environments`,
+        inline: true,
+        compactSection: true,
         items: [
           {
             id: "all",
             title: gt`All connected environments`,
+            icon: "server.rack",
             selected: selectedIds === null,
             onPress: selectAll,
           },
           ...availableTargets.map((entry) => ({
             id: `environment:${entry.environmentId}`,
-            title: t("Environment · {name}", { name: entry.label }),
+            title: entry.label,
             icon: ENVIRONMENT_MACHINE_SYMBOLS[resolveEnvironmentMachineKind(entry.serverConfig)],
             subtitle: entry.displayUrl ?? undefined,
             selected: selectedIds === null || selectedIds.has(entry.environmentId),
@@ -59,19 +49,22 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
       },
       {
         id: "projects",
-        title:
-          selectableProjectGroups.find((group) => group.key === selectedProjectKey)?.label ??
-          (selectedProjectKey === null ? gt`All projects` : gt`Unavailable project`),
+        title: gt`Projects`,
+        inline: true,
+        compactSection: true,
         items: [
           {
             id: "project:all",
             title: gt`All projects`,
+            icon: "folder",
             selected: selectedProjectKey === null,
             onPress: () => selectProject(null),
           },
           ...selectableProjectGroups.map((group) => ({
             id: `project:${group.key}`,
-            title: t("Project · {name}", { name: projectMenuLabel(group, t) }),
+            title: group.label,
+            icon: group.archived ? "archivebox" : "folder",
+            subtitle: group.archived ? gt`Archived` : undefined,
             selected: selectedProjectKey === group.key,
             onPress: () => selectProject(group.key),
           })),
@@ -80,8 +73,3 @@ export function useSettingsEnvironmentMenu(): AppBarMenu {
     ],
   };
 }
-
-const projectMenuLabel = (
-  group: { readonly label: string; readonly archived: boolean },
-  t: UiTranslator,
-) => (group.archived ? t("{name} · Archived", { name: group.label }) : group.label);

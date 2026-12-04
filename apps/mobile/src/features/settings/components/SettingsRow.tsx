@@ -12,6 +12,7 @@ import { SettingsSidebarContext } from "./SettingsSection";
 import { openSettings } from "../settings-navigation";
 
 export function SettingsRow(props: {
+  readonly plain?: boolean;
   readonly disabled?: boolean;
   readonly icon: ComponentProps<typeof ListRow>["icon"];
   readonly label: string;
@@ -61,5 +62,5 @@ export function SettingsRow(props: {
       </RowPressable>
     );
   }
-  return <ListRow {...content} onPress={onPress} />;
+  return <ListRow {...content} onPress={onPress} plain={props.plain} />;
 }

@@ -5,6 +5,7 @@ import {
   makeArchivedThreadsEnvironmentKey,
 } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { useMemo } from "react";
 
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -32,19 +33,42 @@ export function refreshArchivedThreadsForEnvironment(environmentId: EnvironmentI
   appAtomRegistry.refresh(archivedSnapshotAtom(environmentId));
 }
 
-export function useArchivedThreadSnapshots(environmentIds: ReadonlyArray<EnvironmentId>): {
+export function useArchivedThreadSnapshots(
+  environmentIds: ReadonlyArray<EnvironmentId>,
+  selectedEnvironmentId: EnvironmentId | null,
+): {
   readonly snapshots: ReadonlyArray<ArchivedSnapshotEntry>;
   readonly error: string | null;
   readonly isLoading: boolean;
   readonly refresh: () => void;
 } {
-  const environmentKey = useMemo(
-    () => makeArchivedThreadsEnvironmentKey(environmentIds),
-    [environmentIds],
+  const scopedEnvironmentIds = useMemo(
+    () =>
+      selectedEnvironmentId === null
+        ? environmentIds
+        : environmentIds.filter((id) => id === selectedEnvironmentId),
+    [environmentIds, selectedEnvironmentId],
   );
-  const result = useAtomValue(archivedSnapshotsAtom(environmentKey));
+  const resultAtom = useMemo(() => {
+    const scoped = archivedSnapshotsAtom(makeArchivedThreadsEnvironmentKey(scopedEnvironmentIds));
+    const all = archivedSnapshotsAtom(makeArchivedThreadsEnvironmentKey(environmentIds));
+    if (all === scoped || scopedEnvironmentIds.length === 0) return scoped;
+    return Atom.make((get) => {
+      const status = get(scoped);
+      // Archived delegated tasks inherit tag visibility from parents on other environments.
+      return get(environmentThreadShells.anyEnvironmentHidingAtom)
+        ? { ...status, snapshots: get(all).snapshots }
+        : status;
+    });
+  }, [environmentIds, scopedEnvironmentIds]);
+  const result = useAtomValue(resultAtom);
   const refresh = () => {
-    for (const environmentId of environmentIds) {
+    const refreshIds =
+      scopedEnvironmentIds.length > 0 &&
+      appAtomRegistry.get(environmentThreadShells.anyEnvironmentHidingAtom)
+        ? environmentIds
+        : scopedEnvironmentIds;
+    for (const environmentId of refreshIds) {
       appAtomRegistry.refresh(archivedSnapshotAtom(environmentId));
     }
   };

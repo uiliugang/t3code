@@ -39,6 +39,8 @@ export type AppBarMenuItem =
       readonly title?: string;
       readonly icon?: string;
       readonly inline?: boolean;
+      /** Displays a heading above direct actions in the current menu. */
+      readonly compactSection?: boolean;
       readonly items: ReadonlyArray<AppBarMenuItem>;
     };
 
@@ -47,6 +49,8 @@ export interface AppBarMenu {
   readonly icon: AppSymbolName;
   readonly status?: string;
   readonly separateBackground?: boolean;
+  /** Keeps this menu directly visible and moves the other controls to More on compact Android. */
+  readonly primaryInCompactAndroid?: boolean;
   readonly items: ReadonlyArray<AppBarMenuItem>;
 }
 

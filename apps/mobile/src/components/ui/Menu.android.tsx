@@ -1,11 +1,15 @@
 import * as Haptics from "expo-haptics";
 import { cloneElement, isValidElement, type ReactElement } from "react";
+import type { AccessibilityActionEvent, PressableProps } from "react-native";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
 import type { MenuProps } from "./Menu.types";
 
 export function Menu(props: MenuProps) {
   if (props.shouldOpenOnLongPress && isValidElement(props.children)) {
-    const child = props.children as ReactElement<{ onLongPress?: () => void }>;
+    const child = props.children as ReactElement<
+      Pick<PressableProps, "accessibilityActions" | "onAccessibilityAction" | "onLongPress">
+    >;
+    const { longPressAccessibilityLabel } = props;
     return (
       <AndroidAnchoredMenu
         actions={props.actions}
@@ -20,6 +24,21 @@ export function Menu(props: MenuProps) {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
               open();
             },
+            ...(longPressAccessibilityLabel === undefined
+              ? {}
+              : {
+                  accessibilityActions: [
+                    ...(child.props.accessibilityActions ?? []),
+                    { name: "openMenu", label: longPressAccessibilityLabel },
+                  ],
+                  onAccessibilityAction: (event: AccessibilityActionEvent) => {
+                    if (event.nativeEvent.actionName === "openMenu") {
+                      open();
+                    } else {
+                      child.props.onAccessibilityAction?.(event);
+                    }
+                  },
+                }),
           })
         }
       </AndroidAnchoredMenu>

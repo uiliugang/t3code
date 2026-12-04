@@ -1,6 +1,6 @@
 import { ProjectLabel } from "./ProjectLabel";
 import { useUiTranslation } from "../hooks/useUiTranslation";
-import { resolveDraftProjectSelection } from "./createWorkspace";
+import { resolveDraftProjectSelection } from "@t3tools/client-runtime/operations/create-workspace";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";

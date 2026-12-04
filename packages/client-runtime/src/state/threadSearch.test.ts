@@ -24,6 +24,31 @@ import {
 const envA = EnvironmentId.make("env-a");
 const envB = EnvironmentId.make("env-b");
 
+it("sends each environment only its selected project IDs", () => {
+  const envC = EnvironmentId.make("env-c");
+  const inputs: Array<readonly [EnvironmentId, OrchestrationV2SearchThreadsInput]> = [];
+  const search = createThreadSearchResultsAtomFamily<Error>({
+    getSearchAtom: (environmentId, input) => {
+      inputs.push([environmentId, input]);
+      return Atom.make(AsyncResult.success({ matches: [] }));
+    },
+    labelPrefix: "test:thread-search",
+  });
+  const registry = AtomRegistry.make();
+  const projectIdsByEnvironment = {
+    [envA]: [ProjectId.make("a-one"), ProjectId.make("a-two")],
+    [envB]: [ProjectId.make("b-one")],
+  };
+  const key = makeThreadSearchKey([envC, envB, envA], "needle", { projectIdsByEnvironment });
+
+  registry.get(search.results(key));
+  expect(inputs).toEqual([
+    [envA, { query: "needle", projectIds: projectIdsByEnvironment[envA] }],
+    [envB, { query: "needle", projectIds: projectIdsByEnvironment[envB] }],
+  ]);
+  registry.dispose();
+});
+
 it("creates keys without array methods unavailable in Hermes", () => {
   const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, "toSorted");
   Reflect.deleteProperty(Array.prototype, "toSorted");

@@ -1,4 +1,5 @@
 import type { MenuAction } from "@react-native-menu/menu";
+import type { PopupMenuAction } from "./menuActionItems";
 
 export interface MenuPopupProps {
   readonly menuWidth: number;
@@ -8,7 +9,7 @@ export interface MenuPopupProps {
     readonly width: number;
     readonly height: number;
   };
-  readonly actions: readonly MenuAction[];
+  readonly actions: readonly PopupMenuAction[];
   readonly title?: string;
   readonly parent: MenuAction | null;
   readonly onPress: (action: MenuAction) => void;

@@ -19,6 +19,8 @@ const ENVIRONMENT = "env-1" as EnvironmentId;
 const AVAILABLE = new Set([ENVIRONMENT]);
 
 it("saves the scope from every update made in one event", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
   harness.saved = [];
   let controls: ReturnType<typeof useHomeListOptions> | undefined;
   function Probe() {
@@ -30,6 +32,7 @@ it("saves the scope from every update made in one event", async () => {
   }
 
   const root = createRoot(document.createElement("div"));
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
   await act(async () =>
     root.render(
       <HomeListOptionsProvider projectGroupingMode="repository">
@@ -37,15 +40,58 @@ it("saves the scope from every update made in one event", async () => {
       </HomeListOptionsProvider>,
     ),
   );
+  const first = "env-1:project-1";
+  const second = "env-2:project-2";
   act(() => {
     controls!.setSelectedEnvironmentId(ENVIRONMENT);
-    controls!.setSelectedProjectKey("env-1:project-1");
+    controls!.setSelectedProjectKeys([first, second]);
   });
 
   expect(harness.saved.at(-1)).toEqual({
-    threadListFilters: { environmentId: ENVIRONMENT, projectKey: "env-1:project-1" },
+    threadListFilters: {
+      environmentId: ENVIRONMENT,
+      projectKey: null,
+      projectKeys: [first, second],
+    },
   });
   expect(controls!.options.selectedEnvironmentId).toBe(ENVIRONMENT);
-  expect(controls!.options.selectedProjectKey).toBe("env-1:project-1");
-  act(() => root.unmount());
+  expect(controls!.options.selectedProjectKeys).toEqual([first, second]);
+
+  act(() => controls!.setSelectedEnvironmentId(null));
+  expect(controls!.options.selectedProjectKeys).toEqual([first, second]);
+  expect(harness.saved.at(-1)).toEqual({
+    threadListFilters: { environmentId: null, projectKey: null, projectKeys: [first, second] },
+  });
+
+  act(() => controls!.setSelectedProjectKeys([first]));
+  expect(harness.saved.at(-1)).toEqual({
+    threadListFilters: { environmentId: null, projectKey: first },
+  });
+  act(() => controls!.setSelectedProjectKeys([]));
+  expect(harness.saved.at(-1)).toEqual({
+    threadListFilters: { environmentId: null, projectKey: null },
+  });
+});
+
+it.each([
+  [{ environmentId: ENVIRONMENT, projectKey: "legacy" }, ["legacy"]],
+  [{ environmentId: ENVIRONMENT, projectKey: null, projectKeys: ["a", "b"] }, ["a", "b"]],
+] as const)("restores saved project filters from %j", async (savedFilters, selected) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  function Probe() {
+    const { options } = useHomeListOptions(AVAILABLE);
+    return <span>{JSON.stringify(options.selectedProjectKeys)}</span>;
+  }
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  await act(async () =>
+    root.render(
+      <HomeListOptionsProvider projectGroupingMode="repository" savedFilters={savedFilters}>
+        <Probe />
+      </HomeListOptionsProvider>,
+    ),
+  );
+  expect(container.textContent).toBe(JSON.stringify(selected));
 });

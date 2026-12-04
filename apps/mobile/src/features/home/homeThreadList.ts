@@ -7,12 +7,14 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import type { ThreadSearchScope } from "@t3tools/client-runtime/state/thread-search";
 import {
   getThreadSortTimestamp,
   toSortableTimestamp,
 } from "@t3tools/client-runtime/state/thread-sort";
 import type {
   EnvironmentId,
+  ProjectId,
   ScopedProjectRef,
   SidebarProjectGroupingMode,
   SidebarProjectSortOrder,
@@ -90,13 +92,62 @@ export function resolveHomeProjectFilterScope(
     readonly projectGroupingMode: SidebarProjectGroupingMode;
   },
 ): HomeProjectScope | null {
+  return (
+    resolveHomeProjectFilterSelection(scopes, projects, {
+      selectedProjectKeys: options.selectedProjectKey === null ? [] : [options.selectedProjectKey],
+      projectGroupingMode: options.projectGroupingMode,
+    }).selectedProjectScopes[0] ?? null
+  );
+}
+
+export function resolveHomeProjectFilterSelection(
+  scopes: ReadonlyArray<HomeProjectScope>,
+  projects: ReadonlyArray<EnvironmentProject>,
+  options: {
+    readonly selectedProjectKeys: ReadonlyArray<string>;
+    readonly projectGroupingMode: SidebarProjectGroupingMode;
+  },
+): {
+  readonly selectedProjectScopes: ReadonlyArray<HomeProjectScope>;
+  readonly hiddenProjectKeys: ReadonlyArray<string>;
+} {
+  if (options.selectedProjectKeys.length === 0) {
+    return { selectedProjectScopes: [], hiddenProjectKeys: [] };
+  }
+  const byKey = new Map(pickableProjectGroups(scopes).map((scope) => [scope.key, scope]));
+  const resolved = new Set<HomeProjectScope>();
+  const hiddenProjectKeys: string[] = [];
   // A legacy per-environment scratch key resolves here; the stored value is only
   // rewritten when the user picks a filter.
-  const key = resolveScratchProjectScopeKey(options.selectedProjectKey, projects, {
-    sidebarProjectGroupingMode: options.projectGroupingMode,
-    sidebarProjectGroupingOverrides: {},
-  });
-  return pickableProjectGroups(scopes).find((scope) => scope.key === key) ?? null;
+  for (const key of options.selectedProjectKeys) {
+    const migrated =
+      byKey.get(key) ??
+      byKey.get(
+        resolveScratchProjectScopeKey(key, projects, {
+          sidebarProjectGroupingMode: options.projectGroupingMode,
+          sidebarProjectGroupingOverrides: {},
+        }) ?? key,
+      );
+    if (migrated) resolved.add(migrated);
+    else hiddenProjectKeys.push(key);
+  }
+  return { selectedProjectScopes: Array.from(resolved), hiddenProjectKeys };
+}
+
+export function homeProjectSearchScope(
+  projectRefs: ReadonlyArray<ScopedProjectRef> | null,
+): ThreadSearchScope {
+  if (projectRefs === null) return {};
+  const projectIdsByEnvironment = new Map<EnvironmentId, ProjectId[]>();
+  for (const { environmentId, projectId } of projectRefs) {
+    let ids = projectIdsByEnvironment.get(environmentId);
+    if (ids === undefined) {
+      ids = [];
+      projectIdsByEnvironment.set(environmentId, ids);
+    }
+    ids.push(projectId);
+  }
+  return { projectIdsByEnvironment: Object.fromEntries(projectIdsByEnvironment) };
 }
 
 export function findHomeProjectScope(

@@ -21,15 +21,13 @@ vi.mock("@react-navigation/native", () => ({
 }));
 vi.mock("./AndroidScreenHeader.android", () => ({
   AndroidScreenHeader: (props: { readonly title: string }) => <h1>{props.title}</h1>,
+  AndroidHeaderMenuButton: (props: { readonly menu: { readonly title: string } }) => (
+    <button type="button">{props.menu.title}</button>
+  ),
 }));
 vi.mock("./WorkspaceAppBar.android", () => ({
   useHasWorkspaceAppBar: () => false,
   WorkspaceAppBar: () => null,
-}));
-vi.mock("./AndroidAnchoredMenu.android", () => ({
-  AndroidAnchoredMenu: (props: {
-    readonly children?: ReactNode | ((open: () => void) => ReactNode);
-  }) => (typeof props.children === "function" ? props.children(() => {}) : props.children),
 }));
 vi.mock("./ScreenHeaderButton.android", () => ({ ScreenHeaderButton: () => null }));
 vi.mock("./SearchField", () => ({ SearchField: () => null }));
@@ -67,7 +65,7 @@ it("renders a sheet bar without search outside a navigation container", () => {
   expect(container.textContent).toBe("Arrange threads");
 });
 
-it("does not mount the hidden screen header while inline search is active", () => {
+it("keeps the menu accessible without mounting the hidden screen header during inline search", () => {
   useIsFocusedMock.mockReturnValueOnce(true);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
@@ -79,6 +77,7 @@ it("does not mount the hidden screen header while inline search is active", () =
     root.render(
       <AppBar
         title="Archived threads"
+        menus={[{ title: "Filter", icon: "ellipsis", items: [] }]}
         search={{
           mode: "inline",
           value: "",
@@ -90,4 +89,5 @@ it("does not mount the hidden screen header while inline search is active", () =
   );
 
   expect(container.querySelector("h1")).toBeNull();
+  expect(container.querySelector("button")?.textContent).toBe("Filter");
 });

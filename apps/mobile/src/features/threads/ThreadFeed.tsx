@@ -484,7 +484,7 @@ function UserMessageCopyButton(props: {
       text={props.text}
       onCopy={props.onCopy}
       tintColor={props.tintColor}
-      buttonSize={28}
+      buttonSize={Platform.OS === "android" ? 48 : 28}
       iconSize={13}
     />
   );
@@ -2816,6 +2816,7 @@ function renderFeedEntry(
                   messageId={message.id}
                   threadTitle={props.threadTitle}
                   text={presentation.text}
+                  buttonSize={Platform.OS === "android" ? 48 : 28}
                 />
               ) : null}
               {presentation.text.trim().length > 0 ? (

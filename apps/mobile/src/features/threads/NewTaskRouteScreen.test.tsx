@@ -3,7 +3,7 @@ import { act } from "react";
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, WorkspaceRootId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { retargetSavedNewTaskDraft } from "../../state/use-composer-drafts";
 
@@ -28,8 +28,14 @@ const regular = project("app", "/repo/app");
 const scratch = project("scratch", "/scratch");
 
 const harness = vi.hoisted(() => ({
+  platform: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
+  projects: undefined as readonly EnvironmentProject[] | undefined,
+  multiRepositoryWorkspaces: false,
+  canOperate: true,
   setProject: vi.fn(),
   openScratch: vi.fn(),
+  createProject: vi.fn(),
+  waitForProject: vi.fn(),
   selectDetail: vi.fn(),
   navigation: {
     goBack: vi.fn(),
@@ -46,15 +52,24 @@ const harness = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios" },
+  Platform: { OS: harness.platform },
+  Keyboard: { dismiss: vi.fn() },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Pressable: (props: {
     accessibilityLabel: string;
+    accessibilityRole?: string;
+    accessibilityState?: { checked?: boolean };
     disabled?: boolean;
     onPress: () => void;
     children?: ReactNode;
   }) => (
-    <button aria-label={props.accessibilityLabel} disabled={props.disabled} onClick={props.onPress}>
+    <button
+      aria-label={props.accessibilityLabel}
+      role={props.accessibilityRole}
+      aria-checked={props.accessibilityState?.checked}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    >
       {props.children}
     </button>
   ),
@@ -79,7 +94,30 @@ vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../../components/ui/AppBar", () => ({ AppBar: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
-vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
+vi.mock("../../components/ui/Button", () => ({
+  Button: (props: {
+    label: string;
+    disabled?: boolean;
+    loading?: boolean;
+    onPress: () => void;
+  }) => (
+    <button disabled={props.disabled || props.loading} onClick={props.onPress}>
+      {props.label}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/SearchField", () => ({
+  SearchField: (props: { accessibilityLabel: string; onChangeText: (value: string) => void }) => (
+    <input
+      aria-label={props.accessibilityLabel}
+      onInput={(event) => props.onChangeText(event.currentTarget.value)}
+    />
+  ),
+}));
+vi.mock("../../lib/backHandler", () => ({ useHardwareBack: () => {} }));
+vi.mock("../../lib/uuid", () => ({
+  uuidv4: vi.fn().mockReturnValueOnce("group-project").mockReturnValue("group-command"),
+}));
 vi.mock("../../components/ui/ScreenContent", () => ({
   ScreenContent: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
@@ -100,15 +138,44 @@ vi.mock("../../lib/useProjectPresentation", () => ({
 }));
 vi.mock("../connection/environmentStatusText", () => ({ runtimeConnectionErrorText: () => null }));
 vi.mock("../../state/entities", () => ({
-  useProjects: () => [regular, scratch],
-  useServerConfigs: () => new Map([[environmentId, { scratchWorkspaceRoot: "/scratch" }]]),
+  useProjects: () => harness.projects ?? [regular, scratch],
+  useServerConfigs: () =>
+    new Map(
+      [environmentId, secondEnvironmentId].map((id) => [
+        id,
+        {
+          scratchWorkspaceRoot: "/scratch",
+          environment: {
+            capabilities: { multiRepositoryWorkspaces: harness.multiRepositoryWorkspaces },
+          },
+        },
+      ]),
+    ),
+  waitForProject: harness.waitForProject,
 }));
-vi.mock("../../state/projects", () => ({ projectEnvironment: { openScratch: {} } }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => harness.openScratch }));
+vi.mock("../../state/session", () => ({
+  useEnvironmentsWithScope: () =>
+    new Set(harness.canOperate ? [environmentId, secondEnvironmentId] : []),
+  readEnvironmentScope: () => harness.canOperate,
+}));
+vi.mock("../../state/projects", () => ({
+  projectEnvironment: { openScratch: "scratch", create: "create" },
+}));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (command: string) =>
+    command === "create" ? harness.createProject : harness.openScratch,
+}));
 vi.mock("../../state/use-composer-drafts", () => ({ retargetSavedNewTaskDraft: vi.fn() }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useRemoteConnectionStatus: () => ({
-    connectedEnvironments: [{ environmentId, connectionState: "connected" }],
+    connectedEnvironments: [
+      { environmentId, environmentLabel: "Local", connectionState: "connected" },
+      {
+        environmentId: secondEnvironmentId,
+        environmentLabel: "Remote",
+        connectionState: "connected",
+      },
+    ],
   }),
 }));
 vi.mock("../../state/workspace", () => ({
@@ -139,6 +206,24 @@ vi.mock("./new-task-flow-provider", () => ({
 }));
 
 import { NewTaskRouteScreen } from "./NewTaskRouteScreen";
+
+const secondEnvironmentId = EnvironmentId.make("env-2");
+const api = project("api", "/repo/api");
+const combinedProject = {
+  ...project("existing-workspace", regular.workspaceRoot),
+  workspaceConfig: {
+    version: 1,
+    primaryRootId: WorkspaceRootId.make("app"),
+    roots: [regular, api].map(({ id, workspaceRoot }) => ({
+      id: WorkspaceRootId.make(id),
+      alias: id,
+      sourcePath: workspaceRoot,
+      description: "",
+      accessIntent: "write" as const,
+      defaultSelected: true,
+    })),
+  },
+};
 
 it("keeps the project picked while No project was still opening", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -224,3 +309,139 @@ it("cancels the No project draft retarget when another project is picked", async
 
   expect(harness.selectDetail.mock.calls).toEqual(appDraftSelection);
 });
+
+function renderProjectPicker(options?: {
+  readonly projects?: readonly EnvironmentProject[];
+  readonly multiRepositoryWorkspaces?: boolean;
+  readonly canOperate?: boolean;
+  readonly params?: { readonly incomingShareId: string };
+}) {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  harness.projects = options?.projects ?? [regular, api, scratch];
+  harness.multiRepositoryWorkspaces = options?.multiRepositoryWorkspaces ?? true;
+  harness.canOperate = options?.canOperate ?? true;
+  harness.createProject.mockReset();
+  harness.waitForProject.mockReset();
+  harness.setProject.mockClear();
+  harness.navigation.goBack.mockClear();
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  act(() => root.render(<NewTaskRouteScreen route={{ params: options?.params } as never} />));
+  const button = (label: string) =>
+    Array.from(container.querySelectorAll("button")).find(
+      (row) => row.getAttribute("aria-label") === label || row.textContent === label,
+    );
+  const checkbox = (prefix: string) =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')).find((row) =>
+      row.getAttribute("aria-label")?.startsWith(prefix),
+    );
+  return {
+    button,
+    checkbox,
+    search(value: string) {
+      const input = container.querySelector("input")!;
+      input.value = value;
+      act(() => input.dispatchEvent(new Event("input", { bubbles: true })));
+    },
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      harness.projects = undefined;
+      harness.multiRepositoryWorkspaces = false;
+      harness.canOperate = true;
+    },
+  };
+}
+
+if (harness.platform === "android") {
+  it("keeps selection across path search, locks to the first environment, and reuses an existing workspace", async () => {
+    const remote = [
+      { ...project("remote-app", "/remote/app"), environmentId: secondEnvironmentId },
+      { ...project("remote-api", "/remote/api"), environmentId: secondEnvironmentId },
+    ];
+    using screen = renderProjectPicker({
+      projects: [regular, api, combinedProject, scratch, ...remote],
+    });
+
+    act(() => screen.button("Select multiple projects")!.click());
+    expect(screen.checkbox("remote-api")).toBeDefined();
+    expect(screen.checkbox("scratch")).toBeUndefined();
+    act(() => screen.checkbox("app")!.click());
+    expect(screen.checkbox("app")?.getAttribute("aria-checked")).toBe("true");
+    expect(screen.checkbox("remote-api")).toBeUndefined();
+    screen.search("/repo/api");
+    expect(screen.checkbox("app")).toBeUndefined();
+    act(() => screen.checkbox("api")!.click());
+    screen.search("");
+    expect(screen.checkbox("app")?.getAttribute("aria-checked")).toBe("true");
+
+    await act(async () => screen.button("Continue")!.click());
+    expect(harness.setProject).toHaveBeenCalledWith(combinedProject);
+    expect(harness.createProject).not.toHaveBeenCalled();
+  });
+
+  it("discards staged projects on cancel and creates only on confirmation with an idempotent retry", async () => {
+    using screen = renderProjectPicker();
+    const select = () => {
+      act(() => screen.button("Select multiple projects")!.click());
+      act(() => screen.checkbox("app")!.click());
+      act(() => screen.checkbox("api")!.click());
+    };
+    select();
+    act(() => screen.button("Cancel")!.click());
+    expect(harness.createProject).not.toHaveBeenCalled();
+    expect(harness.setProject).not.toHaveBeenCalled();
+
+    const response = Promise.withResolvers<unknown>();
+    const synchronized = Promise.withResolvers<EnvironmentProject>();
+    harness.createProject
+      .mockReturnValueOnce(response.promise)
+      .mockResolvedValue({ _tag: "Success" });
+    harness.waitForProject.mockReturnValue(synchronized.promise);
+    select();
+    const confirm = () => screen.button("Create workspace and continue")!.click();
+    act(() => {
+      confirm();
+      confirm();
+    });
+    expect(harness.createProject).toHaveBeenCalledTimes(1);
+    await act(async () => response.reject(new Error("Connection lost")));
+    expect(harness.setProject).not.toHaveBeenCalled();
+
+    await act(async () => confirm());
+    expect(harness.createProject).toHaveBeenCalledTimes(2);
+    expect(harness.setProject).not.toHaveBeenCalled();
+    expect(harness.createProject.mock.calls[1]).toEqual(harness.createProject.mock.calls[0]);
+    expect(harness.createProject.mock.calls[0]?.[0]).toMatchObject({
+      environmentId,
+      input: {
+        createWorkspaceRootIfMissing: false,
+        workspaceRoot: "/repo/app",
+        workspaceConfig: {
+          roots: [{ sourcePath: "/repo/app" }, { sourcePath: "/repo/api" }],
+        },
+      },
+    });
+    await act(async () => synchronized.resolve(combinedProject));
+    expect(harness.setProject).toHaveBeenCalledWith(combinedProject);
+  });
+
+  it.each([
+    { multiRepositoryWorkspaces: false },
+    { canOperate: false },
+    { params: { incomingShareId: "incoming-share" } },
+    { projects: [regular, { ...api, environmentId: secondEnvironmentId }] },
+  ])("keeps the single-project shortcut when multi-select is unavailable (%o)", async (options) => {
+    using screen = renderProjectPicker(options);
+    expect(screen.button("Select multiple projects")).toBeUndefined();
+    await act(async () => screen.button("app")!.click());
+    expect(harness.setProject).toHaveBeenCalledWith(regular);
+  });
+} else {
+  it("keeps the single-project picker on iOS", async () => {
+    using screen = renderProjectPicker();
+    expect(screen.button("Select multiple projects")).toBeUndefined();
+    await act(async () => screen.button("app")!.click());
+    expect(harness.setProject).toHaveBeenCalledWith(regular);
+  });
+}

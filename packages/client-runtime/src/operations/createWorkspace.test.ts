@@ -8,7 +8,7 @@ import {
   workspaceCreateInput,
   workspaceCreationError,
   type GroupableProject,
-} from "./createWorkspace";
+} from "./createWorkspace.ts";
 
 const frontend = {
   id: WorkspaceRootId.make("frontend"),

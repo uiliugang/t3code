@@ -9,6 +9,7 @@ import { RowPressable } from "./RowPressable";
 export function ListRow(
   props: ListRowContentProps & {
     readonly onPress: () => void;
+    readonly plain?: boolean;
     /** Marks the row as the chosen option while it still navigates. */
     readonly selected?: boolean;
     /** A row that expands in place shows a disclosure instead of a navigation chevron. */
@@ -31,7 +32,7 @@ export function ListRow(
       onPress={props.onPress}
       android_ripple={{ color: rippleStyle.backgroundColor }}
       unstable_pressDelay={Platform.OS === "android" ? 50 : undefined}
-      className="bg-grouped-card"
+      className={props.plain ? "rounded-xl" : "bg-grouped-card"}
     >
       <ListRowLayout
         {...props}

@@ -391,6 +391,7 @@ export function ArchivedThreadsScreen(props: {
     );
   };
   const listEmptyComponent = useMemo(() => {
+    if (props.error !== null) return null;
     if (isInitialLoad) {
       return (
         <View className="items-center py-16">
@@ -410,7 +411,7 @@ export function ArchivedThreadsScreen(props: {
         title={isFiltered ? gt`No matching threads` : gt`No archived threads`}
       />
     );
-  }, [gt, isFiltered, isInitialLoad, t]);
+  }, [gt, isFiltered, isInitialLoad, props.error, t]);
 
   return (
     // Without this native container, formSheet resizing mistakes the background for a header and collapses the list.

@@ -7,7 +7,7 @@ import {
   type ProjectWorkspaceRoot,
   type ScopedProjectRef,
 } from "@t3tools/contracts";
-import type { CreateProjectInput } from "@t3tools/client-runtime/state/projects";
+import type { CreateProjectInput } from "./commands.ts";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { projectScriptAppliesToRoots } from "@t3tools/shared/projectScripts";
 import { translateUi, type UiTranslator } from "@t3tools/shared/uiLocale";
@@ -253,7 +253,7 @@ export function deriveAdhocGroupLogicalKey(
   const normalizedPrimary = normalizeProjectPathForComparison(primarySourcePath);
   const sortedPaths = roots
     .map((root) => normalizeProjectPathForComparison(root.sourcePath))
-    .toSorted();
+    .sort();
   return `${environmentId}:adhoc-group:${JSON.stringify([normalizedPrimary, sortedPaths])}`;
 }
 

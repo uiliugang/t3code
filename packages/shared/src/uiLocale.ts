@@ -1349,11 +1349,7 @@ const zhCN: Readonly<Record<string, string>> = {
   "Remote access is already configured. Change network exposure where the server starts.":
     "已配置远程访问，请在启动服务器的位置更改网络访问范围。",
   "Network exposure information is unavailable.": "无法获取网络访问范围信息。",
-  "Filter settings environments and projects": "筛选设置环境和项目",
-  "All connected environments": "所有已连接的环境",
-  "Environment · {name}": "环境 · {name}",
-  "Project · {name}": "项目 · {name}",
-  "{name} · Archived": "{name} · 已归档",
+  "Settings scope": "设置范围",
   "Add environment": "添加环境",
   "No saved remote environments": "尚未保存远程环境",
   "Click “Add environment” to pair another environment.": "点击“添加环境”以配对其他环境。",
