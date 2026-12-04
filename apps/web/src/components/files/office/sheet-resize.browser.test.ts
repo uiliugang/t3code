@@ -36,20 +36,37 @@ it("reuses a recovering workbook while the selected sheet changes", async () => 
   const other = screen.getByRole("tab", { name: "Other" });
   await expect.element(budget).toHaveAttribute("aria-selected", "true");
 
-  const opens: Array<() => void> = [];
-  const shows: Array<() => void> = [];
+  const opens: Array<() => Promise<void>> = [];
+  const shows: Array<() => Promise<void>> = [];
   let timedOut = false;
   const postMessage = Worker.prototype.postMessage;
   using _hold = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
     this: Worker,
-    message: { method: string },
+    message: { id: number; method: string },
     options?: Transferable[] | StructuredSerializeOptions,
   ) {
     const send = () => Reflect.apply(postMessage, this, [message, options]);
-    if (message.method === "open") opens.push(send);
-    else if (message.method !== "show") send();
-    else if (timedOut) shows.push(send);
-    else timedOut = true;
+    if (message.method !== "open" && message.method !== "show") {
+      send();
+      return;
+    }
+    if (message.method === "show" && !timedOut) {
+      timedOut = true;
+      return;
+    }
+    const requests = message.method === "open" ? opens : shows;
+    requests.push(
+      () =>
+        new Promise<void>((resolve) => {
+          const receive = (event: MessageEvent<{ id: number }>) => {
+            if (event.data.id !== message.id) return;
+            this.removeEventListener("message", receive);
+            resolve();
+          };
+          this.addEventListener("message", receive);
+          send();
+        }),
+    );
   });
 
   const clickTab = (tab: typeof other) =>
@@ -66,13 +83,13 @@ it("reuses a recovering workbook while the selected sheet changes", async () => 
   expect(opens).toHaveLength(1);
 
   await act(opens[0]!);
-  await vi.waitFor(() => expect(shows).toHaveLength(1));
+  expect(shows).toHaveLength(1);
   await clickTab(budget);
   await act(shows[0]!);
-  await vi.waitFor(() => expect(shows).toHaveLength(2));
+  expect(shows).toHaveLength(2);
   await act(shows[1]!);
 
-  await vi.waitFor(() => expect(onDetails).toHaveBeenCalledTimes(2));
+  expect(onDetails).toHaveBeenCalledTimes(2);
   await expect.element(budget).toHaveAttribute("aria-selected", "true");
   expect(opens).toHaveLength(1);
   expect(onError).not.toHaveBeenCalled();

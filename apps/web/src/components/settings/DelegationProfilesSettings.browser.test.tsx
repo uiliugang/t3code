@@ -13,7 +13,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
-import { act, render } from "../../../test/render";
+import { act, render, type Screen } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { initializeI18n } from "../../i18n/initializeI18n";
 
@@ -70,6 +70,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
 }));
 
 import { DelegationProfilesSettings } from "./DelegationProfilesSettings";
+import { NativeSubagentDefaultsSettings } from "./NativeSubagentDefaultsSettings";
 
 function setup() {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
@@ -155,6 +156,23 @@ function Editor() {
       <DelegationProfilesSettings />
     </RegistryProvider>
   );
+}
+
+function codexProvider(base: ServerProvider): ServerProvider {
+  return {
+    ...base,
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "Example Codex",
+  };
+}
+
+async function expandNativeRow(screen: Screen, name: string) {
+  const row = screen.getByRole("button", { name: new RegExp(name) });
+  await expect.element(row).toHaveAttribute("aria-expanded", "false");
+  await row.click();
+  await expect.element(row).toHaveAttribute("aria-expanded", "true");
+  return row;
 }
 
 it("keeps profiles visible and returns focus to the add icon after cancelling", async () => {
@@ -504,14 +522,7 @@ it("saves an MCP-only profile on a provider without read-only support", async ()
 
 it("alerts on an out-of-range max concurrent threads value", async () => {
   setup();
-  state.providers = [
-    {
-      ...state.providers[0]!,
-      instanceId: ProviderInstanceId.make("codex"),
-      driver: ProviderDriverKind.make("codex"),
-      displayName: "Example Codex",
-    },
-  ];
+  state.providers = [codexProvider(state.providers[0]!)];
   state.settings = {
     ...DEFAULT_UNIFIED_SETTINGS,
     nativeSubagentDefaults: {
@@ -519,6 +530,7 @@ it("alerts on an out-of-range max concurrent threads value", async () => {
     },
   };
   await using screen = await render(<Editor />);
+  await expandNativeRow(screen, "Example Codex");
   await userEvent.fill(screen.getByRole("spinbutton", { name: "Max concurrent threads" }), "40");
   await expect
     .element(screen.getByRole("alert"))
@@ -532,10 +544,7 @@ it("keeps runtime controls saveable when the saved model is missing from the cat
   setup();
   state.providers = [
     {
-      ...state.providers[0]!,
-      instanceId: ProviderInstanceId.make("codex"),
-      driver: ProviderDriverKind.make("codex"),
-      displayName: "Example Codex",
+      ...codexProvider(state.providers[0]!),
       models: [{ slug: "other-model", name: "Other model", isCustom: false, capabilities: null }],
     },
   ];
@@ -546,6 +555,7 @@ it("keeps runtime controls saveable when the saved model is missing from the cat
     },
   };
   await using screen = await render(<Editor />);
+  await expandNativeRow(screen, "Example Codex");
   // A saved model the catalog no longer lists still shows, so the other controls stay saveable.
   await expect
     .element(screen.getByRole("button", { name: /^Native subagent model/ }))
@@ -574,16 +584,10 @@ it("keeps runtime controls saveable when the saved model is missing from the cat
 
 it("resets local edits without an RPC when the server already stores the default", async () => {
   setup();
-  state.providers = [
-    {
-      ...state.providers[0]!,
-      instanceId: ProviderInstanceId.make("codex"),
-      driver: ProviderDriverKind.make("codex"),
-      displayName: "Example Codex",
-    },
-  ];
+  state.providers = [codexProvider(state.providers[0]!)];
   state.settings = null;
   await using screen = await render(<Editor />);
+  await expandNativeRow(screen, "Example Codex");
   const maxConcurrent = screen.getByRole("spinbutton", { name: "Max concurrent threads" });
   await userEvent.fill(maxConcurrent, "4");
   expect(state.update).not.toHaveBeenCalled();
@@ -594,14 +598,7 @@ it("resets local edits without an RPC when the server already stores the default
 
 it("saves native model and effort from the instance catalog and Codex runtime controls", async () => {
   setup();
-  state.providers = [
-    {
-      ...state.providers[0]!,
-      instanceId: ProviderInstanceId.make("codex"),
-      driver: ProviderDriverKind.make("codex"),
-      displayName: "Example Codex",
-    },
-  ];
+  state.providers = [codexProvider(state.providers[0]!)];
   state.settings = {
     ...DEFAULT_UNIFIED_SETTINGS,
     nativeSubagentDefaults: {
@@ -613,6 +610,7 @@ it("saves native model and effort from the instance catalog and Codex runtime co
     },
   };
   await using screen = await render(<Editor />);
+  await expandNativeRow(screen, "Example Codex");
   await screen.getByRole("button", { name: /^Native subagent model/ }).click();
   await page.getByRole("radio", { name: "Low", exact: true }).click();
   await userEvent.keyboard("{Escape}");
@@ -635,4 +633,149 @@ it("saves native model and effort from the instance catalog and Codex runtime co
       },
     },
   });
+});
+
+it("starts provider rows collapsed and toggles the whole row from the keyboard", async () => {
+  setup();
+  state.providers = [codexProvider(state.providers[0]!)];
+  await using screen = await render(<Editor />);
+  const row = screen.getByRole("button", { name: /Example Codex/ });
+  await expect.element(row).toHaveAttribute("aria-expanded", "false");
+  await vi.waitFor(() =>
+    expect(screen.getByRole("spinbutton", { name: "Max concurrent threads" }).query()).toBeNull(),
+  );
+
+  row.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(row).toHaveAttribute("aria-expanded", "true");
+  await expect
+    .element(screen.getByRole("spinbutton", { name: "Max concurrent threads" }))
+    .toBeVisible();
+
+  await userEvent.keyboard("{Enter}");
+  await expect.element(row).toHaveAttribute("aria-expanded", "false");
+  await expect.element(row).toHaveFocus();
+  await vi.waitFor(() =>
+    expect(screen.getByRole("spinbutton", { name: "Max concurrent threads" }).query()).toBeNull(),
+  );
+});
+
+it("keeps an unsaved draft across collapse and resets it locally", async () => {
+  setup();
+  state.providers = [codexProvider(state.providers[0]!)];
+  await using screen = await render(<Editor />);
+  const row = await expandNativeRow(screen, "Example Codex");
+  await userEvent.fill(screen.getByRole("spinbutton", { name: "Max concurrent threads" }), "4");
+  await expect
+    .element(screen.getByRole("button", { name: "Save changes", exact: true }))
+    .toBeVisible();
+
+  await row.click();
+  await expect.element(row).toHaveAttribute("aria-expanded", "false");
+  await expect.element(screen.getByText("Unsaved changes", { exact: true })).toBeVisible();
+
+  await row.click();
+  await expect.element(row).toHaveAttribute("aria-expanded", "true");
+  await expect
+    .element(screen.getByRole("spinbutton", { name: "Max concurrent threads" }))
+    .toHaveValue(4);
+  await screen.getByRole("button", { name: "Reset", exact: true }).click();
+  expect(state.update).not.toHaveBeenCalled();
+  await expect.element(row).toHaveAttribute("aria-expanded", "true");
+  await expect
+    .element(screen.getByRole("spinbutton", { name: "Max concurrent threads" }))
+    .toHaveValue(null);
+  await vi.waitFor(() =>
+    expect(screen.getByRole("button", { name: "Reset", exact: true }).query()).toBeNull(),
+  );
+  await vi.waitFor(() =>
+    expect(screen.getByRole("button", { name: "Save changes", exact: true }).query()).toBeNull(),
+  );
+});
+
+it("isolates drafts when two environments have the same provider instance", async () => {
+  setup();
+  state.providers = [codexProvider(state.providers[0]!)];
+  await using screen = await render(
+    <NativeSubagentDefaultsSettings environmentId={EnvironmentId.make("remote")} />,
+  );
+  await expandNativeRow(screen, "Example Codex");
+  const limit = screen.getByRole("spinbutton", { name: "Max concurrent threads" });
+  await userEvent.fill(limit, "4");
+  await screen.rerender(
+    <NativeSubagentDefaultsSettings environmentId={EnvironmentId.make("other")} />,
+  );
+  await expandNativeRow(screen, "Example Codex");
+  await expect.element(limit).toHaveValue(null);
+  await expect.element(screen.getByText("Unsaved changes")).not.toBeInTheDocument();
+  expect(state.update).not.toHaveBeenCalled();
+});
+
+it("keeps the row expanded after saving and hides the actions once the draft is clean", async () => {
+  setup();
+  state.providers = [codexProvider(state.providers[0]!)];
+  await using screen = await render(<Editor />);
+  const row = await expandNativeRow(screen, "Example Codex");
+  await userEvent.fill(screen.getByRole("spinbutton", { name: "Max concurrent threads" }), "4");
+  await screen.getByRole("button", { name: "Save changes", exact: true }).click();
+  expect(state.update).toHaveBeenCalledWith({
+    environmentId: "remote",
+    input: {
+      patch: { nativeSubagentDefaults: { codex: { mode: "inherit", maxConcurrent: 4 } } },
+    },
+  });
+  await expect.element(row).toHaveFocus();
+  await expect.element(row).toHaveAttribute("aria-expanded", "true");
+
+  // The saved policy is clean: Save is gone and only Reset remains.
+  state.settings = {
+    ...DEFAULT_UNIFIED_SETTINGS,
+    nativeSubagentDefaults: {
+      [ProviderInstanceId.make("codex")]: { mode: "inherit", maxConcurrent: 4 },
+    },
+  };
+  await screen.rerender(<Editor key="saved-policy" />);
+  await expandNativeRow(screen, "Example Codex");
+  await expect
+    .element(screen.getByRole("spinbutton", { name: "Max concurrent threads" }))
+    .toHaveValue(4);
+  await vi.waitFor(() =>
+    expect(screen.getByRole("button", { name: "Save changes", exact: true }).query()).toBeNull(),
+  );
+  await expect.element(screen.getByRole("button", { name: "Reset", exact: true })).toBeVisible();
+});
+
+it("resets a saved policy through the server and keeps the row expanded", async () => {
+  setup();
+  state.providers = [codexProvider(state.providers[0]!)];
+  state.settings = {
+    ...DEFAULT_UNIFIED_SETTINGS,
+    nativeSubagentDefaults: {
+      [ProviderInstanceId.make("codex")]: {
+        mode: "override",
+        model: "test-model",
+        maxConcurrent: 2,
+      },
+    },
+  };
+  await using screen = await render(<Editor />);
+  const row = await expandNativeRow(screen, "Example Codex");
+  await screen.getByRole("button", { name: "Reset", exact: true }).click();
+  expect(state.update).toHaveBeenCalledWith({
+    environmentId: "remote",
+    input: { patch: { nativeSubagentDefaults: { codex: null } } },
+  });
+  await expect.element(row).toHaveAttribute("aria-expanded", "true");
+  await expect.element(row).toHaveFocus();
+
+  // The default policy is in place: no actions are meaningful any more.
+  state.settings = null;
+  await screen.rerender(<Editor key="reset-policy" />);
+  await expandNativeRow(screen, "Example Codex");
+  await vi.waitFor(() =>
+    expect(screen.getByRole("button", { name: "Reset", exact: true }).query()).toBeNull(),
+  );
+  await expect
+    .element(screen.getByRole("combobox", { name: "Native subagent model for Example Codex" }))
+    .toHaveTextContent("Inherit parent model");
 });
