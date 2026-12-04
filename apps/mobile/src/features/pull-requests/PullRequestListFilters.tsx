@@ -345,14 +345,12 @@ export function usePullRequestListFilters(props: {
             environment: {
               title: t("Choose pull request environment"),
               label: environmentLabel,
-              displayLabel: props.environmentId === null ? t("Environment") : environmentLabel,
               active: props.environmentId !== null,
               actions: environmentActions,
             },
             project: {
               title: t("Project"),
               label: selectedProject?.title ?? allProjectsLabel,
-              displayLabel: selectedProject?.title ?? t("Project"),
               active: value.projectId !== undefined,
               actions: projectActions,
             },

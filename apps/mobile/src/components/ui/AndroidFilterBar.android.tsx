@@ -30,6 +30,12 @@ export function AndroidFilterButton(props: {
   readonly onPress: () => void;
 }) {
   const { colors } = useControlTheme();
+  const pillSurface = props.pill
+    ? cn(
+        "rounded-2xl border",
+        props.active || props.expanded ? "border-primary bg-subtle" : "border-border",
+      )
+    : undefined;
   return (
     <Pressable
       className="min-h-[48px] min-w-[48px] max-w-full shrink justify-center active:opacity-70"
@@ -44,8 +50,10 @@ export function AndroidFilterButton(props: {
       {props.icon ? (
         <View
           className={cn(
-            "size-12 items-center justify-center rounded-xl",
-            props.active && "bg-subtle-strong",
+            "items-center justify-center self-center",
+            props.pill ? "size-8" : "size-12 rounded-xl",
+            pillSurface,
+            !props.pill && props.active && "bg-subtle-strong",
           )}
         >
           <SymbolView name={props.icon} size={18} tintColorClassName="accent-header-foreground" />
@@ -53,19 +61,29 @@ export function AndroidFilterButton(props: {
       ) : (
         <View
           className={cn(
-            "min-h-9 flex-row items-center gap-1 px-2 py-1",
-            props.pill ? "rounded-full" : "rounded-xl",
-            props.active ? "bg-subtle-strong" : "bg-subtle",
+            "flex-row items-center py-1 pl-2",
+            props.pill
+              ? "min-h-8 pr-1"
+              : cn(
+                  "min-h-9 gap-1 rounded-xl pr-2",
+                  props.active ? "bg-subtle-strong" : "bg-subtle",
+                ),
+            pillSurface,
           )}
         >
           <AppText
-            className="min-w-0 shrink text-sm font-t3-medium text-header-foreground"
+            className={cn(
+              "min-w-0 shrink font-t3-medium text-header-foreground",
+              props.pill ? "text-[13px]" : "text-sm",
+            )}
             numberOfLines={1}
           >
             {props.label}
           </AppText>
-          <View className="size-5 shrink-0 items-center justify-center">
-            <ReiconChevronDown size={16} color={colors["--color-icon-muted"]} />
+          <View
+            className={cn("shrink-0 items-center justify-center", props.pill ? "size-4" : "size-5")}
+          >
+            <ReiconChevronDown size={props.pill ? 12 : 16} color={colors["--color-icon-muted"]} />
           </View>
         </View>
       )}

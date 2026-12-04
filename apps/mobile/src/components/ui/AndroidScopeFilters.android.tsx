@@ -8,7 +8,6 @@ import type { MenuProps } from "./Menu.types";
 export interface AndroidScopeFilter {
   readonly title: string;
   readonly label: string;
-  readonly displayLabel?: string;
   readonly active: boolean;
   readonly actions: MenuProps["actions"];
 }
@@ -58,7 +57,7 @@ function ScopeFilterMenu(props: {
     >
       {(open) => (
         <AndroidFilterButton
-          label={filter.displayLabel ?? filter.label}
+          label={filter.label}
           accessibilityLabel={filter.title}
           accessibilityValue={filter.label}
           active={filter.active}
