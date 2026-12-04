@@ -16,6 +16,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
 import { useQuietThreadShell } from "../../state/entities";
+import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 import { useEnvironment, useEnvironmentMachines } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { useEnvironmentQuery } from "../../state/query";
@@ -354,11 +355,12 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
   const ctx = use(TimelineRowCtx);
   const [expanded, setExpanded] = useState(false);
   const revealRef = findRevealRef(() => setExpanded(true));
+  const privacy = usePrivacyDisplay();
   const { text, scheduledTaskId } = resolveUserMessagePresentation(row.message);
-  const summary =
-    useScheduledTaskTitle(ctx.activeThreadEnvironmentId, scheduledTaskId) ??
-    text.trim().split(/\r?\n/, 1)[0] ??
-    "";
+  const taskTitle = useScheduledTaskTitle(ctx.activeThreadEnvironmentId, scheduledTaskId);
+  const summary = privacy.enabled
+    ? privacy.hidden
+    : (taskTitle ?? text.trim().split(/\r?\n/, 1)[0] ?? "");
 
   const revertTurnCount = row.revertTurnCount;
   const promptLink = promptLinkFor(text);
@@ -514,6 +516,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
   const m = useMessages();
+  const privacy = usePrivacyDisplay();
   const { onImageExpand, onFileOpen } = ctx;
   const coarsePointer = useMediaQuery({ pointer: "coarse" });
   // A linked environment's agent sent it from a thread there.
@@ -552,7 +555,14 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const [expanded, setExpanded] = useState(false);
   const revealFoldRef = findRevealRef(() => setExpanded(true));
   const senderShell = useQuietThreadShell(folded ? senderRef : null);
-  const senderTitle = senderShell?.title.trim() || row.message.linkedSender?.title.trim();
+  const rawSenderTitle = senderShell?.title.trim() || row.message.linkedSender?.title.trim();
+  const senderTitle =
+    rawSenderTitle && privacy.enabled && senderRef !== null
+      ? privacy.threadTitle(
+          { environmentId: senderRef.environmentId, id: senderRef.threadId },
+          rawSenderTitle,
+        )
+      : rawSenderTitle;
   const senderLabel =
     senderTitle || gt({ context: "sender of a message from another agent" })`Agent`;
   // Only an environment this client is connected to can open the sender's thread there.
@@ -664,12 +674,14 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   );
   const promptLink = promptLinkFor(plainText);
   const foldSummary = folded
-    ? composerFileLinksToPlainText(
-        plainText
-          .split(/\r?\n/)
-          .find((line) => line.trim().length > 0)
-          ?.trim() ?? "",
-      ).trim()
+    ? privacy.enabled
+      ? privacy.hidden
+      : composerFileLinksToPlainText(
+          plainText
+            .split(/\r?\n/)
+            .find((line) => line.trim().length > 0)
+            ?.trim() ?? "",
+        ).trim()
     : "";
   const mediaCopyRecords = mediaOnly
     ? resolvedContext.records.flatMap((record) => {
@@ -787,7 +799,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   };
 
   const mediaBlock =
-    regularImages.length > 0 || userVideos.length > 0 ? (
+    !privacy.enabled && (regularImages.length > 0 || userVideos.length > 0) ? (
       <div
         className={cn(
           "grid",
@@ -1049,7 +1061,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             )}
           >
             {!mediaAboveText && mediaBlock}
-            {userAudio.length > 0 ? (
+            {!privacy.enabled && userAudio.length > 0 ? (
               <div className={cn("flex max-w-full flex-col gap-1", !audioOnly && "mb-2")}>
                 {userAudio.map((file) => (
                   <InlineAudioPreview
@@ -1069,7 +1081,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                 ))}
               </div>
             ) : null}
-            {fileCardsOnly ? (
+            {!privacy.enabled && fileCardsOnly ? (
               <div className="flex flex-col items-end gap-1" onCopyCapture={onBodyCopyCapture}>
                 {otherUserFiles.map((file) => (
                   <UserFileCard
@@ -1083,7 +1095,9 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                 ))}
               </div>
             ) : null}
-            {!fileCardsOnly && (unchippedFiles.length > 0 || unknownAttachments.length > 0) ? (
+            {!privacy.enabled &&
+            !fileCardsOnly &&
+            (unchippedFiles.length > 0 || unknownAttachments.length > 0) ? (
               <div className="mb-2 flex flex-col gap-1">
                 {unchippedFiles.map((file) => {
                   const pastedText = file.source?._tag === "pasted-text";
@@ -1276,10 +1290,11 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
   collapsible?: boolean;
 }) {
   const t = useUiTranslation();
+  const privacy = usePrivacyDisplay();
   const [expanded, setExpanded] = useState(false);
   const revealForFind = () => setExpanded(true);
   const revealRef = findRevealRef(revealForFind);
-  const hasVisibleBody = props.text.trim().length > 0;
+  const hasVisibleBody = privacy.enabled || props.text.trim().length > 0;
   const { ref: contentRef, tallEnough: canCollapse } = useTallEnoughToFold(
     props.collapsible !== false && hasVisibleBody,
   );
@@ -1347,12 +1362,13 @@ const UserMessageBody = memo(function UserMessageBody(props: {
   markdownCwd: string | undefined;
 }) {
   const ctx = use(TimelineRowCtx);
-  if (props.text.length === 0) {
+  const privacy = usePrivacyDisplay();
+  if (props.text.length === 0 && !privacy.enabled) {
     return null;
   }
   return (
     <ChatMarkdown
-      text={props.text}
+      text={privacy.text(props.text)}
       cwd={props.markdownCwd}
       threadRef={ctx.threadRef ?? undefined}
       skills={props.skills}

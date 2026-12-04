@@ -34,7 +34,6 @@ import {
   shouldRenderThreadScopedToast,
 } from "./toast.logic";
 import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
-import { usePrivacyModeEnabled } from "~/privacy/privacyMode";
 import { SharedTooltipTrigger } from "./shared-tooltip";
 
 export type ThreadToastData = {
@@ -581,7 +580,6 @@ function Toasts({ position }: { position: ToastPosition }) {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
   const activeThreadRef = useActiveThreadRefFromRoute();
   const gt = useGT();
-  const privacyModeEnabled = usePrivacyModeEnabled();
   const isTop = position.startsWith("top");
   const visibleToasts = toasts.filter((toast) =>
     shouldRenderThreadScopedToast(toast.data, activeThreadRef),
@@ -597,8 +595,6 @@ function Toasts({ position }: { position: ToastPosition }) {
       }
     }
   }, [toasts]);
-
-  if (privacyModeEnabled) return null;
 
   return (
     <Toast.Portal data-slot="toast-portal">
@@ -745,10 +741,6 @@ function AnchoredToasts() {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
   const activeThreadRef = useActiveThreadRefFromRoute();
   const gt = useGT();
-  const privacyModeEnabled = usePrivacyModeEnabled();
-  // Toasts carry thread titles and excerpts, so the viewport unmounts while
-  // privacy mode is on. The manager keeps queued toasts until mode ends.
-  if (privacyModeEnabled) return null;
 
   return (
     <Toast.Portal data-slot="toast-portal-anchored">

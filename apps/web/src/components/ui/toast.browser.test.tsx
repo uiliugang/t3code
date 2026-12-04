@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { setPrivacyModeEnabled } from "../../privacy/privacyMode";
-import { act, render } from "../../../test/render";
+import { render } from "../../../test/render";
 import { AnchoredToastProvider, ToastProvider, toastManager } from "./toast";
 
 describe("toastManager", () => {
@@ -31,25 +30,6 @@ describe("toastManager", () => {
 
     const anchoredViewport = document.querySelector("[data-slot=toast-viewport-anchored]");
     expect(anchoredViewport).toHaveAttribute("aria-live", "polite");
-  });
-
-  it("keeps toast titles out of the DOM while privacy mode is on", async () => {
-    const secret = "TOP SECRET THREAD TITLE";
-    setPrivacyModeEnabled(true);
-    const toastId = toastManager.add({ type: "info", title: secret, timeout: 0 });
-    using _restore = {
-      [Symbol.dispose]() {
-        toastManager.close(toastId);
-        setPrivacyModeEnabled(false);
-      },
-    };
-    await using _screen = await render(<ToastProvider>{null}</ToastProvider>);
-
-    await expect.element(page.getByText(secret)).not.toBeInTheDocument();
-    expect(document.body.textContent).not.toContain(secret);
-
-    await act(() => setPrivacyModeEnabled(false));
-    await expect.element(page.getByText(secret)).toBeVisible();
   });
 
   it("consumes Escape when dismissing a focused toast", async () => {

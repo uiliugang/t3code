@@ -12,7 +12,6 @@ import {
   takeThumbButtonNavigation,
 } from "~/components/preview/thumbButtons";
 import { usePreviewBridge } from "~/components/preview/usePreviewBridge";
-import { usePrivacyModeEnabled } from "~/privacy/privacyMode";
 import { useThreadPreviewState } from "~/previewStateStore";
 import { useClientSettingsHydrated } from "~/hooks/useSettings";
 import { useViewportSize } from "~/hooks/useViewportSize";
@@ -114,7 +113,6 @@ export function HostedBrowserWebview(props: {
     (state) => (state.activityByTabId[runtimeTabId] ?? 0) > 0,
   );
   const recordingActive = useActiveBrowserRecordingTabIds().has(runtimeTabId);
-  const privacyModeEnabled = usePrivacyModeEnabled();
   usePreviewBridge({ threadRef, tabId, runtimeTabId, serverDriven });
   const viewerSize = useThreadPreviewState(threadRef).desktopByTabId[tabId]?.viewerSize ?? null;
 
@@ -152,10 +150,6 @@ export function HostedBrowserWebview(props: {
   const [webviewGeneration, setWebviewGeneration] = useState(0);
   const [recoverySrc, setRecoverySrc] = useState(initialSrc);
   const active = presentation.visible && presentation.rect !== null;
-  // The guest draws native pixels outside the DOM, so privacy mode cannot cover it with the
-  // route mask. Treat the active rect as inactive: the wrapper parks off screen (keeping the
-  // guest and its session alive) and nothing in the preview can be clicked or focused.
-  const visibleActive = active && !privacyModeEnabled;
   const shown = active || pictureInPicture;
   const reportedShown = useEffectEvent(() => serverDriven && shown);
   const remountCrashedWebview = useEffectEvent(() => {
@@ -275,9 +269,8 @@ export function HostedBrowserWebview(props: {
       });
   // Build from primitives on each side of the resize hook to keep both objects cached.
   const containerSize =
-    visibleActive && lastRect ? lastRect : { width: hiddenWidth, height: hiddenHeight };
-  const deviceToolbarVisible =
-    visibleActive && viewport._tag !== "fill" && !presentation.fitSourceContent;
+    active && lastRect ? lastRect : { width: hiddenWidth, height: hiddenHeight };
+  const deviceToolbarVisible = active && viewport._tag !== "fill" && !presentation.fitSourceContent;
   const {
     activeDrag,
     commitViewportChange,
@@ -369,13 +362,10 @@ export function HostedBrowserWebview(props: {
     else void previewBridge?.goForward(runtimeTabId);
   };
 
-  // Guest surfaces sit outside the route tree, so privacy mode reuses the existing
-  // park path instead of covering them: keep the guest alive, off screen.
-  const renderingActive =
-    !privacyModeEnabled && (active || backgroundActivity || pictureInPicture || recordingActive);
+  const renderingActive = active || backgroundActivity || pictureInPicture || recordingActive;
   // Electron clips a guest's native surface at the window edge, so a hidden guest draws scaled to fit.
   const fitScale =
-    visibleActive && lastRect
+    active && lastRect
       ? 1
       : resolveHiddenBrowserViewportFitScale(
           { width: hiddenWidth, height: hiddenHeight },
@@ -384,9 +374,7 @@ export function HostedBrowserWebview(props: {
   const viewportScale = layout.viewportScale * fitScale;
   const viewportTransform = resolveBrowserViewportTransform(viewportScale, fullDetail);
   const wrapperStyle = resolveHostedBrowserWebviewWrapperStyle({
-    // Privacy mode passes an effective active=false so the wrapper's active-rect branch cannot
-    // keep the native guest on screen or interactive.
-    active: visibleActive,
+    active,
     renderingActive,
     // Electron 43 can permanently blank a macOS webview after `visibility: hidden`.
     keepPaintableWhenInactive: isMacPlatform(navigator.platform),
@@ -412,10 +400,7 @@ export function HostedBrowserWebview(props: {
         {deviceToolbarVisible && effectiveViewport._tag !== "fill" ? (
           <BrowserDeviceToolbar
             setting={effectiveViewport}
-            width={Math.max(
-              1,
-              Math.round(visibleActive && lastRect ? lastRect.width : hiddenWidth),
-            )}
+            width={Math.max(1, Math.round(active && lastRect ? lastRect.width : hiddenWidth))}
             aspectRatio={lockedAspectRatio}
             onAspectRatioChange={handleAspectRatioChange}
             onChange={commitViewportChange}
@@ -459,10 +444,10 @@ export function HostedBrowserWebview(props: {
                   ? Math.max(1, Math.round(layout.viewportHeight / layoutZoomFactor))
                   : effectiveViewport.height
             }
-            aria-hidden={visibleActive ? undefined : true}
+            aria-hidden={active ? undefined : true}
             className={cn(
               "absolute top-0 left-0 flex overflow-hidden bg-white",
-              visibleActive && !layout.fillsPanel && "ring-1 ring-border/70 shadow-sm",
+              active && !layout.fillsPanel && "ring-1 ring-border/70 shadow-sm",
             )}
             style={{
               width: layout.viewportWidth / layout.viewportScale,
@@ -472,7 +457,7 @@ export function HostedBrowserWebview(props: {
             }}
           />
         </div>
-        {visibleActive && effectiveViewport._tag !== "fill" && !fittedSourceViewport ? (
+        {active && effectiveViewport._tag !== "fill" && !fittedSourceViewport ? (
           <>
             <BrowserViewportResizeHandles
               layout={layout}

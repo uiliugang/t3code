@@ -8,6 +8,7 @@ import { memo } from "react";
 
 import { cn } from "~/lib/utils";
 import { contextMenuSourceOf } from "../../contextMenuSource";
+import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useUiStateStore } from "../../uiStateStore";
 import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../Sidebar.logic";
@@ -53,7 +54,9 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
 }) {
   const gt = useGT();
   const m = useMessages();
+  const privacy = usePrivacyDisplay();
   const { group, collapsed, hiddenThreads } = props;
+  const displayName = privacy.projectNameByKey(group.projectKey, group.displayName);
   const rowId = sidebarFolderRowId(group.projectKey);
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const hasHiddenThreads = hiddenThreads.length > 0;
@@ -97,7 +100,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
           className="size-4 shrink-0"
         />
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90">
-          {group.displayName}
+          {displayName}
         </span>
         {dot ? (
           <span className={cn("size-1.5 shrink-0 rounded-full", FOLDER_DOT_CLASS_NAME[dot])}>
@@ -134,14 +137,14 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
               data-sidebar-action-for={rowId}
               size="icon-xs"
               variant="ghost-muted"
-              aria-label={gt`New thread in ${{ project: group.displayName }}`}
+              aria-label={gt`New thread in ${{ project: displayName }}`}
               onClick={() => props.onNewThread(group)}
             />
           }
           label={
             <>
               <T>
-                New thread in <Var>{group.displayName}</Var>
+                New thread in <Var>{displayName}</Var>
               </T>
             </>
           }

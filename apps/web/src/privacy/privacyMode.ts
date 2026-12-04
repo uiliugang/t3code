@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 /**
- * Presentation-only mask for screen sharing and demos. It is deliberately
+ * Presentation-only redaction for screen sharing and demos. It is deliberately
  * client-local: per tab, never sent to the server or into settings sync.
  */
 export const PRIVACY_MODE_STORAGE_KEY = "t3code:privacy-mode";

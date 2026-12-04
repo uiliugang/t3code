@@ -38,6 +38,8 @@ import { type ReactNode } from "react";
 import { msg } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import { formatRelativeTimeLabel } from "../timestampFormat";
+import { privacyThreadAlias } from "../privacy/privacyDisplay";
+import { isPrivacyModeEnabled } from "../privacy/privacyMode";
 import { type Project, type SidebarThreadSummary, type Thread } from "../types";
 
 export const RECENT_THREAD_LIMIT = 12;
@@ -57,9 +59,12 @@ export function buildLinkedThreadActionItems(
     kind: "action",
     value: `thread:${input.environmentId}:${thread.id}`,
     threadRef: { environmentId: input.environmentId, threadId: thread.id },
-    title: thread.title || resolve(msg("Untitled thread")),
+    title: isPrivacyModeEnabled()
+      ? privacyThreadAlias({ environmentId: input.environmentId, id: thread.id })
+      : thread.title || resolve(msg("Untitled thread")),
     description:
       thread.archivedAt === null ? resolve(msg("Linked thread")) : resolve(msg("Archived thread")),
+    // Keep the real title searchable; only the rendered label is replaced.
     searchTerms: [input.query, thread.title],
     icon: input.icon,
     run: () => input.runThread({ environmentId: input.environmentId, id: thread.id }),
@@ -546,7 +551,8 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
           projectTitle,
           input.environmentLabelOf?.(thread),
         ),
-        title: thread.title,
+        // Redact only the title label; search terms, the project line and the run stay real.
+        title: isPrivacyModeEnabled() ? privacyThreadAlias(thread) : thread.title,
         description,
         timestamp: formatRelativeTimeLabel(
           thread.latestUserMessageAt ?? thread.updatedAt ?? thread.createdAt,

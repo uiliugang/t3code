@@ -10,7 +10,6 @@ import {
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, fakeTimers, render } from "../../test/render";
-import { setPrivacyModeEnabled } from "~/privacy/privacyMode";
 
 const mocks = vi.hoisted(() => ({
   getClientSettings: vi.fn<() => Promise<ClientSettings | null>>(),
@@ -249,47 +248,5 @@ describe("ElectronBrowserHost", () => {
     );
     await expectPageSize(1200, 900);
     miniPlayer.release();
-  });
-
-  it("parks an active preview off screen and non-interactive while privacy mode is on", async () => {
-    using _state = setup();
-    using _privacy = {
-      [Symbol.dispose]() {
-        setPrivacyModeEnabled(false);
-      },
-    };
-    reconcilePreviewServerSessions(threadRef, {
-      sessions: [snapshot("tab_privacy", "2026-01-01T00:00:01.000Z")],
-      serverEpoch: "server-privacy",
-      revision: 1,
-    });
-    await using screen = await renderHost();
-    const runtimeTabId = previewRuntimeTabId(threadRef, "server-privacy", "tab_privacy");
-    const wrapper = screen.container.querySelector<HTMLElement>(
-      `[data-preview-viewport="${CSS.escape(runtimeTabId)}"]`,
-    )!;
-    const panel = acquireBrowserSurface(runtimeTabId);
-    using _panel = { [Symbol.dispose]: () => panel.release() };
-    const rect = { x: 12, y: 24, width: 640, height: 480 };
-
-    await act(() => panel.present(rect, true));
-    expect(wrapper.style.left).toBe(`${rect.x}px`);
-    expect(wrapper.style.top).toBe(`${rect.y}px`);
-    expect(wrapper.style.pointerEvents).toBe("auto");
-    expect(wrapper.dataset.previewRendering).toBe("active");
-
-    // The active rect stays registered; the native guest must still leave the screen and stop
-    // taking clicks, while its element and session stay mounted.
-    await act(() => setPrivacyModeEnabled(true));
-    expect(wrapper.style.left).toBe("-100000px");
-    expect(wrapper.style.top).toBe("-100000px");
-    expect(wrapper.style.pointerEvents).toBe("none");
-    expect(wrapper.dataset.previewRendering).toBe("suspended");
-    expect(wrapper.querySelector("webview")).not.toBeNull();
-
-    await act(() => setPrivacyModeEnabled(false));
-    expect(wrapper.style.left).toBe(`${rect.x}px`);
-    expect(wrapper.style.top).toBe(`${rect.y}px`);
-    expect(wrapper.style.pointerEvents).toBe("auto");
   });
 });

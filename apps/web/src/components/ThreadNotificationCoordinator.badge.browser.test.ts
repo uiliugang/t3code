@@ -5,7 +5,6 @@ import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
-import { setPrivacyModeEnabled } from "../privacy/privacyMode";
 import { fakeTimers, stubGlobal } from "../../test/render";
 import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.logic";
 
@@ -241,24 +240,6 @@ function setup() {
     [Symbol.asyncDispose]: () => stack.disposeAsync(),
   };
 }
-
-it("stays silent while privacy mode is on", async () => {
-  await using app = setup();
-  setPrivacyModeEnabled(true);
-  using _restore = {
-    [Symbol.dispose]() {
-      setPrivacyModeEnabled(false);
-    },
-  };
-  app.start();
-
-  state.shells.set("one", shell({ hasPendingApprovals: true }));
-
-  expect(TestNotification.sent).toHaveLength(0);
-  expect(state.toast).not.toHaveBeenCalled();
-  expect(state.sound).not.toHaveBeenCalled();
-  expect(state.badge).not.toHaveBeenCalledWith(1);
-});
 
 it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
   "badges %s and clears when notifications are disabled",

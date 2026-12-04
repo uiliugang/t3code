@@ -3,10 +3,10 @@ import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import { isListedThreadLineage } from "@t3tools/contracts";
 import { translateUi } from "@t3tools/shared/uiLocale";
 import { getClientSettings } from "../hooks/useSettings";
+import { privacyThreadAlias } from "../privacy/privacyDisplay";
+import { isPrivacyModeEnabled } from "../privacy/privacyMode";
 import type { AnyRouter } from "@tanstack/react-router";
 import type { AtomRegistry } from "effect/reactivity";
-
-import { isPrivacyModeEnabled, subscribePrivacyMode } from "../privacy/privacyMode";
 
 import { useComposerDraftStore } from "../composerDraftStore";
 import { createLiveRegion } from "../hooks/useLiveRegion";
@@ -43,11 +43,6 @@ export function startBackgroundThreadAnnouncements(
   let openThreadKey = readOpenThreadKey(router);
 
   const update = () => {
-    // Mode changes are not work the user asked to hear about while masked.
-    if (isPrivacyModeEnabled()) {
-      backgroundThreadLiveRegion.clear();
-      return;
-    }
     const threads = registry.get(environmentThreadShells.quietThreadShellsAtom);
     const liveEnvironmentIds = registry.get(liveShellEnvironmentIdsAtom);
     const now = new Date().toISOString();
@@ -58,7 +53,8 @@ export function startBackgroundThreadAnnouncements(
       if (!liveEnvironmentIds.has(thread.environmentId)) continue;
       snapshots.push({
         key: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-        title: thread.title,
+        // Keep status announcements; never speak the real title while the screen is shared.
+        title: isPrivacyModeEnabled() ? privacyThreadAlias(thread) : thread.title,
         ...resolveBackgroundThreadRequest(thread),
         runId: thread.latestRun?.runId ?? null,
         runStatus: resolveBackgroundThreadRunStatus(thread),
@@ -89,12 +85,6 @@ export function startBackgroundThreadAnnouncements(
     registry.subscribe(liveShellEnvironmentIdsAtom, update),
     router.subscribe("onResolved", updateOpenThread),
     useComposerDraftStore.subscribe(updateOpenThread),
-    subscribePrivacyMode(() => {
-      // Drop what was remembered while masked so leaving privacy mode never
-      // announces a backlog of thread titles.
-      memory = new Map();
-      update();
-    }),
   ];
   update();
   return () => {

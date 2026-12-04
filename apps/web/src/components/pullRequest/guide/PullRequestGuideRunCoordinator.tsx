@@ -5,13 +5,11 @@ import { CircleAlertIcon, CircleCheckIcon } from "lucide-react";
 import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 
 import { getClientSettings } from "~/hooks/useSettings";
-import { isPrivacyModeEnabled } from "~/privacy/privacyMode";
 import { observedPullRequestTitle, pullRequestEnvironment } from "~/state/pullRequests";
 import {
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
-  presentDesktopNotification,
 } from "~/threadNotifications";
 
 import { toastManager } from "../../ui/toast";
@@ -90,8 +88,6 @@ function watchGuideRun(
     }
     const store = useGuideRunStore.getState();
     store.settle(runKey);
-    // The notification body names the pull request.
-    if (isPrivacyModeEnabled()) return;
     const looking = document.visibilityState === "visible" && document.hasFocus();
     if (looking && isGuideShown(runKey)) return;
 
@@ -116,10 +112,8 @@ function watchGuideRun(
     };
     const mode = getClientSettings().notificationMode;
     if (hasNotificationSound(mode)) {
-      // A queued decode may finish after the mask turns on.
-      void playNotificationSound(
-        failure === null ? "completion" : "input",
-        () => !isPrivacyModeEnabled() && hasNotificationSound(getClientSettings().notificationMode),
+      void playNotificationSound(failure === null ? "completion" : "input", () =>
+        hasNotificationSound(getClientSettings().notificationMode),
       );
     }
     if (looking) {
@@ -146,16 +140,22 @@ function watchGuideRun(
       });
       return;
     }
-    if (!hasDesktopNotifications(mode)) return;
-    const notification = presentDesktopNotification(`guide:${runKey}`, title, {
-      body,
-      silent: true,
-    });
-    notification?.addEventListener("click", () => {
-      notification.close();
-      window.focus();
-      open();
-    });
+    if (
+      !hasDesktopNotifications(mode) ||
+      typeof Notification === "undefined" ||
+      Notification.permission !== "granted"
+    )
+      return;
+    try {
+      const notification = new Notification(title, { body, tag: `guide:${runKey}`, silent: true });
+      notification.addEventListener("click", () => {
+        notification.close();
+        window.focus();
+        open();
+      });
+    } catch {
+      // Some browsers expose Notification but reject desktop presentation.
+    }
   };
   const unsubscribe = registry.subscribe(
     atom,

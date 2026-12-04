@@ -2,7 +2,6 @@ import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/cont
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { setPrivacyModeEnabled } from "../privacy/privacyMode";
 import {
   dispatchMenuAction,
   hasCommandForKeyDown,
@@ -222,28 +221,5 @@ describe("command dispatcher", () => {
 
     expect(newer).toHaveBeenCalledOnce();
     expect(older).toHaveBeenCalledOnce();
-  });
-
-  it("ignores shortcuts and menu actions while privacy mode is on", () => {
-    const captureCommand = vi.fn();
-    const command = vi.fn();
-    const menuAction = vi.fn();
-    using stack = new DisposableStack();
-    stack.defer(() => setPrivacyModeEnabled(false));
-    stack.defer(registerCommands({ "chat.new": captureCommand }, { keybindings, capture: true }));
-    stack.defer(registerCommands({ "chat.new": command }, { keybindings }));
-    stack.defer(registerMenuAction("test-action", menuAction));
-
-    setPrivacyModeEnabled(true);
-    press("k");
-    dispatchMenuAction("test-action");
-    expect(captureCommand).not.toHaveBeenCalled();
-    expect(command).not.toHaveBeenCalled();
-    expect(menuAction).not.toHaveBeenCalled();
-
-    setPrivacyModeEnabled(false);
-    press("k");
-    expect(captureCommand).toHaveBeenCalledOnce();
-    expect(command).toHaveBeenCalledOnce();
   });
 });

@@ -79,16 +79,21 @@ marks handlers that leave a large component, as described above.
 ## Privacy mode
 
 [`privacyMode.ts`](../../apps/web/src/privacy/privacyMode.ts) keeps the flag in this tab's
-`sessionStorage` and reads it at module load, so a refresh never paints the app before the mask.
-[`PrivacyModeGate`](../../apps/web/src/components/privacy/PrivacyModeGate.tsx) replaces the root
-route's app shell instead of covering it: do not mask mounted content with blur, opacity or an
-overlay, because the DOM, accessibility tree, window title and copy/paste stay readable. Outputs
-that mount outside the route tree — toasts, OS notifications (including delivery, approval and
-review-guide alerts), the document title and screen-reader announcements — check
-`isPrivacyModeEnabled()`; new ones must too. The root route's `errorComponent` is outside the shell,
-so it renders the same safe empty view instead of an error message, stack or path. Guest share
-links and pairing/connection routes stay masked when the same tab has the mode on, and use a
-fallback that never reads the cached thread list. The navigation list itself follows the sidebar's
-existing rules: hidden and archived threads are absent, while cached offline environments remain
-with their normal connection status; only titles and live content are hidden. Other OS windows,
-detached previews and native mobile are outside its scope.
+`sessionStorage` and reads it at module load, so a refresh never paints the real titles before the
+flag applies. It is presentation state only and must not gate commands, routes, notifications or
+data access.
+
+The mode replaces three display boundaries and nothing else: the project names the sidebar renders,
+session titles wherever they are shown as titles, and message content. Use
+[`privacyDisplay.ts`](../../apps/web/src/privacy/privacyDisplay.ts) at the render boundary: it
+derives a stable alias from the scoped id (`privacyAliasCode`) and a neutral placeholder for
+messages, while the real title, search terms, ids, providers and settings stay untouched. Do not
+mask a whole component or route to hide one field, and do not mutate or report the alias as
+business data.
+
+The app shell, composer, drafts, command palette, tool calls, diffs, terminals, browser panes,
+notifications and window title stay functional. The window title keeps its project and status and
+replaces only the thread-title segment; notification bodies may repeat a thread title and so use the
+alias instead of suppressing the alert. Message content includes streamed text, Markdown, embedded
+links/media and raw search excerpts; tool, thinking, plan and execution status are not message
+content. Other OS windows, detached previews and native mobile are outside the mode's scope.

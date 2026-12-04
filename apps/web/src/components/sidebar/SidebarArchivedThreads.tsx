@@ -7,10 +7,12 @@ import {
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
   type EnvironmentId,
+  type ProjectId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { scopedProjectKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
+import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 import { useEnvironmentsWithScope, useEnvironmentScope } from "../../state/session";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
@@ -64,6 +66,7 @@ export function SidebarArchivedThreads({
         .map((thread) => ({
           ...thread,
           environmentId,
+          projectId: thread.projectId,
           projectTitle: snapshot.projects.find((project) => project.id === thread.projectId)?.title,
         })),
     )
@@ -102,6 +105,7 @@ export function SidebarArchivedThreads({
             {threads.slice(0, limit).map((thread) => (
               <ArchivedRow
                 key={`${thread.environmentId}:${thread.id}`}
+                projectId={thread.projectId}
                 title={thread.title}
                 projectTitle={thread.projectTitle}
                 target={scopeThreadRef(thread.environmentId, thread.id)}
@@ -121,25 +125,36 @@ export function SidebarArchivedThreads({
 }
 
 function ArchivedRow({
+  projectId,
   title,
   projectTitle,
   target,
   onRestored,
 }: {
+  readonly projectId: ProjectId;
   readonly title: string;
   readonly projectTitle: string | undefined;
   readonly target: ScopedThreadRef;
   readonly onRestored: () => void;
 }) {
   const t = useUiTranslation();
+  const privacy = usePrivacyDisplay();
+  const displayTitle = privacy.threadTitle(
+    { environmentId: target.environmentId, id: target.threadId },
+    title,
+  );
+  const displayProjectTitle =
+    projectTitle === undefined
+      ? undefined
+      : privacy.projectName({ environmentId: target.environmentId, projectId }, projectTitle);
   const canRestore = useEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
   const { unarchiveThread } = useThreadActions();
   const [pending, setPending] = useState(false);
   return (
     <li className="flex items-center gap-1">
       <div className="flex min-w-0 flex-1 flex-col px-2.5 py-2">
-        <span className="truncate text-sm">{title}</span>
-        <span className="truncate text-2xs text-muted-foreground">{projectTitle}</span>
+        <span className="truncate text-sm">{displayTitle}</span>
+        <span className="truncate text-2xs text-muted-foreground">{displayProjectTitle}</span>
       </div>
       <SharedTooltipTrigger
         label={t("Unarchive")}
@@ -147,7 +162,7 @@ function ArchivedRow({
           <Button
             size="icon-xs"
             variant="ghost"
-            aria-label={t("Unarchive {title}", { title })}
+            aria-label={t("Unarchive {title}", { title: displayTitle })}
             disabled={!canRestore || pending}
             onClick={async () => {
               setPending(true);

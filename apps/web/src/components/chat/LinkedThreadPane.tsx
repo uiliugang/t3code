@@ -5,6 +5,7 @@ import { EyeIcon, PlugIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 import { type LinkedThreadSurface, linkedThreadTitle } from "../../linkedThreadSurface";
 import { useEnvironment } from "../../state/environments";
 import {
@@ -93,6 +94,7 @@ export function LinkedThread(props: {
   const { surface, panelRef } = props;
   const gt = useGT();
   const m = useMessages();
+  const privacy = usePrivacyDisplay();
   const via = useEnvironment(surface.viaEnvironmentId)?.label ?? gt`this environment`;
   const { view, error, retry } = useLinkedThreadView(panelRef, surface, props.visible);
   const [turnItemSource] = useState(() => linkedThreadItemSource(surface));
@@ -192,7 +194,14 @@ export function LinkedThread(props: {
     >
       {props.renderHeader?.(
         linkedThreadTitle(
-          { title: projection?.thread.title || surface.title },
+          {
+            title: projection?.thread.title
+              ? privacy.threadTitle(
+                  { environmentId: surface.environmentId, id: surface.threadId },
+                  projection.thread.title,
+                )
+              : surface.title,
+          },
           gt`Thread on ${{ label }}`,
         ),
       )}

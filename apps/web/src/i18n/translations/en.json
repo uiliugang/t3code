@@ -15445,21 +15445,5 @@
   "8a7fde7c3ead39fc": "Review guide ready",
   "6d7f7e9d1c304fbf": "Review guide failed",
   "3c0251c48f1b09b1": "Open guide",
-  "f105ebba00bd4f07": "Could not start a review guide",
-  "c3ae8f36eb6a1472": "Hide titles and messages in this window",
-  "a9346ae6fb2973e6": "Sessions",
-  "267005e928494928": ["Session ", { "i": 1, "v": "v" }],
-  "14fb80e79f058d36": "Privacy mode",
-  "d2b5bfb84f961fba": "Session titles and messages are hidden in this window.",
-  "4e7d61d6aeaa82d0": "No sessions are available.",
-  "5c1d1c0d0a3aa0d2": ["Project ", { "i": 1, "v": "v" }],
-  "c63c21338845413a": "Exit privacy mode",
-  "3d1f6fb1a9868630": "Private view",
-  "5e24db1794d74b53": "Hidden session",
-  "f009defd168382a5": "Select a session from the list.",
-  "e3eaddb33e08fdc1": "This session is hidden or no longer available.",
-  "2312ea1fbb5240ae": "Its title and messages stay hidden while privacy mode is on.",
-  "0d353554722735ae": "Conversation content is hidden in privacy mode.",
-  "bd076e20a0ed8e64": "The composer is hidden while privacy mode is on.",
-  "0e1a5a0926b6d2d1": "Privacy mode is on. Titles, messages and tool output are hidden."
+  "f105ebba00bd4f07": "Could not start a review guide"
 }

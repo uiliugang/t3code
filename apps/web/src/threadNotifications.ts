@@ -4,7 +4,6 @@ import { msg, type Msg } from "gt-react";
 
 import completionUrl from "./assets/notification-completion.mp3";
 import inputUrl from "./assets/notification-input.mp3";
-import { isPrivacyModeEnabled, subscribePrivacyMode } from "./privacy/privacyMode";
 
 type NotificationMode = ClientSettings["notificationMode"];
 export const NOTIFICATION_MODE_LABELS = {
@@ -36,47 +35,6 @@ export function threadNotificationTag(environmentId: EnvironmentId, threadId: Th
   }
   return hash.toString(16).padStart(16, "0");
 }
-
-// Desktop notifications presented through this module, keyed by tag. The browser replaces an
-// earlier notification with the same tag, so the earlier handle must be closed and dropped too.
-const presentedNotifications = new Map<string, Notification>();
-
-/**
- * Presents a desktop notification unless privacy mode is on. Delivery, approval and review-guide
- * alerts name a thread, issue or pull request, so they go through this one gate: nothing is shown
- * while masked, and anything already on screen closes when privacy mode turns on.
- */
-export function presentDesktopNotification(
-  tag: string,
-  title: string,
-  options: NotificationOptions = {},
-): Notification | null {
-  if (isPrivacyModeEnabled()) return null;
-  if (typeof Notification === "undefined" || Notification.permission !== "granted") return null;
-  presentedNotifications.get(tag)?.close();
-  try {
-    const notification = new Notification(title, { ...options, tag });
-    presentedNotifications.set(tag, notification);
-    notification.addEventListener("close", () => {
-      if (presentedNotifications.get(tag) === notification) presentedNotifications.delete(tag);
-    });
-    return notification;
-  } catch {
-    // Some browsers expose Notification but reject desktop presentation.
-    return null;
-  }
-}
-
-/** Closes every desktop notification this module presented, e.g. when privacy mode turns on. */
-export function closePresentedNotifications(): void {
-  for (const notification of presentedNotifications.values()) notification.close();
-  presentedNotifications.clear();
-}
-
-// The OS notification center sits outside the route tree, so the mask must reach it.
-subscribePrivacyMode(() => {
-  if (isPrivacyModeEnabled()) closePresentedNotifications();
-});
 
 let originalFavicon: HTMLLinkElement | undefined;
 let badgeFavicon: HTMLLinkElement | undefined;

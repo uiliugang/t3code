@@ -1,6 +1,7 @@
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 import { MessageId, type TurnItemId } from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import { agentWorkingDirectories } from "@t3tools/client-runtime/workspace-basename-lookup";
@@ -32,16 +33,18 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
+  const privacy = usePrivacyDisplay();
   // The timeline holds a streaming message's row while only its text grows.
   const liveText = useAssistantMessageText(
     row.message.streaming ? ctx.threadRef : null,
     row.projectedItem?.item.id,
   );
   const text = liveText ?? row.message.text;
-  const messageText =
+  const messageText = privacy.text(
     !row.message.streaming && !row.suppressEmptyResponse && text.trim().length === 0
       ? gt`(empty response)`
-      : text;
+      : text,
+  );
 
   return (
     <>
@@ -103,6 +106,8 @@ export function SentMessageTimelineRow({
   row: Extract<TimelineRow, { kind: "sent-message" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const privacy = usePrivacyDisplay();
+  const text = privacy.text(row.text);
 
   return (
     <div className="min-w-0 px-1 py-0.5">
@@ -116,7 +121,7 @@ export function SentMessageTimelineRow({
         listRef={ctx.listRef}
       >
         <ChatMarkdown
-          text={row.text}
+          text={text}
           previewMarkdownFences
           cwd={ctx.markdownCwd}
           threadRef={ctx.threadRef ?? undefined}
@@ -309,8 +314,10 @@ function AssistantMessageMeta({
 function AssistantReplyButton({ message, itemId }: { message: ChatMessage; itemId: TurnItemId }) {
   const t = useUiTranslation();
   const ctx = use(TimelineRowCtx);
+  const privacy = usePrivacyDisplay();
   const { threadRef, onReplyToResponse } = ctx;
-  if (!threadRef || !onReplyToResponse || !message.text.trim()) return null;
+  // Quoting would copy the hidden opening into the composer, where it would render again.
+  if (privacy.enabled || !threadRef || !onReplyToResponse || !message.text.trim()) return null;
 
   const reply = () => {
     // The meta row can sit below trailing tool rows, so the message may be virtualized away.

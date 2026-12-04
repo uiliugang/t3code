@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { setPrivacyModeEnabled } from "../privacy/privacyMode";
 import { fakeTimers } from "../../test/render";
 import { announce, cancelAnnouncement } from "./announce";
 
@@ -26,26 +25,6 @@ describe("announce", () => {
 
     vi.advanceTimersByTime(50);
     expect(spokenText()).toEqual(["Settled 1 thread, Ctrl+Z to undo. Model: Claude Sonnet 5.5"]);
-  });
-
-  it("clears spoken text and stays silent while privacy mode is on", () => {
-    using _timers = fakeTimers();
-    using _restore = {
-      [Symbol.dispose]() {
-        setPrivacyModeEnabled(false);
-      },
-    };
-
-    announce("Visible title");
-    vi.advanceTimersByTime(250);
-    expect(spokenText()).toEqual(["Visible title"]);
-
-    setPrivacyModeEnabled(true);
-    expect(spokenText()).toEqual([]);
-
-    announce("TOP SECRET THREAD TITLE");
-    vi.advanceTimersByTime(250);
-    expect(spokenText()).toEqual([]);
   });
 
   it("speaks the same message twice in a row through the other region", () => {

@@ -27,16 +27,15 @@ import {
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
-import { isPrivacyModeEnabled, subscribePrivacyMode } from "../privacy/privacyMode";
+import { privacyThreadAlias } from "../privacy/privacyDisplay";
+import { isPrivacyModeEnabled } from "../privacy/privacyMode";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
 import {
-  closePresentedNotifications,
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
-  presentDesktopNotification,
   setNotificationBadge,
   threadNotificationTag,
   unlockNotificationAudio,
@@ -147,8 +146,6 @@ export function startThreadNotifications(
     state: NotificationState,
     kind: ThreadNotificationKind,
   ) => {
-    // Desktop notifications, sounds and toasts all name the thread.
-    if (isPrivacyModeEnabled()) return;
     const { thread, status } = state;
     if (
       registry
@@ -171,10 +168,8 @@ export function startThreadNotifications(
                 ? m(msg("Guest request"))
                 : m(msg("Input needed"));
     if (hasNotificationSound(mode)) {
-      // The decode can finish after the mask turns on, so re-read both the setting and the flag.
-      void playNotificationSound(
-        kind,
-        () => !isPrivacyModeEnabled() && hasNotificationSound(getClientSettings().notificationMode),
+      void playNotificationSound(kind, () =>
+        hasNotificationSound(getClientSettings().notificationMode),
       );
     }
     if (
@@ -188,7 +183,8 @@ export function startThreadNotifications(
         onRemove: (): void => forgetToast(toastKey, toastId),
         type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
         title,
-        description: thread.title,
+        // Keep the alert; never echo the real thread title into a notification surface.
+        description: isPrivacyModeEnabled() ? privacyThreadAlias(thread) : thread.title,
         data: {
           hideCopyButton: true,
           leadingIcon:
@@ -227,7 +223,7 @@ export function startThreadNotifications(
       return;
     try {
       const notification = new Notification(title, {
-        body: thread.title,
+        body: isPrivacyModeEnabled() ? privacyThreadAlias(thread) : thread.title,
         tag: threadNotificationTag(environmentId, thread.id),
         silent: true,
         // Windows drops clicks after a toast moves into Notification Center.
@@ -344,17 +340,13 @@ export function startThreadNotifications(
             input: { attentionOnly: true, limit: 100 },
           }),
           (result) => {
-            const quiet = isPrivacyModeEnabled();
             const snapshot = AsyncResult.getOrElse(result, () => null);
             for (const item of snapshot?.items ?? []) {
               if (!item.issue || !item.deliverySummary || item.archived) continue;
               const summary = item.deliverySummary;
               const key = `${item.id}:${summary.revision}:${summary.progress}:${summary.error ?? ""}`;
               if (announcedDeliveryAlerts.has(key)) continue;
-              // Still mark it seen while masked, so leaving privacy mode does not
-              // replay a backlog of thread and issue titles.
               announcedDeliveryAlerts.add(key);
-              if (quiet) continue;
               const settings = getClientSettings();
               const title = translateUi(settings.uiLanguage, "Delivery needs attention");
               const open = () => {
@@ -381,12 +373,20 @@ export function startThreadNotifications(
                 });
               if (
                 hasDesktopNotifications(settings.notificationMode) &&
+                typeof Notification !== "undefined" &&
+                Notification.permission === "granted" &&
                 document.visibilityState !== "visible"
               ) {
-                presentDesktopNotification(`delivery:${environmentId}:${item.id}`, title, {
-                  body: item.title,
-                  silent: true,
-                })?.addEventListener("click", open);
+                try {
+                  const notification = new Notification(title, {
+                    body: item.title,
+                    tag: `delivery:${environmentId}:${item.id}`,
+                    silent: true,
+                  });
+                  notification.addEventListener("click", open);
+                } catch {
+                  /* Notification delivery can be unavailable in a remote browser. */
+                }
               }
             }
           },
@@ -421,7 +421,6 @@ export function startThreadNotifications(
         stopApprovalAlerts = registry.subscribe(
           serverEnvironment.daxiangApproval({ environmentId, input: {} }),
           (result) => {
-            const quiet = isPrivacyModeEnabled();
             const snapshot = AsyncResult.getOrElse(result, () => null);
             if (!snapshot || snapshot.status === "disabled") return;
             if (!approvalAlertsInitialized) {
@@ -434,7 +433,7 @@ export function startThreadNotifications(
             for (const record of snapshot.records) {
               if (announcedApprovalRecords.has(`${record.id}:${record.outcome}`)) continue;
               boundedAdd(announcedApprovalRecords, `${record.id}:${record.outcome}`, 1000);
-              if (quiet || record.outcome === "skipped") continue;
+              if (record.outcome === "skipped") continue;
               const settings = getClientSettings();
               const messageKey =
                 record.outcome === "approved"
@@ -459,12 +458,20 @@ export function startThreadNotifications(
                 });
               if (
                 hasDesktopNotifications(settings.notificationMode) &&
+                typeof Notification !== "undefined" &&
+                Notification.permission === "granted" &&
                 document.visibilityState !== "visible"
               ) {
-                presentDesktopNotification(`approval:${environmentId}:${record.id}`, title, {
-                  body: description,
-                  silent: true,
-                })?.addEventListener("click", open);
+                try {
+                  const notification = new Notification(title, {
+                    body: description,
+                    tag: `approval:${environmentId}:${record.id}`,
+                    silent: true,
+                  });
+                  notification.addEventListener("click", open);
+                } catch {
+                  /* Notification delivery can be unavailable in a remote browser. */
+                }
               }
             }
           },
@@ -594,14 +601,6 @@ export function startThreadNotifications(
     registry.subscribe(environmentThreadShells.threadRefsAtom, closeHiddenPending),
   ];
   const unsubscribeRoute = router.subscribe("onResolved", closeOpenedThreadToasts);
-  const unsubscribePrivacy = subscribePrivacyMode(() => {
-    if (!isPrivacyModeEnabled()) return;
-    // A notification already on screen would keep naming the masked thread, issue or approval.
-    // Observations keep running while masked, so leaving the mode never replays a backlog.
-    closeToasts(() => true);
-    clearPending();
-    closePresentedNotifications();
-  });
   onSettings();
 
   return () => {
@@ -609,7 +608,6 @@ export function startThreadNotifications(
     unsubscribeEnvironmentIds();
     for (const unsubscribe of unsubscribeHidden) unsubscribe();
     unsubscribeRoute();
-    unsubscribePrivacy();
     for (const entry of watched.values()) entry.unsubscribe();
     watched.clear();
     stopModeListeners();

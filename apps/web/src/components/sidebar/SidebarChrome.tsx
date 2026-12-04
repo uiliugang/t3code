@@ -28,12 +28,12 @@ import {
 } from "lucide-react";
 import { useGT } from "gt-react";
 import type { ComponentProps, ReactNode } from "react";
-import { memo } from "react";
+import { memo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
-import { setPrivacyModeEnabled } from "../../privacy/privacyMode";
+import { setPrivacyModeEnabled, usePrivacyModeEnabled } from "../../privacy/privacyMode";
 import { useConnectedEnvironmentIds, usePullRequestsSupported } from "../../state/environments";
 import { prefetchRequirementIssues } from "@t3tools/client-runtime/state/requirement-board";
 import { serverEnvironment } from "../../state/server";
@@ -42,7 +42,15 @@ import { issueEnvironment } from "../../state/issues";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { SidebarShortcut } from "./SidebarShortcut";
 import { useSidebarPreferences } from "./sidebarPreferences";
-import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuRadioGroup, MenuRadioItem } from "../ui/menu";
+import {
+  Menu,
+  MenuTrigger,
+  MenuPopup,
+  MenuItem,
+  MenuCheckboxItem,
+  MenuRadioGroup,
+  MenuRadioItem,
+} from "../ui/menu";
 import { NavigationHistoryControls } from "../NavigationHistoryControls";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -244,6 +252,11 @@ export function SidebarBrandWidthProbe({
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const t = useUiTranslation();
   const gt = useGT();
+  const privacyModeEnabled = usePrivacyModeEnabled();
+  // Selecting privacy mode closes the menu so the active icon replaces it.
+  const [shortcutsMenuOpen, setShortcutsMenuOpen] = useState(false);
+  // The active privacy button disappears when the mode turns off; keep focus on the menu trigger.
+  const shortcutsMenuButtonRef = useRef<HTMLButtonElement>(null);
   const [preferences, setPreferences] = useSidebarPreferences();
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -403,30 +416,54 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         </SortableContext>
       </DndContext>
       <SidebarUpdatePill placement="footer" />
-      <SharedTooltipTrigger
-        label={t("Privacy mode")}
-        render={
-          <SidebarMenuButton
-            size="icon"
-            aria-label={t("Privacy mode")}
-            onClick={() => setPrivacyModeEnabled(true)}
-          />
-        }
-      >
-        <EyeOffIcon />
-      </SharedTooltipTrigger>
-      <Menu>
+      {privacyModeEnabled ? (
+        <SharedTooltipTrigger
+          label={t("Turn off privacy mode")}
+          render={
+            <SidebarMenuButton
+              aria-label={t("Turn off privacy mode")}
+              aria-pressed
+              isActive
+              onClick={() => {
+                setPrivacyModeEnabled(false);
+                // The icon unmounts with the mode; avoid dropping keyboard focus to the body.
+                shortcutsMenuButtonRef.current?.focus();
+              }}
+              size="icon"
+            />
+          }
+        >
+          <EyeOffIcon />
+        </SharedTooltipTrigger>
+      ) : null}
+      <Menu onOpenChange={setShortcutsMenuOpen} open={shortcutsMenuOpen}>
         <SharedTooltipTrigger
           label={t("Sidebar shortcuts")}
           render={
             <MenuTrigger
-              render={<SidebarMenuButton size="icon" aria-label={t("Sidebar shortcuts")} />}
+              render={
+                <SidebarMenuButton
+                  aria-label={t("Sidebar shortcuts")}
+                  ref={shortcutsMenuButtonRef}
+                  size="icon"
+                />
+              }
             />
           }
         >
           <EllipsisIcon />
         </SharedTooltipTrigger>
         <MenuPopup align="end" side="top">
+          <MenuCheckboxItem
+            checked={privacyModeEnabled}
+            onCheckedChange={(checked) => {
+              setPrivacyModeEnabled(checked === true);
+              setShortcutsMenuOpen(false);
+            }}
+          >
+            <EyeOffIcon />
+            <span className="truncate">{t("Privacy mode")}</span>
+          </MenuCheckboxItem>
           {shortcuts.map((item) => {
             const pinned = preferences.shortcuts.includes(item.id);
             const pinLabel = pinned

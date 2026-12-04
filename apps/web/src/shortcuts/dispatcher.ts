@@ -5,7 +5,6 @@ import { isEditableFocused } from "../lib/editableFocus";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { isModelPickerOpen } from "../modelPickerVisibility";
-import { isPrivacyModeEnabled } from "../privacy/privacyMode";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { primaryServerKeybindingsAtom } from "../state/server";
 
@@ -95,7 +94,6 @@ function runScope(scope: CommandScope, event: KeyboardEvent): boolean {
  * consume it. Capture scopes have already run (and declined) by the time a widget sees it.
  */
 export function hasCommandForKeyDown(event: KeyboardEvent): boolean {
-  if (isPrivacyModeEnabled()) return false;
   return globalScopes.some(
     (scope) =>
       (!scope.options.when || scope.options.when(event)) &&
@@ -113,14 +111,11 @@ function runScopes(scopes: readonly CommandScope[], event: KeyboardEvent): boole
 }
 
 function dispatchCaptureKeyDown(event: KeyboardEvent): void {
-  if (isPrivacyModeEnabled() || isInsideKeybindingCapture(event.target)) return;
+  if (isInsideKeybindingCapture(event.target)) return;
   runScopes(captureScopes, event);
 }
 
 function dispatchKeyDown(event: KeyboardEvent): void {
-  // The privacy shell replaces every command surface. Leaving the dispatcher
-  // single-owner keeps a shortcut from mounting an unmasked panel behind it.
-  if (isPrivacyModeEnabled()) return;
   const consumed = runScopes(globalScopes, event) || event.defaultPrevented;
   for (const scope of observerScopes.slice()) scope.options.observe?.(event, consumed);
 }
@@ -156,7 +151,6 @@ const menuActionHandlers = new Map<string, MenuActionHandler[]>();
 let menuActionInstalled = false;
 
 export function dispatchMenuAction(action: string): void {
-  if (isPrivacyModeEnabled()) return;
   const handlers = menuActionHandlers.get(action);
   handlers?.at(-1)?.();
 }
