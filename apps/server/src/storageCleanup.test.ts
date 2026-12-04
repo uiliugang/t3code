@@ -1943,6 +1943,32 @@ describe("merged local branch cleanup", () => {
     ),
   );
 
+  it.effect("falls back to PR lookups when the workspace reference prefetch fails", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        let failedReads = 0;
+        const sql = ((strings: TemplateStringsArray) => {
+          if (!strings.join("").includes('AS "workspacePath"')) return Effect.succeed([]);
+          failedReads++;
+          return Effect.fail({ _tag: "WorkspaceReferencesUnavailable" as const });
+        }) as unknown as SqlClient.SqlClient;
+        const fixture = yield* cleanupFixture(undefined, {}, sql);
+        fixture.disable();
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        fixture.setThreads([]);
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/change.txt`, "change");
+        yield* fixture.command(fixture.worktree, ["add", "."]);
+        yield* fixture.command(fixture.worktree, ["commit", "-m", "change"]);
+        yield* fixture.command(fixture.worktree, ["branch", "another"]);
+        const report = yield* fixture.service.runNow;
+        expect(fixture.branchPullRequestCalls().toSorted()).toEqual(["another", "feature"]);
+        expect(failedReads).toBe(1);
+        expect(report.counts.failed).toBe(0);
+      }),
+    ),
+  );
+
   it.effect("queries only unretained branches before removing merged pull request evidence", () =>
     runCleanupTest(
       Effect.gen(function* () {
