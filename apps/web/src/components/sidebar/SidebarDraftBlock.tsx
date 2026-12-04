@@ -1,5 +1,7 @@
 import { scopedProjectKey } from "@t3tools/client-runtime/environment";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
+import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
+import { resolveDraftGroupKey } from "../../sidebarProjectGrouping";
 import type { ContextMenuSource } from "@t3tools/contracts";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
@@ -67,6 +69,8 @@ function draftCardHeightRem(layout: SidebarRowLayout): number {
   });
   return Math.max(threadCardHeight, 60 / 16);
 }
+
+const EMPTY_PROJECT_GROUP_KEYS: ReadonlyMap<string, string> = new Map();
 
 const EMPTY_COMPOSER_PARTS = {
   prompt: "",
@@ -325,6 +329,8 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
   jumpLabelByDraftId: ReadonlyMap<DraftId, string> | null;
   projectByKey: ReadonlyMap<string, EnvironmentProject>;
   projectDisplayNameByKey: ReadonlyMap<string, string>;
+  /** Logical group keys for project refs, so a grouped draft reads its group's alias. */
+  projectGroupKeyByRefKey?: ReadonlyMap<string, string>;
   routeDraftId: string | null;
   layout: SidebarRowLayout;
   onNavigateToDraft: (draftId: DraftId) => void;
@@ -334,6 +340,8 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
     source: ContextMenuSource,
   ) => void;
 }) {
+  const privacy = usePrivacyDisplay();
+  const groupKeyByRefKey = props.projectGroupKeyByRefKey ?? EMPTY_PROJECT_GROUP_KEYS;
   const draftThreadsByThreadKey = useComposerDraftStore((store) => store.draftThreadsByThreadKey);
   const draftsByThreadKey = useComposerDraftStore(
     useShallow((store) =>
@@ -360,6 +368,20 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
         const projectKey = `${session.environmentId}:${session.projectId}`;
         const baseProject = props.projectByKey.get(projectKey) ?? null;
         const isAdhocGroup = (session.selectedProjectIds?.length ?? 0) >= 2;
+        const groupTitle = isAdhocGroup ? session.groupTitle : undefined;
+        // The ad hoc group's real title is a draft value; render an alias of the group it spans.
+        const projectDisplayName =
+          groupTitle !== undefined
+            ? privacy.projectNameByKey(
+                resolveDraftGroupKey({
+                  environmentId: session.environmentId,
+                  projectId: session.projectId,
+                  selectedProjectIds: session.selectedProjectIds,
+                  groupKeyByRefKey,
+                }),
+                groupTitle,
+              )
+            : (props.projectDisplayNameByKey.get(projectKey) ?? null);
         return (
           <SidebarDraftRow
             key={draftId}
@@ -367,11 +389,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
             composer={composer}
             terminalLabel={draftTerminalLabel(session, props.terminalLabels)}
             project={baseProject}
-            projectDisplayName={
-              (isAdhocGroup ? session.groupTitle : undefined) ??
-              props.projectDisplayNameByKey.get(projectKey) ??
-              null
-            }
+            projectDisplayName={projectDisplayName}
             isActive={draftId === props.routeDraftId}
             jumpLabel={props.jumpLabelByDraftId?.get(draftId) ?? null}
             cardHeight={cardHeight}

@@ -114,6 +114,7 @@ import {
 import {
   buildSidebarProjectPickerEntries,
   projectGroupsSpanEnvironments,
+  resolveProjectGroupKey,
   resolveSidebarProjectScopeKeys,
   getSidebarProjectSettingsKey,
   type SidebarProjectSnapshot,
@@ -907,6 +908,15 @@ function useSidebarLookups(
       ),
     ),
   );
+  // The logical group a project ref belongs to, so a grouped project reads one alias everywhere:
+  // thread rows, hover cards, search, drafts and the archived shelf, not just its folder header.
+  const projectGroupKeyByRefKey = new Map(
+    [...allGroupsByKey.values()].flatMap((group) =>
+      group.memberProjectRefs.map(
+        (project) => [`${project.environmentId}:${project.projectId}`, group.projectKey] as const,
+      ),
+    ),
+  );
   const projectGroupByScopeKey = new Map(
     projectGroups.map((project) => [project.projectKey, project] as const),
   );
@@ -926,6 +936,7 @@ function useSidebarLookups(
     providerEntriesByEnvironment,
     projectByKey,
     projectDisplayNameByKey,
+    projectGroupKeyByRefKey,
     projectGroupByScopeKey,
     projectScopeItems,
   };
@@ -1008,13 +1019,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     providerEntriesByEnvironment,
     projectByKey,
     projectDisplayNameByKey,
+    projectGroupKeyByRefKey,
     projectGroupByScopeKey,
     projectScopeItems: lookupProjectScopeItems,
   } = useSidebarLookups(environmentFilterId, environments);
   // Display-only copy: rows, drafts and menus read aliases, while keys and search stay real.
+  // Alias by the logical group key so every member of a group reads the same name as its folder.
   const displayProjectNameByKey = new Map(
     [...projectDisplayNameByKey].map(
-      ([key, name]) => [key, privacy.projectNameByKey(key, name)] as const,
+      ([key, name]) =>
+        [
+          key,
+          privacy.projectNameByKey(resolveProjectGroupKey(projectGroupKeyByRefKey, key), name),
+        ] as const,
     ),
   );
   const allDelegatedUnderParent = useDelegatedUnderParent();
@@ -3846,6 +3863,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         jumpLabelByDraftId={draftJumpLabelById}
                         projectByKey={projectByKey}
                         projectDisplayNameByKey={displayProjectNameByKey}
+                        projectGroupKeyByRefKey={projectGroupKeyByRefKey}
                         routeDraftId={routeDraftIdForRows}
                         layout={rowLayout}
                         onNavigateToDraft={navigateToDraft}
@@ -4082,6 +4100,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           <SidebarArchivedThreads
             environmentId={environmentFilterId}
             projectKeys={scopedProjectKeys}
+            projectGroupKeyByRefKey={projectGroupKeyByRefKey}
             query={threadSearchQuery}
             defaultExpanded={sidebarPreferences.archived ?? false}
           />

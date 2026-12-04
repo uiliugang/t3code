@@ -341,8 +341,8 @@ function SidebarThreadTooltip({
   const t = useUiTranslation();
   const privacy = usePrivacyDisplay();
   const displayTitle = privacy.threadTitle(thread, thread.title);
-  const displayProjectName =
-    projectDisplayName === null ? null : privacy.projectName(thread, projectDisplayName);
+  // The caller already resolved the project name, including any privacy alias.
+  const displayProjectName = projectDisplayName;
   const driverKind = providerEntry?.driverKind ?? null;
   const worktreePath = thread.worktreePath?.trim();
   const previousProviderNames = thread.providerInstanceHistory
@@ -840,10 +840,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   };
   const isRegeneratingTitle = thread.titleRegeneration != null;
   const displayTitle = privacy.threadTitle(thread, thread.title);
-  const displayProjectName =
-    props.projectDisplayName === null
-      ? null
-      : privacy.projectName(thread, props.projectDisplayName);
+  // The sidebar resolves this name once (by the logical group key), so don't alias it again here.
+  const displayProjectName = props.projectDisplayName;
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
@@ -2173,10 +2171,8 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   const thread =
     useThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id)) ?? props.thread;
   const displayTitle = privacy.threadTitle(thread, thread.title);
-  const displayProjectName =
-    props.projectDisplayName === null
-      ? null
-      : privacy.projectName(thread, props.projectDisplayName);
+  // The caller already resolved the project name, including any privacy alias.
+  const displayProjectName = props.projectDisplayName;
   const accessibility = resolveSidebarRowAccessibility({
     title: displayTitle,
     statusLabel: null,

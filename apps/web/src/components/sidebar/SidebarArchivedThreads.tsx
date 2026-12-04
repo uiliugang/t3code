@@ -16,20 +16,26 @@ import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 import { useEnvironmentsWithScope, useEnvironmentScope } from "../../state/session";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { resolveProjectGroupKey } from "../../sidebarProjectGrouping";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { Button } from "../ui/button";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { toastManager } from "../ui/toast";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
+const EMPTY_PROJECT_GROUP_KEYS: ReadonlyMap<string, string> = new Map();
+
 export function SidebarArchivedThreads({
   environmentId: selectedEnvironmentId,
   projectKeys,
+  projectGroupKeyByRefKey,
   query,
   defaultExpanded = false,
 }: {
   readonly environmentId?: EnvironmentId | null;
   readonly projectKeys: ReadonlySet<string> | null;
+  /** Logical group keys for project refs, so an archived row reads its group's alias. */
+  readonly projectGroupKeyByRefKey?: ReadonlyMap<string, string>;
   readonly query: string;
   readonly defaultExpanded?: boolean;
 }) {
@@ -108,6 +114,7 @@ export function SidebarArchivedThreads({
                 projectId={thread.projectId}
                 title={thread.title}
                 projectTitle={thread.projectTitle}
+                projectGroupKeyByRefKey={projectGroupKeyByRefKey ?? EMPTY_PROJECT_GROUP_KEYS}
                 target={scopeThreadRef(thread.environmentId, thread.id)}
                 onRestored={refresh}
               />
@@ -128,12 +135,14 @@ function ArchivedRow({
   projectId,
   title,
   projectTitle,
+  projectGroupKeyByRefKey,
   target,
   onRestored,
 }: {
   readonly projectId: ProjectId;
   readonly title: string;
   readonly projectTitle: string | undefined;
+  readonly projectGroupKeyByRefKey: ReadonlyMap<string, string>;
   readonly target: ScopedThreadRef;
   readonly onRestored: () => void;
 }) {
@@ -143,10 +152,14 @@ function ArchivedRow({
     { environmentId: target.environmentId, id: target.threadId },
     title,
   );
+  const projectRefKey = scopedProjectKey({ environmentId: target.environmentId, projectId });
   const displayProjectTitle =
     projectTitle === undefined
       ? undefined
-      : privacy.projectName({ environmentId: target.environmentId, projectId }, projectTitle);
+      : privacy.projectNameByKey(
+          resolveProjectGroupKey(projectGroupKeyByRefKey, projectRefKey),
+          projectTitle,
+        );
   const canRestore = useEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
   const { unarchiveThread } = useThreadActions();
   const [pending, setPending] = useState(false);

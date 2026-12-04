@@ -9,8 +9,10 @@ import {
 import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
+import { privacyAliasCode } from "../../privacy/privacyAliases";
+import { setPrivacyModeEnabled } from "../../privacy/privacyMode";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
 import { useEnvironmentScope } from "../../state/session";
@@ -110,4 +112,63 @@ it("does not show the empty state when loading archived threads fails", async ()
     .element(screen.getByRole("button", { name: /Could not load archived threads/ }))
     .toBeVisible();
   await expect.element(screen.getByText("No archived threads")).not.toBeInTheDocument();
+});
+
+it("reads one group alias for archived threads from different project refs, then restores names", async () => {
+  using _privacy = { [Symbol.dispose]: () => setPrivacyModeEnabled(false) };
+  setPrivacyModeEnabled(false);
+  using preferences = new DisposableStack();
+  const storageKey = "t3code:sidebar:archived-expanded";
+  removeLocalStorageItem(storageKey);
+  preferences.defer(() => removeLocalStorageItem(storageKey));
+  const firstProject = ProjectId.make("grouped-first");
+  const secondProject = ProjectId.make("grouped-second");
+  const groupKey = "repository:grouped";
+  vi.mocked(useEnvironmentScope).mockReturnValue(true);
+  vi.mocked(useArchivedThreadSnapshots).mockReturnValue({
+    snapshots: [
+      {
+        environmentId,
+        snapshot: {
+          schemaVersion: 1,
+          snapshotSequence: 1,
+          projects: [
+            { id: firstProject, title: "First project" },
+            { id: secondProject, title: "Second project" },
+          ] as never,
+          threads: [
+            archived("First archived", firstProject),
+            archived("Second archived", secondProject),
+          ],
+        },
+      },
+    ],
+    error: null,
+    isLoading: false,
+    refresh: vi.fn(),
+  });
+  const groupKeyByRefKey = new Map([
+    [`${environmentId}:${firstProject}`, groupKey],
+    [`${environmentId}:${secondProject}`, groupKey],
+  ]);
+  await using screen = await render(
+    <SidebarArchivedThreads
+      projectKeys={null}
+      projectGroupKeyByRefKey={groupKeyByRefKey}
+      query=""
+      defaultExpanded
+    />,
+  );
+  await expect.element(screen.getByText("First project", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Second project", { exact: true })).toBeVisible();
+
+  await act(() => setPrivacyModeEnabled(true));
+  const alias = `Project ${privacyAliasCode(groupKey)}`;
+  expect(screen.container.textContent?.match(new RegExp(alias, "g"))).toHaveLength(2);
+  expect(screen.container.textContent).not.toContain("First project");
+  expect(screen.container.textContent).not.toContain("Second project");
+
+  await act(() => setPrivacyModeEnabled(false));
+  await expect.element(screen.getByText("First project", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Second project", { exact: true })).toBeVisible();
 });

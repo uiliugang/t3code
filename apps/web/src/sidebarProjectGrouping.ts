@@ -1,5 +1,6 @@
 import type {
   EnvironmentId,
+  ProjectId,
   ScopedProjectRef,
   SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
@@ -120,6 +121,41 @@ export function resolveSidebarProjectScopeKeys(input: {
   return [
     ...new Set(input.keys.flatMap((key) => resolveSidebarProjectScopeKey({ ...input, key }) ?? [])),
   ];
+}
+
+/**
+ * The logical group a project ref belongs to; a ref with no group keeps its own scoped key, so
+ * every place that names the project reads the same privacy alias.
+ */
+export function resolveProjectGroupKey(
+  groupKeyByRefKey: ReadonlyMap<string, string>,
+  refKey: string,
+): string {
+  return groupKeyByRefKey.get(refKey) ?? refKey;
+}
+
+/**
+ * An ad hoc draft spanning several projects names itself by the logical group those projects
+ * share, so it matches that group's folder. Otherwise its base project's key keeps it stable.
+ */
+export function resolveDraftGroupKey(input: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly selectedProjectIds?: readonly ProjectId[] | undefined;
+  readonly groupKeyByRefKey: ReadonlyMap<string, string>;
+}): string {
+  const refKeyOf = (projectId: ProjectId) => `${input.environmentId}:${projectId}`;
+  const selectedGroupKeys = (input.selectedProjectIds ?? []).map((projectId) =>
+    input.groupKeyByRefKey.get(refKeyOf(projectId)),
+  );
+  const sharedGroupKey = selectedGroupKeys[0];
+  if (
+    sharedGroupKey !== undefined &&
+    selectedGroupKeys.every((groupKey) => groupKey === sharedGroupKey)
+  ) {
+    return sharedGroupKey;
+  }
+  return resolveProjectGroupKey(input.groupKeyByRefKey, refKeyOf(input.projectId));
 }
 
 export function buildPhysicalToLogicalProjectKeyMap(input: {
