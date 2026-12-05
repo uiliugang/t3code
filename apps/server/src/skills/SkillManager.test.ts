@@ -8,14 +8,18 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
+  DEFAULT_SERVER_SETTINGS,
   SkillCatalog,
+  SkillJob,
   SkillSnapshot,
-  SkillUpdatePolicy,
+  type ServerSettings,
   type SkillTarget,
 } from "@t3tools/contracts";
 import { skillSelection } from "@t3tools/shared/skillsUi";
@@ -97,27 +101,11 @@ const harness = Effect.gen(function* () {
   };
 });
 const encodeCatalog = Schema.encodeEffect(Schema.fromJsonString(SkillCatalog));
+const decodeCatalog = Schema.decodeEffect(Schema.fromJsonString(SkillCatalog));
+const encodeJob = Schema.encodeEffect(Schema.fromJsonString(SkillJob));
+const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.String));
 const encodeSnapshot = Schema.encodeEffect(Schema.fromJsonString(SkillSnapshot));
 const decodeSnapshot = Schema.decodeEffect(Schema.fromJsonString(SkillSnapshot));
-const decodeLegacyJobs = Schema.decodeSync(
-  Schema.fromJsonString(
-    Schema.Struct({
-      jobs: Schema.Array(
-        Schema.Struct({
-          input: Schema.Union([
-            Schema.Struct({ type: Schema.Literal("install") }),
-            Schema.Struct({
-              type: Schema.Literal("configure"),
-              policy: SkillUpdatePolicy,
-              targetIds: Schema.Array(Schema.String),
-            }),
-          ]),
-          status: Schema.String,
-        }),
-      ),
-    }),
-  ),
-);
 
 describe("SkillManager", () => {
   it.effect("changes selected usage locations without rewriting retired bindings", () =>
@@ -216,24 +204,33 @@ describe("SkillManager", () => {
         id: skill.id,
         locationChange: { mode: "add" as const, directories: [directory] },
       });
-      const payload = yield* Effect.gen(function* () {
+      const { payload, queuedJobs } = yield* Effect.gen(function* () {
         yield* blocked.mutate(add(firstDirectory));
         yield* Deferred.await(started);
         yield* blocked.mutate(add(secondDirectory));
         const [stored] = yield* sql<{
           payload: string;
         }>`SELECT payload FROM skill_catalog WHERE id = 1`;
-        return stored!.payload;
+        const rows = yield* sql<{
+          id: string;
+          status: string;
+          payload: string;
+        }>`SELECT id, status, payload FROM skill_jobs ORDER BY seq ASC`;
+        return { payload: stored!.payload, queuedJobs: rows };
       }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)));
       yield* blocked.drain;
 
-      const legacyJobs = decodeLegacyJobs(payload).jobs;
-      expect(
-        legacyJobs.filter((job) => job.input.type === "configure").map((job) => job.status),
-      ).toEqual(["cancelled", "cancelled"]);
+      // Jobs are persisted in skill_jobs so skill_catalog stays readable and inert on older servers.
+      const decodedCatalog = yield* decodeCatalog(payload);
+      expect(decodedCatalog.jobs).toBeUndefined();
+      expect(queuedJobs.slice(-2).map((row) => row.status)).toEqual(["running", "queued"]);
 
+      // Simulate crash recovery of the captured skill_jobs snapshot.
       yield* fs.remove(`${secondDirectory}/review`);
-      yield* sql`UPDATE skill_catalog SET payload = ${payload} WHERE id = 1`;
+      yield* sql`DELETE FROM skill_jobs`;
+      for (const row of queuedJobs) {
+        yield* sql`INSERT INTO skill_jobs (id, status, skill_id, created_at, payload) VALUES (${row.id}, ${row.status}, ${skill.id}, ${"2026-01-01T00:00:00.000Z"}, ${row.payload})`;
+      }
       const recovered = yield* restart;
       yield* recovered.drain;
       expect((yield* recovered.snapshot).jobs?.at(-1)?.status).toBe("completed");
@@ -511,13 +508,12 @@ describe("SkillManager", () => {
       yield* manager.copy({ directory: target, package: { ...pkg, origin } });
       yield* manager.drain;
       const snapshot = yield* manager.snapshot;
+      const beforeCatalog = yield* encodeCatalog(snapshot);
       yield* fs.makeDirectory(target, { recursive: true });
       yield* fs.copy(source, `${target}/review`);
-      const payload = yield* encodeCatalog({
-        ...snapshot,
-        jobs: snapshot.jobs!.map((job) => ({ ...job, status: "running" })),
-      });
-      yield* sql`UPDATE skill_catalog SET payload = ${payload} WHERE id = 1`;
+      const runningJob = { ...snapshot.jobs!.at(-1)!, status: "running" as const };
+      const runningPayload = yield* encodeJob(runningJob);
+      yield* sql`UPDATE skill_jobs SET status = ${"running"}, payload = ${runningPayload} WHERE id = ${runningJob.id}`;
       const recovered = yield* restart;
       expect((yield* recovered.snapshot).jobs?.at(-1)).toMatchObject({
         status: "failed",
@@ -526,7 +522,8 @@ describe("SkillManager", () => {
       expect((yield* recovered.exportSkill({ path: `${target}/review` })).origin).toEqual(origin);
       expect(yield* fs.readFileString(`${target}/review/script.sh`)).toBe("first");
       yield* fs.writeFileString(`${target}/review/script.sh`, "unreplaced content");
-      yield* sql`UPDATE skill_catalog SET payload = ${payload} WHERE id = 1`;
+      yield* sql`UPDATE skill_catalog SET payload = ${beforeCatalog} WHERE id = 1`;
+      yield* sql`UPDATE skill_jobs SET status = ${"running"}, payload = ${runningPayload} WHERE id = ${runningJob.id}`;
       const unchanged = yield* restart;
       expect((yield* unchanged.exportSkill({ path: `${target}/review` })).origin).toBeUndefined();
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
@@ -840,17 +837,19 @@ describe("SkillManager", () => {
       });
       yield* manager.drain;
       const snapshot = yield* (yield* restart).snapshot;
-      const skill = snapshot.skills[0]!;
-      expect(skill.failureDiagnostics).toContain("node:stream/promises");
-      expect(snapshot.lastFailureDiagnostics).toBe(skill.failureDiagnostics);
-      expect(snapshot.jobs?.at(-1)?.diagnostics).toBe(skill.failureDiagnostics);
+      expect(snapshot.skills).toHaveLength(0);
+      const failedJob = snapshot.jobs?.at(-1);
+      expect(failedJob?.status).toBe("failed");
+      expect(failedJob?.diagnostics).toContain("node:stream/promises");
+      expect(snapshot.lastFailureDiagnostics).toBe(failedJob?.diagnostics);
       yield* fs.writeFileString(
         executable,
         '#!/usr/bin/env node\nimport { mkdirSync, cpSync } from "node:fs";\nmkdirSync(".agents/skills", { recursive: true });\ncpSync(process.argv[3], ".agents/skills/review", { recursive: true });\n',
       );
-      yield* manager.mutate({ type: "check", id: skill.id });
+      yield* manager.mutate(failedJob!.input);
       yield* manager.drain;
       const retried = yield* manager.snapshot;
+      expect(retried.skills).toHaveLength(1);
       expect(retried.skills[0]?.failure).toBeNull();
       expect(retried.skills[0]?.failureDiagnostics).toBeNull();
       expect(retried.lastFailureDiagnostics).toBeNull();
@@ -1090,10 +1089,13 @@ describe("SkillManager", () => {
       yield* fs.writeFileString(`${directory}/private`, "secret");
       yield* fs.symlink(`${directory}/private`, `${source}/outside`);
       yield* install;
-      const failed = (yield* manager.snapshot).skills[0]!;
-      expect(failed.status).toBe("failed");
-      expect(failed.activeDigest).toBeNull();
-      expect(failed.versions).toHaveLength(0);
+      const afterOutside = yield* manager.snapshot;
+      expect(afterOutside.skills).toHaveLength(0);
+      expect(afterOutside.lastFailureReason).toBe("invalid-package");
+      expect(afterOutside.jobs?.at(-1)).toMatchObject({
+        status: "failed",
+        reason: "invalid-package",
+      });
       yield* fs.remove(`${source}/outside`);
       yield* fs.copy(source, `${directory}/external-skill`);
       yield* fs.symlink(`${directory}/external-skill`, `${source}/external`);
@@ -1105,9 +1107,13 @@ describe("SkillManager", () => {
         targetIds: [],
       });
       yield* manager.drain;
-      const escaped = (yield* manager.snapshot).skills.at(-1)!;
-      expect(escaped.failureReason).toBe("invalid-package");
-      expect(escaped.activeDigest).toBeNull();
+      const afterExternal = yield* manager.snapshot;
+      expect(afterExternal.skills).toHaveLength(0);
+      expect(afterExternal.lastFailureReason).toBe("invalid-package");
+      expect(afterExternal.jobs?.at(-1)).toMatchObject({
+        status: "failed",
+        reason: "invalid-package",
+      });
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
   it.effect("deduplicates physical discoveries, previews and restores a taken-over directory", () =>
@@ -2025,5 +2031,459 @@ describe("SkillManager", () => {
         ["second", "ready"],
       ]);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "completes deferred resolve jobs on snapshot-only skills when idle and cleans stale waiting jobs",
+    () =>
+      Effect.gen(function* () {
+        const { fs, source, target, manager, busy, sql, restart } = yield* harness;
+        const original = `${target}/local-only`;
+        yield* fs.copy(source, original);
+        yield* fs.writeFileString(
+          `${original}/SKILL.md`,
+          "---\nname: local-only\ndescription: Local skill\n---\n",
+        );
+        yield* manager.mutate({ type: "refresh" });
+        yield* manager.drain;
+        const preview = yield* manager.inspect({ type: "adopt", path: `${original}/SKILL.md` });
+        yield* manager.mutate({
+          type: "adopt",
+          path: `${original}/SKILL.md`,
+          digest: preview.digest,
+          mode: "takeover",
+          targetIds: ["fixture"],
+        });
+        yield* manager.drain;
+        const adopted = (yield* manager.snapshot).skills[0]!;
+        expect(adopted.snapshotOnly).toBe(true);
+        yield* fs.writeFileString(`${target}/local-only/script.sh`, "edited-locally");
+        const diff = yield* manager.inspect({ type: "diff", id: adopted.id });
+        yield* Ref.set(busy, true);
+        yield* manager.mutate({
+          type: "resolve",
+          id: adopted.id,
+          resolution: "keep",
+          digest: diff.digest,
+        });
+        yield* manager.drain;
+        const waitingSnapshot = yield* manager.snapshot;
+        expect(waitingSnapshot.skills[0]?.status).toBe("pending");
+        expect(waitingSnapshot.skills[0]?.policy).toBe("pinned");
+        const resolveJob = waitingSnapshot.jobs?.find((job) => job.input.type === "resolve");
+        expect(resolveJob?.status).toBe("waiting");
+        expect(resolveJob?.finishedAt).toBeNull();
+        yield* Ref.set(busy, false);
+        yield* manager.tick;
+        yield* manager.drain;
+        const healed = yield* manager.snapshot;
+        expect(healed.skills[0]?.status).toBe("ready");
+        expect(healed.skills[0]?.activeDigest).toBe(diff.digest);
+        expect(healed.skills[0]?.availableDigest).toBeNull();
+        expect(healed.jobs?.find((job) => job.id === resolveJob?.id)?.status).toBe("completed");
+        // Changing policy to pinned clears persisted needs-source failure.
+        const payload = yield* encodeCatalog({
+          ...healed,
+          jobs: [
+            ...(healed.jobs ?? []),
+            {
+              id: "stale-waiting-resolve",
+              input: {
+                type: "resolve",
+                id: adopted.id,
+                resolution: "upstream",
+                digest: diff.digest,
+              },
+              origin: "user",
+              status: "waiting",
+              createdAt: "2026-01-01T00:00:00.000Z",
+              finishedAt: "2026-01-01T00:00:01.000Z",
+              skillId: adopted.id,
+              reason: null,
+            },
+          ],
+        });
+        yield* sql`UPDATE skill_catalog SET payload = ${payload} WHERE id = 1`;
+        const restarted = yield* restart;
+        yield* restarted.tick;
+        yield* restarted.drain;
+        expect(
+          (yield* restarted.snapshot).jobs?.find((job) => job.id === "stale-waiting-resolve")
+            ?.status,
+        ).toBe("cancelled");
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "skips daily retries for failed initial installs, ignores unchanged local edits, and restores removed targets",
+    () =>
+      Effect.gen(function* () {
+        const { fs, directory, source, target, targets, manager, busy, install } = yield* harness;
+        // 1. Failed initial install leaves no ghost skill and triggers no daily retries.
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: `${directory}/does-not-exist`,
+          skill: "",
+          targetIds: ["fixture"],
+        });
+        yield* manager.drain;
+        const afterMissing = yield* manager.snapshot;
+        expect(afterMissing.skills).toHaveLength(0);
+        expect(afterMissing.jobs?.at(-1)?.status).toBe("failed");
+        const jobsBeforeTick = afterMissing.jobs?.length ?? 0;
+        yield* TestClock.adjust("25 hours");
+        yield* manager.tick;
+        yield* manager.drain;
+        expect((yield* manager.snapshot).jobs?.length ?? 0).toBe(jobsBeforeTick);
+
+        // Multi-skill select-skill placeholder stays removable while busy and skips daily retries.
+        const multiRoot = `${directory}/multi-select`;
+        yield* fs.makeDirectory(`${multiRoot}/one`, { recursive: true });
+        yield* fs.makeDirectory(`${multiRoot}/two`, { recursive: true });
+        yield* fs.writeFileString(
+          `${multiRoot}/one/SKILL.md`,
+          "---\nname: one\ndescription: One\n---\nOne.\n",
+        );
+        yield* fs.writeFileString(
+          `${multiRoot}/two/SKILL.md`,
+          "---\nname: two\ndescription: Two\n---\nTwo.\n",
+        );
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: multiRoot,
+          skill: "",
+          targetIds: ["fixture"],
+        });
+        yield* manager.drain;
+        const placeholder = (yield* manager.snapshot).skills[0]!;
+        expect(placeholder.activeDigest).toBeNull();
+        expect(placeholder.failureReason).toBe("select-skill");
+        const jobsBeforeSelectTick = (yield* manager.snapshot).jobs?.length ?? 0;
+        yield* TestClock.adjust("25 hours");
+        yield* manager.tick;
+        yield* manager.drain;
+        expect((yield* manager.snapshot).jobs?.length ?? 0).toBe(jobsBeforeSelectTick);
+        yield* Ref.set(busy, true);
+        yield* manager.mutate({ type: "remove", id: placeholder.id });
+        yield* manager.drain;
+        expect((yield* manager.snapshot).skills).toHaveLength(0);
+        yield* Ref.set(busy, false);
+
+        // 2. Unchanged upstream does not fail with local-changes, and .cache is ignored on updates.
+        yield* install;
+        const installed = (yield* manager.snapshot).skills[0]!;
+        yield* fs.writeFileString(`${target}/review/notes.txt`, "local note");
+        yield* manager.mutate({ type: "check", id: installed.id });
+        yield* manager.drain;
+        expect((yield* manager.snapshot).skills[0]?.status).toBe("ready");
+        expect((yield* manager.snapshot).skills[0]?.failureReason).toBeNull();
+        yield* fs.remove(`${target}/review/notes.txt`);
+        yield* fs.makeDirectory(`${target}/review/.cache`, { recursive: true });
+        yield* fs.writeFileString(`${target}/review/.cache/state.json`, "{}");
+        yield* fs.writeFileString(`${source}/script.sh`, "second");
+        yield* manager.mutate({ type: "update", id: installed.id });
+        yield* manager.drain;
+        expect((yield* manager.snapshot).skills[0]?.status).toBe("ready");
+        expect(yield* fs.readFileString(`${target}/review/script.sh`)).toBe("second");
+
+        // 3. Removed host targets are exposed and can be restored via target.configure.
+        const secondDir = `${directory}/antigravity/skills`;
+        yield* Ref.set(targets, [
+          { id: "fixture", label: "Fixture", directory: target },
+          { id: "antigravity", label: "Antigravity", directory: secondDir },
+        ]);
+        yield* manager.mutate({ type: "target.remove", targetId: "antigravity" });
+        yield* manager.drain;
+        const afterRemove = yield* manager.snapshot;
+        expect(afterRemove.targets.map((entry) => entry.id)).toEqual(["fixture"]);
+        expect(afterRemove.removedTargets?.map((entry) => entry.id)).toEqual(["antigravity"]);
+        yield* manager.mutate({
+          type: "target.configure",
+          targetId: "antigravity",
+          enabled: true,
+        });
+        yield* manager.drain;
+        const afterRestore = yield* manager.snapshot;
+        expect(afterRestore.targets.map((entry) => entry.id)).toContain("antigravity");
+        expect(afterRestore.removedTargets).toBeUndefined();
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "auto-restores a previously removed provider directory when settings enable that provider",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skills-sync-" });
+        const sharedDir = `${directory}/shared`;
+        const antigravityDir = `${directory}/antigravity/skills`;
+        const hostTargets = yield* Ref.make<ReadonlyArray<SkillTarget>>([
+          { id: "directory:shared", label: "Shared skills", directory: sharedDir },
+          { id: "antigravity", label: "Antigravity", directory: antigravityDir },
+        ]);
+        const changes = yield* PubSub.unbounded<ServerSettings>();
+        const baseSettings = Context.get(
+          yield* Layer.build(Settings.ServerSettingsService.layerTest()),
+          Settings.ServerSettingsService,
+        );
+        const settingsLayer = Layer.succeed(Settings.ServerSettingsService, {
+          ...baseSettings,
+          subscribeChanges: PubSub.subscribe(changes).pipe(
+            Effect.map((sub) => Stream.fromSubscription(sub)),
+          ),
+        });
+        const manager = Context.get(
+          yield* Layer.build(
+            SkillManager.layer.pipe(
+              Layer.provide(settingsLayer),
+              Layer.provide(SkillPackages.layer),
+              Layer.provide(
+                Layer.succeed(SkillHost.SkillHost, {
+                  targets: Ref.get(hostTargets),
+                  discovered: Effect.succeed([]),
+                  busy: Effect.succeed(false),
+                  refresh: () => Effect.void,
+                }),
+              ),
+              Layer.provide(Sqlite.layerMemory),
+              Layer.provide(ServerConfig.layerTest(directory, directory)),
+            ),
+          ),
+          SkillManager.SkillManager,
+        );
+        // Remove antigravity while present, then disable it, then re-enable it via settings change.
+        yield* manager.mutate({ type: "target.remove", targetId: "antigravity" });
+        yield* manager.drain;
+        expect((yield* manager.snapshot).removedTargets?.map((entry) => entry.id)).toEqual([
+          "antigravity",
+        ]);
+        const waitForDisabled = yield* manager.changes.pipe(
+          Stream.filter((snap) => !snap.removedTargets?.length),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        yield* Ref.set(hostTargets, [
+          { id: "directory:shared", label: "Shared skills", directory: sharedDir },
+        ]);
+        yield* PubSub.publish(changes, DEFAULT_SERVER_SETTINGS);
+        yield* Fiber.join(waitForDisabled);
+        const waitForAntigravity = yield* manager.changes.pipe(
+          Stream.filter((snap) => snap.targets.some((entry) => entry.id === "antigravity")),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        yield* Ref.set(hostTargets, [
+          { id: "directory:shared", label: "Shared skills", directory: sharedDir },
+          { id: "antigravity", label: "Antigravity", directory: antigravityDir },
+        ]);
+        yield* PubSub.publish(changes, DEFAULT_SERVER_SETTINGS);
+        yield* Fiber.join(waitForAntigravity);
+        const restored = yield* manager.snapshot;
+        expect(restored.targets.map((entry) => entry.id)).toContain("antigravity");
+        expect(restored.removedTargets).toBeUndefined();
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "reconciles bindingScope all skills across newly enabled, renamed, excluded, and deleted locations",
+    () =>
+      Effect.gen(function* () {
+        const { fs, directory, source, target, targets, manager } = yield* harness;
+        const extraDir = `${directory}/extra/skills`;
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: ["fixture"],
+          bindingScope: "all",
+        });
+        yield* manager.drain;
+        const installed = (yield* manager.snapshot).skills[0]!;
+        expect(installed.bindingScope).toBe("all");
+        expect(installed.bindings.map((binding) => binding.id)).toEqual(["fixture"]);
+
+        // Saving a new custom target automatically links bindingScope: "all" skills.
+        yield* manager.mutate({
+          type: "target.save",
+          target: { id: "custom:extra", label: "Extra CLI", directory: extraDir },
+        });
+        yield* manager.drain;
+        expect(yield* fs.readFileString(`${extraDir}/review/script.sh`)).toBe("first");
+        expect(
+          (yield* manager.snapshot).skills[0]?.bindings.map((binding) => binding.id).toSorted(),
+        ).toEqual(["custom:extra", "fixture"]);
+
+        // Explicitly removing a location from an "all" skill records it in excludedDirectories.
+        const canonicalExtra = yield* fs.realPath(extraDir);
+        yield* manager.mutate({
+          type: "configure",
+          id: installed.id,
+          locationChange: { mode: "remove", directories: [canonicalExtra] },
+        });
+        yield* manager.drain;
+        expect((yield* manager.snapshot).skills[0]?.excludedDirectories).toEqual([canonicalExtra]);
+        expect(yield* fs.exists(`${extraDir}/review`)).toBe(false);
+
+        // Refreshing does not re-link an excluded directory.
+        yield* manager.mutate({ type: "refresh" });
+        yield* manager.drain;
+        expect(yield* fs.exists(`${extraDir}/review`)).toBe(false);
+
+        // Re-enabling bindingScope: "all" clears exclusions and re-links the location.
+        yield* manager.mutate({
+          type: "configure",
+          id: installed.id,
+          bindingScope: "all",
+        });
+        yield* manager.drain;
+        expect((yield* manager.snapshot).skills[0]?.excludedDirectories).toEqual([]);
+        expect(yield* fs.readFileString(`${extraDir}/review/script.sh`)).toBe("first");
+
+        // Renaming a provider target updates binding labels, and deleting a target prunes dead bindings.
+        yield* Ref.set(targets, [{ id: "fixture", label: "Fixture Renamed", directory: target }]);
+        yield* manager.mutate({ type: "refresh" });
+        yield* manager.drain;
+        expect(
+          (yield* manager.snapshot).skills[0]?.bindings.find((binding) => binding.id === "fixture")
+            ?.label,
+        ).toBe("Fixture Renamed");
+
+        yield* Ref.set(targets, []);
+        yield* manager.mutate({ type: "refresh" });
+        yield* manager.drain;
+        expect((yield* manager.snapshot).skills[0]?.bindings.map((binding) => binding.id)).toEqual([
+          "custom:extra",
+        ]);
+        expect(yield* fs.exists(`${target}/review`)).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("deduplicates repository fetches across queued sibling skills in one batch", () =>
+    Effect.gen(function* () {
+      const { fs, directory, stateDir, manager } = yield* harness;
+      const repo = `${directory}/shared-repo`;
+      yield* fs.makeDirectory(`${repo}/alpha`, { recursive: true });
+      yield* fs.makeDirectory(`${repo}/beta`, { recursive: true });
+      yield* fs.writeFileString(
+        `${repo}/alpha/SKILL.md`,
+        "---\nname: alpha\ndescription: Alpha skill\n---\nAlpha v1\n",
+      );
+      yield* fs.writeFileString(
+        `${repo}/beta/SKILL.md`,
+        "---\nname: beta\ndescription: Beta skill\n---\nBeta v1\n",
+      );
+      const countFile = `${directory}/invocations.txt`;
+      yield* fs.writeFileString(countFile, "0");
+      const executable = `${directory}/skills-cli.mjs`;
+      const encodedCountFile = yield* encodeJsonString(countFile);
+      yield* fs.writeFileString(
+        executable,
+        `#!/usr/bin/env node
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+const count = Number(readFileSync(${encodedCountFile}, "utf8").trim()) + 1;
+writeFileSync(${encodedCountFile}, String(count));
+mkdirSync(".agents/skills", { recursive: true });
+const locator = process.argv[3];
+const skillFlagIndex = process.argv.indexOf("--skill");
+const selected = skillFlagIndex >= 0 ? process.argv[skillFlagIndex + 1] : "*";
+if (selected === "*" || !selected) {
+  cpSync(locator + "/alpha", ".agents/skills/alpha", { recursive: true });
+  cpSync(locator + "/beta", ".agents/skills/beta", { recursive: true });
+} else {
+  cpSync(locator + "/" + selected, ".agents/skills/" + selected, { recursive: true });
+}
+`,
+      );
+      yield* fs.chmod(executable, 0o755);
+      yield* manager.mutate({
+        type: "source.save",
+        source: {
+          id: "community",
+          label: "Git / HTTP",
+          kind: "skills",
+          enabled: true,
+          executable,
+          registry: "",
+        },
+      });
+      yield* manager.mutate({
+        type: "install",
+        sourceId: "community",
+        locator: repo,
+        skill: "alpha",
+        targetIds: ["fixture"],
+      });
+      yield* manager.mutate({
+        type: "install",
+        sourceId: "community",
+        locator: repo,
+        skill: "beta",
+        targetIds: ["fixture"],
+      });
+      yield* manager.drain;
+      const before = (yield* manager.snapshot).skills;
+      const alpha = before.find((entry) => entry.name === "alpha")!;
+      const beta = before.find((entry) => entry.name === "beta")!;
+
+      // Update both upstream skills, reset counter, and check both in one batch.
+      yield* fs.writeFileString(
+        `${repo}/alpha/SKILL.md`,
+        "---\nname: alpha\ndescription: Alpha skill\n---\nAlpha v2\n",
+      );
+      yield* fs.writeFileString(
+        `${repo}/beta/SKILL.md`,
+        "---\nname: beta\ndescription: Beta skill\n---\nBeta v2\n",
+      );
+      yield* fs.writeFileString(countFile, "0");
+      yield* manager.mutate({
+        type: "batch",
+        operations: [
+          { type: "check", id: alpha.id },
+          { type: "check", id: beta.id },
+        ],
+      });
+      yield* manager.drain;
+
+      expect((yield* fs.readFileString(countFile)).trim()).toBe("1");
+      const after = (yield* manager.snapshot).skills;
+      expect(after.find((entry) => entry.id === alpha.id)?.versions).toHaveLength(2);
+      expect(after.find((entry) => entry.id === beta.id)?.versions).toHaveLength(2);
+      const remainingStaging = yield* fs
+        .readDirectory(`${stateDir}/skills/staging`)
+        .pipe(Effect.orElseSucceed(() => []));
+      expect(remainingStaging).toHaveLength(0);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "collects unreferenced working directories and trims excess versions during idle tick",
+    () =>
+      Effect.gen(function* () {
+        const { fs, source, stateDir, manager, install } = yield* harness;
+        yield* install;
+        const skillId = (yield* manager.snapshot).skills[0]!.id;
+        for (let iteration = 2; iteration <= 7; iteration += 1) {
+          yield* fs.writeFileString(`${source}/script.sh`, `version-${iteration}`);
+          yield* manager.mutate({ type: "update", id: skillId });
+          yield* manager.drain;
+        }
+        expect((yield* manager.snapshot).skills[0]?.versions).toHaveLength(7);
+        expect(
+          (yield* fs.readDirectory(`${stateDir}/skills/working/${skillId}`)).length,
+        ).toBeGreaterThan(1);
+
+        yield* manager.tick;
+
+        const after = (yield* manager.snapshot).skills[0]!;
+        expect(after.versions).toHaveLength(5);
+        expect(after.versions.some((version) => version.digest === after.activeDigest)).toBe(true);
+        expect(yield* fs.readDirectory(`${stateDir}/skills/working/${skillId}`)).toEqual([
+          after.workKey,
+        ]);
+        expect(yield* fs.readDirectory(`${stateDir}/skills/versions/${skillId}`)).toHaveLength(5);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

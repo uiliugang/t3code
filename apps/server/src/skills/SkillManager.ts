@@ -31,11 +31,12 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import { makeSkillDiscovery } from "./SkillDiscovery.ts";
+import { makeSkillStore } from "./SkillStore.ts";
+import { makeSkillStorageGc } from "./SkillStorageGc.ts";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SkillPackages from "./SkillPackages.ts";
@@ -43,24 +44,8 @@ import * as SkillHost from "./SkillHost.ts";
 import { makeSkillCopy } from "./SkillCopy.ts";
 
 const actionKey = Schema.encodeSync(Schema.fromJsonString(SkillAction));
-const StoredSkillCatalog = Schema.Struct({
-  ...SkillCatalog.fields,
-  jobs: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        ...SkillJob.fields,
-        pendingLocationStatus: Schema.optionalKey(
-          Schema.Literals(["queued", "running", "waiting"]),
-        ),
-      }),
-    ),
-  ),
-});
-const codec = Schema.fromJsonString(StoredSkillCatalog);
-const decode = Schema.decodeUnknownEffect(codec);
-const encode = Schema.encodeEffect(codec);
 const isSkillManagerError = Schema.is(SkillManagerError);
-const initial: typeof StoredSkillCatalog.Type = {
+const initial: SkillCatalog = {
   lastFailure: null,
   skills: [],
   customTargets: [],
@@ -114,71 +99,59 @@ export class SkillManager extends Context.Service<
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const sql = yield* SqlClient.SqlClient;
   const config = yield* ServerConfig.ServerConfig;
   const settings = yield* ServerSettings.ServerSettingsService;
   const packages = yield* SkillPackages.SkillPackages;
   const host = yield* SkillHost.SkillHost;
   const discovery = yield* makeSkillDiscovery;
   const copies = yield* makeSkillCopy;
+  const store = yield* makeSkillStore;
+  const storageGc = yield* makeSkillStorageGc;
   const random = yield* SecureRandom.SecureRandom;
   const root = path.join(config.stateDir, "skills");
-  const stored = yield* sql<{ payload: string }>`SELECT payload FROM skill_catalog WHERE id = 1`;
-  const catalog = stored[0] ? yield* decode(stored[0].payload) : initial;
-  const state = yield* Ref.make<SkillCatalog>({
-    ...catalog,
-    ...(catalog.jobs && {
-      jobs: catalog.jobs.map(({ pendingLocationStatus, ...job }) => {
-        const input = job.input;
-        if (input.type !== "configure" || !input.locationChange) return job;
-        return {
-          ...job,
-          input: { type: "configure", id: input.id, locationChange: input.locationChange },
-          status: pendingLocationStatus ?? job.status,
-        };
-      }),
-    }),
-  });
+  const catalog = yield* store.load(initial);
+  const state = yield* Ref.make<SkillCatalog>(catalog);
   const revision = yield* SubscriptionRef.make(0);
   const writeLock = yield* Semaphore.make(1);
   const jobLock = yield* Semaphore.make(1);
   const copyLock = yield* Semaphore.make(1);
   const runningJob = yield* Ref.make<string | null>(null);
+  const batchFetchCache = yield* Ref.make<
+    Map<
+      string,
+      {
+        readonly staging: string;
+        readonly candidates: ReadonlyArray<{
+          readonly name: string;
+          readonly description: string;
+          readonly directory: string;
+        }>;
+      }
+    >
+  >(new Map());
+  yield* Effect.addFinalizer(() =>
+    Ref.get(batchFetchCache).pipe(
+      Effect.flatMap((cache) =>
+        Effect.forEach(
+          [...cache.values()],
+          (entry) => fs.remove(entry.staging, { recursive: true, force: true }).pipe(Effect.ignore),
+          { discard: true },
+        ),
+      ),
+      Effect.ignore,
+    ),
+  );
   const discoveries = yield* Ref.make<ReadonlyArray<DiscoveredSkill>>([]);
   const populatedTargets = yield* Ref.make<ReadonlySet<string>>(new Set());
   const scannedAt = yield* Ref.make<string | undefined>(undefined);
   const operation = yield* Ref.make<string | null>(null);
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
-  const persist = Effect.fn("SkillManager.persist")(function* (next: SkillCatalog) {
-    const payload = yield* encode({
-      ...next,
-      ...(next.jobs && {
-        jobs: next.jobs.map((job) => {
-          const input = job.input;
-          if (input.type !== "configure" || !input.locationChange) return job;
-          const pending =
-            job.status === "queued" || job.status === "running" || job.status === "waiting";
-          // Older runtimes must decode these records without replaying a full replacement.
-          return {
-            ...job,
-            input: {
-              ...input,
-              policy: input.policy ?? "automatic",
-              targetIds: input.targetIds ?? [],
-            },
-            ...(pending ? { status: "cancelled" as const, pendingLocationStatus: job.status } : {}),
-          };
-        }),
-      }),
-    });
-    yield* sql`INSERT INTO skill_catalog (id, payload) VALUES (1, ${payload}) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload`;
-    yield* Ref.set(state, next);
-    yield* SubscriptionRef.update(revision, (n) => n + 1);
-  });
   const save = Effect.fn("SkillManager.save")(function* (next: SkillCatalog) {
     yield* writeLock.withPermits(1)(
       Effect.gen(function* () {
-        yield* persist({ ...next, jobs: (yield* Ref.get(state)).jobs ?? [] });
+        yield* store.saveCatalog(next);
+        yield* Ref.set(state, { ...next, jobs: (yield* Ref.get(state)).jobs ?? [] });
+        yield* SubscriptionRef.update(revision, (n) => n + 1);
       }),
     );
   });
@@ -188,25 +161,11 @@ const make = Effect.gen(function* () {
     yield* writeLock.withPermits(1)(
       Effect.gen(function* () {
         const current = yield* Ref.get(state);
-        const jobs = update(current.jobs ?? []);
-        const pending = jobs.filter(
-          (job) => job.status === "queued" || job.status === "running" || job.status === "waiting",
-        );
-        yield* persist({
-          ...current,
-          jobs: [
-            ...jobs
-              .filter(
-                (job) =>
-                  job.status !== "queued" && job.status !== "running" && job.status !== "waiting",
-              )
-              .slice(-100),
-            ...pending,
-          ],
-        });
-        const retained = (yield* Ref.get(state)).jobs ?? [];
-        for (const job of current.jobs ?? []) {
-          if (job.input.type === "copy" && !retained.some((entry) => entry.id === job.id))
+        const { retained, pruned } = yield* store.saveJobs(update(current.jobs ?? []));
+        yield* Ref.set(state, { ...current, jobs: retained });
+        yield* SubscriptionRef.update(revision, (n) => n + 1);
+        for (const job of pruned) {
+          if (job.input.type === "copy")
             yield* copies.discard(job.input.workKey).pipe(Effect.ignore);
         }
       }),
@@ -229,9 +188,11 @@ const make = Effect.gen(function* () {
   const canonicalDirectory = Effect.fn("SkillManager.canonicalDirectory")((directory: string) =>
     fs.realPath(directory).pipe(Effect.orElseSucceed(() => path.resolve(directory))),
   );
-  const allTargets = Effect.gen(function* () {
+  const resolveTargets = Effect.gen(function* () {
     const current = yield* Ref.get(state);
-    const targets = new Map((yield* host.targets).map((target) => [target.id, target]));
+    const hostList = yield* host.targets;
+    const hostIds = new Set(hostList.map((target) => target.id));
+    const targets = new Map(hostList.map((target) => [target.id, target]));
     for (const target of current.customTargets) targets.set(target.id, target);
     const resolved = yield* Effect.forEach([...targets.values()], (target) =>
       canonicalDirectory(target.directory).pipe(
@@ -244,12 +205,30 @@ const make = Effect.gen(function* () {
         })),
       ),
     );
-    return resolved.filter(
-      (target) =>
-        !current.targetSettings?.some(
-          (setting) => setting.directory === target.directory && setting.state === "removed",
-        ),
+    const isRemoved = (directory: string) =>
+      current.targetSettings?.some(
+        (setting) => setting.directory === directory && setting.state === "removed",
+      ) ?? false;
+    return {
+      active: resolved.filter((target) => !isRemoved(target.directory)),
+      removed: resolved.filter((target) => hostIds.has(target.id) && isRemoved(target.directory)),
+    };
+  });
+  const allTargets = resolveTargets.pipe(Effect.map((result) => result.active));
+  const hostTargetSummary = Effect.gen(function* () {
+    const hostList = yield* host.targets;
+    const resolved = yield* Effect.forEach(hostList, (target) =>
+      canonicalDirectory(target.directory).pipe(
+        Effect.map((directory) => ({ id: target.id, label: target.label, directory })),
+      ),
     );
+    return {
+      directories: new Set(resolved.map((target) => target.directory)),
+      signature: resolved
+        .map((target) => `${target.id}\0${target.label}\0${target.directory}`)
+        .toSorted()
+        .join("\n"),
+    };
   });
   const selectedTargets = Effect.fn("SkillManager.selectedTargets")(function* (
     targets: ReadonlyArray<SkillTarget>,
@@ -416,15 +395,111 @@ const make = Effect.gen(function* () {
     yield* Ref.set(scannedAt, yield* now);
     yield* SubscriptionRef.update(revision, (n) => n + 1);
   });
+  const reconcileAllSkills = Effect.fn("SkillManager.reconcileAllSkills")(function* () {
+    const current = yield* Ref.get(state);
+    const registered = yield* allTargets;
+    const activeByDir = new Map<string, SkillTarget>();
+    for (const target of registered) {
+      if (!activeByDir.has(target.directory)) activeByDir.set(target.directory, target);
+    }
+    const enabledByDir = new Map<string, SkillTarget>();
+    for (const target of registered) {
+      if (target.enabled !== false && !enabledByDir.has(target.directory))
+        enabledByDir.set(target.directory, target);
+    }
+    const busy = yield* host.busy.pipe(Effect.orElseSucceed(() => true));
+    const touched: SkillTarget[] = [];
+    let anyChanged = false;
+    const updatedSkills: ManagedSkill[] = [];
+    for (const skill of current.skills) {
+      if (
+        skill.activeDigest === null ||
+        skill.status === "removing" ||
+        skill.status === "fetching"
+      ) {
+        updatedSkills.push(skill);
+        continue;
+      }
+      let next = skill;
+      let skillChanged = false;
+      const canonicalBindings = yield* Effect.forEach(next.bindings, (binding) =>
+        canonicalDirectory(binding.directory).pipe(
+          Effect.map((directory) => ({ binding, directory })),
+        ),
+      );
+      const refreshedBindings: Array<ManagedSkill["bindings"][number]> = [];
+      for (const { binding, directory } of canonicalBindings) {
+        const live = activeByDir.get(directory);
+        if (next.bindingScope === "all" && !live && !busy) {
+          const file = linkPath(next, { ...binding, directory });
+          if ((yield* readLink(file)) === activePath(next.id))
+            yield* fs.remove(file).pipe(Effect.ignore);
+          skillChanged = true;
+          continue;
+        }
+        if (live && (binding.label !== live.label || binding.directory !== directory)) {
+          refreshedBindings.push({ ...binding, label: live.label, directory });
+          skillChanged = true;
+        } else {
+          refreshedBindings.push(binding);
+        }
+      }
+      if (skillChanged) next = { ...next, bindings: refreshedBindings };
+      if (next.bindingScope === "all") {
+        const excluded = new Set(
+          yield* Effect.forEach(next.excludedDirectories ?? [], (directory) =>
+            canonicalDirectory(directory),
+          ),
+        );
+        const existingDirs = new Set(
+          yield* Effect.forEach(next.bindings, (binding) => canonicalDirectory(binding.directory)),
+        );
+        const toAdd: SkillTarget[] = [];
+        for (const [directory, target] of enabledByDir) {
+          if (excluded.has(directory) || existingDirs.has(directory)) continue;
+          toAdd.push(target);
+        }
+        if (toAdd.length > 0) {
+          const addDirs = new Set(toAdd.map((target) => target.directory));
+          const candidate: ManagedSkill = {
+            ...next,
+            bindings: [
+              ...next.bindings,
+              ...toAdd.map((target) => ({ ...target, status: "missing" as const })),
+            ],
+          };
+          next = yield* syncBindings(candidate, addDirs);
+          touched.push(...toAdd);
+          skillChanged = true;
+        }
+      }
+      if (skillChanged) anyChanged = true;
+      updatedSkills.push(next);
+    }
+    if (anyChanged) {
+      const latest = yield* Ref.get(state);
+      yield* save({
+        ...latest,
+        skills: latest.skills.map(
+          (existing) => updatedSkills.find((entry) => entry.id === existing.id) ?? existing,
+        ),
+      });
+    }
+    if (touched.length > 0) yield* host.refresh(touched);
+  });
   const configureTarget = Effect.fn("SkillManager.configureTarget")(function* (
     targetId: string,
     nextState: "enabled" | "disabled" | "removed",
   ) {
     const current = yield* Ref.get(state);
-    const targets = yield* allTargets;
-    const target = targets.find((entry) => entry.id === targetId);
+    const resolvedTargets = yield* resolveTargets;
+    const candidates =
+      nextState === "enabled"
+        ? [...resolvedTargets.active, ...resolvedTargets.removed]
+        : resolvedTargets.active;
+    const target = candidates.find((entry) => entry.id === targetId);
     if (!target) return yield* new SkillManagerError({ operation: "target", reason: "not-found" });
-    const group = targets.filter((entry) => entry.directory === target.directory);
+    const group = candidates.filter((entry) => entry.directory === target.directory);
     if (nextState === "removed") {
       if (group.some((entry) => entry.id === "directory:shared"))
         return yield* new SkillManagerError({ operation: "target", reason: "conflict" });
@@ -481,6 +556,7 @@ const make = Effect.gen(function* () {
       }),
     });
     yield* host.refresh([...group, ...affected.flatMap((entry) => entry.removed)]);
+    if (nextState === "enabled") yield* reconcileAllSkills();
   });
   const inspect = Effect.fn("SkillManager.inspect")(
     function* (input: SkillInspect) {
@@ -689,6 +765,77 @@ const make = Effect.gen(function* () {
       ),
     );
   });
+  const fetchPackageForSkill = Effect.fn("SkillManager.fetchPackageForSkill")(function* (
+    source: SkillSource,
+    skill: ManagedSkill,
+    staging: string,
+  ) {
+    const cacheKey = `${source.id}\0${skill.locator}`;
+    const canShareRepo = source.kind !== "local" && skill.locator !== "mt";
+    const matchCandidate = (
+      candidates: ReadonlyArray<{
+        readonly name: string;
+        readonly description: string;
+        readonly directory: string;
+      }>,
+    ) => {
+      const wanted = skill.requestedSkill || (skill.activeDigest ? skill.name : "");
+      if (!wanted) return candidates.length === 1 ? candidates[0] : undefined;
+      return candidates.find(
+        (candidate) => candidate.name === wanted || path.basename(candidate.directory) === wanted,
+      );
+    };
+    if (canShareRepo) {
+      let cached = (yield* Ref.get(batchFetchCache)).get(cacheKey);
+      if (!cached) {
+        const current = yield* Ref.get(state);
+        const queuedSiblings = (current.jobs ?? []).some((job) => {
+          if (job.status !== "queued") return false;
+          const jobInput = job.input;
+          if (jobInput.type !== "check" && jobInput.type !== "update") return false;
+          const sibling = current.skills.find((entry) => entry.id === jobInput.id);
+          return (
+            sibling !== undefined &&
+            sibling.id !== skill.id &&
+            sibling.sourceId === source.id &&
+            sibling.locator === skill.locator
+          );
+        });
+        if (queuedSiblings) {
+          const sharedStaging = path.join(
+            root,
+            "staging",
+            yield* random.uuidV4().pipe(Effect.orDie),
+          );
+          const all = yield* packages
+            .fetchAll({ source, locator: skill.locator, staging: sharedStaging })
+            .pipe(
+              Effect.tapError(() =>
+                fs.remove(sharedStaging, { recursive: true, force: true }).pipe(Effect.ignore),
+              ),
+            );
+          cached = { staging: sharedStaging, candidates: all.candidates };
+          yield* Ref.update(batchFetchCache, (map) => {
+            const next = new Map(map);
+            next.set(cacheKey, cached!);
+            return next;
+          });
+        }
+      }
+      if (cached) {
+        const matched = matchCandidate(cached.candidates);
+        if (matched) {
+          return yield* packages.inspect(matched.directory, path.join(staging, "package"));
+        }
+      }
+    }
+    return yield* packages.fetch({
+      source,
+      locator: skill.locator,
+      skill: skill.requestedSkill,
+      staging,
+    });
+  });
   const fetchVersion = Effect.fn("SkillManager.fetchVersion")(function* (
     skill: ManagedSkill,
     apply: boolean,
@@ -708,12 +855,7 @@ const make = Effect.gen(function* () {
     });
     const staging = path.join(root, "staging", yield* random.uuidV4().pipe(Effect.orDie));
     yield* Effect.gen(function* () {
-      const fetched = yield* packages.fetch({
-        source,
-        locator: skill.locator,
-        skill: skill.requestedSkill,
-        staging,
-      });
+      const fetched = yield* fetchPackageForSkill(source, skill, staging);
       if (skill.activeDigest && fetched.name !== skill.name)
         return yield* new SkillManagerError({ operation: "update", reason: "invalid-package" });
       const destination = versionPath(skill.id, fetched.digest);
@@ -745,24 +887,39 @@ const make = Effect.gen(function* () {
             ],
       };
       yield* replace(next);
-      yield* assertUnmodified(next);
-      if (
-        apply &&
-        (fetched.digest !== skill.activeDigest ||
-          skill.status === "pending" ||
-          skill.bindings.some((binding) => binding.status !== "linked"))
-      )
-        yield* activate(next, fetched.digest);
+      const needsApply =
+        fetched.digest !== skill.activeDigest ||
+        skill.status === "pending" ||
+        skill.bindings.some((binding) => binding.status !== "linked");
+      if (fetched.digest !== skill.activeDigest) yield* assertUnmodified(next);
+      if (apply && needsApply) yield* activate(next, fetched.digest);
+      else if (!needsApply) {
+        const finishedAt = yield* now;
+        yield* saveJobs((jobs) =>
+          jobs.map((job) =>
+            job.skillId === skill.id && job.status === "waiting"
+              ? { ...job, status: "completed", finishedAt }
+              : job,
+          ),
+        );
+      }
     }).pipe(
       Effect.ensuring(fs.remove(staging, { recursive: true, force: true }).pipe(Effect.ignore)),
     );
   });
   const remove = Effect.fn("SkillManager.remove")(function* (skill: ManagedSkill) {
-    if (yield* host.busy)
+    const neverInstalled =
+      skill.activeDigest === null &&
+      skill.versions.length === 0 &&
+      skill.status !== "pending" &&
+      !skill.bindings.some((binding) => binding.status === "linked");
+    if (!neverInstalled && (yield* host.busy))
       return yield* new SkillManagerError({ operation: "remove", reason: "busy" });
     if (skill.status !== "removing") yield* assertUnmodified(skill);
     yield* replace({ ...skill, status: "removing" });
-    for (const target of skill.bindings) yield* detach(skill, target);
+    if (!neverInstalled) {
+      for (const target of skill.bindings) yield* detach(skill, target);
+    }
     yield* restoreBackups(skill);
     if (yield* filePresent(activePath(skill.id))) yield* fs.remove(activePath(skill.id));
     yield* fs.remove(path.join(root, "versions", skill.id), { recursive: true, force: true });
@@ -852,7 +1009,23 @@ const make = Effect.gen(function* () {
     if (existing && existing.activeDigest !== data.digest)
       return yield* new SkillManagerError({ operation: "adopt", reason: "candidate-changed" });
     const id = (yield* Ref.get(runningJob)) ?? (yield* random.uuidV4().pipe(Effect.orDie));
-    const targets = yield* selectedTargets(yield* allTargets, input.targetIds);
+    const registered = yield* allTargets;
+    const targets = yield* selectedTargets(registered, input.targetIds);
+    const bindingScope = input.bindingScope;
+    const excludedDirectories =
+      bindingScope === "all"
+        ? [
+            ...new Set(
+              registered
+                .filter(
+                  (target) =>
+                    target.enabled !== false &&
+                    !targets.some((selected) => selected.directory === target.directory),
+                )
+                .map((target) => target.directory),
+            ),
+          ]
+        : [];
     const requestedOrigin = input.origin ?? description.origin;
     const source = current.sources.find(
       (entry) => entry.id === (existing?.sourceId ?? requestedOrigin?.sourceId ?? "local"),
@@ -932,6 +1105,8 @@ const make = Effect.gen(function* () {
         },
       ],
       bindings,
+      ...(bindingScope ? { bindingScope } : {}),
+      ...(excludedDirectories.length ? { excludedDirectories } : {}),
       policy: input.policy ?? "automatic",
       policyOrigin: input.policy ? "explicit" : "default",
       status: "pending",
@@ -1059,6 +1234,7 @@ const make = Effect.gen(function* () {
         yield* applyCopy(input);
         return;
       case "refresh":
+        yield* reconcileAllSkills();
         yield* refreshDiscovery;
         return;
       case "source.check": {
@@ -1168,6 +1344,7 @@ const make = Effect.gen(function* () {
             { ...input.target, directory },
           ],
         });
+        yield* reconcileAllSkills();
         return;
       }
       case "adopt":
@@ -1187,7 +1364,23 @@ const make = Effect.gen(function* () {
         );
         if (existing)
           return yield* new SkillManagerError({ operation: "install", reason: "conflict" });
-        const targets = yield* selectedTargets(yield* allTargets, input.targetIds);
+        const registered = yield* allTargets;
+        const targets = yield* selectedTargets(registered, input.targetIds);
+        const bindingScope = input.bindingScope;
+        const excludedDirectories =
+          bindingScope === "all"
+            ? [
+                ...new Set(
+                  registered
+                    .filter(
+                      (target) =>
+                        target.enabled !== false &&
+                        !targets.some((selected) => selected.directory === target.directory),
+                    )
+                    .map((target) => target.directory),
+                ),
+              ]
+            : [];
         const id = (yield* Ref.get(runningJob)) ?? (yield* random.uuidV4().pipe(Effect.orDie));
         const sourceLabel =
           source.id === "community" &&
@@ -1195,7 +1388,7 @@ const make = Effect.gen(function* () {
             /^[\w.-]+\/[\w.-]+(?:@.*)?$/.test(input.locator))
             ? "GitHub"
             : source.label;
-        const skill: ManagedSkill = {
+        const baseSkill: ManagedSkill = {
           id,
           name: id,
           description: "",
@@ -1207,14 +1400,68 @@ const make = Effect.gen(function* () {
           activeDigest: null,
           availableDigest: null,
           bindings: targets.map((target) => ({ ...target, status: "missing" })),
+          ...(bindingScope ? { bindingScope } : {}),
+          ...(excludedDirectories.length ? { excludedDirectories } : {}),
           policy: input.policy ?? "automatic",
           policyOrigin: input.policy ? "explicit" : "default",
           status: "fetching",
           failure: null,
           checkedAt: null,
         };
-        yield* replace(skill);
-        yield* fetchVersion(skill, true);
+        const staging = path.join(root, "staging", yield* random.uuidV4().pipe(Effect.orDie));
+        yield* Effect.gen(function* () {
+          const fetched = yield* packages
+            .fetch({
+              source,
+              locator: input.locator,
+              skill: input.skill,
+              staging,
+            })
+            .pipe(
+              Effect.tapError((cause) =>
+                isSkillManagerError(cause) &&
+                cause.reason === "select-skill" &&
+                cause.choices?.length
+                  ? replace({
+                      ...baseSkill,
+                      status: "failed",
+                      failure: cause.message,
+                      failureReason: cause.reason,
+                      choices: cause.choices,
+                    })
+                  : Effect.void,
+              ),
+            );
+          const destination = versionPath(baseSkill.id, fetched.digest);
+          yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
+          const baseline = baselinePath(baseSkill.id, fetched.digest);
+          if (!(yield* fs.exists(baseline))) yield* packages.inspect(fetched.directory, baseline);
+          if (!(yield* fs.exists(destination))) yield* fs.rename(fetched.directory, destination);
+          const date = yield* now;
+          const next: ManagedSkill = {
+            ...baseSkill,
+            name: fetched.name,
+            description: fetched.description,
+            checkedAt: date,
+            status: "ready",
+            phase: "prepared",
+            failure: null,
+            failureReason: null,
+            failureDiagnostics: null,
+            availableDigest: fetched.digest,
+            versions: [
+              {
+                digest: fetched.digest,
+                createdAt: date,
+                ...(fetched.version ? { label: fetched.version } : {}),
+              },
+            ],
+          };
+          yield* replace(next);
+          yield* activate(next, fetched.digest);
+        }).pipe(
+          Effect.ensuring(fs.remove(staging, { recursive: true, force: true }).pipe(Effect.ignore)),
+        );
         return;
       }
       default: {
@@ -1231,14 +1478,22 @@ const make = Effect.gen(function* () {
               failureReason: null,
             });
             break;
-          case "policy":
+          case "policy": {
+            const clearedNeedsSource =
+              (input.policy === "pinned" || input.policy === "manual") &&
+              skill.failureReason === "needs-source";
             yield* replace({
               ...skill,
               policy: input.policy,
               policyOrigin: "explicit",
               cancelledDigest: null,
               status:
-                input.policy !== "automatic" && skill.status === "pending" ? "ready" : skill.status,
+                input.policy !== "automatic" && skill.status === "pending"
+                  ? "ready"
+                  : clearedNeedsSource && skill.status === "failed" && skill.activeDigest
+                    ? "ready"
+                    : skill.status,
+              ...(clearedNeedsSource ? { failure: null, failureReason: null } : {}),
             });
             if (input.policy !== "automatic") {
               const finishedAt = yield* now;
@@ -1251,6 +1506,7 @@ const make = Effect.gen(function* () {
               );
             }
             break;
+          }
           case "select":
             yield* fetchVersion({ ...skill, requestedSkill: input.skill, choices: [] }, true);
             break;
@@ -1306,6 +1562,17 @@ const make = Effect.gen(function* () {
                   operation: "resolve",
                   reason: "candidate-changed",
                 });
+              if (yield* host.busy) {
+                yield* replace({
+                  ...skill,
+                  availableDigest: input.digest,
+                  status: "pending",
+                  phase: "waiting",
+                  failure: null,
+                  failureReason: null,
+                });
+                return yield* new SkillManagerError({ operation: "resolve", reason: "busy" });
+              }
               yield* activate(skill, input.digest, true);
             } else {
               const preserved = yield* packages.inspect(activePath(skill.id));
@@ -1325,6 +1592,17 @@ const make = Effect.gen(function* () {
                   { digest: preserved.digest, createdAt: yield* now },
                 ],
               };
+              if (yield* host.busy) {
+                yield* replace({
+                  ...next,
+                  availableDigest: preserved.digest,
+                  status: "pending",
+                  phase: "waiting",
+                  failure: null,
+                  failureReason: null,
+                });
+                return yield* new SkillManagerError({ operation: "resolve", reason: "busy" });
+              }
               yield* activate(next, preserved.digest, true);
             }
             break;
@@ -1391,29 +1669,71 @@ const make = Effect.gen(function* () {
           case "configure": {
             const change = input.locationChange;
             const registered = yield* allTargets;
-            const targets = yield* change
-              ? selectedTargets(registered, change.directories, "directory")
-              : selectedTargets(registered, input.targetIds);
-            const selectedDirectories = new Set(targets.map((target) => target.directory));
+            const scopeOnly =
+              !change && input.targetIds === undefined && input.bindingScope !== undefined;
             const previousBindings = yield* Effect.forEach(skill.bindings, (binding) =>
               canonicalDirectory(binding.directory).pipe(
                 Effect.map((directory) => ({ binding, directory })),
               ),
             );
-            const retainedBindings = change
-              ? previousBindings
-                  .filter(({ directory }) => !selectedDirectories.has(directory))
-                  .map(({ binding }) => binding)
-              : [];
-            for (const { binding, directory } of previousBindings)
-              if (
-                change
-                  ? change.mode === "remove" && selectedDirectories.has(directory)
-                  : !selectedDirectories.has(directory)
-              ) {
-                const file = linkPath(skill, { ...binding, directory });
-                if ((yield* readLink(file)) === activePath(skill.id)) yield* fs.remove(file);
+            const previousDirSet = new Set(previousBindings.map((entry) => entry.directory));
+            const targets = scopeOnly
+              ? input.bindingScope === "all"
+                ? [
+                    ...new Map(
+                      registered
+                        .filter(
+                          (target) =>
+                            target.enabled !== false && !previousDirSet.has(target.directory),
+                        )
+                        .map((target) => [target.directory, target] as const),
+                    ).values(),
+                  ]
+                : []
+              : yield* change
+                  ? selectedTargets(registered, change.directories, "directory")
+                  : selectedTargets(registered, input.targetIds ?? []);
+            const selectedDirectories = new Set(targets.map((target) => target.directory));
+            const retainedBindings =
+              change || scopeOnly
+                ? previousBindings
+                    .filter(({ directory }) => !selectedDirectories.has(directory))
+                    .map(({ binding }) => binding)
+                : [];
+            if (!scopeOnly) {
+              for (const { binding, directory } of previousBindings)
+                if (
+                  change
+                    ? change.mode === "remove" && selectedDirectories.has(directory)
+                    : !selectedDirectories.has(directory)
+                ) {
+                  const file = linkPath(skill, { ...binding, directory });
+                  if ((yield* readLink(file)) === activePath(skill.id)) yield* fs.remove(file);
+                }
+            }
+            const nextBindingScope = input.bindingScope ?? skill.bindingScope;
+            const nextExcludedDirectories = (() => {
+              if (nextBindingScope !== "all") return [];
+              if (scopeOnly) return [];
+              if (change) {
+                const nextSet = new Set(skill.excludedDirectories ?? []);
+                for (const directory of selectedDirectories) {
+                  if (change.mode === "remove") nextSet.add(directory);
+                  else nextSet.delete(directory);
+                }
+                return [...nextSet];
               }
+              return [
+                ...new Set(
+                  registered
+                    .filter(
+                      (target) =>
+                        target.enabled !== false && !selectedDirectories.has(target.directory),
+                    )
+                    .map((target) => target.directory),
+                ),
+              ];
+            })();
             const previousResult = current.jobs?.findLast(
               (job) =>
                 job.skillId === skill.id && (job.status === "completed" || job.status === "failed"),
@@ -1421,15 +1741,22 @@ const make = Effect.gen(function* () {
             const recovered =
               skill.activeDigest &&
               (skill.failureReason === "target-disabled" ||
+                (skill.failureReason === "needs-source" &&
+                  !change &&
+                  (input.policy === "pinned" || input.policy === "manual")) ||
                 (skill.failureReason === "conflict" &&
                   retainedBindings.every((binding) => binding.status === "linked")) ||
                 (previousResult?.status === "failed" &&
                   previousResult.input.type === "configure" &&
                   previousResult.reason === skill.failureReason &&
                   ["not-found", "busy", "io", "interrupted"].includes(skill.failureReason ?? "")));
-            const next = {
+            const next: ManagedSkill = {
               ...skill,
-              ...(change ? {} : { policy: input.policy, policyOrigin: "explicit" as const }),
+              ...(input.policy !== undefined
+                ? { policy: input.policy, policyOrigin: "explicit" as const }
+                : {}),
+              ...(nextBindingScope !== undefined ? { bindingScope: nextBindingScope } : {}),
+              excludedDirectories: nextExcludedDirectories,
               status: recovered && skill.status !== "pending" ? ("ready" as const) : skill.status,
               bindings: [
                 ...retainedBindings,
@@ -1445,8 +1772,8 @@ const make = Effect.gen(function* () {
             };
             yield* replace(next);
             const linked =
-              skill.activeDigest && change?.mode !== "remove"
-                ? yield* syncBindings(next, change ? selectedDirectories : undefined)
+              skill.activeDigest && change?.mode !== "remove" && (!scopeOnly || targets.length > 0)
+                ? yield* syncBindings(next, change || scopeOnly ? selectedDirectories : undefined)
                 : next;
             const failed =
               Boolean(skill.activeDigest) &&
@@ -1465,7 +1792,7 @@ const make = Effect.gen(function* () {
               failureDiagnostics: recovered ? null : (skill.failureDiagnostics ?? null),
             });
             yield* host.refresh(
-              change
+              change || scopeOnly
                 ? registered.filter((target) => selectedDirectories.has(target.directory))
                 : [...skill.bindings, ...linked.bindings],
             );
@@ -1518,7 +1845,9 @@ const make = Effect.gen(function* () {
             ? cause
             : new SkillManagerError({ operation: input.type, reason: "io", cause });
           if (
-            (input.type === "copy" || (input.type === "adopt" && input.mode === "takeover")) &&
+            (input.type === "copy" ||
+              input.type === "resolve" ||
+              (input.type === "adopt" && input.mode === "takeover")) &&
             error.reason === "busy"
           ) {
             yield* saveJobs((jobs) =>
@@ -1577,15 +1906,27 @@ const make = Effect.gen(function* () {
             ? completed.skills.find((skill) => skill.id === resultingId)
             : undefined;
           const change = input.type === "configure" ? input.locationChange : undefined;
+          const changeDirectories = change
+            ? new Set(
+                yield* Effect.forEach(change.directories, (directory) =>
+                  canonicalDirectory(directory),
+                ),
+              )
+            : undefined;
           const failed =
             input.type === "configure"
               ? change
                 ? change.mode === "add" &&
                   Boolean(resultingSkill?.activeDigest) &&
-                  resultingSkill?.bindings.some(
-                    (binding) =>
-                      change.directories.includes(binding.directory) && binding.status !== "linked",
-                  )
+                  (yield* Effect.forEach(resultingSkill?.bindings ?? [], (binding) =>
+                    canonicalDirectory(binding.directory).pipe(
+                      Effect.map(
+                        (directory) =>
+                          (changeDirectories?.has(directory) ?? false) &&
+                          binding.status !== "linked",
+                      ),
+                    ),
+                  )).some(Boolean)
                 : resultingSkill?.failureReason === "conflict"
               : resultingSkill?.status === "failed";
           const waiting = input.type !== "configure" && resultingSkill?.status === "pending";
@@ -1611,7 +1952,7 @@ const make = Effect.gen(function* () {
                       failed && entry.status !== "cancelled"
                         ? (resultingSkill?.failureReason ?? "io")
                         : entry.reason,
-                    finishedAt,
+                    finishedAt: waiting && entry.status !== "cancelled" ? null : finishedAt,
                     afterDigest:
                       (entry.status === "cancelled" ? entry.beforeDigest : after) ?? null,
                   }
@@ -1623,6 +1964,36 @@ const make = Effect.gen(function* () {
       Effect.ensuring(
         Ref.set(operation, null).pipe(
           Effect.andThen(Ref.set(runningJob, null)),
+          Effect.andThen(
+            Effect.gen(function* () {
+              const cache = yield* Ref.get(batchFetchCache);
+              if (cache.size === 0) return;
+              const current = yield* Ref.get(state);
+              const activeKeys = new Set<string>();
+              for (const pending of current.jobs ?? []) {
+                if (pending.status !== "queued" && pending.status !== "running") continue;
+                const pendingInput = pending.input;
+                if (pendingInput.type !== "check" && pendingInput.type !== "update") continue;
+                const entry = current.skills.find((skill) => skill.id === pendingInput.id);
+                if (entry) activeKeys.add(`${entry.sourceId}\0${entry.locator}`);
+              }
+              const stale: Array<{ key: string; staging: string }> = [];
+              for (const [key, entry] of cache) {
+                if (!activeKeys.has(key)) stale.push({ key, staging: entry.staging });
+              }
+              if (stale.length === 0) return;
+              yield* Ref.update(batchFetchCache, (map) => {
+                const next = new Map(map);
+                for (const item of stale) next.delete(item.key);
+                return next;
+              });
+              for (const item of stale) {
+                yield* fs
+                  .remove(item.staging, { recursive: true, force: true })
+                  .pipe(Effect.ignore);
+              }
+            }).pipe(Effect.ignore),
+          ),
           Effect.andThen(SubscriptionRef.update(revision, (n) => n + 1)),
         ),
       ),
@@ -1681,7 +2052,7 @@ const make = Effect.gen(function* () {
                     job.status === "waiting") &&
                   "id" in job.input &&
                   job.input.id === skillId &&
-                  ["update", "check", "rollback"].includes(job.input.type)
+                  ["update", "check", "rollback", "resolve"].includes(job.input.type)
                     ? { ...job, status: "cancelled", finishedAt }
                     : job,
                 ),
@@ -1695,7 +2066,9 @@ const make = Effect.gen(function* () {
                   (job.status === "queued" ||
                     job.status === "running" ||
                     (job.status === "waiting" &&
-                      (job.input.type === "adopt" || job.input.type === "copy"))) &&
+                      (job.input.type === "adopt" ||
+                        job.input.type === "copy" ||
+                        job.input.type === "resolve"))) &&
                   actionKey(job.input) === key,
               )
             )
@@ -1802,6 +2175,11 @@ const make = Effect.gen(function* () {
       }
     }
   }
+  if (!(yield* host.busy)) {
+    yield* reconcileAllSkills().pipe(
+      Effect.catch((cause) => Effect.logWarning("Skill startup reconcile failed", cause)),
+    );
+  }
   for (const job of (yield* Ref.get(state)).jobs ?? []) {
     if (job.status !== "running" || job.input.type !== "copy") continue;
     const input = job.input;
@@ -1825,47 +2203,98 @@ const make = Effect.gen(function* () {
   for (const job of (yield* Ref.get(state)).jobs ?? [])
     if (job.status === "queued") yield* worker.enqueue(job.id);
   const tick = Effect.gen(function* () {
-    if (!(yield* host.busy)) {
+    const busy = yield* host.busy;
+    if (!busy) {
       yield* jobLock.withPermits(1)(
         Effect.gen(function* () {
           const catalog = yield* Ref.get(state);
-          const waiting = (catalog.jobs ?? []).filter(
-            (job) =>
-              job.status === "waiting" &&
+          const staleWaitingIds = new Set<string>();
+          const waiting: SkillJob[] = [];
+          for (const job of catalog.jobs ?? []) {
+            if (job.status !== "waiting") continue;
+            if (
               (job.input.type === "copy" ||
                 (job.input.type === "adopt" && job.input.mode === "takeover")) &&
-              !catalog.skills.some((skill) => skill.id === job.skillId),
-          );
-          if (waiting.length) {
-            const ids = new Set(waiting.map((job) => job.id));
+              !catalog.skills.some((skill) => skill.id === job.skillId)
+            ) {
+              waiting.push(job);
+            } else if (job.input.type === "resolve") {
+              const skill = catalog.skills.find((entry) => entry.id === job.skillId);
+              if (skill && (skill.status === "pending" || skill.failureReason === "local-changes"))
+                waiting.push(job);
+              else staleWaitingIds.add(job.id);
+            }
+          }
+          if (staleWaitingIds.size || waiting.length) {
+            const requeueIds = new Set(waiting.map((job) => job.id));
+            const finishedAt = yield* now;
             yield* saveJobs((jobs) =>
-              jobs.map((job) => (ids.has(job.id) ? { ...job, status: "queued" } : job)),
+              jobs.map((job) =>
+                staleWaitingIds.has(job.id)
+                  ? { ...job, status: "cancelled", finishedAt }
+                  : requeueIds.has(job.id)
+                    ? { ...job, status: "queued", finishedAt: null }
+                    : job,
+              ),
             );
             for (const job of waiting) yield* worker.enqueue(job.id);
           }
         }),
       );
+      const gcSnapshot = yield* Ref.get(state);
+      const idleForGc =
+        (yield* Ref.get(runningJob)) === null &&
+        !(gcSnapshot.jobs ?? []).some((job) => job.status === "queued" || job.status === "running");
+      if (idleForGc) {
+        const gcResult = yield* storageGc.collect({ root, skills: gcSnapshot.skills }).pipe(
+          Effect.orElseSucceed(() => ({
+            removedWorking: 0,
+            removedVersions: 0,
+            removedStaging: 0,
+            trimmedVersions: new Map<string, ManagedSkill["versions"]>(),
+          })),
+        );
+        if (gcResult.trimmedVersions.size > 0) {
+          const latest = yield* Ref.get(state);
+          yield* save({
+            ...latest,
+            skills: latest.skills.map((skill) => {
+              const trimmed = gcResult.trimmedVersions.get(skill.id);
+              return trimmed ? { ...skill, versions: trimmed } : skill;
+            }),
+          });
+        }
+      }
     }
     const current = yield* Ref.get(state);
     const time = yield* Clock.currentTimeMillis;
     const meituanEnabled = (yield* settings.getSettings).meituanIntegrationEnabled;
     for (const skill of current.skills) {
-      const source = current.sources.find((entry) => entry.id === skill.sourceId);
-      if (
-        skill.snapshotOnly ||
-        (source?.kind === "mtskills" && (!meituanEnabled || !source.enabled))
-      )
-        continue;
       if (skill.status === "pending" && skill.availableDigest) {
-        if (!(yield* host.busy))
+        const hasPendingResolve = (current.jobs ?? []).some(
+          (job) =>
+            job.skillId === skill.id &&
+            job.input.type === "resolve" &&
+            (job.status === "queued" || job.status === "running" || job.status === "waiting"),
+        );
+        if (!hasPendingResolve && !(yield* host.busy))
           yield* enqueue(
             skill.policy === "pinned"
               ? { type: "rollback", id: skill.id, digest: skill.availableDigest }
               : { type: "update", id: skill.id, digest: skill.availableDigest },
             "schedule",
           );
-      } else if (
+        continue;
+      }
+      const source = current.sources.find((entry) => entry.id === skill.sourceId);
+      if (
+        skill.snapshotOnly ||
+        (source?.kind === "mtskills" && (!meituanEnabled || !source.enabled))
+      )
+        continue;
+      if (
         (skill.policy === "automatic" || skill.policy === "notify") &&
+        skill.activeDigest !== null &&
         skill.status !== "fetching" &&
         source?.enabled &&
         time -
@@ -1891,12 +2320,48 @@ const make = Effect.gen(function* () {
       }
     }
   }).pipe(Effect.catch((cause) => Effect.logWarning("Skill update scheduling failed", cause)));
+  const settingsChanges = yield* settings.subscribeChanges;
+  const knownHostTargets = yield* Ref.make(
+    yield* hostTargetSummary.pipe(
+      Effect.orElseSucceed(() => ({ directories: new Set<string>(), signature: "" })),
+    ),
+  );
+  yield* settingsChanges.pipe(
+    Stream.runForEach(() =>
+      Effect.gen(function* () {
+        const previous = yield* Ref.get(knownHostTargets);
+        const next = yield* hostTargetSummary;
+        if (next.signature === previous.signature) return;
+        yield* Ref.set(knownHostTargets, next);
+        const newlyAdded = [...next.directories].filter((dir) => !previous.directories.has(dir));
+        if (newlyAdded.length) {
+          const current = yield* Ref.get(state);
+          if (
+            current.targetSettings?.some(
+              (setting) => setting.state === "removed" && newlyAdded.includes(setting.directory),
+            )
+          ) {
+            yield* save({
+              ...current,
+              targetSettings: (current.targetSettings ?? []).filter(
+                (setting) =>
+                  !(setting.state === "removed" && newlyAdded.includes(setting.directory)),
+              ),
+            });
+          }
+        }
+        yield* reconcileAllSkills();
+        yield* refreshDiscovery;
+      }).pipe(Effect.catch((cause) => Effect.logWarning("Skill target sync failed", cause))),
+    ),
+    Effect.forkScoped,
+  );
   yield* refreshDiscovery;
   yield* tick.pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.forkScoped);
   const snapshot = Effect.gen(function* () {
     const current = yield* Ref.get(state);
     const populated = yield* Ref.get(populatedTargets);
-    const targets = yield* allTargets;
+    const { active: targets, removed: removedTargets } = yield* resolveTargets;
     const directories = new Map(
       yield* Effect.forEach(
         new Set(
@@ -1914,17 +2379,24 @@ const make = Effect.gen(function* () {
       ...(current.jobs && {
         jobs: current.jobs.map((job) => {
           const input = job.input;
-          if (input.type !== "configure" || !input.locationChange) return job;
-          const { directories } = input.locationChange;
-          // Older clients decode location jobs as full configure requests in the history.
+          if (input.type !== "configure") return job;
+          if (!input.locationChange && input.policy !== undefined && input.targetIds !== undefined)
+            return job;
+          const directories = input.locationChange?.directories;
+          const skill = current.skills.find((entry) => entry.id === input.id);
+          // Older clients decode location and scope jobs as full configure requests in the history.
           return {
             ...job,
             input: {
               ...input,
-              policy: current.skills.find((skill) => skill.id === input.id)?.policy ?? "automatic",
-              targetIds: targets
-                .filter((target) => directories.includes(target.directory))
-                .map((target) => target.id),
+              policy: input.policy ?? skill?.policy ?? "automatic",
+              targetIds:
+                input.targetIds ??
+                (directories
+                  ? targets
+                      .filter((target) => directories.includes(target.directory))
+                      .map((target) => target.id)
+                  : (skill?.bindings.map((binding) => binding.id) ?? [])),
             },
           };
         }),
@@ -1957,6 +2429,7 @@ const make = Effect.gen(function* () {
         ...target,
         hasSkills: populated.has(target.directory),
       })),
+      ...(removedTargets.length ? { removedTargets } : {}),
       discovered: yield* Ref.get(discoveries),
       scannedAt: (yield* Ref.get(scannedAt)) ?? (yield* now),
     };

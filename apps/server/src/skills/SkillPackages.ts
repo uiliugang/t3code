@@ -34,6 +34,12 @@ interface PackageInput {
   readonly skill: string;
   readonly staging: string;
 }
+interface FetchAllInput {
+  readonly source: SkillSource;
+  readonly locator: string;
+  readonly skill?: string;
+  readonly staging: string;
+}
 interface PackageFile {
   readonly path: string;
   readonly hash: string;
@@ -58,7 +64,7 @@ export class SkillPackages extends Context.Service<
     readonly inspect: (
       directory: string,
       destination?: string,
-      includePythonCache?: boolean,
+      includeRuntimeCache?: boolean,
     ) => Effect.Effect<PackageContents, SkillManagerError>;
     readonly matchesDigest: (
       pkg: PackageContents,
@@ -66,6 +72,17 @@ export class SkillPackages extends Context.Service<
     ) => Effect.Effect<boolean, SkillManagerError>;
     readonly diagnose: (source: SkillSource) => Effect.Effect<void, SkillManagerError>;
     readonly fetch: (input: PackageInput) => Effect.Effect<PackageContents, SkillManagerError>;
+    readonly fetchAll: (input: FetchAllInput) => Effect.Effect<
+      {
+        readonly root: string;
+        readonly candidates: ReadonlyArray<{
+          readonly name: string;
+          readonly description: string;
+          readonly directory: string;
+        }>;
+      },
+      SkillManagerError
+    >;
   }
 >()("t3/skills/SkillPackages") {}
 
@@ -203,7 +220,7 @@ const make = Effect.gen(function* () {
   const inspect = Effect.fn("SkillPackages.inspect")(function* (
     directory: string,
     destination?: string,
-    includePythonCache = false,
+    includeRuntimeCache = false,
   ) {
     const sourceRoot = yield* fs.realPath(directory);
     const selected = yield* readMetadata(sourceRoot);
@@ -231,13 +248,15 @@ const make = Effect.gen(function* () {
           return yield* new SkillManagerError({ operation: "copy", reason: "invalid-package" });
         const info = yield* fs.stat(file);
         if (info.type === "Directory") {
+          if (!includeRuntimeCache && name === ".cache") continue;
           if (++files > 1000)
             return yield* new SkillManagerError({ operation: "copy", reason: "invalid-package" });
           if (target) yield* fs.makeDirectory(target, { recursive: true });
           yield* copy(file, path.join(relative, name), next);
         } else if (info.type === "File") {
+          if (!includeRuntimeCache && name === ".DS_Store") continue;
           if (
-            !includePythonCache &&
+            !includeRuntimeCache &&
             path.basename(relative) === "__pycache__" &&
             name.endsWith(".pyc")
           )
@@ -303,91 +322,90 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const download = Effect.fn("SkillPackages.download")(function* (input: PackageInput) {
+    if (!input.source.enabled)
+      return yield* new SkillManagerError({ operation: "fetch", reason: "source-disabled" });
+    if (input.locator.startsWith("-") || input.skill.startsWith("-"))
+      return yield* new SkillManagerError({ operation: "fetch", reason: "invalid-package" });
+    yield* fs.makeDirectory(input.staging, { recursive: true });
+    let root: string;
+    if (input.source.kind === "local") {
+      root = yield* fs.realPath(expandHomePath(input.locator, home));
+    } else if (input.source.kind === "mtskills") {
+      root = path.join(input.staging, "download");
+      const args = ["i", input.locator, "--target-dir", root, "-y"];
+      if (input.locator === "mt") {
+        if (!/^\d+$/.test(input.skill))
+          return yield* new SkillManagerError({ operation: "fetch", reason: "invalid-package" });
+        args.push("--id", input.skill);
+      }
+      yield* run(input.source.executable || "mtskills", args, input.staging, input.source.registry);
+    } else {
+      root = path.join(input.staging, ".agents", "skills");
+      const args = [
+        "add",
+        input.locator,
+        "--agent",
+        "universal",
+        "--yes",
+        "--json",
+        ...(input.skill ? ["--skill", input.skill] : ["--skill", "*"]),
+      ];
+      yield* run(
+        input.source.executable || "npx",
+        input.source.executable
+          ? args
+          : [...officialNpmRegistryArgs("skills"), "--yes", "skills@1.7.4", ...args],
+        input.staging,
+        input.source.registry,
+      );
+    }
+    root = yield* fs.realPath(root);
+    const candidates: Array<{ name: string; description: string; directory: string }> = [];
+    const visited = new Set<string>();
+    const discover = Effect.fn("SkillPackages.discover")(function* (
+      directory: string,
+      depth: number,
+    ): Effect.fn.Return<
+      void,
+      | SkillManagerError
+      | import("effect/PlatformError").PlatformError
+      | import("effect/Schema").SchemaError
+    > {
+      const real = yield* fs.realPath(directory);
+      if (!inside(root, real))
+        return yield* new SkillManagerError({ operation: "discover", reason: "invalid-package" });
+      if (visited.has(real) || visited.size >= 2000 || depth > 6) return;
+      visited.add(real);
+      if (yield* fs.exists(path.join(directory, "SKILL.md"))) {
+        const metadata = yield* readMetadata(directory).pipe(Effect.result);
+        if (metadata._tag === "Failure") {
+          if (directory === root) return yield* metadata.failure;
+          // Nested SKILL.md files can be templates rather than installable skills.
+          return;
+        }
+        const data = metadata.success;
+        if (
+          !input.skill ||
+          input.locator === "mt" ||
+          data.name === input.skill ||
+          path.basename(directory) === input.skill
+        )
+          candidates.push({ ...data, directory });
+        if (input.skill && candidates.length) return;
+      }
+      for (const entry of (yield* fs.readDirectory(directory)).toSorted()) {
+        if (entry === ".git" || entry === "node_modules") continue;
+        const child = path.join(directory, entry);
+        if ((yield* fs.stat(child)).type === "Directory") yield* discover(child, depth + 1);
+      }
+    });
+    yield* discover(root, 0);
+    return { root, candidates };
+  });
   const fetch = Effect.fn("SkillPackages.fetch")(
     function* (input: PackageInput) {
-      if (!input.source.enabled)
-        return yield* new SkillManagerError({ operation: "fetch", reason: "source-disabled" });
-      if (input.locator.startsWith("-") || input.skill.startsWith("-"))
-        return yield* new SkillManagerError({ operation: "fetch", reason: "invalid-package" });
-      yield* fs.makeDirectory(input.staging, { recursive: true });
-      let root: string;
-      if (input.source.kind === "local") {
-        root = yield* fs.realPath(expandHomePath(input.locator, home));
-      } else if (input.source.kind === "mtskills") {
-        root = path.join(input.staging, "download");
-        const args = ["i", input.locator, "--target-dir", root, "-y"];
-        if (input.locator === "mt") {
-          if (!/^\d+$/.test(input.skill))
-            return yield* new SkillManagerError({ operation: "fetch", reason: "invalid-package" });
-          args.push("--id", input.skill);
-        }
-        yield* run(
-          input.source.executable || "mtskills",
-          args,
-          input.staging,
-          input.source.registry,
-        );
-      } else {
-        root = path.join(input.staging, ".agents", "skills");
-        const args = [
-          "add",
-          input.locator,
-          "--agent",
-          "universal",
-          "--yes",
-          "--json",
-          ...(input.skill ? ["--skill", input.skill] : ["--skill", "*"]),
-        ];
-        yield* run(
-          input.source.executable || "npx",
-          input.source.executable
-            ? args
-            : [...officialNpmRegistryArgs("skills"), "--yes", "skills@1.7.4", ...args],
-          input.staging,
-          input.source.registry,
-        );
-      }
-      root = yield* fs.realPath(root);
-      const candidates: Array<{ name: string; description: string; directory: string }> = [];
-      const visited = new Set<string>();
-      const discover = Effect.fn("SkillPackages.discover")(function* (
-        directory: string,
-        depth: number,
-      ): Effect.fn.Return<
-        void,
-        | SkillManagerError
-        | import("effect/PlatformError").PlatformError
-        | import("effect/Schema").SchemaError
-      > {
-        const real = yield* fs.realPath(directory);
-        if (!inside(root, real))
-          return yield* new SkillManagerError({ operation: "discover", reason: "invalid-package" });
-        if (visited.has(real) || visited.size >= 2000 || depth > 6) return;
-        visited.add(real);
-        if (yield* fs.exists(path.join(directory, "SKILL.md"))) {
-          const metadata = yield* readMetadata(directory).pipe(Effect.result);
-          if (metadata._tag === "Failure") {
-            if (directory === root) return yield* metadata.failure;
-            // Nested SKILL.md files can be templates rather than installable skills.
-            return;
-          }
-          const data = metadata.success;
-          if (
-            !input.skill ||
-            input.locator === "mt" ||
-            data.name === input.skill ||
-            path.basename(directory) === input.skill
-          )
-            candidates.push({ ...data, directory });
-          if (input.skill && candidates.length) return;
-        }
-        for (const entry of (yield* fs.readDirectory(directory)).toSorted()) {
-          if (entry === ".git" || entry === "node_modules") continue;
-          const child = path.join(directory, entry);
-          if ((yield* fs.stat(child)).type === "Directory") yield* discover(child, depth + 1);
-        }
-      });
-      yield* discover(root, 0);
+      const { candidates } = yield* download(input);
       if (candidates.length !== 1)
         return yield* new SkillManagerError({
           operation: "discover",
@@ -403,6 +421,16 @@ const make = Effect.gen(function* () {
         : new SkillManagerError({ operation: "fetch", reason: "io", cause }),
     ),
   );
+  const fetchAll = Effect.fn("SkillPackages.fetchAll")(
+    function* (input: FetchAllInput) {
+      return yield* download({ ...input, skill: input.skill ?? "" });
+    },
+    Effect.mapError((cause) =>
+      isSkillManagerError(cause)
+        ? cause
+        : new SkillManagerError({ operation: "fetch", reason: "io", cause }),
+    ),
+  );
   const matchesDigest = Effect.fn("SkillPackages.matchesDigest")(function* (
     pkg: PackageContents,
     digest: string,
@@ -411,7 +439,7 @@ const make = Effect.gen(function* () {
       pkg.digest === digest || (yield* inspect(pkg.directory, undefined, true)).digest === digest
     );
   });
-  return SkillPackages.of({ fetch, prepare, inspect, matchesDigest, metadata, diagnose });
+  return SkillPackages.of({ fetch, fetchAll, prepare, inspect, matchesDigest, metadata, diagnose });
 });
 
 export const layer = Layer.effect(SkillPackages, make);
