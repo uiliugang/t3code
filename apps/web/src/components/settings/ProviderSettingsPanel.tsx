@@ -35,7 +35,7 @@ import {
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
 } from "@t3tools/contracts";
-import { DEFAULT_UNIFIED_SETTINGS, type UnifiedSettings } from "@t3tools/contracts/settings";
+import { type UnifiedSettings } from "@t3tools/contracts/settings";
 import {
   getBackgroundActivityPresetSettings,
   resolveServerBackgroundActivitySettings,
@@ -122,6 +122,7 @@ import {
   buildProviderInstanceUpdatePatch,
   durationToSeconds,
   PROVIDER_HEALTH_INTERVAL_STEP_SECONDS,
+  textGenerationResetOnProviderDisable,
 } from "./SettingsPanels.logic";
 import {
   PolicyTooltip,
@@ -871,15 +872,16 @@ export function EnvironmentProviderSettings({
       next: ProviderInstanceConfig,
     ) => {
       const isDisabling = next.enabled === false && resolveProviderInstanceEnabled(previous);
-      const shouldClearTextGen =
-        isDisabling &&
-        resolveAppModelSelectionState(settings, serverProviders).instanceId === instanceId &&
-        readEnvironmentScope(environmentId, AuthSettingsWriteScope);
-      return persistInstance(
-        instanceId,
-        next,
-        shouldClearTextGen ? DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection : undefined,
-      );
+      const textGenerationModelSelection =
+        isDisabling && readEnvironmentScope(environmentId, AuthSettingsWriteScope)
+          ? textGenerationResetOnProviderDisable({
+              settings,
+              resolvedInstanceId: resolveAppModelSelectionState(settings, serverProviders)
+                .instanceId,
+              disabledInstanceId: instanceId,
+            })
+          : undefined;
+      return persistInstance(instanceId, next, textGenerationModelSelection);
     },
   );
 

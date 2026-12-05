@@ -234,6 +234,55 @@ describe("resolveProjectSettings", () => {
       resolveProjectSettings(settings, projectId).settings.textGenerationModelSelection.instanceId,
     ).toBe(codexWork);
   });
+
+  it("prefers an enabled virtual text generation binding when the project disables the direct instance", () => {
+    const codex = ProviderInstanceId.make("codex");
+    const custom = ProviderInstanceId.make("custom");
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      textGenerationModelSelection: createModelSelection(codex, "gpt-5"),
+      textGenerators: {
+        [custom]: {
+          kind: "openaiCompatible" as const,
+          baseUrl: "https://example.invalid/v1",
+          model: "fast-flash",
+          apiKey: "test-key",
+          enabled: true,
+        },
+      },
+      virtualModels: {
+        textGenerationModelSelection: {
+          binding: createModelSelection(custom, "fast-flash"),
+        },
+      },
+      projectSettingsOverrides: {
+        [projectId]: { providerInstances: { [codex]: { enabled: false } } },
+      },
+    };
+    expect(
+      resolveProjectSettings(settings, projectId).settings.textGenerationModelSelection,
+    ).toEqual(createModelSelection(custom, "fast-flash"));
+
+    const claudeByok = ProviderInstanceId.make("claudeAgent");
+    const byokSettings = {
+      ...settings,
+      textGenerators: {},
+      providerInstances: {
+        [claudeByok]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          config: { customModelsOnly: true, customModels: ["byok-fast"] },
+        },
+      },
+      virtualModels: {
+        textGenerationModelSelection: {
+          binding: createModelSelection(claudeByok, "claude-haiku-5-5"),
+        },
+      },
+    };
+    expect(
+      resolveProjectSettings(byokSettings, projectId).settings.textGenerationModelSelection,
+    ).toEqual(createModelSelection(claudeByok, "byok-fast"));
+  });
 });
 
 describe("resolveProjectSettings with a t3.json", () => {

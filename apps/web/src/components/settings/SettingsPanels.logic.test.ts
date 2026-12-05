@@ -1,5 +1,6 @@
-import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts";
+import { DEFAULT_UNIFIED_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
 import { translateUi } from "@t3tools/shared/uiLocale";
+import { virtualModelReference } from "@t3tools/shared/virtualModels";
 import * as Duration from "effect/Duration";
 import { describe, expect, it } from "vite-plus/test";
 import {
@@ -8,12 +9,14 @@ import {
   backgroundActivitySharedPolicySettings,
   cancelAutoSettleDaysField,
   commitAutoSettleDaysField,
+  defaultTextGenerationModelSelection,
   editAutoSettleDaysField,
   failAutoSettleDaysField,
   getChangedBrowserSettingLabels,
   getChangedUnifiedSettingLabels,
   hasChangedBackgroundActivitySettings,
   syncAutoSettleDaysField,
+  textGenerationResetOnProviderDisable,
 } from "./SettingsPanels.logic";
 
 describe("background activity settings restore", () => {
@@ -133,6 +136,68 @@ describe("getChangedUnifiedSettingLabels", () => {
       "隐藏已合并的远程分支",
       "自动清理已合并的分支和工作树",
     ]);
+  });
+
+  it("treats the built-in text generation virtual model reference as clean when virtualModels is present", () => {
+    const virtualRef = virtualModelReference("textGenerationModelSelection");
+    const labels = getChangedUnifiedSettingLabels({
+      settings: {
+        ...DEFAULT_UNIFIED_SETTINGS,
+        virtualModels: {
+          textGenerationModelSelection: {
+            binding: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
+          },
+        },
+        textGenerationModelSelection: virtualRef,
+      },
+      theme: "system",
+      followSystem: true,
+      hasThemeHalves: false,
+    });
+
+    expect(labels).not.toContain("Text generation model");
+  });
+
+  it("resets text generation to the virtual model reference when virtualModels is present", () => {
+    const virtualRef = virtualModelReference("textGenerationModelSelection");
+    const claude = ProviderInstanceId.make("claudeAgent");
+    const withVirtual = {
+      virtualModels: {
+        textGenerationModelSelection: {
+          binding: { instanceId: ProviderInstanceId.make("custom"), model: "fast-flash" },
+        },
+      },
+      textGenerationModelSelection: { instanceId: claude, model: "claude-haiku-5-5" },
+    };
+
+    expect(defaultTextGenerationModelSelection(withVirtual)).toEqual(virtualRef);
+    expect(defaultTextGenerationModelSelection({ virtualModels: null })).toEqual(
+      DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
+    );
+    expect(
+      textGenerationResetOnProviderDisable({
+        settings: withVirtual,
+        resolvedInstanceId: claude,
+        disabledInstanceId: claude,
+      }),
+    ).toEqual(virtualRef);
+    expect(
+      textGenerationResetOnProviderDisable({
+        settings: { ...withVirtual, textGenerationModelSelection: virtualRef },
+        resolvedInstanceId: claude,
+        disabledInstanceId: claude,
+      }),
+    ).toBeUndefined();
+    expect(
+      textGenerationResetOnProviderDisable({
+        settings: {
+          virtualModels: null,
+          textGenerationModelSelection: { instanceId: claude, model: "claude-haiku-5-5" },
+        },
+        resolvedInstanceId: claude,
+        disabledInstanceId: claude,
+      }),
+    ).toEqual(DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection);
   });
 });
 

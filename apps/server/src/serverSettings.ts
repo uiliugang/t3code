@@ -22,6 +22,8 @@ import {
   ServerSettings,
   ServerSettingsError,
   type ServerSettingsPatch,
+  type SettingsModelSelection,
+  textGeneratorForSelection,
   type IssueProvider,
   importProjectIssueSources,
   issueSourcesMatch,
@@ -70,6 +72,7 @@ import {
   applyServerSettingsPatch,
   deriveLegacyProjectOverrides,
   fallbackTextGenerationModelSelection,
+  fallbackVirtualTextGenerationModelSelection,
   isModelSelectionProviderEnabled,
 } from "@t3tools/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
@@ -1055,17 +1058,25 @@ function migrateLegacyProviderSettings(
 type DriverAllowed = (driver: ProviderDriverKind) => boolean;
 const anyDriver: DriverAllowed = () => true;
 
+const isTextGenerationSelectionAllowed = (
+  settings: ServerSettings,
+  selection: SettingsModelSelection,
+  isDriverAllowed: DriverAllowed,
+) =>
+  isModelSelectionProviderEnabled(settings, selection) &&
+  (textGeneratorForSelection(settings, selection.instanceId) !== undefined ||
+    isDriverAllowed(
+      settings.providerInstances[selection.instanceId]?.driver ??
+        ProviderDriverKind.make(selection.instanceId),
+    ));
+
 function resolveTextGenerationProvider(
   settings: ServerSettings,
   isDriverAllowed: DriverAllowed = anyDriver,
 ): ServerSettings {
   const selection = resolveVirtualModel(settings, settings.textGenerationModelSelection);
   if (selection.virtualModelId) return settings;
-  return isModelSelectionProviderEnabled(settings, selection) &&
-    isDriverAllowed(
-      settings.providerInstances[selection.instanceId]?.driver ??
-        ProviderDriverKind.make(selection.instanceId),
-    )
+  return isTextGenerationSelectionAllowed(settings, selection, isDriverAllowed)
     ? settings
     : fallbackTextGenerationProvider(settings, isDriverAllowed);
 }
@@ -1074,9 +1085,16 @@ function fallbackTextGenerationProvider(
   settings: ServerSettings,
   isDriverAllowed: DriverAllowed,
 ): ServerSettings {
+  const virtualDefault = fallbackVirtualTextGenerationModelSelection(settings, (selection) =>
+    isTextGenerationSelectionAllowed(settings, selection, isDriverAllowed),
+  );
+  if (virtualDefault !== null) {
+    return { ...settings, textGenerationModelSelection: virtualDefault };
+  }
   const fallback = fallbackTextGenerationModelSelection(
     settings.providerInstances,
     (instanceId, driver) =>
+      !settings.removedProviderInstances?.includes(instanceId) &&
       // A default instance id can be configured with another driver.
       isDriverAllowed(settings.providerInstances[instanceId]?.driver ?? driver) &&
       resolveProviderInstanceEnabled(

@@ -1462,6 +1462,65 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect(
+    "skips removed default instances and prefers a usable virtual text generation binding on fallback",
+    () =>
+      Effect.gen(function* () {
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const codex = ProviderInstanceId.make("codex");
+        const claude = ProviderInstanceId.make("claudeAgent");
+        const antigravity = ProviderInstanceId.make("antigravity");
+        const custom = ProviderInstanceId.make("custom");
+
+        yield* fileSystem.writeFileString(
+          serverConfig.settingsPath,
+          JSON.stringify({
+            removedProviderInstances: [codex],
+            providerInstances: {
+              [antigravity]: { driver: "antigravity", enabled: true },
+            },
+            virtualModels: {},
+          }),
+        );
+        const withoutBinding = yield* serverSettings.getSettings;
+        assert.equal(withoutBinding.textGenerationModelSelection.instanceId, claude);
+        assert.equal(withoutBinding.textGenerationModelSelection.model, "claude-haiku-5-5");
+
+        yield* fileSystem.writeFileString(
+          serverConfig.settingsPath,
+          JSON.stringify({
+            removedProviderInstances: [codex, claude],
+            providerInstances: {
+              [antigravity]: { driver: "antigravity", enabled: true },
+            },
+            textGenerators: {
+              [custom]: {
+                kind: "openaiCompatible",
+                baseUrl: "https://example.invalid/v1",
+                model: "fast-flash",
+                apiKey: "test-key",
+                enabled: true,
+              },
+            },
+            virtualModels: {
+              textGenerationModelSelection: {
+                binding: { instanceId: custom, model: "fast-flash" },
+              },
+            },
+          }),
+        );
+        const reloaded = yield* serverSettings.updateSettings({
+          promptSuggestionPreference: { enabled: true, source: "text-generation" },
+        });
+        assert.deepEqual(reloaded.textGenerationModelSelection, {
+          instanceId: custom,
+          model: "fast-flash",
+        });
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   // A backend behind a custom model may refuse the built-in default.
   it.effect("keeps custom-model options out of automatic text generation", () =>
     Effect.gen(function* () {
