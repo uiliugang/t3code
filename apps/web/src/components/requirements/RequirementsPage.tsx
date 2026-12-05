@@ -1,3 +1,4 @@
+import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { msg, useGT } from "gt-react";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
@@ -1029,21 +1030,23 @@ export function RequirementBoard({
                       </MenuSubPopup>
                     </MenuSub>
                     {labels.length || data.scopes.some((scope) => scope.labels) ? (
-                      <MenuSub>
-                        <MenuSubTrigger>
-                          {t("Labels")}
-                          {labels.length ? ` (${labels.length})` : ""}
-                        </MenuSubTrigger>
-                        <MenuSubPopup>
-                          <LabelChoices
-                            scopes={data.scopes.filter((scope) => scope.labels)}
-                            value={labels}
-                            onChange={(value) =>
-                              updateSearch({ labels: value.length ? value : undefined })
-                            }
-                          />
-                        </MenuSubPopup>
-                      </MenuSub>
+                      <MenuPrimitive.FilterProvider filter={null}>
+                        <MenuSub>
+                          <MenuSubTrigger>
+                            {t("Labels")}
+                            {labels.length ? ` (${labels.length})` : ""}
+                          </MenuSubTrigger>
+                          <MenuSubPopup>
+                            <LabelChoices
+                              scopes={data.scopes.filter((scope) => scope.labels)}
+                              value={labels}
+                              onChange={(value) =>
+                                updateSearch({ labels: value.length ? value : undefined })
+                              }
+                            />
+                          </MenuSubPopup>
+                        </MenuSub>
+                      </MenuPrimitive.FilterProvider>
                     ) : null}
                     {!compact ? (
                       <MenuSub>
