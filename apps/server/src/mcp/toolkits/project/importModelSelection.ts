@@ -66,12 +66,17 @@ const sourceDriverOf = (
   const sameInstance = providers.find((provider) => provider.instanceId === requested.instanceId);
   if (sameInstance !== undefined) return String(sameInstance.driver);
   const driverNamedByInstance = providers.find(
-    (provider) => String(provider.driver) === String(requested.instanceId),
+    (provider) =>
+      String(provider.driver) === String(requested.instanceId) ||
+      String(requested.instanceId).startsWith(`${provider.driver}_`),
   );
   if (driverNamedByInstance !== undefined) return String(driverNamedByInstance.driver);
   const drivers = new Set(
     providers
-      .filter((provider) => isUsable(provider) && supportsModel(provider, requested.model))
+      .filter(
+        (provider) =>
+          isUsable(provider) && provider.models.some((model) => model.slug === requested.model),
+      )
       .map((provider) => String(provider.driver)),
   );
   return drivers.size === 1 ? [...drivers][0] : undefined;
@@ -108,12 +113,19 @@ export function resolveImportedModelSelection(input: {
 
   // 2. Another instance of the same driver offers the same model; only the instance id differs.
   if (driver !== undefined) {
-    const sameModel = usable.find(
-      (provider) =>
-        String(provider.driver) === driver &&
-        provider.instanceId !== input.requested.instanceId &&
-        supportsModel(provider, input.requested.model),
-    );
+    const sameModel =
+      usable.find(
+        (provider) =>
+          String(provider.driver) === driver &&
+          provider.instanceId !== input.requested.instanceId &&
+          provider.models.some((model) => model.slug === input.requested.model),
+      ) ??
+      usable.find(
+        (provider) =>
+          String(provider.driver) === driver &&
+          provider.instanceId !== input.requested.instanceId &&
+          provider.models.length === 0,
+      );
     if (sameModel !== undefined)
       return {
         modelSelection: selectionOf(sameModel, input.requested.model, input.requested.options),

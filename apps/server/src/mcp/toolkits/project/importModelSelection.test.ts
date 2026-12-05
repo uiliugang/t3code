@@ -304,4 +304,32 @@ describe("resolveImportedModelSelection", () => {
       model: "missing-model",
     });
   });
+
+  it("infers the source driver from a <driver>_<id> instance prefix when the model differs", () => {
+    const resolved = resolveImportedModelSelection({
+      requested: selection("codex_source_uuid", "gpt-source-only"),
+      providers: [
+        provider({
+          instanceId: "claudeAgent",
+          driver: "claudeAgent",
+          models: [model("claude-opus", true)],
+        }),
+        provider({
+          instanceId: "codex_target_api",
+          driver: "codex",
+          models: [model("gpt-target-default", true)],
+        }),
+      ],
+      projectId,
+      now,
+    });
+
+    expect(resolved).toEqual({
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("codex_target_api"),
+        model: "gpt-target-default",
+      },
+      remapped: true,
+    });
+  });
 });
