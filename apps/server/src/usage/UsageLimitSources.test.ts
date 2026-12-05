@@ -223,6 +223,103 @@ it.effect("publishes validated HTTP quotas as display-only accounts", () => {
   );
 });
 
+it.effect("binds an unbound HTTP quota account to the one provider instance named like it", () => {
+  const window = { id: "daily", kind: "other", label: "Daily", usedPercent: 12 };
+  const accounts = [
+    // Source labels often differ from provider names in case or spacing only.
+    { id: "catpaw", label: " claude  · catpaw ", windows: [window] },
+    { id: "api", label: "Claude · API", windows: [window] },
+    { id: "twins", label: "Claude · Twins", windows: [window] },
+    { id: "external", label: "External plan", windows: [window] },
+    // A provider keeps its driver's default name until the user names it.
+    { id: "default", label: "Claude", windows: [window] },
+  ];
+  const client = HttpClient.make((request) =>
+    Effect.sync(() => HttpClientResponse.fromWeb(request, Response.json({ version: 1, accounts }))),
+  );
+  const catpaw = ProviderInstanceId.make("catpaw");
+  const api = ProviderInstanceId.make("api");
+  const twinA = ProviderInstanceId.make("twin-a");
+  const sourceId = UsageLimitSourceId.make("quota");
+  const named = (displayName: string) => ({
+    driver: ProviderDriverKind.make("claudeAgent"),
+    displayName,
+  });
+  const unbound = [undefined, undefined, undefined, undefined, undefined];
+  return Effect.gen(function* () {
+    const sources = yield* UsageLimitSources.make;
+    const bindings = () =>
+      Effect.gen(function* () {
+        yield* sources.refresh;
+        const [snapshot] = yield* sources.current;
+        return snapshot?.quotaAccounts?.map((account) => account.providerInstanceId);
+      });
+    expect(yield* bindings()).toEqual([catpaw, api, undefined, undefined, undefined]);
+    // Naming one twin differently leaves the other as the only provider under that name.
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const rename = (instanceId: ProviderInstanceId, displayName: string) =>
+      Effect.gen(function* () {
+        const current = yield* settings.getSettings;
+        yield* settings.updateSettings({
+          providerInstances: {
+            ...current.providerInstances,
+            [instanceId]: named(displayName),
+          },
+        });
+      });
+    yield* rename(ProviderInstanceId.make("twin-b"), "Claude · Other");
+    expect(yield* bindings()).toEqual([catpaw, api, twinA, undefined, undefined]);
+    // An explicit "None" binding keeps a same-named provider apart.
+    yield* settings.updateSettings({
+      usageLimitSources: {
+        [sourceId]: {
+          kind: "http",
+          url: "https://quota.test/v1",
+          managementKey: "test-token",
+          accountBindings: { catpaw: null },
+          enabled: true,
+        },
+      },
+    });
+    expect(yield* bindings()).toEqual([undefined, api, twinA, undefined, undefined]);
+    // A renamed provider no longer carries the account named as it was.
+    yield* rename(catpaw, "Renamed");
+    yield* rename(api, "Renamed");
+    yield* rename(twinA, "Renamed");
+    expect(yield* bindings()).toEqual(unbound);
+  }).pipe(
+    Effect.provide([
+      Layer.succeed(SecretResolver.SecretResolver, {
+        label: (provider) => Effect.succeed(provider),
+        read: (references) => Effect.succeed(references.map(() => undefined)),
+        invalidate: () => Effect.void,
+      }),
+      ServerSettings.layerTest({
+        providerInstances: {
+          [catpaw]: named("Claude · Catpaw"),
+          [api]: named("Claude · API"),
+          [ProviderInstanceId.make("twin-a")]: named("Claude · Twins"),
+          [ProviderInstanceId.make("twin-b")]: named("Claude · Twins"),
+          [ProviderInstanceId.make("plain")]: { driver: ProviderDriverKind.make("claudeAgent") },
+        },
+        usageLimitSources: {
+          [sourceId]: {
+            kind: "http",
+            url: "https://quota.test/v1",
+            managementKey: "test-token",
+            enabled: true,
+          },
+        },
+      }),
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunScopeWork: () => Effect.succeed(false),
+      }),
+      Layer.succeed(HttpClient.HttpClient, client),
+      NodeCrypto.layer,
+    ]),
+  );
+});
+
 it.effect(
   "keeps HTTP quota accounts through a failed read only while the source config is unchanged",
   () => {

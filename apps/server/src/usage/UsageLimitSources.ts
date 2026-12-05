@@ -6,6 +6,7 @@ import {
   type UsageLimitSourceConsumeResetCreditInput,
   type ProviderConsumeResetCreditResult,
   type ProviderDriverKind,
+  type ProviderInstanceId,
   type ServerSettings,
   UsageLimitSourceConfig,
   settingsSecretLiteral,
@@ -310,6 +311,23 @@ function keepLastGoodReadings(
   });
 }
 
+/** The provider instance an unbound quota account belongs to: the one named exactly like it. */
+function providerNamedAs(
+  label: string,
+  instances: ServerSettings["providerInstances"] | undefined,
+): ProviderInstanceId | undefined {
+  const wanted = usageAccountName(label);
+  if (wanted === "" || !instances) return undefined;
+  const matches = Object.entries(instances).filter(
+    ([, instance]) => usageAccountName(instance.displayName) === wanted,
+  );
+  return matches.length === 1 ? (matches[0]![0] as ProviderInstanceId) : undefined;
+}
+
+function usageAccountName(value: string | undefined): string {
+  return value?.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase() ?? "";
+}
+
 function missingManagementKey(config: UsageLimitSourceConfig): string {
   return typeof config.managementKey === "string"
     ? "No management key configured."
@@ -363,7 +381,10 @@ export const make = Effect.gen(function* () {
   const readSource = Effect.fn("UsageLimitSources.readSource")(function* (
     id: UsageLimitSourceId,
     config: UsageLimitSourceConfig,
-    options?: { readonly keepLastQuotaAccounts?: boolean },
+    options?: {
+      readonly keepLastQuotaAccounts?: boolean;
+      readonly providerInstances?: ServerSettings["providerInstances"];
+    },
   ) {
     const keepLastQuotaAccounts = options?.keepLastQuotaAccounts ?? false;
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
@@ -508,7 +529,13 @@ export const make = Effect.gen(function* () {
           config.accountBindings && Object.hasOwn(config.accountBindings, account.id)
             ? config.accountBindings[account.id]
             : undefined;
-        if (binding === undefined) return account;
+        // A source that names no instance still reaches the provider shown under its label.
+        if (binding === undefined) {
+          const providerInstanceId =
+            account.providerInstanceId ??
+            providerNamedAs(account.label, options?.providerInstances);
+          return providerInstanceId === undefined ? account : { ...account, providerInstanceId };
+        }
         const { providerInstanceId: _providerInstanceId, ...unbound } = account;
         return binding === null ? unbound : { ...unbound, providerInstanceId: binding };
       });
@@ -557,7 +584,10 @@ export const make = Effect.gen(function* () {
     const snapshots = yield* Effect.forEach(
       entries,
       ([id, config]) =>
-        readSource(id as UsageLimitSourceId, config, { keepLastQuotaAccounts: true }),
+        readSource(id as UsageLimitSourceId, config, {
+          keepLastQuotaAccounts: true,
+          providerInstances: settings?.providerInstances ?? {},
+        }),
       { concurrency: "unbounded" },
     );
     yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots));
@@ -569,7 +599,10 @@ export const make = Effect.gen(function* () {
       const config = settings.usageLimitSources[id];
       if (!config?.enabled) return;
       yield* pruneLastHttpQuotaReadings(settings.usageLimitSources);
-      const snapshot = yield* readSource(id, config, { keepLastQuotaAccounts: true });
+      const snapshot = yield* readSource(id, config, {
+        keepLastQuotaAccounts: true,
+        providerInstances: settings.providerInstances,
+      });
       const previous = yield* Ref.get(stateRef);
       yield* publish([...previous.filter((source) => source.id !== id), snapshot]);
     },
@@ -606,8 +639,15 @@ export const make = Effect.gen(function* () {
     return result;
   }, refreshLock.withPermits(1));
 
+  // A provider added, removed, or renamed changes which account its name binds to.
   yield* settingsService.streamChanges.pipe(
-    Stream.map((settings) => settings.usageLimitSources),
+    Stream.map((settings) => ({
+      sources: settings.usageLimitSources,
+      names: Object.entries(settings.providerInstances).map(([id, { displayName }]) => [
+        id,
+        displayName,
+      ]),
+    })),
     Stream.changes,
     Stream.runForEach(() => refresh),
     Effect.forkScoped,
