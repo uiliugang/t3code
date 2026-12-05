@@ -946,6 +946,76 @@ it.effect("a launch binds only an existing checkout that is one of the project's
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("a thread import accepts only pending uploads as message attachments", () =>
+  Effect.gen(function* () {
+    const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      linked: true,
+      launched: [],
+    });
+    const imports = Layer.mock(ThreadImportService.ThreadImportService)({
+      importThread: () =>
+        Effect.succeed({
+          threadId: ThreadId.make("thread:import:test"),
+          projectId,
+          created: true,
+          runId: null,
+        }),
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+          Layer.provide(Layer.mergeAll(dependencies, imports)),
+        ),
+      ),
+    );
+    const importWith = (attachmentId: string) =>
+      toolkit
+        .handle("t3_thread_import", {
+          source: {
+            environmentId: EnvironmentId.make("elsewhere"),
+            threadId: ThreadId.make("thread-there"),
+            handoffId: "handoff-attachments",
+          },
+          projectId,
+          title: "Moved",
+          modelSelection,
+          messages: [
+            {
+              role: "user",
+              text: "See the attached notes.",
+              createdAt: "2026-10-06T10:00:00.000Z",
+              attachments: [
+                {
+                  attachmentId,
+                  type: "file",
+                  name: "notes.txt",
+                  mimeType: "text/plain",
+                  sizeBytes: 1,
+                },
+              ],
+            },
+          ],
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provide(
+            Layer.mergeAll(dependencies, imports, Layer.mock(HandoffImport.HandoffImport)({})),
+          ),
+        );
+
+    const rejected = yield* importWith("thread-00000000-0000-4000-8000-000000000000-txt");
+    expect(rejected.at(-1)?.result).toMatchObject({
+      code: "invalid_request",
+      message: "Imported attachments must be pending uploads from t3_attachment_prepare_upload.",
+    });
+
+    const accepted = yield* importWith("pending-00000000-0000-4000-8000-000000000000-txt");
+    expect(accepted.at(-1)?.result).toMatchObject({ projectId, created: true });
+  }),
+);
+
 it.effect("a launch into a new worktree creates nothing when its base ref has no commit", () =>
   Effect.gen(function* () {
     const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];

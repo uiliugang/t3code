@@ -1,9 +1,15 @@
 import {
+  type ChatAttachment,
   CommandId,
   type EnvironmentId,
   isMovedThreadId,
+  isProviderSendTurnSupportedImageMimeType,
   linkOriginIsFenced,
+  NOISE_HTTP_MAX_REQUEST_BYTES,
   type OrchestratorMcpFailure,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
   ThreadHandoffError,
   type OrchestrationV2AppThread,
   type OrchestrationV2ThreadHandoff,
@@ -15,26 +21,32 @@ import {
   type ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { describeDraftContext } from "@t3tools/shared/composerContextReferences";
+import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
+import { resolveAttachmentPathById } from "../../attachmentStore.ts";
+import * as ServerConfig from "../../config.ts";
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
+import { cancelledBeforeStart } from "../../orchestration-v2/RestartBackgroundNote.ts";
+import { contextBoundaryOrdinal } from "../../orchestration-v2/contextBoundary.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -43,12 +55,28 @@ import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityRes
 import { forkParked } from "../../serverActivation.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
+import { PeerTrust } from "../noiseTrust.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
 
 /** What the thread there starts with, unless the move names its own. */
 const DEFAULT_CONTINUATION =
   "This thread was just moved here from another machine, with its conversation and its uncommitted work. Continue where it left off.";
+
+/** The destination's import schema takes at most 2,000 messages and 4 MiB of history. */
+const MAX_IMPORTED_MESSAGES = 2_000;
+const MAX_IMPORTED_BYTES = 4 * 1024 * 1024;
+/** A message is cut here so its marker keeps it under the schema's 200,000-character limit. */
+const MAX_IMPORTED_MESSAGE_CHARS = 190_000;
+const TRUNCATED_MESSAGE_SUFFIX = "\n\n[… truncated during thread move]";
+const OMITTED_HISTORY_PREFIX = "[Earlier conversation history omitted to fit transfer limit]\n\n";
+/** All attachments one move carries; a provider turn's own limit. */
+const MAX_MOVE_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+const MAX_CONFIRM_IMPORT_ATTEMPTS = 5;
+const UPLOAD_RETRY_DELAYS_MS = [500, 1500] as const;
+const RETRYABLE_UPLOAD_STATUSES = new Set([502, 503, 504, 524]);
+const NOISE_UPLOAD_LIMIT_MESSAGE =
+  "The encrypted link to that machine cannot carry a single upload over 20 MiB, and this thread's git work is larger. Push the thread's branch to the remote, then move it again.";
 
 type HandoffState = OrchestrationV2ThreadHandoff["state"];
 
@@ -116,9 +144,10 @@ const STILL_FENCED =
 const SUBAGENTS_STILL_WORK =
   "Background subagents are still working in this thread. Move it once they finish, or stop them.";
 
+type ImportedAttachment = NonNullable<OrchestratorMcpImportedMessage["attachments"]>[number];
+
 const importedMessageBytes = (message: OrchestratorMcpImportedMessage) =>
   Buffer.byteLength(JSON.stringify(message)) + 1;
-const isThreadHandoffError = Schema.is(ThreadHandoffError);
 
 const fromRemote = (cause: OrchestratorMcpFailure) =>
   new ThreadHandoffError({ reason: "failed", message: cause.message, cause });
@@ -136,9 +165,18 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
+  const serverConfig = yield* ServerConfig.ServerConfig;
+  const trust = yield* PeerTrust;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
+
+  /** A peer address served over the encrypted transport, which caps one request at 20 MiB. */
+  const uploadGoesOverNoise = (url: string) => {
+    if (trust === null) return false;
+    const origin = URL.parse(url)?.origin;
+    return origin !== undefined && trust.peers.some((peer) => peer.origin === origin);
+  };
 
   const requireSingleWorkspace = Effect.fn("ThreadHandoff.requireSingleWorkspace")(function* (
     thread: OrchestrationV2AppThread,
@@ -313,175 +351,377 @@ const make = Effect.gen(function* () {
     return yield* new ThreadHandoffError({ reason: "project_required", message: match.reason });
   });
 
-  /** The conversation as the thread there will see it. */
-  const conversation = (threadId: ThreadId) =>
-    threads
-      .getThreadRecords(threadId, ["messages"], {
-        messageRoles: ["user", "assistant"],
-        recentMessageLimit: 2_001,
-      })
-      .pipe(
-        Effect.flatMap((records) =>
-          Effect.gen(function* () {
-            if (records.messages.length > 2_000) {
-              return yield* new ThreadHandoffError({
-                reason: "refused",
-                message: "This conversation is too long to move without losing history.",
-              });
+  /**
+   * Sends one file to the linked environment through its signed upload route. A temporary
+   * transport failure or gateway error is retried; anything else fails with what to do.
+   */
+  const uploadFile = Effect.fn("ThreadHandoff.uploadFile")(function* (input: {
+    readonly scope: McpInvocationContext.McpThreadInvocationScope;
+    readonly environmentId: EnvironmentId;
+    readonly resolved: PeerLinks.ResolvedPeerLink;
+    readonly filePath: string;
+    readonly type: "file" | "image";
+    readonly name: string;
+    readonly mimeType: string;
+    readonly sizeBytes: number;
+    /** A bundle has no fallback, so the encrypted link's per-request cap refuses the move. */
+    readonly noiseLimit: "error" | "degrade";
+  }): Effect.fn.Return<{ readonly attachmentId: string } | null, ThreadHandoffError> {
+    if (uploadGoesOverNoise(input.resolved.url) && input.sizeBytes > NOISE_HTTP_MAX_REQUEST_BYTES) {
+      if (input.noiseLimit === "degrade") return null;
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: NOISE_UPLOAD_LIMIT_MESSAGE,
+      });
+    }
+    // The tool's schema narrows an image to the mime types providers accept.
+    const uploadInput =
+      input.type === "file"
+        ? {
+            type: "file" as const,
+            name: input.name,
+            mimeType: input.mimeType,
+            sizeBytes: input.sizeBytes,
+          }
+        : isProviderSendTurnSupportedImageMimeType(input.mimeType)
+          ? {
+              type: "image" as const,
+              name: input.name,
+              mimeType:
+                input.mimeType as (typeof PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES)[number],
+              sizeBytes: input.sizeBytes,
             }
-            const messages: Array<OrchestratorMcpImportedMessage> = [];
-            let bytes = 0;
-            for (const message of records.messages.toReversed()) {
-              if (message.attachments.length > 0 || (message.context?.records.length ?? 0) > 0) {
-                return yield* new ThreadHandoffError({
-                  reason: "refused",
-                  message:
-                    "This conversation contains attachments or context that cannot be moved yet.",
-                });
-              }
-              if (
-                message.streaming ||
-                message.notification !== undefined ||
-                message.delegatedCompletion !== undefined ||
-                message.text.trim() === ""
-              )
-                continue;
-              if (message.text.length > 200_000) {
-                return yield* new ThreadHandoffError({
-                  reason: "refused",
-                  message: "A message is too long to move without losing history.",
-                });
-              }
-              const imported = {
-                role: message.role === "user" ? ("user" as const) : ("assistant" as const),
-                text: message.text,
-                createdAt: DateTime.formatIso(message.createdAt),
-              };
-              bytes += importedMessageBytes(imported);
-              if (bytes > 4 * 1024 * 1024) {
-                return yield* new ThreadHandoffError({
-                  reason: "refused",
-                  message: "This conversation is too large to move without losing history.",
-                });
-              }
-              messages.push(imported);
-            }
-            return messages.reverse();
-          }),
-        ),
-        Effect.mapError((error) =>
-          isThreadHandoffError(error)
-            ? error
-            : new ThreadHandoffError({
-                reason: "failed",
-                message: "The conversation could not be read.",
-              }),
-        ),
-      );
-
-  /** Uploads the bundle there through its signed upload route. */
-  const upload = Effect.fn("ThreadHandoff.upload")(function* (
-    scope: McpInvocationContext.McpThreadInvocationScope,
-    environmentId: EnvironmentId,
-    packed: HandoffGit.HandoffPackage,
-  ) {
+          : null;
+    if (uploadInput === null) {
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: `An image of type '${input.mimeType}' cannot be moved.`,
+      });
+    }
     const prepared = yield* forwarding
-      .call(scope, AttachmentToolkit.tools.t3_attachment_prepare_upload, environmentId, {
-        upload: {
-          type: "file",
-          name: `${packed.snapshot.slice(0, 12)}.bundle`,
-          mimeType: "application/x-git-bundle",
-          sizeBytes: packed.bundleBytes,
+      .call(
+        input.scope,
+        AttachmentToolkit.tools.t3_attachment_prepare_upload,
+        input.environmentId,
+        {
+          upload: uploadInput,
         },
-      })
+      )
       .pipe(Effect.mapError(fromRemote));
-    const resolved = yield* links
-      .resolve(environmentId)
-      .pipe(
-        Effect.mapError(
-          (error) => new ThreadHandoffError({ reason: "failed", message: error.message }),
+    const send = Effect.fn("ThreadHandoff.uploadFile.send")(function* () {
+      const request = HttpClientRequest.post(`${input.resolved.url}${prepared.relativeUrl}`).pipe(
+        HttpClientRequest.setHeader("authorization", `Bearer ${input.resolved.token}`),
+        HttpClientRequest.setBody(
+          HttpBody.stream(fileSystem.stream(input.filePath), input.mimeType, input.sizeBytes),
         ),
       );
-    const bytes = yield* fileSystem.readFile(packed.bundlePath).pipe(
-      Effect.mapError(
-        () =>
-          new ThreadHandoffError({
-            reason: "failed",
-            message: "The bundle could not be read.",
+      return yield* httpClient.execute(request);
+    }, Effect.scoped);
+    for (let attempt = 0; ; attempt++) {
+      const result = yield* Effect.result(send());
+      if (result._tag === "Success" && result.success.status === 204) {
+        return { attachmentId: prepared.attachmentId };
+      }
+      const temporary =
+        result._tag === "Failure" || RETRYABLE_UPLOAD_STATUSES.has(result.success.status);
+      const delay = UPLOAD_RETRY_DELAYS_MS[attempt];
+      if (temporary && delay !== undefined) {
+        yield* Effect.sleep(Duration.millis(delay));
+        continue;
+      }
+      if (result._tag === "Failure") {
+        return yield* new ThreadHandoffError({
+          reason: "failed",
+          message: "The linked environment stopped answering mid-upload.",
+        });
+      }
+      const response = result.success;
+      const status = `HTTP ${response.status}`;
+      if (RETRYABLE_UPLOAD_STATUSES.has(response.status)) {
+        return yield* new ThreadHandoffError({
+          reason: "failed",
+          message: `The upload gateway returned a temporary error (${status}). Try again in a moment.`,
+        });
+      }
+      let detail = "";
+      if (/^text\/plain(?:\s*;|$)/i.test(response.headers["content-type"] ?? "")) {
+        const prefix = new Uint8Array(1024);
+        let length = 0;
+        detail = yield* response.stream.pipe(
+          Stream.runForEachWhile((chunk) =>
+            Effect.sync(() => {
+              const part = chunk.subarray(0, prefix.length - length);
+              prefix.set(part, length);
+              length += part.length;
+              return length < prefix.length;
+            }),
+          ),
+          Effect.timeout("2 seconds"),
+          Effect.map(() => {
+            const text = new TextDecoder().decode(prefix.subarray(0, length));
+            // A word cut at the read limit can contain only the beginning of a credential.
+            const completeWords = length === prefix.length ? text.replace(/\S+$/, "") : text;
+            return completeWords
+              .replaceAll(prepared.relativeUrl, "[redacted upload path]")
+              .replaceAll(input.resolved.token, "[redacted token]")
+              .trim()
+              .slice(0, 300);
           }),
-      ),
-    );
-    const response = yield* httpClient
-      .execute(
-        HttpClientRequest.post(`${resolved.url}${prepared.relativeUrl}`).pipe(
-          HttpClientRequest.setHeader("authorization", `Bearer ${resolved.token}`),
-          HttpClientRequest.setBody(HttpBody.uint8Array(bytes, "application/x-git-bundle")),
-        ),
-      )
+          Effect.orElseSucceed(() => ""),
+        );
+      }
+      return yield* new ThreadHandoffError({
+        reason: "failed",
+        message: `The linked environment refused the upload (${status})${detail ? `: ${detail}` : "."}`,
+      });
+    }
+  });
+
+  const truncateMessageText = (text: string) =>
+    text.length > MAX_IMPORTED_MESSAGE_CHARS
+      ? `${text.slice(0, MAX_IMPORTED_MESSAGE_CHARS)}${TRUNCATED_MESSAGE_SUFFIX}`
+      : text;
+  const totalMessageBytes = (messages: ReadonlyArray<OrchestratorMcpImportedMessage>) =>
+    messages.reduce((sum, message) => sum + importedMessageBytes(message), 0);
+
+  /**
+   * The conversation as the thread there will see it: messages from the latest `/clear`
+   * boundary on, without rolled-back or never-started turns. Structured context becomes plain
+   * text. Attachments are uploaded ahead of the import; one that cannot travel becomes a note in
+   * the message instead of stopping the move. Over-long histories keep their newest messages.
+   */
+  const conversation = Effect.fn("ThreadHandoff.conversation")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly scope: McpInvocationContext.McpThreadInvocationScope;
+    readonly resolved: PeerLinks.ResolvedPeerLink;
+  }) {
+    const records = yield* threads
+      .getThreadRecords(input.threadId, ["runs", "attempts", "messages", "turnItems"], {
+        messageRoles: ["user", "assistant"],
+      })
       .pipe(
         Effect.mapError(
           () =>
             new ThreadHandoffError({
               reason: "failed",
-              message: "The linked environment stopped answering mid-upload.",
+              message: "The conversation could not be read.",
             }),
         ),
       );
-    if (response.status === 204) return prepared.attachmentId;
-
-    const status = `HTTP ${response.status}`;
-    if ([502, 503, 504, 524].includes(response.status)) {
-      return yield* new ThreadHandoffError({
-        reason: "failed",
-        message: `The upload gateway returned a temporary error (${status}). Try again in a moment.`,
-      });
-    }
-
-    let detail = "";
-    if (/^text\/plain(?:\s*;|$)/i.test(response.headers["content-type"] ?? "")) {
-      const prefix = new Uint8Array(1024);
-      let length = 0;
-      detail = yield* response.stream.pipe(
-        Stream.runForEachWhile((chunk) =>
-          Effect.sync(() => {
-            const part = chunk.subarray(0, prefix.length - length);
-            prefix.set(part, length);
-            length += part.length;
-            return length < prefix.length;
-          }),
-        ),
-        Effect.timeout("2 seconds"),
-        Effect.map(() => {
-          const text = new TextDecoder().decode(prefix.subarray(0, length));
-          // A word cut at the read limit can contain only the beginning of a credential.
-          const completeWords = length === prefix.length ? text.replace(/\S+$/, "") : text;
-          return completeWords
-            .replaceAll(prepared.relativeUrl, "[redacted upload path]")
-            .replaceAll(resolved.token, "[redacted token]")
-            .trim()
-            .slice(0, 300);
-        }),
-        Effect.orElseSucceed(() => ""),
-      );
-    }
-    return yield* new ThreadHandoffError({
-      reason: "failed",
-      message: `The linked environment refused the upload (${status})${detail ? `: ${detail}` : "."}`,
+    const historyRuns = records.runs.map((run) =>
+      run.status === "rolled_back"
+        ? {
+            ...run,
+            status: run.startedAt === null ? ("cancelled" as const) : ("completed" as const),
+          }
+        : run,
+    );
+    const excludedRunIds = new Set(
+      records.runs
+        .filter((run) => run.status === "rolled_back" || cancelledBeforeStart(run))
+        .map((run) => run.id),
+    );
+    const runOrdinals = new Map(records.runs.map((run) => [run.id, run.ordinal]));
+    const boundary = contextBoundaryOrdinal({
+      runs: historyRuns,
+      turnItems: records.turnItems,
     });
-  }, Effect.scoped);
+    const itemIsVisible = createOrchestrationV2TurnItemVisibility({
+      runs: historyRuns,
+      attempts: records.attempts,
+      items: records.turnItems,
+    });
+    const hiddenMessageIds = new Set(
+      records.turnItems.flatMap((item) =>
+        !itemIsVisible(item) && (item.type === "user_message" || item.type === "assistant_message")
+          ? [item.messageId]
+          : [],
+      ),
+    );
+    const visibleMessages = records.messages.filter((message) => {
+      if (message.runId !== null && excludedRunIds.has(message.runId)) return false;
+      if (hiddenMessageIds.has(message.id)) return false;
+      if (message.runId !== null && boundary > 0) {
+        const ordinal = runOrdinals.get(message.runId);
+        if (ordinal !== undefined && ordinal < boundary) return false;
+      }
+      return true;
+    });
 
-  /** The move itself, from `departing`: package, send, import, then mark departed. */
-  const recovering = new Map<ThreadId, string>();
+    const attachmentsSupported = input.resolved.capabilities.threadImportAttachments === true;
+    let transferredBytes = 0;
+    const transferAttachment: (
+      attachment: ChatAttachment,
+    ) => Effect.Effect<ImportedAttachment, ThreadHandoffError> = Effect.fn(
+      "ThreadHandoff.conversation.transferAttachment",
+    )(function* (attachment) {
+      if (attachment.type !== "image" && attachment.type !== "file") {
+        return yield* new ThreadHandoffError({
+          reason: "refused",
+          message: `An attachment of type '${attachment.type}' cannot be moved.`,
+        });
+      }
+      const filePath = resolveAttachmentPathById({
+        attachmentsDir: serverConfig.attachmentsDir,
+        attachmentId: attachment.id,
+      });
+      if (filePath === null) {
+        return yield* new ThreadHandoffError({
+          reason: "failed",
+          message: `Attachment '${attachment.name}' is no longer on this machine.`,
+        });
+      }
+      const info = yield* fileSystem.stat(filePath).pipe(
+        Effect.mapError(
+          () =>
+            new ThreadHandoffError({
+              reason: "failed",
+              message: `Attachment '${attachment.name}' could not be read.`,
+            }),
+        ),
+      );
+      const sizeBytes = Number(info.size);
+      const limit =
+        attachment.type === "image"
+          ? PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
+          : PROVIDER_SEND_TURN_MAX_FILE_BYTES;
+      if (
+        sizeBytes <= 0 ||
+        sizeBytes > limit ||
+        transferredBytes + sizeBytes > MAX_MOVE_ATTACHMENT_BYTES
+      ) {
+        return yield* new ThreadHandoffError({
+          reason: "refused",
+          message: `Attachment '${attachment.name}' is too large to move.`,
+        });
+      }
+      const uploaded = yield* uploadFile({
+        scope: input.scope,
+        environmentId: input.resolved.link.environmentId,
+        resolved: input.resolved,
+        filePath,
+        type: attachment.type,
+        name: attachment.name,
+        mimeType: attachment.mimeType,
+        sizeBytes,
+        noiseLimit: "degrade",
+      });
+      if (uploaded === null) {
+        return yield* new ThreadHandoffError({
+          reason: "refused",
+          message: `Attachment '${attachment.name}' is too large for the encrypted link.`,
+        });
+      }
+      transferredBytes += sizeBytes;
+      return {
+        attachmentId: uploaded.attachmentId,
+        type: attachment.type,
+        name: attachment.name,
+        mimeType: attachment.mimeType,
+        sizeBytes,
+      };
+    });
+    const prepareAttachments = Effect.fn("ThreadHandoff.conversation.prepareAttachments")(
+      function* (attachmentList: ReadonlyArray<ChatAttachment>) {
+        const uploaded: Array<ImportedAttachment> = [];
+        const omitted: string[] = [];
+        for (const attachment of attachmentList) {
+          if (!attachmentsSupported) {
+            omitted.push(`[Attachment omitted: ${attachment.name}]`);
+            continue;
+          }
+          const result = yield* Effect.result(transferAttachment(attachment));
+          if (result._tag === "Success") uploaded.push(result.success);
+          else omitted.push(`[Attachment omitted: ${attachment.name}]`);
+        }
+        return { uploaded, omitted };
+      },
+    );
+
+    const newestFirst: Array<OrchestratorMcpImportedMessage> = [];
+    let bytes = 0;
+    let omittedEarlier = false;
+    for (const message of visibleMessages.toReversed()) {
+      if (
+        message.streaming ||
+        message.notification !== undefined ||
+        message.delegatedCompletion !== undefined
+      )
+        continue;
+      const prepared = yield* prepareAttachments(message.attachments);
+      const contextRecords = message.context?.records ?? [];
+      const text = [
+        contextRecords.length > 0
+          ? describeDraftContext(message.text, contextRecords)
+          : message.text,
+        ...prepared.omitted,
+      ]
+        .filter((part) => part.trim() !== "")
+        .join("\n\n");
+      if (text.trim() === "") continue;
+      const imported: OrchestratorMcpImportedMessage = {
+        role: message.role === "user" ? "user" : "assistant",
+        text: truncateMessageText(text),
+        createdAt: DateTime.formatIso(message.createdAt),
+        ...(prepared.uploaded.length === 0 ? {} : { attachments: prepared.uploaded }),
+      };
+      const size = importedMessageBytes(imported);
+      if (newestFirst.length + 1 > MAX_IMPORTED_MESSAGES || bytes + size > MAX_IMPORTED_BYTES) {
+        omittedEarlier = true;
+        break;
+      }
+      newestFirst.push(imported);
+      bytes += size;
+    }
+    const messages = newestFirst.toReversed();
+    if (!omittedEarlier || messages.length === 0) return messages;
+    const withPrefix = (
+      message: OrchestratorMcpImportedMessage,
+    ): OrchestratorMcpImportedMessage => ({
+      ...message,
+      text: truncateMessageText(`${OMITTED_HISTORY_PREFIX}${message.text}`),
+    });
+    messages[0] = withPrefix(messages[0]!);
+    while (totalMessageBytes(messages) > MAX_IMPORTED_BYTES && messages.length > 1) {
+      messages.shift();
+      messages[0] = withPrefix(messages[0]!);
+    }
+    return messages;
+  });
+
+  /** Each unconfirmed import, so a restart or a later settle can retry it a bounded number of times. */
+  const recovering = new Map<ThreadId, { readonly handoffId: string; readonly attempts: number }>();
   const departOnce = Effect.fn("ThreadHandoff.depart")(function* (
     thread: OrchestrationV2AppThread,
     handoff: Extract<OrchestrationV2ThreadHandoff, { state: "departing" }>,
   ) {
     const threadId = thread.id;
     const stopRecovering = () => {
-      if (recovering.get(threadId) === handoff.handoffId) recovering.delete(threadId);
+      if (recovering.get(threadId)?.handoffId === handoff.handoffId) recovering.delete(threadId);
     };
     let uncertain = handoff.confirmingImport === true;
-    if (uncertain) recovering.set(threadId, handoff.handoffId);
+    if (uncertain) {
+      const attempts = (recovering.get(threadId)?.attempts ?? 0) + 1;
+      if (attempts > MAX_CONFIRM_IMPORT_ATTEMPTS) {
+        const message =
+          "The move could not be confirmed after several tries. Check whether this thread arrived on the other machine before moving it again.";
+        yield* setHandoff(
+          threadId,
+          "departing",
+          {
+            state: "failed",
+            handoffId: handoff.handoffId,
+            environmentId: handoff.environmentId,
+            label: handoff.label,
+            lastError: message,
+          },
+          "failed",
+        );
+        stopRecovering();
+        return yield* new ThreadHandoffError({ reason: "failed", message });
+      }
+      recovering.set(threadId, { handoffId: handoff.handoffId, attempts });
+    }
     const scope = scopeFor(thread);
     const result = yield* Effect.gen(function* () {
       const project = yield* requireSingleWorkspace(thread);
@@ -497,7 +737,14 @@ const make = Effect.gen(function* () {
         )?.executionPath ??
         thread.worktreePath ??
         project.workspaceRoot;
-      const messages = yield* conversation(threadId);
+      const resolved = yield* links
+        .resolve(handoff.environmentId)
+        .pipe(
+          Effect.mapError(
+            (error) => new ThreadHandoffError({ reason: "failed", message: error.message }),
+          ),
+        );
+      const messages = yield* conversation({ threadId, scope, resolved });
       const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-handoff-" }).pipe(
         Effect.mapError(
           () =>
@@ -519,18 +766,33 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-      if (packed.projectSubpath !== "") {
-        const destination = yield* links
-          .resolve(handoff.environmentId)
-          .pipe(Effect.orElseSucceed(() => undefined));
-        if (destination?.capabilities.threadImportProjectSubpath !== true) {
-          return yield* new ThreadHandoffError({
-            reason: "refused",
-            message: "Update the destination to move a project in a repository subdirectory.",
-          });
-        }
+      if (
+        packed.projectSubpath !== "" &&
+        resolved.capabilities.threadImportProjectSubpath !== true
+      ) {
+        return yield* new ThreadHandoffError({
+          reason: "refused",
+          message: "Update the destination to move a project in a repository subdirectory.",
+        });
       }
-      const attachmentId = yield* upload(scope, handoff.environmentId, packed);
+      const uploadedBundle = yield* uploadFile({
+        scope,
+        environmentId: handoff.environmentId,
+        resolved,
+        filePath: packed.bundlePath,
+        type: "file",
+        name: `${packed.snapshot.slice(0, 12)}.bundle`,
+        mimeType: "application/x-git-bundle",
+        sizeBytes: packed.bundleBytes,
+        noiseLimit: "error",
+      });
+      if (uploadedBundle === null) {
+        return yield* new ThreadHandoffError({
+          reason: "failed",
+          message: NOISE_UPLOAD_LIMIT_MESSAGE,
+        });
+      }
+      const attachmentId = uploadedBundle.attachmentId;
       const importThere = forwarding.call(
         scope,
         ProjectToolkit.tools.t3_thread_import,
@@ -565,15 +827,30 @@ const make = Effect.gen(function* () {
           { ...handoff, confirmingImport: true },
           "confirming-import",
         ).pipe(
-          Effect.tap(() => Effect.sync(() => recovering.set(threadId, handoff.handoffId))),
+          Effect.tap(() =>
+            Effect.sync(() =>
+              recovering.set(threadId, { handoffId: handoff.handoffId, attempts: 1 }),
+            ),
+          ),
           Effect.uninterruptible,
         );
       }
       const reply = yield* Effect.result(importThere);
       if (reply._tag === "Success") return reply.success;
-      if (reply.failure.code !== "orchestration_error") return yield* fromRemote(reply.failure);
+      if (reply.failure.code !== "orchestration_error") {
+        // Finding no thread to continue is proof the import never landed.
+        if (reply.failure.code === "invalid_request") uncertain = false;
+        return yield* fromRemote(reply.failure);
+      }
+      // The reply may have been lost after the import landed. Ask again; an `invalid_request`
+      // proves the thread was never created there, so the move is definitely failed.
+      const retry = yield* Effect.result(importThere);
+      if (retry._tag === "Success") return retry.success;
+      if (retry.failure.code === "invalid_request") {
+        return yield* fromRemote(retry.failure);
+      }
       uncertain = true;
-      return yield* importThere.pipe(Effect.mapError(() => fromRemote(reply.failure)));
+      return yield* fromRemote(retry.failure);
     }).pipe(Effect.scoped, Effect.result);
     if (result._tag === "Failure") {
       if (uncertain) return yield* result.failure;
@@ -609,6 +886,10 @@ const make = Effect.gen(function* () {
 
   // A turn ending mid-move, or the startup sweep, would otherwise pack and send a second time.
   const departing = new Set<string>();
+  const departureFibers = new Map<
+    ThreadId,
+    Fiber.Fiber<OrchestrationV2ThreadHandoff | undefined, ThreadHandoffError>
+  >();
   const depart = Effect.fn("ThreadHandoff.departCurrent")(function* (threadId: ThreadId) {
     const { thread } = yield* threads
       .getThreadRecords(threadId, [])
@@ -626,9 +907,23 @@ const make = Effect.gen(function* () {
     const { handoffId } = handoff;
     if (departing.has(handoffId)) return undefined;
     departing.add(handoffId);
+    // Registered here, so a cancel still reaches the move if its caller went away mid-move.
+    const fiber = Fiber.getCurrent();
+    if (fiber !== undefined) departureFibers.set(threadId, fiber);
     return yield* departOnce(thread, handoff).pipe(
-      Effect.ensuring(Effect.sync(() => departing.delete(handoffId))),
+      Effect.ensuring(
+        Effect.sync(() => {
+          departing.delete(handoffId);
+          if (fiber !== undefined && departureFibers.get(threadId) === fiber)
+            departureFibers.delete(threadId);
+        }),
+      ),
     );
+  });
+
+  /** Runs a move in its own fiber, so a cancel can stop it while the caller still waits. */
+  const departTracked = Effect.fn("ThreadHandoff.departTracked")(function* (threadId: ThreadId) {
+    return yield* depart(threadId).pipe(Effect.forkIn(handoffs), Effect.flatMap(Fiber.join));
   });
 
   /** Background subagents outlive their turn and still change the checkout a move would pack. */
@@ -861,8 +1156,9 @@ const make = Effect.gen(function* () {
           message: "This request to move the thread was already answered.",
         });
       }
-      const link = (yield* links.list.pipe(Effect.orElseSucceed(() => []))).find(
-        (candidate) => candidate.environmentId === input.environmentId,
+      // The stored link, without probing every other machine just to find its label.
+      const link = Option.getOrUndefined(
+        yield* links.get(input.environmentId).pipe(Effect.orElseSucceed(() => Option.none())),
       );
       if (link === undefined) {
         return yield* new ThreadHandoffError({
@@ -939,7 +1235,7 @@ const make = Effect.gen(function* () {
         if (request === undefined) {
           yield* closeOpenRequests(input.threadId).pipe(Effect.ignoreCause({ log: true }));
         }
-        return (yield* depart(input.threadId)) ?? moving;
+        return (yield* departTracked(input.threadId)) ?? moving;
       }).pipe(Effect.forkIn(handoffs), Effect.flatMap(Fiber.join));
     },
   );
@@ -962,11 +1258,20 @@ const make = Effect.gen(function* () {
         .getThreadRecords(input.threadId, [])
         .pipe(Effect.mapError(notFound));
       const handoff = thread.handoff;
-      if (handoff?.state !== "pending") {
+      if (handoff?.state !== "pending" && handoff?.state !== "departing") {
         return yield* new ThreadHandoffError({
           reason: "refused",
           message: "This thread has no move to cancel.",
         });
+      }
+      if (handoff.state === "departing") {
+        // Stop the move already under way; whatever it packed or sent is spent or disposable.
+        const fiber = departureFibers.get(input.threadId);
+        if (fiber !== undefined) {
+          yield* Fiber.interrupt(fiber).pipe(Effect.ignore);
+          departureFibers.delete(input.threadId);
+        }
+        recovering.delete(input.threadId);
       }
       yield* setHandoff(input.threadId, handoff.state, null, "cancel", handoff.handoffId);
     },
@@ -1048,7 +1353,7 @@ const make = Effect.gen(function* () {
       }
       const now = yield* threads.getThreadRecords(threadId, []);
       if (now.thread.handoff?.state === "departing") {
-        yield* depart(threadId).pipe(Effect.ignoreCause({ log: true }));
+        yield* departTracked(threadId).pipe(Effect.ignoreCause({ log: true }));
       }
     },
     Effect.ignoreCause({ log: true }),

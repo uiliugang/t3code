@@ -17,6 +17,10 @@ import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import {
+  PENDING_ATTACHMENT_THREAD_SEGMENT,
+  parseThreadSegmentFromAttachmentId,
+} from "../../../attachmentStore.ts";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
@@ -586,6 +590,22 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "invalid_request",
             message: "Every message needs a createdAt that is a date.",
           });
+        // An imported attachment must be a pending upload of this move; claiming anything else
+        // would let a linked environment reference another thread's files.
+        if (
+          input.messages.some((message) =>
+            (message.attachments ?? []).some(
+              (attachment) =>
+                parseThreadSegmentFromAttachmentId(attachment.attachmentId) !==
+                PENDING_ATTACHMENT_THREAD_SEGMENT,
+            ),
+          )
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "Imported attachments must be pending uploads from t3_attachment_prepare_upload.",
+          });
         const projects = yield* access;
         const project = yield* projects
           .getById(input.projectId)
@@ -656,7 +676,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 : new OrchestratorMcpFailure({
                     code:
                       error._tag === "ThreadImportProjectMismatchError" ||
-                      error._tag === "ThreadImportOtherLinkError"
+                      error._tag === "ThreadImportOtherLinkError" ||
+                      error._tag === "ThreadImportAttachmentError"
                         ? "invalid_request"
                         : "orchestration_error",
                     message: error.message,

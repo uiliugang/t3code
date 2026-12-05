@@ -336,6 +336,7 @@ export const make = Effect.gen(function* () {
       noisePeerLink: true,
       threadImport: true,
       threadImportProjectSubpath: true,
+      threadImportAttachments: true,
       mcpApprovalCodes: true,
       peerLinkPairingCodes: true,
       mcpHostedApproval: true,

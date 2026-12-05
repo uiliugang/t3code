@@ -1,4 +1,6 @@
 import {
+  type ChatAttachment,
+  ChatAttachmentId,
   CommandId,
   EventId,
   threadMoveMessageId,
@@ -19,10 +21,15 @@ import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { deletePendingAttachment } from "../assets/AttachmentUpload.ts";
+import * as ServerConfig from "../config.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
+import * as AttachmentClaims from "./AttachmentClaims.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ImportedHistory from "./importedHistory.ts";
@@ -60,10 +67,21 @@ export class ThreadImportOtherLinkError extends Schema.TaggedError<ThreadImportO
   }
 }
 
+/** An imported attachment could not be claimed for the new thread. */
+export class ThreadImportAttachmentError extends Schema.TaggedError<ThreadImportAttachmentError>()(
+  "ThreadImportAttachmentError",
+  { threadId: ThreadId, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "The thread's attachments could not be imported.";
+  }
+}
+
 export type ThreadImportError =
   | ThreadImportWriteError
   | ThreadImportOtherLinkError
-  | ThreadImportProjectMismatchError;
+  | ThreadImportProjectMismatchError
+  | ThreadImportAttachmentError;
 
 /** A checkout an import prepared for its thread. */
 export interface ImportedWorkspace {
@@ -97,6 +115,9 @@ const make = Effect.gen(function* () {
   const sink = yield* EventSink.EventSinkV2;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const crypto = yield* Digest.Digest;
+  const config = yield* ServerConfig.ServerConfig;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const documents = yield* DocumentText.DocumentText;
   const imports = yield* KeyedLock.make<ThreadId>();
 
   /** The thread an import of `source` creates here, the same on every retry. */
@@ -113,9 +134,71 @@ const make = Effect.gen(function* () {
         Effect.orDie,
       );
 
+  const asChatAttachment = (
+    attachment: NonNullable<
+      OrchestratorMcpThreadImportInput["messages"][number]["attachments"]
+    >[number],
+  ): ChatAttachment => ({
+    type: attachment.type,
+    id: ChatAttachmentId.make(attachment.attachmentId),
+    name: attachment.name,
+    mimeType: attachment.mimeType,
+    sizeBytes: attachment.sizeBytes,
+  });
+
+  /**
+   * Copies the move's pending uploads into the imported thread. A retry sees the thread already
+   * created and skips this; failed writes release the copies so the source can send them again.
+   */
+  const claimImportedAttachments = Effect.fn("ThreadImportService.claimImportedAttachments")(
+    function* (threadId: ThreadId, messages: OrchestratorMcpThreadImportInput["messages"]) {
+      const requested = messages.flatMap((message) => message.attachments ?? []);
+      const claimed =
+        requested.length === 0
+          ? { attachments: [] as ReadonlyArray<ChatAttachment>, claimedPaths: [] as string[] }
+          : yield* AttachmentClaims.claimPendingAttachments({
+              threadId,
+              attachments: requested.map(asChatAttachment),
+            }).pipe(
+              Effect.provideService(ServerConfig.ServerConfig, config),
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(DocumentText.DocumentText, documents),
+              Effect.mapError((cause) => new ThreadImportAttachmentError({ threadId, cause })),
+            );
+      let cursor = 0;
+      const history: ReadonlyArray<ImportedHistory.ImportedHistoryMessage> = messages.map(
+        (message) => {
+          const count = message.attachments?.length ?? 0;
+          const attachments = claimed.attachments.slice(cursor, cursor + count);
+          cursor += count;
+          return {
+            role: message.role,
+            text: message.text,
+            createdAt: message.createdAt,
+            ...(count === 0 ? {} : { attachments }),
+          };
+        },
+      );
+      return { history, claimedPaths: claimed.claimedPaths, requested };
+    },
+  );
+
+  /** The move's pending uploads are spent once the thread owns its copies. */
+  const spendPendingUploads = (attachments: ReadonlyArray<{ readonly attachmentId: string }>) =>
+    Effect.forEach(
+      [...new Set(attachments.map((attachment) => attachment.attachmentId))],
+      (attachmentId) =>
+        deletePendingAttachment(attachmentId).pipe(
+          Effect.provideService(ServerConfig.ServerConfig, config),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.ignore,
+        ),
+      { discard: true },
+    );
+
   const historyEvents = (
     threadId: ThreadId,
-    messages: OrchestratorMcpThreadImportInput["messages"],
+    messages: ReadonlyArray<ImportedHistory.ImportedHistoryMessage>,
   ): ReadonlyArray<OrchestrationV2DomainEvent> =>
     messages.flatMap((message, index) =>
       ImportedHistory.importedMessageEvents({
@@ -175,46 +258,62 @@ const make = Effect.gen(function* () {
             lastVisitedAt: null,
             deletedAt: null,
           };
-          landed = yield* sink
-            .write({
-              events: [
-                {
-                  id: EventId.make(`${IMPORT_EVENT_PREFIX}:thread:${threadId}:created`),
-                  type: "thread.created",
-                  threadId,
-                  providerInstanceId: input.modelSelection.instanceId,
-                  occurredAt: now,
-                  payload: thread,
-                },
-                ...historyEvents(threadId, input.messages),
-              ],
-            })
-            .pipe(
-              Effect.as(null),
-              // A concurrent retry may have written the same events first.
-              Effect.catchCause((cause) =>
-                threads.getThreadShell(threadId).pipe(
-                  Effect.orElseSucceed(() => null),
-                  Effect.filterOrElse(
-                    (raced): raced is NonNullable<typeof raced> => raced !== null,
-                    () => Effect.failCause(cause),
+          const create = Effect.gen(function* () {
+            const prepared = yield* claimImportedAttachments(threadId, input.messages);
+            yield* sink
+              .write({
+                events: [
+                  {
+                    id: EventId.make(`${IMPORT_EVENT_PREFIX}:thread:${threadId}:created`),
+                    type: "thread.created",
+                    threadId,
+                    providerInstanceId: input.modelSelection.instanceId,
+                    occurredAt: now,
+                    payload: thread,
+                  },
+                  ...historyEvents(threadId, prepared.history),
+                ],
+              })
+              .pipe(
+                Effect.as(null),
+                // A concurrent retry may have written the same events first.
+                Effect.catchCause((cause) =>
+                  threads.getThreadShell(threadId).pipe(
+                    Effect.orElseSucceed(() => null),
+                    Effect.filterOrElse(
+                      (raced): raced is NonNullable<typeof raced> => raced !== null,
+                      () => Effect.failCause(cause),
+                    ),
                   ),
                 ),
-              ),
-              // The checkout was made for a thread that now does not exist.
-              Effect.tapError(() => workspace?.undo ?? Effect.void),
-              // An interrupt can land after the write committed; the thread then owns the checkout.
-              Effect.onInterrupt(() =>
-                threads.getThreadShell(threadId).pipe(
-                  Effect.flatMap((written) =>
-                    written === null ? (workspace?.undo ?? Effect.void) : Effect.void,
-                  ),
-                  // A lookup that fails says nothing about the write: keep the checkout.
-                  Effect.ignore,
+                // Copies made for a thread that now does not exist; the source may send them again.
+                Effect.tapError(() =>
+                  prepared.claimedPaths.length === 0
+                    ? Effect.void
+                    : AttachmentClaims.releaseClaimedAttachments(prepared.claimedPaths).pipe(
+                        Effect.provideService(FileSystem.FileSystem, fileSystem),
+                      ),
                 ),
+                // The uploads are spent once the thread owns its copies.
+                Effect.tap(() => spendPendingUploads(prepared.requested)),
+                Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })),
+              );
+            return null;
+          });
+          landed = yield* create.pipe(
+            // The checkout was made for a thread that now does not exist.
+            Effect.tapError(() => workspace?.undo ?? Effect.void),
+            // An interrupt can land after the write committed; the thread then owns the checkout.
+            Effect.onInterrupt(() =>
+              threads.getThreadShell(threadId).pipe(
+                Effect.flatMap((written) =>
+                  written === null ? (workspace?.undo ?? Effect.void) : Effect.void,
+                ),
+                // A lookup that fails says nothing about the write: keep the checkout.
+                Effect.ignore,
               ),
-              Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })),
-            );
+            ),
+          );
         }
         // A retry, or the loser of a race, continues the thread only as the import that made it.
         if (landed !== null) {
