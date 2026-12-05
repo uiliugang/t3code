@@ -9,13 +9,15 @@ import {
 import * as Haptics from "expo-haptics";
 import { useGT, useMessages } from "gt-react-native";
 import { useEffectEvent, useRef, useState, type ComponentRef, type ReactNode } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Reanimated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { cn } from "../../lib/cn";
+import { ANDROID_SIZE } from "../../lib/designTokens";
 import { threadRowItemNode, type ThreadRowItemContent } from "../threads/thread-list-v2-items";
 
 const LINES = ["top", "middle", "bottom", "hidden"] as const;
@@ -411,13 +413,24 @@ function LayoutChip(props: {
   readonly content: ThreadRowItemContent;
 }) {
   const gt = useGT();
+  const { smallIconSize } = useAndroidControlSizing();
   const { token, content } = props;
+  const androidChipStyle =
+    Platform.OS === "android"
+      ? { minHeight: ANDROID_SIZE.chip, paddingHorizontal: 12, paddingVertical: 4 }
+      : undefined;
   if (token.id === "spacer") {
     return (
-      <View className="h-[30px] flex-row items-center gap-1 rounded-full border border-dashed border-border px-3">
+      <View
+        className={cn(
+          "flex-row items-center gap-1 rounded-full border border-dashed border-border",
+          Platform.OS !== "android" && "h-[30px] px-3",
+        )}
+        style={androidChipStyle}
+      >
         <SymbolView
           name="arrow.left.arrow.right"
-          size={14}
+          size={Platform.OS === "android" ? smallIconSize : 14}
           tintColorClassName="accent-foreground-tertiary"
         />
         <Text className="text-sm text-foreground-muted">
@@ -427,7 +440,13 @@ function LayoutChip(props: {
     );
   }
   return (
-    <View className="h-[30px] min-w-10 items-center justify-center rounded-full bg-subtle px-3">
+    <View
+      className={cn(
+        "min-w-10 items-center justify-center rounded-full bg-subtle",
+        Platform.OS !== "android" && "h-[30px] px-3",
+      )}
+      style={androidChipStyle}
+    >
       <View
         className="flex-row items-center gap-1.5"
         style={{ maxWidth: token.id === "title" ? 170 : 150 }}
@@ -440,7 +459,11 @@ function LayoutChip(props: {
           threadRowItemNode(token, content)
         )}
         {token.form ? (
-          <SymbolView name="chevron.down" size={10} tintColorClassName="accent-foreground-muted" />
+          <SymbolView
+            name="chevron.down"
+            size={Platform.OS === "android" ? smallIconSize : 10}
+            tintColorClassName="accent-foreground-muted"
+          />
         ) : null}
       </View>
     </View>

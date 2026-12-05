@@ -3,12 +3,18 @@ import * as Dialog from "../../components/ui/Dialog";
 import type { ThreadRowProviderInstance } from "./thread-provider-instance";
 import {
   THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
+  THREAD_LIST_V2_ROW_CONTENT_STYLE,
   THREAD_LIST_V2_ROW_DIVIDER_CLASS_NAME,
+  THREAD_LIST_V2_ROW_DURATION_FONT_WEIGHT,
+  THREAD_LIST_V2_ROW_STATUS_FONT_CLASS_NAME,
+  THREAD_LIST_V2_SLIM_ROW_CONTENT_STYLE,
   selectedThreadRowColors,
   getThreadListV2NewBranchMenuTitle,
   getThreadListV2RowAppearance,
+  getThreadListV2RowIconSizing,
 } from "./thread-list-v2-row-appearance";
 import { RowPressable } from "../../components/ui/RowPressable";
+import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
@@ -196,7 +202,7 @@ const DONE_STATUS_LABEL: StatusLabel = {
 // DM Sans has no tabular figures, so a ticking timer in it reflows the row every second.
 const TABULAR_DURATION_STYLE = {
   fontFamily: Platform.OS === "ios" ? "System" : "sans-serif",
-  fontWeight: "700",
+  fontWeight: THREAD_LIST_V2_ROW_DURATION_FONT_WEIGHT,
   fontVariant: ["tabular-nums"],
 } as const;
 
@@ -256,10 +262,12 @@ export function ThreadRowStatus(props: {
   readonly environmentId: EnvironmentId;
   readonly selected: boolean;
   readonly value: ThreadRowStatusValue;
+  readonly iconSize?: number;
 }) {
   const gt = useGT();
   const m = useMessages();
   const { selected, value } = props;
+  const iconSize = props.iconSize ?? (Platform.OS === "android" ? 16 : 13);
   if (value.kind === "woke") {
     return (
       <Pressable
@@ -272,7 +280,7 @@ export function ThreadRowStatus(props: {
       >
         <SymbolView
           name="bell.badge"
-          size={13}
+          size={iconSize}
           tintColorClassName={
             selected ? selectedThreadRowColors.iconTintClassName : "accent-warning-foreground"
           }
@@ -281,7 +289,8 @@ export function ThreadRowStatus(props: {
         />
         <Text
           className={cn(
-            "text-xs font-t3-bold",
+            "text-xs",
+            THREAD_LIST_V2_ROW_STATUS_FONT_CLASS_NAME,
             selected ? selectedThreadRowColors.foregroundClassName : "text-warning-foreground",
           )}
         >
@@ -295,7 +304,7 @@ export function ThreadRowStatus(props: {
     <View className="flex-row items-center gap-1">
       <SymbolView
         name={label.icon}
-        size={13}
+        size={iconSize}
         tintColorClassName={
           selected ? selectedThreadRowColors.iconTintClassName : label.iconTintClassName
         }
@@ -304,7 +313,8 @@ export function ThreadRowStatus(props: {
       />
       <Text
         className={cn(
-          "text-xs font-t3-bold",
+          "text-xs",
+          THREAD_LIST_V2_ROW_STATUS_FONT_CLASS_NAME,
           selected ? selectedThreadRowColors.foregroundClassName : label.className,
         )}
       >
@@ -386,10 +396,19 @@ function ThreadListV2Section(props: {
 }) {
   const snoozed = props.tone === "snoozed";
   const sidebarPane = props.pane === "sidebar";
+  const { fontScale } = useWindowDimensions();
+  const { scale: controlScale } = useAndroidControlSizing();
+  const { sectionChevronSize } = getThreadListV2RowIconSizing({
+    titleFontSize: 0,
+    metadataFontSize: 0,
+    fontScale,
+    controlScale,
+  });
   const className = cn(
     "mb-1.5 mt-4 flex-row items-center gap-2.5",
-    props.pane === "sidebar" ? "px-3" : "px-5",
+    Platform.OS !== "android" && (props.pane === "sidebar" ? "px-3" : "px-5"),
   );
+  const sectionStyle = Platform.OS === "android" ? { paddingHorizontal: 16 } : undefined;
   const content = (
     <>
       <Text
@@ -413,7 +432,7 @@ function ThreadListV2Section(props: {
       {props.disclosure ? (
         <SymbolView
           name="chevron.down"
-          size={10}
+          size={sectionChevronSize}
           tintColorClassName={
             sidebarPane
               ? "accent-drawer-foreground-muted"
@@ -440,12 +459,14 @@ function ThreadListV2Section(props: {
       className={className}
       disabled={props.disclosure.disabled}
       onPress={props.disclosure.onToggle}
-      style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+      style={({ pressed }) => [sectionStyle, { opacity: pressed ? 0.6 : 1 }]}
     >
       {content}
     </Pressable>
   ) : (
-    <View className={className}>{content}</View>
+    <View className={className} style={sectionStyle}>
+      {content}
+    </View>
   );
 }
 
@@ -636,17 +657,8 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
 
   const { pendingTask, onSelectPendingTask, onDeletePendingTask } = props;
   const projectTitle = props.projectTitle ?? props.project?.title ?? "";
-  const { width: windowWidth, fontScale } = useWindowDimensions();
-  const titleTypography = useScaledTextRole("body");
-  const metadataTypography = useScaledTextRole("label");
-  const projectIconSize = titleTypography.fontSize * 1.25 * fontScale;
-  const machineIconSize = metadataTypography.fontSize * fontScale;
-  // Android's nonlinear system text scaling can differ from the fontScale estimate.
-  const [androidTitleLineHeight, setTitleLineHeight] = useState(
-    titleTypography.lineHeight * fontScale,
-  );
-  const titleLineHeight =
-    Platform.OS === "android" ? androidTitleLineHeight : titleTypography.lineHeight * fontScale;
+  const { width: windowWidth } = useWindowDimensions();
+  const metrics = useThreadRowMetrics();
   const dormant = useSwipeRowDormant(props.activationKey);
   const theme = useUniwindTheme();
   const sidebarPane = props.pane === "sidebar";
@@ -710,18 +722,21 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
     (projectDisplayKind(props.project) === "group"
       ? projectPresentation.showGroupIcons
       : projectPresentation.showRepositoryIcons);
-  const titleTextInset = showProjectIcon ? projectIconSize + 8 : 0;
+  const titleTextInset = showProjectIcon ? metrics.projectIconSize + metrics.leadingGap : 0;
   const rowContent = (
     <>
-      <View className="flex-row items-start gap-2">
+      <View
+        className={cn("flex-row items-start", !metrics.titleLineStyle && "gap-2")}
+        style={metrics.titleLineStyle}
+      >
         {props.project && showProjectIcon ? (
-          <View className="justify-center" style={{ height: titleLineHeight }}>
+          <View className="justify-center" style={{ height: metrics.titleLineHeight }}>
             <ProjectFavicon
               environmentId={pendingTask.environmentId}
               projectId={props.project.id}
               faviconPath={props.project.faviconPath}
               projectIcon={props.project.projectIcon}
-              size={projectIconSize}
+              size={metrics.projectIconSize}
               projectTitle={projectTitle}
               workspaceConfig={props.project.workspaceConfig}
               workspaceRoot={props.project.workspaceRoot}
@@ -736,24 +751,18 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
               : rowAppearance.foregroundClassName,
           )}
           numberOfLines={2}
-          onTextLayout={
-            Platform.OS === "android"
-              ? ({ nativeEvent }) => {
-                  const firstLine = nativeEvent.lines[0];
-                  if (firstLine && Math.abs(firstLine.height - titleLineHeight) > 0.5) {
-                    setTitleLineHeight(firstLine.height);
-                  }
-                }
-              : undefined
-          }
+          onTextLayout={metrics.onTitleTextLayout}
         >
           {pendingTask.title}
         </Text>
         {isDraft ? (
-          <View className="flex-row items-center gap-1" style={{ minHeight: titleLineHeight }}>
+          <View
+            className="flex-row items-center gap-1"
+            style={{ minHeight: metrics.titleLineHeight }}
+          >
             <SymbolView
               name="square.and.pencil"
-              size={13}
+              size={metrics.statusIconSize}
               tintColorClassName={
                 selected
                   ? selectedThreadRowColors.iconTintClassName
@@ -764,7 +773,8 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
             />
             <Text
               className={cn(
-                "text-xs font-t3-bold",
+                "text-xs",
+                THREAD_LIST_V2_ROW_STATUS_FONT_CLASS_NAME,
                 selected
                   ? selectedThreadRowColors.foregroundClassName
                   : "text-adaptive-amber-700-300",
@@ -776,7 +786,10 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
         ) : null}
       </View>
       {!isDraft ? (
-        <View className="mt-1" style={{ paddingLeft: titleTextInset }}>
+        <View
+          className={metrics.belowTitleStyle ? undefined : "mt-1"}
+          style={[{ paddingLeft: titleTextInset }, metrics.belowTitleStyle]}
+        >
           <Text
             className={cn(
               "text-xs",
@@ -790,11 +803,14 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
         </View>
       ) : null}
       {branch || props.environmentLabel ? (
-        <View className="mt-1 flex-row items-center gap-1" style={{ paddingLeft: titleTextInset }}>
+        <View
+          className={cn("flex-row items-center gap-1", !metrics.belowTitleStyle && "mt-1")}
+          style={[{ paddingLeft: titleTextInset }, metrics.belowTitleStyle]}
+        >
           {props.environmentLabel && props.environmentMachine ? (
             <EnvironmentMachineSymbol
               kind={props.environmentMachine}
-              size={machineIconSize}
+              size={metrics.machineIconSize}
               tintColorClassName={
                 selected
                   ? selectedThreadRowColors.mutedIconTintClassName
@@ -899,8 +915,14 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
                 rowContent
               ) : (
                 <View>
-                  <View className={THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME}>{rowContent}</View>
-                  {props.showTrailingDivider !== false ? (
+                  <View
+                    className={THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME}
+                    style={THREAD_LIST_V2_ROW_CONTENT_STYLE}
+                  >
+                    {rowContent}
+                  </View>
+                  {props.showTrailingDivider !== false &&
+                  THREAD_LIST_V2_ROW_DIVIDER_CLASS_NAME !== null ? (
                     <View className={THREAD_LIST_V2_ROW_DIVIDER_CLASS_NAME} />
                   ) : null}
                 </View>
@@ -1666,11 +1688,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       }
       topTrailing={
         <>
-          {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
+          {props.hasQueuedMessages ? (
+            <QueuedMessageIcon selected={selected} size={metrics.metaIconSize} />
+          ) : null}
           {pinnedRow ? (
             <SymbolView
               name="pin"
-              size={11}
+              size={metrics.trailingBadgeIconSize}
               tintColorClassName={rowAppearance.mutedIconTintClassName}
               type="monochrome"
             />
@@ -1678,6 +1702,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           {hostPressure ? (
             <ThreadHostPressureIcon
               note={hostPressure}
+              size={metrics.trailingBadgeIconSize}
               tintColorClassName={
                 selected ? selectedThreadRowColors.iconTintClassName : "accent-warning-foreground"
               }
@@ -1690,12 +1715,14 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           <ThreadRowStatus
             environmentId={thread.environmentId}
             selected={selected}
+            iconSize={metrics.statusIconSize}
             value={{ kind: "woke", onDismiss: handleAcknowledgeWoke }}
           />
         ) : statusEntry ? (
           <ThreadRowStatus
             environmentId={thread.environmentId}
             selected={selected}
+            iconSize={metrics.statusIconSize}
             value={{
               kind: "run",
               label: statusEntry,
@@ -1757,8 +1784,14 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           fadedCardContent
         ) : (
           <View>
-            <View className={THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME}>{fadedCardContent}</View>
-            {props.showTrailingDivider !== false ? (
+            <View
+              className={THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME}
+              style={THREAD_LIST_V2_ROW_CONTENT_STYLE}
+            >
+              {fadedCardContent}
+            </View>
+            {props.showTrailingDivider !== false &&
+            THREAD_LIST_V2_ROW_DIVIDER_CLASS_NAME !== null ? (
               <View className={THREAD_LIST_V2_ROW_DIVIDER_CLASS_NAME} />
             ) : null}
           </View>
@@ -1783,9 +1816,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         <View
           className={cn(
             THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
-            "min-h-[44px] flex-row items-center gap-2 py-2",
-            sidebarPane && "px-3",
+            "flex-row items-center",
+            !THREAD_LIST_V2_SLIM_ROW_CONTENT_STYLE && "min-h-[44px] gap-2 py-2",
+            !THREAD_LIST_V2_SLIM_ROW_CONTENT_STYLE && sidebarPane && "px-3",
           )}
+          style={THREAD_LIST_V2_SLIM_ROW_CONTENT_STYLE}
         >
           {props.project ? (
             <View className="opacity-40">
@@ -1837,7 +1872,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               />
             ) : null}
           </View>
-          {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
+          {props.hasQueuedMessages ? (
+            <QueuedMessageIcon selected={selected} size={metrics.metaIconSize} />
+          ) : null}
           <Text
             className={cn(
               "font-mono text-sm tabular-nums",
@@ -1909,6 +1946,13 @@ export function useThreadRowMetrics() {
   const { fontScale } = useWindowDimensions();
   const titleTypography = useScaledTextRole("body");
   const metadataTypography = useScaledTextRole("label");
+  const { scale: controlScale } = useAndroidControlSizing();
+  const iconSizing = getThreadListV2RowIconSizing({
+    titleFontSize: titleTypography.fontSize,
+    metadataFontSize: metadataTypography.fontSize,
+    fontScale,
+    controlScale,
+  });
   // Android's nonlinear system text scaling can differ from the fontScale estimate.
   const [androidTitleLineHeight, setTitleLineHeight] = useState(
     titleTypography.lineHeight * fontScale,
@@ -1916,10 +1960,9 @@ export function useThreadRowMetrics() {
   const titleLineHeight =
     Platform.OS === "android" ? androidTitleLineHeight : titleTypography.lineHeight * fontScale;
   return {
+    ...iconSizing,
     titleLineHeight,
     metadataLineHeight: metadataTypography.lineHeight * fontScale,
-    projectIconSize: titleTypography.fontSize * 1.25 * fontScale,
-    machineIconSize: metadataTypography.fontSize * fontScale,
     onTitleTextLayout:
       Platform.OS === "android"
         ? ({ nativeEvent }: TextLayoutEvent) => {
@@ -2052,7 +2095,7 @@ export function threadRowItemNode(
     case "issues":
       return content.issues?.[0] ? (
         <View className="flex-row items-center gap-1">
-          <SymbolView name="git.issue" size={12} tintColorClassName={tone.icon} />
+          <SymbolView name="git.issue" size={metrics.metaIconSize} tintColorClassName={tone.icon} />
           <Text className={cn("font-mono text-xs", tone.text)}>
             {content.issues.length === 1
               ? content.issues[0].displayKey.replace(/^#/, "")
@@ -2072,7 +2115,7 @@ export function threadRowItemNode(
                   ? PullRequestGlyph.pullRequest
                   : pullRequestStatus({ state: pr.state, isDraft: pr.isDraft }).icon
             }
-            size={12}
+            size={metrics.metaIconSize}
             tintColorClassName={
               pr.state === null || pr.isDraft
                 ? tone.mutedIcon
@@ -2114,13 +2157,17 @@ export function threadRowItemNode(
             // Clipped, not covered: the next logo starts 6px in, and a clip holds on any row
             // background, including the hover one.
             <View key={provider.instanceId} className="mr-px w-[5px] overflow-hidden opacity-30">
-              <ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={12} />
+              <ProviderIcon
+                provider={provider.driver}
+                iconUrl={provider.iconUrl}
+                size={metrics.earlierProviderIconSize}
+              />
             </View>
           ))}
           <ProviderInstanceIcon
             iconUrl={agents.iconUrl}
             provider={agents.instance.driverKind}
-            size={14}
+            size={metrics.providerIconSize}
             displayName={agents.instance.displayName}
             accentColor={agents.instance.accentColor}
             showBadge={agents.instance.showBadge}
@@ -2141,7 +2188,7 @@ export function threadRowItemNode(
     case "subagents":
       return content.subagents > 0 ? (
         <View className="flex-row items-center gap-1">
-          <SymbolView name="person.2" size={12} tintColorClassName={tone.icon} />
+          <SymbolView name="person.2" size={metrics.metaIconSize} tintColorClassName={tone.icon} />
           <Text className={cn("font-mono text-xs", tone.text)}>{content.subagents}</Text>
         </View>
       ) : null;
@@ -2218,7 +2265,7 @@ export function ThreadRowLines(props: {
     .some(
       (token) => token.id === "projectIcon" && content.project && content.showProjectIcon !== false,
     )
-    ? metrics.projectIconSize + 8
+    ? metrics.projectIconSize + metrics.leadingGap
     : 0;
   const renderItems = (tokens: ReadonlyArray<SidebarRowToken>) =>
     tokens.map((token) => {
@@ -2242,17 +2289,29 @@ export function ThreadRowLines(props: {
         const tokens = lines[line];
         if (tokens === null) return null;
         const isTitleLine = line === titleLine;
+        const lineSpacingStyle = isTitleLine ? metrics.titleLineStyle : metrics.metadataLineStyle;
         const shown =
           line === "top" && slotTime ? tokens.filter((token) => token !== slotTime) : tokens;
         return (
           <View key={line}>
             <View
-              className={cn("flex-row gap-2", isTitleLine ? "items-start" : "mt-1 items-center")}
-              style={{
-                // A kept line holds one line of metadata even when it has nothing to show.
-                minHeight: isTitleLine ? metrics.titleLineHeight : metrics.metadataLineHeight,
-                paddingLeft: isTitleLine ? 0 : titleTextInset,
-              }}
+              className={cn(
+                "flex-row",
+                !lineSpacingStyle && "gap-2",
+                isTitleLine
+                  ? "items-start"
+                  : lineSpacingStyle
+                    ? "items-center"
+                    : "mt-1 items-center",
+              )}
+              style={[
+                {
+                  // A kept line holds one line of metadata even when it has nothing to show.
+                  minHeight: isTitleLine ? metrics.titleLineHeight : metrics.metadataLineHeight,
+                  paddingLeft: isTitleLine ? 0 : titleTextInset,
+                },
+                lineSpacingStyle,
+              ]}
             >
               {line === errorLine && props.error ? (
                 <>
@@ -2268,8 +2327,11 @@ export function ThreadRowLines(props: {
               )}
               {line === "top" ? (
                 <View
-                  className="ml-auto flex-row items-center gap-1.5"
-                  style={{ minHeight: metrics.titleLineHeight }}
+                  className={cn(
+                    "ml-auto flex-row items-center",
+                    !metrics.trailingClusterStyle && "gap-1.5",
+                  )}
+                  style={[{ minHeight: metrics.titleLineHeight }, metrics.trailingClusterStyle]}
                 >
                   {props.topTrailing}
                   {trailing}
@@ -2277,7 +2339,10 @@ export function ThreadRowLines(props: {
               ) : null}
             </View>
             {isTitleLine && props.belowTitle ? (
-              <View className="mt-1" style={{ paddingLeft: titleTextInset }}>
+              <View
+                className={metrics.belowTitleStyle ? undefined : "mt-1"}
+                style={[{ paddingLeft: titleTextInset }, metrics.belowTitleStyle]}
+              >
                 {props.belowTitle}
               </View>
             ) : null}
