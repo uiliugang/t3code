@@ -175,6 +175,19 @@ const LFS_POINTER_PATTERNS = [
 /** A blob longer than this cannot be an LFS pointer, so its content need not be read. */
 const LFS_POINTER_MAX_BYTES = 1024;
 
+/** `git log --raw` over a large change can exceed the process runner's 1 MiB default. */
+const RAW_LOG_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+
+/** Blob ids per `cat-file` call, so each call's output stays well under the default cap. */
+const BLOB_BATCH_SIZE = 500;
+
+const batchesOf = (items: ReadonlyArray<string>): Array<ReadonlyArray<string>> => {
+  const batches: Array<ReadonlyArray<string>> = [];
+  for (let start = 0; start < items.length; start += BLOB_BATCH_SIZE)
+    batches.push(items.slice(start, start + BLOB_BATCH_SIZE));
+  return batches;
+};
+
 const isLfsPointer = (content: string) =>
   LFS_POINTER_PATTERNS.every((pattern) => pattern.test(content));
 
@@ -195,6 +208,7 @@ const make = Effect.gen(function* () {
       readonly allowNonZeroExit?: boolean;
       readonly stdin?: string;
       readonly onStdoutChunk?: (chunk: Uint8Array) => void;
+      readonly maxOutputBytes?: number;
     } = {},
   ) =>
     processes
@@ -207,6 +221,7 @@ const make = Effect.gen(function* () {
         ...(options.env === undefined ? {} : { env: options.env }),
         ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
         ...(options.onStdoutChunk === undefined ? {} : { onStdoutChunk: options.onStdoutChunk }),
+        ...(options.maxOutputBytes === undefined ? {} : { maxOutputBytes: options.maxOutputBytes }),
         ...(options.allowNonZeroExit === undefined
           ? {}
           : { allowNonZeroExit: options.allowNonZeroExit }),
@@ -290,6 +305,7 @@ const make = Effect.gen(function* () {
       cwd,
       ["log", "--format=", "--raw", "--no-renames", "--no-abbrev", "-m", "--root", ...revisions],
       {
+        maxOutputBytes: RAW_LOG_MAX_OUTPUT_BYTES,
         onStdoutChunk: (chunk) => {
           const lines = (partial + Buffer.from(chunk).toString("utf8")).split("\n");
           partial = lines.pop() ?? "";
@@ -306,48 +322,54 @@ const make = Effect.gen(function* () {
     }
     if (blobs.size === 0) return;
 
-    const check = yield* git(cwd, ["cat-file", "--batch-check"], {
-      allowNonZeroExit: true,
-      stdin: `${[...blobs].join("\n")}\n`,
-    });
-    if (check.exitCode !== 0) return yield* lfsCheckFailed();
+    // Batch the reads: a large change can list thousands of blobs, and one
+    // `cat-file` call would outgrow the process runner's default output cap.
     const small: string[] = [];
-    for (const line of check.stdout.split("\n")) {
-      if (line === "") continue;
-      const [sha, type, size] = line.split(" ");
-      if (sha === undefined || type !== "blob" || size === undefined) {
-        return yield* lfsCheckFailed();
+    for (const batch of batchesOf([...blobs])) {
+      const check = yield* git(cwd, ["cat-file", "--batch-check"], {
+        allowNonZeroExit: true,
+        stdin: `${batch.join("\n")}\n`,
+      });
+      if (check.exitCode !== 0) return yield* lfsCheckFailed();
+      for (const line of check.stdout.split("\n")) {
+        if (line === "") continue;
+        const [sha, type, size] = line.split(" ");
+        if (sha === undefined || type !== "blob" || size === undefined) {
+          return yield* lfsCheckFailed();
+        }
+        // Only a small blob can be a pointer; reading anything larger would be waste.
+        if (Number(size) <= LFS_POINTER_MAX_BYTES) small.push(sha);
       }
-      // Only a small blob can be a pointer; reading anything larger would be waste.
-      if (Number(size) <= LFS_POINTER_MAX_BYTES) small.push(sha);
     }
     if (small.length === 0) return;
 
-    const chunks: Array<Buffer> = [];
-    const batch = yield* git(cwd, ["cat-file", "--batch"], {
-      allowNonZeroExit: true,
-      stdin: `${small.join("\n")}\n`,
-      onStdoutChunk: (chunk) => chunks.push(Buffer.from(chunk)),
-    });
-    if (batch.exitCode !== 0) return yield* lfsCheckFailed();
-    const output = Buffer.concat(chunks);
-    let offset = 0;
-    while (offset < output.length) {
-      const headerEnd = output.indexOf(0x0a, offset);
-      if (headerEnd < 0) break;
-      const [sha, type, size] = output.subarray(offset, headerEnd).toString("ascii").split(" ");
-      const length = Number(size);
-      if (sha === undefined || type !== "blob" || !Number.isInteger(length) || length < 0) {
-        return yield* lfsCheckFailed();
+    for (const batch of batchesOf(small)) {
+      const chunks: Array<Buffer> = [];
+      const result = yield* git(cwd, ["cat-file", "--batch"], {
+        allowNonZeroExit: true,
+        stdin: `${batch.join("\n")}\n`,
+        onStdoutChunk: (chunk) => chunks.push(Buffer.from(chunk)),
+      });
+      if (result.exitCode !== 0) return yield* lfsCheckFailed();
+      const output = Buffer.concat(chunks);
+      let offset = 0;
+      while (offset < output.length) {
+        const headerEnd = output.indexOf(0x0a, offset);
+        if (headerEnd < 0) break;
+        const [sha, type, size] = output.subarray(offset, headerEnd).toString("ascii").split(" ");
+        const length = Number(size);
+        if (sha === undefined || type !== "blob" || !Number.isInteger(length) || length < 0) {
+          return yield* lfsCheckFailed();
+        }
+        const start = headerEnd + 1;
+        if (isLfsPointer(output.subarray(start, start + length).toString("utf8"))) {
+          return yield* new HandoffGitStepError({
+            step: "grep",
+            detail: "Thread moves do not support repositories with Git LFS files.",
+          });
+        }
+        offset = start + length + 1;
       }
-      const start = headerEnd + 1;
-      if (isLfsPointer(output.subarray(start, start + length).toString("utf8"))) {
-        return yield* new HandoffGitStepError({
-          step: "grep",
-          detail: "Thread moves do not support repositories with Git LFS files.",
-        });
-      }
-      offset = start + length + 1;
     }
   });
 

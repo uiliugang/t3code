@@ -3,6 +3,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ProviderOptionDescriptor,
   type ServerProvider,
   type ServerProviderModel,
   type ServerSettings,
@@ -18,12 +19,26 @@ import {
 const projectId = ProjectId.make("project:destination");
 const now = Date.parse("2026-12-05T10:00:00.000Z");
 
-const model = (slug: string, isDefault = false): ServerProviderModel => ({
+const model = (
+  slug: string,
+  isDefault = false,
+  capabilities: ServerProviderModel["capabilities"] = null,
+): ServerProviderModel => ({
   slug,
   name: slug,
   isCustom: false,
-  capabilities: null,
+  capabilities,
   ...(isDefault ? { isDefault: true } : {}),
+});
+
+const selectDescriptor = (id: string): ProviderOptionDescriptor => ({
+  id,
+  label: id,
+  type: "select",
+  options: [
+    { id: "low", label: "Low" },
+    { id: "high", label: "High" },
+  ],
 });
 
 function provider(overrides: {
@@ -90,13 +105,16 @@ describe("resolveImportedModelSelection", () => {
     const resolved = resolveImportedModelSelection({
       requested: selection("source-byok-uuid", "claude-opus", {
         provider: "claudeAgent",
-        options: [{ model: "claude-opus", optionId: "thinking", valueId: "high" }],
+        options: [{ id: "thinking", value: "high" }],
       }),
       providers: [
         provider({
           instanceId: "destination-byok-uuid",
           driver: "claudeAgent",
-          models: [model("claude-sonnet"), model("claude-opus", true)],
+          models: [
+            model("claude-sonnet"),
+            model("claude-opus", true, { optionDescriptors: [selectDescriptor("thinking")] }),
+          ],
         }),
       ],
       projectId,
@@ -106,9 +124,54 @@ describe("resolveImportedModelSelection", () => {
     expect(resolved.remapped).toBe(true);
     expect(resolved.modelSelection.instanceId).toBe("destination-byok-uuid");
     expect(resolved.modelSelection.model).toBe("claude-opus");
-    expect(resolved.modelSelection.options).toEqual([
-      { model: "claude-opus", optionId: "thinking", valueId: "high" },
-    ]);
+    expect(resolved.modelSelection.options).toEqual([{ id: "thinking", value: "high" }]);
+  });
+
+  it("drops options the destination instance does not declare when remapping", () => {
+    const resolved = resolveImportedModelSelection({
+      requested: selection("source-byok-uuid", "claude-opus", {
+        provider: "claudeAgent",
+        options: [
+          { id: "thinking", value: "high" },
+          { id: "source-only", value: "on" },
+        ],
+      }),
+      providers: [
+        provider({
+          instanceId: "destination-byok-uuid",
+          driver: "claudeAgent",
+          models: [
+            model("claude-opus", true, { optionDescriptors: [selectDescriptor("thinking")] }),
+          ],
+        }),
+      ],
+      projectId,
+      now,
+    });
+
+    expect(resolved.remapped).toBe(true);
+    expect(resolved.modelSelection.options).toEqual([{ id: "thinking", value: "high" }]);
+  });
+
+  it("omits options when the destination instance declares no descriptors", () => {
+    const resolved = resolveImportedModelSelection({
+      requested: selection("source-byok-uuid", "claude-opus", {
+        provider: "claudeAgent",
+        options: [{ id: "thinking", value: "high" }],
+      }),
+      providers: [
+        provider({
+          instanceId: "destination-byok-uuid",
+          driver: "claudeAgent",
+          models: [model("claude-opus", true)],
+        }),
+      ],
+      projectId,
+      now,
+    });
+
+    expect(resolved.remapped).toBe(true);
+    expect(resolved.modelSelection.options).toBeUndefined();
   });
 
   it("does not carry a source-only virtualModelId onto the mapped instance", () => {

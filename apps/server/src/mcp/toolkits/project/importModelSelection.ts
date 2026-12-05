@@ -52,6 +52,26 @@ const selectionOf = (
 });
 
 /**
+ * The moved options the destination instance still declares for this model. A target that
+ * advertises no descriptors cannot be assumed to accept any, so a cross-instance move drops
+ * them: passing an unknown option fails when the agent starts.
+ */
+const compatibleOptionsFor = (
+  provider: ServerProvider,
+  modelSlug: string,
+  options: ModelSelection["options"],
+): ModelSelection["options"] | undefined => {
+  if (options === undefined) return undefined;
+  // Only a model declares option descriptors; the provider itself does not.
+  const model = provider.models.find((candidate) => candidate.slug === modelSlug);
+  const descriptors = model?.capabilities?.optionDescriptors ?? [];
+  if (descriptors.length === 0) return undefined;
+  const ids = new Set(descriptors.map((descriptor) => descriptor.id));
+  const kept = options.filter((option) => ids.has(option.id));
+  return kept.length === 0 ? undefined : kept;
+};
+
+/**
  * The driver the moved selection came from. A caller that names it wins; otherwise a matching
  * local instance or a driver-kind instance id names it. Failing both, a model offered by exactly
  * one driver on this machine is the only plausible source, so that driver is used.
@@ -128,7 +148,11 @@ export function resolveImportedModelSelection(input: {
       );
     if (sameModel !== undefined)
       return {
-        modelSelection: selectionOf(sameModel, input.requested.model, input.requested.options),
+        modelSelection: selectionOf(
+          sameModel,
+          input.requested.model,
+          compatibleOptionsFor(sameModel, input.requested.model, input.requested.options),
+        ),
         remapped: true,
       };
   }

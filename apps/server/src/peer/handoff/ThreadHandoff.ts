@@ -68,6 +68,8 @@ const MAX_IMPORTED_MESSAGES = 2_000;
 const MAX_IMPORTED_BYTES = 4 * 1024 * 1024;
 /** A message is cut here so its marker keeps it under the schema's 200,000-character limit. */
 const MAX_IMPORTED_MESSAGE_CHARS = 190_000;
+/** The import schema caps one message's attachments; extras become a note in its text. */
+const MAX_IMPORTED_MESSAGE_ATTACHMENTS = 20;
 const TRUNCATED_MESSAGE_SUFFIX = "\n\n[… truncated during thread move]";
 const OMITTED_HISTORY_PREFIX = "[Earlier conversation history omitted to fit transfer limit]\n\n";
 /** All attachments one move carries; a provider turn's own limit. */
@@ -657,7 +659,7 @@ const make = Effect.gen(function* () {
         const uploaded: Array<ImportedAttachment> = [];
         const omitted: string[] = [];
         for (const attachment of attachmentList) {
-          if (!attachmentsSupported) {
+          if (!attachmentsSupported || uploaded.length >= MAX_IMPORTED_MESSAGE_ATTACHMENTS) {
             omitted.push(`[Attachment omitted: ${attachment.name}]`);
             continue;
           }
@@ -679,6 +681,11 @@ const make = Effect.gen(function* () {
         message.delegatedCompletion !== undefined
       )
         continue;
+      // Past the limit, earlier messages are dropped without uploading their attachments.
+      if (newestFirst.length >= MAX_IMPORTED_MESSAGES) {
+        omittedEarlier = true;
+        break;
+      }
       const prepared = yield* prepareAttachments(message.attachments);
       const contextRecords = message.context?.records ?? [];
       const text = [
@@ -697,7 +704,7 @@ const make = Effect.gen(function* () {
         ...(prepared.uploaded.length === 0 ? {} : { attachments: prepared.uploaded }),
       };
       const size = importedMessageBytes(imported);
-      if (newestFirst.length + 1 > MAX_IMPORTED_MESSAGES || bytes + size > MAX_IMPORTED_BYTES) {
+      if (bytes + size > MAX_IMPORTED_BYTES) {
         omittedEarlier = true;
         break;
       }
@@ -775,7 +782,6 @@ const make = Effect.gen(function* () {
             (error) => new ThreadHandoffError({ reason: "failed", message: error.message }),
           ),
         );
-      const messages = yield* conversation({ threadId, scope, resolved });
       const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-handoff-" }).pipe(
         Effect.mapError(
           () =>
@@ -785,6 +791,8 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
+      // Pack before uploading anything: a checkout that cannot move must not leave
+      // history attachments behind on the other machine.
       const packed = yield* git.pack({ cwd, handoffId: handoff.handoffId, outDir: tempDir }).pipe(
         Effect.mapError(
           (error) =>
@@ -806,6 +814,15 @@ const make = Effect.gen(function* () {
           message: "Update the destination to move a project in a repository subdirectory.",
         });
       }
+      // The encrypted link caps one request; a bundle over it would fail after the history
+      // uploads had already gone, so refuse before uploading them.
+      if (uploadGoesOverNoise(resolved.url) && packed.bundleBytes > NOISE_HTTP_MAX_REQUEST_BYTES) {
+        return yield* new ThreadHandoffError({
+          reason: "refused",
+          message: NOISE_UPLOAD_LIMIT_MESSAGE,
+        });
+      }
+      const messages = yield* conversation({ threadId, scope, resolved });
       const uploadedBundle = yield* uploadFile({
         scope,
         environmentId: handoff.environmentId,

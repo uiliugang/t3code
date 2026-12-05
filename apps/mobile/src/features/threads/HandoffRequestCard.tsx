@@ -229,7 +229,7 @@ function PendingHandoffRequest(props: {
               ? gt`Send or discard the unsent draft before moving.`
               : targets.data === null
                 ? (targets.error ?? gt`Asking linked machines…`)
-                : options.length === 0 && linkable.length === 0
+                : options.length === 0 && linkable.length === 0 && blockedReason === null
                   ? gt`This machine has no linked machines.`
                   : gt`It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only.`}
         </Text>
@@ -238,80 +238,83 @@ function PendingHandoffRequest(props: {
         <Text accessibilityRole="alert" className="font-sans text-sm text-danger-foreground">
           {blockedReason}
         </Text>
-      ) : null}
-      {error !== null ? (
-        <Text accessibilityRole="alert" className="font-sans text-sm text-danger-foreground">
-          {error}
-        </Text>
-      ) : !canMove ? (
-        <Text className="font-sans text-xs text-foreground-muted">
-          <T>Only someone who can run agents on this machine can move it or decline.</T>
-        </Text>
-      ) : null}
-      {options.length > 0 || linkable.length > 0 ? (
-        <SettingsSection title={gt`Machine`}>
-          {options.map((option, index) => (
-            <ListChoiceRow
-              key={option.environmentId}
-              label={option.label}
-              {...(option.reason === null ? {} : { description: option.reason })}
-              selected={chosen?.environmentId === option.environmentId}
-              separated={index > 0}
-              disabled={
-                busy !== null ||
-                (option.reason !== null && !option.projectSelectionRequired) ||
-                !canMove
-              }
-              onPress={() => setPicked(option.environmentId)}
-            />
-          ))}
-          {linkable.map((machine, index) => (
-            <ListChoiceRow
-              key={machine.environmentId}
-              label={machine.label}
-              description={gt`Not linked yet`}
-              selected={pickedLinkable?.environmentId === machine.environmentId}
-              separated={options.length + index > 0}
-              disabled={busy !== null || !canMove}
-              onPress={() => setPicked(machine.environmentId)}
-            />
-          ))}
-        </SettingsSection>
-      ) : null}
-      {pickedLinkable !== undefined && !mayLink ? (
-        <Text className="font-sans text-xs text-foreground-muted">
-          {gt`This device may not create a link on ${{ machine: pickedLinkable.label }}. Link it from Settings on a device that can.`}
-        </Text>
-      ) : null}
-      {toLink !== undefined ? (
+      ) : (
         <>
-          <Text className="font-sans text-xs text-foreground-muted">
-            {gt`This machine is not linked to ${{ machine: toLink.label }} yet. Moving the thread links them first, with a code this device creates there. Choose what agents here may do there.`}
-          </Text>
-          <SettingsSection title={gt`What agents here may do there`}>
-            {/* A thread cannot be moved over a read-only link. */}
-            {LINK_ACCESS_CHOICES.filter((choice) => choice.access !== "read-only").map(
-              (choice, index) => (
+          {error !== null ? (
+            <Text accessibilityRole="alert" className="font-sans text-sm text-danger-foreground">
+              {error}
+            </Text>
+          ) : !canMove ? (
+            <Text className="font-sans text-xs text-foreground-muted">
+              <T>Only someone who can run agents on this machine can move it or decline.</T>
+            </Text>
+          ) : null}
+          {options.length > 0 || linkable.length > 0 ? (
+            <SettingsSection title={gt`Machine`}>
+              {options.map((option, index) => (
                 <ListChoiceRow
-                  key={choice.access}
-                  label={m(choice.label)}
-                  description={m(choice.description)}
-                  selected={choice.access === access}
+                  key={option.environmentId}
+                  label={option.label}
+                  {...(option.reason === null ? {} : { description: option.reason })}
+                  selected={chosen?.environmentId === option.environmentId}
                   separated={index > 0}
-                  disabled={busy !== null}
-                  onPress={() => setAccess(choice.access)}
+                  disabled={
+                    busy !== null ||
+                    (option.reason !== null && !option.projectSelectionRequired) ||
+                    !canMove
+                  }
+                  onPress={() => setPicked(option.environmentId)}
                 />
-              ),
-            )}
-          </SettingsSection>
+              ))}
+              {linkable.map((machine, index) => (
+                <ListChoiceRow
+                  key={machine.environmentId}
+                  label={machine.label}
+                  description={gt`Not linked yet`}
+                  selected={pickedLinkable?.environmentId === machine.environmentId}
+                  separated={options.length + index > 0}
+                  disabled={busy !== null || !canMove}
+                  onPress={() => setPicked(machine.environmentId)}
+                />
+              ))}
+            </SettingsSection>
+          ) : null}
+          {pickedLinkable !== undefined && !mayLink ? (
+            <Text className="font-sans text-xs text-foreground-muted">
+              {gt`This device may not create a link on ${{ machine: pickedLinkable.label }}. Link it from Settings on a device that can.`}
+            </Text>
+          ) : null}
+          {toLink !== undefined ? (
+            <>
+              <Text className="font-sans text-xs text-foreground-muted">
+                {gt`This machine is not linked to ${{ machine: toLink.label }} yet. Moving the thread links them first, with a code this device creates there. Choose what agents here may do there.`}
+              </Text>
+              <SettingsSection title={gt`What agents here may do there`}>
+                {/* A thread cannot be moved over a read-only link. */}
+                {LINK_ACCESS_CHOICES.filter((choice) => choice.access !== "read-only").map(
+                  (choice, index) => (
+                    <ListChoiceRow
+                      key={choice.access}
+                      label={m(choice.label)}
+                      description={m(choice.description)}
+                      selected={choice.access === access}
+                      separated={index > 0}
+                      disabled={busy !== null}
+                      onPress={() => setAccess(choice.access)}
+                    />
+                  ),
+                )}
+              </SettingsSection>
+            </>
+          ) : null}
+          {project.picker}
+          {needsProject && project.picker === null && project.clone === undefined ? (
+            <Text className="font-sans text-xs text-foreground-muted">
+              {chosen?.reason ?? gt`No project is available on this machine.`}
+            </Text>
+          ) : null}
         </>
-      ) : null}
-      {project.picker}
-      {needsProject && project.picker === null && project.clone === undefined ? (
-        <Text className="font-sans text-xs text-foreground-muted">
-          {chosen?.reason ?? gt`No project is available on this machine.`}
-        </Text>
-      ) : null}
+      )}
       <Button
         label={
           project.clone

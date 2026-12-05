@@ -228,6 +228,55 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
     ),
   );
 
+  it.effect("checks more than 500 small changed blobs across batched reads", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, outDir } = yield* repos;
+        const many = path.join(laptop, "many");
+        yield* fileSystem.makeDirectory(many);
+        for (let index = 0; index < 600; index++) {
+          yield* fileSystem.writeFileString(
+            path.join(many, `file-${String(index).padStart(3, "0")}.txt`),
+            `export const value = ${index};\n`,
+          );
+        }
+        const packed = yield* handoff.pack({ cwd: laptop, handoffId: "many", outDir });
+        assert.isTrue(yield* fileSystem.exists(packed.bundlePath));
+      }),
+    ),
+  );
+
+  it.effect("finds an LFS pointer among more than 500 changed blobs", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const handoff = yield* HandoffGit.HandoffGit;
+        const { laptop, outDir } = yield* repos;
+        const many = path.join(laptop, "many");
+        yield* fileSystem.makeDirectory(many);
+        for (let index = 0; index < 600; index++) {
+          yield* fileSystem.writeFileString(
+            path.join(many, `file-${String(index).padStart(3, "0")}.txt`),
+            `export const value = ${index};\n`,
+          );
+        }
+        // Sorted past every other blob, so it lands in the second batch.
+        yield* fileSystem.writeFileString(
+          path.join(many, "zz-lfs.bin"),
+          `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 123\n`,
+        );
+        const refused = yield* Effect.flip(
+          handoff.pack({ cwd: laptop, handoffId: "many-lfs", outDir }),
+        );
+        assert.match(refused.message, /Git LFS files/);
+      }),
+    ),
+  );
+
   it.effect("allows a base that already carries an untouched submodule", () =>
     Effect.scoped(
       Effect.gen(function* () {

@@ -945,6 +945,110 @@ it.live("moves a conversation with image and file attachments", () =>
   ).pipe(Effect.provide(layerTestHost)),
 );
 
+it.live("caps one message's imported attachments at the schema's limit", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const destination = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const source = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(source.links, destination, "full-access");
+      yield* seedThread(source, laptopRepo);
+      const attachments: Array<ChatAttachment> = [];
+      for (let index = 0; index < 21; index++) {
+        const attachmentId = createAttachmentId(threadId, ".txt");
+        expect(attachmentId).not.toBeNull();
+        yield* writeSourceAttachment(source, {
+          attachmentId: attachmentId!,
+          extension: "txt",
+          contents: `attachment ${index}`,
+        });
+        attachments.push({
+          type: "file",
+          id: ChatAttachmentId.make(attachmentId!),
+          name: `notes-${index}.txt`,
+          mimeType: "text/plain",
+          sizeBytes: 20,
+        });
+      }
+      const at = yield* DateTime.now;
+      yield* appendHistoryMessage(source, {
+        id: "message:many-attachments",
+        text: "MANY_ATTACHMENTS_MARKER",
+        at,
+        attachments,
+      });
+
+      const moved = yield* source.handoff.start({
+        threadId,
+        environmentId: box.environmentId,
+      });
+      expect(moved.state).toBe("departed");
+      if (moved.state !== "departed") return;
+      const there = yield* idle(destination.orchestrator, moved.threadId);
+      const history = there.messages.find((message) =>
+        message.text.includes("MANY_ATTACHMENTS_MARKER"),
+      );
+      // The schema takes at most 20; the rest travel as notes instead of failing the import.
+      expect(history?.attachments).toHaveLength(20);
+      expect(history?.text).toContain("[Attachment omitted: notes-20.txt]");
+      expect(history?.text).not.toContain("[Attachment omitted: notes-0.txt]");
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("packs before uploading history attachments, so a failed pack uploads nothing", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const destination = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const source = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(source.links, destination, "full-access");
+      yield* seedThread(source, laptopRepo);
+      const attachmentId = createAttachmentId(threadId, ".txt");
+      expect(attachmentId).not.toBeNull();
+      yield* writeSourceAttachment(source, {
+        attachmentId: attachmentId!,
+        extension: "txt",
+        contents: "UNSENT",
+      });
+      const at = yield* DateTime.now;
+      yield* appendHistoryMessage(source, {
+        id: "message:before-failed-pack",
+        text: "BEFORE_FAILED_PACK",
+        at,
+        attachments: [
+          {
+            type: "file",
+            id: ChatAttachmentId.make(attachmentId!),
+            name: "notes.txt",
+            mimeType: "text/plain",
+            sizeBytes: 6,
+          },
+        ],
+      });
+      // An LFS pointer in the working tree makes git.pack refuse before the conversation uploads.
+      yield* fileSystem.writeFileString(
+        path.join(laptopRepo, "zz-large.bin"),
+        `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 123\n`,
+      );
+
+      const result = yield* Effect.result(
+        source.handoff.start({ threadId, environmentId: box.environmentId }),
+      );
+      expect(result._tag).toBe("Failure");
+      const uploaded = yield* fileSystem
+        .readDirectory(destination.config.attachmentsDir)
+        .pipe(Effect.orElseSucceed(() => [] as Array<string>));
+      expect(uploaded.filter((name) => name.startsWith("pending-"))).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
 it.live("converts structured composer context to text when a thread moves", () =>
   Effect.scoped(
     Effect.gen(function* () {
