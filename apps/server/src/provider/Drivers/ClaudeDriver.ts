@@ -625,6 +625,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       displayName,
       accentColor,
       enabled,
+      skillTarget: {
+        directory: path.resolve(configDir, "skills"),
+        readsSharedDirectory: false,
+      },
       snapshot,
       ...(effectiveConfig.customModelsOnly
         ? {

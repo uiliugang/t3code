@@ -96,7 +96,11 @@ import {
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import { readProviderStatusCache, resolveProviderStatusCachePath } from "../providerStatusCache.ts";
-import { discoverAntigravitySkills, resolveAntigravityUserHome } from "./AntigravitySkills.ts";
+import {
+  antigravityUserSkillDirectories,
+  discoverAntigravitySkills,
+  resolveAntigravityUserHome,
+} from "./AntigravitySkills.ts";
 
 const DRIVER = ProviderDriverKind.make("antigravity");
 const decodeSettings = Schema.decodeSync(AntigravitySettings);
@@ -924,6 +928,12 @@ export const AntigravityDriver: ProviderDriver<
       displayName,
       accentColor,
       enabled,
+      skillTarget: {
+        directory: path.resolve(
+          antigravityUserSkillDirectories(path, path.join(userHome, ".gemini"))[0],
+        ),
+        readsSharedDirectory: false,
+      },
       snapshot: provider.snapshot,
       snapshotForCwd: (cwd) =>
         !enabled

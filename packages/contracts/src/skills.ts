@@ -5,6 +5,8 @@ const SkillKey = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._-
 // `notify` checks daily for manual application; legacy `manual` disables scheduled checks.
 export const SkillUpdatePolicy = Schema.Literals(["manual", "notify", "automatic", "pinned"]);
 export type SkillUpdatePolicy = typeof SkillUpdatePolicy.Type;
+export const SkillBindingScope = Schema.Literals(["all", "selected"]);
+export type SkillBindingScope = typeof SkillBindingScope.Type;
 export const SkillFailureReason = Schema.Literals([
   "io",
   "invalid-package",
@@ -49,6 +51,7 @@ export const SkillTarget = Schema.Struct({
   providerInstanceId: Schema.optionalKey(ProviderInstanceId),
   enabled: Schema.optionalKey(Schema.Boolean),
   hasSkills: Schema.optionalKey(Schema.Boolean),
+  readsSharedDirectory: Schema.optionalKey(Schema.Boolean),
 });
 export type SkillTarget = typeof SkillTarget.Type;
 const SkillVersion = Schema.Struct({
@@ -93,6 +96,8 @@ export const ManagedSkill = Schema.Struct({
   activeDigest: Schema.NullOr(SkillKey),
   availableDigest: Schema.NullOr(SkillKey),
   bindings: Schema.Array(SkillBinding),
+  bindingScope: Schema.optionalKey(SkillBindingScope),
+  excludedDirectories: Schema.optionalKey(Schema.Array(Schema.String)),
   policy: SkillUpdatePolicy,
   policyOrigin: Schema.optionalKey(Schema.Literals(["default", "explicit", "legacy"])),
   status: Schema.Literals(["ready", "fetching", "pending", "failed", "removing"]),
@@ -168,6 +173,7 @@ const SkillConfigure = Schema.Struct({
   id: SkillKey,
   policy: Schema.optionalKey(SkillUpdatePolicy),
   targetIds: Schema.optionalKey(Schema.Array(Schema.String)),
+  bindingScope: Schema.optionalKey(SkillBindingScope),
   locationChange: Schema.optionalKey(
     Schema.Struct({
       mode: Schema.Literals(["add", "remove"]),
@@ -192,6 +198,7 @@ export const SkillAction = Schema.Union([
     locator: Schema.String.check(Schema.isMinLength(1)),
     skill: Schema.String,
     targetIds: Schema.Array(Schema.String),
+    bindingScope: Schema.optionalKey(SkillBindingScope),
     policy: Schema.optionalKey(SkillUpdatePolicy),
   }),
   Schema.Struct({
@@ -200,6 +207,7 @@ export const SkillAction = Schema.Union([
     digest: SkillKey,
     mode: Schema.Literals(["copy", "takeover"]),
     targetIds: Schema.Array(Schema.String),
+    bindingScope: Schema.optionalKey(SkillBindingScope),
     origin: Schema.optionalKey(SkillOrigin),
     policy: Schema.optionalKey(SkillUpdatePolicy),
   }),
@@ -235,6 +243,7 @@ export const SkillAction = Schema.Union([
       ): action is SkillConfigure &
         (
           | { readonly locationChange: NonNullable<SkillConfigure["locationChange"]> }
+          | { readonly bindingScope: SkillBindingScope }
           | {
               readonly locationChange?: never;
               readonly policy: SkillUpdatePolicy;
@@ -242,11 +251,16 @@ export const SkillAction = Schema.Union([
             }
         ) =>
         action.locationChange !== undefined ||
+        action.bindingScope !== undefined ||
         (action.policy !== undefined && action.targetIds !== undefined),
       {
-        message: "Provide a location change or both policy and target IDs.",
+        message: "Provide a location change, binding scope, or both policy and target IDs.",
         toJsonSchema: () => ({
-          anyOf: [{ required: ["locationChange"] }, { required: ["policy", "targetIds"] }],
+          anyOf: [
+            { required: ["locationChange"] },
+            { required: ["bindingScope"] },
+            { required: ["policy", "targetIds"] },
+          ],
         }),
       },
     ),
@@ -312,6 +326,7 @@ export const SkillSnapshot = Schema.Struct({
   incrementalLocationChanges: Schema.optionalKey(Schema.Boolean),
   operation: Schema.NullOr(Schema.String),
   targets: Schema.Array(SkillTarget),
+  removedTargets: Schema.optionalKey(Schema.Array(SkillTarget)),
   discovered: Schema.Array(DiscoveredSkill),
   scannedAt: Schema.optionalKey(Schema.String),
 });

@@ -33,6 +33,9 @@ import {
   skillNextCheck,
   skillSourceName,
   skillSourceFailure,
+  skillUnlinkedManagedSkills,
+  skillFollowsAllLocations,
+  parseSkillInstallInput,
   type SkillFilter,
 } from "@t3tools/shared/skillsUi";
 import {
@@ -277,31 +280,93 @@ export function Targets({
     </div>
   );
 }
+type InstallDraft = Extract<SkillAction, { type: "install" }>;
+
 export function InstallDialog({
   data,
   mutate,
   onClose,
+  initialDraft,
 }: {
   data: SkillSnapshot;
   mutate: Mutate;
   onClose: () => void;
+  initialDraft?: InstallDraft | undefined;
 }) {
   const t = useUiTranslation();
-  const [sourceId, setSourceId] = useState(data.sources.find((source) => source.enabled)?.id ?? "");
-  const [locator, setLocator] = useState("");
-  const [skill, setSkill] = useState("");
-  const [targetIds, setTargetIds] = useState(() => skillDefaultTargetIds(data.targets));
-  const [policy, setPolicy] = useState<SkillUpdatePolicy>("automatic");
+  const gt = useGT();
+  const [sourceId, setSourceId] = useState(
+    () =>
+      (initialDraft && data.sources.some((s) => s.id === initialDraft.sourceId && s.enabled)
+        ? initialDraft.sourceId
+        : undefined) ??
+      data.sources.find((source) => source.enabled)?.id ??
+      "",
+  );
+  const [locator, setLocator] = useState(initialDraft?.locator ?? "");
+  const [skill, setSkill] = useState(initialDraft?.skill ?? "");
+  const [targetIds, setTargetIds] = useState(() =>
+    initialDraft ? [...initialDraft.targetIds] : skillDefaultTargetIds(data.targets),
+  );
+  const [followAll, setFollowAll] = useState(() =>
+    initialDraft?.bindingScope
+      ? initialDraft.bindingScope === "all"
+      : (initialDraft
+          ? initialDraft.targetIds.length
+          : skillDefaultTargetIds(data.targets).length) > 0,
+  );
+  const [policy, setPolicy] = useState<SkillUpdatePolicy>(initialDraft?.policy ?? "automatic");
+  const [parsedCommand, setParsedCommand] = useState(false);
   const [saving, setSaving] = useState(false);
   const source = data.sources.find((entry) => entry.id === sourceId);
+  const needsSkillInput =
+    source?.kind === "skills" || (source?.kind === "mtskills" && locator.trim() === "mt");
+  const applyParsedInput = (rawValue: string, allowCommandRewrite: boolean) => {
+    const parsed = parseSkillInstallInput(rawValue, data.sources);
+    if (parsed?.matchedCommand && allowCommandRewrite) {
+      if (parsed.sourceId) setSourceId(parsed.sourceId);
+      setLocator(parsed.locator);
+      setSkill(parsed.skill);
+      setParsedCommand(true);
+      return true;
+    }
+    if (
+      parsed?.sourceId &&
+      parsed.sourceId !== sourceId &&
+      /^(?:https?:\/\/|git@|\/|~\/)/.test(rawValue.trim())
+    ) {
+      setSourceId(parsed.sourceId);
+    }
+    return false;
+  };
+  const handleLocatorChange = (rawValue: string) => {
+    const isBulkInsert = rawValue.length - locator.length > 3;
+    if (applyParsedInput(rawValue, isBulkInsert)) return;
+    setParsedCommand(false);
+    setLocator(rawValue);
+  };
+  const handleLocatorBlur = () => {
+    applyParsedInput(locator, true);
+  };
   const submit = async () => {
+    const parsed = parseSkillInstallInput(locator, data.sources);
+    const effectiveSourceId =
+      parsed?.matchedCommand && parsed.sourceId ? parsed.sourceId : sourceId;
+    const effectiveSource = data.sources.find((entry) => entry.id === effectiveSourceId);
+    const effectiveLocator = (parsed?.matchedCommand ? parsed.locator : locator).trim();
+    const effectiveSkillRaw = parsed?.matchedCommand ? parsed.skill : skill;
+    const effectiveNeedsSkill =
+      effectiveSource?.kind === "skills" ||
+      (effectiveSource?.kind === "mtskills" && effectiveLocator === "mt");
+    if (!effectiveSource?.enabled || !effectiveLocator) return;
     setSaving(true);
     const accepted = await mutate({
       type: "install",
-      sourceId,
-      locator: locator.trim(),
-      skill: skill.trim(),
+      sourceId: effectiveSourceId,
+      locator: effectiveLocator,
+      skill: effectiveNeedsSkill ? effectiveSkillRaw.trim() : "",
       targetIds,
+      bindingScope: followAll && targetIds.length > 0 ? "all" : "selected",
       ...(policy !== "automatic" ? { policy } : {}),
     });
     setSaving(false);
@@ -331,7 +396,8 @@ export function InstallDialog({
                 <Input
                   aria-label={t("Skill location")}
                   value={locator}
-                  onChange={(event) => setLocator(event.target.value)}
+                  onChange={(event) => handleLocatorChange(event.target.value)}
+                  onBlur={handleLocatorBlur}
                   placeholder={
                     source?.kind === "local"
                       ? "/path/to/skill"
@@ -341,10 +407,18 @@ export function InstallDialog({
                   }
                 />
               </label>
+              {parsedCommand && (
+                <p role="status" className="text-xs text-muted-foreground">
+                  {gt`Parsed install command automatically.`}
+                </p>
+              )}
+              <p className="text-xs text-muted-foreground">
+                {gt`Paste a repository, local path, or CLI command (npx skills add ..., mtskills i ...).`}
+              </p>
               <p className="text-xs text-muted-foreground">
                 {t("Paths and credentials belong to the selected environment.")}
               </p>
-              {source?.kind !== "local" && (
+              {needsSkillInput && (
                 <label className="block space-y-2 text-sm">
                   <span>
                     {t(
@@ -361,7 +435,24 @@ export function InstallDialog({
             </div>
             <fieldset>
               <legend className="mb-2 text-sm font-medium">{t("Usage locations")}</legend>
-              <Targets targets={data.targets} selected={targetIds} onChange={setTargetIds} />
+              <Targets
+                targets={data.targets}
+                selected={targetIds}
+                onChange={(nextIds) => {
+                  setTargetIds(nextIds);
+                  if (nextIds.length === 0) setFollowAll(false);
+                }}
+              />
+              {targetIds.length > 0 && (
+                <label className="mt-3 flex cursor-pointer items-center gap-3 text-xs text-muted-foreground">
+                  <Checkbox
+                    checked={followAll}
+                    disabled={saving}
+                    onCheckedChange={(checked) => setFollowAll(checked === true)}
+                  />
+                  <span>{gt`Automatically link to new enabled locations`}</span>
+                </label>
+              )}
               {!targetIds.length && (
                 <p className="mt-2 text-xs text-muted-foreground">
                   {t(
@@ -417,12 +508,16 @@ function BindingDialog({
   onClose: () => void;
 }) {
   const t = useUiTranslation();
+  const gt = useGT();
   const skills = [skill, ...otherSkills];
   const [selected, setSelected] = useState(() =>
     skillBindingTargetIds(
       data.targets,
       skills.flatMap((entry) => entry.bindings),
     ),
+  );
+  const [followAll, setFollowAll] = useState(() =>
+    skills.every((entry) => skillFollowsAllLocations(entry)),
   );
   const [saving, setSaving] = useState(false);
   return (
@@ -437,7 +532,24 @@ function BindingDialog({
               {t("Changes apply to {count} skills", { count: skills.length })}
             </p>
           )}
-          <Targets targets={data.targets} selected={selected} onChange={setSelected} />
+          <Targets
+            targets={data.targets}
+            selected={selected}
+            onChange={(nextIds) => {
+              setSelected(nextIds);
+              if (nextIds.length === 0) setFollowAll(false);
+            }}
+          />
+          {selected.length > 0 && (
+            <label className="mt-3 flex cursor-pointer items-center gap-3 text-xs text-muted-foreground">
+              <Checkbox
+                checked={followAll}
+                disabled={saving}
+                onCheckedChange={(checked) => setFollowAll(checked === true)}
+              />
+              <span>{gt`Automatically link to new enabled locations`}</span>
+            </label>
+          )}
         </DialogPanel>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
@@ -447,6 +559,7 @@ function BindingDialog({
             disabled={saving}
             onClick={async () => {
               setSaving(true);
+              const bindingScope = followAll && selected.length > 0 ? "all" : "selected";
               const ok = await mutate({
                 type: "batch",
                 operations: skills.map((entry) => ({
@@ -454,6 +567,7 @@ function BindingDialog({
                   id: entry.id,
                   policy: entry.policy,
                   targetIds: selected,
+                  bindingScope,
                 })),
               });
               setSaving(false);
@@ -707,10 +821,7 @@ function AdoptDialog({
                         )}
                 </p>
                 <Targets
-                  targets={data.targets.filter(
-                    (target) =>
-                      target.id === "directory:shared" || skill.targetIds?.includes(target.id),
-                  )}
+                  targets={data.targets}
                   selected={locations[skill.path] ?? []}
                   onChange={(ids) => setLocations({ ...locations, [skill.path]: ids })}
                 />
@@ -736,16 +847,23 @@ function AdoptDialog({
             }
             onClick={async () => {
               setSaving(true);
+              const allEnabledIds = skillDefaultTargetIds(data.targets);
               const operations: SkillAction[] = items
                 .filter((item) => selected.includes(item.skill.path) && !item.preview.external)
-                .map(({ skill, preview }) => ({
-                  type: "adopt",
-                  path: skill.path,
-                  digest: preview.digest,
-                  mode: "takeover",
-                  targetIds: locations[skill.path] ?? [],
-                  ...(preview.origin ? { origin: preview.origin } : {}),
-                }));
+                .map(({ skill, preview }) => {
+                  const chosenIds = locations[skill.path] ?? [];
+                  const allSelected =
+                    allEnabledIds.length > 0 && allEnabledIds.every((id) => chosenIds.includes(id));
+                  return {
+                    type: "adopt",
+                    path: skill.path,
+                    digest: preview.digest,
+                    mode: "takeover",
+                    targetIds: chosenIds,
+                    bindingScope: allSelected ? "all" : "selected",
+                    ...(preview.origin ? { origin: preview.origin } : {}),
+                  };
+                });
               const ok = await mutate({ type: "batch", operations });
               setSaving(false);
               if (ok) onClose();
@@ -1016,6 +1134,7 @@ function SkillRow({
   onSelect: (selected: boolean) => void;
 }) {
   const t = useUiTranslation();
+  const gt = useGT();
   const [expanded, setExpanded] = useState(false);
   const [detailTab, setDetailTab] = useState<"overview" | "locations" | "history">("overview");
   const [dialog, setDialog] = useState<"bindings" | "origin" | null>(null);
@@ -1151,6 +1270,7 @@ function SkillRow({
                 total: skill.bindings.length,
               })}
             </span>
+            {skillFollowsAllLocations(skill) && <span>{gt`Auto-syncs new locations`}</span>}
             {skill.activeDigest && (
               <span className="font-mono">
                 {skill.versions.find((version) => version.digest === skill.activeDigest)?.label ??
@@ -1731,12 +1851,15 @@ function OperationHistory({
   data,
   mutate,
   canManage,
+  onEditInstall,
 }: {
   data: SkillSnapshot;
   mutate: Mutate;
   canManage: boolean;
+  onEditInstall: (draft: InstallDraft) => void;
 }) {
   const t = useUiTranslation();
+  const gt = useGT();
   const jobs = data.jobs ?? [];
   const pending = jobs.filter(
     (job) => job.status === "queued" || job.status === "running" || job.status === "waiting",
@@ -1768,80 +1891,101 @@ function OperationHistory({
           {!jobs.length && (
             <p className="text-xs text-muted-foreground">{t("No operations yet")}</p>
           )}
-          {jobs.toReversed().map((job) => (
-            <div key={job.id} className="space-y-1 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  {t(skillJobNames[job.input.type])} ·{" "}
-                  {data.skills.find((skill) => skill.id === job.skillId)?.name ??
-                    (job.input.type === "copy"
-                      ? `${job.input.name} → ${job.input.directory}`
-                      : "locator" in job.input
-                        ? job.input.locator
-                        : "path" in job.input
-                          ? job.input.path
-                          : "")}
-                </span>
-                <span>{t(states[job.status])}</span>
-              </div>
-              <p className="text-muted-foreground">
-                <SkillTime value={job.finishedAt ?? job.createdAt} /> ·{" "}
-                {t(
-                  job.origin === "schedule"
-                    ? "Automatic schedule"
-                    : job.origin === "recovery"
-                      ? "Recovery"
-                      : "Requested",
-                )}
-                {job.beforeDigest !== job.afterDigest &&
-                  job.afterDigest &&
-                  ` · ${job.beforeDigest?.slice(0, 8) ?? "–"} → ${job.afterDigest.slice(0, 8)}`}
-              </p>
-              {job.reason && (
-                <p className="min-w-0 text-destructive">
-                  {t(skillFailureMessage(job.reason))}
-                  {job.diagnostics && (
-                    <span className="mt-1 block max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono">
-                      {job.diagnostics}
-                    </span>
+          {jobs.toReversed().map((job) => {
+            const detail =
+              data.skills.find((skill) => skill.id === job.skillId)?.name ??
+              (job.input.type === "copy"
+                ? `${job.input.name} → ${job.input.directory}`
+                : job.input.type === "target.save"
+                  ? job.input.target.label
+                  : "locator" in job.input
+                    ? job.input.locator
+                    : "path" in job.input
+                      ? job.input.path
+                      : "");
+            return (
+              <div key={job.id} className="space-y-1 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {detail
+                      ? `${t(skillJobNames[job.input.type])} · ${detail}`
+                      : t(skillJobNames[job.input.type])}
+                  </span>
+                  <span>{t(states[job.status])}</span>
+                </div>
+                <p className="text-muted-foreground">
+                  <SkillTime value={job.finishedAt ?? job.createdAt} /> ·{" "}
+                  {t(
+                    job.origin === "schedule"
+                      ? "Automatic schedule"
+                      : job.origin === "recovery"
+                        ? "Recovery"
+                        : "Requested",
                   )}
+                  {job.beforeDigest !== job.afterDigest &&
+                    job.afterDigest &&
+                    ` · ${job.beforeDigest?.slice(0, 8) ?? "–"} → ${job.afterDigest.slice(0, 8)}`}
                 </p>
-              )}
-              {job.status === "failed" && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={!canManage}
-                  onClick={() => void mutate(job.input)}
-                >
-                  {t("Retry this operation")}
-                </Button>
-              )}
-              {job.input.type === "adopt" &&
-                (job.status === "queued" || job.status === "waiting") && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={!canManage}
-                    onClick={() => void mutate({ type: "cancel", id: job.id })}
-                  >
-                    {t("Cancel adoption")}
-                  </Button>
+                {job.reason && (
+                  <p className="min-w-0 text-destructive">
+                    {t(skillFailureMessage(job.reason))}
+                    {job.diagnostics && (
+                      <span className="mt-1 block max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono">
+                        {job.diagnostics}
+                      </span>
+                    )}
+                  </p>
                 )}
-              {(job.status === "queued" || job.status === "running" || job.status === "waiting") &&
-                job.skillId &&
-                ["check", "update", "rollback"].includes(job.input.type) && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={!canManage}
-                    onClick={() => void mutate({ type: "cancel", id: job.skillId! })}
-                  >
-                    {t("Cancel pending update")}
-                  </Button>
+                {job.status === "failed" && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {job.input.type === "install" && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!canManage}
+                        onClick={() => onEditInstall(job.input as InstallDraft)}
+                      >
+                        {gt`Edit & retry`}
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={!canManage}
+                      onClick={() => void mutate(job.input)}
+                    >
+                      {t("Retry this operation")}
+                    </Button>
+                  </div>
                 )}
-            </div>
-          ))}
+                {job.input.type === "adopt" &&
+                  (job.status === "queued" || job.status === "waiting") && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={!canManage}
+                      onClick={() => void mutate({ type: "cancel", id: job.id })}
+                    >
+                      {t("Cancel adoption")}
+                    </Button>
+                  )}
+                {(job.status === "queued" ||
+                  job.status === "running" ||
+                  job.status === "waiting") &&
+                  job.skillId &&
+                  ["check", "update", "rollback"].includes(job.input.type) && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={!canManage}
+                      onClick={() => void mutate({ type: "cancel", id: job.skillId! })}
+                    >
+                      {t("Cancel pending update")}
+                    </Button>
+                  )}
+              </div>
+            );
+          })}
         </div>
       </details>
     </div>
@@ -1876,6 +2020,11 @@ function EnvironmentSkills({
   const [showExternal, setShowExternal] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [install, setInstall] = useState(false);
+  const [installDraft, setInstallDraft] = useState<InstallDraft | undefined>(undefined);
+  const openInstall = (draft?: InstallDraft) => {
+    setInstallDraft(draft);
+    setInstall(true);
+  };
   const [copying, setCopying] = useState(false);
   const [batchBindings, setBatchBindings] = useState(false);
   const [previews, setPreviews] = useState<AdoptionPreview[] | null>(null);
@@ -1958,6 +2107,10 @@ function EnvironmentSkills({
     { value: "source:", label: `${t("Unknown source")} ${sourceCounts[""] ?? 0}` },
   ];
   const failedSource = skillSourceFailure(data);
+  const lastFailedInstall =
+    data.jobs?.at(-1)?.status === "failed" && data.jobs?.at(-1)?.input.type === "install"
+      ? (data.jobs.at(-1)!.input as InstallDraft)
+      : undefined;
   const configurationFeedback = skillConfigurationFeedback(data);
   const selectableRows = rows.filter((row) => row.kind === "managed" || !row.skill.external);
   const selectedManaged = data.skills.filter((skill) => selected.includes(skill.id));
@@ -2024,7 +2177,7 @@ function EnvironmentSkills({
             <RefreshCwIcon />
             {t("Refresh discoveries")}
           </Button>
-          <Button size="sm" disabled={!canManage} onClick={() => setInstall(true)}>
+          <Button size="sm" disabled={!canManage} onClick={() => openInstall()}>
             <PlusIcon />
             {t("Install skill")}
           </Button>
@@ -2130,16 +2283,29 @@ function EnvironmentSkills({
                   {t("Installation sources")}
                 </Button>
               ) : (
-                data.lastFailureDiagnostics && (
-                  <details className="min-w-0">
-                    <summary className="cursor-pointer text-xs font-medium">
-                      {t("Error details")}
-                    </summary>
-                    <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-foreground">
-                      {data.lastFailureDiagnostics}
-                    </pre>
-                  </details>
-                )
+                <>
+                  {lastFailedInstall && canManage && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => openInstall(lastFailedInstall)}
+                      >
+                        {gt`Edit & retry`}
+                      </Button>
+                    </div>
+                  )}
+                  {data.lastFailureDiagnostics && (
+                    <details className="min-w-0">
+                      <summary className="cursor-pointer text-xs font-medium">
+                        {t("Error details")}
+                      </summary>
+                      <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-foreground">
+                        {data.lastFailureDiagnostics}
+                      </pre>
+                    </details>
+                  )}
+                </>
               )}
             </AlertDescription>
           </Alert>
@@ -2548,6 +2714,18 @@ function EnvironmentSkills({
                 ),
               )
               .filter((entries) => entries.length);
+            const unlinked = group.enabled
+              ? skillUnlinkedManagedSkills(data.skills, group.directory)
+              : [];
+            const linkOperations = unlinked.length
+              ? skillBatchBindingOperations(
+                  unlinked,
+                  data.targets,
+                  [group.targets[0]!.id],
+                  "add",
+                  data.incrementalLocationChanges,
+                )
+              : null;
             return (
               <div key={group.directory} className="space-y-2 border-b border-border py-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2564,6 +2742,16 @@ function EnvironmentSkills({
                     )}
                   </div>
                   <div className="flex items-center gap-3">
+                    {linkOperations && linkOperations.length > 0 && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!canManage || linkOperations.length > 200}
+                        onClick={() => void mutate({ type: "batch", operations: linkOperations })}
+                      >
+                        {gt`Link ${{ count: linkOperations.length }} skills`}
+                      </Button>
+                    )}
                     {!group.shared && !group.hasSkills && (
                       <Action
                         label={t("Remove location {name}", { name })}
@@ -2614,6 +2802,49 @@ function EnvironmentSkills({
               </div>
             );
           })}
+          {Boolean(data.removedTargets?.length) && (
+            <details className="border-b border-border py-4">
+              <summary className="cursor-pointer text-sm font-medium">
+                {gt`Removed locations (${{ count: skillTargetGroups(data.removedTargets ?? []).length }})`}
+              </summary>
+              <div className="mt-3 divide-y divide-border">
+                {skillTargetGroups(data.removedTargets ?? []).map((group) => {
+                  const name = group.targets
+                    .map((target) =>
+                      target.id === "directory:shared" ? t("Shared skills") : target.label,
+                    )
+                    .join(" · ");
+                  return (
+                    <div
+                      key={group.directory}
+                      className="flex flex-wrap items-center justify-between gap-2 py-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium">{name}</p>
+                        <p className="mt-0.5 font-mono text-xs text-muted-foreground wrap-anywhere">
+                          {group.directory}
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!canManage}
+                        onClick={() =>
+                          void mutate({
+                            type: "target.configure",
+                            targetId: group.targets[0]!.id,
+                            enabled: true,
+                          })
+                        }
+                      >
+                        {gt`Restore`}
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            </details>
+          )}
           <details className="py-4">
             <summary className="cursor-pointer text-sm font-medium">
               {t("Add usage location")}
@@ -2622,8 +2853,28 @@ function EnvironmentSkills({
           </details>
         </div>
       )}
-      <OperationHistory data={data} mutate={mutate} canManage={canManage} />
-      {install && <InstallDialog data={data} mutate={mutate} onClose={() => setInstall(false)} />}
+      <OperationHistory
+        data={data}
+        mutate={mutate}
+        canManage={canManage}
+        onEditInstall={(draft) => openInstall(draft)}
+      />
+      {install && (
+        <InstallDialog
+          key={
+            installDraft
+              ? `${installDraft.sourceId}:${installDraft.locator}:${installDraft.skill}`
+              : "new"
+          }
+          data={data}
+          mutate={mutate}
+          initialDraft={installDraft}
+          onClose={() => {
+            setInstall(false);
+            setInstallDraft(undefined);
+          }}
+        />
+      )}
       {previews && (
         <AdoptDialog
           items={previews}

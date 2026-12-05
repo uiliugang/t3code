@@ -233,15 +233,23 @@ export function skillRows(
 
 export function skillDefaultTargetIds(
   targets: ReadonlyArray<SkillTarget>,
-  originalIds: ReadonlyArray<string> = [],
+  _originalIds: ReadonlyArray<string> = [],
 ) {
-  return targets
-    .filter(
-      (target) =>
-        target.enabled !== false &&
-        (target.id === "directory:shared" || originalIds.includes(target.id)),
-    )
-    .map((target) => target.id);
+  return targets.filter((target) => target.enabled !== false).map((target) => target.id);
+}
+
+export function skillUnlinkedManagedSkills(skills: ReadonlyArray<ManagedSkill>, directory: string) {
+  return skills.filter(
+    (skill) =>
+      skill.activeDigest !== null &&
+      skill.status !== "fetching" &&
+      skill.status !== "removing" &&
+      !skill.bindings.some((binding) => binding.directory === directory),
+  );
+}
+
+export function skillFollowsAllLocations(skill: Pick<ManagedSkill, "bindingScope">): boolean {
+  return skill.bindingScope === "all";
 }
 
 export function skillBindingTargetIds(
@@ -373,6 +381,236 @@ export function skillNextCheck(skill: ManagedSkill) {
     Date.parse(skill.lastAttemptAt ?? "") || 0,
   );
   return previous ? DateTime.formatIso(DateTime.makeUnsafe(previous + 86400000)) : null;
+}
+
+export interface ParsedSkillInstallInput {
+  readonly sourceId?: string;
+  readonly locator: string;
+  readonly skill: string;
+  readonly matchedCommand: boolean;
+}
+
+const skillCliRunners = new Set(["npx", "pnpx", "bunx"]);
+const skillCliYesFlags = new Set(["-y", "--yes"]);
+const skillOwnerRepoPattern = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+(?:@[^\s]+)?$/;
+
+function skillInputTokens(raw: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  let started = false;
+  for (const char of raw) {
+    if (quote !== null) {
+      if (char === quote) quote = null;
+      else current += char;
+      started = true;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      started = true;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      if (started) {
+        tokens.push(current);
+        current = "";
+        started = false;
+      }
+      continue;
+    }
+    current += char;
+    started = true;
+  }
+  if (started) tokens.push(current);
+  return tokens;
+}
+
+function skillInstallSourceId(sources: ReadonlyArray<SkillSource>, kind: SkillSource["kind"]) {
+  return sources.find((source) => source.enabled && source.kind === kind)?.id;
+}
+
+function parsedSkillInstall(
+  sources: ReadonlyArray<SkillSource>,
+  kind: SkillSource["kind"],
+  locator: string,
+  skill: string,
+  matchedCommand: boolean,
+): ParsedSkillInstallInput {
+  const sourceId = skillInstallSourceId(sources, kind);
+  return {
+    ...(sourceId === undefined ? {} : { sourceId }),
+    locator,
+    skill,
+    matchedCommand,
+  };
+}
+
+function skillsCliArgs(tokens: ReadonlyArray<string>): ReadonlyArray<string> | null {
+  let index = 0;
+  const runner = tokens[index];
+  if (runner !== undefined && skillCliRunners.has(runner)) {
+    index += 1;
+    while (index < tokens.length) {
+      const flag = tokens[index];
+      if (flag === undefined || !skillCliYesFlags.has(flag)) break;
+      index += 1;
+    }
+    const packageName = tokens[index];
+    if (packageName === undefined || !/^skills(?:@\S+)?$/.test(packageName)) return null;
+    index += 1;
+  } else if (runner === "skills") {
+    index = 1;
+  } else {
+    return null;
+  }
+  if (tokens[index] !== "add") return null;
+  return tokens.slice(index + 1);
+}
+
+const skillsValueFlags = new Set(["--agent", "-a", "--registry", "--target-dir"]);
+
+function parseSkillsCliArgs(
+  args: ReadonlyArray<string>,
+): { locator: string; skill: string } | null {
+  let locator: string | undefined;
+  let skill = "";
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === undefined) continue;
+    if (arg === "--skill" || arg === "-s") {
+      const value = args[index + 1];
+      if (value !== undefined) {
+        skill = value;
+        index += 1;
+      }
+      continue;
+    }
+    if (arg.startsWith("--skill=")) {
+      skill = arg.slice("--skill=".length);
+      continue;
+    }
+    if (arg.startsWith("-s=")) {
+      skill = arg.slice("-s=".length);
+      continue;
+    }
+    if (skillsValueFlags.has(arg)) {
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) continue;
+    if (locator === undefined) locator = arg;
+  }
+  if (locator === undefined) return null;
+  return { locator, skill: skill === "*" ? "" : skill };
+}
+
+function mtskillsCliArgs(tokens: ReadonlyArray<string>): ReadonlyArray<string> | null {
+  let index = 0;
+  const runner = tokens[index];
+  if (runner !== undefined && skillCliRunners.has(runner)) {
+    index += 1;
+    while (index < tokens.length) {
+      const flag = tokens[index];
+      if (flag === undefined || !skillCliYesFlags.has(flag)) break;
+      index += 1;
+    }
+    const packageName = tokens[index];
+    if (packageName === undefined || !/^@mtfe\/mtskills(?:@\S+)?$/.test(packageName)) return null;
+    index += 1;
+  } else if (runner === "mtskills") {
+    index = 1;
+  } else {
+    return null;
+  }
+  const subcommand = tokens[index];
+  if (subcommand !== "i" && subcommand !== "install") return null;
+  return tokens.slice(index + 1);
+}
+
+function parseMtskillsCliArgs(
+  args: ReadonlyArray<string>,
+): { locator: string; skill: string } | null {
+  let name: string | undefined;
+  let id: string | undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === undefined) continue;
+    if (arg.startsWith("--id=")) {
+      id = arg.slice("--id=".length);
+      continue;
+    }
+    if (arg === "--id") {
+      const value = args[index + 1];
+      if (value !== undefined) {
+        id = value;
+        index += 1;
+      }
+      continue;
+    }
+    if (arg.startsWith("--target-dir=")) continue;
+    if (arg === "--target-dir") {
+      index += 1;
+      continue;
+    }
+    if (skillCliYesFlags.has(arg) || arg === "--sync-agents") continue;
+    if (arg.startsWith("-")) continue;
+    if (name === undefined) name = arg;
+  }
+  if (id !== undefined && /^\d+$/.test(id)) return { locator: "mt", skill: id };
+  if (name !== undefined && name !== "" && name !== "mt") return { locator: name, skill: "" };
+  return null;
+}
+
+function isSkillGitInput(value: string): boolean {
+  if (skillOwnerRepoPattern.test(value)) {
+    const owner = value.slice(0, value.indexOf("/"));
+    return !owner.startsWith(".") && !owner.startsWith("~");
+  }
+  return (
+    /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/?$/.test(value) ||
+    /^https:\/\/\S+\.git$/.test(value) ||
+    /^git@github\.com:[^/\s]+\/[^/\s]+\.git$/.test(value)
+  );
+}
+
+function isSkillLocalPath(value: string): boolean {
+  return value.startsWith("/") || value.startsWith("~/");
+}
+
+export function parseSkillInstallInput(
+  raw: string,
+  sources: ReadonlyArray<SkillSource>,
+): ParsedSkillInstallInput | null {
+  const text = raw
+    .trim()
+    .replace(/^\$\s+/, "")
+    .trim();
+  if (!text) return null;
+  const tokens = skillInputTokens(text);
+  const first = tokens[0];
+  if (first === undefined) return null;
+
+  const skillsArgs = skillsCliArgs(tokens);
+  if (skillsArgs !== null) {
+    const parsed = parseSkillsCliArgs(skillsArgs);
+    return parsed === null
+      ? null
+      : parsedSkillInstall(sources, "skills", parsed.locator, parsed.skill, true);
+  }
+
+  const mtskillsArgs = mtskillsCliArgs(tokens);
+  if (mtskillsArgs !== null) {
+    const parsed = parseMtskillsCliArgs(mtskillsArgs);
+    return parsed === null
+      ? null
+      : parsedSkillInstall(sources, "mtskills", parsed.locator, parsed.skill, true);
+  }
+
+  if (tokens.length !== 1) return null;
+  if (isSkillGitInput(first)) return parsedSkillInstall(sources, "skills", first, "", false);
+  if (isSkillLocalPath(first)) return parsedSkillInstall(sources, "local", first, "", false);
+  return null;
 }
 
 export const skillJobNames: Record<SkillAction["type"], string> = {

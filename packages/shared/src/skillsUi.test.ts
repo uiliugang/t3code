@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { ManagedSkill, SkillSnapshot, SkillJob } from "@t3tools/contracts";
+import type { ManagedSkill, SkillSnapshot, SkillJob, SkillSource } from "@t3tools/contracts";
 import {
   skillGroups,
   skillRows,
@@ -13,6 +13,9 @@ import {
   skillConfigurationFeedback,
   skillStatus,
   skillSourceFailure,
+  skillUnlinkedManagedSkills,
+  skillFollowsAllLocations,
+  parseSkillInstallInput,
 } from "./skillsUi.ts";
 
 const skill: ManagedSkill = {
@@ -358,12 +361,19 @@ describe("skill management views", () => {
       { id: "directory:shared", label: "Shared", directory: "/shared" },
       { id: "disabled", label: "Disabled", directory: "/disabled", enabled: false },
     ];
-    expect(skillDefaultTargetIds(available)).toEqual(["directory:shared"]);
-    expect(skillDefaultTargetIds(available, ["claude", "disabled", "missing"])).toEqual([
+    expect(skillDefaultTargetIds(available)).toEqual([
+      "codex",
+      "chatgpt",
       "claude",
       "directory:shared",
     ]);
-    expect(skillDefaultTargetIds(targets)).toEqual([]);
+    expect(skillDefaultTargetIds(available, ["claude", "disabled", "missing"])).toEqual([
+      "codex",
+      "chatgpt",
+      "claude",
+      "directory:shared",
+    ]);
+    expect(skillDefaultTargetIds(targets)).toEqual(["codex", "chatgpt", "claude"]);
     expect(skillDefaultTargetIds([{ ...available[3]!, enabled: false }])).toEqual([]);
     expect(
       skillBindingTargetIds(available, [
@@ -496,5 +506,231 @@ describe("skill management views", () => {
       ],
     });
     expect(skillSelection(input, [])).toEqual({ type: "batch", operations: [] });
+  });
+});
+
+const installSources: SkillSource[] = [
+  {
+    id: "community",
+    label: "GitHub",
+    kind: "skills",
+    enabled: true,
+    executable: "",
+    registry: "",
+  },
+  {
+    id: "meituan",
+    label: "Meituan Skills",
+    kind: "mtskills",
+    enabled: true,
+    executable: "",
+    registry: "",
+  },
+  {
+    id: "local",
+    label: "Local import",
+    kind: "local",
+    enabled: true,
+    executable: "",
+    registry: "",
+  },
+];
+
+describe("smart install helpers", () => {
+  it("lists skills that are not linked to a location yet", () => {
+    const ready = { ...skill, activeDigest: "current" };
+    const linked = {
+      ...ready,
+      bindings: [{ id: "codex", label: "Codex", directory: "/skills", status: "linked" as const }],
+    };
+    expect(skillUnlinkedManagedSkills([ready], "/skills")).toEqual([ready]);
+    expect(skillUnlinkedManagedSkills([linked], "/skills")).toEqual([]);
+    expect(skillUnlinkedManagedSkills([linked], "/other")).toEqual([linked]);
+    expect(skillUnlinkedManagedSkills([{ ...ready, activeDigest: null }], "/skills")).toEqual([]);
+    for (const status of ["fetching", "removing", "pending", "failed"] as const) {
+      expect(skillUnlinkedManagedSkills([{ ...ready, status }], "/skills")).toEqual(
+        status === "fetching" || status === "removing" ? [] : [{ ...ready, status }],
+      );
+    }
+  });
+
+  it("recognizes skills that follow every location", () => {
+    expect(skillFollowsAllLocations({ bindingScope: "all" })).toBe(true);
+    expect(skillFollowsAllLocations({ bindingScope: "selected" })).toBe(false);
+    expect(skillFollowsAllLocations({})).toBe(false);
+  });
+});
+
+describe("parseSkillInstallInput", () => {
+  it("parses Vercel skills CLI commands", () => {
+    const expected = {
+      sourceId: "community",
+      locator: "vercel-labs/agent-skills",
+      skill: "",
+      matchedCommand: true,
+    };
+    expect(
+      parseSkillInstallInput("npx skills add vercel-labs/agent-skills", installSources),
+    ).toEqual(expected);
+    expect(
+      parseSkillInstallInput("npx skills@1.7.4 add vercel-labs/agent-skills", installSources),
+    ).toEqual(expected);
+    expect(
+      parseSkillInstallInput("npx -y skills add vercel-labs/agent-skills", installSources),
+    ).toEqual(expected);
+    expect(
+      parseSkillInstallInput("npx --yes skills add vercel-labs/agent-skills", installSources),
+    ).toEqual(expected);
+    expect(
+      parseSkillInstallInput("pnpx skills add vercel-labs/agent-skills", installSources),
+    ).toEqual(expected);
+    expect(
+      parseSkillInstallInput("bunx skills add vercel-labs/agent-skills", installSources),
+    ).toEqual(expected);
+    expect(parseSkillInstallInput("skills add vercel-labs/agent-skills", installSources)).toEqual(
+      expected,
+    );
+    expect(
+      parseSkillInstallInput("  $ npx skills add vercel-labs/agent-skills  ", installSources),
+    ).toEqual(expected);
+  });
+
+  it("extracts the optional skill name from Vercel CLI flags", () => {
+    const base = {
+      sourceId: "community",
+      locator: "vercel-labs/agent-skills",
+      matchedCommand: true,
+    };
+    for (const command of [
+      "npx skills add vercel-labs/agent-skills --skill frontend-design",
+      "npx skills add vercel-labs/agent-skills --skill=frontend-design",
+      "npx skills add vercel-labs/agent-skills -s frontend-design",
+      "npx skills add vercel-labs/agent-skills -s=frontend-design",
+      "npx skills add 'vercel-labs/agent-skills' --skill \"frontend-design\"",
+    ]) {
+      expect(parseSkillInstallInput(command, installSources)).toEqual({
+        ...base,
+        skill: "frontend-design",
+      });
+    }
+    expect(
+      parseSkillInstallInput("npx skills add vercel-labs/agent-skills --skill '*'", installSources),
+    ).toEqual({ ...base, skill: "" });
+    expect(
+      parseSkillInstallInput("npx skills add vercel-labs/agent-skills --skill", installSources),
+    ).toEqual({ ...base, skill: "" });
+    expect(parseSkillInstallInput("npx skills add --skill foo", installSources)).toBeNull();
+    expect(parseSkillInstallInput("npx something add owner/repo", installSources)).toBeNull();
+  });
+
+  it("parses Meituan mtskills CLI commands", () => {
+    const named = {
+      sourceId: "meituan",
+      locator: "mtcurl",
+      skill: "",
+      matchedCommand: true,
+    };
+    for (const command of [
+      "mtskills i mtcurl",
+      "mtskills install mtcurl",
+      "npx @mtfe/mtskills i mtcurl",
+      "npx -y @mtfe/mtskills@9.6.0 i mtcurl",
+      "npx --yes @mtfe/mtskills install mtcurl",
+      "mtskills i --target-dir /tmp/skills --sync-agents -y mtcurl",
+      "mtskills i --target-dir=/tmp/skills mtcurl",
+    ]) {
+      expect(parseSkillInstallInput(command, installSources)).toEqual(named);
+    }
+    const byId = { sourceId: "meituan", locator: "mt", skill: "12345", matchedCommand: true };
+    for (const command of [
+      "mtskills i mt --id 12345",
+      "mtskills i --id 12345",
+      "mtskills install mt --id=12345",
+      "npx -y @mtfe/mtskills@9.6.0 install --id 12345",
+    ]) {
+      expect(parseSkillInstallInput(command, installSources)).toEqual(byId);
+    }
+    expect(parseSkillInstallInput("mtskills i", installSources)).toBeNull();
+    expect(parseSkillInstallInput("mtskills remove mtcurl", installSources)).toBeNull();
+  });
+
+  it("parses direct Git, GitHub and owner/repo inputs", () => {
+    const skills = {
+      sourceId: "community",
+      skill: "",
+      matchedCommand: false,
+    };
+    for (const locator of [
+      "https://github.com/owner/repo",
+      "https://github.com/owner/repo.git",
+      "https://example.com/path/skill.git",
+      "git@github.com:owner/repo.git",
+      "owner/repo",
+      "owner/repo@v1.2.3",
+      "my-org/my.repo_name",
+    ]) {
+      expect(parseSkillInstallInput(locator, installSources)).toEqual({ ...skills, locator });
+    }
+    expect(parseSkillInstallInput("'owner/repo'", installSources)).toEqual({
+      ...skills,
+      locator: "owner/repo",
+    });
+  });
+
+  it("parses direct local absolute and home paths", () => {
+    const local = { sourceId: "local", skill: "", matchedCommand: false };
+    expect(parseSkillInstallInput("/Users/me/skills/review", installSources)).toEqual({
+      ...local,
+      locator: "/Users/me/skills/review",
+    });
+    expect(parseSkillInstallInput("~/skills/review", installSources)).toEqual({
+      ...local,
+      locator: "~/skills/review",
+    });
+    expect(parseSkillInstallInput('"/Users/me/my skills"', installSources)).toEqual({
+      ...local,
+      locator: "/Users/me/my skills",
+    });
+    for (const value of ["./review", "../review", "~review"]) {
+      expect(parseSkillInstallInput(value, installSources)).toBeNull();
+    }
+    expect(parseSkillInstallInput("/", installSources)).toEqual({ ...local, locator: "/" });
+    expect(parseSkillInstallInput("~/skills/review", [])).toEqual({
+      locator: "~/skills/review",
+      skill: "",
+      matchedCommand: false,
+    });
+  });
+
+  it("omits the source when no matching source is enabled", () => {
+    const disabled: SkillSource[] = installSources.map((source) => ({ ...source, enabled: false }));
+    expect(parseSkillInstallInput("npx skills add owner/repo", disabled)).toEqual({
+      locator: "owner/repo",
+      skill: "",
+      matchedCommand: true,
+    });
+    expect(parseSkillInstallInput("mtskills i mtcurl", disabled)).toEqual({
+      locator: "mtcurl",
+      skill: "",
+      matchedCommand: true,
+    });
+    expect(parseSkillInstallInput("owner/repo", disabled)).toEqual({
+      locator: "owner/repo",
+      skill: "",
+      matchedCommand: false,
+    });
+    const skillsFirst: SkillSource[] = [
+      { ...installSources[0]!, enabled: false },
+      { ...installSources[0]!, id: "second" },
+      installSources[1]!,
+      installSources[2]!,
+    ];
+    expect(parseSkillInstallInput("owner/repo", skillsFirst)?.sourceId).toBe("second");
+  });
+
+  it("returns null for free-form text and empty input", () => {
+    for (const value of ["", "   ", "$ ", "mtcurl", "install something", "foo bar"]) {
+      expect(parseSkillInstallInput(value, installSources)).toBeNull();
+    }
   });
 });

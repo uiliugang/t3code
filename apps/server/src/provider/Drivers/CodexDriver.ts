@@ -234,6 +234,12 @@ export const CodexDriver: ProviderDriver<
         ? { ...config, homePath: environmentHome }
         : config;
     const homeLayout = yield* resolveCodexHomeLayout(homeConfig);
+    const userHome = processEnv.HOME || (yield* HostProcess.HomeDirectory);
+    const effectiveHome = byok
+      ? privateHome
+      : homeLayout.effectiveHomePath ||
+        processEnv.CODEX_HOME ||
+        pathService.join(userHome, ".codex");
     const continuationIdentity = {
       ...codexContinuationIdentity(homeLayout),
       continuationKey: byok
@@ -635,6 +641,10 @@ export const CodexDriver: ProviderDriver<
       displayName,
       accentColor,
       enabled,
+      skillTarget: {
+        directory: pathService.resolve(effectiveHome, "skills"),
+        readsSharedDirectory: false,
+      },
       snapshot,
       snapshotForCwd,
       ...(byok ? {} : { consumeResetCredit }),

@@ -15,6 +15,7 @@ import { cursorRateModel } from "./accountUsage.ts";
 import { readCursorUsageLimits } from "./usageLimits.ts";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeCursorTextGeneration } from "./textGeneration.ts";
 import { makeCursorAdapterV2, type CursorAdapterV2DriverEnv } from "./adapter.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
@@ -101,6 +102,7 @@ export const CursorDriver: ProviderDriver<
     const httpClient = yield* HttpClient.HttpClient;
     const sdkRunner = yield* CursorAgentSdk.CursorAgentSdkRunner;
     const processEnv = yield* mergeProviderInstanceEnvironment(environment);
+    const userHome = processEnv.HOME || (yield* HostProcess.HomeDirectory);
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
       instanceId,
@@ -328,6 +330,10 @@ export const CursorDriver: ProviderDriver<
       displayName,
       accentColor,
       enabled,
+      skillTarget: {
+        directory: path.resolve(userHome, ".cursor", "skills"),
+        readsSharedDirectory: true,
+      },
       auth: auth.controller,
       snapshot,
       snapshotForCwd: (cwd) =>

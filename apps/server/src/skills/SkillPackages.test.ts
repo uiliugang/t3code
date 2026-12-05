@@ -131,6 +131,158 @@ writeFileSync(join(target, "resource.txt"), "bundled");
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.live("ignores runtime cache while still matching legacy digests", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skill-runtime-cache-" });
+    const skill = `${directory}/skill`;
+    yield* fs.makeDirectory(`${skill}/.cache`, { recursive: true });
+    yield* fs.writeFileString(
+      `${skill}/SKILL.md`,
+      "---\nname: cached\ndescription: Cached skill\n---\n",
+    );
+    yield* fs.writeFileString(`${skill}/resource.txt`, "content");
+    yield* fs.writeFileString(`${skill}/.cache/artifact.txt`, "runtime");
+    yield* fs.writeFileString(`${skill}/.DS_Store`, "metadata");
+    yield* Effect.gen(function* () {
+      const packages = yield* SkillPackages.SkillPackages;
+      const current = yield* packages.inspect(skill);
+      const legacy = yield* packages.inspect(skill, undefined, true);
+      expect(current.files.map((file) => file.path).toSorted()).toEqual([
+        "SKILL.md",
+        "resource.txt",
+      ]);
+      expect(legacy.files.map((file) => file.path).toSorted()).toEqual([
+        ".DS_Store",
+        ".cache/artifact.txt",
+        "SKILL.md",
+        "resource.txt",
+      ]);
+      expect(current.digest).not.toBe(legacy.digest);
+      expect(yield* packages.matchesDigest(current, legacy.digest)).toBe(true);
+    }).pipe(
+      Effect.provide(
+        SkillPackages.layer.pipe(Layer.provide(ServerConfig.layerTest(directory, directory))),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.live("fetchAll returns every valid local skill in one pass", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skill-fetch-all-" });
+    const repository = `${directory}/repository`;
+    for (const [name, description] of [
+      ["alpha", "Alpha skill"],
+      ["beta", "Beta skill"],
+    ] as const) {
+      yield* fs.makeDirectory(`${repository}/${name}`, { recursive: true });
+      yield* fs.writeFileString(
+        `${repository}/${name}/SKILL.md`,
+        `---\nname: ${name}\ndescription: ${description}\n---\n`,
+      );
+    }
+    // Nested template SKILL.md files are not installable skills.
+    yield* fs.makeDirectory(`${repository}/templates/nested`, { recursive: true });
+    yield* fs.writeFileString(`${repository}/templates/nested/SKILL.md`, "# Template\n");
+    yield* Effect.gen(function* () {
+      const packages = yield* SkillPackages.SkillPackages;
+      const source = {
+        id: "local",
+        label: "Local",
+        kind: "local" as const,
+        enabled: true,
+        executable: "",
+        registry: "",
+      };
+      const result = yield* packages.fetchAll({
+        source,
+        locator: repository,
+        staging: `${directory}/staging`,
+      });
+      const root = yield* fs.realPath(repository);
+      expect(result.root).toBe(root);
+      expect(result.candidates.map((candidate) => candidate.name).toSorted()).toEqual([
+        "alpha",
+        "beta",
+      ]);
+      expect(result.candidates.map((candidate) => candidate.directory).toSorted()).toEqual([
+        `${root}/alpha`,
+        `${root}/beta`,
+      ]);
+
+      const filtered = yield* packages.fetchAll({
+        source,
+        locator: repository,
+        skill: "beta",
+        staging: `${directory}/staging-filtered`,
+      });
+      expect(filtered.candidates.map((candidate) => candidate.name)).toEqual(["beta"]);
+    }).pipe(
+      Effect.provide(
+        SkillPackages.layer.pipe(Layer.provide(ServerConfig.layerTest(directory, directory))),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.live("fetchAll discovers multiple skills from one installer download", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-fetch-all-installer-" });
+    const script = `${directory}/installer.mjs`;
+    yield* fs.writeFileString(
+      script,
+      `#!/usr/bin/env node
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const root = join(process.cwd(), ".agents", "skills");
+for (const [name, description] of [["alpha", "Alpha skill"], ["beta", "Beta skill"]]) {
+  const target = join(root, name);
+  mkdirSync(target, { recursive: true });
+  writeFileSync(join(target, "SKILL.md"), "---\\nname: " + name + "\\ndescription: " + description + "\\n---\\n");
+}
+const template = join(root, "template");
+mkdirSync(template, { recursive: true });
+writeFileSync(join(template, "SKILL.md"), "# Template\\n");
+`,
+    );
+    yield* fs.chmod(script, 0o755);
+    const staging = `${directory}/staging`;
+    yield* Effect.gen(function* () {
+      const packages = yield* SkillPackages.SkillPackages;
+      const result = yield* packages.fetchAll({
+        source: {
+          id: "custom",
+          label: "Custom",
+          kind: "skills",
+          enabled: true,
+          executable: script,
+          registry: "",
+        },
+        locator: "owner/repo",
+        staging,
+      });
+      expect(result.root).toBe(yield* fs.realPath(`${staging}/.agents/skills`));
+      expect(result.candidates.map((candidate) => candidate.name).toSorted()).toEqual([
+        "alpha",
+        "beta",
+      ]);
+      for (const candidate of result.candidates) {
+        const inspected = yield* packages.inspect(candidate.directory);
+        expect(inspected.name).toBe(candidate.name);
+        expect(inspected.description).toBe(candidate.description);
+        expect(inspected.files.map((file) => file.path)).toContain("SKILL.md");
+      }
+    }).pipe(
+      Effect.provide(
+        SkillPackages.layer.pipe(Layer.provide(ServerConfig.layerTest(directory, directory))),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.live("preserves installer diagnostics without credentials or terminal escapes", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

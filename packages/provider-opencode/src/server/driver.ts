@@ -293,6 +293,8 @@ export const OpenCodeDriver: ProviderDriver<
     const digest = yield* Digest.Digest;
     const host = yield* ProviderHost.ProviderHost;
     const processEnv = yield* mergeProviderInstanceEnvironment(environment);
+    const userHome = processEnv.HOME || (yield* HostProcess.HomeDirectory);
+    const xdgConfigHome = processEnv.XDG_CONFIG_HOME || pathService.join(userHome, ".config");
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
       instanceId,
@@ -839,6 +841,10 @@ export const OpenCodeDriver: ProviderDriver<
       displayName,
       accentColor,
       enabled,
+      skillTarget: {
+        directory: pathService.resolve(xdgConfigHome, "opencode", "skills"),
+        readsSharedDirectory: true,
+      },
       snapshot,
       // A scan never installs OpenCode: without an offline probe result it fails and keeps the
       // last inventory rather than guessing 1.x.
