@@ -7577,8 +7577,8 @@
   "8b02c56cb2c0466e": "Approved",
   "5a1271fb492ed596": "Commented",
   "ab976ceff43cea22": "Outdated",
-  "536afa69113b3cdc": "PRs Requesting My Review",
   "627487be0e11d5fd": "Environment",
+  "536afa69113b3cdc": "PRs Requesting My Review",
   "6cc017d9a8cb9ab3": "Squash and merge",
   "3ba820de360e0089": "Combine the commits into one commit.",
   "14a799ffe5d53894": "Create a merge commit",
@@ -7771,6 +7771,26 @@
       {
         "one": [["deletions"], " deletion"],
         "other": [["deletions"], " deletions"]
+      }
+    ]
+  ],
+  "d43de738bbae6ac3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " environment needs sign-in"],
+        "other": [["count"], " environments need sign-in"]
+      }
+    ]
+  ],
+  "fe55caf8321ff2db": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pull request load issue · sign-in needed"],
+        "other": [["count"], " pull request load issues · sign-in needed"]
       }
     ]
   ],

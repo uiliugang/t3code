@@ -9,7 +9,7 @@ import {
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { use, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { Keyboard, Platform, Pressable, View } from "react-native";
@@ -18,9 +18,11 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { ROW_MIN_HEIGHT as ANDROID_ROW_MIN_HEIGHT } from "../../components/ui/listMetrics.android";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { ANDROID_SHAPE } from "../../lib/designTokens";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { useWorkspaceState } from "../../state/workspace";
@@ -36,6 +38,12 @@ import { SavedViewsMenu } from "../layout/workspace/SavedViewsMenu";
 import { pullRequestViewMatches } from "./pullRequestSavedViews";
 import { usePullRequestList } from "./usePullRequestList";
 import { MeituanCodeSignInNotice } from "./MeituanCodeSignInNotice";
+import {
+  groupPullRequestLoadNotices,
+  type PullRequestErrorNoticeItem,
+  type PullRequestSignInNoticeItem,
+  type PullRequestSimplifiedErrorItem,
+} from "./pullRequestLoadNotices";
 import { usePullRequestListControls } from "./usePullRequestListControls";
 import { usePullRequestListActions } from "./usePullRequestListActions";
 import {
@@ -57,53 +65,37 @@ import {
 import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollRestoration";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 
-function simplifyPullRequestErrorMessage(
-  rawMessage: string,
-  t: ReturnType<typeof useUiTranslation>,
-): string {
-  if (
-    /Failed to fetch remote environment endpoint|HttpClientError|Transport error|Environment is not connected|ECONNREFUSED|Network request failed/i.test(
-      rawMessage,
-    )
-  ) {
-    return t("Connection offline");
-  }
-  return t(rawMessage);
-}
-
 function PullRequestListErrorsBanner(props: {
-  readonly items: readonly {
-    readonly key: string;
-    readonly label: string;
-    readonly message: string;
-    readonly hasProject: boolean;
-  }[];
+  readonly summary: string;
+  readonly items: readonly PullRequestSimplifiedErrorItem[];
+  readonly signInContent?: ReactNode;
 }) {
   const t = useUiTranslation();
   const [expanded, setExpanded] = useState(false);
-  const first = props.items[0];
-  if (!first) return null;
-  const allEnvironmentErrors = props.items.every((item) => !item.hasProject);
-  const summary =
-    props.items.length === 1
-      ? `${first.label}: ${simplifyPullRequestErrorMessage(first.message, t)}`
-      : t(
-          allEnvironmentErrors
-            ? "{count} environments could not load pull requests"
-            : "{count} projects could not load pull requests",
-          { count: props.items.length },
-        );
+  const isAndroid = Platform.OS === "android";
   return (
-    <View className="mx-3 mb-2 rounded-2xl bg-subtle/80 px-3.5 py-2.5">
+    <View
+      className={
+        isAndroid
+          ? "mx-3 mb-2 overflow-hidden bg-subtle/80"
+          : "mx-3 mb-2 rounded-2xl bg-subtle/80 px-3.5 py-2.5"
+      }
+      style={isAndroid ? { borderRadius: ANDROID_SHAPE.medium } : undefined}
+    >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${summary}. ${t("Tap to view details")}`}
+        accessibilityLabel={`${props.summary}. ${t("Tap to view details")}`}
         accessibilityState={{ expanded }}
         onPress={() => setExpanded((value) => !value)}
         // A long press selects the text; collapsing under that selection crashes Android's
         // smart-select animation, so it must not also count as a press.
         onLongPress={() => undefined}
-        className="min-h-8 flex-row items-center gap-2.5 active:opacity-70"
+        className={
+          isAndroid
+            ? "flex-row items-center gap-2.5 px-3.5 py-2 active:opacity-70"
+            : "min-h-8 flex-row items-center gap-2.5 active:opacity-70"
+        }
+        style={isAndroid ? { minHeight: ANDROID_ROW_MIN_HEIGHT.control } : undefined}
       >
         <SymbolView
           name="exclamationmark.triangle"
@@ -115,7 +107,7 @@ function PullRequestListErrorsBanner(props: {
           ellipsizeMode="tail"
           className="min-w-0 flex-1 text-xs font-t3-medium text-foreground-muted"
         >
-          {summary}
+          {props.summary}
         </Text>
         <SymbolView
           name={expanded ? "chevron.up" : "chevron.down"}
@@ -124,10 +116,17 @@ function PullRequestListErrorsBanner(props: {
         />
       </Pressable>
       {expanded ? (
-        <View className="mt-2 gap-1.5 border-t border-border-subtle pt-2">
+        <View
+          className={
+            isAndroid
+              ? "gap-2 border-t border-border-subtle px-3.5 py-2.5"
+              : "mt-2 gap-1.5 border-t border-border-subtle pt-2"
+          }
+        >
+          {props.signInContent}
           {props.items.map((item) => (
             <Text key={item.key} selectable className="text-xs text-foreground-muted">
-              {item.label}: {simplifyPullRequestErrorMessage(item.message, t)}
+              {item.label}: {item.message}
             </Text>
           ))}
         </View>
@@ -149,6 +148,7 @@ export function PullRequestsScreen(
   const t = useUiTranslation();
   const navigation = useNavigation();
   const gt = useGT();
+  const m = useMessages();
   const primaryColumn = use(NativePrimaryColumnContext);
   const workspace = useWorkspaceTabControls()!;
   const tab = useWorkspaceTabsSelector((state) => state.tabs.pullRequests)!;
@@ -304,6 +304,104 @@ export function PullRequestsScreen(
         labelColors,
       }),
   });
+  const signInItems: PullRequestSignInNoticeItem[] = [...result.meituanSignIns].map(
+    ([id, issue]) => ({
+      environmentId: id,
+      issue,
+      environmentLabel:
+        targets.length > 1
+          ? environments.find((environment) => environment.environmentId === id)?.environmentLabel
+          : undefined,
+      connected: connectedTargets.some((target) => target.environmentId === id),
+    }),
+  );
+  const errorItems: PullRequestErrorNoticeItem[] = (result.data?.errors ?? []).map((error) => ({
+    key: `${error.environmentId} ${error.projectTitle} ${error.message}`,
+    label:
+      error.projectTitle ||
+      environments.find((environment) => environment.environmentId === error.environmentId)
+        ?.environmentLabel ||
+      gt({ context: "fallback name for a server" })`Environment`,
+    message: error.message,
+    hasProject: Boolean(error.projectTitle),
+  }));
+  const listNotices = (() => {
+    if (Platform.OS === "android") {
+      const plan = groupPullRequestLoadNotices({
+        signIns: signInItems,
+        errors: errorItems,
+        t,
+        resolve: m,
+      });
+      if (plan.kind === "empty") return null;
+      if (plan.kind === "single-sign-in") {
+        return (
+          <MeituanCodeSignInNotice
+            environmentId={plan.signIn.environmentId}
+            issue={plan.signIn.issue}
+            environmentLabel={plan.signIn.environmentLabel}
+            connected={plan.signIn.connected}
+            reload={result.reloadAfterMeituanSignIn}
+          />
+        );
+      }
+      return (
+        <PullRequestListErrorsBanner
+          key={JSON.stringify(targets)}
+          summary={plan.summary}
+          items={plan.errors}
+          signInContent={
+            plan.signIns.length > 0 ? (
+              <View className="gap-2">
+                {plan.signIns.map((signIn, index) => (
+                  <View
+                    key={signIn.environmentId}
+                    className={index > 0 ? "border-t border-border-subtle/60 pt-2" : undefined}
+                  >
+                    <MeituanCodeSignInNotice
+                      embedded
+                      environmentId={signIn.environmentId}
+                      issue={signIn.issue}
+                      environmentLabel={signIn.environmentLabel}
+                      connected={signIn.connected}
+                      reload={result.reloadAfterMeituanSignIn}
+                    />
+                  </View>
+                ))}
+              </View>
+            ) : undefined
+          }
+        />
+      );
+    }
+    const iosErrorsPlan = groupPullRequestLoadNotices({
+      signIns: [],
+      errors: errorItems,
+      t,
+      resolve: m,
+    });
+    return (
+      <>
+        {signInItems.map((signIn) => (
+          <MeituanCodeSignInNotice
+            key={signIn.environmentId}
+            environmentId={signIn.environmentId}
+            issue={signIn.issue}
+            environmentLabel={signIn.environmentLabel}
+            connected={signIn.connected}
+            reload={result.reloadAfterMeituanSignIn}
+          />
+        ))}
+        {iosErrorsPlan.kind === "collapsed" ? (
+          <PullRequestListErrorsBanner
+            key={JSON.stringify(targets)}
+            summary={iosErrorsPlan.summary}
+            items={iosErrorsPlan.errors}
+          />
+        ) : null}
+      </>
+    );
+  })();
   const renderPullRequest = ({ item }: { readonly item: EnvironmentPullRequestListEntry }) => (
     <PullRequestListRow
       item={item}
@@ -403,37 +501,7 @@ export function PullRequestsScreen(
               }
               filters={filters}
             />
-            {[...result.meituanSignIns].map(([id, issue]) => (
-              <MeituanCodeSignInNotice
-                key={id}
-                environmentId={id}
-                issue={issue}
-                environmentLabel={
-                  targets.length > 1
-                    ? environments.find((environment) => environment.environmentId === id)
-                        ?.environmentLabel
-                    : undefined
-                }
-                connected={connectedTargets.some((target) => target.environmentId === id)}
-                reload={result.reloadAfterMeituanSignIn}
-              />
-            ))}
-            {result.data?.errors.length ? (
-              <PullRequestListErrorsBanner
-                key={JSON.stringify(targets)}
-                items={result.data.errors.map((error) => ({
-                  key: `${error.environmentId} ${error.projectTitle} ${error.message}`,
-                  label:
-                    error.projectTitle ||
-                    environments.find(
-                      (environment) => environment.environmentId === error.environmentId,
-                    )?.environmentLabel ||
-                    gt({ context: "fallback name for a server" })`Environment`,
-                  message: error.message,
-                  hasProject: Boolean(error.projectTitle),
-                }))}
-              />
-            ) : null}
+            {listNotices}
           </>
         }
         ListFooterComponent={

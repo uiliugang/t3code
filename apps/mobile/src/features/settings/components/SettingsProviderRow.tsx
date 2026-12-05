@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
 import { useGT } from "gt-react-native";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
+import { ROW_MIN_HEIGHT as ANDROID_ROW_MIN_HEIGHT } from "../../../components/ui/listMetrics.android";
 import { ThemedSwitch } from "../../../components/ui/ThemedSwitch";
 import { cn } from "../../../lib/cn";
 import { ConnectionStatusDot } from "../../connection/ConnectionStatusDot";
@@ -65,6 +66,9 @@ export function SettingsProviderRow(props: {
         "flex-row items-center gap-3 bg-grouped-card px-4 py-3.5",
         props.separated && "border-t border-border-subtle",
       )}
+      style={
+        Platform.OS === "android" ? { minHeight: ANDROID_ROW_MIN_HEIGHT.twoLineItem } : undefined
+      }
     >
       {props.onPress ? (
         <Pressable
@@ -88,7 +92,7 @@ export function SettingsProviderRow(props: {
           value={props.toggle.value}
         />
       ) : null}
-      {props.onPress ? (
+      {props.onPress && Platform.OS !== "android" ? (
         <Pressable
           accessibilityElementsHidden
           importantForAccessibility="no-hide-descendants"

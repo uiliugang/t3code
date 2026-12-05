@@ -22,9 +22,11 @@ import {
 } from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react-native";
 import { Fragment, type ReactNode, use, useId, useState } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import { useNowMinuteMs } from "../../lib/clock";
+import { ANDROID_SHAPE } from "../../lib/designTokens";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { ROW_MIN_HEIGHT as ANDROID_ROW_MIN_HEIGHT } from "../../components/ui/listMetrics.android";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { Defs, Path, Pattern, Rect, Svg } from "react-native-svg";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -527,7 +529,16 @@ export function UsageLimitsSection({
                 </Text>
               </View>
               {windows.length === 0 ? null : (
-                <View className="rounded-[24px] border-continuous bg-grouped-card">
+                <View
+                  className={
+                    Platform.OS === "android"
+                      ? "bg-grouped-card"
+                      : "rounded-[24px] border-continuous bg-grouped-card"
+                  }
+                  style={
+                    Platform.OS === "android" ? { borderRadius: ANDROID_SHAPE.large } : undefined
+                  }
+                >
                   {windows.map((window, index) => {
                     const details =
                       pool.driver === "cursor"
@@ -556,7 +567,15 @@ export function UsageLimitsSection({
         );
       })}
       {externalLinks.map((link) => (
-        <View key={link.url} className="gap-3 rounded-xl border border-border-subtle p-4">
+        <View
+          key={link.url}
+          className={
+            Platform.OS === "android"
+              ? "gap-3 bg-grouped-card p-4"
+              : "gap-3 rounded-xl border border-border-subtle p-4"
+          }
+          style={Platform.OS === "android" ? { borderRadius: ANDROID_SHAPE.large } : undefined}
+        >
           <Text className="text-base font-t3-medium text-foreground">{link.label}</Text>
           <Text className="text-xs text-foreground-muted">{link.accounts.join(", ")}</Text>
           {link.message ? (
@@ -576,7 +595,16 @@ export function UsageLimitsSection({
         accessibilityLabel={t("Usage sources")}
         accessibilityHint={t("Add or edit HTTP usage sources")}
         onPress={() => navigation.navigate("SettingsUsageSources")}
-        className="min-h-[44px] flex-row items-center gap-2.5 rounded-xl border border-border-subtle px-4 py-3 active:opacity-60"
+        className={
+          Platform.OS === "android"
+            ? "flex-row items-center gap-2.5 bg-grouped-card px-4 py-3 active:opacity-60"
+            : "min-h-[44px] flex-row items-center gap-2.5 rounded-xl border border-border-subtle px-4 py-3 active:opacity-60"
+        }
+        style={
+          Platform.OS === "android"
+            ? { borderRadius: ANDROID_SHAPE.large, minHeight: ANDROID_ROW_MIN_HEIGHT.twoLineItem }
+            : undefined
+        }
       >
         <SymbolView name="chart.bar" size={16} tintColorClassName="accent-icon" />
         <View className="min-w-0 flex-1">
@@ -585,7 +613,9 @@ export function UsageLimitsSection({
             {t("Add or edit HTTP usage sources")}
           </Text>
         </View>
-        <SymbolView name="chevron.right" size={13} tintColorClassName="accent-chevron" />
+        {Platform.OS === "android" ? null : (
+          <SymbolView name="chevron.right" size={13} tintColorClassName="accent-chevron" />
+        )}
       </Pressable>
     </View>
   );
@@ -612,10 +642,17 @@ function MobileLimitNoticesCard(props: {
       : t("Provider notices ({count})", { count: notices.length }));
   const details = notices.filter((notice) => notice !== summary);
 
+  const isAndroid = Platform.OS === "android";
+
   return (
     <View
       accessibilityLiveRegion="polite"
-      className="rounded-xl border border-warning-border bg-warning px-3.5 py-2.5"
+      className={
+        isAndroid
+          ? "overflow-hidden border border-warning-border bg-warning"
+          : "rounded-xl border border-warning-border bg-warning px-3.5 py-2.5"
+      }
+      style={isAndroid ? { borderRadius: ANDROID_SHAPE.medium } : undefined}
     >
       {details.length > 0 ? (
         <>
@@ -625,7 +662,12 @@ function MobileLimitNoticesCard(props: {
             accessibilityState={{ expanded }}
             onPress={() => setExpanded((value) => !value)}
             onLongPress={() => undefined}
-            className="min-h-[48px] flex-row items-center gap-2.5 active:opacity-70"
+            className={
+              isAndroid
+                ? "flex-row items-center gap-2.5 px-3.5 py-2 active:opacity-70"
+                : "min-h-[48px] flex-row items-center gap-2.5 active:opacity-70"
+            }
+            style={isAndroid ? { minHeight: ANDROID_ROW_MIN_HEIGHT.control } : undefined}
           >
             <SymbolView
               name="exclamationmark.triangle"
@@ -633,7 +675,9 @@ function MobileLimitNoticesCard(props: {
               tintColorClassName="accent-warning-foreground"
             />
             <Text
-              numberOfLines={failure === null ? 2 : undefined}
+              numberOfLines={
+                isAndroid ? (expanded ? undefined : 1) : failure === null ? 2 : undefined
+              }
               ellipsizeMode="tail"
               className="min-w-0 flex-1 text-xs font-t3-medium text-warning-foreground"
             >
@@ -646,7 +690,13 @@ function MobileLimitNoticesCard(props: {
             />
           </Pressable>
           {expanded ? (
-            <View className="mt-2 gap-1.5 border-t border-warning-border/60 pt-2">
+            <View
+              className={
+                isAndroid
+                  ? "gap-1.5 border-t border-warning-border/60 px-3.5 py-2.5"
+                  : "mt-2 gap-1.5 border-t border-warning-border/60 pt-2"
+              }
+            >
               {details.map((detail) => (
                 <Text key={detail} selectable className="text-xs text-warning-foreground">
                   {detail}
@@ -656,7 +706,14 @@ function MobileLimitNoticesCard(props: {
           ) : null}
         </>
       ) : (
-        <View className="flex-row items-center gap-2.5">
+        <View
+          className={
+            isAndroid
+              ? "flex-row items-center gap-2.5 px-3.5 py-2"
+              : "flex-row items-center gap-2.5"
+          }
+          style={isAndroid ? { minHeight: ANDROID_ROW_MIN_HEIGHT.control } : undefined}
+        >
           <SymbolView
             name="exclamationmark.triangle"
             size={15}

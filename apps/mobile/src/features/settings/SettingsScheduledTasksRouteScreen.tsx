@@ -52,6 +52,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Button } from "../../components/ui/Button";
 import { AppText as Text } from "../../components/ui/AppText";
+import { ROW_MIN_HEIGHT as ANDROID_ROW_MIN_HEIGHT } from "../../components/ui/listMetrics.android";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import {
   EnvironmentMachineSymbol,
@@ -419,6 +420,7 @@ function PickerRow(props: {
           ? "min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3 active:opacity-70 disabled:opacity-50"
           : "min-h-14 flex-row items-center gap-3 px-4 py-3 active:opacity-70 disabled:opacity-50"
       }
+      style={Platform.OS === "android" ? { minHeight: ANDROID_ROW_MIN_HEIGHT.item } : undefined}
     >
       <Text textRole="body" className="text-foreground">
         {props.label}
@@ -430,12 +432,14 @@ function PickerRow(props: {
       >
         {props.value}
       </Text>
-      <SymbolView
-        name="chevron.right"
-        size={14}
-        tintColorClassName="accent-chevron"
-        type="monochrome"
-      />
+      {Platform.OS === "android" ? null : (
+        <SymbolView
+          name="chevron.right"
+          size={14}
+          tintColorClassName="accent-chevron"
+          type="monochrome"
+        />
+      )}
     </Pressable>
   );
 }
@@ -1200,6 +1204,9 @@ function TaskForm({
                 }
                 onPress={() => setTimePickerOpen((open) => !open)}
                 className="min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3 active:opacity-70"
+                style={
+                  Platform.OS === "android" ? { minHeight: ANDROID_ROW_MIN_HEIGHT.item } : undefined
+                }
               >
                 <Text textRole="body" className="text-foreground">
                   {t("Time")}
@@ -1211,12 +1218,14 @@ function TaskForm({
                   {formatTime(draft.schedule.timeOfDay)}
                   {runAtZone ? ` ${runAtZone}` : ""}
                 </Text>
-                <SymbolView
-                  name="chevron.right"
-                  size={14}
-                  tintColorClassName="accent-chevron"
-                  type="monochrome"
-                />
+                {Platform.OS === "android" ? null : (
+                  <SymbolView
+                    name="chevron.right"
+                    size={14}
+                    tintColorClassName="accent-chevron"
+                    type="monochrome"
+                  />
+                )}
               </Pressable>
               {timePickerOpen ? (
                 <DateTimePicker
@@ -1294,6 +1303,11 @@ function TaskForm({
                     }
                     onPress={() => setRunAtPicker((open) => (open === field ? null : field))}
                     className="min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3 active:opacity-70"
+                    style={
+                      Platform.OS === "android"
+                        ? { minHeight: ANDROID_ROW_MIN_HEIGHT.item }
+                        : undefined
+                    }
                   >
                     <Text textRole="body" className="text-foreground">
                       {t(field === "date" ? "Date" : "Time")}
@@ -1304,12 +1318,14 @@ function TaskForm({
                     >
                       {label}
                     </Text>
-                    <SymbolView
-                      name="chevron.right"
-                      size={14}
-                      tintColorClassName="accent-chevron"
-                      type="monochrome"
-                    />
+                    {Platform.OS === "android" ? null : (
+                      <SymbolView
+                        name="chevron.right"
+                        size={14}
+                        tintColorClassName="accent-chevron"
+                        type="monochrome"
+                      />
+                    )}
                   </Pressable>
                   {runAtPicker === field ? (
                     <DateTimePicker

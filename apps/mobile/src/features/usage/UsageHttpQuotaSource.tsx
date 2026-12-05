@@ -2,8 +2,9 @@ import type { EnvironmentId, HttpQuotaAccount, UsageLimitSourceSnapshot } from "
 import { remainingPercent } from "@t3tools/shared/usageLimits";
 import { httpQuotaAccountNotice } from "@t3tools/shared/usageLimitsCopy";
 import { T, useMessages, Var } from "gt-react-native";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
+import { ANDROID_SHAPE } from "../../lib/designTokens";
 import { useUiLanguage, useUiTranslation } from "../../lib/useUiTranslation";
 import { resetLabels } from "./UsageLimitsSection";
 import { UsageQuotaLogin } from "./UsageQuotaLogin";
@@ -82,7 +83,14 @@ export function UsageHttpQuotaSource({
   const m = useMessages();
   const t = useUiTranslation();
   return (
-    <View className="gap-3 rounded-[24px] bg-grouped-card p-4">
+    <View
+      className={
+        Platform.OS === "android"
+          ? "gap-3 bg-grouped-card p-4"
+          : "gap-3 rounded-[24px] bg-grouped-card p-4"
+      }
+      style={Platform.OS === "android" ? { borderRadius: ANDROID_SHAPE.large } : undefined}
+    >
       <Text className="text-base font-t3-medium text-foreground">{source.label}</Text>
       {(source.quotaAccounts ?? []).map((account) => {
         const notice = httpQuotaAccountNotice(account, m);
