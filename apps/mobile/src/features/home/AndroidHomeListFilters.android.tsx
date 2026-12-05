@@ -14,7 +14,6 @@ import {
 import type { HomeListSelection } from "./home-list-filter-menu";
 
 const ALL_PROJECTS = "projects:all";
-const PROJECT_DONE = "projects:done";
 // Project scope keys carry a NUL separator, so ids travel as JSON rather than raw strings.
 const actionId = (field: "environment" | "project", value: string | null) =>
   JSON.stringify([field, value]);
@@ -40,7 +39,6 @@ export function AndroidHomeListFilters(
   },
 ) {
   const gt = useGT();
-  const [projectDraft, setProjectDraft] = useState<ReadonlyArray<string> | null>(null);
   const [environmentSheetOpen, setEnvironmentSheetOpen] = useState(false);
   const environment = props.environments.find(
     (item) => item.environmentId === props.selectedEnvironmentId,
@@ -60,7 +58,7 @@ export function AndroidHomeListFilters(
     projectCount > 1
       ? gt`${{ count: projectCount }} projects selected`
       : (singleSelectedProject ?? gt`All projects`);
-  const selectedProjects = new Set(projectDraft ?? props.selectedProjectKeys);
+  const selectedProjects = new Set(props.selectedProjectKeys);
   const hiddenProjectKeys =
     props.selectedEnvironmentId === null ? [] : (props.hiddenProjectKeys ?? []);
 
@@ -83,7 +81,6 @@ export function AndroidHomeListFilters(
       title: gt`All projects`,
       state: selectedProjects.size === 0 ? ("on" as const) : ("off" as const),
     },
-    { id: PROJECT_DONE, title: gt`Done` },
     ...props.projects.map((project) => ({
       id: actionId("project", project.key),
       title: project.label,
@@ -110,31 +107,21 @@ export function AndroidHomeListFilters(
     if (parsed[1] === null) props.onEnvironmentChange(null);
     else if (selected) props.onEnvironmentChange(selected.environmentId);
   };
-  const applyProjectDraft = () => {
-    if (projectDraft !== null) {
-      props.onProjectsChange([
-        ...props.projects.filter((project) => selectedProjects.has(project.key)).map((p) => p.key),
-        ...hiddenProjectKeys,
-      ]);
-    }
-    setProjectDraft(null);
-  };
   const selectProject = (id: string) => {
     if (id === ALL_PROJECTS) {
-      setProjectDraft([]);
-      return;
-    }
-    if (id === PROJECT_DONE) {
-      applyProjectDraft();
+      props.onProjectsChange([...hiddenProjectKeys]);
       return;
     }
     const parsed = parseActionId(id);
     if (parsed?.[0] !== "project" || parsed[1] === null) return;
     const key = parsed[1];
-    setProjectDraft((current) => {
-      const keys = current ?? props.selectedProjectKeys;
-      return keys.includes(key) ? keys.filter((item) => item !== key) : [...keys, key];
-    });
+    const nextSelected = new Set(props.selectedProjectKeys);
+    if (nextSelected.has(key)) nextSelected.delete(key);
+    else nextSelected.add(key);
+    props.onProjectsChange([
+      ...props.projects.filter((project) => nextSelected.has(project.key)).map((p) => p.key),
+      ...hiddenProjectKeys,
+    ]);
   };
 
   return (
@@ -192,7 +179,7 @@ export function AndroidHomeListFilters(
         className="min-w-0 max-w-full shrink"
         title={gt`Filter projects`}
         actions={projectActions}
-        keepOpen={(action) => action.id !== PROJECT_DONE}
+        keepOpen={(action) => action.id !== ALL_PROJECTS}
         onPressAction={({ nativeEvent }) => selectProject(nativeEvent.event)}
       >
         {(open, expanded) => (
@@ -203,10 +190,7 @@ export function AndroidHomeListFilters(
             expanded={expanded}
             icon={props.compact ? "folder" : undefined}
             pill={props.pill}
-            onPress={() => {
-              setProjectDraft(null);
-              open();
-            }}
+            onPress={open}
           />
         )}
       </AndroidAnchoredMenu>

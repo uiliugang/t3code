@@ -243,6 +243,23 @@ describe("SidebarUpdatePill visibility", () => {
     await userEvent.keyboard("{Escape}");
     await expect.element(update).toHaveFocus();
   });
+
+  it("does not render a stray back arrow button in the footer on utility pages", async () => {
+    setup(null);
+    await page.viewport(1400, 900);
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <SidebarProvider>
+          <div className="w-64">
+            <SidebarChromeFooter />
+          </div>
+        </SidebarProvider>
+      </AppAtomRegistryProvider>,
+      { router: "/requirements" },
+    );
+    await expect.element(screen.getByRole("list", { name: "Sidebar shortcuts" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Back" }).query()).toBeNull();
+  });
 });
 
 describe("SidebarUpdatePill release notes", () => {

@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { antigravityRateModel } from "../provider/Drivers/antigravityUsageReader.ts";
 import { keepsUsageRecord } from "./usageAggregation.ts";
 
 const isUsageProvider = Schema.is(UsageProviderKind);
@@ -13,9 +14,12 @@ const decodeMixedModels = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Array(Schema.String)),
 );
 
+type ThroughputSample = NonNullable<UsageSummary["outputThroughput"]>[number];
+
 export const readUsageOutputThroughput = Effect.fn("UsageService.readOutputThroughput")(function* (
   input: UsageSummaryInput,
   modelAliases: ReadonlyMap<string, string>,
+  scannedBuckets?: ReadonlyArray<{ readonly provider: string; readonly model: string }>,
 ) {
   const start = DateTime.make(`${input.sinceDay}T00:00:00Z`);
   const lastDay = DateTime.make(`${input.untilDay}T00:00:00Z`);
@@ -71,11 +75,45 @@ export const readUsageOutputThroughput = Effect.fn("UsageService.readOutputThrou
       GROUP BY 1, 2, 3
       ORDER BY 1, 2, 3
     `.pipe(NodeSqliteClient.readOnly);
-  const samples: NonNullable<UsageSummary["outputThroughput"]>[number][] = [];
+  const knownAntigravityModels = new Set<string>();
+  for (const bucket of scannedBuckets ?? []) {
+    if (bucket.provider === "antigravity") knownAntigravityModels.add(bucket.model);
+  }
+  for (const [from, to] of modelAliases) {
+    if (knownAntigravityModels.has(to)) knownAntigravityModels.add(from);
+  }
+  for (const selector of [
+    ...(input.modelFilter?.include ?? []),
+    ...(input.modelFilter?.exclude ?? []),
+  ]) {
+    if (selector.provider === undefined || selector.provider === "antigravity") {
+      knownAntigravityModels.add(selector.model);
+    }
+  }
+  // Antigravity transcripts append thinking suffixes (e.g. gemini-4-neon-high) even when
+  // its conversation DB records the base model (gemini-4-neon); match whichever form usage uses.
+  const antigravityUsageModel = (model: string) => {
+    if (model === "" || knownAntigravityModels.has(model)) return model;
+    const base = antigravityRateModel(model);
+    return base !== model && knownAntigravityModels.has(base) ? base : model;
+  };
+  const merged = new Map<
+    string,
+    {
+      readonly provider: ThroughputSample["provider"];
+      readonly model?: string;
+      outputTokens: number;
+      durationMs: number;
+    }
+  >();
   for (const row of rows) {
     if (row.durationMs <= 0 || !isUsageProvider(row.provider)) continue;
     const usageModel = (model: string) =>
-      row.provider === "opencode" ? (parseOpenCodeModelSlug(model)?.modelID ?? model) : model;
+      row.provider === "opencode"
+        ? (parseOpenCodeModelSlug(model)?.modelID ?? model)
+        : row.provider === "antigravity"
+          ? antigravityUsageModel(model)
+          : model;
     const model = usageModel(row.model?.trim() ?? "");
     if (row.mixedModels !== null) {
       const models = decodeMixedModels(row.mixedModels);
@@ -89,12 +127,20 @@ export const readUsageOutputThroughput = Effect.fn("UsageService.readOutputThrou
     } else if (!keepsUsageRecord(input.modelFilter, { provider: row.provider, model })) {
       continue;
     }
-    samples.push({
-      provider: row.provider,
-      ...(model === "" ? {} : { model: modelAliases.get(model) ?? model }),
-      outputTokens: row.outputTokens,
-      durationMs: row.durationMs,
-    });
+    const outputModel = model === "" ? undefined : (modelAliases.get(model) ?? model);
+    const key = outputModel === undefined ? `${row.provider}\0` : `${row.provider}\0${outputModel}`;
+    const existing = merged.get(key);
+    if (existing !== undefined) {
+      existing.outputTokens += row.outputTokens;
+      existing.durationMs += row.durationMs;
+    } else {
+      merged.set(key, {
+        provider: row.provider,
+        ...(outputModel === undefined ? {} : { model: outputModel }),
+        outputTokens: row.outputTokens,
+        durationMs: row.durationMs,
+      });
+    }
   }
-  return samples.length === 0 ? undefined : samples;
+  return merged.size === 0 ? undefined : [...merged.values()];
 });

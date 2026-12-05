@@ -1257,6 +1257,7 @@ export const make = Effect.gen(function* () {
     const outputThroughput = yield* readUsageOutputThroughput(
       input,
       resolveModelAliases(settings.usageModelAliases),
+      scanned.buckets,
     ).pipe(
       Effect.provideService(SqlClient.SqlClient, sql),
       Effect.catch((error) =>

@@ -735,16 +735,6 @@ function UnifiedRequirementBoard({
         onPress: viewAction.onPress,
       },
       ...managementItems,
-      ...(Platform.OS === "android"
-        ? [
-            {
-              id: "app-settings",
-              title: gt`Settings`,
-              icon: "gearshape" as const,
-              onPress: () => selectTab("settings"),
-            },
-          ]
-        : []),
     ],
   };
 
