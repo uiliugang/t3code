@@ -113,6 +113,7 @@ function PendingHandoffRequest(props: {
   const hasDraft = threadDraftEntries(useAtomValue(composerDraftsAtom), draftKey).length > 0;
   const localWorkLoaded = useAtomValue(handoffLocalWorkLoadedAtom);
   const options = targets.data?.options ?? [];
+  const blockedReason = targets.data?.blockedReason ?? null;
   // Machines this client is connected to that the thread's environment has no link to yet.
   // Linking is changed on this thread's machine too, which this session may not be allowed to.
   const mayLinkHere = useAtomValue(peerLinkEnvironment.link.permissionAtom(props.environmentId));
@@ -233,6 +234,11 @@ function PendingHandoffRequest(props: {
                   : gt`It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only.`}
         </Text>
       </View>
+      {blockedReason !== null ? (
+        <Text accessibilityRole="alert" className="font-sans text-sm text-danger-foreground">
+          {blockedReason}
+        </Text>
+      ) : null}
       {error !== null ? (
         <Text accessibilityRole="alert" className="font-sans text-sm text-danger-foreground">
           {error}
@@ -323,6 +329,7 @@ function PendingHandoffRequest(props: {
           hasDraft ||
           !localWorkLoaded ||
           !canMove ||
+          blockedReason !== null ||
           target === undefined ||
           (needsProject && !project.projectId && !project.clone)
         }

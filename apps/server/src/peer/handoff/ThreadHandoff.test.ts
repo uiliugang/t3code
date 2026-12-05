@@ -95,6 +95,10 @@ const box = descriptorOf("environment-box", "Box", {
 });
 /** A destination from before imported messages could carry attachments. */
 const legacyBox = descriptorOf("environment-box", "Box", { threadImportProjectSubpath: true });
+/** A destination from before a project could be placed in a repository subdirectory. */
+const noSubpathBox = descriptorOf("environment-old-box", "Old box", {
+  threadImportAttachments: true,
+});
 const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 
 const git = (cwd: string, args: ReadonlyArray<string>) =>
@@ -619,6 +623,141 @@ it.live("does not move a plain folder's conversation without its files", () =>
         (yield* source.orchestrator.getThreadProjection(threadId)).thread.handoff?.state,
       ).not.toBe("departed");
       expect(yield* fs.readFileString(path.join(plain, "notes.txt"))).toBe("untracked work");
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("preflight finds nothing to block a normal Git thread", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { laptopRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const source = yield* makeLaptop(laptopRepo, turns);
+      yield* createThread(source, laptopRepo);
+      expect(yield* source.handoff.preflight(threadId)).toEqual({});
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("preflight refuses a folder that is not a Git repository", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root } = yield* makeRepos;
+      const plain = path.join(root, "plain");
+      yield* fs.makeDirectory(plain);
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const source = yield* makeLaptop(plain, turns);
+      yield* createThread(source, plain);
+      const preflight = yield* source.handoff.preflight(threadId);
+      expect(preflight.blockedReason).toContain("not a Git repository");
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("preflight reports a multi-repository workspace", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { laptopRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const source = yield* makeLaptop(laptopRepo, turns);
+      yield* createThread(source, laptopRepo);
+      const base = workspaceFixture({ projectId: ProjectId.make("project:laptop") });
+      const workspace = {
+        ...base,
+        resources: base.resources.map((resource, i) =>
+          i === 0 ? { ...resource, checkoutRoot: laptopRepo } : resource,
+        ),
+        bindings: base.bindings.map((binding, i) =>
+          i === 0 ? { ...binding, executionPath: laptopRepo } : binding,
+        ),
+      };
+      yield* source.orchestrator.dispatch({
+        type: "thread.workspace.bind",
+        commandId: CommandId.make("command:bind-multi-repo"),
+        threadId,
+        expectedWorkspaceRevisionId: null,
+        workspace,
+      });
+      const preflight = yield* source.handoff.preflight(threadId);
+      expect(preflight.blockedReason).toContain("multiple repositories");
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("preflight reports an archived thread", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { laptopRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const source = yield* makeLaptop(laptopRepo, turns);
+      yield* createThread(source, laptopRepo);
+      yield* source.orchestrator.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("command:archive"),
+        threadId,
+      });
+      expect((yield* source.handoff.preflight(threadId)).blockedReason).toBe(
+        "Unarchive the thread to move it.",
+      );
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("preflight reports a thread still held to a limited link", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { laptopRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const source = yield* makeLaptop(laptopRepo, turns);
+      yield* source.orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "agent",
+        creationSource: "mcp",
+        commandId: CommandId.make("command:create:fenced"),
+        threadId,
+        projectId: ProjectId.make("project:laptop"),
+        title: "Came over a limited link",
+        modelSelection,
+        runtimeMode: "auto",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: laptopRepo,
+        linkOrigin: { sessionId: "session-elsewhere", label: "Elsewhere", access: "auto" },
+      });
+      expect((yield* source.handoff.preflight(threadId)).blockedReason).toContain("limited link");
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("preflight reports background subagents still working", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { laptopRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const source = yield* makeLaptop(laptopRepo, turns);
+      yield* seedThread(source, laptopRepo);
+      const records = yield* source.threads.getThreadRecords(threadId, ["providerThreads"]);
+      const providerThread = records.providerThreads[0];
+      if (providerThread === undefined) return yield* Effect.die("no provider thread");
+      const now = yield* DateTime.now;
+      yield* source.projections.apply({
+        id: EventId.make("event:handoff-subagent"),
+        type: "provider-thread.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          ...providerThread,
+          updatedAt: now,
+          pendingBackgroundTasks: [
+            { taskId: "native-task:review", kind: "subagent", description: "Review" },
+          ],
+        },
+      });
+      expect((yield* source.handoff.preflight(threadId)).blockedReason).toContain(
+        "Background subagents",
+      );
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );
@@ -1342,6 +1481,43 @@ it.live("a move offers every checkout there that has the thread's repository", (
             { id: "project:box", workspaceRoot: boxRepo },
             { id: "project:box-second", workspaceRoot: secondRepo },
           ],
+        },
+      ]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a destination that cannot place a project in a subdirectory is not offered", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const subpath = "apps/login";
+      const laptopProject = path.join(laptopRepo, subpath);
+      const boxProject = path.join(boxRepo, subpath);
+      for (const project of [laptopProject, boxProject]) {
+        yield* fs.makeDirectory(project, { recursive: true });
+        yield* fs.writeFileString(path.join(project, "module.ts"), "export {};\n");
+      }
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const old = yield* serveBox(
+        boxProject,
+        path.join(root, "old-box-state"),
+        turns,
+        undefined,
+        undefined,
+        noSubpathBox,
+      );
+      const source = yield* makeLaptop(laptopProject, turns);
+      yield* linkTo(source.links, old, "full-access");
+      yield* createThread(source, laptopProject);
+
+      expect(yield* source.handoff.options(threadId)).toMatchObject([
+        {
+          environmentId: noSubpathBox.environmentId,
+          projectId: null,
+          reason: "Update the destination to move a project in a repository subdirectory.",
         },
       ]);
     }),

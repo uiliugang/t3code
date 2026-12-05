@@ -98,6 +98,7 @@ function PendingHandoffRequest(props: {
   // Two clicks can land before a render.
   const inFlight = useRef(false);
   const options = targets.data?.options ?? [];
+  const blockedReason = targets.data?.blockedReason ?? null;
   // Machines this client is connected to and may link the thread's environment to itself.
   const candidates = handoffLinkCandidates(useLinkableMachines(props.environmentId, true));
   const mayLink = useEnvironmentsWithScope(candidates, AuthAccessWriteScope);
@@ -222,6 +223,11 @@ function PendingHandoffRequest(props: {
           </T>
         </p>
       </div>
+      {blockedReason !== null ? (
+        <p role="alert" className="text-xs text-destructive">
+          {blockedReason}
+        </p>
+      ) : null}
       <Select
         value={target?.environmentId ?? null}
         disabled={disabled || (options.length === 0 && linkable.length === 0)}
@@ -307,6 +313,7 @@ function PendingHandoffRequest(props: {
           disabled={
             disabled ||
             hasDraft ||
+            blockedReason !== null ||
             target === undefined ||
             (needsProject && !project.projectId && !project.clone)
           }

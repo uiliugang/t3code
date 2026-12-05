@@ -94,6 +94,13 @@ export class ThreadHandoff extends Context.Service<
       threadId: ThreadId,
     ) => Effect.Effect<ReadonlyArray<ThreadHandoffOption>, ThreadHandoffError>;
     /**
+     * The deterministic local reason this thread cannot move, checked before asking any
+     * linked machine. A running turn is not one: an accepted request waits for it to end.
+     */
+    readonly preflight: (
+      threadId: ThreadId,
+    ) => Effect.Effect<{ readonly blockedReason?: string }, ThreadHandoffError>;
+    /**
      * Shows a card in the calling agent's thread asking its user to move it. Nothing moves
      * until a client answers with `start`; `environmentId` is a suggestion the user may change.
      */
@@ -221,6 +228,29 @@ const make = Effect.gen(function* () {
       });
     }
     return project;
+  });
+
+  /** The checkout a move would pack: the thread's working directory, or its project's root. */
+  const checkoutPath = (thread: OrchestrationV2AppThread, workspaceRoot: string | undefined) =>
+    thread.workspace?.bindings.find((binding) => binding.rootId === thread.workspace?.primaryRootId)
+      ?.executionPath ??
+    thread.worktreePath ??
+    workspaceRoot;
+
+  /** Where the thread's project sits within its repository; blank when it cannot be read. */
+  const localProjectSubpath = Effect.fn("ThreadHandoff.localProjectSubpath")(function* (
+    thread: OrchestrationV2AppThread,
+  ) {
+    const project = yield* projects.getById(thread.projectId).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+    );
+    const cwd = checkoutPath(thread, project?.workspaceRoot);
+    if (cwd === undefined) return "";
+    return yield* git.inspectCheckout(cwd).pipe(
+      Effect.map((checkout) => checkout.projectSubpath),
+      Effect.orElseSucceed(() => ""),
+    );
   });
 
   /** The thread's agent, acting on its own behalf there through the link. */
@@ -952,6 +982,8 @@ const make = Effect.gen(function* () {
           (cause) => new ThreadHandoffError({ reason: "failed", message: cause.message, cause }),
         ),
       );
+      // A project inside a repository subdirectory needs a destination that can place it there.
+      const projectSubpath = yield* localProjectSubpath(records.thread);
       return yield* Effect.forEach(
         listed,
         (link) =>
@@ -968,6 +1000,21 @@ const make = Effect.gen(function* () {
                       ? "Not answering right now."
                       : "This link is read-only, so nothing can be moved over it.",
               };
+            }
+            if (projectSubpath !== "") {
+              const resolved = yield* links
+                .resolve(link.environmentId)
+                .pipe(Effect.orElseSucceed(() => undefined));
+              if (
+                resolved !== undefined &&
+                resolved.capabilities.threadImportProjectSubpath !== true
+              ) {
+                return {
+                  ...destination,
+                  projectId: null,
+                  reason: "Update the destination to move a project in a repository subdirectory.",
+                };
+              }
             }
             return yield* inspectRemoteProject(
               scopeFor(records.thread),
@@ -987,6 +1034,37 @@ const make = Effect.gen(function* () {
 
   const notFound = () =>
     new ThreadHandoffError({ reason: "not_found", message: "The thread was not found." });
+
+  const preflight: ThreadHandoff["Service"]["preflight"] = Effect.fn("ThreadHandoff.preflight")(
+    function* (threadId) {
+      const { thread } = yield* threads
+        .getThreadRecords(threadId, [])
+        .pipe(Effect.mapError(notFound));
+      if (thread.archivedAt !== null) {
+        return { blockedReason: "Unarchive the thread to move it." };
+      }
+      // Moving on over a broader link would shed the limit this thread arrived with.
+      if (thread.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin)) {
+        return { blockedReason: STILL_FENCED };
+      }
+      const current = thread.handoff?.state ?? null;
+      if (current === "pending" || current === "departing" || current === "departed") {
+        return { blockedReason: `This thread's move is already ${current}.` };
+      }
+      const project = yield* Effect.result(requireSingleWorkspace(thread));
+      if (project._tag === "Failure") return { blockedReason: project.failure.message };
+      if (yield* subagentsStillWork(threadId)) return { blockedReason: SUBAGENTS_STILL_WORK };
+      const cwd = checkoutPath(thread, project.success.workspaceRoot);
+      const notARepository = {
+        blockedReason:
+          "Moving a folder that is not a Git repository is not supported. Its files would stay behind.",
+      };
+      if (cwd === undefined) return notARepository;
+      const checkout = yield* git.inspectCheckout(cwd);
+      if (!checkout.isRepository) return notARepository;
+      return {};
+    },
+  );
 
   const requestCards = (threadId: ThreadId) =>
     threads
@@ -1395,7 +1473,7 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.ignoreCause({ log: true })),
     );
 
-  return ThreadHandoff.of({ options, propose, start, cancel, adopt, start_, settle });
+  return ThreadHandoff.of({ options, preflight, propose, start, cancel, adopt, start_, settle });
 });
 
 export const layer = Layer.effect(ThreadHandoff, make);

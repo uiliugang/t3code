@@ -119,6 +119,13 @@ export class HandoffGit extends Context.Service<
       readonly outDir: string;
     }) => Effect.Effect<HandoffPackage, HandoffGitError>;
     /**
+     * Whether `cwd` is a Git checkout with at least one commit, and where in its
+     * repository it sits. Reads only; a failure is reported as no repository.
+     */
+    readonly inspectCheckout: (
+      cwd: string,
+    ) => Effect.Effect<{ readonly isRepository: boolean; readonly projectSubpath: string }>;
+    /**
      * Applies a package in `repoRoot`: a new worktree at `worktreePath` on its
      * branch, with the working tree as it was. Nothing is left behind on failure.
      */
@@ -628,7 +635,19 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return HandoffGit.of({ pack, apply });
+  /** A cheap read of what a move would need: a checkout, and where the project sits in it. */
+  const inspectCheckout: HandoffGit["Service"]["inspectCheckout"] = Effect.fn(
+    "HandoffGit.inspectCheckout",
+  )(function* (cwd) {
+    const isRepository = yield* ok(cwd, ["rev-parse", "--verify", "HEAD"]).pipe(
+      Effect.orElseSucceed(() => false),
+    );
+    if (!isRepository) return { isRepository: false, projectSubpath: "" };
+    const subpath = yield* projectSubpath(cwd).pipe(Effect.orElseSucceed(() => ""));
+    return { isRepository: true, projectSubpath: subpath };
+  });
+
+  return HandoffGit.of({ pack, apply, inspectCheckout });
 });
 
 export const layer = Layer.effect(HandoffGit, make);
