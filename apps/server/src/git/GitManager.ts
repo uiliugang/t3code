@@ -64,6 +64,7 @@ import {
   sanitizeBranchFragment,
   sanitizeFeatureBranchName,
 } from "@t3tools/shared/git";
+import { routineSpan } from "@t3tools/shared/observability";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 import {
   type ChangeRequestTerminology,
@@ -3919,7 +3920,9 @@ export const make = Effect.gen(function* () {
   // Closed PR results can settle threads or remove worktrees; confirm fresh git state before
   // persisting, and before acting when a caller skipped confirmation (`confirmTerminal: false`).
   const prLookupGitStateByKey = new Map<string, RememberedPrLookupValue>();
-  const rememberPrLookupGitState = Effect.fn("GitManager.rememberPrLookupGitState")(function* <E>(
+  const rememberPrLookupGitState = Effect.fn("GitManager.rememberPrLookupGitState", {
+    attributes: routineSpan,
+  })(function* <E>(
     cwd: string,
     key: string,
     fresh: boolean,

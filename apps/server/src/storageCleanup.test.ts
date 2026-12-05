@@ -409,6 +409,9 @@ const cleanupFixture = (
     let fullStatusCalls = 0;
     let statusCommands = 0;
     let gitInspections = 0;
+    let remoteListCalls = 0;
+    let primaryRemoteCalls = 0;
+    let integratedBranchChecks = 0;
     const worktreeListCalls: Array<string> = [];
     let snapshotReads = 0;
     let onSnapshotRead: Effect.Effect<void> = Effect.void;
@@ -423,6 +426,7 @@ const cleanupFixture = (
     let moveBranchBeforeDelete = false;
     let fetchCalls = 0;
     let workspaceRemovals = 0;
+    let workspaceListCalls = 0;
     let beforeWorkspaceRemoval: Effect.Effect<void> = Effect.void;
     const activated = yield* Deferred.make<void>();
     const context = yield* Layer.build(StorageCleanup.layer).pipe(
@@ -431,8 +435,9 @@ const cleanupFixture = (
         ManagedWorktrees.ManagedWorktrees.of({
           listResiduals: Effect.succeed({ directories: [], results: [] }),
           removeResiduals: () => Effect.succeed([]),
-          list: () =>
-            Effect.forEach(
+          list: () => {
+            workspaceListCalls += 1;
+            return Effect.forEach(
               threads.filter((thread) => thread.workspace),
               (thread) =>
                 Effect.gen(function* () {
@@ -465,7 +470,8 @@ const cleanupFixture = (
                     reason: null,
                   };
                 }),
-            ).pipe(Effect.orDie),
+            ).pipe(Effect.orDie);
+          },
           remove: (_input, options) =>
             Effect.gen(function* () {
               yield* beforeWorkspaceRemoval;
@@ -499,9 +505,15 @@ const cleanupFixture = (
             }
             return yield* git.deleteLocalBranch(input);
           }),
+        resolvePrimaryRemoteName: (cwd: string) =>
+          Effect.sync(() => {
+            primaryRemoteCalls++;
+          }).pipe(Effect.andThen(git.resolvePrimaryRemoteName(cwd))),
         execute: (input) =>
           Effect.gen(function* () {
             gitInspections++;
+            if (input.operation === "StorageCleanup.listRemotes") remoteListCalls++;
+            if (input.operation === "StorageCleanup.integratedBranch") integratedBranchChecks++;
             if (input.args[0] === "status") statusCommands++;
             // Before Git's own clean check: inside `git worktree remove`, or on
             // Windows the same status check the removal makes before deleting.
@@ -682,6 +694,7 @@ const cleanupFixture = (
       service: Context.get(context, StorageCleanup.StorageCleanup),
       repo,
       workspaceRemovals: () => workspaceRemovals,
+      workspaceListCalls: () => workspaceListCalls,
       beforeWorkspaceRemoval: (effect: Effect.Effect<void>) => {
         beforeWorkspaceRemoval = effect;
       },
@@ -805,6 +818,9 @@ const cleanupFixture = (
           ];
         }),
       gitInspections: () => gitInspections,
+      remoteListCalls: () => remoteListCalls,
+      primaryRemoteCalls: () => primaryRemoteCalls,
+      integratedBranchChecks: () => integratedBranchChecks,
       worktreeListCalls: () => [...worktreeListCalls],
       fullStatusCalls: () => fullStatusCalls,
       statusCommands: () => statusCommands,
@@ -1020,6 +1036,51 @@ it.live.each([
   }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
 );
 
+it.effect("resolves one primary remote for every worktree of a repository per sweep", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW_MS);
+    const fixture = yield* cleanupFixture({
+      ...disabledCleanup,
+      worktreeUnchanged: true,
+      worktreeOnDelete: true,
+    });
+    const second = `${fixture.config.worktreesDir}/second`;
+    yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
+    yield* fixture.command(fixture.repo, ["remote", "add", "origin", fixture.repo]);
+    const base = workspaceFixture();
+    const workspace = {
+      ...base,
+      projectId: ProjectId.make("project-1"),
+      resources: base.resources.map((resource, index) => ({
+        ...resource,
+        checkoutRoot: index === 0 ? fixture.worktree : second,
+      })),
+      bindings: base.bindings.map((binding, index) => ({
+        ...binding,
+        sourcePathAtBind: fixture.repo,
+        executionPath: index === 0 ? fixture.worktree : second,
+        launchBranch: index === 0 ? "feature" : "second",
+      })),
+    };
+    fixture.setThreads([
+      shell({
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        workspace,
+        status: "completed",
+        settledAt: at(-2 * DAY_MS),
+      }),
+    ]);
+    const report = yield* fixture.service.runNow;
+    expect(fixture.workspaceRemovals()).toBe(1);
+    expect(report.entries.some((entry) => entry.outcome === "removed")).toBe(true);
+    // Both worktrees were checked, but share one primary repository remote in this sweep.
+    expect(fixture.integratedBranchChecks()).toBe(2);
+    expect(fixture.remoteListCalls()).toBe(1);
+    expect(fixture.primaryRemoteCalls()).toBe(1);
+  }).pipe(Effect.provide(cleanupTestLayer)),
+);
+
 it.effect("keeps a workspace checkout that lost its worktree metadata", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(NOW_MS);
@@ -1066,6 +1127,51 @@ it.effect("keeps a workspace checkout that lost its worktree metadata", () =>
       }),
     );
     expect(yield* fixture.fs.exists(nested)).toBe(true);
+  }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+);
+
+it.effect("reports a busy workspace thread without inspecting its worktrees", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(NOW_MS);
+    const fixture = yield* cleanupFixture();
+    const second = `${fixture.config.worktreesDir}/second`;
+    yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
+    const base = workspaceFixture();
+    const workspace = {
+      ...base,
+      projectId: ProjectId.make("project-1"),
+      resources: base.resources.map((resource, index) => ({
+        ...resource,
+        checkoutRoot: index === 0 ? fixture.worktree : second,
+      })),
+      bindings: base.bindings.map((binding, index) => ({
+        ...binding,
+        sourcePathAtBind: fixture.repo,
+        executionPath: index === 0 ? fixture.worktree : second,
+        launchBranch: index === 0 ? "feature" : "second",
+      })),
+    };
+    fixture.setThreads([
+      shell({
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        workspace,
+        status: "running",
+      }),
+    ]);
+    const report = yield* fixture.service.runNow;
+    expect(report.entries).toContainEqual(
+      expect.objectContaining({
+        kind: "worktree",
+        outcome: "kept",
+        path: fixture.worktree,
+        threadId: ThreadId.make("thread-1"),
+        reason: "Thread is running or has pending work",
+      }),
+    );
+    // Listing would inspect every group with git; a busy thread defers that work.
+    expect(fixture.workspaceListCalls()).toBe(0);
+    expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
   }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
 );
 
@@ -4077,6 +4183,114 @@ describe("automatic sweep cooldown", () => {
       yield* TestClock.setTime(NOW_MS + SLOW_SWEEP_MS * 2);
       yield* fixture.service.drain;
       expect(fixture.snapshotReads()).toBe(3);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("arms a cooldown longer than one minute for a slow automatic sweep", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture();
+      fixture.setThreads([]);
+      const sendFirst = yield* Deferred.make<void>();
+      const firstDelivered = yield* Deferred.make<void>();
+      const sendRest = yield* Deferred.make<void>();
+      const restDelivered = yield* Deferred.make<void>();
+      yield* fixture.activate(
+        Stream.fromEffect(Deferred.await(sendFirst)).pipe(
+          Stream.flatMap(() => Stream.make(deletedEvent("slow-first"))),
+          Stream.concat(
+            Stream.fromEffect(Deferred.succeed(firstDelivered, undefined)).pipe(Stream.drain),
+          ),
+          Stream.concat(
+            Stream.fromEffect(Deferred.await(sendRest)).pipe(
+              Stream.flatMap(() => Stream.make(deletedEvent("slow-rest"))),
+            ),
+          ),
+          Stream.concat(
+            Stream.fromEffect(Deferred.succeed(restDelivered, undefined)).pipe(Stream.drain),
+          ),
+        ),
+      );
+      yield* fixture.service.reports.pipe(
+        Stream.filter((report) => report !== null),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(1);
+
+      // A 70 second automatic sweep used to be capped at a 60 second cooldown.
+      const slowMs = 70_000;
+      let slowed = false;
+      fixture.setOnSnapshotRead(
+        Effect.suspend(() => {
+          if (slowed) return Effect.void;
+          slowed = true;
+          return TestClock.setTime(NOW_MS + slowMs);
+        }),
+      );
+      yield* Deferred.succeed(sendFirst, undefined);
+      yield* Deferred.await(firstDelivered);
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(2);
+
+      // A trigger during the cooldown waits until the full sweep time has passed.
+      yield* Deferred.succeed(sendRest, undefined);
+      yield* Deferred.await(restDelivered);
+      yield* Effect.yieldNow;
+      expect(fixture.snapshotReads()).toBe(2);
+      yield* TestClock.setTime(NOW_MS + slowMs + 60_000);
+      yield* Effect.yieldNow;
+      expect(fixture.snapshotReads()).toBe(2);
+      yield* TestClock.setTime(NOW_MS + slowMs * 2);
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(3);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect("caps a slow automatic sweep's cooldown at ten minutes", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture();
+      fixture.setThreads([]);
+      const twentyMinutes = 20 * 60_000;
+      let slowed = false;
+      fixture.setOnSnapshotRead(
+        Effect.suspend(() => {
+          if (slowed) return Effect.void;
+          slowed = true;
+          return TestClock.setTime(NOW_MS + twentyMinutes);
+        }),
+      );
+      const send = yield* Deferred.make<void>();
+      const delivered = yield* Deferred.make<void>();
+      yield* fixture.activate(
+        Stream.fromEffect(Deferred.await(send)).pipe(
+          Stream.flatMap(() => Stream.make(deletedEvent("capped"))),
+          Stream.concat(
+            Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+          ),
+        ),
+      );
+      // The startup sweep takes twenty minutes but may only defer the next sweep by ten.
+      yield* fixture.service.reports.pipe(
+        Stream.filter((report) => report !== null),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(1);
+
+      yield* Deferred.succeed(send, undefined);
+      yield* Deferred.await(delivered);
+      yield* Effect.yieldNow;
+      expect(fixture.snapshotReads()).toBe(1);
+      yield* TestClock.setTime(NOW_MS + twentyMinutes + 10 * 60_000 - 1);
+      yield* Effect.yieldNow;
+      expect(fixture.snapshotReads()).toBe(1);
+      yield* TestClock.setTime(NOW_MS + twentyMinutes + 10 * 60_000);
+      yield* fixture.service.drain;
+      expect(fixture.snapshotReads()).toBe(2);
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 

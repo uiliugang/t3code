@@ -137,6 +137,8 @@ const fixture = Effect.fn("test.fixture")(function* (remounted = false, containe
   const sessionLive = yield* Ref.make(false);
   const sessionBusy = yield* Ref.make(false);
   const openTerminals = yield* Ref.make<ReadonlyArray<TerminalSummary>>([]);
+  const terminalLists = yield* Ref.make(0);
+  const threadRecordReads = yield* Ref.make(0);
   const layer = ManagedWorktrees.layer.pipe(
     Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
     Layer.provide(
@@ -148,6 +150,9 @@ const fixture = Effect.fn("test.fixture")(function* (remounted = false, containe
           }),
         }),
         Layer.mock(TerminalManager.TerminalManager)({
+          listMetadata: Ref.updateAndGet(terminalLists, (count) => count + 1).pipe(
+            Effect.andThen(Ref.get(openTerminals)),
+          ),
           subscribeMetadata: (listener) =>
             Ref.get(openTerminals).pipe(
               Effect.flatMap((terminals) => listener({ type: "snapshot", terminals })),
@@ -164,7 +169,10 @@ const fixture = Effect.fn("test.fixture")(function* (remounted = false, containe
             ),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getThreadRecords: () => Ref.get(projection),
+          getThreadRecords: () =>
+            Ref.updateAndGet(threadRecordReads, (count) => count + 1).pipe(
+              Effect.andThen(Ref.get(projection)),
+            ),
           getThreadShell: () => Effect.succeed(null),
         }),
         Layer.mock(Orchestrator.OrchestratorV2)({
@@ -211,6 +219,8 @@ const fixture = Effect.fn("test.fixture")(function* (remounted = false, containe
     sessionLive,
     sessionBusy,
     openTerminals,
+    terminalLists,
+    threadRecordReads,
     layer,
   };
 });
@@ -1154,6 +1164,84 @@ it.live.each([
         }),
       );
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("preloads provider sessions and terminals once for a multi-group listing", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { fs, path, git, resources, thread, persist, sql, sessionLive } = context;
+    yield* Ref.set(sessionLive, true);
+    const second = path.join(path.dirname(resources[0]!.checkoutRoot), "second");
+    yield* git.execute({
+      operation: "test",
+      cwd: resources[0]!.checkoutRoot,
+      args: ["worktree", "add", "--detach", second, "HEAD"],
+    });
+    yield* persist({
+      ...thread,
+      id: ThreadId.make("second"),
+      workspace: undefined,
+      title: "Second",
+      worktreePath: second,
+      branch: null,
+    });
+    // Session cwds stay off the thread paths, so only the listing preload canonicalizes them.
+    const sessionCwds = [
+      path.join(resources[0]!.checkoutRoot, "provider"),
+      path.join(second, "provider"),
+    ];
+    for (const [index, cwd] of sessionCwds.entries()) {
+      const payload = JSON.stringify({
+        id: `session-${index}`,
+        driver: "codex",
+        providerInstanceId: "codex",
+        status: "ready",
+        cwd,
+        model: null,
+        capabilities: CodexProviderCapabilitiesV2,
+        createdAt: "2026-10-28T00:00:00Z",
+        updatedAt: "2026-10-28T00:00:00Z",
+        lastError: null,
+      });
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_sessions (provider_session_id, provider, status, updated_at, payload_json) VALUES (${`session-${index}`}, 'codex', 'ready', 'now', ${payload})`;
+    }
+    let sessionCanonicalizations = 0;
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const groups = yield* service.list({});
+      assert.lengthOf(groups, 2);
+      assert.equal(yield* Ref.get(context.terminalLists), 1);
+      // Listing reads runs and pending requests in one query rather than per thread.
+      assert.equal(yield* Ref.get(context.threadRecordReads), 0);
+    }).pipe(
+      Effect.provide(context.layer),
+      Effect.provideService(
+        FileSystem.FileSystem,
+        FileSystem.make({
+          ...fs,
+          realPath: (target: string) => {
+            if (sessionCwds.includes(target)) sessionCanonicalizations += 1;
+            return fs.realPath(target);
+          },
+        }),
+      ),
+    );
+    // Once per session, rather than once per group that may contain it.
+    assert.equal(sessionCanonicalizations, sessionCwds.length);
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("ignores a damaged session that is no longer live while listing", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    // A dead row can outlive its payload; only a live session's cwd matters to the listing.
+    yield* context.sql`INSERT INTO orchestration_v2_projection_provider_sessions (provider_session_id, provider, status, updated_at, payload_json) VALUES ('session-damaged', 'codex', 'ready', 'now', '{"id":')`;
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const [group] = yield* service.list({});
+      assert.equal(group?.status, "ready");
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
 
 it.live(
