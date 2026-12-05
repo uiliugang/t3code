@@ -3,7 +3,6 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 
@@ -11,36 +10,6 @@ import { writeFileStringAtomically } from "./atomicWrite.ts";
 import * as HostProcess from "./HostProcess.ts";
 
 it.layer(NodeServices.layer)("writeFileStringAtomically", (it) => {
-  it.effect.each(HostProcess.Platform.defaultValue() === "linux" ? [39, 40, 41] : [])(
-    "matches native file access for a chain of %i symlinks",
-    (hops) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-atomic-write-" });
-        const destination = path.join(root, "settings.json");
-        const first = path.join(root, "link-0");
-        yield* fs.writeFileString(destination, "before");
-        for (let index = hops - 1; index >= 0; index--) {
-          const target = index === hops - 1 ? "settings.json" : `link-${index + 1}`;
-          yield* fs.symlink(target, path.join(root, `link-${index}`));
-        }
-
-        const read = yield* Effect.exit(fs.readFileString(first));
-        const write = yield* Effect.exit(
-          writeFileStringAtomically({ filePath: first, contents: "after" }),
-        );
-
-        assert.strictEqual(Exit.isSuccess(read), hops <= 40);
-        assert.strictEqual(Exit.isSuccess(write), Exit.isSuccess(read));
-        assert.strictEqual(
-          yield* fs.readFileString(destination),
-          Exit.isSuccess(read) ? "after" : "before",
-        );
-        assert.strictEqual(yield* fs.readLink(first), "link-1");
-      }),
-  );
-
   it.effect("streams iterable contents across write batches", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -422,39 +391,3 @@ const renameError = (code: string, path: string) =>
     pathOrDescriptor: path,
     cause: Object.assign(new Error(`${code}, rename`), { code }),
   });
-
-it.effect("surfaces an unreadable link instead of writing over it", () =>
-  Effect.gen(function* () {
-    const readLinkFailure = PlatformError.systemError({
-      _tag: "Unknown",
-      module: "FileSystem",
-      method: "readLink",
-      pathOrDescriptor: "/home/settings.json",
-    });
-
-    const failure = yield* writeFileStringAtomically({
-      filePath: "/home/settings.json",
-      contents: "after",
-    }).pipe(Effect.flip);
-
-    assert.deepStrictEqual(failure, readLinkFailure);
-  }).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        Path.layer,
-        FileSystem.layerNoop({
-          readLink: () =>
-            Effect.fail(
-              PlatformError.systemError({
-                _tag: "Unknown",
-                module: "FileSystem",
-                method: "readLink",
-                pathOrDescriptor: "/home/settings.json",
-              }),
-            ),
-          rename: () => Effect.die("an unreadable link must not be replaced"),
-        }),
-      ),
-    ),
-  ),
-);

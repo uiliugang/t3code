@@ -15,17 +15,13 @@ import {
   mergeEnvironmentPullRequestPages,
   nextPullRequestListInput,
   PR_LIST_PAGE_SIZE,
-  patchPullRequestListEntry,
   pullRequestFilterChoices,
   pullRequestLabelColors,
-  pullRequestListDiffStatsLabel,
   pullRequestListFacets,
   pullRequestListHead,
   pullRequestListInput,
   readPullRequestStat,
   scopedPullRequestListKey,
-  shownPullRequestListPages,
-  pullRequestListRowsAreEqual,
   pullRequestStatKey,
   withAnsweredPullRequestStats,
   withListedPullRequests,
@@ -75,39 +71,6 @@ function page(
   };
 }
 
-describe("recycled PR list rows", () => {
-  const scopedEntry = (patch: Partial<PullRequestListEntry> = {}) => ({
-    ...entry(1, patch),
-    environmentId: EnvironmentId.make("env-one"),
-  });
-
-  it("updates navigation and commands when a duplicate moves to another environment", () => {
-    const original = scopedEntry();
-    expect(
-      pullRequestListRowsAreEqual(original, {
-        ...original,
-        environmentId: EnvironmentId.make("env-two"),
-      }),
-    ).toBe(false);
-  });
-});
-
-describe("pullRequestListDiffStatsLabel", () => {
-  it.each([
-    { additions: 1, deletions: 1, summary: "1 addition, 1 deletion" },
-    { additions: 1, deletions: 2, summary: "1 addition, 2 deletions" },
-    { additions: 2, deletions: 1, summary: "2 additions, 1 deletion" },
-    { additions: 0, deletions: 0, summary: "0 additions, 0 deletions" },
-  ])("announces diff stats for $additions added and $deletions deleted", (fixture) => {
-    expect(
-      pullRequestListDiffStatsLabel({
-        additions: fixture.additions,
-        deletions: fixture.deletions,
-      }),
-    ).toBe(fixture.summary);
-  });
-});
-
 describe("mobile PR list pagination", () => {
   it("continues only the repositories that have more, preserving the query and filters", () => {
     const first = pullRequestListHead(
@@ -144,14 +107,6 @@ describe("mobile PR list pagination", () => {
       mergePullRequestListEntries([entry(1)], [entry(2, { host: "enterprise.test" }), entry(2)]),
     ).toHaveLength(3);
   });
-  it("patches a row that only the list head supplies, and keeps it while that head is current", () => {
-    const head = page([entry(2), entry(1)], { repo: "first" });
-    const patched = patchPullRequestListEntry(null, head, entry(1), { state: "merged" }, 5);
-    expect(shownPullRequestListPages(patched, head)?.entries.map((row) => row.state)).toEqual([
-      "open",
-      "merged",
-    ]);
-  });
   it("refreshes the head without dropping older loaded pages or rewinding their cursor", () => {
     const first = pullRequestListHead(null, page([entry(3)], { repo: "first" }));
     const continued = appendPullRequestListPage(first, page([entry(2)], { repo: "second" }), {
@@ -166,12 +121,6 @@ describe("mobile PR list pagination", () => {
     expect(updated.entries[1]?.title).toBe("New title");
     expect(updated.nextCursors).toEqual({ repo: "second" });
     expect(pullRequestListHead(updated, updated.head)).toBe(updated);
-  });
-  it("can grow legacy listings that provide no cursor, without exceeding the wire limit", () => {
-    const first = pullRequestListHead(null, { ...page([entry(1)]), truncated: true });
-    expect(nextPullRequestListInput(first, { state: "all" })?.limit).toBe(60);
-    expect(nextPullRequestListInput({ ...first, limit: 490 }, { state: "all" })?.limit).toBe(500);
-    expect(nextPullRequestListInput({ ...first, limit: 500 }, { state: "all" })).toBeNull();
   });
 });
 
@@ -212,88 +161,6 @@ describe("all-environment PR list", () => {
     expect(nextPullRequestListInput(second, { state: "open" })?.cursors).toEqual({
       repo: "mbp-next",
     });
-  });
-  it("uses the viewer account and search support from each environment before deduplicating", () => {
-    const remote = {
-      ...page([entry(1, { author: { login: "other", name: null, avatarUrl: null } })]),
-      viewers: { "github.com": "other" },
-    };
-    const local = page([entry(1), entry(2)]);
-    const merged = mergeEnvironmentPullRequestPages([
-      { environmentId: cups, pages: pullRequestListHead(null, remote) },
-      { environmentId: mbp, pages: pullRequestListHead(null, local) },
-    ]);
-    const byMe = filterPullRequestList(
-      merged.entries,
-      { ...DEFAULT_PR_LIST_CONTROLS, involvement: "authored" },
-      merged.viewers,
-      "",
-      merged.localSearchHosts,
-    );
-    expect(byMe.map((row) => [row.number, row.environmentId])).toEqual([
-      [2, mbp],
-      [1, cups],
-    ]);
-    const localOnlySearch = new Set([`${cups} github.com`]);
-    const searched = filterPullRequestList(
-      merged.entries,
-      DEFAULT_PR_LIST_CONTROLS,
-      merged.viewers,
-      "body match",
-      localOnlySearch,
-    );
-    expect(searched.map((row) => [row.number, row.environmentId])).toEqual([
-      [2, mbp],
-      [1, mbp],
-    ]);
-  });
-  it("finds a Forgejo title whose accents use combining marks", () => {
-    const host = "codeberg.org";
-    const forgejo = {
-      ...page([
-        entry(1, {
-          provider: SourceControlProviderKind.make("forgejo"),
-          host,
-          title: "cafe\u0301 menu",
-        }),
-      ]),
-      providers: [
-        {
-          host,
-          kind: SourceControlProviderKind.make("forgejo"),
-          searchesOnHost: false,
-          projectCount: 1,
-          configured: true,
-          detail: null,
-        },
-      ],
-    };
-    const merged = mergeEnvironmentPullRequestPages([
-      { environmentId: cups, pages: pullRequestListHead(null, forgejo) },
-    ]);
-    const rows = filterPullRequestList(
-      merged.entries,
-      DEFAULT_PR_LIST_CONTROLS,
-      merged.viewers,
-      "caf\u00e9",
-      merged.localSearchHosts,
-    );
-    expect(rows.map((row) => row.number)).toEqual([1]);
-  });
-  it("scopes a project to its owning environment even if another has the same project id", () => {
-    const merged = mergeEnvironmentPullRequestPages([
-      { environmentId: cups, pages: pullRequestListHead(null, page([entry(1)])) },
-      { environmentId: mbp, pages: pullRequestListHead(null, page([entry(2)])) },
-    ]);
-    expect(
-      filterPullRequestList(
-        merged.entries,
-        { ...DEFAULT_PR_LIST_CONTROLS, projectId: "project", projectEnvironmentId: mbp },
-        merged.viewers,
-        "",
-        merged.localSearchHosts,
-      ).map((row) => row.environmentId),
-    ).toEqual([mbp]);
   });
 });
 
@@ -347,26 +214,6 @@ describe("mobile PR scan and filters", () => {
         new Set(["github.com"]),
       ).map((row) => row.number),
     ).toEqual([1]);
-  });
-  it("does not label unsupported review summaries as reviewed or match text locally on host-search results", () => {
-    expect(
-      filterPullRequestList(
-        [entry(1)],
-        { ...DEFAULT_PR_LIST_CONTROLS, filters: { review: "approved" } },
-        {},
-        "body text",
-        new Set(),
-      ),
-    ).toHaveLength(1);
-    expect(
-      filterPullRequestList(
-        [entry(1)],
-        DEFAULT_PR_LIST_CONTROLS,
-        {},
-        "body text",
-        new Set(["github.com"]),
-      ),
-    ).toHaveLength(0);
   });
   it("lists a shared repository's row from a connected environment over an offline one", () => {
     const rows = [

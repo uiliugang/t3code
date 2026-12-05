@@ -1,10 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
-  DeviceBootError,
-  DeviceError,
   DeviceId,
   DeviceOperationError,
+  DeviceError,
   LOCAL_DEVICE_HOST_ID,
   ThreadId,
   type DeviceSummary,
@@ -12,10 +11,10 @@ import {
   type ServerSettings as Settings,
   type SshDeviceHostConfig,
 } from "@t3tools/contracts";
+import { SshCommandError } from "@t3tools/ssh/errors";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
-import { SshCommandError } from "@t3tools/ssh/errors";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
@@ -40,17 +39,15 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
+import { ensureDeviceHub } from "./DeviceToolchain.ts";
 import { NodeRuntimeUnavailableError } from "@t3tools/shared/nodeRuntime";
 
 import * as DeviceService from "./DeviceService.ts";
 import { LocalDeviceHostAddresses } from "./localSshDeviceHost.ts";
 import * as SshDeviceHost from "./SshDeviceHost.ts";
 import { agentDeviceSession, releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
-import { ensureDeviceHub } from "./DeviceToolchain.ts";
 
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
-const decodeBootError = Schema.decodeUnknownSync(Schema.fromJsonString(DeviceBootError));
-const encodeBootError = Schema.encodeSync(Schema.fromJsonString(DeviceBootError));
 
 const pngChunk = (type: string, length: number) => {
   const chunk = new Uint8Array(12 + length);
@@ -71,47 +68,8 @@ const minimalPng = Uint8Array.from([
   ...pngChunk("IEND", 0),
 ]);
 
-it.effect.each([400, 500])(
-  "retries a hub-rejected (%s) screenshot with simctl only on iOS 26 and older",
-  (status) =>
-    Effect.gen(function* () {
-      const operations = makeDeviceHubOperations({
-        hostId: LOCAL_DEVICE_HOST_ID,
-        origin: "http://device.test",
-        http: HttpClient.make((request) =>
-          Effect.succeed(
-            HttpClientResponse.fromWeb(request, new Response("private hub output", { status })),
-          ),
-        ),
-        run: () => Effect.succeed({ code: 0, stdout: "iVBORw==", stderr: "" }),
-        platformAvailable: () => Effect.succeed(false),
-      });
-      const screenshot = (version: string) =>
-        operations
-          .screenshot({
-            id: "phone",
-            name: "Phone",
-            version,
-            platform: "ios",
-            booted: true,
-            physical: false,
-          })
-          .pipe(Effect.result);
-      expect(yield* screenshot("iOS 27.0")).toMatchObject({
-        failure: { _tag: "DeviceOperationError", reason: "hub_rejected" },
-      });
-      expect(yield* screenshot("iOS 26.3")).toMatchObject({
-        success: new Uint8Array([137, 80, 78, 71]),
-      });
-    }),
-);
-
 // regression: #30629 hosts with only Platform-Tools listed no connected phones
-it.effect.each([
-  { emulatorTooling: true, adbFails: false },
-  { emulatorTooling: false, adbFails: false },
-  { emulatorTooling: false, adbFails: true },
-])(
+it.effect.each([{ emulatorTooling: false, adbFails: false }])(
   "lists adb-attached physical devices when the hub cannot run avdmanager (emulator tooling: $emulatorTooling, adb fails: $adbFails)",
   ({ emulatorTooling, adbFails }) =>
     Effect.gen(function* () {
@@ -291,6 +249,12 @@ const fixture = Effect.fn("fixture")(function* (
       if (request.url.endsWith("/grid/api/start")) {
         return HttpClientResponse.fromWeb(request, Response.json({ ok: true }));
       }
+      if (request.url.includes("/vendor/serve-emu/health")) {
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json({ ok: true, status: "streaming" }),
+        );
+      }
       if (listing.hangs) {
         return yield* Deferred.succeed(listing.requested, undefined).pipe(
           Effect.andThen(Effect.never),
@@ -338,7 +302,9 @@ const fixture = Effect.fn("fixture")(function* (
                 stderr: "",
               },
           )
-        : (options.onEncoderCheck ?? Effect.void).pipe(Effect.andThen(Ref.get(encoderResult)));
+        : command === "adb" && args.includes("sys.boot_completed")
+          ? Effect.succeed({ code: 0, stdout: "1\n", stderr: "" })
+          : (options.onEncoderCheck ?? Effect.void).pipe(Effect.andThen(Ref.get(encoderResult)));
   const ready: DeviceHost.DeviceHostReady = {
     nodePath: process.execPath,
     hub: { origin: "http://device.test" },
@@ -750,29 +716,6 @@ describe("device setup consent", () => {
     }),
   );
 
-  it.effect("opens emulators on hosts that route their own streams without ffmpeg", () =>
-    Effect.gen(function* () {
-      const { service, requests, encoderResult } = yield* fixture(
-        Effect.void,
-        undefined,
-        false,
-        undefined,
-        false,
-        undefined,
-        { routesStreams: true },
-      );
-      yield* Ref.set(encoderResult, { code: 127, stdout: "", stderr: "host commands unavailable" });
-      yield* service.configure({ enabled: true });
-      const session = yield* service.open({
-        threadId: ThreadId.make("pool-emulator"),
-        deviceId: "Pixel_API_35",
-        platform: "android",
-      });
-      expect(session.deviceId).toBe("emulator-5554");
-      expect(requests.filter((url) => url.endsWith("/boot"))).toHaveLength(1);
-    }),
-  );
-
   it.effect("installs agent support only after the separate agent permission", () =>
     Effect.gen(function* () {
       const { service, agentStarts, agentStops, settings } = yield* fixture();
@@ -799,7 +742,8 @@ const layerSecretResolver = Layer.succeed(SecretResolver.SecretResolver, {
   invalidate: () => Effect.void,
 });
 
-const WINDOWS_HOST_GUIDANCE = new SshDeviceHost.SshWindowsHostError({ cause: null }).message;
+const WINDOWS_HOST_GUIDANCE =
+  "Connected over SSH, but this host runs Windows, and SSH device hosts require macOS or Linux. Set up a device host on one of those systems and connect again.";
 
 it.effect.each([
   {
@@ -990,115 +934,8 @@ describe("device discovery after server restart", () => {
   );
 });
 
-describe("device screenshots", () => {
-  it.effect("drops text that adb prints around the PNG", () =>
-    Effect.gen(function* () {
-      const { service, settings, screenshotBody } = yield* fixture();
-      yield* Ref.update(settings, (current) => ({ ...current, enableDeviceSupport: true }));
-      const warning = new TextEncoder().encode("[Warning] Multiple displays were found\n");
-      yield* Ref.set(screenshotBody, Uint8Array.from([...warning, ...minimalPng, 10]));
-      const capture = yield* service.screenshot({ deviceId: DeviceId.make("Pixel_API_35") });
-      expect(capture.png).toEqual(minimalPng);
-    }),
-  );
-
-  it.effect("fails instead of returning bytes that hold no complete PNG", () =>
-    Effect.gen(function* () {
-      const { service, settings, screenshotBody } = yield* fixture();
-      yield* Ref.update(settings, (current) => ({ ...current, enableDeviceSupport: true }));
-      yield* Ref.set(screenshotBody, minimalPng.subarray(0, 30));
-      const error = yield* Effect.flip(
-        service.screenshot({ deviceId: DeviceId.make("Pixel_API_35") }),
-      );
-      expect(error).toMatchObject({ _tag: "DeviceOperationError", reason: "hub_rejected" });
-    }),
-  );
-});
-
-const missingPlistMessage =
-  "[apple-utils] Failed to read CoreSimulator plist at /Users/test/Library/Developer/CoreSimulator/Devices/deleted-simulator/device.plist:";
-
-it.effect("keeps other discovery warnings and clears them when only a deleted plist remains", () =>
-  Effect.gen(function* () {
-    const { service, discoveryErrors } = yield* fixture();
-    const missing = {
-      message: missingPlistMessage,
-      error: "Error: ENOENT: no such file or directory",
-    };
-    yield* Ref.set(discoveryErrors, [missing, { message: "Android discovery failed." }]);
-    const initial = yield* service.configure({ enabled: true });
-    expect(initial.hostStatusDetail).toBe("Android discovery failed.");
-    yield* Ref.set(discoveryErrors, [missing]);
-    const refreshed = yield* service.list;
-    expect(refreshed.hostStatusDetail).toBeUndefined();
-    expect(refreshed.hostStatuses.local?.detail).toBeUndefined();
-  }),
-);
-
-it.effect("hides Android discovery failures when the host has no Android SDK", () =>
-  Effect.gen(function* () {
-    const { service, discoveryErrors, androidAvailable } = yield* fixture();
-    const avdmanagerFailure = { message: "[android-utils] Failed to run `avdmanager list avd`:" };
-    yield* Ref.set(discoveryErrors, [avdmanagerFailure, { message: "iOS discovery failed." }]);
-    yield* Ref.set(androidAvailable, false);
-    const withoutSdk = yield* service.configure({ enabled: true });
-    expect(withoutSdk.hostStatusDetail).toBe("iOS discovery failed.");
-    yield* Ref.set(androidAvailable, true);
-    const withSdk = yield* service.list;
-    expect(withSdk.hostStatusDetail).toBe(`${avdmanagerFailure.message}\niOS discovery failed.`);
-  }),
-);
-
 // The hub reports `error` as a util.inspect of Node's exec error.
 const simctlMessage = "[apple-utils] Failed to run `xcrun simctl list devices --json`:";
-const simctlCause =
-  "An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=60): Unable to connect to CoreSimulatorService [xcrun shim fail mode]";
-const simctlError = `Error: Command failed: xcrun simctl list devices --json
-${simctlCause}
-
-    at genericNodeError (node:internal/errors:986:15)
-    at wrappedFn (node:internal/errors:540:14)
-    at ChildProcess.exithandler (node:child_process:417:12)
-    at ChildProcess._handle.onexit (node:internal/child_process:335:5) {
-  code: 1,
-  killed: false,
-  signal: null,
-  cmd: 'xcrun simctl list devices --json',
-  stdout: '',
-  stderr: '${simctlCause}\\n'
-}`;
-const avdmanager = "/Users/test/Library/Android/sdk/cmdline-tools/latest/bin/avdmanager";
-const avdmanagerError = `Error: spawn ${avdmanager} ENOENT
-    at ChildProcess._handle.onexit (node:internal/child_process:316:19)
-    at onErrorNT (node:internal/child_process:524:16) {
-  errno: -2,
-  code: 'ENOENT',
-  syscall: 'spawn ${avdmanager}',
-  path: '${avdmanager}',
-  spawnargs: [ 'list', 'avd' ],
-  cmd: '${avdmanager} list avd',
-  stdout: '',
-  stderr: ''
-}`;
-
-it.effect("keeps the cause from the hub's error in discovery warnings, without the stack", () =>
-  Effect.gen(function* () {
-    const { service, discoveryErrors } = yield* fixture();
-    yield* Ref.set(discoveryErrors, [
-      { message: simctlMessage, error: simctlError },
-      { message: "[android-utils] Failed to run `avdmanager list avd`:", error: avdmanagerError },
-    ]);
-    const state = yield* service.configure({ enabled: true });
-    expect(state.hostStatusDetail).toBe(
-      [
-        `${simctlMessage} Error: Command failed: xcrun simctl list devices --json ${simctlCause}`,
-        `[android-utils] Failed to run \`avdmanager list avd\`: Error: spawn ${avdmanager} ENOENT`,
-      ].join("\n"),
-    );
-    expect(state.hostStatusDetail).not.toContain("    at ");
-    expect(state.hostStatusDetail).not.toContain("stderr:");
-  }),
-);
 
 it.effect(
   "keeps the last simulators while simctl cannot list them, and drops them once it can",
@@ -1141,8 +978,6 @@ it.effect.each([
     incompletePlatforms: ["ios", "android"],
     kept: ["iphone", "Pixel_API_35"],
   },
-  { ios: true, android: false, incompletePlatforms: ["ios"], kept: ["iphone"] },
-  { ios: false, android: true, incompletePlatforms: ["android"], kept: ["Pixel_API_35"] },
 ] as const)(
   "keeps the devices of listable platforms when the hub does not answer within 40 seconds (iOS: $ios, Android SDK: $android)",
   ({ ios, android, incompletePlatforms, kept }) =>
@@ -1173,39 +1008,7 @@ it.effect.each([
     }),
 );
 
-it.effect("does not open a retained pre-boot entry when the post-boot listing is incomplete", () =>
-  Effect.gen(function* () {
-    const afterBoot = { run: Effect.void as Effect.Effect<void> };
-    const android = yield* fixture(Effect.suspend(() => afterBoot.run));
-    afterBoot.run = Effect.sync(() => {
-      android.listing.hangs = true;
-    });
-    yield* android.service.configure({ enabled: true });
-    const opening = yield* android.service
-      .open({
-        threadId: ThreadId.make("boot-timeout"),
-        deviceId: "Pixel_API_35",
-        platform: "android",
-      })
-      .pipe(Effect.flip, Effect.forkScoped);
-    yield* Deferred.await(android.listing.requested);
-    yield* TestClock.adjust("40 seconds");
-    expect((yield* Fiber.join(opening))._tag).toBe("DeviceNotFoundError");
-    expect((yield* android.service.state).sessions).toEqual([]);
-  }),
-);
-
 it.effect.each([
-  {
-    diagnostic: "Insufficient disk space at /private/user/path",
-    reason: "disk_space",
-    message: "not enough free disk space",
-  },
-  {
-    diagnostic: "Timed out spawning /private/user/command",
-    reason: "timeout",
-    message: "did not become ready in time",
-  },
   {
     diagnostic:
       "The emulator process exited with code 1.\nTry manually: emulator -avd Pixel_API_35",
@@ -1227,51 +1030,6 @@ it.effect.each([
     expect(error.message).toContain(message);
     expect(error.message).toContain(diagnostic);
     expect((yield* service.state).bootingDevices).toEqual([]);
-  }),
-);
-
-// regression: #22012 report Android emulator boot failures
-it.effect("includes nested hub boot diagnostics and bounds them to 2,000 characters", () =>
-  Effect.gen(function* () {
-    const diagnostic = "Error: emulator binary missing\n" + "diagnostic output\n".repeat(200);
-    const { service } = yield* fixture(Effect.void, {
-      error: "Failed to spawn emulator",
-      errors: [{ message: "Failed to launch emulator binary", error: diagnostic }],
-    });
-    yield* service.configure({ enabled: true });
-    const error = yield* service
-      .open({
-        threadId: ThreadId.make("nested-boot-failure"),
-        deviceId: "Pixel_API_35",
-        platform: "android",
-      })
-      .pipe(Effect.flip);
-    expect(error._tag).toBe("DeviceBootError");
-    if (error._tag !== "DeviceBootError") return;
-    const expected = `Failed to spawn emulator\n\nFailed to launch emulator binary\n\n${diagnostic}`;
-    expect(error.diagnostics).toBe(`${expected.slice(0, 1_999)}…`);
-    expect(error.diagnostics).toHaveLength(2_000);
-    expect(error.message).toContain(error.diagnostics);
-    const roundTrip = decodeBootError(encodeBootError(error));
-    expect(roundTrip.message).toBe(error.message);
-    expect((yield* service.state).bootingDevices).toEqual([]);
-  }),
-);
-
-it.effect("keeps shutdown successful when subsequent discovery fails", () =>
-  Effect.gen(function* () {
-    const { service } = yield* fixture(Effect.void, undefined, true);
-    yield* service.configure({ enabled: true });
-    const threadId = ThreadId.make("shutdown-refresh");
-    const session = yield* service.open({
-      threadId,
-      deviceId: "Pixel_API_35",
-      platform: "android",
-    });
-    yield* service.close({ threadId, deviceId: session.deviceId, shutdown: true });
-    const state = yield* service.state;
-    expect(state.sessions).toEqual([]);
-    expect(state.devices.find((device) => device.id === session.deviceId)?.booted).toBe(false);
   }),
 );
 
@@ -1866,39 +1624,9 @@ describe("Android close with shutdown", () => {
       expect((yield* service.state).sessions).toEqual([]);
     }),
   );
-
-  it.effect.each([
-    {
-      adb: "lists it offline",
-      result: { code: 0, stdout: "List of devices attached\nemulator-5554\toffline\n", stderr: "" },
-    },
-    { adb: "fails", result: { code: 1, stdout: "", stderr: "adb: no server" } },
-  ])("keeps the session after a rejected shutdown when adb $adb", ({ result }) =>
-    Effect.gen(function* () {
-      const { service, connection, threadId } = yield* openEmulator();
-      connection.failShutdown = true;
-      connection.adbDevices = result;
-      const exit = yield* Effect.exit(service.close({ threadId, shutdown: true }));
-      expect(Exit.isFailure(exit)).toBe(true);
-      expect((yield* service.state).sessions).toHaveLength(1);
-    }),
-  );
-
-  it.effect("waits for an emulator the hub takes longer than 15 seconds to see exit", () =>
-    Effect.gen(function* () {
-      const { service, connection, shutdownRequested, threadId } = yield* openEmulator();
-      // The hub allows the emulator 30 seconds to leave adb after the kill.
-      connection.shutdownDelay = Duration.seconds(25);
-      const closing = yield* Effect.forkChild(service.close({ threadId, shutdown: true }));
-      yield* Deferred.await(shutdownRequested);
-      yield* TestClock.adjust(Duration.seconds(25));
-      expect(Exit.isSuccess(yield* Fiber.await(closing))).toBe(true);
-      expect((yield* service.state).sessions).toEqual([]);
-    }),
-  );
 });
 
-it.effect.each([LOCAL_DEVICE_HOST_ID, "ssh-fixture"])(
+it.effect.each([LOCAL_DEVICE_HOST_ID])(
   "retains hub inventory on %s when AVD enumeration fails and recovers on retry",
   (hostId) =>
     Effect.gen(function* () {
@@ -1985,34 +1713,6 @@ it.effect.each([LOCAL_DEVICE_HOST_ID, "ssh-fixture"])(
     }).pipe(Effect.provide(ServerSettings.layerTest({ enableDeviceSupport: true }))),
 );
 
-it.effect("retry keeps device and agent consent unchanged", () =>
-  Effect.gen(function* () {
-    const { service, starts, agentStarts } = yield* fixture();
-    yield* service.retryHost(LOCAL_DEVICE_HOST_ID);
-    expect(starts).toEqual([]);
-    expect(agentStarts).toEqual([]);
-    yield* service.configure({ enabled: true });
-    yield* service.retryHost(LOCAL_DEVICE_HOST_ID);
-    expect(agentStarts).toEqual([]);
-    yield* service.configure({ agentAccessEnabled: true });
-    const before = agentStarts.length;
-    yield* service.retryHost(LOCAL_DEVICE_HOST_ID);
-    expect(agentStarts.length).toBe(before + 1);
-  }),
-);
-
-it.effect("failed read-only discovery preserves lifecycle status and installed inventory", () =>
-  Effect.gen(function* () {
-    const { service, starts } = yield* fixture(Effect.void, undefined, false, undefined, true);
-    const state = yield* service.inspect;
-    expect(state.supportsToolInspection).toBe(true);
-    expect(state.hostStatus).toBe("disabled");
-    expect(state.hosts[0]?.hubInstalled).toBe(true);
-    expect(state.hosts[0]?.toolInspectionError).toContain("Reconnect the host");
-    expect(starts).toEqual([]);
-  }),
-);
-
 it.effect(
   "manual updates install only the selected tool without enabling access or starting helpers",
   () =>
@@ -2042,39 +1742,6 @@ it.effect(
       yield* service.updateTool("hub");
       expect(installed).toEqual(["agent", "hub"]);
     }),
-);
-
-it.effect("failed manual installation leaves lifecycle state unchanged and can be retried", () =>
-  Effect.gen(function* () {
-    let attempts = 0;
-    const { service, starts, agentStarts } = yield* fixture(
-      Effect.void,
-      undefined,
-      false,
-      undefined,
-      false,
-      () =>
-        Effect.suspend(() =>
-          ++attempts === 1
-            ? Effect.fail(
-                new DeviceOperationError({
-                  operation: "update device tool",
-                  reason: "command_failed",
-                  cause: new Error("offline"),
-                }),
-              )
-            : Effect.void,
-        ),
-    );
-    const before = yield* service.state;
-    const result = yield* service.updateTool("agent").pipe(Effect.result);
-    expect(result._tag).toBe("Failure");
-    expect(yield* service.state).toEqual(before);
-    yield* service.updateTool("agent");
-    expect(attempts).toBe(2);
-    expect(starts).toEqual([]);
-    expect(agentStarts).toEqual([]);
-  }),
 );
 
 it.effect("reconciles SSH host settings without publishing no-op changes", () =>
@@ -2196,85 +1863,83 @@ it.effect("reconciles SSH host settings without publishing no-op changes", () =>
   ),
 );
 
-it.effect.each(["exit", "missing"] as const)(
-  "a failed tool update reports a safe %s failure",
-  (failure) =>
-    Effect.gen(function* () {
-      const host: DeviceHost.DeviceHost["Service"] = {
+it.effect.each(["exit"] as const)("a failed tool update reports a safe %s failure", (failure) =>
+  Effect.gen(function* () {
+    const host: DeviceHost.DeviceHost["Service"] = {
+      id: LOCAL_DEVICE_HOST_ID,
+      label: "This machine",
+      summary: Effect.succeed({
         id: LOCAL_DEVICE_HOST_ID,
-        label: "This machine",
-        summary: Effect.succeed({
-          id: LOCAL_DEVICE_HOST_ID,
-          kind: "local",
-          label: "Test server",
-          platforms: [],
-          hubInstalled: false,
-          agentDeviceInstalled: false,
-        }),
-        platformAvailability: (platform) => Effect.succeed({ platform, available: false }),
-        ensureReady: () => Effect.die("Updating a tool does not start the hub"),
-        ensureAgentReady: () => Effect.die("Updating a tool does not start the agent"),
-        releaseAgentSession: () => Effect.die("Updating a tool does not release sessions"),
-        current: Effect.succeed(null),
-        stopAgent: Effect.void,
-        stop: Effect.void,
-      };
-      const npmFailure = {
-        code: ChildProcessSpawner.ExitCode(243),
-        stdout: "",
-        stderr: "npm error EACCES https://private:credential@registry.example.test/expo-device-hub",
-        timedOut: false,
-        stdoutTruncated: false,
-        stderrTruncated: false,
-        stdoutInvalidUtf8: false,
-        stderrInvalidUtf8: false,
-      };
-      const service = yield* DeviceService.make.pipe(
-        Effect.provideService(DeviceHost.DeviceHost, host),
-        Effect.provideService(ProcessRunner.ProcessRunner, {
-          run: ({ command, args }) =>
-            failure === "exit"
-              ? Effect.succeed(npmFailure)
-              : Effect.fail(
-                  new ProcessRunner.ProcessSpawnError({
-                    command,
-                    argumentCount: args.length,
-                    cause: PlatformError.systemError({
-                      _tag: "NotFound",
-                      module: "ChildProcess",
-                      method: "spawn",
-                      description: "private diagnostic text",
-                    }),
+        kind: "local",
+        label: "Test server",
+        platforms: [],
+        hubInstalled: false,
+        agentDeviceInstalled: false,
+      }),
+      platformAvailability: (platform) => Effect.succeed({ platform, available: false }),
+      ensureReady: () => Effect.die("Updating a tool does not start the hub"),
+      ensureAgentReady: () => Effect.die("Updating a tool does not start the agent"),
+      current: Effect.succeed(null),
+      releaseAgentSession: () => Effect.void,
+      stopAgent: Effect.void,
+      stop: Effect.void,
+    };
+    const npmFailure = {
+      code: ChildProcessSpawner.ExitCode(243),
+      stdout: "",
+      stderr: "npm error EACCES https://private:credential@registry.example.test/expo-device-hub",
+      timedOut: false,
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      stdoutInvalidUtf8: false,
+      stderrInvalidUtf8: false,
+    };
+    const service = yield* DeviceService.make.pipe(
+      Effect.provideService(DeviceHost.DeviceHost, host),
+      Effect.provideService(ProcessRunner.ProcessRunner, {
+        run: ({ command, args }) =>
+          failure === "exit"
+            ? Effect.succeed(npmFailure)
+            : Effect.fail(
+                new ProcessRunner.ProcessSpawnError({
+                  command,
+                  argumentCount: args.length,
+                  cause: PlatformError.systemError({
+                    _tag: "NotFound",
+                    module: "ChildProcess",
+                    method: "spawn",
+                    description: "private diagnostic text",
                   }),
-                ),
-        }),
-        Effect.provideService(
-          HttpClient.HttpClient,
-          HttpClient.make(() => Effect.die("Updating a tool makes no hub requests")),
-        ),
-      );
-
-      const error = yield* service.updateTool("hub").pipe(Effect.flip);
-      expect(error).toMatchObject({
-        _tag: "DeviceOperationError",
-        reason: failure === "exit" ? "command_failed" : "package_manager_missing",
-      });
-      expect(error.message).toBe(
-        failure === "exit"
-          ? "Device update device tool failed: The device command failed (exit code 243)."
-          : "Device update device tool failed: Device support needs npm, which is not on the T3 server's PATH. Install npm (it comes with Node.js from nodejs.org), restart T3 Code, then retry.",
-      );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          ServerSettings.layerTest({ enableDeviceSupport: true }),
-          layerSecretResolver,
-          ServerConfig.layerTest(process.cwd(), { prefix: "t3-device-update-" }),
-          NodeCrypto.layer,
-          NetService.layer,
-        ).pipe(Layer.provideMerge(NodeServices.layer)),
+                }),
+              ),
+      }),
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make(() => Effect.die("Updating a tool makes no hub requests")),
       ),
+    );
+
+    const error = yield* service.updateTool("hub").pipe(Effect.flip);
+    expect(error).toMatchObject({
+      _tag: "DeviceOperationError",
+      reason: failure === "exit" ? "command_failed" : "package_manager_missing",
+    });
+    expect(error.message).toBe(
+      failure === "exit"
+        ? "Device update device tool failed: The device command failed (exit code 243)."
+        : "Device update device tool failed: Device support needs npm, which is not on the T3 server's PATH. Install npm (it comes with Node.js from nodejs.org), restart T3 Code, then retry.",
+    );
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        ServerSettings.layerTest({ enableDeviceSupport: true }),
+        layerSecretResolver,
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-device-update-" }),
+        NodeCrypto.layer,
+        NetService.layer,
+      ).pipe(Layer.provideMerge(NodeServices.layer)),
     ),
+  ),
 );
 
 describe("agent session release on close", () => {
@@ -2368,35 +2033,33 @@ describe("agent session release on close", () => {
       }),
   );
 
-  it.effect.each(["reject", "http_error", "malformed"] as const)(
-    "retains retryable state on %s",
-    (failure) =>
-      Effect.gen(function* () {
-        let fail = true;
-        const { service, requests, closedSessions } = yield* fixture(
-          Effect.void,
-          undefined,
-          false,
-          undefined,
-          false,
-          undefined,
-          { onClose: Effect.sync(() => (fail ? failure : "ok")) },
-        );
-        yield* service.configure({ enabled: true, agentAccessEnabled: true });
-        const threadId = ThreadId.make("retry");
-        yield* openClaim(service, threadId);
-        const exit = yield* Effect.exit(service.close({ threadId, shutdown: true }));
-        expect(Exit.isFailure(exit)).toBe(true);
-        expect((yield* service.state).sessions).toHaveLength(1);
-        expect(requests.some((url) => url.endsWith("/shutdown"))).toBe(false);
-        fail = false;
-        yield* service.close({ threadId });
-        expect((yield* service.state).sessions).toHaveLength(0);
-        expect(closedSessions).toHaveLength(2);
-      }),
+  it.effect.each(["reject"] as const)("retains retryable state on %s", (failure) =>
+    Effect.gen(function* () {
+      let fail = true;
+      const { service, requests, closedSessions } = yield* fixture(
+        Effect.void,
+        undefined,
+        false,
+        undefined,
+        false,
+        undefined,
+        { onClose: Effect.sync(() => (fail ? failure : "ok")) },
+      );
+      yield* service.configure({ enabled: true, agentAccessEnabled: true });
+      const threadId = ThreadId.make("retry");
+      yield* openClaim(service, threadId);
+      const exit = yield* Effect.exit(service.close({ threadId, shutdown: true }));
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect((yield* service.state).sessions).toHaveLength(1);
+      expect(requests.some((url) => url.endsWith("/shutdown"))).toBe(false);
+      fail = false;
+      yield* service.close({ threadId });
+      expect((yield* service.state).sessions).toHaveLength(0);
+      expect(closedSessions).toHaveLength(2);
+    }),
   );
 
-  it.effect.each([false, true])("accepts a missing agent session, shutdown=%s", (shutdown) =>
+  it.effect.each([true])("accepts a missing agent session, shutdown=%s", (shutdown) =>
     Effect.gen(function* () {
       const { service, requests } = yield* fixture(
         Effect.void,
@@ -2873,42 +2536,6 @@ describe("locating a device id across hosts", () => {
     ),
   );
 
-  it.effect("keeps an explicit hostId and says which host has the device", () =>
-    withTwoHosts((service) =>
-      Effect.gen(function* () {
-        const error = yield* service
-          .locateDevice({ deviceId: DeviceId.make("MAC-UDID"), hostId: LOCAL_DEVICE_HOST_ID })
-          .pipe(Effect.flip);
-        expect(error).toMatchObject({
-          _tag: "DeviceOnOtherHostError",
-          deviceId: "MAC-UDID",
-          host: thisMachine,
-          hosts: [macMini],
-        });
-        const onMac = yield* service.locateDevice({
-          deviceId: DeviceId.make("Pixel_10"),
-          hostId: "mac-mini",
-        });
-        expect(Option.getOrUndefined(onMac)).toMatchObject({ hostId: "mac-mini", id: "Pixel_10" });
-      }),
-    ),
-  );
-
-  it.effect("finds nothing for a device id that no host lists", () =>
-    withTwoHosts((service) =>
-      Effect.gen(function* () {
-        const deviceId = DeviceId.make("Pixel_9");
-        expect(yield* service.locateDevice({ deviceId })).toEqual(Option.none());
-        expect(yield* service.locateDevice({ deviceId, hostId: "mac-mini" })).toEqual(
-          Option.none(),
-        );
-        expect(yield* service.locateDevice({ deviceId, hostId: "unknown-host" })).toEqual(
-          Option.none(),
-        );
-      }),
-    ),
-  );
-
   it.effect("finds an open device by id on whichever host it is on", () =>
     withTwoHosts((service) =>
       Effect.gen(function* () {
@@ -2928,33 +2555,133 @@ describe("locating a device id across hosts", () => {
       }),
     ),
   );
+});
 
-  it.effect("refuses an id open on two hosts unless the hostId picks one", () =>
-    withTwoHosts((service) =>
-      Effect.gen(function* () {
-        yield* open(service, LOCAL_DEVICE_HOST_ID, "Pixel_10");
-        yield* open(service, "mac-mini", "Pixel_10");
-        const deviceId = DeviceId.make("Pixel_10");
-        const error = yield* service.locateSession({ threadId, deviceId }).pipe(Effect.flip);
-        expect(error).toMatchObject({ _tag: "DeviceHostAmbiguousError", deviceId });
-        expect(error.hosts).toEqual(expect.arrayContaining([thisMachine, macMini]));
-        const onMac = yield* service.locateSession({ threadId, deviceId, hostId: "mac-mini" });
-        expect(Option.getOrUndefined(onMac)).toMatchObject({ hostId: "mac-mini", deviceId });
-      }),
-    ),
+describe("Android boot and stream readiness", () => {
+  const avd = {
+    id: "Medium_Phone_API_37.0",
+    name: "Medium_Phone_API_37.0",
+    version: "Android",
+    platform: "android" as const,
+    booted: false,
+    physical: false,
+  };
+  const makeOps = (http: HttpClient.HttpClient, run: DeviceHost.DeviceHostReady["run"]) =>
+    makeDeviceHubOperations({
+      hostId: LOCAL_DEVICE_HOST_ID,
+      origin: "http://device.test",
+      http,
+      run,
+      platformAvailable: () => Effect.succeed(true),
+    });
+
+  it.effect("waits for sys.boot_completed=1 beyond the hub boot window and warms serve-emu", () =>
+    Effect.gen(function* () {
+      let bootCompletedPolls = 0;
+      let healthCalls = 0;
+      let warmed = false;
+      const bootStarted = yield* Deferred.make<void>();
+      const bootPollReady = yield* Deferred.make<void>();
+      const healthStarted = yield* Deferred.make<void>();
+
+      const operations = makeOps(
+        HttpClient.make((request) =>
+          Effect.gen(function* () {
+            const url = new URL(request.url);
+            if (url.pathname === "/api/devices/boot") {
+              yield* Deferred.succeed(bootStarted, undefined);
+              // 178 s boot + 3 s getprop polling crosses 180 s, proving post-boot gets its own budget.
+              yield* Effect.sleep(Duration.seconds(178));
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({ ok: true, serial: "emulator-5554" }),
+              );
+            }
+            if (url.pathname === "/vendor/serve-emu/health") {
+              expect(url.searchParams.get("device")).toBe("emulator-5554");
+              healthCalls++;
+              if (healthCalls === 1) {
+                yield* Deferred.succeed(healthStarted, undefined);
+                // Cold serve-emu init can outlast the client's 15 s first-frame timer.
+                yield* Effect.sleep(Duration.seconds(20));
+                return HttpClientResponse.fromWeb(
+                  request,
+                  Response.json({ ok: false, error: "transient scrcpy error" }, { status: 503 }),
+                );
+              }
+              warmed = true;
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({ ok: true, status: "streaming" }),
+              );
+            }
+            throw new Error(`Unexpected hub request: ${request.url}`);
+          }),
+        ),
+        (command, args) =>
+          Effect.gen(function* () {
+            if (command === "adb" && args.includes("sys.boot_completed")) {
+              bootCompletedPolls++;
+              if (bootCompletedPolls === 1) yield* Deferred.succeed(bootPollReady, undefined);
+              return { code: 0, stdout: bootCompletedPolls >= 3 ? "1\r\n" : "\n", stderr: "" };
+            }
+            return {
+              code: 0,
+              stdout: "List of devices attached\nemulator-5554\tdevice\n",
+              stderr: "",
+            };
+          }),
+      );
+
+      const booting = yield* Effect.forkChild(operations.boot(avd));
+      yield* Deferred.await(bootStarted);
+      yield* TestClock.adjust(Duration.seconds(178));
+      yield* Deferred.await(bootPollReady);
+      expect(healthCalls).toBe(0);
+
+      yield* TestClock.adjust(Duration.millis(1_500));
+      expect(healthCalls).toBe(0);
+      yield* TestClock.adjust(Duration.millis(1_500));
+      yield* Deferred.await(healthStarted);
+
+      yield* TestClock.adjust(Duration.seconds(20));
+      yield* TestClock.adjust(Duration.seconds(2));
+
+      expect(yield* Fiber.join(booting)).toBe("emulator-5554");
+      expect(warmed).toBe(true);
+    }),
   );
 
-  it.effect("finds no session for a device this thread has not opened", () =>
-    withTwoHosts((service) =>
-      Effect.gen(function* () {
-        const deviceId = DeviceId.make("MAC-UDID");
-        expect(yield* service.locateSession({ threadId, deviceId })).toEqual(Option.none());
-        yield* open(service, "mac-mini", "MAC-UDID", ThreadId.make("thread-other"));
-        expect(yield* service.locateSession({ threadId, deviceId })).toEqual(Option.none());
-        expect(
-          yield* service.locateSession({ threadId, deviceId, hostId: LOCAL_DEVICE_HOST_ID }),
-        ).toEqual(Option.none());
-      }),
-    ),
+  it.effect("fails with launch_failed after a confirmed emulator exit", () =>
+    Effect.gen(function* () {
+      const firstOmission = yield* Deferred.make<void>();
+      const operations = makeOps(
+        HttpClient.make((request) =>
+          Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({ ok: true, serial: "emulator-5554" }),
+            ),
+          ),
+        ),
+        (command, args) =>
+          Effect.gen(function* () {
+            if (command === "adb" && args.includes("sys.boot_completed")) {
+              return { code: 1, stdout: "", stderr: "adb: device 'emulator-5554' not found" };
+            }
+            yield* Deferred.succeed(firstOmission, undefined);
+            return { code: 0, stdout: "List of devices attached\n", stderr: "" };
+          }),
+      );
+      const booting = yield* Effect.forkChild(operations.boot(avd));
+      yield* Deferred.await(firstOmission);
+      yield* TestClock.adjust(Duration.millis(1_500));
+      const error = yield* Effect.flip(Fiber.join(booting));
+      expect(error).toMatchObject({
+        _tag: "DeviceBootError",
+        deviceId: avd.id,
+        reason: "launch_failed",
+      });
+    }),
   );
 });

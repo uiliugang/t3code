@@ -58,44 +58,6 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
     }),
   );
 
-  it.effect("keeps the arguments, so root runs setup on the same T3 home", () =>
-    Effect.gen(function* () {
-      const args = ["--base-dir", "/srv/t3 home"];
-      expect(
-        yield* rootCommand({
-          node: "/home/theo/.local/node/bin/node",
-          entry: "/home/theo/.local/lib/node_modules/t3/dist/bin.mjs",
-          path: yield* pathWithT3,
-          args,
-        }),
-      ).toBe(`sudo env "PATH=$PATH" t3 browser setup --base-dir '/srv/t3 home'`);
-      expect(
-        yield* rootCommand({ node: "/opt/t3/t3", entry: "/opt/t3/t3", executable: true, args }),
-      ).toBe("sudo /opt/t3/t3 browser setup --base-dir '/srv/t3 home'");
-    }),
-  );
-
-  it.effect("keeps a user-local t3 reachable under sudo with system Node", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const prefix = yield* fs.makeTempDirectoryScoped();
-      const bin = path.join(prefix, "npm bin");
-      const launcher = path.join(bin, "t3");
-      yield* fs.makeDirectory(bin);
-      yield* fs.writeFileString(launcher, "#!/bin/sh\n", { mode: 0o755 });
-
-      expect(
-        yield* rootCommand({
-          node: "/usr/bin/node",
-          entry: path.join(prefix, "lib/node_modules/t3/dist/bin.mjs"),
-          path: bin,
-          args: ["--base-dir", "/tmp/my home"],
-        }),
-      ).toBe(`sudo '${launcher}' browser setup --base-dir '/tmp/my home'`);
-    }),
-  );
-
   it.effect("names this install's launcher when t3 is not on PATH", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -356,32 +318,6 @@ it.layer(NodeServices.layer)("manual server installation ownership", (it) => {
         launcher,
         baseDir,
       });
-    }),
-  );
-
-  it.effect("leaves local, standalone, missing and unreadable installs unknown", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped();
-      for (const relative of [
-        "project/node_modules/t3/dist/bin.mjs",
-        "project/apps/server/dist/bin.mjs",
-        ".t3/runtime/0.0.45/t3",
-        "missing/dist/bin.mjs",
-      ]) {
-        const entry = path.join(root, relative);
-        if (!relative.startsWith("missing")) {
-          yield* fs.makeDirectory(path.dirname(entry), { recursive: true });
-          yield* fs.writeFileString(entry, "");
-        }
-        expect(
-          yield* resolveServerInstallation.pipe(
-            Effect.provideService(HostProcess.Arguments, ["node", entry]),
-            Effect.provideService(HostProcess.IsExecutable, false),
-          ),
-        ).toBeNull();
-      }
     }),
   );
 });

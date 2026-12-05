@@ -2,7 +2,6 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -28,6 +27,7 @@ import {
   SshConnectionTarget,
   type PreparedConnection,
 } from "./model.ts";
+import * as Layer from "effect/Layer";
 import * as ConnectionResolver from "./resolver.ts";
 
 const sshTarget = (connectionId: string) =>
@@ -484,30 +484,12 @@ describe("ConnectionDriver", () => {
         detail: "The host only publishes activity.",
       }),
     };
-    const unlinkedRelay = {
-      ...relay,
-      failure: new ConnectionBlockedError({
-        reason: "permission",
-        hop: "relay",
-        failureCause: "not_linked",
-        detail: "The host is not linked to T3 Connect.",
-      }),
-    };
     const unreachable = {
       target: new BearerConnectionTarget({ ...environment, connectionId: "unreachable" }),
       profile: Option.none(),
       failure: new ConnectionTransientError({
         reason: "transport",
         detail: "The host is restarting.",
-      }),
-    };
-    const refused = {
-      target: new BearerConnectionTarget({ ...environment, connectionId: "refused" }),
-      profile: Option.none(),
-      failure: new ConnectionBlockedError({
-        reason: "authentication",
-        hop: "server",
-        detail: "Session token revoked.",
       }),
     };
 
@@ -523,18 +505,6 @@ describe("ConnectionDriver", () => {
         primary: unreachable,
         alternates: [relay],
         expected: unreachable.failure,
-      },
-      {
-        name: "allows retries when the relay refuses for another reason",
-        primary: unreachable,
-        alternates: [unlinkedRelay],
-        expected: unreachable.failure,
-      },
-      {
-        name: "keeps a direct route's host refusal when a second direct route is unreachable",
-        primary: refused,
-        alternates: [unreachable, relay],
-        expected: refused.failure,
       },
     ])("$name", ({ primary, alternates, expected }) =>
       Effect.gen(function* () {

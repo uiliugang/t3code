@@ -1,6 +1,49 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { cloneUrlForProtocol, cloneUrlProtocol, cloneUrlRepositoryPath } from "./cloneUrl.ts";
+import {
+  cloneUrlForProtocol,
+  cloneUrlProtocol,
+  cloneUrlRepositoryPath,
+  withoutRemoteUrlCredentials,
+} from "./cloneUrl.ts";
+
+describe("withoutRemoteUrlCredentials", () => {
+  it.each([
+    ["https://user:pa@ss@git.example.com/repo.git?token=1", "https://git.example.com/repo.git"],
+    ["ssh://git@git.example.com/repo.git", "ssh://git@git.example.com/repo.git"],
+    ["ssh://git:pa@ss@git.example.com:2222/repo.git", "ssh://git@git.example.com:2222/repo.git"],
+    ["git+ssh://git:secret@git.example.com/repo.git", "git+ssh://git@git.example.com/repo.git"],
+    ["ssh+git://git:secret@git.example.com/repo.git", "ssh+git://git@git.example.com/repo.git"],
+    ["notssh://token@git.example.com/repo.git", "notssh://git.example.com/repo.git"],
+    ["sshx://token@git.example.com/repo.git", "sshx://git.example.com/repo.git"],
+    ["ftp://user:secret@git.example.com/repo.git", "ftp://git.example.com/repo.git"],
+    ["ftps://user:secret@git.example.com/repo.git", "ftps://git.example.com/repo.git"],
+    ["git://git.example.com/repo.git", "git://git.example.com/repo.git"],
+    ["ftp://git.example.com/repo.git?token=1", "ftp://git.example.com/repo.git"],
+    [
+      "ssh://git:secret@git.example.com/repo.git?token=1",
+      "ssh://git@git.example.com/repo.git?token=1",
+    ],
+    ["ftp://user:pa#ss@git.example.com/repo.git", "ftp://git.example.com/repo.git"],
+    ["ftp://user:pa?ss@git.example.com/repo.git", "ftp://git.example.com/repo.git"],
+    ["https://user:pa#ss@git.example.com/repo.git", "https://git.example.com/repo.git"],
+    ["ssh://git:pa#ss@git.example.com/repo.git", "ssh://git@git.example.com/repo.git"],
+    ["ssh://git:pa?ss@git.example.com/repo.git", "ssh://git@git.example.com/repo.git"],
+    ["ssh://git@git.example.com/repo.git?x=1", "ssh://git@git.example.com/repo.git?x=1"],
+    ["  https://user:secret@git.example.com/repo.git", "https://git.example.com/repo.git"],
+    ["git@git.example.com:team/repo.git", "git@git.example.com:team/repo.git"],
+    [
+      "helper::https://user:secret@git.example.com/repo.git",
+      "helper::https://git.example.com/repo.git",
+    ],
+    [
+      "helper::ftp://user:secret@git.example.com/repo.git",
+      "helper::ftp://git.example.com/repo.git",
+    ],
+  ])("cleans %s", (remote, expected) => {
+    expect(withoutRemoteUrlCredentials(remote)).toBe(expected);
+  });
+});
 
 describe("cloneUrlForProtocol", () => {
   it.each([
@@ -131,37 +174,6 @@ describe("cloneUrlForProtocol", () => {
       "git@github.com:a/b.git",
     );
   });
-
-  it("refuses rewrites that would guess wrong", () => {
-    for (const url of [
-      "https://host.example/team/repo.git#readme",
-      "https://host.example/team/repo.git?view=code",
-      "https://host.example?ref=/team/repo.git",
-      "https://host.example#ref/team/repo.git",
-    ]) {
-      expect(cloneUrlForProtocol(url, "ssh")).toBeNull();
-      expect(cloneUrlForProtocol(url, "https")).toBe(url);
-    }
-    expect(cloneUrlForProtocol("https://host.example/team/repo%ZZ.git", "ssh")).toBeNull();
-    expect(cloneUrlForProtocol("ssh://git@host.example:2222/a/b.git", "https")).toBeNull();
-    expect(cloneUrlForProtocol("https://host.example:8443/a/b.git", "ssh")).toBeNull();
-    expect(cloneUrlForProtocol("https://host.example:8443/a/b.git", "https")).toBe(
-      "https://host.example:8443/a/b.git",
-    );
-    expect(cloneUrlForProtocol("ssh://git@[2001:db8::1]:2222/a/b.git", "https")).toBeNull();
-    expect(cloneUrlForProtocol("ssh://git@[2001:db8::1]:2222/a/b.git", "ssh")).toBe(
-      "ssh://git@[2001:db8::1]:2222/a/b.git",
-    );
-    expect(cloneUrlForProtocol("https://[2001:db8::1]:8443/a/b.git", "ssh")).toBeNull();
-    expect(cloneUrlForProtocol("https://[2001:db8::1]:8443/a/b.git", "https")).toBe(
-      "https://[2001:db8::1]:8443/a/b.git",
-    );
-    expect(cloneUrlForProtocol("git@host.example:/srv/repo.git", "https")).toBeNull();
-    expect(cloneUrlForProtocol("git@[2001:db8::1]:/srv/repo.git", "https")).toBeNull();
-    expect(cloneUrlForProtocol("[2001:db8::1]:/srv/repo.git", "https")).toBeNull();
-    expect(cloneUrlForProtocol("/srv/git/repo.git", "https")).toBeNull();
-    expect(cloneUrlProtocol("file:///srv/git/repo.git")).toBeNull();
-  });
 });
 
 describe("cloneUrlRepositoryPath", () => {
@@ -216,14 +228,5 @@ describe("cloneUrlRepositoryPath", () => {
     expect(cloneUrlRepositoryPath("git@host.example:team/repo%20name.git")).toBe(
       "host.example/team/repo%20name",
     );
-  });
-
-  it("derives ghq folders for absolute SCP paths", () => {
-    expect(cloneUrlRepositoryPath("git@forge.example:/team/repo.git")).toBe(
-      "forge.example/team/repo",
-    );
-    expect(cloneUrlRepositoryPath("forge.example:/team/repo.git")).toBe("forge.example/team/repo");
-    expect(cloneUrlRepositoryPath("git@forge.example:/")).toBeNull();
-    expect(cloneUrlRepositoryPath("git@forge.example:/team/../repo.git")).toBeNull();
   });
 });

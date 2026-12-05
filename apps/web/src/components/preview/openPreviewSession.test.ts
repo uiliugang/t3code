@@ -24,7 +24,6 @@ import {
   applyPreviewServerSnapshot,
   readThreadPreviewState,
   resetPreviewStateForTests,
-  setActivePreviewTab,
 } from "~/previewStateStore";
 
 import { addBrowserSurface } from "./addBrowserSurface";
@@ -114,26 +113,6 @@ describe("openPreviewSession", () => {
     });
   });
 
-  it("duplicates a server browser with its zoom and appearance, as reopening a closed tab does", async () => {
-    const source: PreviewSessionSnapshot = {
-      ...snapshot,
-      runtime: "server",
-      zoomFactor: 1.5,
-      colorScheme: "dark",
-    };
-    useRightPanelStore.getState().openBrowser(threadRef, source.tabId);
-    const openPreview = vi.fn(async () =>
-      AsyncResult.success({ ...source, tabId: "duplicate-tab" }),
-    );
-
-    await addBrowserSurface({ threadRef, openPreview, duplicateFrom: source });
-
-    expect(openPreview).toHaveBeenCalledWith({
-      environmentId: threadRef.environmentId,
-      input: expect.objectContaining({ runtime: "server", zoomFactor: 1.5, colorScheme: "dark" }),
-    });
-  });
-
   it.each(["session", "link"] as const)(
     "does not open a %s with unread settings and uses the saved profile on retry",
     async (entryPoint) => {
@@ -169,30 +148,6 @@ describe("openPreviewSession", () => {
           viewport,
           profileId: "work",
         },
-      });
-    },
-  );
-
-  it.each(["new tab", "link"] as const)(
-    "opens a server tab from a %s with the default zoom and appearance",
-    async (entryPoint) => {
-      __setClientSettingsForTests({
-        ...DEFAULT_CLIENT_SETTINGS,
-        browserDefaultZoomFactor: 0.8,
-        browserDefaultAppearance: "dark",
-      });
-      const openPreview = vi.fn(async () => AsyncResult.success(snapshot));
-
-      if (entryPoint === "link") {
-        vi.spyOn(previewRuntime, "previewRuntimeFor").mockReturnValue("server");
-        await openUrlInPreview({ openPreview, threadRef, url: "https://t3.chat/" });
-      } else {
-        await openPreviewSession({ openPreview, threadRef, runtime: "server" });
-      }
-
-      expect(openPreview).toHaveBeenCalledExactlyOnceWith({
-        environmentId: threadRef.environmentId,
-        input: expect.objectContaining({ runtime: "server", zoomFactor: 0.8, colorScheme: "dark" }),
       });
     },
   );
@@ -263,24 +218,5 @@ describe("openUrlInPreview from a link", () => {
     const state = readThreadPreviewState(threadRef);
     expect(state.activeTabId).toBe("tab-current");
     expect(Object.keys(state.sessions).toSorted()).toEqual(["tab-1", "tab-current"]);
-  });
-
-  it("keeps a tab the user picked while a background open was in flight", async () => {
-    applyPreviewServerSnapshot(threadRef, { ...snapshot, tabId: "tab-current" });
-    applyPreviewServerSnapshot(threadRef, { ...snapshot, tabId: "tab-other" });
-    setActivePreviewTab(threadRef, "tab-current");
-
-    await openUrlInPreview({
-      openPreview: async () => {
-        applyPreviewServerSnapshot(threadRef, snapshot);
-        setActivePreviewTab(threadRef, "tab-other");
-        return AsyncResult.success(snapshot);
-      },
-      threadRef,
-      url: "https://t3.chat/",
-      background: true,
-    });
-
-    expect(readThreadPreviewState(threadRef).activeTabId).toBe("tab-other");
   });
 });

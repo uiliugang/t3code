@@ -236,7 +236,7 @@ const CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES = [
  * mount that stops answering freezes the server. The server's spawner launches the CLI from the
  * process launcher and enters the cwd in the child.
  */
-export function spawnClaudeProbeThroughLauncher(launch: LaunchedChild.Spawn) {
+function spawnClaudeProbeThroughLauncher(launch: LaunchedChild.Spawn) {
   return ({ command, args, cwd, env, signal }: ClaudeSpawnOptions) =>
     // The probe ignores stderr.
     launch(command, args, { cwd, env, signal, stdio: ["pipe", "pipe", "ignore"] }) as ReturnType<
@@ -792,7 +792,8 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     ),
     capabilities?.effortCapSources ?? [],
   );
-  const skills = yield* discoverClaudeSkills(claudeSettings, cwd, resolvedEnvironment);
+  // Skills are scanned per project when a composer asks (probeClaudeWorkspaceSnapshot), not at startup.
+  const skills: ServerProvider["skills"] = [];
   const slashCommands = [COMPACT_SLASH_COMMAND, ...(capabilities?.slashCommands ?? [])];
   const dedupedSlashCommands = dedupeSlashCommands(slashCommands);
 

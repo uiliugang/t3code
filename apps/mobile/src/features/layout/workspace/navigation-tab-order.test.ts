@@ -1,15 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  effectiveHiddenNavigationTabs,
+  enabledNavigationTabs,
+  moveNavigationTab,
   NAVIGATION_TAB_ORDER,
   navigationCustomizationAvailable,
-  moveNavigationTab,
   overflowNavigationTabs,
-  enabledNavigationTabs,
+  resolveNavigationTabOrder,
+  resolveSelectedNavigationTab,
+  selectedNavigationTab,
   sharedSlotAbsentee,
   toggleNavigationTabVisibility,
-  resolveSelectedNavigationTab,
-  resolveNavigationTabOrder,
-  selectedNavigationTab,
   visibleNavigationTabs,
 } from "./navigation-tab-order";
 
@@ -75,7 +76,18 @@ describe("navigation tab order", () => {
     expect(resolveSelectedNavigationTab(undefined, ["threads"], "threads")).toBe("requirements");
     expect(resolveSelectedNavigationTab(undefined, ["threads"], "usage")).toBe("usage");
     expect(
-      resolveSelectedNavigationTab(undefined, NAVIGATION_TAB_ORDER, "threads"),
-    ).toBeUndefined();
+      visibleNavigationTabs(
+        undefined,
+        effectiveHiddenNavigationTabs(["issues", "pullRequests"], "threads", "issues"),
+      ),
+    ).toEqual(["threads", "requirements", "usage"]);
+    // The fork registers no Issues tab, so the shared slot cannot hide Pull requests even when a
+    // saved preference still names Issues.
+    expect(
+      visibleNavigationTabs(undefined, effectiveHiddenNavigationTabs([], "threads", "issues")),
+    ).toEqual(["threads", "requirements", "pullRequests", "usage"]);
+    expect(
+      visibleNavigationTabs(undefined, effectiveHiddenNavigationTabs([], "pullRequests", "issues")),
+    ).toEqual(["threads", "requirements", "pullRequests", "usage"]);
   });
 });

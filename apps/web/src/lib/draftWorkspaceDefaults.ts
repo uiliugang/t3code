@@ -101,6 +101,7 @@ export function trackPendingDraftCheckout<T>(
   checkout: Promise<T>,
   apply: (value: T) => boolean,
   isCancelled: () => boolean,
+  signal?: AbortSignal,
 ): Promise<{ readonly value: T; readonly applied: boolean }> {
   const get = () => useComposerDraftStore.getState().getDraftSession(draftId);
   const initial = get();
@@ -150,13 +151,25 @@ export function trackPendingDraftCheckout<T>(
     )
     .finally(() => {
       stopWatching();
+      if (signal !== undefined) signal.removeEventListener("abort", onAbort);
       if (pendingCheckouts.get(draftId) === pending) pendingCheckouts.delete(draftId);
     });
   const pending: PendingDraftCheckout = {
     outcome: Promise.race([outcome, invalidated]),
     stopWatching,
   };
+  // A dismissed handoff frees a send waiting on this checkout now, rather than after a server
+  // checkout nobody will use finishes.
+  const onAbort = () => {
+    stopWatching();
+    if (pendingCheckouts.get(draftId) === pending) pendingCheckouts.delete(draftId);
+    invalidate({ status: "stale" });
+  };
   pendingCheckouts.set(draftId, pending);
+  if (signal !== undefined) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
   return prepared;
 }
 

@@ -32,12 +32,16 @@ import { AppText as Text } from "./AppText";
 function PdfDocumentPreview(props: {
   readonly source: ResolvedFilePreviewDocument;
   readonly onRequestClose: () => void;
+  readonly onAttachFile?: FilePreviewViewerProps["onAttachFile"];
 }) {
   const t = useUiTranslation();
   const gt = useGT();
   const insets = useSafeAreaInsets();
-  const media = useMediaActions(props.source.actionsSource);
+  const media = useMediaActions(props.source.actionsSource, props.onRequestClose, {
+    onAttachFile: props.onAttachFile,
+  });
   const save = media.actions.find((action) => action.id === "save");
+  const addToChat = media.actions.find((action) => action.id === "add-to-chat");
   return (
     <Modal
       animationType="slide"
@@ -53,19 +57,31 @@ function PdfDocumentPreview(props: {
           presentation="inline"
           title={props.source.name ?? gt`PDF`}
           onClose={props.onRequestClose}
-          actions={
-            save
+          actions={[
+            ...(addToChat
+              ? [
+                  {
+                    accessibilityLabel: addToChat.title,
+                    icon: "plus.bubble" as const,
+                    ...(addToChat.disabled !== undefined ? { disabled: addToChat.disabled } : {}),
+                    onPress: addToChat.run,
+                  },
+                ]
+              : []),
+            ...(save
               ? [
                   {
                     accessibilityLabel: t("Save or share"),
-                    icon: "square.and.arrow.up",
-                    disabled: save.disabled,
+                    icon: "square.and.arrow.up" as const,
+                    ...(save.disabled !== undefined ? { disabled: save.disabled } : {}),
                     loading: media.sharing,
-                    onPress: () => void save.run(),
+                    onPress: () => {
+                      void save.run();
+                    },
                   },
                 ]
-              : []
-          }
+              : []),
+          ]}
         />
         <PdfPreview uri={props.source.uri} />
       </View>
@@ -131,7 +147,7 @@ function DocumentPreview(props: {
   );
 }
 
-type ImagePreviewProps = {
+type ImagePreviewProps = Pick<FilePreviewViewerProps, "onAttachFile"> & {
   readonly source: FilePreviewImages;
   readonly onRequestClose: () => void;
 };
@@ -153,6 +169,7 @@ function ImagePreviewPageHeader(header: { readonly imageIndex: number }) {
   const insets = useSafeAreaInsets();
   const mediaActions = useMediaActions(source?.actionsSource, props.onRequestClose, {
     getSaveImageSignal: props.getSaveImageSignal,
+    onAttachFile: props.onAttachFile,
   });
   return (
     <View className="bg-black/70" style={{ paddingTop: insets.top }}>
@@ -215,7 +232,13 @@ function AndroidFilePreview(props: FilePreviewViewerProps) {
   const images = source.images.filter((image) => !image.failed);
   const gallery = { ...source, images, selectedIndex: images.indexOf(selected) };
   if (selected.actionsSource)
-    return <ImagePreview source={gallery} onRequestClose={props.onRequestClose} />;
+    return (
+      <ImagePreview
+        source={gallery}
+        onRequestClose={props.onRequestClose}
+        onAttachFile={props.onAttachFile}
+      />
+    );
   return (
     <ImageViewing
       {...imageViewingProps(gallery)}

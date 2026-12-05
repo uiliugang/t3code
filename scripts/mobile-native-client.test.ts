@@ -4,10 +4,11 @@ import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { HttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 
 import {
@@ -15,8 +16,10 @@ import {
   buildRunTitle,
   buildOnGitHubActions,
   NativeClientError,
+  nativeBuildMode,
   prebuildAndroid,
   remoteBuildState,
+  resolveArtifact,
 } from "./mobile-native-client.ts";
 
 const caches = [".gradle/history", "app/.cxx/object"];
@@ -74,6 +77,67 @@ it.layer(NodeServices.layer)("prebuildAndroid", (it) => {
     }),
   );
 });
+
+const fingerprint = "b".repeat(40);
+// No PATH and no shared cache: a build or GitHub Actions dispatch that slips through fails fast.
+const isolatedHome = (environment: Record<string, string> = {}, marker = false) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "native-client-home-" });
+    if (marker) {
+      yield* fs.makeDirectory(path.join(home, ".config/t3-task-cache"), { recursive: true });
+      yield* fs.writeFileString(path.join(home, ".config/t3-task-cache/remote-only"), "");
+    }
+    const env = { HOME: home, PATH: "", T3_NATIVE_CLIENT_CACHE: "off", ...environment };
+    return { fs, path, home, env };
+  });
+
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer))(
+  "remote-only builds",
+  (it) => {
+    it.effect("the marker wins over T3_NATIVE_CLIENT_BUILD=local", () =>
+      Effect.gen(function* () {
+        const mode = (environment: Record<string, string>, marker: boolean) =>
+          isolatedHome(environment, marker).pipe(
+            Effect.flatMap(({ home, env }) =>
+              nativeBuildMode(home).pipe(Effect.provideService(HostProcess.Environment, env)),
+            ),
+            Effect.map((result) => result.mode),
+          );
+        assert.strictEqual(yield* mode({ T3_NATIVE_CLIENT_BUILD: "local" }, true), "remote");
+        assert.strictEqual(yield* mode({ T3_NATIVE_CLIENT_BUILD: "remote" }, false), "remote");
+        assert.strictEqual(yield* mode({ T3_NATIVE_CLIENT_BUILD: "local" }, false), "local");
+        assert.strictEqual(yield* mode({}, false), "default");
+      }),
+    );
+
+    it.effect("keeps local builds off if the marker cannot be checked", () =>
+      Effect.gen(function* () {
+        const { home, env, fs, path } = yield* isolatedHome({ T3_NATIVE_CLIENT_BUILD: "local" });
+        yield* fs.writeFileString(path.join(home, ".config"), "not a directory");
+        const result = yield* nativeBuildMode(home).pipe(
+          Effect.provideService(HostProcess.Environment, env),
+        );
+        assert.strictEqual(result.mode, "remote");
+      }),
+    );
+
+    it.effect("fails with next steps instead of building after a miss", () =>
+      Effect.gen(function* () {
+        const { env, home } = yield* isolatedHome({ T3_NATIVE_CLIENT_BUILD: "local" }, true);
+        const error = yield* resolveArtifact(home, "android", "arm64-v8a", fingerprint).pipe(
+          Effect.provideService(HostProcess.Environment, env),
+          Effect.flip,
+        );
+        assert.instanceOf(error, NativeClientError);
+        assert.include(error.message, "never builds one (~/.config/t3-task-cache/remote-only");
+        assert.include(error.message, "bash infra/task-cache/install.sh");
+        assert.include(error.message, "vp run mobile:install android --prepare --abi arm64-v8a");
+      }),
+    );
+  },
+);
 
 it.layer(NodeServices.layer)("androidSdk", (it) => {
   it.effect("skips a configured SDK path that holds no SDK", () =>
@@ -208,6 +272,7 @@ it.layer(NodeServices.layer)("buildOnGitHubActions", (it) => {
         sha,
         "unused",
         home,
+        "default",
       ).pipe(
         Effect.provideService(HostProcess.Environment, { HOME: home, PATH: home }),
         Effect.provideService(HostProcess.Platform, "linux"),

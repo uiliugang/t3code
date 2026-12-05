@@ -32,11 +32,11 @@ const NOTICEABLE_STALL_MS = 5000;
 const SUSPECTED_SYSTEM_SLEEP_MIN_DELAY_MS = 120_000;
 // Clients show what they get, so an old stall must not explain a new drop.
 const NOTICEABLE_STALL_MAX_AGE_MS = 5 * 60_000;
-export const SERVER_RSS_PRESSURE_MIN_BYTES = 1.5 * 1024 ** 3;
-export const SERVER_RSS_PRESSURE_TOTAL_MEMORY_RATIO = 0.2;
-export const SERVER_HEAP_PRESSURE_BYTES = 1.5 * 1024 ** 3;
+const SERVER_RSS_PRESSURE_MIN_BYTES = 1.5 * 1024 ** 3;
+const SERVER_RSS_PRESSURE_TOTAL_MEMORY_RATIO = 0.2;
+const SERVER_HEAP_PRESSURE_BYTES = 1.5 * 1024 ** 3;
 
-export function isServerMemoryUnderPressure(input: {
+function isServerMemoryUnderPressure(input: {
   readonly rssBytes: number;
   readonly heapUsedBytes: number;
   readonly totalMemoryBytes: number;
@@ -144,7 +144,7 @@ const makeNodeSampler = Effect.gen(function* () {
  * look like multi-minute stalls. Real work over that span burns CPU, and real paging shows up
  * in major page faults; near-zero of both means the process was suspended, not blocked.
  */
-export const isSuspectedSystemSleep = (readings: EventLoopReadings, delayMs: number): boolean => {
+const isSuspectedSystemSleep = (readings: EventLoopReadings, delayMs: number): boolean => {
   if (delayMs < SUSPECTED_SYSTEM_SLEEP_MIN_DELAY_MS) return false;
   const cpuMs = (readings.usage.userCPUTime + readings.usage.systemCPUTime) / 1000;
   // Only macOS sleep and App Nap are recovered here, and only there does `majorPageFault`
@@ -155,7 +155,7 @@ export const isSuspectedSystemSleep = (readings: EventLoopReadings, delayMs: num
   return cpuMs / delayMs < 0.08 && pageFaultsPointToSleep;
 };
 
-export const stallMs = (readings: EventLoopReadings) => {
+const stallMs = (readings: EventLoopReadings) => {
   const { delayMaxNs, activeMs } = readings;
   const delayMs = Math.round(delayMaxNs / 1e6) - RESOLUTION_MS;
   // libuv clocks run during macOS/Windows sleep; idle poll time distinguishes it from stalls.

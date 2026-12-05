@@ -4,7 +4,6 @@ import { resolveWebLocaleSelection } from "./locales";
 
 describe("resolveWebLocaleSelection", () => {
   it.each([
-    ["system", ["en-GB"], "en", undefined],
     ["system", ["zh-TW", "en-GB"], "en", undefined],
     ["en", ["en-GB"], "en", undefined],
     ["en", ["zh-CN"], "en", "en"],

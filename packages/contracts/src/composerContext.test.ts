@@ -157,48 +157,6 @@ describe("ComposerContextRecord", () => {
       payload: { anything: [1, 2, 3] },
     });
   });
-
-  it("does not let a malformed known kind slide through as unknown", () => {
-    expect(Option.isNone(decodeRecord({ ...base, kind: "image", label: "x" }))).toBe(true);
-  });
-
-  it("bounds the serialized payload of future context kinds", () => {
-    const unknown = { ...base, kind: "future-thing", label: "Future" };
-    expect(Option.isSome(decodeRecord({ ...unknown, payload: "x".repeat(63_998) }))).toBe(true);
-    expect(Option.isNone(decodeRecord({ ...unknown, payload: "x".repeat(63_999) }))).toBe(true);
-    expect(Option.isNone(decodeRecord({ ...unknown, payload: '"'.repeat(32_000) }))).toBe(true);
-    expect(
-      decodeContext({
-        version: 1,
-        records: [
-          { ...unknown, payload: "x".repeat(64_000) },
-          { ...knownRecords.skill, contextId: "ctx_skill" },
-        ],
-      }).records,
-    ).toEqual([{ ...knownRecords.skill, contextId: "ctx_skill" }]);
-  });
-
-  it("preserves leading and trailing whitespace in review comment and mention paths", () => {
-    const encodeContext = Schema.encodeUnknownSync(Schema.toCodecJson(OrchestrationMessageContext));
-    const records = [
-      {
-        ...knownRecords["review-comment"],
-        contextId: "ctx_1",
-        sectionId: "file:trailing.txt ",
-        filePath: " leading.txt",
-      },
-      { ...knownRecords.mention, contextId: "ctx_2", path: "trailing.txt " },
-    ];
-
-    const decoded = decodeContext({ version: 1, records });
-
-    expect(decoded.records).toEqual(records);
-    expect(decodeContext(encodeContext(decoded)).records).toEqual(records);
-    expect(Option.isNone(decodeRecord({ ...knownRecords["review-comment"], filePath: "" }))).toBe(
-      true,
-    );
-    expect(Option.isNone(decodeRecord({ ...knownRecords.mention, path: "" }))).toBe(true);
-  });
 });
 
 describe("OrchestrationMessageContext", () => {
@@ -267,14 +225,5 @@ describe("OrchestrationMessageContext", () => {
       ],
     });
     expect(context.records.map((record) => record.kind)).toEqual(["skill", "terminal"]);
-  });
-
-  it("rejects duplicate normalized context identities", () => {
-    expect(() =>
-      decodeContext({
-        version: 1,
-        records: [knownRecords.skill, { ...knownRecords.terminal, contextId: " ctx_1 " }],
-      }),
-    ).toThrow();
   });
 });

@@ -8,6 +8,7 @@ import { HomeListFilterMenus } from "../../home/HomeListFilterMenus";
 import { useHardwareKeyboardCommand } from "../../keyboard/hardwareKeyboardCommands";
 import { getConnectionAwareBrandHeaderOptions } from "./brand-header-options";
 import { createWorkspaceListHeaderItems } from "./workspace-list-header-items";
+import { useThreadSearchHistory } from "../../home/useThreadSearchHistory";
 import {
   workspaceListFilterIcon,
   type WorkspaceListHeaderProps,
@@ -27,6 +28,17 @@ function SidebarColumnHeader(
   const m = useMessages();
   const { search, sidebar } = props;
   const searchBarRef = useRef<SearchBarCommands>(null);
+  const searchHistory = useThreadSearchHistory(
+    (query) => {
+      searchBarRef.current?.setText(query);
+      search.onChangeText(query);
+      searchBarRef.current?.focus();
+    },
+    () => {
+      searchBarRef.current?.setText("");
+      search.onChangeText("");
+    },
+  );
   useHardwareKeyboardCommand("focusSearch", () => {
     const focus = () => searchBarRef.current?.focus();
     if (!sidebar.visible) {
@@ -38,17 +50,39 @@ function SidebarColumnHeader(
     }
     return true;
   });
-  const items = createWorkspaceListHeaderItems({
-    ...(props.filter && props.filter.items.length > 0
+  const filterMenu =
+    props.filter && (props.filter.items.length > 0 || searchHistory.menu)
       ? {
-          filter: {
-            accessibilityLabel: t("Filter threads"),
-            icon: workspaceListFilterIcon(props.filter.customized),
-            title: t("Thread list options"),
-            items: props.filter.items,
-          },
+          accessibilityLabel: t("Filter threads"),
+          icon: workspaceListFilterIcon(props.filter.customized),
+          title: t("Thread list options"),
+          items: [
+            ...props.filter.items,
+            ...(searchHistory.menu
+              ? [
+                  {
+                    id: "search-history",
+                    title: searchHistory.menu.title,
+                    items: searchHistory.menu.items,
+                  },
+                ]
+              : []),
+          ],
         }
-      : undefined),
+      : // The fork's callers pass no filter menu, so recent searches get their own header menu.
+        !props.filter && searchHistory.menu
+        ? {
+            accessibilityLabel: searchHistory.menu.title,
+            icon:
+              typeof searchHistory.menu.icon === "string"
+                ? searchHistory.menu.icon
+                : searchHistory.menu.icon.ios,
+            title: searchHistory.menu.title,
+            items: searchHistory.menu.items,
+          }
+        : undefined;
+  const items = createWorkspaceListHeaderItems({
+    ...(filterMenu ? { filter: filterMenu } : {}),
     onOpenSettings: props.onOpenSettings,
     resolve: m,
   });
@@ -78,8 +112,12 @@ function SidebarColumnHeader(
           obscureBackground: false,
           placeholder: search.placeholder,
           placement: "stacked",
-          onCancelButtonPress: () => search.onChangeText(""),
+          onCancelButtonPress: () => {
+            searchHistory.remember(search.value);
+            search.onChangeText("");
+          },
           onChangeText: (event) => search.onChangeText(event.nativeEvent.text),
+          onSearchButtonPress: () => searchHistory.remember(search.value),
         },
         unstable_headerRightItems: () => items,
       }}

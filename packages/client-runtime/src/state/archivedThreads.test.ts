@@ -4,7 +4,6 @@ import {
   type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -13,6 +12,7 @@ import {
   makeArchivedThreadsEnvironmentKey,
 } from "./archivedThreads.ts";
 import { v2Project, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+import * as Cause from "effect/Cause";
 
 it("does not read live thread filters when no archive environments are selected", () => {
   const readHiddenThreads = vi.fn((): ReadonlySet<string> => new Set());

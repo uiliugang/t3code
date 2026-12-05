@@ -88,7 +88,6 @@ export function AddEnvironmentDialog({
   routeTarget,
   error,
   savedEnvironments,
-  initialHost = "",
   onOpenChange,
   onErrorChange,
 }: {
@@ -96,8 +95,6 @@ export function AddEnvironmentDialog({
   /** A machine the user chose elsewhere to pair with; they supply only the pairing code. */
   readonly prefill?: AddEnvironmentPrefill | null;
   readonly routeTarget: EnvironmentPresentation | null;
-  /** An address already known for the machine being added, such as one a link uses. */
-  readonly initialHost?: string;
   readonly error: string | null;
   readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
   readonly onOpenChange: (open: boolean) => void;
@@ -136,7 +133,7 @@ export function AddEnvironmentDialog({
   })();
   const [savedBackendMode, setSavedBackendMode] = useState<"remote" | "ssh">("remote");
   const [savedBackendHost, setSavedBackendHost] = useState(
-    prefill?.noisePin ?? prefill?.host ?? initialHost,
+    prefill?.noisePin ?? prefill?.host ?? "",
   );
   const [pendingHostKey, setPendingHostKey] = useState<string | null>(null);
   const noiseLink = /^t3noise:/i.test(savedBackendHost.trim()) ? savedBackendHost.trim() : null;
@@ -243,7 +240,7 @@ export function AddEnvironmentDialog({
       savedBackendSessionRef.current += 1;
       setSavedBackendMode("remote");
       setSandboxConfigs([]);
-      setSavedBackendHost(initialHost);
+      setSavedBackendHost("");
       setPendingHostKey(null);
       setSavedBackendPairingCode("");
       setSavedBackendSshHost("");

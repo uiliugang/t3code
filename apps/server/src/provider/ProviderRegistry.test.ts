@@ -53,7 +53,11 @@ import {
   mapCodexModelCapabilities,
   type CodexAppServerProviderSnapshot,
 } from "./CodexProvider.ts";
-import { checkClaudeProviderStatus, type ClaudeCapabilitiesProbe } from "./ClaudeProvider.ts";
+import {
+  checkClaudeProviderStatus,
+  probeClaudeWorkspaceSnapshot,
+  type ClaudeCapabilitiesProbe,
+} from "./ClaudeProvider.ts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "./ClaudeModelCatalog.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
@@ -5396,4 +5400,42 @@ it.layer(
         ),
     );
   });
+
+  it.effect("leaves skills unscanned until a project's composer asks for them", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-skills-home-" });
+      yield* fs.makeDirectory(path.join(homePath, "skills", "review"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(homePath, "skills", "review", "SKILL.md"),
+        "---\nname: review\ndescription: Review a change\n---\n",
+      );
+      const settings = { ...defaultClaudeSettings, homePath };
+
+      const status = yield* checkClaudeProviderStatus(settings, claudeCapabilities(), {
+        ANTHROPIC_BASE_URL: "",
+      });
+      assert.deepStrictEqual(status.skills, []);
+
+      const workspace = yield* probeClaudeWorkspaceSnapshot(
+        settings,
+        status as ServerProvider,
+        path.join(homePath, "missing-project"),
+        { ANTHROPIC_BASE_URL: "" },
+      );
+      assert.deepStrictEqual(
+        workspace.skills.map((skill) => skill.name),
+        ["review"],
+      );
+    }).pipe(
+      Effect.provide(
+        layerMockSpawner((args) => {
+          const joined = args.join(" ");
+          if (joined === "--version") return { stdout: "1.0.0\n", stderr: "", code: 0 };
+          throw new Error(`Unexpected args: ${joined}`);
+        }),
+      ),
+    ),
+  );
 });

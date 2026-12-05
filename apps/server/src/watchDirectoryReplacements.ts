@@ -38,7 +38,8 @@ export const watchDirectoryReplacements = <R>(
 const entryIdentity = (info: NodeFS.Stats | null) =>
   info === null ? null : `${info.dev}:${info.ino}:${info.birthtimeMs}`;
 
-const watchDirectoryEntry = (
+/** Watch the parent for changes to the entry at `path`, which a watch on `path` itself misses. */
+export const watchDirectoryEntry = (
   path: string,
   ready: Deferred.Deferred<void>,
   filterEntryReplays = false,

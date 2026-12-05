@@ -32,6 +32,7 @@ import { memo } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { cn } from "../../lib/utils";
 import { useConnectedEnvironmentIds, usePullRequestsSupported } from "../../state/environments";
 import { prefetchRequirementIssues } from "@t3tools/client-runtime/state/requirement-board";
@@ -260,6 +261,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const pathname = useLocation({ select: (location) => location.pathname });
   const pullRequestsSupported = usePullRequestsSupported();
+  const [hiddenEntries] = useHiddenNavigationEntries();
   const environmentIds = useConnectedEnvironmentIds();
   const closeMobileSidebar = () => {
     if (isMobile) {
@@ -293,7 +295,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
       current: pathname.startsWith("/settings"),
       onClick: handleSettingsClick,
     },
-    ...(pullRequestsSupported
+    ...(pullRequestsSupported && !hiddenEntries.includes("pullRequests")
       ? [
           {
             id: "pullRequests" as const,
@@ -304,40 +306,49 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
           },
         ]
       : []),
-    {
-      id: "requirements",
-      icon: <ClipboardListIcon />,
-      label: t("Requirements board"),
-      current: pathname === "/requirements" || pathname === "/issues",
-      onClick: () => {
-        closeMobileSidebar();
-        void navigate({ to: "/requirements" });
-      },
-      onIntent: () => {
-        void prefetchRequirementIssues(
-          appAtomRegistry,
-          sourceControlEnvironment.issues,
-          environmentIds,
-          undefined,
-          (id) =>
-            isMeituanServiceEnabled(
-              appAtomRegistry.get(serverEnvironment.settingsValueAtom(id)),
-              "requirements",
-            ),
-          (id) =>
-            appAtomRegistry.get(serverEnvironment.configValueAtom(id))?.requirementIssueTrackers
-              ? issueEnvironment.list
-              : undefined,
-        );
-      },
-    },
-    {
-      id: "usage",
-      icon: <ChartNoAxesColumnIcon />,
-      label: t("Usage"),
-      current: pathname === "/usage",
-      onClick: handleUsageClick,
-    },
+    ...(!hiddenEntries.includes("issues")
+      ? [
+          {
+            id: "requirements" as const,
+            icon: <ClipboardListIcon />,
+            label: t("Requirements board"),
+            current: pathname === "/requirements" || pathname === "/issues",
+            onClick: () => {
+              closeMobileSidebar();
+              void navigate({ to: "/requirements" });
+            },
+            onIntent: () => {
+              void prefetchRequirementIssues(
+                appAtomRegistry,
+                sourceControlEnvironment.issues,
+                environmentIds,
+                undefined,
+                (id) =>
+                  isMeituanServiceEnabled(
+                    appAtomRegistry.get(serverEnvironment.settingsValueAtom(id)),
+                    "requirements",
+                  ),
+                (id) =>
+                  appAtomRegistry.get(serverEnvironment.configValueAtom(id))
+                    ?.requirementIssueTrackers
+                    ? issueEnvironment.list
+                    : undefined,
+              );
+            },
+          },
+        ]
+      : []),
+    ...(!hiddenEntries.includes("usage")
+      ? [
+          {
+            id: "usage" as const,
+            icon: <ChartNoAxesColumnIcon />,
+            label: t("Usage"),
+            current: pathname === "/usage",
+            onClick: handleUsageClick,
+          },
+        ]
+      : []),
     {
       id: "archived",
       icon: <ArchiveIcon />,

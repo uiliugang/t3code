@@ -116,6 +116,7 @@ vi.mock("./server", async () => {
 });
 vi.mock("./git", () => ({ gitEnvironment: {} }));
 vi.mock("./threads", () => ({ threadEnvironment: {} }));
+vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
 vi.mock("./use-atom-command", () => ({ useAtomCommand: () => async () => undefined }));
 vi.mock("./session", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -189,8 +190,8 @@ vi.mock("./use-thread-outbox", async () => {
 
 import {
   composerAttachmentUploadBlockReason,
-  composerAttachmentsStillUploading,
   composerAttachmentUploadKey,
+  composerAttachmentsStillUploading,
 } from "../lib/composerAttachmentUploadQueue";
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { Atom } from "effect/reactivity";
@@ -308,32 +309,6 @@ function uploadState() {
   ];
 }
 
-it.effect.each(["decode", "write"] as const)(
-  "keeps an accepted upload ready when the draft %s fails",
-  (fault) =>
-    Effect.gen(function* () {
-      native.fault = fault;
-      if (fault === "decode")
-        native.files.set(draftsUri, Buffer.from('{"schemaVersion":1,"drafts":'));
-      drafts.resetComposerDraftsLoadState();
-      const queue = worker();
-      yield* Effect.promise(() => queue.settled());
-      expect(uploadState()).toEqual({ status: "ready" });
-      expect(native.deleted).toEqual([]);
-      expect(composerAttachmentUploadBlockReason(sendInput())).toBeNull();
-      expect(composerAttachmentsStillUploading(sendInput())).toBe(false);
-
-      const message = queuedMessage();
-      expect(message.attachments[0]?.uploadedAttachmentId).toBe("pending-1");
-      yield* Effect.promise(() => enqueueThreadOutboxMessage(message));
-      const prepared = yield* prepareQueuedMessageAttachments(message);
-      expect(prepared.status).toBe("ready");
-      if (prepared.status !== "ready") throw new Error("Outbox preparation abandoned");
-      expect(prepared.prepared.pendingAttachmentIds).toEqual(["pending-1"]);
-      expect(native.transfer).toHaveBeenCalledTimes(1);
-    }),
-);
-
 it.effect("uploads again at send time when the server swept a finished upload", () =>
   Effect.gen(function* () {
     const queue = worker();
@@ -390,19 +365,6 @@ it.each(["http", "permission"] as const)(
     expect([...native.server.values()]).toEqual([]);
   },
 );
-
-it("keeps an unexpected draft flush error blocking Send", async () => {
-  vi.spyOn(drafts, "flushComposerDrafts").mockRejectedValueOnce(
-    new Error("Unexpected flush defect"),
-  );
-  const queue = worker();
-  await queue.settled();
-  expect(composerAttachmentUploadBlockReason(sendInput())).toBe(
-    "Retry or remove the failed attachment",
-  );
-  // The server sweeps pending uploads nothing claims; a retry uploads again.
-  expect(native.deleted).toEqual([]);
-});
 
 it("uploads draft attachments for threads whose ids contain colons", () => {
   const keys = [

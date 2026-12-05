@@ -15,6 +15,7 @@ import {
 import * as Context from "effect/Context";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { routineSpan } from "@t3tools/shared/observability";
+import { isWindowsAbsolutePath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -290,22 +291,29 @@ export const make = Effect.gen(function* () {
       mapError("list"),
     );
 
-  const findActiveByWorkspaceRoot: ProjectStoreV2["Service"]["findActiveByWorkspaceRoot"] = (
-    workspaceRoot,
-    options,
-  ) =>
-    selectRows({ workspaceRoot, includeDeleted: false }).pipe(
+  const findActiveByWorkspaceRoot: ProjectStoreV2["Service"]["findActiveByWorkspaceRoot"] =
+    Effect.fn("ProjectStoreV2.findActiveByWorkspaceRoot")(
+      function* (workspaceRoot, options) {
+        const rows = yield* selectRows({ workspaceRoot, includeDeleted: false });
+        if (rows.length > 1 && !options?.allowAmbiguous) {
+          return yield* new ProjectStoreV2Error({
+            operation: "resolve-ambiguous-workspace",
+            cause: "Multiple projects use this directory. Select a project by ID.",
+          });
+        }
+        let match = rows[0];
+        if (match === undefined && isWindowsAbsolutePath(workspaceRoot)) {
+          // Windows paths are case-insensitive: another spelling of the folder is the same project.
+          const candidates = yield* selectRows({ includeDeleted: false });
+          match = candidates.find(
+            (row) =>
+              normalizeProjectPathForComparison(row.workspaceRoot) ===
+              normalizeProjectPathForComparison(workspaceRoot),
+          );
+        }
+        return Option.fromUndefinedOr(match === undefined ? undefined : toRow(match));
+      },
       NodeSqliteClient.readOnly,
-      Effect.flatMap((rows) =>
-        rows.length > 1 && !options?.allowAmbiguous
-          ? Effect.fail(
-              new ProjectStoreV2Error({
-                operation: "resolve-ambiguous-workspace",
-                cause: "Multiple projects use this directory. Select a project by ID.",
-              }),
-            )
-          : Effect.succeed(Option.fromUndefinedOr(rows.map(toRow)[0])),
-      ),
       mapError("findActiveByWorkspaceRoot"),
     );
 
