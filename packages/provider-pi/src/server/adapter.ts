@@ -543,6 +543,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const startConnection = Effect.fnUntraced(function* (sessionPath?: string) {
         const connectionScope = yield* Scope.fork(scope, "sequential");
         return yield* Effect.gen(function* () {
+          const subagentDelegationMode = host.settings?.get
+            ? yield* host.settings.get.pipe(
+                Effect.map((settings) => settings.subagentDelegationMode),
+                Effect.orElseSucceed(() => "mcp" as const),
+              )
+            : ("mcp" as const);
           const launch = buildPiRpcLaunch({
             launchArgs: resolvedLaunchArgs.args,
             // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
@@ -551,6 +557,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             extensionPath,
             sessionPath,
             runtimeMode: input.runtimePolicy.runtimeMode,
+            subagentDelegationMode,
           });
           const scopedLaunch = yield* agentScope.wrap({
             command: options.settings.binaryPath || "pi",

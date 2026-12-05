@@ -121,4 +121,30 @@ describe("T3 device instructions", () => {
     );
     assert.notInclude(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "Settings → Labs → Linked environments");
   });
+
+  it("resends ACP instructions when nativeSubagents toggles between mcp and native modes", () => {
+    const mcpState = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      nativeSubagents: false,
+    } as const;
+    const mcpPrompt = t3AcpPromptWithInstructions({ prompt: "Delegate work.", state: mcpState });
+    assert.include(mcpPrompt, "Use `delegate_task` for subagents (never native subagent tools)");
+    assert.include(mcpPrompt, "Pick the configured `profile` from `orchestrator_capabilities`");
+    assert.equal(
+      t3AcpPromptWithInstructions({
+        prompt: "Next turn.",
+        state: mcpState,
+        previousState: mcpState,
+      }),
+      "Next turn.",
+    );
+    const switched = t3AcpPromptWithInstructions({
+      prompt: "Switch back.",
+      state: { ...mcpState, nativeSubagents: true },
+      previousState: mcpState,
+    });
+    assert.include(switched, "use your native tool");
+  });
 });

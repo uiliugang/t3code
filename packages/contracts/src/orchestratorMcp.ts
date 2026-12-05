@@ -840,6 +840,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
         driverKind: ProviderDriverKind,
         model: TrimmedNonEmptyString,
         options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+        inheritsParentModel: Schema.optional(Schema.Boolean),
       }),
     ),
   ),

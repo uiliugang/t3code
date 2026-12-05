@@ -903,4 +903,54 @@ describe("native subagent defaults and profile routing", () => {
       }).delegationProfiles[0]?.capabilities?.mcpDelegate,
     ).toBe(false);
   });
+  it("defaults subagentDelegationMode to mcp and validates provider-scoped tiers", () => {
+    expect(decodeServerSettings({}).subagentDelegationMode).toBe("mcp");
+    expect(decodeServerSettings({ subagentDelegationMode: "native" }).subagentDelegationMode).toBe(
+      "native",
+    );
+    expect(
+      decodeServerSettingsPatch({ subagentDelegationMode: "mcp" }).subagentDelegationMode,
+    ).toBe("mcp");
+    const providerProfile = {
+      id: "provider:antigravity",
+      name: "Antigravity",
+      providerInstanceId: "antigravity",
+      capabilities: { queuedDelegate: false, mcpDelegate: true },
+      tiers: [
+        { id: "default", slug: "default", name: "Default" },
+        {
+          id: "frontend",
+          slug: "frontend",
+          name: "Frontend",
+          description: "UI tasks",
+          modelSelection: { instanceId: "antigravity", model: "gemini-flash" },
+          prompt: "Focus on web UI.",
+        },
+      ],
+    };
+    expect(
+      decodeServerSettings({ delegationProfiles: [providerProfile] }).delegationProfiles[0],
+    ).toEqual(providerProfile);
+    expect(() =>
+      decodeServerSettings({
+        delegationProfiles: [
+          providerProfile,
+          { ...providerProfile, id: "provider:antigravity:dup" },
+        ],
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeServerSettings({
+        delegationProfiles: [
+          {
+            ...providerProfile,
+            tiers: [
+              { id: "a", slug: "simple", name: "Simple" },
+              { id: "b", slug: "SIMPLE", name: "Simple 2" },
+            ],
+          },
+        ],
+      }),
+    ).toThrow();
+  });
 });

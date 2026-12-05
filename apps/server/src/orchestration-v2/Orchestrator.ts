@@ -11148,7 +11148,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (command.profileId !== undefined && profile === undefined) {
         return yield* refuse("This agent profile no longer exists. Choose another agent.");
       }
-      if (profile?.capabilities?.queuedDelegate === false) {
+      if (
+        profile?.providerInstanceId !== undefined ||
+        profile?.capabilities?.queuedDelegate === false
+      ) {
         return yield* refuse(
           "This agent profile is not enabled for queued delegation. Choose another agent.",
         );
@@ -11177,7 +11180,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         return yield* refuse("This provider is unavailable. Choose another agent.");
       }
-      if (profile !== undefined) {
+      if (profile?.modelSelection !== undefined) {
         const model = provider?.models.find((candidate) => candidate.slug === modelSelection.model);
         if (model === undefined) {
           return yield* refuse("This model is unavailable. Choose another agent.");

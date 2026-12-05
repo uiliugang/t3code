@@ -10639,10 +10639,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
+          const nativeSubagents = host.settings?.get
+            ? yield* host.settings.get.pipe(
+                Effect.map((settings) => settings.subagentDelegationMode === "native"),
+                Effect.orElseSucceed(() => false),
+              )
+            : false;
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasT3Mcp: mcpSession !== undefined,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
+            nativeSubagents,
             ...(toolExposure === undefined ? {} : { toolExposure }),
           } satisfies T3AcpInstructionState;
           const userText =

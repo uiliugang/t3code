@@ -248,7 +248,7 @@ import {
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
-  T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+  t3CodeOrchestrationInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
@@ -2711,6 +2711,8 @@ export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
   readonly modelCatalog?: ClaudeModelCatalog;
   readonly nativeSubagentPolicy?: NativeSubagentPolicy;
+  /** Disable Claude's built-in `Agent` tool so all subagent delegation uses MCP `delegate_task`. */
+  readonly disableNativeSubagents?: boolean;
   readonly nativeThreadId: string;
   readonly title?: string;
   readonly resume: boolean;
@@ -2844,7 +2846,9 @@ export function makeClaudeQueryOptions(input: {
               : { ENABLE_TOOL_SEARCH: input.toolSearchOverride }),
           },
         } as ClaudeSdkSettings);
-  const nativePolicy = input.nativeSubagentPolicy;
+  const disableNativeSubagents =
+    input.disableNativeSubagents === true && input.mcpServers?.[CLAUDE_T3_MCP_SERVER] !== undefined;
+  const nativePolicy = disableNativeSubagents ? undefined : input.nativeSubagentPolicy;
   const nativeModel = nativePolicy?.mode === "override" ? nativePolicy.model?.trim() : undefined;
   const nativeEnv = nativeModel
     ? {
@@ -2916,6 +2920,9 @@ export function makeClaudeQueryOptions(input: {
     environment?.[CLAUDE_BYOK_PROTOCOL_VARIABLE] === "openai" &&
     typeof effectiveQuerySettings === "object" &&
     effectiveQuerySettings?.alwaysThinkingEnabled === false;
+  const disallowedTools = disableNativeSubagents
+    ? [...new Set([...(input.disallowedTools ?? []), "Agent"])]
+    : input.disallowedTools;
   const options: ClaudeAgentSdkQueryOptions = {
     ...(input.settings?.customModelsOnly ? { settingSources: ["user"] } : {}),
     model: compiledSelection.apiModelId,
@@ -2938,7 +2945,7 @@ export function makeClaudeQueryOptions(input: {
     ...threadIdentity,
     ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
     ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
-    ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
+    ...(disallowedTools === undefined ? {} : { disallowedTools: [...disallowedTools] }),
     ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
     ...(input.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }
@@ -2991,7 +2998,7 @@ export function makeClaudeQueryOptions(input: {
         }) +
           (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
             ? ""
-            : T3_CODE_ORCHESTRATION_INSTRUCTIONS +
+            : t3CodeOrchestrationInstructions(!disableNativeSubagents) +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
               CLAUDE_SEND_TO_USER_INSTRUCTIONS +
               (deviceInstructions
@@ -4493,6 +4500,7 @@ export function claudeEffectiveQueryPolicyKey(
   environment?: Readonly<Record<string, string>>,
   workspaceFolders?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspaceFolders"],
   nativeSubagentPolicy?: NativeSubagentPolicy,
+  disableNativeSubagents?: boolean,
 ): string {
   return JSON.stringify({
     workspaceRevisionId,
@@ -4507,8 +4515,11 @@ export function claudeEffectiveQueryPolicyKey(
     mcpServers: mcpOverrides.mcpServers,
     // Skill switches load at process start, so a change reopens the query.
     sdkSettings: mcpOverrides.sdkSettings,
-    // The subagent env vars also load at process start, so a change reopens the query.
-    nativeSubagentPolicy: claudeNativeSubagentPolicyKey(nativeSubagentPolicy),
+    // The subagent env vars and tool exclusions also load at process start, so a change reopens the query.
+    nativeSubagentPolicy: disableNativeSubagents
+      ? null
+      : claudeNativeSubagentPolicyKey(nativeSubagentPolicy),
+    ...(disableNativeSubagents ? { disableNativeSubagents: true } : {}),
   });
 }
 
@@ -14842,14 +14853,22 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
-          const nativeSubagentPolicy = Option.isSome(serverSettings)
+          const subagentSettings = Option.isSome(serverSettings)
             ? yield* serverSettings.value.getSettings.pipe(
-                Effect.map(
-                  (settings) => settings.nativeSubagentDefaults[adapterOptions.instanceId],
-                ),
-                Effect.orElseSucceed(() => undefined),
+                Effect.map((settings) => ({
+                  delegationMode: settings.subagentDelegationMode,
+                  policy: settings.nativeSubagentDefaults[adapterOptions.instanceId],
+                })),
+                Effect.orElseSucceed(() => ({
+                  delegationMode: "native" as const,
+                  policy: undefined,
+                })),
               )
-            : undefined;
+            : { delegationMode: "native" as const, policy: undefined };
+          const disableNativeSubagents =
+            subagentSettings.delegationMode === "mcp" &&
+            mcpOverrides.mcpServers?.[CLAUDE_T3_MCP_SERVER] !== undefined;
+          const nativeSubagentPolicy = disableNativeSubagents ? undefined : subagentSettings.policy;
           const queryPolicyKey = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverrides,
@@ -14857,6 +14876,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             turnInput.runtimePolicy.environment,
             turnInput.runtimePolicy.workspaceFolders,
             nativeSubagentPolicy,
+            disableNativeSubagents,
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
@@ -15054,6 +15074,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           );
           const queryOptions = makeClaudeQueryOptions({
             ...(nativeSubagentPolicy === undefined ? {} : { nativeSubagentPolicy }),
+            ...(disableNativeSubagents ? { disableNativeSubagents: true } : {}),
             ...(turnInput.runtimePolicy.workspace === undefined
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),

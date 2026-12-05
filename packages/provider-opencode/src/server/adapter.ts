@@ -1122,9 +1122,16 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
 
         const mcpSession = yield* mcpSessions.read(input.threadId);
         const hasT3Mcp = mcpSession !== undefined && !connection.external;
+        const nativeSubagents = host.settings?.get
+          ? yield* host.settings.get.pipe(
+              Effect.map((settings) => settings.subagentDelegationMode === "native"),
+              Effect.orElseSucceed(() => false),
+            )
+          : false;
         const orchestrationSystemPrompt = t3OrchestrationSystemPrompt(
           hasT3Mcp,
           mcpSession?.capabilities?.has("device") === true,
+          nativeSubagents,
         );
         if (hasT3Mcp) {
           yield* OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>

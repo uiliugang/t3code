@@ -168,7 +168,10 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const config = useAtomValue(serverEnvironment.configValueAtom(target.environmentId));
   const threadModelSelection = useAtomValue(environmentThreadDetails.quietThreadAtom(target))
     ?.projection.thread.modelSelection;
-  const profileOptions = config?.settings.delegationProfiles ?? [];
+  const profileOptions = (config?.settings.delegationProfiles ?? []).filter(
+    (profile) =>
+      profile.providerInstanceId === undefined && profile.capabilities?.queuedDelegate !== false,
+  );
   const delegationModelLabel = (
     selection:
       | {
@@ -632,7 +635,9 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                                 ...profileOptions.map((profile) => ({
                                   id: `profile:${profile.id}`,
                                   title: profile.name,
-                                  subtitle: delegationModelLabel(profile.modelSelection),
+                                  subtitle: delegationModelLabel(
+                                    profile.modelSelection ?? threadModelSelection,
+                                  ),
                                   state:
                                     profile.id === profileId ? ("on" as const) : ("off" as const),
                                 })),

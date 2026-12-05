@@ -525,6 +525,61 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
   it.effect(
+    "seeds a default inheriting delegation profile when creating or enabling a provider instance and removes it on delete",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const antigravityId = ProviderInstanceId.make("antigravity_team");
+        const created = yield* service.updateProviderInstance({
+          operation: "create",
+          instanceId: antigravityId,
+          instance: {
+            driver: ProviderDriverKind.make("antigravity"),
+            displayName: "Antigravity Team",
+          },
+        });
+        const seeded = created.delegationProfiles.find(
+          (profile) => profile.providerInstanceId === antigravityId,
+        );
+        assert.isDefined(seeded);
+        assert.strictEqual(seeded?.name, "Antigravity Team");
+        assert.deepStrictEqual(seeded?.capabilities, {
+          queuedDelegate: false,
+          mcpDelegate: true,
+        });
+        assert.lengthOf(seeded?.tiers ?? [], 1);
+        assert.strictEqual(seeded?.tiers?.[0]?.slug, "default");
+        assert.isUndefined(seeded?.tiers?.[0]?.modelSelection);
+
+        // Enabling a previously disabled provider via upsert also seeds once without duplicating.
+        const secondId = ProviderInstanceId.make("antigravity_two");
+        yield* service.updateProviderInstance({
+          operation: "upsert",
+          instanceId: secondId,
+          instance: { driver: ProviderDriverKind.make("antigravity"), enabled: false },
+        });
+        const enabled = yield* service.updateProviderInstance({
+          operation: "upsert",
+          instanceId: secondId,
+          instance: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
+        });
+        assert.lengthOf(
+          enabled.delegationProfiles.filter((profile) => profile.providerInstanceId === secondId),
+          1,
+        );
+
+        const removed = yield* service.updateProviderInstance({
+          operation: "delete",
+          instanceId: antigravityId,
+        });
+        assert.isUndefined(
+          removed.delegationProfiles.find(
+            (profile) => profile.providerInstanceId === antigravityId,
+          ),
+        );
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+  it.effect(
     "allows only one requirement provider even for concurrent or whole-project writes",
     () =>
       Effect.gen(function* () {

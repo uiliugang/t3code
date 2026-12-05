@@ -2336,6 +2336,177 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
+  it.effect(
+    "exposes only the parent provider's subagent tiers and supports inherit and override targets",
+    () =>
+      Effect.gen(function* () {
+        const commands: Array<unknown> = [];
+        const antigravityId = ProviderInstanceId.make("antigravity");
+        const task = {
+          id: taskId,
+          threadId: parentThreadId,
+          origin: "app_owned",
+          childThreadId,
+          providerInstanceId: antigravityId,
+          model: "gemini-3-pro",
+          status: "running",
+          result: null,
+        };
+        const antigravityParent = {
+          ...parentProjection([task]),
+          thread: {
+            ...parentProjection([task]).thread,
+            modelSelection: { instanceId: antigravityId, model: "gemini-3-pro" },
+          },
+          runs: [
+            {
+              ...parentProjection([task]).runs[0]!,
+              providerInstanceId: antigravityId,
+            },
+          ],
+        } as unknown as OrchestrationV2ThreadProjection;
+        const antigravityScope = {
+          ...scope,
+          thread: { ...scope.thread!, providerInstanceId: antigravityId },
+        };
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            hasReceipt: () => Effect.succeed(false),
+            getThreadRecords: (id) =>
+              Effect.succeed(id === parentThreadId ? antigravityParent : childProjection),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                commands.push(command);
+                return {
+                  sequence: 1,
+                  storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
+                } as never;
+              }),
+            getThreadShell: () => Effect.succeed(null),
+          }),
+          ServerSettings.layerTest({
+            providerInstances: {
+              [antigravityId]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
+            },
+            delegationProfiles: [
+              {
+                id: "provider:antigravity",
+                name: "Antigravity",
+                providerInstanceId: antigravityId,
+                capabilities: { queuedDelegate: false, mcpDelegate: true },
+                tiers: [
+                  {
+                    id: "default",
+                    slug: "default",
+                    name: "Default",
+                    description: "General subagent inheriting parent model",
+                    prompt: "Be concise.",
+                  },
+                  {
+                    id: "frontend",
+                    slug: "frontend",
+                    name: "Frontend",
+                    description: "Web UI tasks",
+                    modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+                    prompt: "Focus on React components.",
+                  },
+                ],
+              },
+              {
+                id: "provider:codex",
+                name: "Codex",
+                providerInstanceId: codexInstanceId,
+                capabilities: { queuedDelegate: false, mcpDelegate: true },
+                tiers: [
+                  {
+                    id: "codex-only",
+                    slug: "codex-only",
+                    name: "Codex Only",
+                    description: "Should not appear for Antigravity parent",
+                  },
+                ],
+              },
+            ],
+          }),
+          providerRegistryLayer([
+            providerSnapshot({
+              instanceId: antigravityId,
+              driver: ProviderDriverKind.make("antigravity"),
+              model: "gemini-3-pro",
+              enabled: true,
+            }),
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+              enabled: true,
+            }),
+          ]),
+          adapterRegistryLayer([antigravityId, codexInstanceId]),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const caps = yield* service.capabilities(antigravityScope, {});
+          assert.deepEqual(
+            caps.profiles?.map((entry) => ({
+              slug: entry.slug,
+              providerInstanceId: entry.providerInstanceId,
+              model: entry.model,
+              inheritsParentModel: entry.inheritsParentModel,
+            })),
+            [
+              {
+                slug: "default",
+                providerInstanceId: antigravityId,
+                model: "gemini-3-pro",
+                inheritsParentModel: true,
+              },
+              {
+                slug: "frontend",
+                providerInstanceId: codexInstanceId,
+                model: "gpt-5.4",
+                inheritsParentModel: undefined,
+              },
+            ],
+          );
+
+          yield* service.delegateTask(antigravityScope, {
+            profile: "default",
+            task: "Summarize module",
+            clientRequestId: "inherit-tier",
+          });
+          assert.deepInclude(commands[0], {
+            task: "Be concise.\n\nSummarize module",
+            delegationProfileName: "Default",
+            modelSelection: { instanceId: antigravityId, model: "gemini-3-pro" },
+          });
+
+          yield* service.delegateTask(antigravityScope, {
+            profile: "frontend",
+            task: "Update button",
+            clientRequestId: "override-tier",
+          });
+          assert.deepInclude(commands[1], {
+            task: "Focus on React components.\n\nUpdate button",
+            delegationProfileName: "Frontend",
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+          });
+
+          // Switching back to native delegation mode hides provider-scoped tiers from MCP.
+          const settingsService = yield* ServerSettings.ServerSettingsService;
+          yield* settingsService.updateSettings({ subagentDelegationMode: "native" });
+          const nativeCaps = yield* service.capabilities(antigravityScope, {});
+          assert.deepEqual(nativeCaps.profiles, []);
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provideMerge(dependencies))));
+      }),
+  );
+
   it.effect.each([
     "parent completion",
     "nested child completion",

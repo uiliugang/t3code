@@ -3763,6 +3763,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           ServerSettings.layerTest({
+            subagentDelegationMode: "native",
             nativeSubagentDefaults: {
               [CODEX_TEST_MODEL_SELECTION.instanceId]: {
                 mode: "override",
@@ -6480,6 +6481,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       Effect.provide(
         Layer.mergeAll(
           ServerSettings.layerTest({
+            subagentDelegationMode: "native",
             nativeSubagentDefaults: {
               [CODEX_TEST_MODEL_SELECTION.instanceId]: {
                 mode: "override",

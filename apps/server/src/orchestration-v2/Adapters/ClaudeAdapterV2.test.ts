@@ -492,6 +492,36 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     }
   });
 
+  it("disables Claude's native Agent tool and switches instructions to MCP delegate_task when disableNativeSubagents is set", () => {
+    const options = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "mcp-delegation-thread",
+      resume: false,
+      cwd: "/workspace",
+      settings: DEFAULT_CLAUDE_SETTINGS,
+      nativeSubagentPolicy: { mode: "override", model: "ChildModel", forceAll: true },
+      disableNativeSubagents: true,
+      mcpServers: {
+        "t3-code": { type: "http", url: "http://127.0.0.1:43123/mcp" },
+      },
+      disallowedTools: ["NotebookEdit"],
+      sdkSettings: { env: {} },
+    });
+    assert.deepEqual(options.disallowedTools, ["NotebookEdit", "Agent"]);
+    const append =
+      typeof options.systemPrompt === "object" &&
+      options.systemPrompt !== null &&
+      "append" in options.systemPrompt
+        ? options.systemPrompt.append
+        : undefined;
+    assert.isString(append);
+    assert.include(append ?? "", "Use `delegate_task` for subagents (never native subagent tools)");
+    assert.notInclude(append ?? "", "use your native tool");
+    if (typeof options.settings === "object" && options.settings !== null) {
+      assert.isUndefined(options.settings.env?.CLAUDE_CODE_SUBAGENT_MODEL);
+    }
+  });
+
   it("keeps BYOK model IDs opaque and credentials out of flag settings", () => {
     const options = ClaudeAdapterV2.makeClaudeQueryOptions({
       modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: "CaseSensitive" },
@@ -4988,7 +5018,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       Effect.scoped,
       Effect.provide(
         Layer.mergeAll(
-          ServerSettings.layerTest(),
+          ServerSettings.layerTest({ subagentDelegationMode: "native" }),
           IdAllocator.layer,
           McpProviderSessions.layer,
           NodeServices.layer,

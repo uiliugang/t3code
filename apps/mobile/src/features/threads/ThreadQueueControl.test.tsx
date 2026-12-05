@@ -346,3 +346,46 @@ it("updates the split delegation button label and disables delegation when the s
     container.remove();
   }
 });
+
+it("excludes provider-scoped and MCP-only profiles from the mobile queued delegation menu", async () => {
+  state.delegate.mockClear();
+  state.profiles = [
+    {
+      id: "provider:antigravity",
+      name: "Antigravity",
+      providerInstanceId: ProviderInstanceId.make("antigravity"),
+      capabilities: { queuedDelegate: false, mcpDelegate: true },
+      tiers: [{ id: "default", slug: "default", name: "Default" }],
+    },
+    {
+      id: "mcp-only",
+      name: "MCP Only",
+      capabilities: { queuedDelegate: false, mcpDelegate: true },
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4",
+      },
+    },
+  ];
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const route = {
+    params: {
+      environmentId: EnvironmentId.make("env:mobile"),
+      threadId: ThreadId.make("thread:main"),
+    },
+  } as never;
+  try {
+    await act(async () => {
+      root.render(<ThreadQueueSheet route={route} />);
+    });
+    expect(container.querySelector('[data-menu="Delegation agent"]')).toBeNull();
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  }
+});

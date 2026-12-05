@@ -952,6 +952,24 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "subagent-delegation-mode",
+    title: msg("Subagent delegation"),
+    to: "/settings/agents",
+    searchTerms: [
+      msg("subagent delegation mode mcp delegate_task native codex claude antigravity"),
+    ],
+  },
+  {
+    id: "provider-subagent-profiles",
+    title: msg("Provider subagents"),
+    to: "/settings/agents",
+    searchTerms: [
+      msg(
+        "provider subagents tiers roles simple medium complex frontend backend antigravity inherit model",
+      ),
+    ],
+  },
+  {
     id: "native-subagent-defaults",
     title: msg("Native subagent defaults"),
     to: "/settings/agents",
