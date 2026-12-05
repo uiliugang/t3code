@@ -405,9 +405,13 @@ it("orders profile name first with initial focus, hides Use model defaults when 
   expect(modelEl.compareDocumentPosition(promptEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
   await modelButton.click();
+  await expect.element(modelButton).toHaveAttribute("aria-expanded", "true");
+  await expect.element(page.getByText("Test model", { exact: true })).toBeVisible();
   await expect.element(page.getByText("Cursor model", { exact: true })).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Cursor" })).not.toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
+  await expect.element(modelButton).toHaveAttribute("aria-expanded", "false");
+  await expect.element(modelButton).toHaveFocus();
   await userEvent.keyboard("{Escape}");
   await expect.element(dialog).not.toBeInTheDocument();
 

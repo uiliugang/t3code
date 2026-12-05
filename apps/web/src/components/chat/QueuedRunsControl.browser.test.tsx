@@ -231,8 +231,8 @@ it("keeps the default delegation and management entry available without saved pr
   state.profiles = [];
   await using _screen = await renderQueue();
   await page.getByRole("button", { name: "Delegation agent", exact: true }).nth(0).click();
-  expect(page.getByRole("menuitemradio").all()).toHaveLength(1);
   await expect.element(page.getByRole("menuitem", { name: "Manage agent profiles" })).toBeVisible();
+  expect(page.getByRole("menuitemradio").all()).toHaveLength(1);
 });
 
 it("blocks a removed profile until the user explicitly selects a replacement", async () => {
