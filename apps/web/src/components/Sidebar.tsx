@@ -1,4 +1,5 @@
 import { useUiTranslation } from "../hooks/useUiTranslation";
+import { usePrivacyDisplay } from "../privacy/privacyDisplay";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, useGT, useMessages, plural, part } from "gt-react";
 import { m } from "../i18n/messages";
@@ -113,6 +114,7 @@ import {
 import {
   buildSidebarProjectPickerEntries,
   projectGroupsSpanEnvironments,
+  resolveProjectGroupKey,
   resolveSidebarProjectScopeKeys,
   getSidebarProjectSettingsKey,
   type SidebarProjectSnapshot,
@@ -906,6 +908,15 @@ function useSidebarLookups(
       ),
     ),
   );
+  // The logical group a project ref belongs to, so a grouped project reads one alias everywhere:
+  // thread rows, hover cards, search, drafts and the archived shelf, not just its folder header.
+  const projectGroupKeyByRefKey = new Map(
+    [...allGroupsByKey.values()].flatMap((group) =>
+      group.memberProjectRefs.map(
+        (project) => [`${project.environmentId}:${project.projectId}`, group.projectKey] as const,
+      ),
+    ),
+  );
   const projectGroupByScopeKey = new Map(
     projectGroups.map((project) => [project.projectKey, project] as const),
   );
@@ -925,6 +936,7 @@ function useSidebarLookups(
     providerEntriesByEnvironment,
     projectByKey,
     projectDisplayNameByKey,
+    projectGroupKeyByRefKey,
     projectGroupByScopeKey,
     projectScopeItems,
   };
@@ -991,6 +1003,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const t = useUiTranslation();
   const gt = useGT();
   const messages = useMessages();
+  const privacy = usePrivacyDisplay();
   const [sidebarPreferences, setSidebarPreferences] = useSidebarPreferences();
   const environments = useEnvironmentIdentities();
   const environmentFilterId = resolveSidebarEnvironmentId(
@@ -1006,9 +1019,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     providerEntriesByEnvironment,
     projectByKey,
     projectDisplayNameByKey,
+    projectGroupKeyByRefKey,
     projectGroupByScopeKey,
     projectScopeItems: lookupProjectScopeItems,
   } = useSidebarLookups(environmentFilterId, environments);
+  // Display-only copy: rows, drafts and menus read aliases, while keys and search stay real.
+  // Alias by the logical group key so every member of a group reads the same name as its folder.
+  const displayProjectNameByKey = new Map(
+    [...projectDisplayNameByKey].map(
+      ([key, name]) =>
+        [
+          key,
+          privacy.projectNameByKey(resolveProjectGroupKey(projectGroupKeyByRefKey, key), name),
+        ] as const,
+    ),
+  );
   const allDelegatedUnderParent = useDelegatedUnderParent();
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebarMobile();
@@ -1298,7 +1323,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
   const scopedProjectGroups = revealWidensScope ? [] : chosenProjectGroups;
   const selectedProject = scopedProjectGroups.length === 1 ? scopedProjectGroups[0] : undefined;
-  const scopedProjectNames = scopedProjectGroups.map((project) => project.displayName).join(", ");
+  const scopedProjectNames = scopedProjectGroups
+    .map((project) => privacy.projectNameByKey(project.projectKey, project.displayName))
+    .join(", ");
   const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
   const scopedProjectKeys = revealWidensScope ? null : chosenScopeProjectKeys;
   const threadSearch = useThreadSearch(
@@ -2876,7 +2903,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 projectFilter:
                   threadProjectGroup && !threadProjectGroup.archived
                     ? {
-                        label: threadProjectGroup.displayName,
+                        label: privacy.projectNameByKey(
+                          threadProjectGroup.projectKey,
+                          threadProjectGroup.displayName,
+                        ),
                         isActive: projectScopeKeys.includes(threadProjectGroup.projectKey),
                       }
                     : null,
@@ -2992,7 +3022,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               toastManager.add({
                 type: "success",
                 title: gt`Project created`,
-                description: thread.title,
+                description: privacy.threadTitle(thread, thread.title),
               });
             } else if (!isAtomCommandInterrupted(result)) {
               const error = squashAtomCommandFailure(result);
@@ -3082,7 +3112,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "archive": {
             if (confirmThreadArchive) {
               const confirmed = await settlePromise(() =>
-                api.dialogs.confirm(t('Archive thread "{title}"?', { title: thread.title })),
+                api.dialogs.confirm(
+                  t('Archive thread "{title}"?', {
+                    title: privacy.threadTitle(thread, thread.title),
+                  }),
+                ),
               );
               if (confirmed._tag === "Failure" || !confirmed.value) return;
             }
@@ -3114,7 +3148,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               const confirmed = await settlePromise(() =>
                 api.dialogs.confirm(
                   [
-                    t('Delete thread "{title}"?', { title: thread.title }),
+                    t('Delete thread "{title}"?', {
+                      title: privacy.threadTitle(thread, thread.title),
+                    }),
                     t("This permanently clears conversation history for this thread."),
                     t(
                       "When cleanup on deletion is enabled, unused managed worktrees may also be removed. Local changes and files are kept.",
@@ -3363,7 +3399,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       >
                         {selectedProject ? (
                           <ProjectLabel
-                            name={selectedProject.displayName}
+                            name={privacy.projectNameByKey(
+                              selectedProject.projectKey,
+                              selectedProject.displayName,
+                            )}
                             project={selectedProject}
                           />
                         ) : (
@@ -3460,7 +3499,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               )}
                             </ProjectScopeRowIcon>
                             <ProjectLabel
-                              name={item.label}
+                              name={
+                                project
+                                  ? privacy.projectNameByKey(project.projectKey, item.label)
+                                  : item.label
+                              }
                               project={project ?? undefined}
                               className="flex-1 text-sm"
                             />
@@ -3476,7 +3519,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 pin={
                                   canPinProject(project) ? (
                                     <ProjectPinButton
-                                      name={project.displayName}
+                                      name={privacy.projectNameByKey(
+                                        project.projectKey,
+                                        project.displayName,
+                                      )}
                                       pinned={project.pinned}
                                       shortcutLabel={shortcutLabelForCommand(
                                         keybindings,
@@ -3492,7 +3538,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                     variant="ghost-muted"
                                     tabIndex={-1}
                                     aria-hidden="true"
-                                    title={gt`Project settings for ${{ project: project.displayName }}`}
+                                    title={gt`Project settings for ${{ project: privacy.projectNameByKey(project.projectKey, project.displayName) }}`}
                                     onPointerDown={(event) => event.stopPropagation()}
                                     onClick={(event) => {
                                       void handleProjectSettings(event, project);
@@ -3566,7 +3612,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null
                         }
                         projectDisplayName={
-                          projectDisplayNameByKey.get(
+                          displayProjectNameByKey.get(
                             `${thread.environmentId}:${thread.projectId}`,
                           ) ?? null
                         }
@@ -3650,7 +3696,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             ? "No active threads in {project}"
                             : "No threads in {project} yet",
                           {
-                            project: scopedProjectGroups[0]!.displayName,
+                            project: privacy.projectNameByKey(
+                              scopedProjectGroups[0]!.projectKey,
+                              scopedProjectGroups[0]!.displayName,
+                            ),
                           },
                         )}
                   </span>
@@ -3773,7 +3822,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null
                           }
                           projectDisplayName={
-                            projectDisplayNameByKey.get(
+                            displayProjectNameByKey.get(
                               `${thread.environmentId}:${thread.projectId}`,
                             ) ?? null
                           }
@@ -3813,7 +3862,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         terminalLabels={draftTerminalLabels}
                         jumpLabelByDraftId={draftJumpLabelById}
                         projectByKey={projectByKey}
-                        projectDisplayNameByKey={projectDisplayNameByKey}
+                        projectDisplayNameByKey={displayProjectNameByKey}
+                        projectGroupKeyByRefKey={projectGroupKeyByRefKey}
                         routeDraftId={routeDraftIdForRows}
                         layout={rowLayout}
                         onNavigateToDraft={navigateToDraft}
@@ -4050,6 +4100,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           <SidebarArchivedThreads
             environmentId={environmentFilterId}
             projectKeys={scopedProjectKeys}
+            projectGroupKeyByRefKey={projectGroupKeyByRefKey}
             query={threadSearchQuery}
             defaultExpanded={sidebarPreferences.archived ?? false}
           />

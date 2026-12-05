@@ -7,27 +7,35 @@ import {
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
   type EnvironmentId,
+  type ProjectId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { scopedProjectKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
+import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 import { useEnvironmentsWithScope, useEnvironmentScope } from "../../state/session";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { resolveProjectGroupKey } from "../../sidebarProjectGrouping";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { Button } from "../ui/button";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { toastManager } from "../ui/toast";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
+const EMPTY_PROJECT_GROUP_KEYS: ReadonlyMap<string, string> = new Map();
+
 export function SidebarArchivedThreads({
   environmentId: selectedEnvironmentId,
   projectKeys,
+  projectGroupKeyByRefKey,
   query,
   defaultExpanded = false,
 }: {
   readonly environmentId?: EnvironmentId | null;
   readonly projectKeys: ReadonlySet<string> | null;
+  /** Logical group keys for project refs, so an archived row reads its group's alias. */
+  readonly projectGroupKeyByRefKey?: ReadonlyMap<string, string>;
   readonly query: string;
   readonly defaultExpanded?: boolean;
 }) {
@@ -64,6 +72,7 @@ export function SidebarArchivedThreads({
         .map((thread) => ({
           ...thread,
           environmentId,
+          projectId: thread.projectId,
           projectTitle: snapshot.projects.find((project) => project.id === thread.projectId)?.title,
         })),
     )
@@ -102,8 +111,10 @@ export function SidebarArchivedThreads({
             {threads.slice(0, limit).map((thread) => (
               <ArchivedRow
                 key={`${thread.environmentId}:${thread.id}`}
+                projectId={thread.projectId}
                 title={thread.title}
                 projectTitle={thread.projectTitle}
+                projectGroupKeyByRefKey={projectGroupKeyByRefKey ?? EMPTY_PROJECT_GROUP_KEYS}
                 target={scopeThreadRef(thread.environmentId, thread.id)}
                 onRestored={refresh}
               />
@@ -121,25 +132,42 @@ export function SidebarArchivedThreads({
 }
 
 function ArchivedRow({
+  projectId,
   title,
   projectTitle,
+  projectGroupKeyByRefKey,
   target,
   onRestored,
 }: {
+  readonly projectId: ProjectId;
   readonly title: string;
   readonly projectTitle: string | undefined;
+  readonly projectGroupKeyByRefKey: ReadonlyMap<string, string>;
   readonly target: ScopedThreadRef;
   readonly onRestored: () => void;
 }) {
   const t = useUiTranslation();
+  const privacy = usePrivacyDisplay();
+  const displayTitle = privacy.threadTitle(
+    { environmentId: target.environmentId, id: target.threadId },
+    title,
+  );
+  const projectRefKey = scopedProjectKey({ environmentId: target.environmentId, projectId });
+  const displayProjectTitle =
+    projectTitle === undefined
+      ? undefined
+      : privacy.projectNameByKey(
+          resolveProjectGroupKey(projectGroupKeyByRefKey, projectRefKey),
+          projectTitle,
+        );
   const canRestore = useEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope);
   const { unarchiveThread } = useThreadActions();
   const [pending, setPending] = useState(false);
   return (
     <li className="flex items-center gap-1">
       <div className="flex min-w-0 flex-1 flex-col px-2.5 py-2">
-        <span className="truncate text-sm">{title}</span>
-        <span className="truncate text-2xs text-muted-foreground">{projectTitle}</span>
+        <span className="truncate text-sm">{displayTitle}</span>
+        <span className="truncate text-2xs text-muted-foreground">{displayProjectTitle}</span>
       </div>
       <SharedTooltipTrigger
         label={t("Unarchive")}
@@ -147,7 +175,7 @@ function ArchivedRow({
           <Button
             size="icon-xs"
             variant="ghost"
-            aria-label={t("Unarchive {title}", { title })}
+            aria-label={t("Unarchive {title}", { title: displayTitle })}
             disabled={!canRestore || pending}
             onClick={async () => {
               setPending(true);

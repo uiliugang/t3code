@@ -6,6 +6,8 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
+import { privacyAliasCode } from "../privacy/privacyAliases";
+import { setPrivacyModeEnabled } from "../privacy/privacyMode";
 import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.logic";
 
 const state = vi.hoisted(() => ({
@@ -13,6 +15,7 @@ const state = vi.hoisted(() => ({
   inApp: false,
   toast: vi.fn(),
   closeToast: vi.fn(),
+  updateToast: vi.fn(),
   shells: null as unknown as { set: (id: string, value: unknown) => void },
   navigate: vi.fn(),
   sound: vi.fn(),
@@ -28,6 +31,7 @@ vi.mock(import("./ui/toast"), async (original) => {
       ...actual.toastManager,
       add: state.toast as never,
       close: state.closeToast as never,
+      update: state.updateToast as never,
     },
   };
 });
@@ -466,4 +470,30 @@ it("opening a thread or removing its environment closes only its in-app toasts, 
   state.inApp = false;
   app.changeSettings();
   expect(state.closeToast.mock.calls.slice(3)).toEqual([["one-other"]]);
+});
+
+it("retitles an already-shown thread toast when privacy mode changes, then restores it", async () => {
+  using _privacy = { [Symbol.dispose]: () => setPrivacyModeEnabled(false) };
+  await using app = setup();
+  state.inApp = true;
+  focused = true;
+  state.toast.mockReturnValue("thread-toast");
+  app.start();
+  state.shells.set("one", shell({ hasPendingUserInput: true }));
+  expect(state.toast).toHaveBeenCalledTimes(1);
+  expect((state.toast.mock.calls[0]![0] as { description: string }).description).toBe(
+    "Test thread",
+  );
+
+  setPrivacyModeEnabled(true);
+  expect(state.updateToast).toHaveBeenLastCalledWith("thread-toast", {
+    description: `Session ${privacyAliasCode("one:thread")}`,
+  });
+
+  setPrivacyModeEnabled(false);
+  expect(state.updateToast).toHaveBeenLastCalledWith("thread-toast", {
+    description: "Test thread",
+  });
+  // The same toast is retitled in place, so its type, actions, timeout and order are untouched.
+  expect(state.toast).toHaveBeenCalledTimes(1);
 });

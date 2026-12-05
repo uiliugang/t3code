@@ -2887,6 +2887,13 @@ const zhCN: Readonly<Record<string, string>> = {
     "打开差异或合并请求的代码页时，默认展开或折叠文件。",
   Collapsed: "已折叠",
   Expanded: "已展开",
+  "Privacy mode": "隐私模式",
+  "Turn off privacy mode": "关闭隐私模式",
+  "Project {code}": "项目 {code}",
+  "Session {code}": "会话 {code}",
+  "Hidden in privacy mode": "隐私模式下已隐藏",
+  "Hide titles and messages in this window": "在此窗口隐藏标题和消息",
+  "Turn off privacy mode for this window": "在此窗口关闭隐私模式",
   "Pull requests": "合并请求",
   "Open linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.":
     "优先打开关联的合并请求；否则，当变更至少涉及 3 个文件或 50 行时打开变更面板。",

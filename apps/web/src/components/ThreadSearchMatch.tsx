@@ -6,6 +6,7 @@ import {
   type SearchMatchHint,
   type SearchRange,
 } from "@t3tools/shared/paletteSearch";
+import { usePrivacyDisplay } from "../privacy/privacyDisplay";
 
 /** `text` with each range in semibold foreground. */
 function HighlightedSearchText(props: { text: string; ranges: ReadonlyArray<SearchRange> }) {
@@ -43,14 +44,16 @@ export function ThreadSearchMatchExcerpt(props: {
   };
 }) {
   const isUser = props.match.source === "user";
+  const privacy = usePrivacyDisplay();
+  const snippet = privacy.text(props.match.snippet);
   return (
     <span className="truncate text-xs text-muted-foreground/85">
       <span className={isUser ? "text-info-foreground" : "text-success-foreground"}>
         {isUser ? <T>You:</T> : <T>Agent:</T>}
       </span>{" "}
       <HighlightedSearchText
-        text={props.match.snippet}
-        ranges={findSearchTokenRanges(props.match.snippet, props.match.query)}
+        text={snippet}
+        ranges={findSearchTokenRanges(snippet, props.match.query)}
       />
     </span>
   );

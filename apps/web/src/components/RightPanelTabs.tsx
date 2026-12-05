@@ -92,6 +92,7 @@ import { issueEnvironment } from "~/state/issues";
 import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
 import { readLocalApi } from "~/localApi";
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { usePrivacyDisplay } from "~/privacy/privacyDisplay";
 import { Button } from "~/components/ui/button";
 import { AndroidIcon, AppleIcon } from "~/components/Icons";
 import { Kbd } from "~/components/ui/kbd";
@@ -625,6 +626,7 @@ function surfaceTitle(
   sessions: Readonly<Record<string, PreviewSessionSnapshot>>,
   terminalLabelsById: ReadonlyMap<string, string>,
   resolve: MessageResolver = m,
+  privacy?: ReturnType<typeof usePrivacyDisplay>,
 ): string {
   switch (surface.kind) {
     case "tasks":
@@ -658,8 +660,12 @@ function surfaceTitle(
     case "thread":
       // Until the thread's own title loads.
       return resolve(msg("Thread"));
-    case "linked-thread":
-      return linkedThreadTitle(surface, resolve(msg`Thread on ${{ label: surface.label }}`));
+    case "linked-thread": {
+      const title = linkedThreadTitle(surface, resolve(msg`Thread on ${{ label: surface.label }}`));
+      // The fallback names the environment rather than the thread; only a real title is redacted.
+      if (privacy === undefined || !surface.title?.trim()) return title;
+      return privacy.threadTitle(scopeThreadRef(surface.environmentId, surface.threadId), title);
+    }
     case "workflow-run":
       return surface.title;
     case "preview": {
@@ -1075,6 +1081,7 @@ function RightPanelTab(
     onFinishRename,
   } = props;
   const t = useUiTranslation();
+  const privacy = usePrivacyDisplay();
   const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: surface.id,
     disabled: props.dragDisabled,
@@ -1094,17 +1101,20 @@ function RightPanelTab(
       strip.style.removeProperty("--selected-tab-drag-transform");
     };
   }, [groupTranslation, tabListRef]);
-  const sideChatShell = useQuietThreadShell(
+  const threadRef =
     surface.kind === "thread" && props.environmentId !== null
       ? scopeThreadRef(props.environmentId, surface.threadId)
-      : null,
-  );
+      : null;
+  const sideChatShell = useQuietThreadShell(threadRef);
   const title =
-    sideChatShell === null
+    sideChatShell === null || threadRef === null
       ? props.title
-      : sideChatShell.lineage.sideChat === true
-        ? sideChatShell.title
-        : formatSubagentDisplayTitle(sideChatShell.title);
+      : privacy.threadTitle(
+          threadRef,
+          sideChatShell.lineage.sideChat === true
+            ? sideChatShell.title
+            : formatSubagentDisplayTitle(sideChatShell.title),
+        );
   const sideChatState = sideChatTabState(sideChatShell);
   const content = (
     <>
@@ -1244,6 +1254,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const t = useUiTranslation();
   const gt = useGT();
   const messages = useMessages();
+  const privacy = usePrivacyDisplay();
   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
   const ownsDesktopTitleBar = isElectron && props.mode === "inline";
   const browserProfiles = useBrowserDefaults().profiles;
@@ -1639,6 +1650,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                 props.previewSessions,
                 props.terminalLabelsById,
                 messages,
+                privacy,
               ),
             })
           : gt`Workspace panel`
@@ -1716,6 +1728,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                         props.previewSessions,
                         props.terminalLabelsById,
                         messages,
+                        privacy,
                       )}
                       audio={tabAudioState(
                         previewTabId ? (props.desktopByTabId[previewTabId] ?? null) : null,

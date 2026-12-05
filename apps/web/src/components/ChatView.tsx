@@ -9,6 +9,7 @@ import {
   MessagesSquare,
 } from "lucide-react";
 import { useUiTranslation } from "../hooks/useUiTranslation";
+import { usePrivacyDisplay } from "../privacy/privacyDisplay";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react";
@@ -206,6 +207,7 @@ import { FileMetadataThreadProvider } from "../hooks/FileMetadataThreadProvider"
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 import { Button } from "./ui/button";
 import { PopoverCreateHandle } from "./ui/popover";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import {
   selectActiveRightPanel,
   selectActiveRightPanelSurface,
@@ -574,6 +576,7 @@ export default function ChatView(props: ChatViewProps) {
   const t = useUiTranslation();
   const gt = useGT();
   const messages = useMessages();
+  const privacy = usePrivacyDisplay();
   const {
     environmentId,
     threadId,
@@ -1076,7 +1079,10 @@ export default function ChatView(props: ChatViewProps) {
   const sideChatParent = useQuietThreadShell(sideChatParentRef);
   const parentThreadLink = (() => {
     if (sideChatParentRef !== null) {
-      const title = sideChatParent?.title ?? gt`Parent thread`;
+      const title =
+        sideChatParent === null
+          ? gt`Parent thread`
+          : privacy.threadTitle(sideChatParentRef, sideChatParent.title);
       // Embedded, the parent is the view around it.
       if (embedded) return { title, sideChat: true };
       return {
@@ -1091,7 +1097,10 @@ export default function ChatView(props: ChatViewProps) {
       };
     }
     if (parentSubagentThreadRef !== null) {
-      const title = parentSubagentThread?.title ?? gt`Parent thread`;
+      const title =
+        parentSubagentThread === null
+          ? gt`Parent thread`
+          : privacy.threadTitle(parentSubagentThreadRef, parentSubagentThread.title);
       // Embedded in its parent's panel, the parent is the view around it.
       if (
         parentPanel !== undefined &&
@@ -1128,7 +1137,7 @@ export default function ChatView(props: ChatViewProps) {
     if (delegatedFrom === null || delegatedFromRef === null) return null;
     const parentRef = delegatedFromRef;
     return {
-      title: delegatedFromThread?.title ?? delegatedFrom.title,
+      title: privacy.threadTitle(parentRef, delegatedFromThread?.title ?? delegatedFrom.title),
       environmentLabel: delegatedFromEnvironment?.label ?? activeThread?.linkOrigin?.label ?? "",
       // Only an environment this client is connected to can open the parent.
       ...(delegatedFromEnvironment === null
@@ -3828,6 +3837,29 @@ export default function ChatView(props: ChatViewProps) {
   const threadPanelHeaderControl = (
     <ThreadPanelHeaderControl {...panelToggleControlProps} shortcuts={undefined} />
   );
+  // The split replaces the chat's right side, so its titlebar keeps an explicit
+  // browser entry even though the shortcut tray is hidden while the panel is open.
+  const panelOpenBrowserControl = rightPanelOpen ? (
+    <SharedTooltipTrigger
+      render={<span className="flex shrink-0" />}
+      label={gt`Browser`}
+      side="bottom"
+    >
+      <Button
+        type="button"
+        size="icon-sm"
+        variant="ghost"
+        className="shrink-0 [-webkit-app-region:no-drag]"
+        disabled={!canOperatePreview || !browserAvailable}
+        aria-label={gt`Browser`}
+        onClick={() => {
+          void createBrowserSurface();
+        }}
+      >
+        <Globe2 className="size-4" />
+      </Button>
+    </SharedTooltipTrigger>
+  ) : null;
   const panelLayoutControls = (
     <WorkspaceTitlebarControls
       showMaximizeControl={!shouldUsePlanSidebarSheet}
@@ -3836,7 +3868,10 @@ export default function ChatView(props: ChatViewProps) {
       maximized={rightPanelMaximized}
       onToggleMaximized={toggleRightPanelMaximizedStable}
     >
-      {panelToggleControls}
+      <div className="flex h-full items-center gap-1">
+        {panelOpenBrowserControl}
+        {panelToggleControls}
+      </div>
     </WorkspaceTitlebarControls>
   );
   const workspaceFileDropHandlers = makeWorkspaceFileDropHandlers({

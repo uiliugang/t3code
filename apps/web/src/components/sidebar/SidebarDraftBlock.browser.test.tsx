@@ -6,6 +6,8 @@ import { expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../../test/render";
 import { formatAssistantCitationForComposer } from "../../composer-logic";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { privacyAliasCode } from "../../privacy/privacyAliases";
+import { setPrivacyModeEnabled } from "../../privacy/privacyMode";
 import { SidebarDraftBlock, useSidebarDrafts } from "./SidebarDraftBlock";
 import { DEFAULT_SIDEBAR_ROW_LAYOUT } from "./sidebarRowLayout";
 
@@ -14,6 +16,7 @@ const NO_TERMINAL_LABELS: ReadonlyMap<string, string> = new Map();
 function DraftBlock(props: {
   routeDraftId?: string | null;
   terminalLabels?: ReadonlyMap<string, string>;
+  projectGroupKeyByRefKey?: ReadonlyMap<string, string>;
 }) {
   const routeDraftId = props.routeDraftId ?? null;
   const terminalLabels = props.terminalLabels ?? NO_TERMINAL_LABELS;
@@ -31,6 +34,9 @@ function DraftBlock(props: {
       jumpLabelByDraftId={null}
       projectByKey={new Map()}
       projectDisplayNameByKey={new Map()}
+      {...(props.projectGroupKeyByRefKey
+        ? { projectGroupKeyByRefKey: props.projectGroupKeyByRefKey }
+        : {})}
       routeDraftId={routeDraftId}
       layout={DEFAULT_SIDEBAR_ROW_LAYOUT}
       onNavigateToDraft={vi.fn()}
@@ -144,4 +150,114 @@ it("lists empty drafts by terminal label while their terminal exists, active or 
   await screen.rerender(block(null));
   await expect.element(rows).toHaveAccessibleName("dev, Unsent draft");
   expect(rows.elements()).toHaveLength(1);
+});
+
+it("aliases an ad hoc multi-project draft group, then restores its title when privacy turns off", async () => {
+  using _privacy = { [Symbol.dispose]: () => setPrivacyModeEnabled(false) };
+  const initial = useComposerDraftStore.getState();
+  using _store = {
+    [Symbol.dispose]: () => useComposerDraftStore.setState(initial, true),
+  };
+  useComposerDraftStore.setState({
+    draftsByThreadKey: {},
+    draftThreadsByThreadKey: {},
+    logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+  });
+  const environmentId = EnvironmentId.make("draft-privacy-environment");
+  const firstProject = ProjectId.make("draft-privacy-first");
+  const secondProject = ProjectId.make("draft-privacy-second");
+  const draftId = DraftId.make("draft-privacy");
+  await act(() => {
+    initial.setProjectDraftThreadId(scopeProjectRef(environmentId, firstProject), draftId, {
+      threadId: ThreadId.make("draft-privacy-thread"),
+      selectedProjectIds: [firstProject, secondProject],
+      groupTitle: "Frontend + API",
+    });
+    initial.setPrompt(draftId, "Grouped draft");
+  });
+  const groupKey = "repository:frontend";
+  const groupKeyByRefKey = new Map([
+    [`${environmentId}:${firstProject}`, groupKey],
+    [`${environmentId}:${secondProject}`, groupKey],
+  ]);
+  await using screen = await render(
+    <ul>
+      <DraftBlock projectGroupKeyByRefKey={groupKeyByRefKey} />
+    </ul>,
+  );
+  const row = screen.getByTestId("sidebar-draft-row");
+  await expect.element(row).toHaveAccessibleName("Grouped draft, Unsent draft, Frontend + API");
+
+  await act(() => setPrivacyModeEnabled(true));
+  const alias = `Project ${privacyAliasCode(groupKey)}`;
+  await expect.element(row).toHaveAccessibleName(`Grouped draft, Unsent draft, ${alias}`);
+  expect(screen.container.textContent).not.toContain("Frontend + API");
+
+  await act(() => setPrivacyModeEnabled(false));
+  await expect.element(row).toHaveAccessibleName("Grouped draft, Unsent draft, Frontend + API");
+});
+
+it("aliases ad hoc drafts with the same base project but different members apart", async () => {
+  using _privacy = { [Symbol.dispose]: () => setPrivacyModeEnabled(false) };
+  const initial = useComposerDraftStore.getState();
+  using _store = {
+    [Symbol.dispose]: () => useComposerDraftStore.setState(initial, true),
+  };
+  useComposerDraftStore.setState({
+    draftsByThreadKey: {},
+    draftThreadsByThreadKey: {},
+    logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+  });
+  const environmentId = EnvironmentId.make("draft-cross-group-environment");
+  const primaryProject = ProjectId.make("draft-cross-primary");
+  const secondProject = ProjectId.make("draft-cross-second");
+  const thirdProject = ProjectId.make("draft-cross-third");
+  const primaryRef = scopeProjectRef(environmentId, primaryProject);
+  const firstDraftId = DraftId.make("draft-cross-with-second");
+  const secondDraftId = DraftId.make("draft-cross-with-third");
+  // Each ad hoc combination stores its own logical key, as `deriveAdhocGroupLogicalKey` does.
+  const firstLogicalKey = `${environmentId}:adhoc-group:["/repo/a",["/repo/a","/repo/b"]]`;
+  const secondLogicalKey = `${environmentId}:adhoc-group:["/repo/a",["/repo/a","/repo/c"]]`;
+  await act(() => {
+    initial.setLogicalProjectDraftThreadId(firstLogicalKey, primaryRef, firstDraftId, {
+      threadId: ThreadId.make("draft-cross-thread-second"),
+      selectedProjectIds: [primaryProject, secondProject],
+      groupTitle: "Frontend + API",
+    });
+    initial.setPrompt(firstDraftId, "First grouped draft");
+    initial.setLogicalProjectDraftThreadId(secondLogicalKey, primaryRef, secondDraftId, {
+      threadId: ThreadId.make("draft-cross-thread-third"),
+      selectedProjectIds: [primaryProject, thirdProject],
+      groupTitle: "Frontend + Web",
+    });
+    initial.setPrompt(secondDraftId, "Second grouped draft");
+  });
+  // The three projects belong to different logical groups, so neither combination shares one.
+  const groupKeyByRefKey = new Map([
+    [`${environmentId}:${primaryProject}`, "repository:frontend"],
+    [`${environmentId}:${secondProject}`, "repository:api"],
+    [`${environmentId}:${thirdProject}`, "repository:web"],
+  ]);
+  await using screen = await render(
+    <ul>
+      <DraftBlock projectGroupKeyByRefKey={groupKeyByRefKey} />
+    </ul>,
+  );
+  const rows = screen.getByTestId("sidebar-draft-row");
+  expect(rows.elements()).toHaveLength(2);
+  expect(screen.container.textContent).toContain("Frontend + API");
+  expect(screen.container.textContent).toContain("Frontend + Web");
+
+  await act(() => setPrivacyModeEnabled(true));
+  const firstAlias = `Project ${privacyAliasCode(firstLogicalKey)}`;
+  const secondAlias = `Project ${privacyAliasCode(secondLogicalKey)}`;
+  expect(firstAlias).not.toBe(secondAlias);
+  expect(screen.container.textContent).toContain(firstAlias);
+  expect(screen.container.textContent).toContain(secondAlias);
+  expect(screen.container.textContent).not.toContain("Frontend + API");
+  expect(screen.container.textContent).not.toContain("Frontend + Web");
+
+  await act(() => setPrivacyModeEnabled(false));
+  expect(screen.container.textContent).toContain("Frontend + API");
+  expect(screen.container.textContent).toContain("Frontend + Web");
 });

@@ -75,3 +75,25 @@ that calls no hook. Lint misses some bailouts, notably `try` with `finally` and
 compiles every file and fails on any skip. Async handlers rarely need `try`: an
 atom command settles into a result, so cleanup can follow the `await`. `useStableCallback` still
 marks handlers that leave a large component, as described above.
+
+## Privacy mode
+
+[`privacyMode.ts`](../../apps/web/src/privacy/privacyMode.ts) keeps the flag in this tab's
+`sessionStorage` and reads it at module load, so a refresh never paints the real titles before the
+flag applies. It is presentation state only and must not gate commands, routes, notifications or
+data access.
+
+The mode replaces three display boundaries and nothing else: the project names the sidebar renders,
+session titles wherever they are shown as titles, and message content. Use
+[`privacyDisplay.ts`](../../apps/web/src/privacy/privacyDisplay.ts) at the render boundary: it
+derives a stable alias from the scoped id (`privacyAliasCode`) and a neutral placeholder for
+messages, while the real title, search terms, ids, providers and settings stay untouched. Do not
+mask a whole component or route to hide one field, and do not mutate or report the alias as
+business data.
+
+The app shell, composer, drafts, command palette, tool calls, diffs, terminals, browser panes,
+notifications and window title stay functional. The window title keeps its project and status and
+replaces only the thread-title segment; notification bodies may repeat a thread title and so use the
+alias instead of suppressing the alert. Message content includes streamed text, Markdown, embedded
+links/media and raw search excerpts; tool, thinking, plan and execution status are not message
+content. Other OS windows, detached previews and native mobile are outside the mode's scope.

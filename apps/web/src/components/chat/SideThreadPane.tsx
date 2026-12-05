@@ -20,6 +20,7 @@ import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-
 import { newThreadId } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 import { useEffect, useState } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -75,6 +76,7 @@ export default function SideThreadPane(props: {
   const threadEnvironmentId = props.threadEnvironmentId ?? parentRef.environmentId;
   const gt = useGT();
   const t = useUiTranslation();
+  const privacy = usePrivacyDisplay();
   const threadRef = scopeThreadRef(threadEnvironmentId, threadId);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the parent panel as host in the panel store, and closes this side chat's find with its pane
   useEffect(() => {
@@ -211,7 +213,7 @@ export default function SideThreadPane(props: {
       const confirmed = await settlePromise(() =>
         api.dialogs.confirm(
           [
-            gt`Delete side chat "${{ title: shell.title }}"?`,
+            gt`Delete side chat "${{ title: privacy.threadTitle(threadRef, shell.title) }}"?`,
             gt`This permanently clears its conversation history.`,
           ].join("\n"),
           { variant: "destructive" },
@@ -245,8 +247,8 @@ export default function SideThreadPane(props: {
         ? gt`Side chat`
         : gt`Subagent`
       : isSideChat
-        ? thread.title
-        : formatSubagentDisplayTitle(thread.title);
+        ? privacy.threadTitle(threadRef, thread.title)
+        : privacy.threadTitle(threadRef, formatSubagentDisplayTitle(thread.title));
 
   return (
     <div

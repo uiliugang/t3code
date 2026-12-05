@@ -5,6 +5,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
 import { openCommandPalette } from "../commandPaletteBus";
+import { isPrivacyModeEnabled, setPrivacyModeEnabled } from "../privacy/privacyMode";
 import { dispatchCommandPalette, useCommandPaletteStore } from "../commandPaletteStore";
 import { LAST_USED_PROJECT_STORAGE_KEY } from "../hooks/useHandleNewThread";
 import { removeLocalStorageItem } from "../hooks/useLocalStorage";
@@ -186,6 +187,37 @@ describe("CommandPalette open intents", () => {
     const input = page.getByRole("combobox");
     await expect.element(input).toHaveFocus();
     await expect.element(input).toHaveValue("acme");
+  });
+
+  it("redacts a thread result's title but still matches the real title, and toggles privacy mode", async () => {
+    setup({
+      threads: [
+        makeThreadFixture({
+          environmentId: EnvironmentId.make("local"),
+          id: ThreadId.make("sensitive-thread"),
+          title: "SENTINEL THREAD TITLE",
+        }),
+      ],
+    });
+    using _cleanup = {
+      [Symbol.dispose]: () => setPrivacyModeEnabled(false),
+    };
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    await act(() => setPrivacyModeEnabled(true));
+
+    // Searching the real title still finds the thread, but the row shows the alias instead.
+    openCommandPalette({ query: "SENTINEL THREAD" });
+    const thread = page.getByRole("option", { name: /Session [0-9A-Z]{5}/ });
+    await expect.element(thread).toBeVisible();
+    expect(thread.element().textContent).not.toContain("SENTINEL THREAD TITLE");
+
+    // The command remains a two-way toggle and reflects the selected state.
+    openCommandPalette({ query: "privacy" });
+    const toggle = page.getByRole("option", { name: /Privacy mode/ });
+    await expect.element(toggle).toBeVisible();
+    expect(toggle.element().textContent).toContain("Turn off privacy mode for this window");
+    await toggle.click();
+    expect(isPrivacyModeEnabled()).toBe(false);
   });
 
   it("opens a searched project's latest listed thread, not a newer subagent, delegated task, or parked thread", async () => {

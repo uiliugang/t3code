@@ -35,6 +35,7 @@ import {
 import { SettingsSection } from "./settingsLayout";
 import { Badge } from "../ui/badge";
 import { useSettingsScope } from "./SettingsScopeContext";
+import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 
 const statusLabels = {
   ready: "Ready to clean",
@@ -44,7 +45,7 @@ const statusLabels = {
   failed: "Inspection failed",
 } as const;
 
-function WorktreeRow({
+export function WorktreeRow({
   group,
   environmentId,
   selected,
@@ -68,6 +69,7 @@ function WorktreeRow({
   onRetry: () => void;
 }) {
   const t = useUiTranslation();
+  const privacy = usePrivacyDisplay();
   const cleanable = canRemoveManagedWorktree(group);
   const { copyToClipboard, isCopied } = useCopyToClipboard({
     target: {
@@ -207,7 +209,7 @@ function WorktreeRow({
                     params={{ environmentId, threadId: thread.id }}
                     className="inline-flex min-h-7 items-center wrap-anywhere text-primary hover:underline pointer-coarse:min-h-11"
                   >
-                    {thread.title}
+                    {privacy.threadTitle({ environmentId, id: thread.id }, thread.title)}
                   </Link>
                 </li>
               ))}

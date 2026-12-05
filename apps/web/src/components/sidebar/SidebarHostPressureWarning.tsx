@@ -17,6 +17,7 @@ import {
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, plural, part } from "gt-react";
+import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 import { TriangleAlertIcon, XIcon } from "lucide-react";
 import { memo } from "react";
 
@@ -273,14 +274,18 @@ function HostPressureAgentRow(props: {
   readonly rankedBy: "memory" | "cpu";
 }) {
   const gt = useGT();
+  const privacy = usePrivacyDisplay();
   const navigate = useNavigate();
   const threadId = props.agent.threadId;
   const threadRef = threadId === null ? null : scopeThreadRef(props.environmentId, threadId);
   const thread = useThreadShell(threadRef);
   const forceStop = useForceStopThread(props.environmentId);
   const name =
-    thread?.title ??
-    (threadId === null ? gt`${{ agent: props.agent.agent }} (shared)` : props.agent.agent);
+    thread === null || threadRef === null
+      ? threadId === null
+        ? gt`${{ agent: props.agent.agent }} (shared)`
+        : props.agent.agent
+      : privacy.threadTitle(threadRef, thread.title);
   return (
     <li className="flex min-w-0 items-center gap-2 text-xs">
       {threadRef === null ? (
