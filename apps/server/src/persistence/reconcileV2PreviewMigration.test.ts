@@ -53,6 +53,7 @@ describe("V2 preview upgrade", () => {
           [144, "WorkflowRunReferenceLookup"],
           [145, "ScheduledTaskPendingOutcome"],
           [146, "LimitRecoveryWakeIndex"],
+          [147, "SkillJobs"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -77,6 +78,7 @@ describe("V2 preview upgrade", () => {
             { name: "WorkflowRunReferenceLookup" },
             { name: "ScheduledTaskPendingOutcome" },
             { name: "LimitRecoveryWakeIndex" },
+            { name: "SkillJobs" },
           ],
         );
         assert.deepStrictEqual(
@@ -117,6 +119,7 @@ describe("V2 preview upgrade", () => {
                 [144, "WorkflowRunReferenceLookup"],
                 [145, "ScheduledTaskPendingOutcome"],
                 [146, "LimitRecoveryWakeIndex"],
+                [147, "SkillJobs"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -125,6 +128,7 @@ describe("V2 preview upgrade", () => {
                 [144, "WorkflowRunReferenceLookup"],
                 [145, "ScheduledTaskPendingOutcome"],
                 [146, "LimitRecoveryWakeIndex"],
+                [147, "SkillJobs"],
               ],
         );
         assert.deepStrictEqual(
@@ -137,6 +141,7 @@ describe("V2 preview upgrade", () => {
             { name: "WorkflowRunReferenceLookup" },
             { name: "ScheduledTaskPendingOutcome" },
             { name: "LimitRecoveryWakeIndex" },
+            { name: "SkillJobs" },
           ],
         );
         assert.deepStrictEqual(
@@ -250,6 +255,7 @@ describe("V2 preview upgrade", () => {
         [144, "WorkflowRunReferenceLookup"],
         [145, "ScheduledTaskPendingOutcome"],
         [146, "LimitRecoveryWakeIndex"],
+        [147, "SkillJobs"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -424,6 +430,7 @@ describe("V2 preview upgrade", () => {
         [144, "WorkflowRunReferenceLookup"],
         [145, "ScheduledTaskPendingOutcome"],
         [146, "LimitRecoveryWakeIndex"],
+        [147, "SkillJobs"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

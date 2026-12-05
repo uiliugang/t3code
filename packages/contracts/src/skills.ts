@@ -51,9 +51,13 @@ export const SkillTarget = Schema.Struct({
   providerInstanceId: Schema.optionalKey(ProviderInstanceId),
   enabled: Schema.optionalKey(Schema.Boolean),
   hasSkills: Schema.optionalKey(Schema.Boolean),
-  readsSharedDirectory: Schema.optionalKey(Schema.Boolean),
 });
 export type SkillTarget = typeof SkillTarget.Type;
+const SkillTargetInput = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  directory: Schema.String,
+});
 const SkillVersion = Schema.Struct({
   digest: SkillKey,
   createdAt: Schema.String,
@@ -269,7 +273,7 @@ export const SkillAction = Schema.Union([
   Schema.Struct({ type: Schema.Literal("source.prepare"), sourceId: SkillKey }),
   Schema.Struct({ type: Schema.Literal("source.check"), sourceId: SkillKey }),
   Schema.Struct({ type: Schema.Literal("source.remove"), sourceId: SkillKey }),
-  Schema.Struct({ type: Schema.Literal("target.save"), target: SkillTarget }),
+  Schema.Struct({ type: Schema.Literal("target.save"), target: SkillTargetInput }),
   Schema.Struct({ type: Schema.Literal("target.remove"), targetId: Schema.String }),
   Schema.Struct({
     type: Schema.Literal("target.configure"),

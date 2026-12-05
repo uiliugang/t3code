@@ -142,14 +142,12 @@ it.effect("reads skill targets from live provider instances", () =>
       label: "Live Claude",
       directory: "/live/claude/skills",
       providerInstanceId: "live-claude",
-      readsSharedDirectory: false,
     });
     expect(targets.find((entry) => entry.id === "live-open")).toEqual({
       id: "live-open",
       label: "OpenCode",
       directory: "/live/open/skills",
       providerInstanceId: "live-open",
-      readsSharedDirectory: true,
     });
     expect(targets.find((entry) => entry.id === "live-disabled")).toBeUndefined();
     expect(targets.find((entry) => entry.id === "live-no-target")).toBeUndefined();

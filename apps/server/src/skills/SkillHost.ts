@@ -82,9 +82,6 @@ const make = Effect.gen(function* () {
           instance.displayName || providerTargetLabel(instance.driverKind, instance.instanceId),
         directory: path.resolve(instance.skillTarget.directory),
         providerInstanceId: ProviderInstanceId.make(instance.instanceId),
-        ...(instance.skillTarget.readsSharedDirectory === undefined
-          ? {}
-          : { readsSharedDirectory: instance.skillTarget.readsSharedDirectory }),
       });
     }
     for (const [id, instance] of Object.entries(deriveProviderInstanceConfigMap(current))) {
