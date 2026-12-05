@@ -17,6 +17,7 @@ import {
   insertRoute,
   entryWithRoutes,
   isNearbyAddress,
+  isRelayEncryptionRestrictedRoute,
   mergeLearnedRoutes,
   pendingRouteOrder,
   removedWithRelay,
@@ -62,6 +63,15 @@ function learned(id: string, httpBaseUrl: string): ConnectionRoute {
   return {
     target: route.target,
     profile: Option.some(new BearerConnectionProfile({ ...profile, learned: true })),
+  };
+}
+
+function connectLearned(id: string, httpBaseUrl: string): ConnectionRoute {
+  const route = learned(id, httpBaseUrl);
+  const profile = Option.getOrThrow(route.profile) as BearerConnectionProfile;
+  return {
+    target: route.target,
+    profile: Option.some(new BearerConnectionProfile({ ...profile, authorization: "t3-connect" })),
   };
 }
 
@@ -364,6 +374,53 @@ describe("learned routes", () => {
         allowInsecure: false,
       }),
     ).toBeNull();
+  });
+
+  it("never learns a proxy fake-IP or link-local address", () => {
+    expect(
+      mergeLearnedRoutes({
+        entry: relayOnly,
+        activeRoute: RELAY,
+        reported: [
+          { httpBaseUrl: "http://198.18.0.1:3773/" },
+          { httpBaseUrl: "http://198.19.0.2:3773/" },
+          { httpBaseUrl: "http://169.254.1.1:3773/" },
+        ],
+        allowInsecure: true,
+      }),
+    ).toBeNull();
+  });
+
+  it("evicts a saved fake-IP route an older server still reports", () => {
+    const stale = connectLearned(
+      `learned:${ENVIRONMENT_ID}:http://198.18.0.1:3773`,
+      "http://198.18.0.1:3773/",
+    );
+    const entry = entryWithRoutes(relayOnly, [stale, RELAY]);
+    const routes = mergeLearnedRoutes({
+      entry,
+      activeRoute: RELAY,
+      reported: [{ httpBaseUrl: "http://198.18.0.1:3773/" }],
+      allowInsecure: true,
+    });
+    expect(ids(routes)).toEqual(["relay"]);
+  });
+
+  it("keeps the relay encryption policy for non-LAN T3 Connect routes", () => {
+    expect(
+      isRelayEncryptionRestrictedRoute(connectLearned("lan", "http://192.168.1.10:3773/")),
+    ).toBe(false);
+    for (const route of [
+      connectLearned("mesh", "http://100.96.0.1:3773/"),
+      connectLearned("ts", "https://desk.tail1234.ts.net/"),
+      connectLearned("public", "https://desk.example.com/"),
+      connectLearned("fake-ip", "http://198.18.0.1:3773/"),
+      connectLearned("link-local", "http://169.254.1.1:3773/"),
+    ]) {
+      expect(isRelayEncryptionRestrictedRoute(route)).toBe(true);
+    }
+    // A manually paired route does not carry T3 Connect's relay policy.
+    expect(isRelayEncryptionRestrictedRoute(LAN)).toBe(false);
   });
 
   it("removes learned routes along with the route whose credential they borrow", () => {

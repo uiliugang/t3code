@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { isPublicFaviconHost } from "./hostClassification.ts";
+import { isBenchmarkIpv4Host, isPublicFaviconHost } from "./hostClassification.ts";
 
 describe("isPublicFaviconHost", () => {
   it("treats public hosts as public", () => {
@@ -108,5 +108,24 @@ describe("isPublicFaviconHost", () => {
   it("rejects malformed IPv4 text as a public host", () => {
     expect(isPublicFaviconHost("10.0.0.999")).toBe(true);
     expect(isPublicFaviconHost("10.0.0")).toBe(true);
+  });
+});
+
+describe("isBenchmarkIpv4Host", () => {
+  it("detects the RFC 2544 benchmark range in plain and mapped form", () => {
+    for (const host of [
+      "198.18.0.1",
+      "198.19.255.254",
+      "::ffff:198.18.0.1",
+      "[::ffff:198.19.0.1]",
+    ]) {
+      expect(isBenchmarkIpv4Host(host), host).toBe(true);
+    }
+  });
+
+  it("stops at the range boundaries and ignores other private networks", () => {
+    for (const host of ["198.17.255.255", "198.20.0.0", "192.168.1.10", "8.8.8.8"]) {
+      expect(isBenchmarkIpv4Host(host), host).toBe(false);
+    }
   });
 });

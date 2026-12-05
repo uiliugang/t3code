@@ -36,7 +36,7 @@ import * as EnvironmentRegistry from "./registry.ts";
 import {
   connectionRoutes,
   hasRelayRoute,
-  isOrdinaryConnectRoute,
+  isRelayEncryptionRestrictedRoute,
   routeEntry,
   routeHttpBaseUrl,
   usableRoutes,
@@ -70,7 +70,7 @@ const reachOutdatedHost = Effect.fn("clientRuntime.connection.reachOutdatedHost"
   const noise = Option.getOrNull(yield* Effect.serviceOption(NoiseConnections));
   const { prepared, descriptor } = yield* Effect.firstSuccessOf(
     usableRoutes(entry).map((route) =>
-      (route.target._tag === "RelayConnectionTarget" || isOrdinaryConnectRoute(route)
+      (route.target._tag === "RelayConnectionTarget" || isRelayEncryptionRestrictedRoute(route)
         ? (noise?.assertLegacyRelayUpdateAllowed?.(environmentId) ?? Effect.void)
         : Effect.void
       ).pipe(Effect.andThen(resolver.prepareForUpdate(routeEntry(entry, route)))),

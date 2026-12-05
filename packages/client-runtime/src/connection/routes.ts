@@ -1,4 +1,5 @@
 import {
+  isBenchmarkIpv4Host,
   isLocalLoopbackHost,
   isPrivateNetworkHost,
   isSharedAddressSpaceHost,
@@ -250,12 +251,24 @@ export function hasRelayRoute(
   );
 }
 
-export function isOrdinaryConnectRoute(route: ConnectionRoute): boolean {
+function isOrdinaryConnectRoute(route: ConnectionRoute): boolean {
   return Option.exists(
     route.profile,
     (profile) =>
       profile._tag === "BearerConnectionProfile" && profile.authorization === "t3-connect",
   );
+}
+
+/**
+ * Whether a T3 Connect learned route must still obey T3 Connect's relay
+ * encryption policy. Direct LAN addresses stay on the local network rather
+ * than traversing the relay tunnel.
+ */
+export function isRelayEncryptionRestrictedRoute(route: ConnectionRoute): boolean {
+  if (!isOrdinaryConnectRoute(route)) return false;
+  if (connectionRouteKind(route) !== "lan") return true;
+  const hostname = routeHostname(route);
+  return hostname === null || isBenchmarkIpv4Host(hostname) || hostname.startsWith("169.254.");
 }
 
 export function mergeLearnedRoutes(input: {
@@ -295,6 +308,9 @@ export function mergeLearnedRoutes(input: {
     if (url.protocol === "http:" && !input.allowInsecure) continue;
     // A loopback address names whichever device opens it, never the server.
     if (isLocalLoopbackHost(url.hostname)) continue;
+    // A proxy's fake-IP TUN range or a link-local address is not a LAN the
+    // server is on, so learning it would send this device to the wrong host.
+    if (isBenchmarkIpv4Host(url.hostname) || url.hostname.startsWith("169.254.")) continue;
     reported.set(url.origin, url);
     if (endpoint.kind === "tailnet") tailscaleOrigins.add(url.origin);
   }
