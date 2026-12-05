@@ -41,7 +41,7 @@ import { act, fakeTimers, render, stubGlobal } from "../../test/render";
 import { makeServerConfig } from "../../test/fakeEnvironment";
 import { openCommandPalette } from "../commandPaletteBus";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
-import { makeThreadFixture } from "../test-fixtures";
+import { makeThreadFixture, makeThreadProjectionFixture } from "../test-fixtures";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
@@ -62,7 +62,13 @@ import {
   useEnvironmentIdentities,
   usePrimaryEnvironmentId,
 } from "../state/environments";
-import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
+import {
+  readEnvironmentScope,
+  useEnvironmentScope,
+  useEnvironmentsWithScope,
+} from "../state/session";
+import { useArchivedThreadSnapshots } from "../lib/archivedThreadsState";
+import * as DateTime from "effect/DateTime";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -106,12 +112,21 @@ vi.mock("../commandPaletteBus", () => ({
   openCommandPalette: vi.fn(),
   isCommandPaletteOpen: () => false,
 }));
-vi.mock("./sidebar/SidebarChrome", async (original) => ({
-  ...(await original<typeof import("./sidebar/SidebarChrome")>()),
-  SidebarChromeHeader: () => null,
-  SidebarChromeFooter: () => null,
-  SidebarEnvironmentPicker: () => null,
-}));
+const chromeMock = vi.hoisted(() => ({ renderFooter: false }));
+vi.mock("./sidebar/SidebarChrome", async (original) => {
+  const actual = await original<typeof import("./sidebar/SidebarChrome")>();
+  const Footer = actual.SidebarChromeFooter;
+  return {
+    ...actual,
+    SidebarChromeHeader: () => null,
+    SidebarChromeFooter: (props: {
+      archivedActive?: boolean;
+      onToggleArchived?: (() => void) | undefined;
+    }) => (chromeMock.renderFooter ? <Footer {...props} /> : null),
+    SidebarEnvironmentPicker: () => null,
+  };
+});
+vi.mock("../lib/archivedThreadsState", { spy: true });
 
 function project(id: string): Project {
   return {
@@ -1232,15 +1247,11 @@ describe("sidebar selection menu", () => {
     );
     const snoozed = screen.getByRole("button", { name: /^Snoozed/ });
     const settled = screen.getByRole("button", { name: /^Settled/ });
-    const archived = screen.getByRole("button", { name: /^Archived/ });
     await expect.element(snoozed).toBeVisible();
     await expect.element(settled).toBeVisible();
-    await expect.element(archived).toBeVisible();
-    await expect.element(archived).toHaveAttribute("aria-expanded", "true");
+    // Archived threads no longer render inline at the bottom of the list.
+    expect(screen.container.querySelector('section[aria-label="Archived"]')).toBeNull();
     expect(snoozed.element().compareDocumentPosition(settled.element())).toBe(
-      Node.DOCUMENT_POSITION_FOLLOWING,
-    );
-    expect(settled.element().compareDocumentPosition(archived.element())).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
     await expect
@@ -1258,6 +1269,107 @@ describe("sidebar selection menu", () => {
     const settleItem = show.mock.lastCall?.[0].find((item) => item.id === "settle");
     expect(settleItem?.label).toBe("Settle (1)");
     selection.clearSelection();
+  });
+});
+
+describe("sidebar archived view", () => {
+  it("opens from the utility menu, shows archived threads, and returns to the regular list", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+    const previousPreferences = localStorage.getItem(SIDEBAR_PREFERENCES_KEY);
+    stack.defer(() => {
+      if (previousPreferences === null) removeLocalStorageItem(SIDEBAR_PREFERENCES_KEY);
+      else localStorage.setItem(SIDEBAR_PREFERENCES_KEY, previousPreferences);
+    });
+    removeLocalStorageItem(SIDEBAR_PREFERENCES_KEY);
+    chromeMock.renderFooter = true;
+    stack.defer(() => {
+      chromeMock.renderFooter = false;
+    });
+
+    const activeProject = project("active");
+    const activeThread = threadShell(activeProject.id, 0);
+    const archivedShell = {
+      ...makeThreadProjectionFixture().thread,
+      id: ThreadId.make("archived-one"),
+      projectId: activeProject.id,
+      title: "Archived one",
+      archivedAt: DateTime.makeUnsafe("2026-11-28T00:00:00.000Z"),
+      latestRunId: null,
+      activeRunId: null,
+      status: "completed" as const,
+      pendingRuntimeRequest: null,
+      latestVisibleMessage: null,
+      latestUserMessageAt: null,
+      hasActionableProposedPlan: false,
+      itemCount: 0,
+      visibleItemCount: 0,
+    };
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([activeThread]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([[activeProject.environmentId, makeServerConfig([])]]),
+    );
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: {
+        environmentId: activeProject.environmentId,
+        projectId: activeProject.id,
+      },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([activeProject.environmentId]);
+    stack.defer(() => vi.mocked(useConnectedEnvironmentIds).mockRestore());
+    vi.mocked(useEnvironmentIdentities).mockReturnValue([
+      { environmentId: activeProject.environmentId, label: "Local" },
+    ]);
+    stack.defer(() => vi.mocked(useEnvironmentIdentities).mockRestore());
+    vi.mocked(useEnvironmentsWithScope).mockReturnValue(new Set([activeProject.environmentId]));
+    stack.defer(() => vi.mocked(useEnvironmentsWithScope).mockRestore());
+    vi.mocked(useArchivedThreadSnapshots).mockReturnValue({
+      snapshots: [
+        {
+          environmentId: activeProject.environmentId,
+          snapshot: {
+            schemaVersion: 1,
+            snapshotSequence: 1,
+            projects: [],
+            threads: [archivedShell],
+          },
+        },
+      ],
+      error: null,
+      isLoading: false,
+      refresh: vi.fn(),
+    });
+    stack.defer(() => vi.mocked(useArchivedThreadSnapshots).mockRestore());
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    await expect.element(screen.getByText("Thread 0").first()).toBeVisible();
+    await expect.element(screen.getByText("Archived one")).not.toBeInTheDocument();
+
+    await screen.getByRole("button", { name: "Sidebar shortcuts", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Archived" }).click();
+
+    await expect.element(screen.getByRole("button", { name: "Back to threads" })).toBeVisible();
+    await expect.element(screen.getByText("Archived one")).toBeVisible();
+    await expect.element(screen.getByText("Thread 0")).not.toBeInTheDocument();
+
+    await screen.getByRole("button", { name: "Back to threads" }).click();
+    await expect.element(screen.getByText("Thread 0").first()).toBeVisible();
+    await expect.element(screen.getByText("Archived one")).not.toBeInTheDocument();
   });
 });
 
