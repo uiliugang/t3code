@@ -796,3 +796,152 @@ it.effect(
       );
     }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("compacts a cold thread in bounded pages instead of one unbounded filtered scan", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+
+    const initialNow = yield* DateTime.now;
+    const thread = makeThread(ThreadId.make("thread:cold-pages"), initialNow);
+    const bigOutput = `HEADER\n${"x".repeat(60_000)}\nTAIL_SUMMARY`;
+    const commandEvent = (suffix: string, ordinal: number, output: string) =>
+      ({
+        id: EventId.make(`event:cold-pages:${suffix}`),
+        type: "turn-item.updated",
+        threadId: thread.id,
+        occurredAt: initialNow,
+        payload: {
+          id: TurnItemId.make(`turn-item:cold-pages:${suffix}`),
+          threadId: thread.id,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          status: "completed",
+          title: `cold page ${suffix}`,
+          type: "command_execution",
+          input: "pnpm test",
+          output,
+          startedAt: initialNow,
+          completedAt: initialNow,
+          updatedAt: initialNow,
+        },
+      }) satisfies OrchestrationV2DomainEvent;
+
+    yield* sink.write({
+      events: [
+        { ...threadCreated(thread, initialNow), id: EventId.make("event:cold-pages:created") },
+        ...Array.from({ length: 131 }, (_, index) =>
+          commandEvent(`small-${index}`, index + 1, "small output"),
+        ),
+        commandEvent("big", 132, bigOutput),
+      ],
+    });
+
+    yield* TestClock.adjust("8 days");
+    let pages = 0;
+    const pass = yield* maintenance.pruneEventStore(
+      Effect.sync(() => {
+        pages += 1;
+      }),
+    );
+
+    assert.equal(pass.compactedTurnItemCount, 1);
+    // The page scan yields twice for 132 turn items; a WHERE byte filter would return just the
+    // oversized row and stop after one. Two more yields come from the legacy-history loops.
+    assert.isAtLeast(pages, 4);
+
+    const big = (yield* projections.getThreadProjection(thread.id)).turnItems.find(
+      (item) => item.id === TurnItemId.make("turn-item:cold-pages:big"),
+    );
+    assert.equal(big?.type, "command_execution");
+    if (big?.type === "command_execution") {
+      assert.include(big.output ?? "", "output compacted from history");
+      assert.isBelow(Buffer.byteLength(big.output ?? "", "utf8"), 20_000);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "compacts a settled thread after the archive grace without waiting for the cold-active age",
+  () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+
+      const initialNow = yield* DateTime.now;
+      const settledThread: OrchestrationV2AppThread = {
+        ...makeThread(ThreadId.make("thread:settled-compact"), initialNow),
+        settledAt: initialNow,
+      };
+      const hugeOutput = `HEADER\n${"x".repeat(60_000)}\nTAIL_SUMMARY`;
+      const bigCommand = (threadId: ThreadId, idSuffix: string, at: DateTime.Utc) =>
+        ({
+          id: EventId.make(`event:big-cmd:${idSuffix}`),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: at,
+          payload: {
+            id: TurnItemId.make(`turn-item:big-cmd:${idSuffix}`),
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed",
+            title: "big command",
+            type: "command_execution",
+            input: "pnpm test",
+            output: hugeOutput,
+            startedAt: at,
+            completedAt: at,
+            updatedAt: at,
+          },
+        }) satisfies OrchestrationV2DomainEvent;
+
+      yield* sink.write({
+        events: [
+          {
+            ...threadCreated(settledThread, initialNow),
+            id: EventId.make("event:settled:created"),
+          },
+          bigCommand(settledThread.id, "settled", initialNow),
+        ],
+      });
+
+      // Two days is well inside the seven-day cold-active age, but past the one-day archive grace.
+      yield* TestClock.adjust("2 days");
+      const now = yield* DateTime.now;
+      const freshSettled: OrchestrationV2AppThread = {
+        ...makeThread(ThreadId.make("thread:fresh-settled"), now),
+        settledAt: now,
+      };
+      yield* sink.write({
+        events: [
+          { ...threadCreated(freshSettled, now), id: EventId.make("event:fresh-settled:created") },
+          bigCommand(freshSettled.id, "fresh-settled", now),
+        ],
+      });
+
+      const pass = yield* maintenance.pruneEventStore();
+      assert.equal(pass.compactedTurnItemCount, 1);
+
+      const compacted = (yield* projections.getThreadProjection(settledThread.id)).turnItems[0];
+      assert.equal(compacted?.type, "command_execution");
+      if (compacted?.type === "command_execution") {
+        assert.include(compacted.output ?? "", "output compacted from history");
+        assert.isBelow(Buffer.byteLength(compacted.output ?? "", "utf8"), 20_000);
+      }
+      const untouched = (yield* projections.getThreadProjection(freshSettled.id)).turnItems[0];
+      assert.equal(untouched?.type === "command_execution" ? untouched.output : null, hugeOutput);
+    }).pipe(Effect.provide(layerTest)),
+);

@@ -220,6 +220,8 @@ try {
   if (workerData.requireWal && mode !== "wal") {
     throw Object.assign(new Error("database uses journal_mode " + mode + ", not wal"), { code: ${JSON.stringify(NOT_WAL)} });
   }
+  // Readers never write, so extra pages only raise the hit rate on a multi-gigabyte database.
+  if (workerData.readOnly) next.exec("PRAGMA cache_size = -8192;");
   db = next;
   parentPort.postMessage({ type: "ready" });
 } catch (error) {
@@ -669,7 +671,9 @@ const makeReader = Effect.fnUntraced(function* (filename: string, pool: { unavai
 // A checkpoint copies WAL pages into the database and syncs it. On the writer's thread every
 // write would wait for that sync, so a second connection checkpoints beside the writes.
 const CHECKPOINT_FRAMES = 1000;
-const CHECKPOINT_IDLE_MS = 100;
+// A short idle delay ran F_FULLFSYNC several times per second while output streamed. Two seconds
+// still restarts a quiet WAL, and writes of CHECKPOINT_FRAMES or more checkpoint immediately.
+const CHECKPOINT_IDLE_MS = 2_000;
 // If checkpoints fall behind constant writes, the writer checkpoints itself, delaying writes only.
 const WRITER_BACKSTOP_FRAMES = 10_000;
 

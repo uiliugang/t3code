@@ -721,9 +721,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   /** The nearest `.ignore` with a pattern matching `relativePath` itself decides. */
   const makeIgnoreFileDecider = () => {
     const ignoreFiles = new Map<string, IgnoreFile | undefined>();
-    const readIgnoreFile = Effect.fn("WorkspaceSearchIndex.readIgnoreFile")(function* (
-      directory: string,
-    ) {
+    // Hot path: loadIgnoredPaths already carries the span, and a cache hit must not record one.
+    const readIgnoreFile = Effect.fnUntraced(function* (directory: string) {
       if (ignoreFiles.has(directory)) return ignoreFiles.get(directory);
       const contents = yield* fileSystem
         .readFileString(path.join(cwd, directory, ".ignore"))
@@ -732,10 +731,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       ignoreFiles.set(directory, file);
       return file;
     });
-    return Effect.fn("WorkspaceSearchIndex.decideByIgnoreFile")(function* (
-      relativePath: string,
-      isFolder: boolean,
-    ) {
+    return Effect.fnUntraced(function* (relativePath: string, isFolder: boolean) {
       const segments = relativePath.split("/");
       for (let ancestor = segments.length - 1; ancestor >= 0; ancestor -= 1) {
         const directory = segments.slice(0, ancestor).join("/");

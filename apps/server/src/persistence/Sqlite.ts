@@ -13,7 +13,8 @@ import { initializeV2Database } from "./initializeV2Database.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
-const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
+// A passive checkpoint keeps the WAL at its peak, so this bounds what a write burst leaves resident.
+const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
 
 export class ServerOwnsDatabaseError extends Schema.TaggedError<
   ServerOwnsDatabaseError,
@@ -85,6 +86,8 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
       // Keep statement journals and sort spills off the disk.
       // Large statements and open savepoints can increase peak memory use.
       yield* sql`PRAGMA temp_store = MEMORY;`;
+      // Projection reads hit hot rows; the default 2 MB page cache thrashes on a multi-gigabyte database.
+      yield* sql`PRAGMA cache_size = -16384;`;
       // PASSIVE checkpoints retain peak WAL size until the last connection closes.
       yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
       yield* migrate;

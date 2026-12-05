@@ -10,9 +10,11 @@ import {
   type EnvironmentId,
   WS_METHODS,
 } from "@t3tools/contracts";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
@@ -33,6 +35,10 @@ interface RetainedScope {
   readonly environmentId: EnvironmentId;
   readonly scope: BackgroundScope;
   refCount: number;
+}
+
+interface StateWatcher {
+  fiber: Fiber.Fiber<void> | undefined;
 }
 
 const retainedScopes = new Map<string, RetainedScope>();
@@ -193,27 +199,44 @@ export const layer = Layer.effectDiscard(
     };
     const passiveListenerOptions = { passive: true } as const;
 
+    // A disconnected environment fails every report instantly, and each failure exports
+    // several spans; only an established connection can accept one.
+    const reportToEnvironment = Effect.fnUntraced(function* (
+      environmentId: EnvironmentId,
+      observedAtMs: number,
+    ) {
+      const state = yield* registry.state(environmentId);
+      if (state.phase !== "connected") {
+        return;
+      }
+      yield* (
+        registry
+          .run(
+            environmentId,
+            request(
+              WS_METHODS.serverReportClientActivity,
+              createActivityReport(environmentId, lastInteractionAtMs, observedAtMs),
+            ),
+          )
+          // Not `ignore`: tearing down an environment mid-request interrupts its report,
+          // and an interrupt leaking out here would end the reporting loop for good.
+          // The timeout covers a live connection that never answers, which would stall it.
+          .pipe(Effect.timeout(`${REPORT_TIMEOUT_MS} millis`), Effect.ignoreCause)
+      );
+    });
+
     const report = Effect.gen(function* () {
       const observedAtMs = yield* Clock.currentTimeMillis;
       const entries = yield* SubscriptionRef.get(registry.entries);
       yield* Effect.forEach(
         entries.keys(),
         (environmentId) =>
-          registry
-            .run(
-              environmentId,
-              request(
-                WS_METHODS.serverReportClientActivity,
-                createActivityReport(environmentId, lastInteractionAtMs, observedAtMs),
-              ),
-            )
-            // Not `ignore`: tearing down an environment mid-request interrupts its report,
-            // and an interrupt leaking out here would end the reporting loop for good.
-            // The timeout covers a live connection that never answers, which would stall it.
-            .pipe(Effect.timeout(`${REPORT_TIMEOUT_MS} millis`), Effect.ignoreCause),
+          reportToEnvironment(environmentId, observedAtMs).pipe(
+            Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }),
+          ),
         { concurrency: "unbounded", discard: true },
       );
-    }).pipe(Effect.withSpan("web.backgroundActivity.report"));
+    }).pipe(Effect.withSpan("web.backgroundActivity.report", { attributes: routineSpan }));
 
     yield* Effect.acquireRelease(
       Effect.sync(() => {
@@ -241,8 +264,78 @@ export const layer = Layer.effectDiscard(
         }),
     );
 
+    // An environment joins `entries` while it is still connecting, and the entries ref does
+    // not change when the handshake finishes. Watching each environment's phase turns that
+    // transition into an immediate report instead of waiting for the 25s heartbeat.
+    const stateWatchers = new Map<EnvironmentId, StateWatcher>();
+    const watchEnvironmentState = Effect.fnUntraced(function* (
+      environmentId: EnvironmentId,
+      entry: StateWatcher,
+    ) {
+      let wasConnected = false;
+      yield* registry.stateChanges(environmentId).pipe(
+        Stream.runForEach((state) =>
+          Effect.sync(() => {
+            const connected = state.phase === "connected";
+            if (connected && !wasConnected) {
+              requestReport();
+            }
+            wasConnected = connected;
+          }),
+        ),
+        Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }),
+        // A transient unregistration lets this watcher end while the environment stays listed;
+        // the entry must go so the next `entries` change starts a fresh watcher.
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (stateWatchers.get(environmentId) === entry) {
+              stateWatchers.delete(environmentId);
+            }
+          }),
+        ),
+      );
+    });
+    const syncStateWatchers = Effect.fnUntraced(function* (
+      entries: ReadonlyMap<EnvironmentId, unknown>,
+    ) {
+      const removed = Array.from(stateWatchers.keys()).filter(
+        (environmentId) => !entries.has(environmentId),
+      );
+      for (const environmentId of removed) {
+        const entry = stateWatchers.get(environmentId);
+        stateWatchers.delete(environmentId);
+        if (entry?.fiber !== undefined) {
+          yield* Fiber.interrupt(entry.fiber);
+        }
+      }
+      for (const environmentId of entries.keys()) {
+        if (stateWatchers.has(environmentId)) continue;
+        const entry: StateWatcher = { fiber: undefined };
+        stateWatchers.set(environmentId, entry);
+        // Detached: these watchers come and go with `entries`, so the layer scope must not
+        // accumulate a finalizer for every environment that ever existed.
+        const fiber = yield* Effect.forkDetach(watchEnvironmentState(environmentId, entry));
+        // The watcher can end before `forkDetach` returns; only then is this entry no longer live.
+        if (stateWatchers.get(environmentId) === entry) {
+          entry.fiber = fiber;
+        }
+      }
+    });
+    yield* Effect.addFinalizer(() =>
+      Effect.forEach(
+        stateWatchers.values(),
+        (entry) => (entry.fiber === undefined ? Effect.void : Fiber.interrupt(entry.fiber)),
+        { discard: true },
+      ),
+    );
+
     yield* SubscriptionRef.changes(registry.entries).pipe(
-      Stream.runForEach(() => Effect.sync(requestReport)),
+      Stream.runForEach((entries) =>
+        Effect.gen(function* () {
+          yield* syncStateWatchers(entries);
+          requestReport();
+        }),
+      ),
       Effect.forkScoped,
     );
     yield* Stream.fromQueue(reportRequests).pipe(

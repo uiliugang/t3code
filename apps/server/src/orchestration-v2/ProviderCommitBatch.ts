@@ -10,6 +10,8 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import { routineSpan } from "@t3tools/shared/observability";
+
 const MAX_EVENTS = 64;
 const MAX_BYTES = 1024 * 1024;
 // While another write waits, a shared transaction stops taking jobs after this long.
@@ -379,7 +381,9 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
         }
         return committed.length;
       }),
-    ).pipe(Effect.withSpan("orchestrationV2.ProviderCommitBatch.flush"));
+    ).pipe(
+      Effect.withSpan("orchestrationV2.ProviderCommitBatch.flush", { attributes: routineSpan }),
+    );
   if (enabled) {
     yield* Effect.forever(
       Effect.gen(function* () {

@@ -686,6 +686,43 @@ describe("UsageService", () => {
     }),
   );
 
+  it.effect("coalesces concurrent scan persists without losing a dirty cache write", () =>
+    Effect.gen(function* () {
+      const { transcript, settings, home } = yield* setup;
+      yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(1, 5)));
+      yield* Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        // Distinct windows never share an in-flight scan, so each finishes on its own and asks
+        // to persist; the single running write coalesces those requests.
+        const summaries = yield* Effect.forEach(
+          ["UTC", "America/Los_Angeles", "Asia/Shanghai"],
+          (timeZone) =>
+            service
+              .readSummary({ ...WINDOW, timeZone })
+              .pipe(Effect.forkChild({ startImmediately: true })),
+        );
+        for (const fiber of summaries) {
+          assert.strictEqual(totalOutputTokens(yield* Fiber.join(fiber)), 5);
+        }
+        yield* service.awaitPersisted;
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const document = decodeUnknownJsonString(
+          yield* Effect.promise(() =>
+            NodeFSP.readFile(NodePath.join(stateDir, SCAN_CACHE_FILE_NAME), "utf8"),
+          ),
+        ) as { files: Record<string, unknown> };
+        const realTranscript = yield* Effect.promise(() => NodeFSP.realpath(transcript));
+        assert.ok(document.files[realTranscript]);
+        const restarted = yield* UsageService.make;
+        assert.strictEqual(totalOutputTokens(yield* restarted.readSummary(WINDOW)), 5);
+        yield* restarted.awaitPersisted;
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(layerService({ prefix: "usage-persist-coalesce", home, settings })),
+      );
+    }),
+  );
+
   it.effect("keeps the first host identity across recreation and explicit override removal", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;

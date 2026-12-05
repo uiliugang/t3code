@@ -37,6 +37,7 @@ type EncryptionAvailabilityProbe = boolean | (() => Effect.Effect<boolean>);
 function layerSafeStorageFor(
   available: EncryptionAvailabilityProbe,
   key: Ref.Ref<string> | null = null,
+  decrypts?: { count: number },
 ) {
   const prefix = Effect.gen(function* () {
     return key === null ? "encrypted:" : `encrypted:${yield* Ref.get(key)}:`;
@@ -48,6 +49,9 @@ function layerSafeStorageFor(
     encryptString: (value) =>
       prefix.pipe(Effect.map((current) => textEncoder.encode(`${current}${value}`))),
     decryptString: (value) => {
+      if (decrypts !== undefined) {
+        decrypts.count += 1;
+      }
       return Effect.gen(function* () {
         const decoded = textDecoder.decode(value);
         const current = yield* prefix;
@@ -68,6 +72,7 @@ function layerFor(
   encryptionAvailable: EncryptionAvailabilityProbe = true,
   key: Ref.Ref<string> | null = null,
   fileSystemLayer: Layer.Layer<FileSystem.FileSystem> = NodeServices.layer,
+  decrypts?: { count: number },
 ) {
   const layerEnvironment = DesktopEnvironment.layer({
     dirname: "/repo/apps/desktop/src",
@@ -84,7 +89,7 @@ function layerFor(
       Layer.mergeAll(NodeServices.layer, DesktopConfig.layerTest({ T3CODE_HOME: baseDir })),
     ),
   );
-  const layerSafeStorage = layerSafeStorageFor(encryptionAvailable, key);
+  const layerSafeStorage = layerSafeStorageFor(encryptionAvailable, key, decrypts);
   const layerDependencies = Layer.mergeAll(
     layerEnvironment,
     layerSafeStorage,
@@ -186,6 +191,183 @@ describe("DesktopConnectionCatalogStore", () => {
         return Effect.succeed(available);
       },
     );
+  });
+
+  it.effect("decrypts an unchanged catalog once across repeated reads", () => {
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-connection-catalog-test-",
+      });
+      const decrypts = { count: 0 };
+      const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore.pipe(
+        Effect.provide(layerFor(baseDir, true, null, NodeServices.layer, decrypts)),
+      );
+
+      assert.isTrue(yield* store.set(emptyCatalog));
+      assert.deepStrictEqual(yield* store.get, Option.some(emptyCatalog));
+      assert.deepStrictEqual(yield* store.get, Option.some(emptyCatalog));
+      assert.deepStrictEqual(yield* store.get, Option.some(emptyCatalog));
+      assert.strictEqual(decrypts.count, 1);
+    }).pipe(Effect.provide(NodeServices.layer));
+  });
+
+  it.effect("re-reads the catalog when the file is replaced outside the store", () => {
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-connection-catalog-test-",
+      });
+      const decrypts = { count: 0 };
+      const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore.pipe(
+        Effect.provide(layerFor(baseDir, true, null, NodeServices.layer, decrypts)),
+      );
+      const catalogPath = path.join(baseDir, "userdata", "connection-catalog.json");
+
+      assert.isTrue(yield* store.set(emptyCatalog));
+      assert.deepStrictEqual(yield* store.get, Option.some(emptyCatalog));
+      assert.strictEqual(decrypts.count, 1);
+
+      const replacement = '{"schemaVersion":1,"targets":[],"profiles":[]}';
+      const encryptedCatalog = Base64.encode(textEncoder.encode(`encrypted:${replacement}`));
+      yield* fileSystem.writeFileString(
+        catalogPath,
+        `${JSON.stringify({ version: 1, encryptedCatalog })}\n`,
+      );
+
+      assert.deepStrictEqual(yield* store.get, Option.some(replacement));
+      assert.strictEqual(decrypts.count, 2);
+    }).pipe(Effect.provide(NodeServices.layer));
+  });
+
+  // An atomic replace can produce the same size and millisecond; only the inode reveals it.
+  it.effect("re-reads a catalog replaced with the same size at the same mtime", () => {
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-connection-catalog-test-",
+      });
+      const decrypts = { count: 0 };
+      const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore.pipe(
+        Effect.provide(layerFor(baseDir, true, null, NodeServices.layer, decrypts)),
+      );
+      const catalogPath = path.join(baseDir, "userdata", "connection-catalog.json");
+
+      const pinnedMtimeSeconds = 1_700_000_000;
+      assert.isTrue(yield* store.set(emptyCatalog));
+      yield* fileSystem.utimes(catalogPath, pinnedMtimeSeconds, pinnedMtimeSeconds);
+      assert.deepStrictEqual(yield* store.get, Option.some(emptyCatalog));
+      assert.strictEqual(decrypts.count, 1);
+
+      const before = yield* fileSystem.stat(catalogPath);
+      const replacement = emptyCatalog.replace('"schemaVersion":1', '"schemaVersion":2');
+      assert.strictEqual(replacement.length, emptyCatalog.length);
+      const encryptedCatalog = Base64.encode(textEncoder.encode(`encrypted:${replacement}`));
+      const tempPath = `${catalogPath}.replacement`;
+      yield* fileSystem.writeFileString(
+        tempPath,
+        `${JSON.stringify({ version: 1, encryptedCatalog })}\n`,
+      );
+      yield* fileSystem.utimes(tempPath, pinnedMtimeSeconds, pinnedMtimeSeconds);
+      yield* fileSystem.rename(tempPath, catalogPath);
+
+      const after = yield* fileSystem.stat(catalogPath);
+      assert.strictEqual(Number(after.size), Number(before.size));
+      assert.strictEqual(Option.getOrThrow(after.mtime).getTime(), pinnedMtimeSeconds * 1000);
+      assert.notStrictEqual(Option.getOrThrow(after.ino), Option.getOrThrow(before.ino));
+
+      assert.deepStrictEqual(yield* store.get, Option.some(replacement));
+      assert.strictEqual(decrypts.count, 2);
+    }).pipe(Effect.provide(NodeServices.layer));
+  });
+
+  // A `get` that overlaps a save caches the old file; the save must not leave that entry usable
+  // even when its own write happens to keep the same mtime, size and inode.
+  it.effect("does not keep a catalog read during a save that rewrites the same stamp", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-connection-catalog-test-",
+      });
+      const catalogPath = path.join(baseDir, "userdata", "connection-catalog.json");
+      const pinnedMtimeSeconds = 1_700_000_000;
+      const renameStarted = yield* Deferred.make<void>();
+      const renameRelease = yield* Deferred.make<void>();
+      let pauseRename = false;
+      const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore.pipe(
+        Effect.provide(
+          layerFor(
+            baseDir,
+            true,
+            null,
+            Layer.succeed(FileSystem.FileSystem, {
+              ...fileSystem,
+              // Rewrite in place so the replacement keeps the pinned inode, like a same-stamp
+              // overwrite that atomic-replace detection cannot tell apart.
+              rename: (from, to) =>
+                pauseRename && to === catalogPath
+                  ? Effect.gen(function* () {
+                      yield* Deferred.succeed(renameStarted, undefined);
+                      yield* Deferred.await(renameRelease);
+                      const contents = yield* fileSystem.readFileString(from);
+                      yield* fileSystem.writeFileString(to, contents);
+                      yield* fileSystem.utimes(to, pinnedMtimeSeconds, pinnedMtimeSeconds);
+                      yield* fileSystem.remove(from, { force: true });
+                    })
+                  : fileSystem.rename(from, to),
+            }),
+          ),
+        ),
+      );
+
+      const initialCatalog = emptyCatalog;
+      const nextCatalog = emptyCatalog.replace('"schemaVersion":1', '"schemaVersion":2');
+      assert.strictEqual(nextCatalog.length, initialCatalog.length);
+      assert.isTrue(yield* store.set(initialCatalog));
+      yield* fileSystem.utimes(catalogPath, pinnedMtimeSeconds, pinnedMtimeSeconds);
+      const before = yield* fileSystem.stat(catalogPath);
+
+      pauseRename = true;
+      const saving = yield* Effect.forkChild(store.set(nextCatalog));
+      yield* Deferred.await(renameStarted);
+      // Reads and caches the old file while the save is still waiting to replace it.
+      assert.deepStrictEqual(yield* store.get, Option.some(initialCatalog));
+
+      yield* Deferred.succeed(renameRelease, undefined);
+      assert.isTrue(yield* Fiber.join(saving));
+
+      const after = yield* fileSystem.stat(catalogPath);
+      assert.strictEqual(Option.getOrThrow(after.mtime).getTime(), pinnedMtimeSeconds * 1000);
+      assert.strictEqual(Number(after.size), Number(before.size));
+      assert.strictEqual(Option.getOrThrow(after.ino), Option.getOrThrow(before.ino));
+
+      assert.deepStrictEqual(yield* store.get, Option.some(nextCatalog));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("does not serve a cached catalog once encryption becomes unavailable", () => {
+    let available = true;
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-connection-catalog-test-",
+      });
+      const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore.pipe(
+        Effect.provide(layerFor(baseDir, () => Effect.succeed(available))),
+      );
+
+      assert.isTrue(yield* store.set(emptyCatalog));
+      assert.deepStrictEqual(yield* store.get, Option.some(emptyCatalog));
+
+      available = false;
+      assert.deepStrictEqual(yield* store.get, Option.none());
+
+      available = true;
+      assert.deepStrictEqual(yield* store.get, Option.some(emptyCatalog));
+    }).pipe(Effect.provide(NodeServices.layer));
   });
 
   it.effect("migrates legacy relay, SSH, bearer profile, and credential data", () =>

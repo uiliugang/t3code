@@ -68,7 +68,8 @@ const REFERENCE_SCAN_WINDOW = 1000;
 // Bounds how long one purge statement holds the writer: on a real database a 500-row batch of
 // turn items took about 400 ms, index and count-trigger work included.
 const PURGE_BATCH_SIZE = 50;
-const COLD_COMPACT_BATCH_SIZE = 25;
+// Only oversized payloads cross the worker boundary, so 100 small rows stay cheap per page.
+const COLD_COMPACT_BATCH_SIZE = 100;
 // Only the v2 migration made legacy receipts, so every later receipt has a higher rowid. This
 // holds the newest legacy thread receipt a pass left, and later passes read no further.
 const LEGACY_RECEIPTS_THROUGH = "legacy-receipts-through";
@@ -648,6 +649,12 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           AND (
             (thread.archived_at IS NOT NULL AND thread.updated_at <= ${archivedCutoff})
             OR thread.updated_at <= ${coldCutoff}
+            -- Settled threads keep no further work, so they only need the short archive grace.
+            OR (
+              thread.updated_at <= ${archivedCutoff}
+              AND json_valid(thread.payload_json)
+              AND json_extract(thread.payload_json, '$.settledAt') IS NOT NULL
+            )
           )
           AND NOT EXISTS (
             SELECT 1 FROM orchestration_v2_projection_runs AS run
@@ -674,13 +681,16 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                   readonly turn_item_id: string;
                   readonly ordinal: number;
                   readonly updated_at: string;
-                  readonly payload_json: string;
+                  readonly payload_json: string | null;
                 }>`
                   SELECT
                     ti.turn_item_id,
                     ti.ordinal,
                     ti.updated_at,
-                    ti.payload_json
+                    CASE
+                      WHEN octet_length(ti.payload_json) > ${COLD_TURN_ITEM_MIN_BYTES}
+                      THEN ti.payload_json
+                    END AS payload_json
                   FROM orchestration_v2_projection_turn_items AS ti
                   WHERE ti.thread_id = ${threadId}
                   ORDER BY ti.ordinal ASC, ti.turn_item_id ASC
@@ -690,13 +700,16 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                   readonly turn_item_id: string;
                   readonly ordinal: number;
                   readonly updated_at: string;
-                  readonly payload_json: string;
+                  readonly payload_json: string | null;
                 }>`
                   SELECT
                     ti.turn_item_id,
                     ti.ordinal,
                     ti.updated_at,
-                    ti.payload_json
+                    CASE
+                      WHEN octet_length(ti.payload_json) > ${COLD_TURN_ITEM_MIN_BYTES}
+                      THEN ti.payload_json
+                    END AS payload_json
                   FROM orchestration_v2_projection_turn_items AS ti
                   WHERE ti.thread_id = ${threadId}
                     AND (
@@ -714,7 +727,9 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             readonly payloadJson: string;
           }> = [];
           for (const row of rows) {
-            if (Buffer.byteLength(row.payload_json, "utf8") <= COLD_TURN_ITEM_MIN_BYTES) continue;
+            // The page still reads every row so it stays bounded, but only oversized payloads
+            // cross the worker boundary; small ones stay out of the JS heap.
+            if (row.payload_json === null) continue;
             const decoded = yield* decodeTurnItemJson(row.payload_json).pipe(Effect.option);
             if (decoded._tag === "None") continue;
             const next = compactTurnItemForColdStorage(decoded.value);

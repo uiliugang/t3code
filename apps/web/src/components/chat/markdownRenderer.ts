@@ -30,6 +30,15 @@ let nextRendererId = 0;
 const ENTRY_OVERHEAD_CHARS = 200;
 const entrySize = (key: string) => key.length + ENTRY_OVERHEAD_CHARS;
 
+/**
+ * Drops every remembered parse tree and element, releasing the memory until the
+ * next render rebuilds it.
+ */
+export function clearMarkdownRenderCache(): void {
+  rendered.clear();
+  cachedChars = 0;
+}
+
 function remember(key: string, entry: Rendered) {
   // One huge message would otherwise evict everything else.
   if (entrySize(key) > MAX_CACHED_CHARS / 4) return;

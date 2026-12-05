@@ -29,6 +29,9 @@ const workerExits = vi.hoisted(() => new WeakMap<NodeWorkerThreads.Worker, Promi
 const silentWorkers = vi.hoisted(() => ({ on: false, readyOnTerminate: false }));
 const failingWorkers = vi.hoisted(() => ({ message: undefined as string | undefined }));
 const checkpointWorkers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
+const workerConfigs = vi.hoisted(
+  () => new WeakMap<NodeWorkerThreads.Worker, { readonly workerData?: Record<string, unknown> }>(),
+);
 
 vi.mock("node:worker_threads", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeWorkerThreads>();
@@ -42,6 +45,7 @@ vi.mock("node:worker_threads", async (importOriginal) => {
             : args) as ConstructorParameters<typeof actual.Worker>),
       );
       startedWorkers.push(this);
+      workerConfigs.set(this, args[1] ?? {});
       workerExits.set(this, new Promise((resolve) => this.once("exit", () => resolve())));
       if (args[1]?.workerData?.frames !== undefined) checkpointWorkers.push(this);
     }
@@ -624,6 +628,29 @@ it.effect("keeps read-only work inside a write transaction on the writer", () =>
   ),
 );
 
+it.effect("gives each reader connection a larger page cache", () =>
+  withReaderClient((sql) =>
+    Effect.gen(function* () {
+      const spans: Array<Tracer.Span> = [];
+      const observe: Statement.Transformer = (statement, _sql, _fiber, span) =>
+        Effect.sync(() => {
+          spans.push(span);
+          return statement;
+        });
+      const rows = yield* sql<{ readonly cache_size: number }>`PRAGMA cache_size`.pipe(
+        SqliteClient.readOnly,
+        Effect.provideService(Statement.CurrentTransformer, observe),
+        Effect.provideService(Statement.SpanPropagationEnabled, true),
+      );
+      assert.deepEqual(rows, [{ cache_size: -8192 }]);
+      assert.deepEqual(
+        spans.map((span) => span.attributes.get("db.connection")),
+        ["reader"],
+      );
+    }),
+  ),
+);
+
 it.effect("fails a read-only transaction whose reader stops, then starts a new reader", () =>
   withReaderClient((sql) =>
     Effect.gen(function* () {
@@ -1045,6 +1072,46 @@ it.effect("keeps writes moving while an outside reader pins the WAL, then trims 
       yield* sql`DELETE FROM blobs WHERE rowid = 2`;
       assert.isAtMost(yield* walSize, limit);
       assert.deepEqual(yield* sql`SELECT COUNT(*) FROM blobs`.values, [[23]]);
+    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("leaves a small write below the checkpoint threshold and only idles", () =>
+  Effect.gen(function* () {
+    const { filename } = yield* makeTempDatabase;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const checkpointer = checkpointWorkers.at(-1)!;
+      assert.equal(workerConfigs.get(checkpointer)?.workerData?.frames, 1_000);
+      assert.equal(workerConfigs.get(checkpointer)?.workerData?.idleMs, 2_000);
+      const checked = Effect.callback<{ readonly log: number; readonly checkpointed: number }>(
+        (resume) => {
+          const onMessage = (message: {
+            type?: unknown;
+            log?: unknown;
+            checkpointed?: unknown;
+          }) => {
+            if (
+              message?.type === "checked" &&
+              typeof message.log === "number" &&
+              typeof message.checkpointed === "number"
+            ) {
+              resume(Effect.succeed({ log: message.log, checkpointed: message.checkpointed }));
+            }
+          };
+          checkpointer.on("message", onMessage);
+          checkpointer.ref();
+          return Effect.sync(() => {
+            checkpointer.off("message", onMessage);
+            checkpointer.unref();
+          });
+        },
+      );
+      const firstCheck = yield* Effect.forkChild(checked, { startImmediately: true });
+      yield* sql`UPDATE counters SET value = 1 WHERE id = 1`;
+      const { log, checkpointed } = yield* Fiber.join(firstCheck);
+      assert.isAbove(log, 0);
+      assert.equal(checkpointed, 0);
     }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

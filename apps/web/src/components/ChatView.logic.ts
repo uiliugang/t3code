@@ -365,10 +365,26 @@ export type HeldThreadTimeline<T extends readonly unknown[]> = {
   entries: T;
 };
 
-const MAX_REMEMBERED_THREAD_TIMELINES = 16;
+const MAX_REMEMBERED_THREAD_TIMELINES = 8;
+const MAX_REMEMBERED_TIMELINE_ENTRIES = 600;
 
 let rememberedThreadTimelines = new Map<string, HeldThreadTimeline<readonly unknown[]>>();
 let rememberedThreadTimelineOrder: string[] = [];
+
+function evictOldestRememberedThreadTimeline(): void {
+  const evicted = rememberedThreadTimelineOrder.shift();
+  if (evicted !== undefined) {
+    rememberedThreadTimelines.delete(evicted);
+  }
+}
+
+function rememberedThreadTimelineEntryCount(): number {
+  let total = 0;
+  for (const held of rememberedThreadTimelines.values()) {
+    total += held.entries.length;
+  }
+  return total;
+}
 
 function rememberThreadTimelineEntries(held: HeldThreadTimeline<readonly unknown[]>): void {
   if (held.threadKey === null) {
@@ -380,11 +396,26 @@ function rememberThreadTimelineEntries(held: HeldThreadTimeline<readonly unknown
     held.threadKey,
   ];
   while (rememberedThreadTimelineOrder.length > MAX_REMEMBERED_THREAD_TIMELINES) {
-    const evicted = rememberedThreadTimelineOrder.shift();
-    if (evicted !== undefined) {
-      rememberedThreadTimelines.delete(evicted);
+    evictOldestRememberedThreadTimeline();
+  }
+  // Always keep the timeline just written, even when it alone exceeds the budget.
+  while (
+    rememberedThreadTimelineOrder.length > 1 &&
+    rememberedThreadTimelineEntryCount() > MAX_REMEMBERED_TIMELINE_ENTRIES
+  ) {
+    evictOldestRememberedThreadTimeline();
+  }
+}
+
+/** @public */
+export function trimRememberedThreadTimelines(keepThreadKey: string | null = null): void {
+  for (const threadKey of rememberedThreadTimelines.keys()) {
+    if (threadKey !== keepThreadKey) {
+      rememberedThreadTimelines.delete(threadKey);
     }
   }
+  rememberedThreadTimelineOrder =
+    keepThreadKey !== null && rememberedThreadTimelines.has(keepThreadKey) ? [keepThreadKey] : [];
 }
 
 export function rememberReadyThreadTimeline<T extends readonly unknown[]>(

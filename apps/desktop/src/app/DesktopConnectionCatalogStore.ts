@@ -14,6 +14,7 @@ import {
   type ConnectionCatalogDocument as RuntimeConnectionCatalogDocumentType,
 } from "@t3tools/client-runtime/platform";
 import type { PersistedSavedEnvironmentRecord } from "@t3tools/contracts";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -35,6 +36,27 @@ const EncryptedConnectionCatalogDocument = Schema.Struct({
   encryptedCatalog: Schema.String,
 });
 type EncryptedConnectionCatalogDocument = typeof EncryptedConnectionCatalogDocument.Type;
+
+interface CatalogFileStamp {
+  readonly mtimeMs: number;
+  readonly size: number;
+  // Atomic replaces give the same-size, same-millisecond rewrite a new inode; without it the
+  // cache would keep serving the replaced catalog.
+  readonly ino: bigint | null;
+}
+
+function sameStamp(left: CatalogFileStamp | null, right: CatalogFileStamp | null): boolean {
+  if (left === null || right === null) return left === right;
+  return left.mtimeMs === right.mtimeMs && left.size === right.size && left.ino === right.ino;
+}
+
+type CatalogFileStat =
+  | { readonly _tag: "missing" }
+  | { readonly _tag: "present"; readonly stamp: CatalogFileStamp | null };
+
+interface CachedConnectionCatalog extends CatalogFileStamp {
+  readonly catalog: string;
+}
 
 const EncryptedConnectionCatalogDocumentJson = fromLenientJson(EncryptedConnectionCatalogDocument);
 const decodeEncryptedConnectionCatalogDocumentJson = Schema.decodeEffect(
@@ -390,6 +412,33 @@ export const make = Effect.gen(function* () {
         }),
     ),
   );
+  // Electron's keychain decrypt is expensive and every credential reader hits `get`; the file
+  // stamp makes an unchanged catalog reusable without hiding a save or an external rewrite.
+  let cachedCatalog: CachedConnectionCatalog | undefined;
+  let cacheEpoch = 0;
+
+  const statCatalog = (): Effect.Effect<CatalogFileStat, DesktopConnectionCatalogStoreReadError> =>
+    fileSystem.stat(catalogPath).pipe(
+      Effect.map((info) => {
+        const mtime = Option.getOrUndefined(info.mtime);
+        return {
+          _tag: "present",
+          stamp:
+            mtime === undefined
+              ? null
+              : {
+                  mtimeMs: mtime.getTime(),
+                  size: Number(info.size),
+                  ino: Option.getOrUndefined(info.ino) ?? null,
+                },
+        } satisfies CatalogFileStat;
+      }),
+      Effect.catch((error) =>
+        error.reason._tag === "NotFound"
+          ? Effect.succeed<CatalogFileStat>({ _tag: "missing" })
+          : Effect.fail(new DesktopConnectionCatalogStoreReadError({ catalogPath, cause: error })),
+      ),
+    );
 
   // An unreadable catalog may still hold another build's saved environments and credentials.
   const keepUnreadableCatalogFile = Effect.gen(function* () {
@@ -561,21 +610,62 @@ export const make = Effect.gen(function* () {
 
   return DesktopConnectionCatalogStore.of({
     get: Effect.gen(function* () {
-      const document = yield* readDocument(fileSystem, catalogPath);
-      if (Option.isNone(document)) {
+      const fileStat = yield* statCatalog();
+      if (fileStat._tag === "missing") {
+        cachedCatalog = undefined;
         return yield* migrateLegacyCatalog;
       }
       if (!(yield* encryptionAvailable)) {
+        cachedCatalog = undefined;
         return Option.none<string>();
       }
-      return yield* decryptDocument(document.value);
-    }).pipe(Effect.withSpan("desktop.connectionCatalogStore.get")),
+      const current = fileStat.stamp;
+      if (current !== null && cachedCatalog !== undefined && sameStamp(cachedCatalog, current)) {
+        return Option.some(cachedCatalog.catalog);
+      }
+      const readEpoch = cacheEpoch;
+      const document = yield* readDocument(fileSystem, catalogPath);
+      if (Option.isNone(document)) {
+        if (cacheEpoch === readEpoch) cachedCatalog = undefined;
+        return yield* migrateLegacyCatalog;
+      }
+      const catalog = yield* decryptDocument(document.value);
+      // The stamp taken before the read describes the file only if no external writer replaced
+      // it in between; otherwise this content must not be bound to the older stamp.
+      const afterStat = yield* statCatalog().pipe(Effect.option);
+      if (cacheEpoch === readEpoch) {
+        cachedCatalog =
+          current !== null &&
+          Option.isSome(afterStat) &&
+          afterStat.value._tag === "present" &&
+          sameStamp(current, afterStat.value.stamp)
+            ? Option.match(catalog, {
+                onNone: () => undefined,
+                onSome: (value) => ({ ...current, catalog: value }),
+              })
+            : undefined;
+      }
+      return catalog;
+    }).pipe(Effect.withSpan("desktop.connectionCatalogStore.get", { attributes: routineSpan })),
     set: Effect.fn("desktop.connectionCatalogStore.set")(function* (catalog) {
+      cacheEpoch += 1;
+      cachedCatalog = undefined;
       if (!(yield* encryptionAvailable)) {
         return false;
       }
-      yield* keepUnreadableCatalog;
-      yield* writeCatalog(catalog);
+      yield* Effect.gen(function* () {
+        yield* keepUnreadableCatalog;
+        yield* writeCatalog(catalog);
+      }).pipe(
+        // A `get` overlapping the write can cache the old file content for this epoch; bumping
+        // the epoch again on exit makes sure that content cannot outlive the completed save.
+        Effect.ensuring(
+          Effect.sync(() => {
+            cacheEpoch += 1;
+            cachedCatalog = undefined;
+          }),
+        ),
+      );
       return true;
     }),
   });

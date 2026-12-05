@@ -5,6 +5,7 @@ import {
   ManagedWorktreeError,
   OrchestrationV2AppThreadJson,
   OrchestrationV2ProviderSessionJson,
+  ProviderSessionId,
   ThreadId,
   ThreadWorkspaceRevision,
   WorkspaceCheckoutIdentity,
@@ -252,6 +253,66 @@ const make = Effect.gen(function* () {
   });
   const inventory = () => inventoryWithThreads().pipe(Effect.map((result) => result.groups));
   type Group = Effect.Success<ReturnType<typeof inventory>>[number];
+  interface IdleSnapshot {
+    readonly serverDirectory: string;
+    readonly activeTerminalCwds: ReadonlyArray<string>;
+    readonly liveSessionCwds: ReadonlyArray<string>;
+    readonly busyThreadIds: ReadonlySet<string>;
+    readonly pendingRestoreThreadIds: ReadonlySet<string>;
+  }
+  // One read-only snapshot per listing pass: `inspect` runs for every group, so the live queries
+  // below must not be repeated per group. Removal and recovery re-check with `assertIdle` instead.
+  const loadIdleSnapshot = Effect.fn("ManagedWorktrees.loadIdleSnapshot")(function* (
+    resolveCanonical: typeof canonical,
+  ) {
+    const serverDirectory = yield* canonical(workingDirectory);
+    const openTerminals = yield* terminals.listMetadata;
+    const activeTerminalCwds = yield* Effect.forEach(
+      openTerminals.filter(
+        (terminal) => terminal.status === "starting" || terminal.status === "running",
+      ),
+      (terminal) =>
+        Effect.forEach(
+          [terminal.cwd, ...(terminal.worktreePath ? [terminal.worktreePath] : [])],
+          resolveCanonical,
+        ),
+    );
+    const sessionRows = yield* sql<{
+      provider_session_id: string;
+      payload_json: string;
+    }>`SELECT provider_session_id, payload_json FROM orchestration_v2_projection_provider_sessions WHERE status != 'stopped'`.pipe(
+      NodeSqliteClient.readOnly,
+    );
+    const liveSessionCwds: string[] = [];
+    for (const row of sessionRows) {
+      // A dead row can linger corrupted; only a live session's cwd affects the listing.
+      if (!(yield* sessions.isLive(ProviderSessionId.make(row.provider_session_id)))) continue;
+      const session = yield* decodeSession(row.payload_json);
+      liveSessionCwds.push(yield* resolveCanonical(session.cwd));
+    }
+    const busyRows = yield* sql<{
+      thread_id: string;
+    }>`SELECT DISTINCT thread_id FROM orchestration_v2_projection_runs WHERE status IN ${sql.in(["queued", "preparing", "starting", "running", "waiting"])}`.pipe(
+      NodeSqliteClient.readOnly,
+    );
+    const pendingRequests = yield* sql<{
+      thread_id: string;
+    }>`SELECT DISTINCT thread_id FROM orchestration_v2_projection_runtime_requests WHERE status = 'pending'`.pipe(
+      NodeSqliteClient.readOnly,
+    );
+    const restoring = yield* sql<{
+      thread_id: string;
+    }>`SELECT DISTINCT thread_id FROM workspace_restores WHERE stage != 'complete'`.pipe(
+      NodeSqliteClient.readOnly,
+    );
+    return {
+      serverDirectory,
+      activeTerminalCwds: activeTerminalCwds.flat(),
+      liveSessionCwds,
+      busyThreadIds: new Set([...busyRows, ...pendingRequests].map((row) => row.thread_id)),
+      pendingRestoreThreadIds: new Set(restoring.map((row) => row.thread_id)),
+    };
+  });
   const assertIdle = Effect.fn("ManagedWorktrees.assertIdle")(function* (
     group: Group,
     releaseIdleSessions = false,
@@ -329,6 +390,40 @@ const make = Effect.gen(function* () {
           detail: "Finish group recovery before cleaning these worktrees.",
         });
     }
+  });
+  // Read-only precheck for listing. Removal and recovery still call the live `assertIdle`.
+  const assertIdleFromSnapshot = Effect.fn("ManagedWorktrees.assertIdleFromSnapshot")(function* (
+    group: Group,
+    snapshot: IdleSnapshot,
+  ) {
+    if (group.paths.some((root) => contains(root, snapshot.serverDirectory)))
+      return yield* new ManagedWorktreeError({
+        detail: "This worktree hosts the running T3 server.",
+      });
+    for (const thread of group.threads) {
+      if (thread.deletedAt !== null) continue;
+      if (snapshot.busyThreadIds.has(thread.id))
+        return yield* new ManagedWorktreeError({
+          detail: `${thread.title}: stop the task and cancel queued messages first.`,
+        });
+      const shell = yield* projections.getThreadShell(thread.id);
+      if ((shell?.pendingBackgroundTasks?.length ?? 0) > 0)
+        return yield* new ManagedWorktreeError({
+          detail: `${thread.title}: background tasks are still running.`,
+        });
+    }
+    if (group.paths.some((root) => snapshot.activeTerminalCwds.some((cwd) => contains(root, cwd))))
+      return yield* new ManagedWorktreeError({
+        detail: "Close this group's terminals before cleanup or recovery.",
+      });
+    if (group.paths.some((root) => snapshot.liveSessionCwds.some((cwd) => contains(root, cwd))))
+      return yield* new ManagedWorktreeError({
+        detail: "A provider session is still using this worktree.",
+      });
+    if (group.threads.some((thread) => snapshot.pendingRestoreThreadIds.has(thread.id)))
+      return yield* new ManagedWorktreeError({
+        detail: "Finish group recovery before cleaning these worktrees.",
+      });
   });
   const loadCommitRefs = Effect.fn("ManagedWorktrees.loadCommitRefs")(function* (
     commonDir: string,
@@ -512,6 +607,7 @@ const make = Effect.gen(function* () {
       existsCached,
       verifyRepositoryCached,
       verifyCached,
+      idleSnapshot: yield* loadIdleSnapshot(resolveCanonical),
       managedRoots: yield* roots(resolveCanonical),
     };
   });
@@ -534,7 +630,7 @@ const make = Effect.gen(function* () {
     const identities: Array<typeof SavedResource.Type> = [];
     let inspectionFailed = false;
     let ordinaryDirectories = 0;
-    const idle = yield* assertIdle(group).pipe(Effect.result);
+    const idle = yield* assertIdleFromSnapshot(group, context.idleSnapshot).pipe(Effect.result);
     if (idle._tag === "Failure") reason = failure(idle.failure).message;
     for (const checkout of group.paths) {
       const present = yield* context.existsCached(checkout);

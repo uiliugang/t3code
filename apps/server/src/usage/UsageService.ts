@@ -536,11 +536,14 @@ export const make = Effect.gen(function* () {
     }
   }).pipe(Effect.ignore);
 
+  // One write at a time: a running persist keeps looping while the cache stays dirty, so scans
+  // that finish during its 21 MB encode coalesce into it instead of queueing detached fibers.
   // Clear dirty before encoding to retain concurrent changes; restore it on failure for retry.
   const persistCaches = Effect.gen(function* () {
-    if (cacheDirty) {
+    let failed = false;
+    while (cacheDirty) {
       cacheDirty = false;
-      yield* Effect.sync(() =>
+      const persisted = yield* Effect.sync(() =>
         writeScanCache(fileCache, {
           sources: Object.fromEntries(sourceCache),
           coveredSince: Object.fromEntries(coveredSince),
@@ -554,25 +557,60 @@ export const make = Effect.gen(function* () {
             return removeSupersededCacheFiles;
           }),
         ),
+        Effect.as(true),
         Effect.catchCause(() =>
           Effect.sync(() => {
             cacheDirty = true;
+            return false;
           }),
         ),
       );
+      // A failed write stays dirty for the next schedule; looping here could spin on a bad disk.
+      if (!persisted) {
+        failed = true;
+        break;
+      }
     }
+    return !failed;
   }).pipe(persistLock.withPermit, Effect.withSpan("UsageService.persistCaches"));
 
-  const pendingPersists = new Set<Fiber.Fiber<void>>();
-  const schedulePersist = Effect.forkDetach(persistCaches).pipe(
-    Effect.map((fiber) => {
-      pendingPersists.add(fiber);
-      fiber.addObserver(() => pendingPersists.delete(fiber));
-    }),
-  );
-  const awaitPersisted = Effect.suspend(() => Fiber.awaitAll([...pendingPersists])).pipe(
-    Effect.asVoid,
-  );
+  let persistRunId = 0;
+  let activePersistRunId = 0;
+  let persistInFlight: Fiber.Fiber<void> | undefined;
+  const schedulePersist: Effect.Effect<void> = Effect.suspend(() => {
+    if (activePersistRunId !== 0) return Effect.void;
+    const runId = ++persistRunId;
+    activePersistRunId = runId;
+    return Effect.forkDetach(
+      Effect.gen(function* () {
+        const succeeded = yield* persistCaches.pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (activePersistRunId === runId) {
+                activePersistRunId = 0;
+                persistInFlight = undefined;
+              }
+            }),
+          ),
+        );
+        if (succeeded && cacheDirty) yield* schedulePersist;
+      }),
+    ).pipe(
+      Effect.tap((fiber) =>
+        Effect.sync(() => {
+          if (activePersistRunId === runId) persistInFlight = fiber;
+        }),
+      ),
+      Effect.asVoid,
+    );
+  });
+  const awaitPersisted = Effect.gen(function* () {
+    for (;;) {
+      const inFlight = persistInFlight;
+      if (inFlight === undefined) break;
+      yield* Fiber.await(inFlight);
+    }
+  });
   yield* Effect.addFinalizer(() => awaitPersisted);
 
   /**

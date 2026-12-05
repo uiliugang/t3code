@@ -144,7 +144,7 @@ export const PERIODIC_SWEEP_INTERVAL = Duration.minutes(30);
 // A sweep that takes this long defers the next automatic sweep for as long again,
 // capped, so a slow background sweep cannot run back to back at full load.
 const AUTOMATIC_SWEEP_COOLDOWN_TRIGGER_MS = 5_000;
-const AUTOMATIC_SWEEP_MAX_COOLDOWN_MS = 60_000;
+const AUTOMATIC_SWEEP_MAX_COOLDOWN_MS = 10 * 60_000;
 /** Millisecond delay for a non-negative monotonic-clock difference (well inside Number's range). */
 const nanosToMillis = (nanos: bigint): number => Number(nanos) / 1_000_000;
 
@@ -1461,6 +1461,26 @@ const make = Effect.gen(function* () {
     // Failures are cached too, so one broken repository costs one fetch per sweep.
     const refreshedDefaultRefs = new Map<string, Map<string, Exit.Exit<void, GitCommandError>>>();
     const defaultBranches = new Map<string, string | null>();
+    // Every worktree of a repository shares one primary remote; resolve it once per sweep.
+    const primaryRemotes = new Map<string, string | null>();
+    const primaryRemote = (repositoryCwd: string) =>
+      Effect.suspend(() => {
+        const cached = primaryRemotes.get(repositoryCwd);
+        if (cached !== undefined) return Effect.succeed(cached);
+        return Effect.gen(function* () {
+          const remotes = yield* git.execute({
+            operation: "StorageCleanup.listRemotes",
+            cwd: repositoryCwd,
+            args: ["remote"],
+          });
+          const remote =
+            remotes.stdout.trim() === ""
+              ? null
+              : yield* git.resolvePrimaryRemoteName(repositoryCwd);
+          primaryRemotes.set(repositoryCwd, remote);
+          return remote;
+        });
+      });
     const integrationReason = Effect.fn("StorageCleanup.integrationReason")(function* (
       worktreePath: string,
       repositoryCwd: string,
@@ -1471,13 +1491,7 @@ const make = Effect.gen(function* () {
       settledOwner: Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "projectId"> | undefined,
     ) {
       const head = yield* git.resolveCommit({ cwd: worktreePath, revision: "HEAD" });
-      const remotes = yield* git.execute({
-        operation: "StorageCleanup.listRemotes",
-        cwd: repositoryCwd,
-        args: ["remote"],
-      });
-      const remote =
-        remotes.stdout.trim() === "" ? null : yield* git.resolvePrimaryRemoteName(repositoryCwd);
+      const remote = yield* primaryRemote(repositoryCwd);
       let branch: string | null | undefined;
       let defaultRef: string;
       if (remote === null) {
@@ -1682,11 +1696,39 @@ const make = Effect.gen(function* () {
         const settings = resolveWorktreeCleanup(serverSettings, thread.projectId);
         if (!("workspaceRoot" in thread)) {
           if (!worktreeCleanupEnabled({ ...settings, worktreeOnDelete: false })) continue;
+          // A busy thread cannot be cleaned, so defer the (expensive) group inventory while it
+          // runs, but still report it when a checkout is on disk.
+          if (!threadIdle(thread, now, serverSettings)) {
+            const present = yield* Effect.forEach(thread.workspace.resources, (resource) =>
+              fs.exists(resource.checkoutRoot).pipe(Effect.orElseSucceed(() => false)),
+            ).pipe(Effect.map((flags) => flags.some(Boolean)));
+            if (present)
+              entries.push({
+                kind: "worktree",
+                outcome: "kept",
+                reason: sentence("thread is running or has pending work"),
+                path: thread.worktreePath!,
+                projectPath: null,
+                threadId: thread.id,
+                threadTitle: thread.title,
+                bytes: null,
+                files: null,
+              });
+            continue;
+          }
           workspaceInventory ??= yield* managedWorktrees.list({
             projectIds: [
               ...new Set(
                 snapshot.threads
-                  .filter((member) => member.workspace)
+                  .filter(
+                    (member) =>
+                      member.workspace !== undefined &&
+                      threadIdle(member, now, serverSettings) &&
+                      worktreeCleanupEnabled({
+                        ...resolveWorktreeCleanup(serverSettings, member.projectId),
+                        worktreeOnDelete: false,
+                      }),
+                  )
                   .map((member) => member.projectId),
               ),
             ],

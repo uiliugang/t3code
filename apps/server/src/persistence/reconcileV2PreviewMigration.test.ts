@@ -52,6 +52,7 @@ describe("V2 preview upgrade", () => {
           [143, "PullRequestThreadIndex"],
           [144, "WorkflowRunReferenceLookup"],
           [145, "ScheduledTaskPendingOutcome"],
+          [146, "LimitRecoveryWakeIndex"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -75,6 +76,7 @@ describe("V2 preview upgrade", () => {
             { name: "PullRequestThreadIndex" },
             { name: "WorkflowRunReferenceLookup" },
             { name: "ScheduledTaskPendingOutcome" },
+            { name: "LimitRecoveryWakeIndex" },
           ],
         );
         assert.deepStrictEqual(
@@ -114,6 +116,7 @@ describe("V2 preview upgrade", () => {
                 [143, "PullRequestThreadIndex"],
                 [144, "WorkflowRunReferenceLookup"],
                 [145, "ScheduledTaskPendingOutcome"],
+                [146, "LimitRecoveryWakeIndex"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -121,6 +124,7 @@ describe("V2 preview upgrade", () => {
                 [143, "PullRequestThreadIndex"],
                 [144, "WorkflowRunReferenceLookup"],
                 [145, "ScheduledTaskPendingOutcome"],
+                [146, "LimitRecoveryWakeIndex"],
               ],
         );
         assert.deepStrictEqual(
@@ -132,6 +136,7 @@ describe("V2 preview upgrade", () => {
             { name: "PullRequestThreadIndex" },
             { name: "WorkflowRunReferenceLookup" },
             { name: "ScheduledTaskPendingOutcome" },
+            { name: "LimitRecoveryWakeIndex" },
           ],
         );
         assert.deepStrictEqual(
@@ -244,6 +249,7 @@ describe("V2 preview upgrade", () => {
         [143, "PullRequestThreadIndex"],
         [144, "WorkflowRunReferenceLookup"],
         [145, "ScheduledTaskPendingOutcome"],
+        [146, "LimitRecoveryWakeIndex"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -417,6 +423,7 @@ describe("V2 preview upgrade", () => {
         [143, "PullRequestThreadIndex"],
         [144, "WorkflowRunReferenceLookup"],
         [145, "ScheduledTaskPendingOutcome"],
+        [146, "LimitRecoveryWakeIndex"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
