@@ -39,6 +39,38 @@ const storageLayer = <E>(
 
 const testConfig = ServerConfig.layerTest(process.cwd(), { prefix: "database-storage-" });
 
+// Wraps the client so a test can write between reclaim steps, the way a foreground commit reuses
+// free pages while a pass is running.
+const reclaimStepLayer = (
+  onVacuum: (step: number, sql: SqlClient.SqlClient) => Effect.Effect<void>,
+) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const base = yield* SqlClient.SqlClient;
+      let steps = 0;
+      const wrapped = Object.assign(
+        (strings: TemplateStringsArray, ...args: ReadonlyArray<unknown>) =>
+          Effect.gen(function* () {
+            const result = yield* base(strings, ...args);
+            if (strings.join("").includes("incremental_vacuum")) {
+              steps += 1;
+              yield* onVacuum(steps, base);
+            }
+            return result;
+          }),
+        base,
+      ) as unknown as SqlClient.SqlClient;
+      return DatabaseStorage.layer.pipe(
+        Layer.provide(ProjectionMaintenance.layer),
+        Layer.provide(Layer.succeed(SqlClient.SqlClient, wrapped)),
+      );
+    }),
+  ).pipe(
+    Layer.provideMerge(Sqlite.layerMemory),
+    Layer.provideMerge(testConfig),
+    Layer.provide(NodeServices.layer),
+  );
+
 it.effect("a new database returns freed pages online without losing data", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -71,6 +103,54 @@ it.effect("a new database returns freed pages online without losing data", () =>
     assert.equal(yield* freePages, 0);
     assert.deepEqual(yield* sql`SELECT value FROM retained`, [{ value: "keep" }]);
   }).pipe(Effect.provide(storageLayer(testConfig))),
+);
+
+it.effect("rechecks the freelist and stops once a concurrent write reuses the free pages", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const storage = yield* DatabaseStorage.DatabaseStorage;
+    const pageSize =
+      (yield* sql<{ readonly page_size: number }>`PRAGMA page_size`)[0]?.page_size ?? 0;
+    yield* sql`CREATE TABLE retained (value TEXT)`;
+    yield* sql`INSERT INTO retained VALUES ('keep')`;
+    yield* sql`CREATE TABLE discarded (value BLOB)`;
+    yield* sql`CREATE TABLE refilled (value BLOB)`;
+    yield* sql`INSERT INTO discarded VALUES (zeroblob(${300 * pageSize}))`;
+    yield* sql`DROP TABLE discarded`;
+    const before = yield* freePages;
+    assert.isAbove(before, 64);
+    assert.isBelow(before, 1024);
+
+    const spans: Array<Tracer.NativeSpan> = [];
+    const tracer = Tracer.make({
+      span(options) {
+        const span = new Tracer.NativeSpan(options);
+        spans.push(span);
+        return span;
+      },
+    });
+    yield* storage.reclaim.pipe(Effect.withTracer(tracer), Effect.withTracerEnabled(true));
+
+    // A forecast read once at the start would keep stepping for all `before` pages. The pass now
+    // re-reads the freelist per chunk and stops right after the write consumed it.
+    const reclaimed = spans[0]?.attributes.get("db.reclaimed_pages");
+    assert.equal(typeof reclaimed, "number");
+    assert.isAtLeast(reclaimed as number, 64);
+    assert.isBelow(reclaimed as number, before);
+    assert.equal(yield* freePages, 0);
+    assert.deepEqual(yield* sql`SELECT value FROM retained`, [{ value: "keep" }]);
+  }).pipe(
+    Effect.provide(
+      reclaimStepLayer((step, base) =>
+        step === 64
+          ? base`INSERT INTO refilled VALUES (zeroblob(${8 * 1024 * 1024}))`.pipe(
+              Effect.asVoid,
+              Effect.orDie,
+            )
+          : Effect.void,
+      ),
+    ),
+  ),
 );
 
 const compactionLayer = (
