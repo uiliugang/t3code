@@ -665,6 +665,7 @@ const layerTelemetry = Layer.unwrap(
           maxFiles: DESKTOP_LOG_FILE_MAX_FILES,
           batchWindowMs: DESKTOP_TRACE_BATCH_WINDOW_MS,
           sink,
+          sampleRoutineSpans: true,
           ...(delegate ? { delegate } : {}),
         });
 

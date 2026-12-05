@@ -1,3 +1,4 @@
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -79,11 +80,11 @@ const onSpeedLimitChange: ElectronPowerMonitor["Service"]["onSpeedLimitChange"] 
 export const make = ElectronPowerMonitor.of({
   isOnBatteryPower: Effect.sync(() => Electron.powerMonitor.isOnBatteryPower()),
   getSystemIdleTime: Effect.sync(() => Electron.powerMonitor.getSystemIdleTime()),
-  getSystemIdleState: Effect.fn("ElectronPowerMonitor.getSystemIdleState")(
-    function (idleThresholdSeconds) {
-      return Effect.sync(() => Electron.powerMonitor.getSystemIdleState(idleThresholdSeconds));
-    },
-  ),
+  getSystemIdleState: Effect.fn("ElectronPowerMonitor.getSystemIdleState", {
+    attributes: routineSpan,
+  })(function (idleThresholdSeconds) {
+    return Effect.sync(() => Electron.powerMonitor.getSystemIdleState(idleThresholdSeconds));
+  }),
   getCurrentThermalState: Effect.sync(() => Electron.powerMonitor.getCurrentThermalState()),
   onSimpleEvent,
   onThermalStateChange,

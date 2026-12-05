@@ -30,6 +30,7 @@ import type {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { matchesKeybindingShortcut } from "@t3tools/shared/keybindings";
 import { normalizePreviewUrl } from "@t3tools/shared/preview";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import {
   BrowserWindow,
   ClipboardItem,
@@ -914,7 +915,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       ),
     );
 
-  const emit = Effect.fn("PreviewManager.emit")(function* (tabId: string, state: PreviewTabState) {
+  const emit = Effect.fn("PreviewManager.emit", { attributes: routineSpan })(function* (
+    tabId: string,
+    state: PreviewTabState,
+  ) {
     const listeners = yield* Ref.get(listenersRef);
     yield* Effect.forEach(
       listeners,
@@ -923,10 +927,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     );
   });
 
-  const emitIfCurrent = Effect.fn("PreviewManager.emitIfCurrent")(function* (
-    tabId: string,
-    state: PreviewTabState,
-  ) {
+  const emitIfCurrent = Effect.fn("PreviewManager.emitIfCurrent", {
+    attributes: routineSpan,
+  })(function* (tabId: string, state: PreviewTabState) {
     if ((yield* SynchronizedRef.get(tabsRef)).get(tabId) === state) {
       yield* emit(tabId, state);
     }
@@ -1266,10 +1269,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       activeCapture?.controller.abort();
       activeCapture = null;
     };
-    const syncState = Effect.fn("PreviewManager.syncWebContentsState")(function* (
-      preserveLoadFailure: boolean,
-      confirmedNavigation = false,
-    ) {
+    const syncState = Effect.fn("PreviewManager.syncWebContentsState", {
+      attributes: routineSpan,
+    })(function* (preserveLoadFailure: boolean, confirmedNavigation = false) {
       if (wc.isDestroyed()) return;
       const computedNavStatus = computeNavStatus(wc);
       const canGoBack = wc.navigationHistory.canGoBack();
@@ -1475,7 +1477,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     let humanInputWorker = false;
     let humanInputDeadline = 0;
     let listening = true;
-    const publishHumanController = Effect.fn("PreviewManager.publishHumanController")(function* (
+    const publishHumanController = Effect.fn("PreviewManager.publishHumanController", {
+      attributes: routineSpan,
+    })(function* (
       controller: "human" | "none",
       humanPoint?: { readonly x: number; readonly y: number },
     ) {
