@@ -13,6 +13,7 @@ import {
   type ModelSelection,
   type ProjectScript,
   type RuntimeMode,
+  type ServerSettings as ServerSettingsType,
   type OrchestrationV2ThreadShell,
   ThreadId,
 } from "@t3tools/contracts";
@@ -60,6 +61,8 @@ const clientLaunchHarness = (input: {
   readonly defaultThreadEnvMode?: "local" | "worktree" | null;
   readonly fallbackModel?: ModelSelection;
   readonly providers?: readonly ServerProvider[];
+  /** Instances the project's settings declare, such as a BYOK UUID the defaults do not enable. */
+  readonly providerInstances?: ServerSettingsType["providerInstances"];
   /** Where Settings saves a project's model; the legacy project field stays null. */
   readonly overrideModel?: ModelSelection;
   readonly overrideScripts?: readonly ProjectScript[];
@@ -88,6 +91,9 @@ const clientLaunchHarness = (input: {
     }),
     ServerSettings.layerTest({
       fallbackModelSelection: input.fallbackModel ?? null,
+      ...(input.providerInstances === undefined
+        ? {}
+        : { providerInstances: input.providerInstances }),
       ...(input.defaultRuntimeMode === undefined
         ? {}
         : { defaultRuntimeMode: input.defaultRuntimeMode }),
@@ -1014,6 +1020,195 @@ it.effect("a thread import accepts only pending uploads as message attachments",
     const accepted = yield* importWith("pending-00000000-0000-4000-8000-000000000000-txt");
     expect(accepted.at(-1)?.result).toMatchObject({ projectId, created: true });
   }),
+);
+
+const importTestProvider = (input: {
+  readonly instanceId: string;
+  readonly driver: string;
+  readonly models: ReadonlyArray<{
+    readonly slug: string;
+    readonly name: string;
+    readonly isDefault?: boolean;
+  }>;
+}): ServerProvider => ({
+  instanceId: ProviderInstanceId.make(input.instanceId),
+  driver: ProviderDriverKind.make(input.driver),
+  enabled: true,
+  installed: true,
+  status: "ready",
+  version: null,
+  auth: { status: "authenticated" },
+  checkedAt: "2026-01-01T00:00:00Z",
+  models: input.models.map((model) => ({
+    slug: model.slug,
+    name: model.name,
+    isCustom: false,
+    capabilities: null,
+    ...(model.isDefault === undefined ? {} : { isDefault: model.isDefault }),
+  })),
+  slashCommands: [],
+  skills: [],
+});
+
+it.effect(
+  "a thread import maps a source instance this machine lacks onto a same-driver instance",
+  () =>
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      // Only a UUID instance exists here; the moved thread named a different one.
+      const providers: ServerProvider[] = [
+        importTestProvider({
+          instanceId: "claudeAgent-work",
+          driver: "claudeAgent",
+          models: [
+            { slug: "claude-sonnet", name: "Sonnet" },
+            { slug: "claude-opus", name: "Opus", isDefault: true },
+          ],
+        }),
+      ];
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        linked: true,
+        launched,
+        providers,
+        providerInstances: {
+          [ProviderInstanceId.make("claudeAgent-work")]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: true,
+          },
+        },
+      });
+      const imported: Array<{
+        readonly modelSelection: ModelSelection;
+        readonly continuationPrompt?: string | undefined;
+      }> = [];
+      const imports = Layer.mock(ThreadImportService.ThreadImportService)({
+        importThread: (input) => {
+          imported.push({
+            modelSelection: input.modelSelection,
+            continuationPrompt: input.continuationPrompt,
+          });
+          return Effect.succeed({
+            threadId: ThreadId.make("thread:import:mapped"),
+            projectId,
+            created: true,
+            runId: null,
+          });
+        },
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(Layer.mergeAll(dependencies, imports)),
+          ),
+        ),
+      );
+      const result = yield* toolkit
+        .handle("t3_thread_import", {
+          source: {
+            environmentId: EnvironmentId.make("elsewhere"),
+            threadId: ThreadId.make("thread-there"),
+            handoffId: "handoff-mapped",
+          },
+          projectId,
+          title: "Moved",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("source-byok-uuid"),
+            model: "claude-opus",
+          },
+          messages: [],
+          continuationPrompt: "Pick up where you left off.",
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provide(
+            Layer.mergeAll(dependencies, imports, Layer.mock(HandoffImport.HandoffImport)({})),
+          ),
+        );
+
+      expect(result.at(-1)?.result).toMatchObject({ projectId, created: true });
+      expect(imported[0]?.modelSelection).toEqual({
+        instanceId: ProviderInstanceId.make("claudeAgent-work"),
+        model: "claude-opus",
+      });
+      expect(imported[0]?.continuationPrompt).toBe("Pick up where you left off.");
+    }),
+);
+
+it.effect(
+  "a thread import falls back to the project default when the source provider is absent",
+  () =>
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      // The source named gemini, which this machine neither declares nor can use.
+      const providers: ServerProvider[] = [
+        importTestProvider({
+          instanceId: "codex",
+          driver: "codex",
+          models: [
+            { slug: "gpt-6.1-sol", name: "GPT Sol", isDefault: true },
+            { slug: "gpt-project-default", name: "GPT Default" },
+          ],
+        }),
+      ];
+      const projectModel: ModelSelection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-project-default",
+      };
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        linked: true,
+        launched,
+        providers,
+        overrideModel: projectModel,
+      });
+      const imported: Array<{ readonly modelSelection: ModelSelection }> = [];
+      const imports = Layer.mock(ThreadImportService.ThreadImportService)({
+        importThread: (input) => {
+          imported.push({ modelSelection: input.modelSelection });
+          return Effect.succeed({
+            threadId: ThreadId.make("thread:import:fallback"),
+            projectId,
+            created: true,
+            runId: null,
+          });
+        },
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(Layer.mergeAll(dependencies, imports)),
+          ),
+        ),
+      );
+      const result = yield* toolkit
+        .handle("t3_thread_import", {
+          source: {
+            environmentId: EnvironmentId.make("elsewhere"),
+            threadId: ThreadId.make("thread-there"),
+            handoffId: "handoff-fallback",
+          },
+          projectId,
+          title: "Moved",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("gemini"),
+            model: "gemini-3-pro",
+          },
+          messages: [],
+          continuationPrompt: "Continue.",
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provide(
+            Layer.mergeAll(dependencies, imports, Layer.mock(HandoffImport.HandoffImport)({})),
+          ),
+        );
+
+      expect(result.at(-1)?.result).toMatchObject({ projectId, created: true });
+      expect(imported[0]?.modelSelection).toEqual(projectModel);
+    }),
 );
 
 it.effect("a launch into a new worktree creates nothing when its base ref has no commit", () =>
