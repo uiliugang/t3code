@@ -1,5 +1,6 @@
 import { migrateVirtualModels, resolveVirtualModel } from "@t3tools/shared/virtualModels";
 import {
+  createDefaultProviderDelegationProfile,
   DEFAULT_SERVER_SETTINGS,
   type McpServerName,
   type McpServerProjectOverride,
@@ -141,6 +142,19 @@ const applyCheckedSettingsPatch = Effect.fn("ServerSettings.applyCheckedPatch")(
         settingsPath,
         operation: "write-file",
         detail: "This slug is already in use.",
+      });
+    }
+    if (
+      incoming.providerInstanceId !== undefined &&
+      current.delegationProfiles.some(
+        (entry) =>
+          entry.id !== incoming.id && entry.providerInstanceId === incoming.providerInstanceId,
+      )
+    ) {
+      return yield* new ServerSettingsError({
+        settingsPath,
+        operation: "write-file",
+        detail: "A subagent configuration for this provider already exists.",
       });
     }
   }
@@ -419,12 +433,40 @@ export function applyProviderInstanceMutation(
           ),
         ) as ServerSettings["nativeSubagentDefaults"])
       : settings.nativeSubagentDefaults;
+  const previousInstance = settings.providerInstances[mutation.instanceId];
+  const wasInstanceEnabled =
+    previousInstance !== undefined && resolveProviderInstanceEnabled(previousInstance);
+  const isNowEnabled =
+    (mutation.operation === "create" || mutation.operation === "upsert") &&
+    resolveProviderInstanceEnabled(mutation.instance);
+  const shouldSeedDelegationProfile =
+    (mutation.operation === "create" ||
+      (mutation.operation === "upsert" &&
+        (previousInstance === undefined || (!wasInstanceEnabled && isNowEnabled)))) &&
+    !settings.delegationProfiles.some(
+      (profile) => profile.providerInstanceId === mutation.instanceId,
+    );
+  const delegationProfiles =
+    mutation.operation === "delete"
+      ? settings.delegationProfiles.filter(
+          (profile) => profile.providerInstanceId !== mutation.instanceId,
+        )
+      : shouldSeedDelegationProfile
+        ? [
+            ...settings.delegationProfiles,
+            createDefaultProviderDelegationProfile({
+              instanceId: mutation.instanceId,
+              ...(mutation.instance.displayName ? { name: mutation.instance.displayName } : {}),
+            }),
+          ]
+        : settings.delegationProfiles;
   return {
     ...settings,
     providerInstances,
     projectSettingsOverrides,
     removedProviderInstances: [...removedIds],
     nativeSubagentDefaults,
+    delegationProfiles,
   };
 }
 

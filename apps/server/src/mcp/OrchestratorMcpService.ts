@@ -1,4 +1,8 @@
-import { delegationProfileSlug, type DelegationProfile } from "@t3tools/contracts";
+import {
+  createDefaultProviderDelegationProfile,
+  delegationProfileSlug,
+  type DelegationProfile,
+} from "@t3tools/contracts";
 import { composeDelegatedTaskPrompt } from "@t3tools/provider-core/server/subagentProjection";
 import {
   CommandId,
@@ -541,22 +545,83 @@ function providerConstraints(
   return constraints;
 }
 
+interface ResolvedMcpDelegationProfile {
+  readonly id: string;
+  readonly slug?: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly prompt?: string;
+  readonly modelSelection?: ModelSelection;
+  readonly inheritsParentModel: boolean;
+}
+
 /**
- * The provider an MCP delegation profile resolves to in a project, or `undefined` when it cannot run.
- * Capability listings and the unknown-profile error share this so neither advertises a profile that
- * `delegate_task` would then reject.
+ * Expands the parent provider's configured subagent tiers (or its implicit single default tier)
+ * together with global MCP-enabled profiles so callers see only relevant choices.
  */
-function availableDelegationProfileProvider(
-  profile: DelegationProfile,
+function collectMcpDelegationProfiles(
+  settings: {
+    readonly subagentDelegationMode?: "mcp" | "native";
+    readonly delegationProfiles: ReadonlyArray<DelegationProfile>;
+  },
+  parentInstanceId: ServerProvider["instanceId"] | undefined,
+): ReadonlyArray<ResolvedMcpDelegationProfile> {
+  const result: ResolvedMcpDelegationProfile[] = [];
+  if (parentInstanceId !== undefined && settings.subagentDelegationMode !== "native") {
+    const savedProviderProfile = settings.delegationProfiles.find(
+      (entry) => entry.providerInstanceId === parentInstanceId,
+    );
+    const providerProfile =
+      savedProviderProfile ??
+      createDefaultProviderDelegationProfile({ instanceId: parentInstanceId });
+    if (providerProfile.capabilities?.mcpDelegate !== false) {
+      for (const tier of providerProfile.tiers ?? []) {
+        result.push({
+          id: `${providerProfile.id}:${tier.id}`,
+          slug: tier.slug,
+          name: tier.name,
+          ...(tier.description === undefined ? {} : { description: tier.description }),
+          ...(tier.prompt === undefined ? {} : { prompt: tier.prompt }),
+          ...(tier.modelSelection === undefined
+            ? { inheritsParentModel: true }
+            : { modelSelection: tier.modelSelection, inheritsParentModel: false }),
+        });
+      }
+    }
+  }
+  for (const entry of settings.delegationProfiles) {
+    if (entry.providerInstanceId !== undefined) continue;
+    if (entry.capabilities?.mcpDelegate === false) continue;
+    result.push({
+      id: entry.id,
+      ...(entry.slug === undefined ? {} : { slug: entry.slug }),
+      name: entry.name,
+      ...(entry.description === undefined ? {} : { description: entry.description }),
+      ...(entry.prompt === undefined ? {} : { prompt: entry.prompt }),
+      ...(entry.modelSelection === undefined
+        ? { inheritsParentModel: true }
+        : { modelSelection: entry.modelSelection, inheritsParentModel: false }),
+    });
+  }
+  return result;
+}
+
+/**
+ * The provider and selection an MCP delegation profile resolves to in a project, or `undefined`
+ * when it cannot run. Capability listings and unknown-profile errors share this so neither
+ * advertises a profile that `delegate_task` would then reject.
+ */
+function availableDelegationProfileTarget(
+  profile: ResolvedMcpDelegationProfile,
   providers: ReadonlyArray<ServerProvider>,
   settings: Parameters<typeof resolveProjectProviderInstanceEnabled>[0],
   orchestrationCapableInstanceIds: ReadonlySet<ServerProvider["instanceId"]>,
   projectId: ProjectId | undefined,
-): ServerProvider | undefined {
-  if (profile.capabilities?.mcpDelegate === false) return undefined;
-  const provider = providers.find(
-    (entry) => entry.instanceId === profile.modelSelection.instanceId,
-  );
+  inherited: ModelSelection | undefined,
+): { readonly provider: ServerProvider; readonly selection: ModelSelection } | undefined {
+  const selection = profile.modelSelection ?? inherited;
+  if (selection === undefined) return undefined;
+  const provider = providers.find((entry) => entry.instanceId === selection.instanceId);
   if (provider === undefined) return undefined;
   if (
     projectId !== undefined &&
@@ -568,10 +633,13 @@ function availableDelegationProfileProvider(
     0
   )
     return undefined;
-  if (!provider.models.some((model) => model.slug === profile.modelSelection.model)) {
+  if (
+    !profile.inheritsParentModel &&
+    !provider.models.some((model) => model.slug === selection.model)
+  ) {
     return undefined;
   }
-  return provider;
+  return { provider, selection };
 }
 
 /**
@@ -3013,45 +3081,49 @@ const make = Effect.gen(function* () {
           ) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
-        profiles: settings.delegationProfiles.flatMap((profile) => {
-          const provider = availableDelegationProfileProvider(
-            profile,
-            providers,
-            settings,
-            orchestrationCapableInstanceIds,
-            parent?.thread.projectId,
-          );
-          if (provider === undefined) return [];
-          const slug = delegationProfileSlug(profile);
-          const searchable = [
-            profile.name,
-            slug,
-            profile.description ?? "",
-            profile.modelSelection.model,
-          ]
-            .join(" ")
-            .toLowerCase();
-          if (!searchTerms.every((term) => searchable.includes(term))) return [];
-          // A persisted profile can hold options its model no longer declares; never advertise them.
-          const descriptors = advertisedModel(provider, profile.modelSelection.model)?.capabilities
-            ?.optionDescriptors;
-          const options = knownOptions(
-            withLegacyUltracodeEffort(descriptors, profile.modelSelection.options),
-            descriptors,
-          );
-          return [
-            {
-              id: profile.id,
-              ...(slug ? { slug } : {}),
-              name: profile.name,
-              ...(profile.description === undefined ? {} : { description: profile.description }),
-              providerInstanceId: provider.instanceId,
-              driverKind: provider.driver,
-              model: profile.modelSelection.model,
-              ...(options === undefined || options.length === 0 ? {} : { options }),
-            },
-          ];
-        }),
+        profiles: collectMcpDelegationProfiles(settings, inherited?.instanceId).flatMap(
+          (profile) => {
+            const resolved = availableDelegationProfileTarget(
+              profile,
+              providers,
+              settings,
+              orchestrationCapableInstanceIds,
+              parent?.thread.projectId,
+              inherited,
+            );
+            if (resolved === undefined) return [];
+            const slug = delegationProfileSlug(profile);
+            const searchable = [
+              profile.name,
+              slug,
+              profile.description ?? "",
+              resolved.selection.model,
+            ]
+              .join(" ")
+              .toLowerCase();
+            if (!searchTerms.every((term) => searchable.includes(term))) return [];
+            // A persisted profile can hold options its model no longer declares; never advertise them.
+            const descriptors = advertisedModel(resolved.provider, resolved.selection.model)
+              ?.capabilities?.optionDescriptors;
+            const options = knownOptions(
+              withLegacyUltracodeEffort(descriptors, resolved.selection.options),
+              descriptors,
+            );
+            return [
+              {
+                id: profile.id,
+                ...(slug ? { slug } : {}),
+                name: profile.name,
+                ...(profile.description === undefined ? {} : { description: profile.description }),
+                providerInstanceId: resolved.provider.instanceId,
+                driverKind: resolved.provider.driver,
+                model: resolved.selection.model,
+                ...(options === undefined || options.length === 0 ? {} : { options }),
+                ...(profile.inheritsParentModel ? { inheritsParentModel: true } : {}),
+              },
+            ];
+          },
+        ),
         providers: providers.map((provider) => {
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
           const enabledForCaller =
@@ -3117,7 +3189,7 @@ const make = Effect.gen(function* () {
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
-      let profile: DelegationProfile | undefined;
+      let profile: ResolvedMcpDelegationProfile | undefined;
       if (input.profile !== undefined) {
         yield* requireCapability(callerScope);
         if (PeerForwarding.remoteTarget(callerScope, input.target?.environmentId) !== undefined) {
@@ -3181,8 +3253,9 @@ const make = Effect.gen(function* () {
           Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
         );
         const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
-        const mcpProfiles = settings.delegationProfiles.filter(
-          (entry) => entry.capabilities?.mcpDelegate !== false,
+        const mcpProfiles = collectMcpDelegationProfiles(
+          settings,
+          parent.thread.modelSelection.instanceId,
         );
         const requested = input.profile.toLowerCase();
         const matched =
@@ -3193,14 +3266,15 @@ const make = Effect.gen(function* () {
         if (matched === undefined) {
           // A retry replays an accepted command; refusing a since-deleted profile would lose it.
           if (!isRetryOfAcceptedDelegation) {
-            const available = settings.delegationProfiles.filter(
+            const available = mcpProfiles.filter(
               (entry) =>
-                availableDelegationProfileProvider(
+                availableDelegationProfileTarget(
                   entry,
                   providers,
                   settings,
                   orchestrationCapableInstanceIds,
                   parent.thread.projectId,
+                  parent.thread.modelSelection,
                 ) !== undefined,
             );
             return yield* failure(
@@ -3210,71 +3284,87 @@ const make = Effect.gen(function* () {
           }
         } else {
           profile = matched;
-          const switchesProvider =
-            input.target?.providerInstanceId !== undefined
-              ? input.target.providerInstanceId !== profile.modelSelection.instanceId
-              : input.target?.driverKind !== undefined;
-          const explicitOptions = input.target?.options;
-          const resolvedModel =
-            input.target?.model ?? (switchesProvider ? undefined : profile.modelSelection.model);
-          // Inherited profile options are advisory: an override can name a model that no longer
-          // declares them, and a persisted profile can hold a retired value. Explicit options are
-          // left untouched so caller mistakes still fail loudly in resolveTargetRechecking.
-          const rawBaseOptions = switchesProvider ? undefined : profile.modelSelection.options;
-          const resolvedProvider =
-            resolvedModel === undefined
-              ? undefined
-              : providers.find(
-                  (entry) =>
-                    entry.instanceId ===
-                    (input.target?.providerInstanceId ?? matched.modelSelection.instanceId),
-                );
-          const baseOptions = (() => {
-            if (
-              rawBaseOptions === undefined ||
-              resolvedModel === undefined ||
-              resolvedProvider === undefined
-            )
-              return rawBaseOptions;
-            const descriptors = advertisedModel(resolvedProvider, resolvedModel)?.capabilities
-              ?.optionDescriptors;
-            if (descriptors === undefined) return rawBaseOptions;
-            return knownOptions(
-              withLegacyUltracodeEffort(descriptors, rawBaseOptions),
-              descriptors,
-            );
-          })();
-          const options: ReadonlyArray<ProviderOptionSelection> | undefined =
-            explicitOptions?.length === 0
-              ? []
-              : explicitOptions !== undefined
-                ? [
-                    // Keep the explicit list verbatim so a duplicate still reaches validation and
-                    // fails loudly; drop the inherited selections it overrides.
-                    ...explicitOptions,
-                    ...(baseOptions ?? []).filter(
-                      (option) => !explicitOptions.some((explicit) => explicit.id === option.id),
-                    ),
-                  ]
-                : baseOptions === undefined || baseOptions.length === 0
-                  ? undefined
-                  : baseOptions;
-          input = {
-            ...input,
-            task: composeDelegatedTaskPrompt(profile.prompt, { text: input.task, attachments: [] }),
-            title: input.title ?? firstLineTitle(input.task),
-            target: {
-              ...input.target,
-              ...(input.target?.providerInstanceId !== undefined
-                ? { providerInstanceId: input.target.providerInstanceId }
-                : input.target?.driverKind === undefined
-                  ? { providerInstanceId: profile.modelSelection.instanceId }
-                  : {}),
-              ...(resolvedModel === undefined ? {} : { model: resolvedModel }),
-              ...(options === undefined ? {} : { options }),
-            },
-          };
-          title = firstLineTitle(input.title);
+          if (matched.modelSelection === undefined) {
+            input = {
+              ...input,
+              task: composeDelegatedTaskPrompt(profile.prompt, {
+                text: input.task,
+                attachments: [],
+              }),
+              title: input.title ?? firstLineTitle(input.task),
+            };
+            title = firstLineTitle(input.title);
+          } else {
+            const profileSelection = matched.modelSelection;
+            const switchesProvider =
+              input.target?.providerInstanceId !== undefined
+                ? input.target.providerInstanceId !== profileSelection.instanceId
+                : input.target?.driverKind !== undefined;
+            const explicitOptions = input.target?.options;
+            const resolvedModel =
+              input.target?.model ?? (switchesProvider ? undefined : profileSelection.model);
+            // Inherited profile options are advisory: an override can name a model that no longer
+            // declares them, and a persisted profile can hold a retired value. Explicit options are
+            // left untouched so caller mistakes still fail loudly in resolveTargetRechecking.
+            const rawBaseOptions = switchesProvider ? undefined : profileSelection.options;
+            const resolvedProvider =
+              resolvedModel === undefined
+                ? undefined
+                : providers.find(
+                    (entry) =>
+                      entry.instanceId ===
+                      (input.target?.providerInstanceId ?? profileSelection.instanceId),
+                  );
+            const baseOptions = (() => {
+              if (
+                rawBaseOptions === undefined ||
+                resolvedModel === undefined ||
+                resolvedProvider === undefined
+              )
+                return rawBaseOptions;
+              const descriptors = advertisedModel(resolvedProvider, resolvedModel)?.capabilities
+                ?.optionDescriptors;
+              if (descriptors === undefined) return rawBaseOptions;
+              return knownOptions(
+                withLegacyUltracodeEffort(descriptors, rawBaseOptions),
+                descriptors,
+              );
+            })();
+            const options: ReadonlyArray<ProviderOptionSelection> | undefined =
+              explicitOptions?.length === 0
+                ? []
+                : explicitOptions !== undefined
+                  ? [
+                      // Keep the explicit list verbatim so a duplicate still reaches validation and
+                      // fails loudly; drop the inherited selections it overrides.
+                      ...explicitOptions,
+                      ...(baseOptions ?? []).filter(
+                        (option) => !explicitOptions.some((explicit) => explicit.id === option.id),
+                      ),
+                    ]
+                  : baseOptions === undefined || baseOptions.length === 0
+                    ? undefined
+                    : baseOptions;
+            input = {
+              ...input,
+              task: composeDelegatedTaskPrompt(profile.prompt, {
+                text: input.task,
+                attachments: [],
+              }),
+              title: input.title ?? firstLineTitle(input.task),
+              target: {
+                ...input.target,
+                ...(input.target?.providerInstanceId !== undefined
+                  ? { providerInstanceId: input.target.providerInstanceId }
+                  : input.target?.driverKind === undefined
+                    ? { providerInstanceId: profileSelection.instanceId }
+                    : {}),
+                ...(resolvedModel === undefined ? {} : { model: resolvedModel }),
+                ...(options === undefined ? {} : { options }),
+              },
+            };
+            title = firstLineTitle(input.title);
+          }
         }
       }
       const target = yield* resolveTargetRechecking({

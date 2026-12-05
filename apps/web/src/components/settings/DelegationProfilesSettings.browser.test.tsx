@@ -62,7 +62,11 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
       environmentId: EnvironmentId.make("remote"),
       label: "Remote Mac",
       serverConfig: {
-        settings: { delegationProfiles: state.profiles },
+        settings: {
+          delegationProfiles: state.profiles,
+          subagentDelegationMode: (state.settings ?? DEFAULT_UNIFIED_SETTINGS)
+            .subagentDelegationMode,
+        },
         environment: { capabilities: { queuedRunDelegation: true } },
       },
     },
@@ -287,9 +291,9 @@ it("keeps a catalog model editable when hidden and removes unsupported saved opt
     {
       ...profile,
       modelSelection: {
-        ...profile.modelSelection,
+        ...profile.modelSelection!,
         options: [
-          ...profile.modelSelection.options!,
+          ...profile.modelSelection!.options!,
           { id: "sessionMode", value: "bypass" },
           { id: "fastMode", value: true },
         ],
@@ -525,6 +529,7 @@ it("alerts on an out-of-range max concurrent threads value", async () => {
   state.providers = [codexProvider(state.providers[0]!)];
   state.settings = {
     ...DEFAULT_UNIFIED_SETTINGS,
+    subagentDelegationMode: "native",
     nativeSubagentDefaults: {
       [ProviderInstanceId.make("codex")]: { mode: "override", model: "test-model" },
     },
@@ -550,6 +555,7 @@ it("keeps runtime controls saveable when the saved model is missing from the cat
   ];
   state.settings = {
     ...DEFAULT_UNIFIED_SETTINGS,
+    subagentDelegationMode: "native",
     nativeSubagentDefaults: {
       [ProviderInstanceId.make("codex")]: { mode: "override", model: "missing-model" },
     },
@@ -585,7 +591,7 @@ it("keeps runtime controls saveable when the saved model is missing from the cat
 it("resets local edits without an RPC when the server already stores the default", async () => {
   setup();
   state.providers = [codexProvider(state.providers[0]!)];
-  state.settings = null;
+  state.settings = { ...DEFAULT_UNIFIED_SETTINGS, subagentDelegationMode: "native" };
   await using screen = await render(<Editor />);
   await expandNativeRow(screen, "Example Codex");
   const maxConcurrent = screen.getByRole("spinbutton", { name: "Max concurrent threads" });
@@ -601,6 +607,7 @@ it("saves native model and effort from the instance catalog and Codex runtime co
   state.providers = [codexProvider(state.providers[0]!)];
   state.settings = {
     ...DEFAULT_UNIFIED_SETTINGS,
+    subagentDelegationMode: "native",
     nativeSubagentDefaults: {
       [ProviderInstanceId.make("codex")]: {
         mode: "override",
@@ -638,6 +645,7 @@ it("saves native model and effort from the instance catalog and Codex runtime co
 it("starts provider rows collapsed and toggles the whole row from the keyboard", async () => {
   setup();
   state.providers = [codexProvider(state.providers[0]!)];
+  state.settings = { ...DEFAULT_UNIFIED_SETTINGS, subagentDelegationMode: "native" };
   await using screen = await render(<Editor />);
   const row = screen.getByRole("button", { name: /Example Codex/ });
   await expect.element(row).toHaveAttribute("aria-expanded", "false");
@@ -663,6 +671,7 @@ it("starts provider rows collapsed and toggles the whole row from the keyboard",
 it("keeps an unsaved draft across collapse and resets it locally", async () => {
   setup();
   state.providers = [codexProvider(state.providers[0]!)];
+  state.settings = { ...DEFAULT_UNIFIED_SETTINGS, subagentDelegationMode: "native" };
   await using screen = await render(<Editor />);
   const row = await expandNativeRow(screen, "Example Codex");
   await userEvent.fill(screen.getByRole("spinbutton", { name: "Max concurrent threads" }), "4");
@@ -714,6 +723,7 @@ it("isolates drafts when two environments have the same provider instance", asyn
 it("keeps the row expanded after saving and hides the actions once the draft is clean", async () => {
   setup();
   state.providers = [codexProvider(state.providers[0]!)];
+  state.settings = { ...DEFAULT_UNIFIED_SETTINGS, subagentDelegationMode: "native" };
   await using screen = await render(<Editor />);
   const row = await expandNativeRow(screen, "Example Codex");
   await userEvent.fill(screen.getByRole("spinbutton", { name: "Max concurrent threads" }), "4");
@@ -730,6 +740,7 @@ it("keeps the row expanded after saving and hides the actions once the draft is 
   // The saved policy is clean: Save is gone and only Reset remains.
   state.settings = {
     ...DEFAULT_UNIFIED_SETTINGS,
+    subagentDelegationMode: "native",
     nativeSubagentDefaults: {
       [ProviderInstanceId.make("codex")]: { mode: "inherit", maxConcurrent: 4 },
     },
@@ -750,6 +761,7 @@ it("resets a saved policy through the server and keeps the row expanded", async 
   state.providers = [codexProvider(state.providers[0]!)];
   state.settings = {
     ...DEFAULT_UNIFIED_SETTINGS,
+    subagentDelegationMode: "native",
     nativeSubagentDefaults: {
       [ProviderInstanceId.make("codex")]: {
         mode: "override",
@@ -769,7 +781,7 @@ it("resets a saved policy through the server and keeps the row expanded", async 
   await expect.element(row).toHaveFocus();
 
   // The default policy is in place: no actions are meaningful any more.
-  state.settings = null;
+  state.settings = { ...DEFAULT_UNIFIED_SETTINGS, subagentDelegationMode: "native" };
   await screen.rerender(<Editor key="reset-policy" />);
   await expandNativeRow(screen, "Example Codex");
   await vi.waitFor(() =>
@@ -778,4 +790,136 @@ it("resets a saved policy through the server and keeps the row expanded", async 
   await expect
     .element(screen.getByRole("combobox", { name: "Native subagent model for Example Codex" }))
     .toHaveTextContent("Inherit parent model");
+});
+
+it("defaults to unified MCP delegation, shows Antigravity with a default inheriting tier, and saves added role tiers", async () => {
+  setup();
+  state.providers = [
+    {
+      ...state.providers[0]!,
+      instanceId: ProviderInstanceId.make("antigravity"),
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity",
+      supportsReadOnly: false,
+    },
+  ];
+  await using screen = await render(<Editor />);
+  await expect
+    .element(screen.getByRole("combobox", { name: "Subagent delegation mode" }))
+    .toHaveTextContent("Unified MCP (delegate_task)");
+  const row = screen.getByRole("button", { name: /Antigravity/ });
+  await expect.element(row.getByText("Default: Inherit parent model")).toBeVisible();
+  await row.click();
+
+  await screen.getByRole("button", { name: "Add subagent", exact: true }).click();
+  const nameInputs = screen.getByRole("textbox", { name: "Name" }).all();
+  const descriptionInputs = screen.getByRole("textbox", { name: "When to use" }).all();
+  await userEvent.type(nameInputs[1]!, "Frontend");
+  await userEvent.type(descriptionInputs[1]!, "UI and styling tasks");
+
+  await screen.getByRole("button", { name: "Save changes", exact: true }).click();
+  expect(state.update).toHaveBeenCalledWith({
+    environmentId: "remote",
+    input: {
+      patch: {
+        updateDelegationProfile: {
+          type: "save",
+          profile: expect.objectContaining({
+            id: "provider:antigravity",
+            name: "Antigravity",
+            providerInstanceId: "antigravity",
+            capabilities: { queuedDelegate: false, mcpDelegate: true },
+            tiers: [
+              expect.objectContaining({ id: "default", slug: "default", name: "Default" }),
+              expect.objectContaining({
+                slug: "frontend",
+                name: "Frontend",
+                description: "UI and styling tasks",
+              }),
+            ],
+          }),
+        },
+      },
+    },
+  });
+});
+
+it("switches delegation mode between MCP and provider native", async () => {
+  setup();
+  state.providers = [codexProvider(state.providers[0]!)];
+  await using screen = await render(<Editor />);
+  await screen.getByRole("combobox", { name: "Subagent delegation mode" }).click();
+  await page.getByRole("option", { name: "Provider native (Codex / Claude)" }).click();
+  expect(state.update).toHaveBeenCalledWith({
+    environmentId: "remote",
+    input: { patch: { subagentDelegationMode: "native" } },
+  });
+});
+
+it("alerts when a non-ASCII subagent name has no slug and enables save once an ASCII slug is entered", async () => {
+  setup();
+  state.providers = [
+    {
+      ...state.providers[0]!,
+      instanceId: ProviderInstanceId.make("antigravity"),
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity",
+      supportsReadOnly: false,
+    },
+  ];
+  await using screen = await render(<Editor />);
+  await screen.getByRole("button", { name: /Antigravity/ }).click();
+  await screen.getByRole("button", { name: "Add subagent", exact: true }).click();
+  const nameInputs = screen.getByRole("textbox", { name: "Name" }).all();
+  const slugInputs = screen.getByRole("textbox", { name: "Slug" }).all();
+  await userEvent.type(nameInputs[1]!, "前端");
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("Enter an ASCII slug (letters, numbers, hyphens) for this subagent.");
+  await expect
+    .element(screen.getByRole("button", { name: "Save changes", exact: true }))
+    .toBeDisabled();
+  await userEvent.type(slugInputs[1]!, "frontend");
+  await expect
+    .element(screen.getByRole("button", { name: "Save changes", exact: true }))
+    .toBeEnabled();
+});
+
+it("edits an inheriting global agent profile without requiring a fixed model", async () => {
+  setup();
+  state.profiles = [
+    {
+      id: "inherit-global",
+      name: "General Helper",
+      capabilities: { queuedDelegate: false, mcpDelegate: true },
+      prompt: "Stay concise.",
+    },
+  ];
+  await using screen = await render(<Editor />);
+  await expect.element(screen.getByText("Inherit parent model", { exact: true })).toBeVisible();
+  await screen.getByRole("button", { name: "Actions for General Helper" }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  await expect
+    .element(page.getByRole("combobox", { name: "Agent profile model mode" }))
+    .toHaveTextContent("Inherit parent model");
+  const name = page.getByRole("textbox", { name: "Agent profile name" });
+  await userEvent.clear(name);
+  await userEvent.type(name, "General Reviewer");
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  expect(state.update).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "remote",
+    input: {
+      patch: {
+        updateDelegationProfile: {
+          type: "save",
+          profile: {
+            id: "inherit-global",
+            name: "General Reviewer",
+            capabilities: { queuedDelegate: false, mcpDelegate: true },
+            prompt: "Stay concise.",
+          },
+        },
+      },
+    },
+  });
 });

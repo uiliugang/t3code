@@ -2,6 +2,10 @@ import { delegationProfileSlug } from "@t3tools/contracts";
 import { Checkbox } from "../ui/checkbox";
 import { Badge } from "../ui/badge";
 import { NativeSubagentDefaultsSettings } from "./NativeSubagentDefaultsSettings";
+import {
+  ProviderSubagentProfilesSettings,
+  SubagentDelegationModeSettings,
+} from "./ProviderSubagentProfilesSettings";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   DelegationProfile,
@@ -56,6 +60,7 @@ import { Textarea } from "../ui/textarea";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { isConnectedWithConfig } from "./scopedSettings";
@@ -82,10 +87,24 @@ export function DelegationProfilesSettings() {
         connectedEnvironments[0] ??
         null));
   const config = environment?.serverConfig;
+  const delegationMode = config?.settings.subagentDelegationMode ?? "mcp";
   return (
     <SettingsPageContainer>
       {environment != null && config != null ? (
-        <NativeSubagentDefaultsSettings environmentId={environment.environmentId} />
+        <>
+          <SubagentDelegationModeSettings
+            environmentId={environment.environmentId}
+            mode={delegationMode}
+          />
+          {delegationMode === "mcp" ? (
+            <ProviderSubagentProfilesSettings
+              environmentId={environment.environmentId}
+              profiles={config.settings.delegationProfiles}
+            />
+          ) : (
+            <NativeSubagentDefaultsSettings environmentId={environment.environmentId} />
+          )}
+        </>
       ) : null}
       {environment == null || config == null ? (
         <p className="text-sm text-muted-foreground">
@@ -126,6 +145,7 @@ function DelegationProfilesEditor(props: {
     slug?: string;
     description?: string;
     capabilities?: DelegationProfile["capabilities"];
+    modelMode: "inherit" | "override";
     modelSelection: ModelSelection | null;
   } | null>(null);
   const [removing, setRemoving] = useState<DelegationProfile | null>(null);
@@ -171,11 +191,13 @@ function DelegationProfilesEditor(props: {
     selectedProvider === undefined ||
     !queuedDelegateEnabled ||
     selectedProvider.snapshot.supportsReadOnly !== false;
+  const inheritsParentModel = draft?.modelMode === "inherit";
   const modelAvailable =
-    selectedProvider !== undefined &&
-    isProviderInstancePickerReady(selectedProvider) &&
-    model !== undefined &&
-    readOnlySupported;
+    inheritsParentModel ||
+    (selectedProvider !== undefined &&
+      isProviderInstancePickerReady(selectedProvider) &&
+      model !== undefined &&
+      readOnlySupported);
   // Queued delegation only accepts non-mode select options, including on older hosts.
   const optionDescriptors =
     model?.capabilities?.optionDescriptors?.filter(
@@ -220,11 +242,14 @@ function DelegationProfilesEditor(props: {
       isProviderInstancePickerReady(entry) &&
       modelOptions.get(entry.instanceId)?.some((model) => !model.isUnavailable),
   );
+  const globalProfiles = props.profiles.filter(
+    (profile) => profile.providerInstanceId === undefined,
+  );
   const activeInstanceId = draft?.modelSelection?.instanceId ?? first?.instanceId;
-  const editing = props.profiles.some((profile) => profile.id === draft?.id);
+  const editing = globalProfiles.some((profile) => profile.id === draft?.id);
   const slugConflict =
     !!draft?.slug?.trim() &&
-    props.profiles.some(
+    globalProfiles.some(
       (profile) =>
         profile.id !== draft.id && profile.slug?.toLowerCase() === draft.slug?.trim().toLowerCase(),
     );
@@ -252,7 +277,7 @@ function DelegationProfilesEditor(props: {
           <>
             {gt`Agent profiles`}
             <span className="text-sm font-normal text-muted-foreground">
-              {props.profiles.length}
+              {globalProfiles.length}
             </span>
           </>
         }
@@ -268,7 +293,12 @@ function DelegationProfilesEditor(props: {
                 disabled={!permitted || saving}
                 onClick={(event) => {
                   openerRef.current = event.currentTarget;
-                  setDraft({ id: randomUUID(), name: "", modelSelection: null });
+                  setDraft({
+                    id: randomUUID(),
+                    name: "",
+                    modelMode: "override",
+                    modelSelection: null,
+                  });
                 }}
               />
             }
@@ -277,13 +307,13 @@ function DelegationProfilesEditor(props: {
           </SharedTooltipTrigger>
         }
       >
-        {props.profiles.length === 0 ? (
+        {globalProfiles.length === 0 ? (
           <p className="px-4 py-6 text-sm text-muted-foreground sm:px-4">
             {gt`No agent profiles yet.`}
           </p>
         ) : (
           <ul className="grid gap-6 px-4 py-6">
-            {props.profiles.map((profile) => (
+            {globalProfiles.map((profile) => (
               <li key={profile.id} className="group flex min-w-0 items-center gap-4">
                 <div className="grid min-w-0 flex-1 gap-2">
                   <div className="flex flex-wrap items-center gap-2">
@@ -311,13 +341,16 @@ function DelegationProfilesEditor(props: {
                     </div>
                   ) : null}
                   <p className="wrap-anywhere text-sm text-muted-foreground">
-                    {[
-                      entries.find(
-                        (provider) => provider.instanceId === profile.modelSelection.instanceId,
-                      )?.displayName ?? profile.modelSelection.instanceId,
-                      profile.modelSelection.model,
-                      ...(profile.modelSelection.options?.map((option) => option.value) ?? []),
-                    ].join(" · ")}
+                    {profile.modelSelection === undefined
+                      ? gt`Inherit parent model`
+                      : [
+                          entries.find(
+                            (provider) =>
+                              provider.instanceId === profile.modelSelection?.instanceId,
+                          )?.displayName ?? profile.modelSelection.instanceId,
+                          profile.modelSelection.model,
+                          ...(profile.modelSelection.options?.map((option) => option.value) ?? []),
+                        ].join(" · ")}
                   </p>
                 </div>
                 <div className="shrink-0 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 pointer-coarse:opacity-100 has-[[data-popup-open]]:opacity-100">
@@ -338,7 +371,18 @@ function DelegationProfilesEditor(props: {
                       <MoreVerticalIcon aria-hidden strokeWidth="1.5" className="size-[18px]" />
                     </MenuTrigger>
                     <MenuPopup align="end">
-                      <MenuItem onClick={() => setDraft(profile)}>{gt`Edit`}</MenuItem>
+                      <MenuItem
+                        onClick={() =>
+                          setDraft({
+                            ...profile,
+                            modelMode:
+                              profile.modelSelection === undefined ? "inherit" : "override",
+                            modelSelection: profile.modelSelection ?? null,
+                          })
+                        }
+                      >
+                        {gt`Edit`}
+                      </MenuItem>
                       <MenuItem variant="destructive" onClick={() => setRemoving(profile)}>
                         {gt`Delete`}
                       </MenuItem>
@@ -368,7 +412,8 @@ function DelegationProfilesEditor(props: {
                 className="grid gap-6"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (!canSave || draft.modelSelection === null) return;
+                  if (!canSave || (draft.modelMode === "override" && draft.modelSelection === null))
+                    return;
                   void write({
                     type: "save",
                     profile: {
@@ -380,11 +425,15 @@ function DelegationProfilesEditor(props: {
                         : {}),
                       ...(draft.capabilities ? { capabilities: draft.capabilities } : {}),
                       ...(draft.prompt?.trim() ? { prompt: draft.prompt.trim() } : {}),
-                      modelSelection: {
-                        instanceId: draft.modelSelection.instanceId,
-                        model: draft.modelSelection.model,
-                        ...(selectedOptions?.length ? { options: selectedOptions } : {}),
-                      },
+                      ...(draft.modelMode === "override" && draft.modelSelection !== null
+                        ? {
+                            modelSelection: {
+                              instanceId: draft.modelSelection.instanceId,
+                              model: draft.modelSelection.model,
+                              ...(selectedOptions?.length ? { options: selectedOptions } : {}),
+                            },
+                          }
+                        : {}),
                     },
                   });
                 }}
@@ -455,7 +504,7 @@ function DelegationProfilesEditor(props: {
                 <div className="grid gap-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Label render={<span />}>{gt`Provider and model`}</Label>
-                    {selectedOptions?.length ? (
+                    {!inheritsParentModel && selectedOptions?.length ? (
                       <Button
                         size="xs"
                         variant="ghost-muted"
@@ -470,7 +519,31 @@ function DelegationProfilesEditor(props: {
                       </Button>
                     ) : null}
                   </div>
-                  {activeInstanceId === undefined ? (
+                  <Select
+                    value={draft.modelMode}
+                    disabled={saving || !permitted}
+                    onValueChange={(value) => {
+                      if (value !== "inherit" && value !== "override") return;
+                      setDraft({
+                        ...draft,
+                        modelMode: value,
+                        ...(value === "inherit" ? { modelSelection: null } : {}),
+                      });
+                    }}
+                  >
+                    <SelectTrigger aria-label={gt`Agent profile model mode`}>
+                      <SelectValue>
+                        {draft.modelMode === "inherit"
+                          ? gt`Inherit parent model`
+                          : gt`Custom model`}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value="inherit">{gt`Inherit parent model`}</SelectItem>
+                      <SelectItem value="override">{gt`Custom model`}</SelectItem>
+                    </SelectPopup>
+                  </Select>
+                  {inheritsParentModel ? null : activeInstanceId === undefined ? (
                     <p className="text-sm text-muted-foreground">
                       {gt`No available models. Set up a provider first.`}
                     </p>
@@ -511,14 +584,14 @@ function DelegationProfilesEditor(props: {
                       }
                     />
                   )}
-                  {draft.modelSelection !== null && !modelAvailable ? (
+                  {!inheritsParentModel && draft.modelSelection !== null && !modelAvailable ? (
                     <p role="alert" className="text-sm text-destructive">
                       {selectedProvider !== undefined && !readOnlySupported
                         ? gt`This provider does not support read-only delegation. Choose another model.`
                         : gt`This model is unavailable. Choose another model.`}
                     </p>
                   ) : null}
-                  {first === undefined ? (
+                  {!inheritsParentModel && first === undefined ? (
                     <Link
                       to="/settings/providers"
                       search={{ machine: props.environmentId }}

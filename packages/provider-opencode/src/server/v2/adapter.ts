@@ -4724,13 +4724,23 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         }
       }
       yield* prepareUserMcp(state, turnInput.threadId, directory, mcpSession);
+      const nativeSubagents = host.settings?.get
+        ? yield* host.settings.get.pipe(
+            Effect.map((settings) => settings.subagentDelegationMode === "native"),
+            Effect.orElseSucceed(() => false),
+          )
+        : false;
       const instructions = [
         buildRuntimeInstructions({
           harness: "OpenCode",
           model: turnInput.modelSelection.model,
           runtimePolicy: turnInput.runtimePolicy,
         }),
-        t3OrchestrationSystemPrompt(mcpAvailable, mcpSession?.capabilities?.has("device") === true),
+        t3OrchestrationSystemPrompt(
+          mcpAvailable,
+          mcpSession?.capabilities?.has("device") === true,
+          nativeSubagents,
+        ),
         mcpAvailable ? T3_CODE_BACKGROUND_WAIT_INSTRUCTIONS : undefined,
       ]
         .filter((part) => part !== undefined && part.length > 0)

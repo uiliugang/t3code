@@ -968,6 +968,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly browserToolsAvailable?: boolean;
     readonly deviceToolsAvailable?: boolean;
     readonly subscriptionSharing?: boolean;
+    readonly nativeSubagents?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
     /** Set only for a model that offers Cyber Access; custom models never do. */
     readonly cyberAccess?: { readonly defaultProgram: string | undefined } | undefined;
@@ -1030,7 +1031,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
             {
               browser: input.browserToolsAvailable ?? true,
               device: input.deviceToolsAvailable ?? false,
-              nativeSubagents: input.subscriptionSharing !== true,
+              nativeSubagents: input.nativeSubagents ?? input.subscriptionSharing !== true,
             },
           )
         : undefined;
@@ -2349,12 +2350,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     threadId === null ? Effect.undefined : mcpSessions.read(threadId);
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
   const nativeSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
-  const nativeSubagentPolicy = Option.isSome(nativeSettings)
+  const subagentDelegationMode = Option.isSome(nativeSettings)
     ? nativeSettings.value.getSettings.pipe(
-        Effect.map((settings) => settings.nativeSubagentDefaults[adapterOptions.instanceId]),
-        Effect.orElseSucceed(() => undefined),
+        Effect.map((settings) => settings.subagentDelegationMode),
+        Effect.orElseSucceed(() => "native" as const),
       )
-    : Effect.undefined;
+    : Effect.succeed("native" as const);
+  const nativeSubagentPolicy = (hasT3Mcp: boolean) =>
+    Option.isSome(nativeSettings)
+      ? nativeSettings.value.getSettings.pipe(
+          Effect.map((settings): NativeSubagentPolicy | undefined =>
+            settings.subagentDelegationMode === "mcp" && hasT3Mcp
+              ? { mode: "inherit", enabled: false }
+              : settings.nativeSubagentDefaults[adapterOptions.instanceId],
+          ),
+          Effect.orElseSucceed(() => undefined),
+        )
+      : Effect.undefined;
   const continuationRequests = adapterOptions.continuationRequests;
   const validateConnection = (thread: OrchestrationV2ProviderThread) => {
     const saved = thread.nativeMetadata?.codexConnectionKey;
@@ -8535,7 +8547,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               stdioMcpServers !== undefined &&
               pinned !== undefined &&
               [...pinned].some((name) => !stdioMcpServers.includes(name));
-            const currentNativeSubagentPolicy = yield* nativeSubagentPolicy;
+            const currentNativeSubagentPolicy = yield* nativeSubagentPolicy(
+              mcpSession !== undefined,
+            );
             const appliedNativeSubagentPolicyKey = appliedNativeSubagentPolicyKeys.get(threadId);
             const nativeSubagentPolicyChanged =
               appliedNativeSubagentPolicyKey !== undefined &&
@@ -8580,6 +8594,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
               deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
               subscriptionSharing: codexConnectionMode(adapterOptions.settings) === "chatgpt",
+              nativeSubagents:
+                (yield* subagentDelegationMode) === "native" &&
+                codexConnectionMode(adapterOptions.settings) !== "chatgpt",
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
             });
@@ -8822,7 +8839,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ]).pipe(
                 Effect.flatMap(([mcpSession, stdioMcpServers]) =>
                   Effect.gen(function* () {
-                    const policy = yield* nativeSubagentPolicy;
+                    const policy = yield* nativeSubagentPolicy(mcpSession !== undefined);
                     return yield* resumeNativeThread(
                       threadId,
                       stdioMcpServers,
@@ -9011,37 +9028,40 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   mcpSessions.read(threadInput.threadId),
                   readStdioMcpServers(threadInput.runtimePolicy.cwd),
                   adapterOptions.models ?? Effect.succeed([]),
-                  nativeSubagentPolicy,
                 ]),
               ),
-              Effect.flatMap(([mcpSession, stdioMcpServers, models, policy]) =>
-                client
-                  .request("thread/start", {
-                    ...codexThreadRuntimeParams({
-                      nativeSubagentPolicy: policy,
-                      stateDir: serverConfig.stateDir,
-                      threadId: threadInput.threadId,
-                      mcpSession,
-                      stdioMcpServers,
-                      modelSelection: threadInput.modelSelection,
-                      runtimePolicy: threadInput.runtimePolicy,
-                      reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
-                    }),
-                    threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
-                      ? "subagent"
-                      : "user",
-                  })
-                  .pipe(
-                    Effect.tap((response) =>
-                      Effect.sync(() => {
-                        pinStdioMcpServers(response.thread.id, stdioMcpServers);
-                        appliedNativeSubagentPolicyKeys.set(
-                          response.thread.id,
-                          codexNativeSubagentPolicyKey(policy),
-                        );
-                      }),
-                    ),
+              Effect.flatMap(([mcpSession, stdioMcpServers, models]) =>
+                nativeSubagentPolicy(mcpSession !== undefined).pipe(
+                  Effect.flatMap((policy) =>
+                    client
+                      .request("thread/start", {
+                        ...codexThreadRuntimeParams({
+                          nativeSubagentPolicy: policy,
+                          stateDir: serverConfig.stateDir,
+                          threadId: threadInput.threadId,
+                          mcpSession,
+                          stdioMcpServers,
+                          modelSelection: threadInput.modelSelection,
+                          runtimePolicy: threadInput.runtimePolicy,
+                          reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
+                        }),
+                        threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
+                          ? "subagent"
+                          : "user",
+                      })
+                      .pipe(
+                        Effect.tap((response) =>
+                          Effect.sync(() => {
+                            pinStdioMcpServers(response.thread.id, stdioMcpServers);
+                            appliedNativeSubagentPolicyKeys.set(
+                              response.thread.id,
+                              codexNativeSubagentPolicyKey(policy),
+                            );
+                          }),
+                        ),
+                      ),
                   ),
+                ),
               ),
               Effect.tap((response) => {
                 appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
@@ -9077,7 +9097,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
               const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd);
-              const policy = yield* nativeSubagentPolicy;
+              const mcpSession = yield* readMcpSession(appThreadId);
+              const policy = yield* nativeSubagentPolicy(mcpSession !== undefined);
               const resume = resumeNativeThread(
                 nativeThreadId,
                 stdioMcpServers,
@@ -9087,7 +9108,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     nativeSubagentPolicy: policy,
                     stateDir: serverConfig.stateDir,
                     threadId: appThreadId,
-                    mcpSession: yield* readMcpSession(appThreadId),
+                    mcpSession,
                     stdioMcpServers,
                     ...(threadInput.modelSelection === undefined
                       ? {}
@@ -10238,7 +10259,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // Like withLoadedThread, resume with the thread's saved model and cwd, not the session's.
               if (!loaded) {
                 const stdioMcpServers = yield* readStdioMcpServers(undefined);
-                const policy = yield* nativeSubagentPolicy;
+                const mcpSession = yield* readMcpSession(threadInput.providerThread.appThreadId);
+                const policy = yield* nativeSubagentPolicy(mcpSession !== undefined);
                 yield* resumeNativeThread(
                   threadId,
                   stdioMcpServers,
@@ -10248,7 +10270,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       nativeSubagentPolicy: policy,
                       stateDir: serverConfig.stateDir,
                       threadId: threadInput.providerThread.appThreadId,
-                      mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
+                      mcpSession,
                       modelSelection: input.modelSelection,
                       runtimePolicy: threadInput.runtimePolicy ?? input.runtimePolicy,
                       stdioMcpServers,
@@ -10300,7 +10322,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
               const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd);
-              const policy = yield* nativeSubagentPolicy;
+              const mcpSession = yield* mcpSessions.read(threadInput.targetThreadId);
+              const policy = yield* nativeSubagentPolicy(mcpSession !== undefined);
               const fork = client.request("thread/fork", {
                 threadId,
                 excludeTurns: true,
@@ -10309,7 +10332,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   nativeSubagentPolicy: policy,
                   stateDir: serverConfig.stateDir,
                   threadId: threadInput.targetThreadId,
-                  mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
+                  mcpSession,
                   stdioMcpServers,
                   ...(threadInput.modelSelection === undefined
                     ? {}
