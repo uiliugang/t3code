@@ -57,11 +57,13 @@ export type AndroidAnchoredMenuProps = {
 
 type TriggerAccessibilityProps = {
   readonly accessible?: boolean;
+  readonly accessibilityElementsHidden?: boolean;
   readonly accessibilityRole?: AccessibilityProps["accessibilityRole"];
   readonly accessibilityLabel?: AccessibilityProps["accessibilityLabel"];
   readonly accessibilityHint?: AccessibilityProps["accessibilityHint"];
   readonly accessibilityState?: AccessibilityProps["accessibilityState"];
   readonly importantForAccessibility?: AccessibilityProps["importantForAccessibility"];
+  readonly focusable?: boolean;
   readonly hitSlop?: PressableProps["hitSlop"];
   readonly disabled?: boolean;
   readonly children?: ReactNode;
@@ -90,10 +92,12 @@ function stripTriggerAccessibility(node: ReactNode, depth = 0): ReactNode {
   ) {
     return cloneElement(element, {
       accessible: false,
+      accessibilityElementsHidden: true,
       accessibilityRole: undefined,
       accessibilityLabel: undefined,
       accessibilityHint: undefined,
       accessibilityState: undefined,
+      focusable: false,
       importantForAccessibility: "no-hide-descendants",
     });
   }

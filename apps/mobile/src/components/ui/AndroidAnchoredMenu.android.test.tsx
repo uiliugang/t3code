@@ -46,6 +46,7 @@ vi.mock("react-native", () => ({
     readonly accessibilityActions?: PressableProps["accessibilityActions"];
     readonly onAccessibilityAction?: PressableProps["onAccessibilityAction"];
     readonly accessibilityState?: { readonly selected?: boolean; readonly disabled?: boolean };
+    readonly focusable?: boolean;
     readonly hitSlop?: number;
     readonly onLongPress?: () => void;
     readonly onPress?: () => void;
@@ -56,6 +57,7 @@ vi.mock("react-native", () => ({
       data-label={props.accessibilityLabel}
       data-actions={JSON.stringify(props.accessibilityActions)}
       data-selected={props.accessibilityState?.selected ? "true" : undefined}
+      data-focusable={props.focusable !== undefined ? String(props.focusable) : undefined}
       data-hitslop={props.hitSlop !== undefined ? String(props.hitSlop) : undefined}
       onClick={props.onPress}
       onContextMenu={props.onLongPress}
@@ -175,6 +177,7 @@ it("lifts trigger accessibility props onto the single outer button and hides inn
   const innerButton = innerHidden?.querySelector("button");
   expect(innerButton?.getAttribute("data-role")).toBeNull();
   expect(innerButton?.getAttribute("data-label")).toBeNull();
+  expect(innerButton?.getAttribute("data-focusable")).toBe("false");
 });
 
 it("resolves missing accessibility fields past hitSlop wrappers and across sibling child arrays", () => {

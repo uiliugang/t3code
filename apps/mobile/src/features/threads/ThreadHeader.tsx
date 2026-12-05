@@ -1,3 +1,4 @@
+import { Platform } from "react-native";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useGT } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
@@ -94,7 +95,7 @@ export function ThreadHeader(props: {
         props.onReturnToThread
           ? {
               accessibilityLabel: t("Return to chat"),
-              icon: "chevron.left",
+              icon: Platform.OS === "android" ? "arrow.left" : "chevron.left",
               onPress: props.onReturnToThread,
             }
           : undefined

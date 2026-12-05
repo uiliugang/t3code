@@ -1,6 +1,6 @@
 import type { MenuAction } from "@react-native-menu/menu";
 import { msg, useGT, useMessages } from "gt-react-native";
-import { Pressable } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -20,28 +20,33 @@ export function ComposerAttachmentButton(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { scale } = useAndroidControlSizing();
-  const button = (
-    <Pressable
-      accessibilityLabel={gt`Add attachment`}
-      accessibilityRole="button"
-      accessibilityState={{ disabled: props.disabled }}
-      className="size-[44px] android:size-[48px] shrink-0 items-center justify-center rounded-full active:opacity-70 disabled:opacity-50"
-      disabled={props.disabled}
-      onPress={props.supportsFiles ? undefined : () => void props.onPickMedia()}
-    >
-      <SymbolView
-        name="plus"
-        size={Math.round((props.size === "large" ? 26 : 20) * scale)}
-        weight="regular"
-        tintColorClassName="accent-icon"
-        type="monochrome"
-      />
-    </Pressable>
+  const { scale, buttonSize } = useAndroidControlSizing();
+  const androidButtonStyle =
+    Platform.OS === "android" ? { width: buttonSize, height: buttonSize } : undefined;
+  const icon = (
+    <SymbolView
+      name="plus"
+      size={Math.round((props.size === "large" ? 26 : 20) * scale)}
+      weight="regular"
+      tintColorClassName="accent-icon"
+      type="monochrome"
+    />
   );
 
   if (props.disabled || !props.supportsFiles) {
-    return button;
+    return (
+      <Pressable
+        accessibilityLabel={gt`Add attachment`}
+        accessibilityRole="button"
+        accessibilityState={{ disabled: props.disabled }}
+        className="size-[44px] shrink-0 items-center justify-center rounded-full active:opacity-70 disabled:opacity-50"
+        style={androidButtonStyle}
+        disabled={props.disabled}
+        onPress={props.supportsFiles ? undefined : () => void props.onPickMedia()}
+      >
+        {icon}
+      </Pressable>
+    );
   }
 
   return (
@@ -49,6 +54,7 @@ export function ComposerAttachmentButton(props: {
       accessible
       accessibilityLabel={gt`Add attachment`}
       accessibilityRole="button"
+      className={Platform.OS === "android" ? "rounded-full active:opacity-70" : undefined}
       actions={ATTACHMENT_MENU_ACTIONS.map((action) => ({ ...action, title: m(action.title) }))}
       onPressAction={({ nativeEvent }) => {
         if (nativeEvent.event === "photos") {
@@ -58,7 +64,27 @@ export function ComposerAttachmentButton(props: {
         }
       }}
     >
-      {button}
+      {Platform.OS === "android" ? (
+        <View
+          accessible={false}
+          importantForAccessibility="no-hide-descendants"
+          className="shrink-0 items-center justify-center rounded-full"
+          style={androidButtonStyle}
+        >
+          {icon}
+        </View>
+      ) : (
+        <Pressable
+          accessibilityLabel={gt`Add attachment`}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: props.disabled }}
+          className="size-[44px] shrink-0 items-center justify-center rounded-full active:opacity-70 disabled:opacity-50"
+          disabled={props.disabled}
+          onPress={undefined}
+        >
+          {icon}
+        </Pressable>
+      )}
     </Menu>
   );
 }

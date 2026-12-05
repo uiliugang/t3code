@@ -3,6 +3,35 @@ import { MEDIUM_LAYOUT_MIN_WIDTH } from "../../lib/layout";
 import type { AppBarAction, AppBarMenu, AppBarMenuItem } from "./AppBar.types";
 import { menuActionsFromAppBarItems } from "./menuActionItems";
 
+function unwrapSingleOverflow(split: {
+  readonly visibleActions: ReadonlyArray<AppBarAction>;
+  readonly visibleMenus: ReadonlyArray<AppBarMenu>;
+  readonly overflowActions: ReadonlyArray<AppBarAction>;
+  readonly overflowMenus: ReadonlyArray<AppBarMenu>;
+}) {
+  // Replacing a one-entry overflow button with the item itself uses the same single button slot.
+  if (split.overflowActions.length === 1 && split.overflowMenus.length === 0) {
+    const [onlyAction] = split.overflowActions;
+    if (onlyAction && !onlyAction.overflowOnly) {
+      return {
+        visibleActions: [...split.visibleActions, onlyAction],
+        visibleMenus: split.visibleMenus,
+        overflowActions: [],
+        overflowMenus: [],
+      };
+    }
+  }
+  if (split.overflowActions.length === 0 && split.overflowMenus.length === 1) {
+    return {
+      visibleActions: split.visibleActions,
+      visibleMenus: [...split.visibleMenus, ...split.overflowMenus],
+      overflowActions: [],
+      overflowMenus: [],
+    };
+  }
+  return split;
+}
+
 export function splitAndroidHeaderControls(
   actions: ReadonlyArray<AppBarAction>,
   menus: ReadonlyArray<AppBarMenu>,
@@ -18,12 +47,12 @@ export function splitAndroidHeaderControls(
       ? menus.find((menu) => menu.primaryInCompactAndroid)
       : undefined;
   if (primaryMenu) {
-    return {
+    return unwrapSingleOverflow({
       visibleActions: [],
       visibleMenus: [primaryMenu],
       overflowActions: actions,
       overflowMenus: menus.filter((menu) => menu !== primaryMenu),
-    };
+    });
   }
 
   const { availableWidth, titleFontSize, buttonWidth } = layout;
@@ -40,12 +69,12 @@ export function splitAndroidHeaderControls(
     ? inlineActions.length
     : Math.max(0, Math.floor((availableWidth - minimumTitleWidth) / buttonWidth) - 1);
   const visibleActions = inlineActions.slice(0, inlineCount);
-  return {
+  return unwrapSingleOverflow({
     visibleActions,
     visibleMenus: allDirectFit ? menus : [],
     overflowActions: actions.filter((action) => !visibleActions.includes(action)),
     overflowMenus: allDirectFit ? [] : menus,
-  };
+  });
 }
 
 function menuImage(icon: AppBarAction["icon"]): string {
