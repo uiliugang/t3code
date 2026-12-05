@@ -109,6 +109,7 @@ import {
   autoSettleDaysField,
   cancelAutoSettleDaysField,
   commitAutoSettleDaysField,
+  defaultTextGenerationModelSelection,
   editAutoSettleDaysField,
   failAutoSettleDaysField,
   getChangedUnifiedSettingLabels,
@@ -698,7 +699,7 @@ export function useSettingsRestore(onRestored: () => void) {
       confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
       confirmThreadUnpin: DEFAULT_UNIFIED_SETTINGS.confirmThreadUnpin,
       confirmQuit: DEFAULT_UNIFIED_SETTINGS.confirmQuit,
-      textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
+      textGenerationModelSelection: defaultTextGenerationModelSelection(settings),
       threadTitleInstructions: DEFAULT_UNIFIED_SETTINGS.threadTitleInstructions,
       sidebarRowLayout: DEFAULT_UNIFIED_SETTINGS.sidebarRowLayout,
       ...RESET_THREAD_DETAILS_ITEMS,
@@ -1816,7 +1817,7 @@ export function ThreadsSettingsPanel() {
   );
   const isTextGenerationModelDirty = !Equal.equals(
     settings.textGenerationModelSelection ?? null,
-    DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection ?? null,
+    defaultTextGenerationModelSelection(settings),
   );
   const textGenerationModelDisabledReason = useScopedModelDisabledReason(
     settings,
@@ -2044,8 +2045,7 @@ export function ThreadsSettingsPanel() {
                 ariaLabel={gt`Reset text generation model to default`}
                 onClick={() =>
                   updateSettings({
-                    textGenerationModelSelection:
-                      DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
+                    textGenerationModelSelection: defaultTextGenerationModelSelection(settings),
                   })
                 }
               />
