@@ -5,6 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import { branchNameFromHeadRef } from "../../vcs/gitRefs.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
@@ -439,32 +440,50 @@ const make = Effect.gen(function* () {
         });
       }
       // The bundle builds on commits a remote has; try the one it names, then any.
-      const verifyBundle = () =>
-        git(input.repoRoot, ["bundle", "verify", input.bundlePath], {
-          allowNonZeroExit: true,
-        }).pipe(
-          Effect.map((result) => ({ verified: result.exitCode === 0, stdout: result.stdout })),
-        );
-      let verification = yield* verifyBundle();
-      if (!verification.verified) {
+      const verifyBundle = () => ok(input.repoRoot, ["bundle", "verify", input.bundlePath]);
+      let verified = yield* verifyBundle();
+      if (!verified) {
         yield* git(input.repoRoot, ["fetch", "--quiet", "origin"], { allowNonZeroExit: true });
-        verification = yield* verifyBundle();
+        verified = yield* verifyBundle();
       }
-      if (!verification.verified) {
+      if (!verified) {
         yield* git(input.repoRoot, ["fetch", "--quiet", "--all", "--no-tags"], {
           allowNonZeroExit: true,
         });
-        verification = yield* verifyBundle();
+        verified = yield* verifyBundle();
       }
-      if (!verification.verified) return yield* new HandoffMissingBaseError();
-      // What the bundle builds on: `bundle verify` lists those commits on lines of their own.
-      const prerequisites = verification.stdout
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .flatMap((line) => {
-          const match = /^-?\s*([0-9a-f]{40,64})$/.exec(line);
+      if (!verified) return yield* new HandoffMissingBaseError();
+      // Git bundle v2/v3 headers list prerequisites as `-<sha> <subject>` before the first blank line.
+      const prerequisites = yield* Effect.gen(function* () {
+        const chunks: Array<Buffer> = [];
+        let total = 0;
+        let ended = false;
+        const maxHeaderBytes = 256 * 1024;
+        yield* fileSystem.stream(input.bundlePath).pipe(
+          Stream.runForEachWhile((chunk) =>
+            Effect.sync(() => {
+              const part = Buffer.from(chunk.subarray(0, maxHeaderBytes - total));
+              chunks.push(part);
+              total += part.length;
+              const combined = Buffer.concat(chunks);
+              if (combined.includes("\n\n") || combined.includes("\r\n\r\n")) {
+                ended = true;
+                return false;
+              }
+              return total < maxHeaderBytes;
+            }),
+          ),
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (!ended) return [] as Array<string>;
+        const raw = Buffer.concat(chunks).toString("utf8");
+        const blankIndex = raw.search(/\r?\n\r?\n/);
+        const header = blankIndex === -1 ? raw : raw.slice(0, blankIndex);
+        return header.split(/\r?\n/).flatMap((line) => {
+          const match = /^-([0-9a-f]{40,64})(?:\s|$)/.exec(line);
           return match?.[1] === undefined ? [] : [match[1]];
         });
+      });
       yield* git(input.repoRoot, [
         "fetch",
         "--quiet",

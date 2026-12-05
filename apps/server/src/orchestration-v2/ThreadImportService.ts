@@ -147,39 +147,53 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Copies the move's pending uploads into the imported thread. A retry sees the thread already
-   * created and skips this; failed writes release the copies so the source can send them again.
+   * Copies the move's pending uploads into the imported thread per message so multi-turn
+   * histories do not trip single-turn attachment limits. Failed writes release every copy.
    */
   const claimImportedAttachments = Effect.fn("ThreadImportService.claimImportedAttachments")(
     function* (threadId: ThreadId, messages: OrchestratorMcpThreadImportInput["messages"]) {
-      const requested = messages.flatMap((message) => message.attachments ?? []);
-      const claimed =
-        requested.length === 0
-          ? { attachments: [] as ReadonlyArray<ChatAttachment>, claimedPaths: [] as string[] }
-          : yield* AttachmentClaims.claimPendingAttachments({
-              threadId,
-              attachments: requested.map(asChatAttachment),
-            }).pipe(
-              Effect.provideService(ServerConfig.ServerConfig, config),
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(DocumentText.DocumentText, documents),
-              Effect.mapError((cause) => new ThreadImportAttachmentError({ threadId, cause })),
-            );
-      let cursor = 0;
-      const history: ReadonlyArray<ImportedHistory.ImportedHistoryMessage> = messages.map(
-        (message) => {
-          const count = message.attachments?.length ?? 0;
-          const attachments = claimed.attachments.slice(cursor, cursor + count);
-          cursor += count;
-          return {
+      const claimedPaths: string[] = [];
+      const requested: Array<{ readonly attachmentId: string }> = [];
+      const history: Array<ImportedHistory.ImportedHistoryMessage> = [];
+      return yield* Effect.gen(function* () {
+        for (const message of messages) {
+          const messageAttachments = message.attachments ?? [];
+          if (messageAttachments.length === 0) {
+            history.push({
+              role: message.role,
+              text: message.text,
+              createdAt: message.createdAt,
+            });
+            continue;
+          }
+          const claimed = yield* AttachmentClaims.claimPendingAttachments({
+            threadId,
+            attachments: messageAttachments.map(asChatAttachment),
+          }).pipe(
+            Effect.provideService(ServerConfig.ServerConfig, config),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(DocumentText.DocumentText, documents),
+            Effect.mapError((cause) => new ThreadImportAttachmentError({ threadId, cause })),
+          );
+          claimedPaths.push(...claimed.claimedPaths);
+          requested.push(...messageAttachments);
+          history.push({
             role: message.role,
             text: message.text,
             createdAt: message.createdAt,
-            ...(count === 0 ? {} : { attachments }),
-          };
-        },
+            attachments: claimed.attachments,
+          });
+        }
+        return { history, claimedPaths, requested };
+      }).pipe(
+        Effect.onError(() =>
+          claimedPaths.length === 0
+            ? Effect.void
+            : AttachmentClaims.releaseClaimedAttachments(claimedPaths).pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+              ),
+        ),
       );
-      return { history, claimedPaths: claimed.claimedPaths, requested };
     },
   );
 
@@ -258,9 +272,17 @@ const make = Effect.gen(function* () {
             lastVisitedAt: null,
             deletedAt: null,
           };
+          let claimedPaths: ReadonlyArray<string> = [];
+          const releaseClaimed = () =>
+            claimedPaths.length === 0
+              ? Effect.void
+              : AttachmentClaims.releaseClaimedAttachments(claimedPaths).pipe(
+                  Effect.provideService(FileSystem.FileSystem, fileSystem),
+                );
           const create = Effect.gen(function* () {
             const prepared = yield* claimImportedAttachments(threadId, input.messages);
-            yield* sink
+            claimedPaths = prepared.claimedPaths;
+            return yield* sink
               .write({
                 events: [
                   {
@@ -287,27 +309,24 @@ const make = Effect.gen(function* () {
                   ),
                 ),
                 // Copies made for a thread that now does not exist; the source may send them again.
-                Effect.tapError(() =>
-                  prepared.claimedPaths.length === 0
-                    ? Effect.void
-                    : AttachmentClaims.releaseClaimedAttachments(prepared.claimedPaths).pipe(
-                        Effect.provideService(FileSystem.FileSystem, fileSystem),
-                      ),
-                ),
+                Effect.tapError(releaseClaimed),
                 // The uploads are spent once the thread owns its copies.
                 Effect.tap(() => spendPendingUploads(prepared.requested)),
                 Effect.mapError((cause) => new ThreadImportWriteError({ threadId, cause })),
               );
-            return null;
           });
           landed = yield* create.pipe(
             // The checkout was made for a thread that now does not exist.
             Effect.tapError(() => workspace?.undo ?? Effect.void),
-            // An interrupt can land after the write committed; the thread then owns the checkout.
+            // An interrupt can land after the write committed; the thread then owns its files.
             Effect.onInterrupt(() =>
               threads.getThreadShell(threadId).pipe(
                 Effect.flatMap((written) =>
-                  written === null ? (workspace?.undo ?? Effect.void) : Effect.void,
+                  written === null
+                    ? Effect.all([workspace?.undo ?? Effect.void, releaseClaimed()], {
+                        discard: true,
+                      })
+                    : Effect.void,
                 ),
                 // A lookup that fails says nothing about the write: keep the checkout.
                 Effect.ignore,

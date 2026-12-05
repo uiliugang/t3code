@@ -697,13 +697,20 @@ it.live("moves a conversation with image and file attachments", () =>
       yield* linkTo(source.links, destination, "full-access");
       yield* seedThread(source, laptopRepo);
       const imageId = createAttachmentId(threadId, ".png");
+      const imageOnlyId = createAttachmentId(threadId, ".png");
       const fileId = createAttachmentId(threadId, ".txt");
       expect(imageId).not.toBeNull();
+      expect(imageOnlyId).not.toBeNull();
       expect(fileId).not.toBeNull();
       const imagePath = yield* writeSourceAttachment(source, {
         attachmentId: imageId!,
         extension: "png",
         contents: "IMAGE-BYTES",
+      });
+      yield* writeSourceAttachment(source, {
+        attachmentId: imageOnlyId!,
+        extension: "png",
+        contents: "ONLY-IMAGE",
       });
       const filePath = yield* writeSourceAttachment(source, {
         attachmentId: fileId!,
@@ -732,6 +739,20 @@ it.live("moves a conversation with image and file attachments", () =>
           },
         ],
       });
+      yield* appendHistoryMessage(source, {
+        id: "message:image-only",
+        text: "",
+        at,
+        attachments: [
+          {
+            type: "image",
+            id: ChatAttachmentId.make(imageOnlyId!),
+            name: "screenshot.png",
+            mimeType: "IMAGE/PNG",
+            sizeBytes: 10,
+          },
+        ],
+      });
 
       const moved = yield* source.handoff.start({
         threadId,
@@ -742,6 +763,13 @@ it.live("moves a conversation with image and file attachments", () =>
       const there = yield* idle(destination.orchestrator, moved.threadId);
       const history = there.messages.find((message) => message.text.includes("ATTACHMENT_MARKER"));
       expect(history?.attachments).toHaveLength(2);
+      const imageOnly = there.messages.find(
+        (message) =>
+          message.text === "" &&
+          message.attachments.some((attachment) => attachment.name === "screenshot.png"),
+      );
+      expect(imageOnly?.attachments).toHaveLength(1);
+      expect(imageOnly?.attachments[0]?.mimeType).toBe("image/png");
       for (const attachment of history?.attachments ?? []) {
         expect(parseThreadSegmentFromAttachmentId(attachment.id)).not.toBe("pending");
         expect(
@@ -1509,9 +1537,52 @@ it.live.each([
     ).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live.each(["branch diverged", "worktree unavailable"] as const)(
-  "a move refused because the %s releases the source thread",
-  (reason) =>
+it.live("a move refused because the worktree is unavailable releases the source thread", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      const checkoutParent = path.join(root, "blocked-checkout");
+      yield* fileSystem.writeFileString(checkoutParent, "not a directory");
+      yield* b.settings.updateSettings({ worktreesDirectory: checkoutParent });
+
+      const failed = yield* a.handoff
+        .start({ threadId, environmentId: box.environmentId })
+        .pipe(Effect.flip);
+      expect(failed.message).toContain("A checkout already sits where this one would go.");
+      const here = yield* a.orchestrator.getThreadProjection(threadId);
+      expect(here.thread.handoff).toMatchObject({ state: "failed" });
+      // Released: the thread takes turns here again.
+      yield* a.orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:send:after-failure"),
+        threadId,
+        messageId: MessageId.make("message:after-failure"),
+        text: "Keep going here then.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      // Nothing was created on the box.
+      expect(
+        (yield* b.orchestrator.getShellSnapshot()).threads.filter((shell) =>
+          shell.title.includes("Flaky"),
+        ),
+      ).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live(
+  "a move whose branch diverged on the destination lands on a fallback branch without touching theirs",
+  () =>
     Effect.scoped(
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -1522,53 +1593,30 @@ it.live.each(["branch diverged", "worktree unavailable"] as const)(
         const a = yield* makeLaptop(laptopRepo, turns);
         yield* linkTo(a.links, b, "full-access");
         yield* seedThread(a, laptopRepo);
-        if (reason === "branch diverged") {
-          // The box has its own commit on the branch the laptop's thread is on.
-          yield* git(laptopRepo, ["checkout", "--quiet", "-b", "fix/login"]);
-          yield* fileSystem.writeFileString(
-            path.join(laptopRepo, "app.ts"),
-            "export const version = 2;\n",
-          );
-          yield* git(laptopRepo, ["commit", "--quiet", "-am", "laptop fix"]);
-          yield* git(boxRepo, ["checkout", "--quiet", "-b", "fix/login"]);
-          yield* fileSystem.writeFileString(path.join(boxRepo, "box.ts"), "export const b = 1;\n");
-          yield* git(boxRepo, ["add", "."]);
-          yield* git(boxRepo, ["commit", "--quiet", "-m", "box fix"]);
-          yield* git(boxRepo, ["checkout", "--quiet", "main"]);
-        } else {
-          const checkoutParent = path.join(root, "blocked-checkout");
-          yield* fileSystem.writeFileString(checkoutParent, "not a directory");
-          yield* b.settings.updateSettings({ worktreesDirectory: checkoutParent });
-        }
-
-        const failed = yield* a.handoff
-          .start({ threadId, environmentId: box.environmentId })
-          .pipe(Effect.flip);
-        expect(failed.message).toContain(
-          reason === "branch diverged"
-            ? "commits the handed-off work lacks"
-            : "A checkout already sits where this one would go.",
+        yield* git(laptopRepo, ["checkout", "--quiet", "-b", "fix/login"]);
+        yield* fileSystem.writeFileString(
+          path.join(laptopRepo, "app.ts"),
+          "export const version = 2;\n",
         );
-        const here = yield* a.orchestrator.getThreadProjection(threadId);
-        expect(here.thread.handoff).toMatchObject({ state: "failed" });
-        // Released: the thread takes turns here again.
-        yield* a.orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make("command:send:after-failure"),
-          threadId,
-          messageId: MessageId.make("message:after-failure"),
-          text: "Keep going here then.",
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
-        });
-        // Nothing was created on the box.
-        expect(
-          (yield* b.orchestrator.getShellSnapshot()).threads.filter((shell) =>
-            shell.title.includes("Flaky"),
-          ),
-        ).toEqual([]);
+        yield* git(laptopRepo, ["commit", "--quiet", "-am", "laptop fix"]);
+        const laptopTip = (yield* git(laptopRepo, ["rev-parse", "HEAD"])).trim();
+
+        yield* git(boxRepo, ["checkout", "--quiet", "-b", "fix/login"]);
+        yield* fileSystem.writeFileString(path.join(boxRepo, "box.ts"), "export const b = 1;\n");
+        yield* git(boxRepo, ["add", "."]);
+        yield* git(boxRepo, ["commit", "--quiet", "-m", "box fix"]);
+        const boxBranchTip = (yield* git(boxRepo, ["rev-parse", "fix/login"])).trim();
+        yield* git(boxRepo, ["checkout", "--quiet", "main"]);
+
+        const moved = yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+        expect(moved.state).toBe("departed");
+        if (moved.state !== "departed") throw new Error("expected departed");
+        const there = yield* b.orchestrator.getThreadProjection(moved.threadId);
+        expect(there.thread.branch).toMatch(/^fix\/login-handoff-/);
+        expect((yield* git(boxRepo, ["rev-parse", "fix/login"])).trim()).toBe(boxBranchTip);
+        expect((yield* git(there.thread.worktreePath!, ["rev-parse", "HEAD"])).trim()).toBe(
+          laptopTip,
+        );
       }),
     ).pipe(Effect.provide(layerTestHost)),
 );

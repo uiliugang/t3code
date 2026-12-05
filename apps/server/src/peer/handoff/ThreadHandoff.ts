@@ -374,6 +374,7 @@ const make = Effect.gen(function* () {
         message: NOISE_UPLOAD_LIMIT_MESSAGE,
       });
     }
+    const normalizedMimeType = input.mimeType.toLowerCase();
     // The tool's schema narrows an image to the mime types providers accept.
     const uploadInput =
       input.type === "file"
@@ -383,12 +384,12 @@ const make = Effect.gen(function* () {
             mimeType: input.mimeType,
             sizeBytes: input.sizeBytes,
           }
-        : isProviderSendTurnSupportedImageMimeType(input.mimeType)
+        : isProviderSendTurnSupportedImageMimeType(normalizedMimeType)
           ? {
               type: "image" as const,
               name: input.name,
               mimeType:
-                input.mimeType as (typeof PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES)[number],
+                normalizedMimeType as (typeof PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES)[number],
               sizeBytes: input.sizeBytes,
             }
           : null;
@@ -658,7 +659,7 @@ const make = Effect.gen(function* () {
       ]
         .filter((part) => part.trim() !== "")
         .join("\n\n");
-      if (text.trim() === "") continue;
+      if (text.trim() === "" && prepared.uploaded.length === 0) continue;
       const imported: OrchestratorMcpImportedMessage = {
         role: message.role === "user" ? "user" : "assistant",
         text: truncateMessageText(text),
@@ -847,6 +848,7 @@ const make = Effect.gen(function* () {
       const retry = yield* Effect.result(importThere);
       if (retry._tag === "Success") return retry.success;
       if (retry.failure.code === "invalid_request") {
+        uncertain = false;
         return yield* fromRemote(retry.failure);
       }
       uncertain = true;
