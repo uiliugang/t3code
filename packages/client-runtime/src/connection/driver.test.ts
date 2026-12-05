@@ -6,12 +6,18 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as TestClock from "effect/testing/TestClock";
 
-import { NoiseConnections } from "../platform/capabilities.ts";
+import { NoiseConnections, type ApprovedNoiseConnection } from "../platform/capabilities.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import * as RpcSession from "../rpc/session.ts";
-import { BearerConnectionProfile, type ConnectionCatalogEntry } from "./catalog.ts";
+import {
+  BearerConnectionProfile,
+  type ConnectionCatalogEntry,
+  type ConnectionRoute,
+} from "./catalog.ts";
 import * as ConnectionDriver from "./driver.ts";
 import {
   BearerConnectionTarget,
@@ -39,52 +45,180 @@ const ENTRY: ConnectionCatalogEntry = {
 };
 
 describe("ConnectionDriver", () => {
-  it.effect("does not reach ordinary LAN routes learned through T3 Connect", () =>
-    Effect.gen(function* () {
-      const environmentId = ENTRY.target.environmentId;
-      const relay = new RelayConnectionTarget({ environmentId, label: "Host" });
-      const learned = {
-        target: new BearerConnectionTarget({ environmentId, label: "LAN", connectionId: "lan" }),
-        profile: Option.some(
-          new BearerConnectionProfile({
-            connectionId: "lan",
-            environmentId,
-            label: "LAN",
-            httpBaseUrl: "http://192.168.0.1:3773",
-            wsBaseUrl: "ws://192.168.0.1:3773",
-            authorization: "t3-connect",
-          }),
-        ),
-      };
-      const error = new ConnectionBlockedError({
-        reason: "configuration",
-        detail: "Noise required",
-      });
-      const driver = yield* ConnectionDriver.make.pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            Layer.mock(NoiseConnections)({
-              readPin: () => Effect.succeed(null),
-              openRelay: () => Effect.fail(error),
+  describe("T3 Connect learned routes", () => {
+    const environmentId = ENTRY.target.environmentId;
+    const relay = new RelayConnectionTarget({ environmentId, label: "Host" });
+    const session = { ready: Effect.void } as unknown as RpcSession.RpcSession;
+
+    const learnedRoute = (connectionId: string, httpBaseUrl: string): ConnectionRoute => ({
+      target: new BearerConnectionTarget({ environmentId, label: connectionId, connectionId }),
+      profile: Option.some(
+        new BearerConnectionProfile({
+          connectionId,
+          environmentId,
+          label: connectionId,
+          httpBaseUrl,
+          wsBaseUrl: httpBaseUrl.replace(/^http/, "ws"),
+          authorization: "t3-connect",
+        }),
+      ),
+    });
+
+    const entryWith = (route: ConnectionRoute): ConnectionCatalogEntry => ({
+      ...route,
+      enabled: true,
+      alternateRoutes: [{ target: relay, profile: Option.none() }],
+    });
+
+    const preparedFor = (entry: ConnectionCatalogEntry): PreparedConnection => ({
+      environmentId: entry.target.environmentId,
+      label: entry.target.label,
+      target: entry.target,
+      httpBaseUrl: "http://192.168.0.1:3773",
+      socketUrl: "ws://192.168.0.1:3773/ws",
+      httpAuthorization: null,
+    });
+
+    const descriptorLayer = Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              environmentId,
+              label: "Host",
+              platform: { os: "darwin", arch: "arm64" },
+              serverVersion: "0.0.0-test",
+              capabilities: { repositoryIdentity: true },
             }),
-            Layer.mock(ConnectionResolver.ConnectionResolver)({}),
-            Layer.mock(RpcSession.RpcSessionFactory)({}),
-            Layer.mock(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization)({}),
-            FetchHttpClient.layer,
           ),
         ),
-      );
-      const entry = {
-        ...learned,
-        enabled: true,
-        alternateRoutes: [{ target: relay, profile: Option.none() }],
-      };
-      expect(yield* driver.preflight(entry, learned)).toBe("unchecked");
-      expect(yield* driver.connect(entry, () => Effect.void).pipe(Effect.scoped, Effect.flip)).toBe(
-        error,
-      );
-    }),
-  );
+      ),
+    );
+
+    it.effect("connects over a real LAN route learned through T3 Connect", () =>
+      Effect.gen(function* () {
+        const learned = learnedRoute("lan", "http://192.168.0.1:3773");
+        let relayCalls = 0;
+        const driver = yield* ConnectionDriver.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.mock(NoiseConnections)({
+                readPin: () => Effect.succeed(null),
+                openRelay: () =>
+                  Effect.sync(() => {
+                    relayCalls += 1;
+                    return null;
+                  }),
+              }),
+              Layer.mock(ConnectionResolver.ConnectionResolver)({
+                prepare: (entry) => Effect.succeed(preparedFor(entry)),
+              }),
+              Layer.mock(RpcSession.RpcSessionFactory)({
+                connect: () => Effect.succeed(session),
+              }),
+              Layer.mock(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization)({
+                rememberCheckedDescriptor: () => Effect.void,
+              }),
+              descriptorLayer,
+            ),
+          ),
+        );
+        const entry = entryWith(learned);
+        expect(yield* driver.preflight(entry, learned)).toBe("ready");
+        const lease = yield* driver.connect(entry, () => Effect.void).pipe(Effect.scoped);
+        expect(lease.prepared.target).toBe(learned.target);
+        expect(relayCalls).toBe(0);
+      }),
+    );
+
+    it.effect("falls back to the relay when the learned LAN route is unreachable", () =>
+      Effect.gen(function* () {
+        const learned = learnedRoute("lan", "http://192.168.0.1:3773");
+        let relayCalls = 0;
+        const unreachableHttp = Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(request, new Response(null, { status: 503 })),
+            ),
+          ),
+        );
+        const driver = yield* ConnectionDriver.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(NoiseConnections, {
+                readPin: () => Effect.succeed(null),
+                openRelay: () =>
+                  Effect.sync(() => {
+                    relayCalls += 1;
+                    return {
+                      key: new Uint8Array(32),
+                      connection: {} as ApprovedNoiseConnection,
+                    };
+                  }),
+              } as unknown as NoiseConnections["Service"]),
+              Layer.mock(ConnectionResolver.ConnectionResolver)({}),
+              Layer.mock(RpcSession.RpcSessionFactory)({
+                connect: () => Effect.succeed(session),
+              }),
+              Layer.mock(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization)({
+                rememberCheckedDescriptor: () => Effect.void,
+              }),
+              unreachableHttp,
+            ),
+          ),
+        );
+        const lease = yield* driver
+          .connect(entryWith(learned), () => Effect.void)
+          .pipe(Effect.scoped);
+        expect(lease.prepared.transport).toBe("noise");
+        expect(relayCalls).toBe(1);
+      }),
+    );
+
+    it.effect("keeps T3 Connect encryption for non-LAN learned routes", () =>
+      Effect.gen(function* () {
+        const error = new ConnectionBlockedError({
+          reason: "configuration",
+          detail: "Noise required",
+        });
+        let prepareCalls = 0;
+        const driver = yield* ConnectionDriver.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.mock(NoiseConnections)({
+                readPin: () => Effect.succeed(null),
+                openRelay: () => Effect.fail(error),
+              }),
+              Layer.mock(ConnectionResolver.ConnectionResolver)({
+                prepare: (entry) =>
+                  Effect.sync(() => {
+                    prepareCalls += 1;
+                    return preparedFor(entry);
+                  }),
+              }),
+              Layer.mock(RpcSession.RpcSessionFactory)({}),
+              Layer.mock(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization)({}),
+              FetchHttpClient.layer,
+            ),
+          ),
+        );
+        for (const route of [
+          learnedRoute("mesh", "http://100.96.0.1:3773"),
+          learnedRoute("fake-ip", "http://198.18.0.1:3773"),
+        ]) {
+          const entry = entryWith(route);
+          expect(yield* driver.preflight(entry, route)).toBe("unchecked");
+          expect(
+            yield* driver.connect(entry, () => Effect.void).pipe(Effect.scoped, Effect.flip),
+          ).toBe(error);
+        }
+        expect(prepareCalls).toBe(0);
+      }),
+    );
+  });
 
   it.effect(
     "never prepares ordinary routes or upgrades to LAN when the device pin or handshake fails",

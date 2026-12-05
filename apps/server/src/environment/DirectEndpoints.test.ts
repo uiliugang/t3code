@@ -151,6 +151,20 @@ describe("resolveBoundEndpoints", () => {
     ]);
   });
 
+  it("skips a proxy's fake-IP TUN addresses but keeps LAN and Tailscale", () => {
+    const interfaces = {
+      ...INTERFACES,
+      utun1500: vpnInterface("198.18.0.1"),
+      utun1501: vpnInterface("198.19.255.254"),
+    };
+    expect(
+      resolveBoundEndpoints({ platform: "darwin", host: "0.0.0.0", port: 3773, interfaces }),
+    ).toEqual([
+      { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" },
+      { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
+    ]);
+  });
+
   it("skips NixOS container and systemd-nspawn veths, which only this machine reaches", () => {
     const interfaces = {
       ...INTERFACES,

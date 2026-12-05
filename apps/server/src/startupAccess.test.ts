@@ -95,6 +95,25 @@ it("prefers a LAN address over a tailnet one for a private-network pairing URL",
   ).toBe("http://192.168.1.42:3773");
 });
 
+it("skips proxy fake-IP and link-local addresses when naming a pairing URL", () => {
+  const interfaces = {
+    utun1500: [ipv4("198.18.0.1")],
+    utun1501: [ipv4("198.19.0.2")],
+    eth0: [ipv4("169.254.1.1")],
+    en0: [ipv4("192.168.1.42")],
+  };
+  expect(resolveHeadlessConnectionString("0.0.0.0", 3773, { interfaces, platform: "linux" })).toBe(
+    "http://192.168.1.42:3773",
+  );
+  expect(
+    resolveHeadlessConnectionString("0.0.0.0", 3773, {
+      interfaces,
+      privateNetworkOnly: true,
+      platform: "linux",
+    }),
+  ).toBe("http://192.168.1.42:3773");
+});
+
 it("skips NixOS container and systemd-nspawn veths for a private-network pairing URL", () => {
   expect(
     resolveHeadlessConnectionString("0.0.0.0", 3773, {
@@ -133,6 +152,11 @@ describe("acceptsPrivateNetworkConnection", () => {
     expect(accepts("203.0.113.7", "192.168.1.31")).toBe(false);
     expect(accepts("169.254.10.1", "169.254.10.2")).toBe(false);
     expect(accepts(undefined, "192.168.1.31")).toBe(false);
+  });
+
+  it("closes connections from a proxy fake-IP TUN range", () => {
+    expect(accepts("198.18.0.1", "192.168.1.31")).toBe(false);
+    expect(accepts("192.168.1.31", "198.19.0.1")).toBe(false);
   });
 });
 
