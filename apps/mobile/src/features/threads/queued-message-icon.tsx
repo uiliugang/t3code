@@ -1,10 +1,16 @@
 import { SymbolView } from "../../components/ui/AppSymbol";
 
-export function QueuedMessageIcon({ selected = false }: { readonly selected?: boolean }) {
+export function QueuedMessageIcon({
+  selected = false,
+  size = 12,
+}: {
+  readonly selected?: boolean;
+  readonly size?: number;
+}) {
   return (
     <SymbolView
       name="tray.and.arrow.up"
-      size={12}
+      size={size}
       tintColorClassName={
         selected ? "accent-user-bubble-foreground-muted" : "accent-foreground-muted"
       }

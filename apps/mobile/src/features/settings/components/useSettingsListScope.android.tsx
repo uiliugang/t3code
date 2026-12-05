@@ -15,13 +15,14 @@ export function useSettingsListScope() {
     useSettingsScopeOptions();
   const selectedEnvironment =
     selectedTargets[0] ?? (selectedIds?.size === 1 ? selectedConfiguredTargets[0] : undefined);
-  const environmentLabel =
+  const environmentAccessibilityValue =
     selectedIds === null
       ? gt`All environments`
       : selectedTargets.length > 1
         ? t("{count} selected", { count: selectedTargets.length })
         : (selectedEnvironment?.label ??
           (selectedIds.size === 0 ? t("No environment selected") : t("No environments available")));
+  const environmentLabel = selectedIds === null ? gt`Environment` : environmentAccessibilityValue;
   const environmentActions = menuActionsFromAppBarItems(environments.items);
   const controls = (compact: boolean) => (
     <AndroidScopeFilters
@@ -30,6 +31,7 @@ export function useSettingsListScope() {
       environment={{
         title: environments.title,
         label: environmentLabel,
+        accessibilityValue: environmentAccessibilityValue,
         active: selectedIds !== null,
         actions: environmentActions,
       }}

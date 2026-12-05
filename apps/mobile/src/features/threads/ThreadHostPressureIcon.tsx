@@ -57,6 +57,7 @@ export function showThreadHostPressureNote(note: ThreadHostPressureNote) {
 /** Marks a thread whose agent is among the heaviest on a machine short on memory or CPU. */
 export function ThreadHostPressureIcon(props: {
   readonly note: ThreadHostPressureNote;
+  readonly size?: number;
   readonly tintColorClassName: string;
 }) {
   return (
@@ -70,7 +71,7 @@ export function ThreadHostPressureIcon(props: {
     >
       <SymbolView
         name="exclamationmark.triangle"
-        size={11}
+        size={props.size ?? 11}
         tintColorClassName={props.tintColorClassName}
         type="monochrome"
       />

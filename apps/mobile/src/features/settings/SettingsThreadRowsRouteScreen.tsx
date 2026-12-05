@@ -42,7 +42,11 @@ import {
   type ThreadRowItemContent,
   type ThreadRowStatusValue,
 } from "../threads/thread-list-v2-items";
-import { THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME } from "../threads/thread-list-v2-row-appearance";
+import {
+  THREAD_LIST_V2_PREVIEW_ROW_CONTENT_STYLE,
+  THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
+  THREAD_LIST_V2_ROW_DIVIDER_CLASS_NAME,
+} from "../threads/thread-list-v2-row-appearance";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { ThreadRowLayoutLanes } from "./ThreadRowLayoutLanes";
@@ -273,14 +277,17 @@ export function SettingsThreadRowsRouteScreen() {
             </Text>
           }
         >
-          <View pointerEvents="none">
+          <View pointerEvents="none" style={sample.full.metrics.previewListStyle}>
             {sample.rows.map(({ key, content, status }, index) => (
               <View
                 key={key}
                 className={cn(
                   THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
-                  index > 0 && "border-t border-border-subtle",
+                  index > 0 &&
+                    THREAD_LIST_V2_ROW_DIVIDER_CLASS_NAME !== null &&
+                    "border-t border-border-subtle",
                 )}
+                style={THREAD_LIST_V2_PREVIEW_ROW_CONTENT_STYLE}
               >
                 <ThreadRowLines
                   content={content}
@@ -290,6 +297,7 @@ export function SettingsThreadRowsRouteScreen() {
                       <ThreadRowStatus
                         environmentId={content.environmentId}
                         selected={false}
+                        iconSize={content.metrics.statusIconSize}
                         value={status}
                       />
                     ) : undefined

@@ -4,6 +4,7 @@ import { Platform, useWindowDimensions, View } from "react-native";
 import { cn } from "../../lib/cn";
 import { AppText } from "./AppText";
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
+import { ROW_MIN_HEIGHT as ANDROID_ROW_MIN_HEIGHT } from "./listMetrics.android";
 
 export interface ListRowContentProps {
   readonly icon?: AppSymbolName;
@@ -36,6 +37,7 @@ export function ListRowLayout({
 }: ListRowContentProps & { readonly accessory?: ReactNode; readonly tone?: "default" | "danger" }) {
   const { fontScale } = useWindowDimensions();
   const stackDetail = fontScale >= 1.5;
+  const hasSecondaryLine = Boolean(description || meta || (detail && stackDetail));
   return (
     <View
       className={cn(
@@ -43,6 +45,15 @@ export function ListRowLayout({
         description && "min-h-18",
         disabled && "opacity-45",
       )}
+      style={
+        Platform.OS === "android"
+          ? {
+              minHeight: hasSecondaryLine
+                ? ANDROID_ROW_MIN_HEIGHT.twoLineItem
+                : ANDROID_ROW_MIN_HEIGHT.item,
+            }
+          : undefined
+      }
     >
       {icon ? (
         <View className="size-6 items-center justify-center">

@@ -6,6 +6,7 @@ import { use, useState, type ReactNode } from "react";
 import { useWindowDimensions, View } from "react-native";
 
 import type { AppSymbolName } from "./AppSymbol";
+import { AndroidSheetGrabber } from "./AndroidSheetGrabber.android";
 import { NativeAppBar } from "./NativeAppBar.android";
 import { IconButton } from "./IconButton";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
@@ -33,7 +34,7 @@ export function AndroidHeaderIconButton(props: {
   return (
     <IconButton
       {...props}
-      iconScale={props.iconScale ?? 5 / 6}
+      iconScale={props.iconScale}
       tintColorClassName="accent-header-foreground"
     />
   );
@@ -66,13 +67,12 @@ export function AndroidScreenHeader(props: {
   readonly trailing?: ReactNode;
   readonly onBack?: () => void;
   readonly embedded?: boolean;
-  readonly hideBottomBorder?: boolean;
 }) {
   const t = useUiTranslation();
 
   const { colors } = useControlTheme();
   const { fontFamilies } = useAppearancePreferences();
-  const titleTypography = useScaledTextRole("headline");
+  const titleTypography = useScaledTextRole("title");
   const subtitleTypography = useScaledTextRole("label");
   const { scale, buttonSize } = useAndroidControlSizing();
   const { width: windowWidth, fontScale } = useWindowDimensions();
@@ -102,19 +102,11 @@ export function AndroidScreenHeader(props: {
   return (
     <View
       onLayout={(event) => setHeaderWidth(event.nativeEvent.layout.width)}
-      className="border-b border-header-border bg-header"
-      style={{
-        paddingTop,
-        paddingBottom,
-        borderBottomWidth: props.hideBottomBorder ? 0 : undefined,
-      }}
+      // Material bars sit flush on the content; no divider below them.
+      className="bg-header"
+      style={{ paddingTop, paddingBottom }}
     >
-      {inFormSheet ? (
-        <View
-          pointerEvents="none"
-          className="absolute top-1 h-1 w-8 self-center rounded-full bg-header-foreground/40"
-        />
-      ) : null}
+      {inFormSheet ? <AndroidSheetGrabber /> : null}
       <NativeAppBar
         navigationIcon={
           hasNavigation ? (
@@ -146,7 +138,7 @@ export function AndroidScreenHeader(props: {
               color={colors["--color-header-foreground"]}
               maxLines={1}
               overflow="ellipsis"
-              style={{ ...titleTypography, fontFamily: fontFamilies.semibold, fontWeight: "600" }}
+              style={{ ...titleTypography, fontFamily: fontFamilies.medium, fontWeight: "500" }}
             >
               {props.title}
             </NativeText>
@@ -156,7 +148,7 @@ export function AndroidScreenHeader(props: {
                 color={colors["--color-header-foreground"]}
                 maxLines={1}
                 overflow="ellipsis"
-                style={{ ...titleTypography, fontFamily: fontFamilies.semibold, fontWeight: "600" }}
+                style={{ ...titleTypography, fontFamily: fontFamilies.medium, fontWeight: "500" }}
               >
                 {props.title}
               </NativeText>

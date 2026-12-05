@@ -10,6 +10,7 @@ import { expect, it, vi } from "vite-plus/test";
 const { ui } = vi.hoisted(() => ({ ui: { language: "en" } }));
 
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
   View: ({
     children,
     className,

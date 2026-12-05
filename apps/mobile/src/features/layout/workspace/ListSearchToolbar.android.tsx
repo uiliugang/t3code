@@ -1,3 +1,4 @@
+import { useGT } from "gt-react-native";
 import { useUiTranslation } from "../../../lib/useUiTranslation";
 import { useNavigation } from "@react-navigation/native";
 
@@ -14,6 +15,7 @@ import type { SharedSlotTab } from "./navigation-tab-order";
 import { useWorkspaceTabControls, useWorkspaceTabsSelector } from "./WorkspaceTabsContext";
 import type { PullRequestFilterMenu } from "../../pull-requests/PullRequestListFilters";
 import { openSettings } from "../../settings/settings-navigation";
+import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 
 /** Pull request and issue search share the thread list's Android header. */
 export function ListSearchToolbar(props: {
@@ -21,9 +23,11 @@ export function ListSearchToolbar(props: {
   readonly filters?: PullRequestFilterMenu | null;
   readonly onRequestVisibility?: () => void;
 }) {
+  const gt = useGT();
   const t = useUiTranslation();
 
   const navigation = useNavigation();
+  const selectTab = useSelectWorkspaceTab();
   const { filters, tab: section } = props;
   const workspace = useWorkspaceTabControls()!;
   const { dispatch, getScrollOffset, recordScrollOffset, isTabActive } = workspace;
@@ -68,21 +72,30 @@ export function ListSearchToolbar(props: {
     icon: "desktopcomputer",
     onPress: openEnvironments,
   };
+  const settingsItem = {
+    id: "settings",
+    title: gt`Settings`,
+    icon: "gearshape" as const,
+    onPress: () => selectTab("settings"),
+  };
   const scope = filters?.scope;
   const scopeFilters = (compact: boolean) =>
     scope && <AndroidScopeFilters {...scope} compact={compact} pill onSelect={filters.onSelect} />;
-  const more = filters?.sortAction ? (
+  const more = (
     <AndroidHeaderMenuButton
       menu={{
         title: t("More actions"),
         icon: "ellipsis",
         items: [
-          ...appBarMenuItemsFromActions([filters.sortAction], filters.onSelect),
-          manageEnvironments,
+          ...(filters?.sortAction
+            ? appBarMenuItemsFromActions([filters.sortAction], filters.onSelect)
+            : []),
+          ...(filters?.sortAction || scope ? [manageEnvironments] : []),
+          settingsItem,
         ],
       }}
     />
-  ) : undefined;
+  );
   return (
     <AppBar
       title={scope ? t("Pull requests") : "T3 Code"}
@@ -123,10 +136,7 @@ export function ListSearchToolbar(props: {
                 icon: filters.customized
                   ? "line.3.horizontal.decrease.circle.fill"
                   : "line.3.horizontal.decrease.circle",
-                items: [
-                  ...appBarMenuItemsFromActions(filters.actions, filters.onSelect),
-                  ...(scope ? [manageEnvironments] : []),
-                ],
+                items: appBarMenuItemsFromActions(filters.actions, filters.onSelect),
               },
             ]
           : undefined

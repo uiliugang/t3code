@@ -43,6 +43,7 @@ import {
 } from "../../state/composer-attachment-uploads";
 import Animated, { FadeIn, FadeOut, ReduceMotion } from "react-native-reanimated";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
+import { ANDROID_SHAPE } from "../../lib/designTokens";
 import { themeColorWithAlpha } from "../../lib/mobileTheme";
 import { armAgentAwarenessLiveActivityForLocalWork } from "../agent-awareness/remoteRegistration";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -508,7 +509,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   );
   const isVoiceInputPresented = voicePresentation.statusKind === "active";
   const isExpanded = isFocused || settingsSheetPresentation.keepsComposerExpanded;
-  const { usesLargeControls, paddingVertical: surfacePaddingVertical } = useComposerChrome();
+  const {
+    usesLargeControls,
+    borderRadius: surfaceBorderRadius,
+    paddingVertical: surfacePaddingVertical,
+  } = useComposerChrome();
   const [compactRowWidth, setCompactRowWidth] = useState(0);
   const compactAttachmentLimit = compactRowWidth >= 500 ? 3 : 1;
   // Animate only while typing; a thread switch or restored draft lands in place.
@@ -864,7 +869,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         <ComposerSurface
           animateLayout={false}
           style={{
-            borderRadius: usesLargeControls ? 31 : 27,
+            borderRadius: surfaceBorderRadius,
             borderCurve: "circular",
             overflow: "hidden",
             paddingVertical: surfacePaddingVertical,
@@ -1079,14 +1084,21 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       key={attachment.id}
                       attachment={attachment}
                       size={30}
-                      borderRadius={8}
+                      borderRadius={Platform.OS === "android" ? ANDROID_SHAPE.small : 8}
                       compact
                       onPressPreview={isSubmissionLocked ? undefined : onPressPreview}
                       onPressVideo={isSubmissionLocked ? undefined : onPressVideo}
                     />
                   ))}
                   {stripAttachments.length > compactAttachmentLimit ? (
-                    <View className="size-[30px] items-center justify-center rounded-lg bg-subtle-strong">
+                    <View
+                      className="size-[30px] items-center justify-center rounded-lg bg-subtle-strong"
+                      style={
+                        Platform.OS === "android"
+                          ? { borderRadius: ANDROID_SHAPE.small }
+                          : undefined
+                      }
+                    >
                       <Text className="text-foreground-muted text-2xs font-t3-bold">
                         +{stripAttachments.length - compactAttachmentLimit}
                       </Text>

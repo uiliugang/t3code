@@ -8,6 +8,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ScrollComposeButton } from "../../components/ScrollComposeButton.android";
 import {
+  androidHomeFabBottomClearance,
   androidHomeFabPosition,
   type AndroidHomeFabLayout as SharedAndroidHomeFabLayout,
 } from "./AndroidHomeFab.shared";
@@ -41,11 +42,9 @@ export function AndroidHomeFabLayout(props: ComponentProps<typeof SharedAndroidH
       ? undefined
       : layoutWidth - (Math.max(insets.left, FLOATING_TABS.edge) - FLOATING_TABS.edge);
   const size = floatingTabsEnabled
-    ? floatingTabsMetrics(enabledTabs.length + 1, scale, fabSize, barWidth).height
+    ? floatingTabsMetrics(Math.min(enabledTabs.length, 4), scale, fabSize, barWidth).height
     : fabSize;
   const workspace = useWorkspaceTabControls();
-  const bottomClearance = insets.bottom + FLOATING_TABS.bottom + FLOATING_TABS.edge + size;
-  const context = floatingTabsEnabled && workspace ? { ...workspace, bottomClearance } : workspace;
   const scrollState = useRef({ anchor: 0, expanded: true });
   const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
@@ -64,6 +63,16 @@ export function AndroidHomeFabLayout(props: ComponentProps<typeof SharedAndroidH
     state.hasConnections &&
     layoutWidth !== null;
   const fabPosition = androidHomeFabPosition(insets.bottom, props.sidebar);
+  const bottomClearance = androidHomeFabBottomClearance({
+    floatingTabsEnabled,
+    showFab,
+    safeAreaBottom: insets.bottom,
+    fabBottom: fabPosition.bottom,
+    fabSize: size,
+    floatingTabsBottom: FLOATING_TABS.bottom,
+    floatingTabsEdge: FLOATING_TABS.edge,
+  });
+  const context = workspace ? { ...workspace, bottomClearance } : workspace;
   // Floating navigation already reports its row, FAB included, through bottomClearance.
   const fabTop = showFab && !floatingTabsEnabled ? fabPosition.bottom + size : undefined;
 

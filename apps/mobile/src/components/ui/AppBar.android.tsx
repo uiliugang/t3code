@@ -206,7 +206,6 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
         ) : undefined)
       }
       embedded={props.sheet}
-      hideBottomBorder={props.hideBottomBorder}
       actions={
         search && !inline
           ? [
@@ -250,14 +249,9 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
       {options}
       {searching ? (
         <View
-          className="border-b border-header-border bg-header"
+          className="bg-header"
           // Match Material TopAppBar's 4dp icon inset so buttons stay where the bar drew them.
-          style={{
-            paddingTop,
-            paddingBottom,
-            paddingHorizontal: 4,
-            borderBottomWidth: props.hideBottomBorder ? 0 : undefined,
-          }}
+          style={{ paddingTop, paddingBottom, paddingHorizontal: 4 }}
         >
           <View className="flex-row items-center gap-1" style={{ height }}>
             {inline ? (

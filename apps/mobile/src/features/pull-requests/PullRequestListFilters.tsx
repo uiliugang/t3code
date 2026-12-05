@@ -100,6 +100,7 @@ export function usePullRequestListFilters(props: {
   /** Opens a picker that searches the host, for a label or author no loaded row carries. */
   readonly onSearch: (kind: "labels" | "authors") => void;
 }) {
+  const gt = useGT();
   const t = useUiTranslation();
   const { value } = props;
   const m = useMessages();
@@ -344,13 +345,18 @@ export function usePullRequestListFilters(props: {
           scope: {
             environment: {
               title: t("Choose pull request environment"),
-              label: environmentLabel,
+              label:
+                props.environments.find((environment) => environment.id === props.environmentId)
+                  ?.label ?? gt`Environment`,
+              accessibilityValue: environmentLabel,
               active: props.environmentId !== null,
               actions: environmentActions,
+              selectionMode: "single",
             },
             project: {
               title: t("Project"),
-              label: selectedProject?.title ?? allProjectsLabel,
+              label: selectedProject?.title ?? gt`Projects`,
+              accessibilityValue: selectedProject?.title ?? allProjectsLabel,
               active: value.projectId !== undefined,
               actions: projectActions,
             },

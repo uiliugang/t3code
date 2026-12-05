@@ -1,8 +1,4 @@
-import {
-  NAVIGATION_TAB_LABELS,
-  selectedNavigationTab,
-  visibleNavigationTabs,
-} from "./navigation-tab-order";
+import { NAVIGATION_TAB_LABELS, selectedNavigationTab } from "./navigation-tab-order";
 import { requireNativeView } from "expo";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { CommonActions, useNavigation } from "@react-navigation/native";
@@ -23,6 +19,8 @@ import { useUiTranslation } from "../../../lib/useUiTranslation";
 import { useWorkspaceConnectionState } from "../../../state/workspace";
 import { androidWorkspaceNavigationColors } from "./workspace-navigation-colors";
 import {
+  androidWorkspaceNavigationTabs,
+  androidWorkspaceSelectedTab,
   androidWorkspaceTabNavigationState,
   type AndroidWorkspaceNavigationTab,
 } from "./android-workspace-tabs";
@@ -45,7 +43,7 @@ interface NativeNavigationProps extends ViewProps {
   readonly tabTitles: Readonly<Record<string, string>>;
   readonly expandedTabTitles: Readonly<Record<string, string>>;
   readonly newThreadTitle: string;
-  readonly selectedTab: AndroidWorkspaceNavigationTab;
+  readonly selectedTab: AndroidWorkspaceNavigationTab | "";
   readonly dark: boolean;
   readonly textScale: number;
   readonly newEnabled: boolean;
@@ -70,7 +68,6 @@ const TAB_TITLES = {
   requirements: msg({
     context: "compact Android navigation tab for the requirements board",
   })`Board`,
-  threads: msg({ context: "navigation tab, list of chat threads" })`Chats`,
   settings: msg`Settings`,
 };
 
@@ -109,15 +106,18 @@ export function AndroidWorkspaceNavigation(props: {
   const window = useWindowDimensions();
   const rail = Boolean(props.rail);
   const floating = !rail && Boolean(props.floating);
-  const tabs = [...visibleNavigationTabs(order, hidden, rail ? 5 : 4), "settings" as const];
+  const tabs = androidWorkspaceNavigationTabs(order, hidden, rail);
   const { containerColor, indicatorColor, selectedColor, unselectedColor } =
     androidWorkspaceNavigationColors(colors, rail, floating);
-  const selectedTab = selectedNavigationTab(
-    order,
-    workspace.state.selectedTab,
-    root?.settingsOpen ?? false,
-    hidden,
-    rail ? 5 : 4,
+  const selectedTab = androidWorkspaceSelectedTab(
+    tabs,
+    selectedNavigationTab(
+      order,
+      workspace.state.selectedTab,
+      root?.settingsOpen ?? false,
+      hidden,
+      rail ? 5 : 4,
+    ),
   );
   // FloatingWorkspaceTabs starts the bar at the left inset, so a cutout narrows the room.
   const barWidth =

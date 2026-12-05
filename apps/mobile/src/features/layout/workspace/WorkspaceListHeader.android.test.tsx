@@ -97,6 +97,36 @@ vi.mock("../../../components/ui/AndroidScreenHeader.android", () => ({
     );
   },
 }));
+vi.mock("../../../components/ui/AndroidSearchableScopeSheet.android", () => ({
+  AndroidSearchableScopeSheet: ({
+    title,
+    options,
+    onSelect,
+    onClose,
+  }: {
+    title: string;
+    options: ReadonlyArray<{ id: string; title: string; subtitle?: string; selected: boolean }>;
+    onSelect: (id: string) => void;
+    onClose: () => void;
+  }) => (
+    <div role="dialog" aria-label={title}>
+      {options.map((option) => (
+        <button
+          key={option.id}
+          aria-label={option.title}
+          aria-checked={option.selected}
+          onClick={() => {
+            onSelect(option.id);
+            onClose();
+          }}
+        >
+          {option.title}
+          {option.subtitle ? <span>{option.subtitle}</span> : null}
+        </button>
+      ))}
+    </div>
+  ),
+}));
 vi.mock("../../../components/ui/AndroidAnchoredMenu.android", () => ({
   AndroidAnchoredMenu: ({
     actions,
@@ -175,8 +205,15 @@ it("applies environment and project scopes from anchored menus", () => {
   windowDimensions.fontScale = 1;
   const onProjectsChange = vi.fn();
   const onOpenEnvironments = vi.fn();
+  const onOpenSettings = vi.fn();
   const onArchive = vi.fn();
-  function Probe({ searching }: { searching: boolean }) {
+  function Probe({
+    searching,
+    envList = environments,
+  }: {
+    searching: boolean;
+    envList?: ReadonlyArray<(typeof environments)[number]>;
+  }) {
     const [environment, setEnvironment] = useState<EnvironmentId | null>(null);
     const [keys, setKeys] = useState<ReadonlyArray<string>>(["alpha", "remote"]);
     return (
@@ -189,9 +226,10 @@ it("applies environment and project scopes from anchored menus", () => {
           onChangeText() {},
         }}
         onOpenEnvironments={onOpenEnvironments}
+        onOpenSettings={onOpenSettings}
         homeActions={[{ id: "archive", title: "Archive", onPress: onArchive }]}
         selection={{
-          environments,
+          environments: envList,
           projects: environment === studio ? projects.slice(0, 2) : projects,
           selectedEnvironmentId: environment,
           selectedProjectKeys:
@@ -230,9 +268,8 @@ it("applies environment and project scopes from anchored menus", () => {
 
   expect(rootElement.querySelectorAll('[data-icon="chevron.down"]')).toHaveLength(2);
   expect(rootElement.textContent).not.toContain("Threads");
-  expect(button("Filter threads by environment: All environments").textContent).toBe(
-    "All environments",
-  );
+  expect(button("Filter threads by environment: All environments").textContent).toBe("Environment");
+  expect(button("Filter threads by project: 2 projects selected").textContent).toBe("2 projects");
   expect([...rootElement.querySelectorAll("button")].slice(-2)).toEqual([
     button("Search"),
     button("More actions"),
@@ -289,6 +326,29 @@ it("applies environment and project scopes from anchored menus", () => {
   click("Manage environments");
   click("More actions");
   click("Archive");
+  click("More actions");
+  click("Settings");
   expect(onOpenEnvironments).toHaveBeenCalledOnce();
   expect(onArchive).toHaveBeenCalledOnce();
+  expect(onOpenSettings).toHaveBeenCalledOnce();
+
+  // Over 8 total environment entries switches from dropdown menu to searchable sheet.
+  const manyEnvironments = [
+    ...environments,
+    { environmentId: EnvironmentId.make("env-extra"), label: "Extra env" },
+  ];
+  act(() => root.render(<Probe searching={false} envList={manyEnvironments} />));
+  click("Filter threads by environment: All environments");
+  expect(menu()).toBeNull();
+  const dialog = rootElement.querySelector('[role="dialog"]');
+  expect(dialog?.getAttribute("aria-label")).toBe("Filter environments");
+  expect(dialog?.querySelectorAll("button")).toHaveLength(manyEnvironments.length + 1);
+  act(() => {
+    const target = [...(dialog?.querySelectorAll("button") ?? [])].find(
+      (item) => item.getAttribute("aria-label") === "Extra env",
+    );
+    target!.click();
+  });
+  expect(rootElement.querySelector('[role="dialog"]')).toBeNull();
+  expect(button("Filter threads by environment: Extra env").textContent).toBe("Extra env");
 });

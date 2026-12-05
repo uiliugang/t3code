@@ -3,6 +3,7 @@ import { Pressable, View } from "react-native";
 import ReiconChevronDown from "reicon-react-native/icons/ChevronDown";
 
 import { cn } from "../../lib/cn";
+import { ANDROID_SHAPE, ANDROID_SIZE } from "../../lib/designTokens";
 import { AppText } from "./AppText";
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
 import { useControlTheme } from "./useControlTheme";
@@ -30,12 +31,12 @@ export function AndroidFilterButton(props: {
   readonly onPress: () => void;
 }) {
   const { colors } = useControlTheme();
-  const pillSurface = props.pill
-    ? cn(
-        "rounded-2xl border",
-        props.active || props.expanded ? "border-primary bg-subtle" : "border-border",
-      )
-    : undefined;
+  const selected = props.active || props.expanded;
+  // Material filter chip: 32dp tall, small corners, outlined until it narrows the list.
+  const chip = cn(
+    props.pill ? "border" : undefined,
+    selected ? "border-transparent bg-thread-selected" : props.pill ? "border-border" : "bg-subtle",
+  );
   return (
     <Pressable
       className="min-h-[48px] min-w-[48px] max-w-full shrink justify-center active:opacity-70"
@@ -49,41 +50,41 @@ export function AndroidFilterButton(props: {
     >
       {props.icon ? (
         <View
-          className={cn(
-            "items-center justify-center self-center",
-            props.pill ? "size-8" : "size-12 rounded-xl",
-            pillSurface,
-            !props.pill && props.active && "bg-subtle-strong",
-          )}
+          className={cn("items-center justify-center self-center", chip)}
+          style={{
+            width: props.pill ? ANDROID_SIZE.chip : 48,
+            height: props.pill ? ANDROID_SIZE.chip : 48,
+            borderRadius: ANDROID_SHAPE.small,
+          }}
         >
           <SymbolView name={props.icon} size={18} tintColorClassName="accent-header-foreground" />
         </View>
       ) : (
         <View
-          className={cn(
-            "flex-row items-center py-1 pl-2",
-            props.pill
-              ? "min-h-8 pr-1"
-              : cn(
-                  "min-h-9 gap-1 rounded-xl pr-2",
-                  props.active ? "bg-subtle-strong" : "bg-subtle",
-                ),
-            pillSurface,
-          )}
+          className={cn("flex-row items-center gap-1", chip)}
+          style={{
+            minHeight: ANDROID_SIZE.chip,
+            borderRadius: ANDROID_SHAPE.small,
+            paddingLeft: 12,
+            paddingRight: 8,
+          }}
         >
           <AppText
             className={cn(
-              "min-w-0 shrink font-t3-medium text-header-foreground",
-              props.pill ? "text-[13px]" : "text-sm",
+              "min-w-0 shrink font-t3-medium text-xs",
+              selected ? "text-thread-selected-foreground" : "text-header-foreground",
             )}
             numberOfLines={1}
           >
             {props.label}
           </AppText>
-          <View
-            className={cn("shrink-0 items-center justify-center", props.pill ? "size-4" : "size-5")}
-          >
-            <ReiconChevronDown size={props.pill ? 12 : 16} color={colors["--color-icon-muted"]} />
+          <View className="shrink-0 items-center justify-center">
+            <ReiconChevronDown
+              size={16}
+              color={
+                colors[selected ? "--color-thread-selected-foreground-muted" : "--color-icon-muted"]
+              }
+            />
           </View>
         </View>
       )}

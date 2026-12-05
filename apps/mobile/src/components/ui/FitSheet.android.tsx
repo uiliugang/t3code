@@ -1,9 +1,11 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import { ScrollView, useWindowDimensions, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { ANDROID_SHAPE } from "../../lib/designTokens";
 import { fitSheetBottomInset, type FitSheetProps } from "./FitSheet.types";
+import { RoutedFormSheetContext } from "./RoutedFormSheetContext";
 import { ScreenContent } from "./ScreenContent";
 export type { FitSheetProps } from "./FitSheet.types";
 
@@ -54,10 +56,18 @@ function SheetContainer(props: {
   readonly avoidsKeyboard?: boolean;
   readonly children: ReactNode;
 }) {
+  const inFormSheet = use(RoutedFormSheetContext);
   const { height } = useWindowDimensions();
   const maxHeight = height * 0.92;
+  const sheetCornerStyle = inFormSheet
+    ? {
+        borderTopLeftRadius: ANDROID_SHAPE.extraLarge,
+        borderTopRightRadius: ANDROID_SHAPE.extraLarge,
+        overflow: "hidden" as const,
+      }
+    : undefined;
   return props.avoidsKeyboard ? (
-    <View collapsable={false} className="bg-sheet" style={{ maxHeight }}>
+    <View collapsable={false} className="bg-sheet" style={[{ maxHeight }, sheetCornerStyle]}>
       <KeyboardAvoidingView
         automaticOffset
         behavior="padding"
@@ -68,7 +78,11 @@ function SheetContainer(props: {
       </KeyboardAvoidingView>
     </View>
   ) : (
-    <View collapsable={false} className="flex-col-reverse bg-sheet" style={{ maxHeight }}>
+    <View
+      collapsable={false}
+      className="flex-col-reverse bg-sheet"
+      style={[{ maxHeight }, sheetCornerStyle]}
+    >
       {props.children}
     </View>
   );

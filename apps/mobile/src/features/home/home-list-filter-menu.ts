@@ -9,6 +9,7 @@ export interface HomeListFilterMenuEnvironment {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly displayUrl?: string;
+  readonly connectionState?: WorkspaceEnvironment["connectionState"];
 }
 
 export function homeListFilterEnvironments(environments: ReadonlyArray<WorkspaceEnvironment>) {

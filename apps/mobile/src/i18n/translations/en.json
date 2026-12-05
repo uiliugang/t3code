@@ -6016,6 +6016,10 @@
       }
     ]
   ],
+  "6a89b55580e58502": "Search environments",
+  "b952e870e15fafd2": "No matching environments",
+  "5b7a10450b9b39b8": "No results",
+  "7396d44bd1e6a2d7": "Clear search",
   "10da7d087cc8511f": "Close",
   "1e9683e8ced34c3f": "Navigate up",
   "5f8a3e7eb86b1879": "Close search",
@@ -6558,11 +6562,13 @@
     ]
   ],
   "51bac5d7ec223674": "All environments",
+  "c1231b32f9415bee": [["count"], " projects"],
   "f44ec598646accf0": [["count"], " projects selected"],
   "b80b9f86f2172c46": "All projects",
+  "63017a5a1c6eb4e8": "Offline",
   "784b49560c5d717d": "No projects yet",
-  "6595ad358d877e28": "Filter environments",
   "2ab9120108217066": ["Filter threads by environment: ", ["environment"]],
+  "6595ad358d877e28": "Filter environments",
   "216e31aa2e6a06b0": "Filter projects",
   "43ce76ce529e969b": ["Filter threads by project: ", ["projects"]],
   "ed052a9db03205a9": [["appName"], ", Threads"],
@@ -7571,8 +7577,8 @@
   "8b02c56cb2c0466e": "Approved",
   "5a1271fb492ed596": "Commented",
   "ab976ceff43cea22": "Outdated",
-  "536afa69113b3cdc": "PRs Requesting My Review",
   "627487be0e11d5fd": "Environment",
+  "536afa69113b3cdc": "PRs Requesting My Review",
   "6cc017d9a8cb9ab3": "Squash and merge",
   "3ba820de360e0089": "Combine the commits into one commit.",
   "14a799ffe5d53894": "Create a merge commit",
@@ -7765,6 +7771,26 @@
       {
         "one": [["deletions"], " deletion"],
         "other": [["deletions"], " deletions"]
+      }
+    ]
+  ],
+  "d43de738bbae6ac3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " environment needs sign-in"],
+        "other": [["count"], " environments need sign-in"]
+      }
+    ]
+  ],
+  "fe55caf8321ff2db": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pull request load issue · sign-in needed"],
+        "other": [["count"], " pull request load issues · sign-in needed"]
       }
     ]
   ],
@@ -8274,7 +8300,6 @@
   "851798a4c85015c2": "Checking",
   "e629567149ce1724": "T3 Account",
   "b35682794f0edef1": "Connections",
-  "5b7a10450b9b39b8": "No results",
   "a2e7c3bdcb180f43": ["No settings match “", ["query"], "”."],
   "3a062e698b951ddc": "Unavailable project",
   "aba29d437ae25c42": "Preferences",
@@ -8938,7 +8963,6 @@
   "22061afc7cad5f74": "Address of the page your browser opened",
   "08ace06c89b1257e": "Finish sign-in",
   "8aecbd38f1facf71": "Approve access in your browser. It then opens a page that may not load: copy that page's address and paste it here.",
-  "63017a5a1c6eb4e8": "Offline",
   "49c9b8a07b7e7cf2": ["Hide connection details for ", ["title"]],
   "c13537d20c3ff6a9": ["Show connection details for ", ["title"]],
   "ffc88aef160ace4a": "Could not switch branch",
@@ -8997,7 +9021,6 @@
   "6935ba47f6081b00": "A selected project is no longer available. Choose projects again.",
   "f1685e776bb3b6a2": "Select multiple projects",
   "985e9f1dac7c604e": "Search projects",
-  "7396d44bd1e6a2d7": "Clear search",
   "3ab12297befe6757": "Primary project",
   "fb17f286078b53e1": "No matching projects",
   "e24b142317117dc3": "Create workspace and continue",
@@ -10236,7 +10259,6 @@
   "4a5656545d7afcc7": "All kinds",
   "4ac409f8bf70ce6e": "Other",
   "781466bb276261ec": "Board",
-  "1cddd78588e82fc5": "Chats",
   "51e4c77f8ed218f0": [
     [
       "list",
@@ -10301,6 +10323,7 @@
   "307416b42698c471": "Issues",
   "7fff1526d95995cd": "Workflows",
   "3230b4dad06dff84": "Usage",
+  "1cddd78588e82fc5": "Chats",
   "d203713c8ff65b1e": "PRs",
   "a959d634705a5dc5": "New chat",
   "534ca1f3a56c84db": "Open settings",

@@ -1,6 +1,8 @@
 import * as NodeModule from "node:module";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  androidWorkspaceNavigationTabs,
+  androidWorkspaceSelectedTab,
   androidWorkspaceTabNavigationState,
   type AndroidWorkspaceNavigationTab,
 } from "../features/layout/workspace/android-workspace-tabs";
@@ -256,5 +258,17 @@ describe("Android Settings tab", () => {
     const list = openTab(usage, "pullRequests");
     expect(names(list)).toEqual(["Home"]);
     expect(list.routes[0]?.key).toBe(previous.routes[0]?.key);
+  });
+
+  it("keeps Settings in the wide rail, omits it from compact bars, and clears selection when absent", () => {
+    const railTabs = androidWorkspaceNavigationTabs(undefined, undefined, true);
+    const barTabs = androidWorkspaceNavigationTabs(undefined, undefined, false);
+
+    expect(railTabs).toEqual(["threads", "requirements", "pullRequests", "usage", "settings"]);
+    expect(barTabs).toEqual(["threads", "requirements", "pullRequests", "usage"]);
+    expect(androidWorkspaceSelectedTab(railTabs, "settings")).toBe("settings");
+    expect(androidWorkspaceSelectedTab(barTabs, "threads")).toBe("threads");
+    expect(androidWorkspaceSelectedTab(barTabs, "settings")).toBe("");
+    expect(androidWorkspaceSelectedTab(barTabs, "issues")).toBe("");
   });
 });

@@ -87,6 +87,16 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
             onPress: props.onOpenEnvironments,
           },
           ...(homeActions ?? []),
+          ...(props.onOpenSettings
+            ? [
+                {
+                  id: "settings",
+                  title: gt`Settings`,
+                  icon: "gearshape" as const,
+                  onPress: props.onOpenSettings,
+                },
+              ]
+            : []),
         ],
       }}
     />

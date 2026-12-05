@@ -183,6 +183,7 @@ export function ComposerDictationToolbar(props: {
 }) {
   // Android can drop the reduced-motion flip's final frame, leaving the toolbar invisible.
   const reducedMotion = useReducedMotion();
+  const { buttonSize } = useAndroidControlSizing();
   const entering = settled(
     props.showsDictation ? DICTATION_TOOLBAR_ENTERING : DRAFT_TOOLBAR_ENTERING,
     props.onShown,
@@ -207,7 +208,10 @@ export function ComposerDictationToolbar(props: {
   }, [reducedMotion, shown]);
 
   return (
-    <View className="relative h-[44px] overflow-hidden">
+    <View
+      className="relative h-[44px] overflow-hidden"
+      style={Platform.OS === "android" ? { height: buttonSize } : undefined}
+    >
       {props.visible !== false ? (
         <Animated.View
           key={props.showsDictation ? "dictation" : "draft"}
@@ -342,7 +346,7 @@ function VoiceActionButton({
   readonly onPress: () => void;
   readonly variant?: "plain" | "primary";
 }) {
-  const { scale } = useAndroidControlSizing();
+  const { scale, buttonSize } = useAndroidControlSizing();
   const variant = props.variant ?? "plain";
   const loading = props.loading === true;
   const large = props.size === "large";
@@ -371,7 +375,14 @@ function VoiceActionButton({
         opacity: props.disabled && !props.loading ? 0.4 : 1,
         // Matches ComposerActionButton so the circle stays concentric with the large composer corner.
         // An undefined width would still override the class's 44px width.
-        ...(variant === "primary" && large ? { width: 62 } : null),
+        ...(Platform.OS === "android"
+          ? {
+              width: variant === "primary" && large ? Math.max(62, buttonSize) : buttonSize,
+              height: buttonSize,
+            }
+          : variant === "primary" && large
+            ? { width: 62 }
+            : null),
       }}
     >
       <View

@@ -6,6 +6,11 @@ import {
   AndroidFilterBar,
   AndroidFilterButton,
 } from "../../components/ui/AndroidFilterBar.android";
+import { AndroidSearchableScopeSheet } from "../../components/ui/AndroidSearchableScopeSheet.android";
+import {
+  buildAndroidEnvironmentPickerOptions,
+  shouldUseSearchableScopeSheet,
+} from "./android-environment-picker";
 import type { HomeListSelection } from "./home-list-filter-menu";
 
 const ALL_PROJECTS = "projects:all";
@@ -36,35 +41,42 @@ export function AndroidHomeListFilters(
 ) {
   const gt = useGT();
   const [projectDraft, setProjectDraft] = useState<ReadonlyArray<string> | null>(null);
+  const [environmentSheetOpen, setEnvironmentSheetOpen] = useState(false);
   const environment = props.environments.find(
     (item) => item.environmentId === props.selectedEnvironmentId,
   );
   const allEnvironments = gt`All environments`;
-  const environmentLabel = environment?.label ?? allEnvironments;
+  const environmentChipLabel = environment?.label ?? gt`Environment`;
+  const environmentAccessibilityValue = environment?.label ?? allEnvironments;
   const projectCount = props.selectedProjectKeys.length;
-  const projectLabel =
+  const singleSelectedProject = props.projects.find(
+    (project) => project.key === props.selectedProjectKeys[0],
+  )?.label;
+  const projectChipLabel =
+    projectCount > 1
+      ? gt`${{ count: projectCount }} projects`
+      : (singleSelectedProject ?? gt`Projects`);
+  const projectAccessibilityValue =
     projectCount > 1
       ? gt`${{ count: projectCount }} projects selected`
-      : (props.projects.find((project) => project.key === props.selectedProjectKeys[0])?.label ??
-        gt`All projects`);
+      : (singleSelectedProject ?? gt`All projects`);
   const selectedProjects = new Set(projectDraft ?? props.selectedProjectKeys);
   const hiddenProjectKeys =
     props.selectedEnvironmentId === null ? [] : (props.hiddenProjectKeys ?? []);
 
-  const environmentActions = [
-    {
-      id: actionId("environment", null),
-      title: allEnvironments,
-      state: props.selectedEnvironmentId === null ? ("on" as const) : ("off" as const),
-    },
-    ...props.environments.map((item) => ({
-      id: actionId("environment", item.environmentId),
-      title: item.label,
-      ...(item.displayUrl ? { subtitle: item.displayUrl } : {}),
-      state:
-        item.environmentId === props.selectedEnvironmentId ? ("on" as const) : ("off" as const),
-    })),
-  ];
+  const environmentOptions = buildAndroidEnvironmentPickerOptions({
+    environments: props.environments,
+    selectedEnvironmentId: props.selectedEnvironmentId,
+    allEnvironmentsLabel: allEnvironments,
+    offlineLabel: gt`Offline`,
+  });
+  const useEnvironmentSheet = shouldUseSearchableScopeSheet(environmentOptions.length);
+  const environmentActions = environmentOptions.map((item) => ({
+    id: actionId("environment", item.environmentId),
+    title: item.title,
+    ...(item.subtitle ? { subtitle: item.subtitle } : {}),
+    state: item.selected ? ("on" as const) : ("off" as const),
+  }));
   const projectActions = [
     {
       id: ALL_PROJECTS,
@@ -127,24 +139,55 @@ export function AndroidHomeListFilters(
 
   return (
     <AndroidFilterBar trailing={props.trailing}>
-      <AndroidAnchoredMenu
-        className="min-w-0 max-w-full shrink"
-        title={gt`Filter environments`}
-        actions={environmentActions}
-        onPressAction={({ nativeEvent }) => selectEnvironment(nativeEvent.event)}
-      >
-        {(open, expanded) => (
+      {useEnvironmentSheet ? (
+        <>
           <AndroidFilterButton
-            label={environmentLabel}
-            accessibilityLabel={gt`Filter threads by environment: ${{ environment: environmentLabel }}`}
+            label={environmentChipLabel}
+            accessibilityLabel={gt`Filter threads by environment: ${{ environment: environmentAccessibilityValue }}`}
             active={environment !== undefined}
-            expanded={expanded}
+            expanded={environmentSheetOpen}
             icon={props.compact ? "desktopcomputer" : undefined}
             pill={props.pill}
-            onPress={open}
+            onPress={() => setEnvironmentSheetOpen(true)}
           />
-        )}
-      </AndroidAnchoredMenu>
+          {environmentSheetOpen ? (
+            <AndroidSearchableScopeSheet
+              title={gt`Filter environments`}
+              searchPlaceholder={gt`Search environments`}
+              searchAccessibilityLabel={gt`Search environments`}
+              emptyTitle={gt`No matching environments`}
+              options={environmentOptions.map((item) => ({
+                id: actionId("environment", item.environmentId),
+                title: item.title,
+                subtitle: item.subtitle,
+                selected: item.selected,
+                muted: item.offline,
+              }))}
+              onSelect={selectEnvironment}
+              onClose={() => setEnvironmentSheetOpen(false)}
+            />
+          ) : null}
+        </>
+      ) : (
+        <AndroidAnchoredMenu
+          className="min-w-0 max-w-full shrink"
+          title={gt`Filter environments`}
+          actions={environmentActions}
+          onPressAction={({ nativeEvent }) => selectEnvironment(nativeEvent.event)}
+        >
+          {(open, expanded) => (
+            <AndroidFilterButton
+              label={environmentChipLabel}
+              accessibilityLabel={gt`Filter threads by environment: ${{ environment: environmentAccessibilityValue }}`}
+              active={environment !== undefined}
+              expanded={expanded}
+              icon={props.compact ? "desktopcomputer" : undefined}
+              pill={props.pill}
+              onPress={open}
+            />
+          )}
+        </AndroidAnchoredMenu>
+      )}
       <AndroidAnchoredMenu
         className="min-w-0 max-w-full shrink"
         title={gt`Filter projects`}
@@ -154,8 +197,8 @@ export function AndroidHomeListFilters(
       >
         {(open, expanded) => (
           <AndroidFilterButton
-            label={projectLabel}
-            accessibilityLabel={gt`Filter threads by project: ${{ projects: projectLabel }}`}
+            label={projectChipLabel}
+            accessibilityLabel={gt`Filter threads by project: ${{ projects: projectAccessibilityValue }}`}
             active={projectCount > 0}
             expanded={expanded}
             icon={props.compact ? "folder" : undefined}

@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react-native";
-import { Pressable, Switch, TextInput, View } from "react-native";
+import { Platform, Pressable, Switch, TextInput, View } from "react-native";
 import {
   skillFailureMessage,
   type DiscoveredSkill,
@@ -38,6 +38,7 @@ import {
 } from "@t3tools/shared/skillsUi";
 import { useUiLanguage, useUiTranslation } from "../../lib/useUiTranslation";
 import { AppText as Text } from "../../components/ui/AppText";
+import { ROW_MIN_HEIGHT as ANDROID_ROW_MIN_HEIGHT } from "../../components/ui/listMetrics.android";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { ErrorBanner } from "../../components/ui/ErrorBanner";
 import { Notice } from "../../components/ui/Notice";
@@ -1527,6 +1528,11 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
                       }
                       disabled={selecting && row.kind === "discovered" && row.skill.external}
                       className="min-w-0 flex-1 flex-row items-center gap-3 py-4"
+                      style={
+                        Platform.OS === "android"
+                          ? { minHeight: ANDROID_ROW_MIN_HEIGHT.twoLineItem }
+                          : undefined
+                      }
                       onPress={() => {
                         if (selecting) {
                           if (row.kind === "discovered" && row.skill.external) return;
@@ -1556,7 +1562,7 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
                           </Text>
                         )}
                       </View>
-                      {!selecting && (
+                      {!selecting && Platform.OS !== "android" && (
                         <SymbolView
                           name="chevron.right"
                           size={16}

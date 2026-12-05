@@ -58,6 +58,65 @@ it.each([
     overflowActions: [],
     overflowMenus: [],
   });
+  expect(splitAndroidHeaderControls([file], [git], layout)).toEqual({
+    visibleActions: [file],
+    visibleMenus: [git],
+    overflowActions: [],
+    overflowMenus: [],
+  });
+  expect(splitAndroidHeaderControls([], [git, terminal], layout)).toEqual({
+    visibleActions: [],
+    visibleMenus: [git, terminal],
+    overflowActions: [],
+    overflowMenus: [],
+  });
+});
+
+it("keeps a single overflowOnly action inside the overflow menu", () => {
+  const refresh = { ...file, accessibilityLabel: "Refresh", overflowOnly: true };
+  expect(
+    splitAndroidHeaderControls([refresh], [git], {
+      windowWidth: 412,
+      availableWidth: 348,
+      titleFontSize: 18,
+      buttonWidth: 48,
+    }),
+  ).toEqual({
+    visibleActions: [],
+    visibleMenus: [git],
+    overflowActions: [refresh],
+    overflowMenus: [],
+  });
+});
+
+it("renders a single non-compact overflow item directly when it fits the same slot", () => {
+  const search = { ...file, accessibilityLabel: "Search" };
+  expect(
+    splitAndroidHeaderControls([file, search], [terminal], {
+      windowWidth: 600,
+      availableWidth: 300,
+      titleFontSize: 18,
+      buttonWidth: 48,
+    }),
+  ).toEqual({
+    visibleActions: [file, search],
+    visibleMenus: [terminal],
+    overflowActions: [],
+    overflowMenus: [],
+  });
+  expect(
+    splitAndroidHeaderControls([file, search], [terminal], {
+      windowWidth: 600,
+      availableWidth: 260,
+      titleFontSize: 18,
+      buttonWidth: 48,
+    }),
+  ).toEqual({
+    visibleActions: [file],
+    visibleMenus: [],
+    overflowActions: [search],
+    overflowMenus: [terminal],
+  });
 });
 
 it("keeps nested menu state and sends selection only to the matching permitted action", () => {
