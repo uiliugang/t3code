@@ -200,6 +200,8 @@ import { useWorkspaceRevision } from "../hooks/useWorkspaceRevision";
 import { DEFAULT_INTERACTION_MODE, type ChatMessage } from "../types";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { useTheme } from "../hooks/useTheme";
+import { refreshArchivedThreadsForEnvironment } from "../lib/archivedThreadsState";
+import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { FileMetadataThreadProvider } from "../hooks/FileMetadataThreadProvider";
@@ -587,6 +589,10 @@ export default function ChatView(props: ChatViewProps) {
   const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
+  const unarchiveThreadMutation = useOrchestrationCommand(threadEnvironment.unarchive, {
+    reportFailure: false,
+  });
+  const [unarchivePendingThreadKey, setUnarchivePendingThreadKey] = useState<string | null>(null);
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
   const routeThreadRef = scopeThreadRef(environmentId, threadId);
@@ -2091,6 +2097,23 @@ export default function ChatView(props: ChatViewProps) {
   const showProviderSubagentBar = isProviderSubagent;
   const readOnlyAgentTab = parentPanel?.returnFromAgentTab !== undefined;
   const isArchived = activeThread?.archivedAt != null;
+  const unarchivePending = unarchivePendingThreadKey === routeThreadKey;
+  const handleUnarchiveThread = async () => {
+    if (unarchivePending) return;
+    const targetKey = routeThreadKey;
+    setUnarchivePendingThreadKey(targetKey);
+    ThreadUndo.invalidate("archive", targetKey);
+    const result = await unarchiveThreadMutation({
+      environmentId: routeThreadRef.environmentId,
+      input: { threadId: routeThreadRef.threadId },
+    });
+    setUnarchivePendingThreadKey((current) => (current === targetKey ? null : current));
+    if (result._tag === "Success") {
+      refreshArchivedThreadsForEnvironment(routeThreadRef.environmentId);
+    } else if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({ type: "error", title: t("Failed to unarchive thread") });
+    }
+  };
   const composerMounted = !showProviderSubagentBar && !readOnlyAgentTab && !isArchived;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
@@ -4215,7 +4238,18 @@ export default function ChatView(props: ChatViewProps) {
                             {(readOnlyAgentTab || isArchived) && !showProviderSubagentBar ? (
                               <ReadOnlyComposerBar
                                 actions={
-                                  isArchived ? null : (
+                                  isArchived ? (
+                                    canOperateThread ? (
+                                      <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        disabled={unarchivePending}
+                                        onClick={() => void handleUnarchiveThread()}
+                                      >
+                                        {gt`Unarchive`}
+                                      </Button>
+                                    ) : null
+                                  ) : (
                                     <Button
                                       variant="ghost"
                                       size="sm"

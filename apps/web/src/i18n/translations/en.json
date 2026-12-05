@@ -13330,9 +13330,16 @@
   "819b8358f449c6c2": "Row height",
   "884e8ccb9b7453fb": "Devices at once",
   "39c1d8fd019489ba": "Lease minutes",
+  "8f08be7a0df5d87d": "Parsed install command automatically.",
+  "d82249f9e509cefe": "Paste a repository, local path, or CLI command (npx skills add ..., mtskills i ...).",
+  "9fabd1c4972315bc": "Automatically link to new enabled locations",
   "d72f3a20b684fdd3": "Update this environment to change skills with unavailable usage locations.",
+  "91494405330d7299": "Auto-syncs new locations",
+  "85206a0434b9308d": "Edit & retry",
   "89b799a81490b781": "All usage locations",
   "260ca0b6f6e1840f": [["name"], " (unavailable)"],
+  "18712fecfd17db77": ["Link ", ["count"], " skills"],
+  "9c83b5b677c0d701": ["Removed locations (", ["count"], ")"],
   "1da20f6040c60f86": [
     [
       "count",

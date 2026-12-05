@@ -15,8 +15,10 @@ import {
   sortableKeyboardCoordinates,
 } from "@dnd-kit/sortable";
 import {
+  ArchiveIcon,
   ArrowLeftIcon,
   ChartNoAxesColumnIcon,
+  CheckIcon,
   ClipboardListIcon,
   SettingsIcon,
   EllipsisIcon,
@@ -239,7 +241,13 @@ export function SidebarBrandWidthProbe({
   );
 }
 
-const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
+  archivedActive = false,
+  onToggleArchived,
+}: {
+  archivedActive?: boolean;
+  onToggleArchived?: (() => void) | undefined;
+}) {
   const t = useUiTranslation();
   const gt = useGT();
   const [preferences, setPreferences] = useSidebarPreferences();
@@ -339,6 +347,13 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       current: pathname === "/usage",
       onClick: handleUsageClick,
     },
+    {
+      id: "archived",
+      icon: <ArchiveIcon />,
+      label: t("Archived"),
+      current: archivedActive,
+      onClick: () => onToggleArchived?.(),
+    },
   ] as const;
   const pinnedShortcuts = preferences.shortcuts.flatMap(
     (id) => shortcuts.find((item) => item.id === id) ?? [],
@@ -420,9 +435,16 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               : gt`Pin ${{ name: item.label }}`;
             return (
               <div key={item.id} className="flex items-center gap-1">
-                <MenuItem className="min-w-0 flex-1" onClick={item.onClick}>
+                <MenuItem
+                  className="min-w-0 flex-1"
+                  aria-current={item.id === "archived" && item.current ? "true" : undefined}
+                  onClick={item.onClick}
+                >
                   {item.icon}
                   <span className="truncate">{item.label}</span>
+                  {item.id === "archived" && item.current ? (
+                    <CheckIcon aria-hidden className="ml-auto shrink-0" />
+                  ) : null}
                 </MenuItem>
                 <SharedTooltipTrigger
                   label={pinLabel}
@@ -457,7 +479,13 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   );
 });
 
-export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
+export const SidebarChromeFooter = memo(function SidebarChromeFooter({
+  archivedActive,
+  onToggleArchived,
+}: {
+  archivedActive?: boolean;
+  onToggleArchived?: (() => void) | undefined;
+}) {
   return (
     <SidebarFooter>
       {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
@@ -467,7 +495,10 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
         <SidebarUpdateArchitectureWarning />
         <SidebarThreadUndoNotice inSidebar />
       </div>
-      <SidebarUtilityMenu />
+      <SidebarUtilityMenu
+        archivedActive={archivedActive ?? false}
+        onToggleArchived={onToggleArchived}
+      />
     </SidebarFooter>
   );
 });

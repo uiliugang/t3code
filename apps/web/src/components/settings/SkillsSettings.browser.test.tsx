@@ -170,3 +170,161 @@ it("does not replace the selected install source when it is disabled on another 
   await expect.element(source).toHaveTextContent("Meituan Skills");
   await expect.element(submit).toBeEnabled();
 });
+
+it("selects all enabled usage locations by default when installing and hides mtskills Market ID unless locator is mt", async () => {
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  const data: SkillSnapshot = {
+    sources: [
+      {
+        id: "meituan",
+        label: "Meituan Skills",
+        kind: "mtskills",
+        enabled: true,
+        executable: "mtskills",
+        registry: "",
+      },
+    ],
+    skills: [],
+    customTargets: [],
+    targets: [
+      { id: "directory:shared", label: "Shared skills", directory: "/shared", enabled: true },
+      { id: "claude", label: "Claude", directory: "/claude", enabled: true },
+      { id: "antigravity", label: "Antigravity", directory: "/gemini", enabled: true },
+      { id: "disabled", label: "Disabled", directory: "/disabled", enabled: false },
+    ],
+    operation: null,
+    lastFailure: null,
+    discovered: [],
+  };
+  const mutate = vi.fn<(input: SkillMutation) => Promise<boolean>>().mockResolvedValue(true);
+  const onClose = vi.fn();
+  await using _screen = await render(
+    <InstallDialog data={data} mutate={mutate} onClose={onClose} />,
+  );
+  await expect.element(page.getByText("3 locations selected")).toBeVisible();
+  await expect.element(page.getByRole("textbox", { name: "Skill name" })).not.toBeInTheDocument();
+  await userEvent.fill(page.getByRole("textbox", { name: "Skill location" }), "mtcurl");
+  await expect.element(page.getByRole("textbox", { name: "Skill name" })).not.toBeInTheDocument();
+  await userEvent.click(page.getByRole("button", { name: "Install" }));
+  expect(mutate).toHaveBeenCalledWith({
+    type: "install",
+    sourceId: "meituan",
+    locator: "mtcurl",
+    skill: "",
+    targetIds: ["directory:shared", "claude", "antigravity"],
+    bindingScope: "all",
+  });
+});
+
+it("parses pasted CLI install commands and respects the auto-sync toggle and edit draft", async () => {
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  const data: SkillSnapshot = {
+    sources: [
+      {
+        id: "local",
+        label: "Local import",
+        kind: "local",
+        enabled: true,
+        executable: "",
+        registry: "",
+      },
+      {
+        id: "community",
+        label: "Git / HTTP",
+        kind: "skills",
+        enabled: true,
+        executable: "",
+        registry: "https://registry.npmjs.org",
+      },
+      {
+        id: "meituan",
+        label: "Meituan Skills",
+        kind: "mtskills",
+        enabled: true,
+        executable: "mtskills",
+        registry: "",
+      },
+    ],
+    skills: [],
+    customTargets: [],
+    targets: [
+      { id: "directory:shared", label: "Shared skills", directory: "/shared", enabled: true },
+      { id: "claude", label: "Claude", directory: "/claude", enabled: true },
+    ],
+    operation: null,
+    lastFailure: null,
+    discovered: [],
+  };
+  const mutate = vi.fn<(input: SkillMutation) => Promise<boolean>>().mockResolvedValue(true);
+  const onClose = vi.fn();
+  await using _screen = await render(
+    <InstallDialog data={data} mutate={mutate} onClose={onClose} />,
+  );
+
+  await userEvent.fill(
+    page.getByRole("textbox", { name: "Skill location" }),
+    "npx skills add vercel-labs/agent-skills --skill web-design-guidelines -y",
+  );
+  await expect.element(page.getByText("Parsed install command automatically.")).toBeVisible();
+  await expect
+    .element(page.getByRole("textbox", { name: "Skill location" }))
+    .toHaveValue("vercel-labs/agent-skills");
+  await expect
+    .element(page.getByRole("textbox", { name: "Skill name" }))
+    .toHaveValue("web-design-guidelines");
+  await userEvent.click(page.getByRole("button", { name: "Install" }));
+  expect(mutate).toHaveBeenCalledWith({
+    type: "install",
+    sourceId: "community",
+    locator: "vercel-labs/agent-skills",
+    skill: "web-design-guidelines",
+    targetIds: ["directory:shared", "claude"],
+    bindingScope: "all",
+  });
+
+  mutate.mockClear();
+  await using _second = await render(
+    <InstallDialog
+      data={data}
+      mutate={mutate}
+      onClose={onClose}
+      initialDraft={{
+        type: "install",
+        sourceId: "meituan",
+        locator: "mt",
+        skill: "999",
+        targetIds: ["claude"],
+        bindingScope: "selected",
+      }}
+    />,
+  );
+  await expect.element(page.getByRole("textbox", { name: "Skill location" })).toHaveValue("mt");
+  await expect.element(page.getByRole("textbox", { name: "Skill name" })).toHaveValue("999");
+  await userEvent.click(page.getByRole("button", { name: "Install" }));
+  expect(mutate).toHaveBeenCalledWith({
+    type: "install",
+    sourceId: "meituan",
+    locator: "mt",
+    skill: "999",
+    targetIds: ["claude"],
+    bindingScope: "selected",
+  });
+
+  // Character-by-character typing does not rewrite mid-keystroke and parses cleanly on submit.
+  mutate.mockClear();
+  await using _third = await render(
+    <InstallDialog data={data} mutate={mutate} onClose={onClose} />,
+  );
+  const input = page.getByRole("textbox", { name: "Skill location" });
+  await userEvent.type(input, "mtskills i mt --id 456");
+  await expect.element(input).toHaveValue("mtskills i mt --id 456");
+  await userEvent.click(page.getByRole("button", { name: "Install" }));
+  expect(mutate).toHaveBeenCalledWith({
+    type: "install",
+    sourceId: "meituan",
+    locator: "mt",
+    skill: "456",
+    targetIds: ["directory:shared", "claude"],
+    bindingScope: "all",
+  });
+});
