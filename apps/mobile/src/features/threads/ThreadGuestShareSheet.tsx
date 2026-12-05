@@ -21,7 +21,6 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useDeadlinePassed } from "../../lib/clock";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
-import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -255,8 +254,7 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
 
   return (
     <View collapsable={false} className="flex-1 bg-header">
-      <NativeStackScreenOptions options={{ sheetCornerRadius: 28 }} />
-      <AppBar sheet title={m(TITLE)} hideBottomBorder onBack={close} />
+      <AppBar sheet title={m(TITLE)} hideBottomBorder onClose={close} />
       <ScreenContent>{content}</ScreenContent>
     </View>
   );

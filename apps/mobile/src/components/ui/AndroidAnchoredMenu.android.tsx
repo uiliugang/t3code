@@ -23,6 +23,8 @@ import { MenuPopup } from "./MenuPopup";
 
 const SCREEN_MARGIN = 12;
 const ANCHOR_GAP = 6;
+// Material 3 extra-small shape for popup menus.
+const MENU_CORNER_RADIUS = 4;
 
 // Freeze both snapshots at opening so keyboard and screen reflows cannot flip menu direction.
 type AnchorSnapshot = {
@@ -348,7 +350,7 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
                 style={{
                   left,
                   width: menuWidth,
-                  borderRadius: 4 * scale,
+                  borderRadius: MENU_CORNER_RADIUS * scale,
                   ...verticalPlacement,
                 }}
               >
