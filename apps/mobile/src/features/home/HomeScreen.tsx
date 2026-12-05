@@ -101,6 +101,7 @@ import {
 } from "./homeThreadList";
 import { createSwipeRowActivation } from "./swipe-row-activation";
 import { SwipeableScrollGateProvider, useSwipeableScrollGate } from "./thread-swipe-actions";
+import { resolveHomeListBottomClearance } from "./AndroidHomeFab.shared";
 import { useFabScroll } from "./FabScrollContext";
 import { holdLaunchSplashForHomeRows, settleLaunchSplashHomeRows } from "./home-launch-splash";
 import {
@@ -848,9 +849,11 @@ export function HomeScreen(props: HomeScreenProps) {
                   paddingBottom:
                     Platform.OS === "ios"
                       ? iosBottomClearance
-                      : (workspace?.bottomClearance ??
-                        Math.max(insets.bottom, 16) +
-                          (Platform.OS === "android" ? fabClearance : 88)),
+                      : resolveHomeListBottomClearance(
+                          workspace?.bottomClearance,
+                          Math.max(insets.bottom, 16) +
+                            (Platform.OS === "android" ? fabClearance : 88),
+                        ),
                 }}
               />
             </GestureDetector>

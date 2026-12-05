@@ -1,5 +1,6 @@
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { AndroidHeaderIconButton } from "../../components/ui/AndroidScreenHeader.android";
 import { AndroidScopeFilters } from "../../components/ui/AndroidScopeFilters.android";
 import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -51,6 +52,7 @@ import {
   menuActionsFromAppBarItems,
 } from "../../components/ui/menuActionItems";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
+import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { cn } from "../../lib/cn";
 import type { MessageResolver } from "../../i18n/messages";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
@@ -114,6 +116,7 @@ function UsageScreen(props: {
   const gt = useGT();
   const m = useMessages();
   const t = useUiTranslation();
+  const selectTab = useSelectWorkspaceTab();
   const viewOptions = VIEW_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
   const windowOptions = WINDOW_OPTIONS.map((option) => ({
     ...option,
@@ -260,6 +263,8 @@ function UsageScreen(props: {
       : selectedEnvironments.length > 1
         ? t("{count} selected", { count: selectedEnvironments.length })
         : (selectedEnvironments[0]?.label ?? t("No environment selected"));
+  const androidEnvironmentChipLabel =
+    selectedEnvironmentIds === null ? gt`Environment` : environmentLabel;
   const inlineEnvironmentFilter = Platform.OS === "android";
 
   return (
@@ -271,7 +276,8 @@ function UsageScreen(props: {
             pill
             environment={{
               title: environmentMenu.title,
-              label: environmentLabel,
+              label: androidEnvironmentChipLabel,
+              accessibilityValue: environmentLabel,
               active: selectedEnvironmentIds !== null,
               actions: menuActionsFromAppBarItems(environmentMenu.items),
             }}
@@ -290,6 +296,15 @@ function UsageScreen(props: {
               },
             ]
           : undefined
+      }
+      trailing={
+        Platform.OS === "android" && props.workspace ? (
+          <AndroidHeaderIconButton
+            accessibilityLabel={gt`Settings`}
+            icon="gearshape"
+            onPress={() => selectTab("settings")}
+          />
+        ) : undefined
       }
       menus={!inlineEnvironmentFilter && showEnvironmentFilter ? [environmentMenu] : undefined}
       workspaceRoot={props.workspace}

@@ -212,6 +212,7 @@ export function HomeRouteScreen() {
             if (Platform.OS === "android") Keyboard.dismiss();
             openSettings(navigation, "SettingsEnvironments");
           }}
+          onOpenSettings={Platform.OS === "android" ? () => selectTab("settings") : undefined}
           homeActions={
             Platform.OS === "android"
               ? [

@@ -32,6 +32,7 @@ import {
   type WorkItemSource,
 } from "@t3tools/contracts";
 import { use, useContext, useRef, useState } from "react";
+import { useGT } from "gt-react-native";
 import * as Schema from "effect/Schema";
 import {
   Keyboard,
@@ -45,7 +46,10 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
-import { AndroidHeaderMenuButton } from "../../components/ui/AndroidScreenHeader.android";
+import {
+  AndroidHeaderIconButton,
+  AndroidHeaderMenuButton,
+} from "../../components/ui/AndroidScreenHeader.android";
 import { AndroidScopeFilters } from "../../components/ui/AndroidScopeFilters.android";
 import type { AppBarAction, AppBarMenu, AppBarMenuItem } from "../../components/ui/AppBar.types";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
@@ -145,6 +149,7 @@ export function RequirementsScreen({
     selectTab("threads");
     return true;
   });
+  const gt = useGT();
   const t = useUiTranslation();
   return environmentId ? (
     <UnifiedRequirementBoard
@@ -160,7 +165,19 @@ export function RequirementsScreen({
       }
     />
   ) : (
-    <SettingsScreen workspaceRoot={workspace} title={t("Requirements board")}>
+    <SettingsScreen
+      workspaceRoot={workspace}
+      title={t("Requirements board")}
+      trailing={
+        Platform.OS === "android" && workspace ? (
+          <AndroidHeaderIconButton
+            accessibilityLabel={gt`Settings`}
+            icon="gearshape"
+            onPress={() => selectTab("settings")}
+          />
+        ) : undefined
+      }
+    >
       <View className="flex-1 items-center justify-center px-5 py-12">
         <EmptyState
           variant="plain"
@@ -186,6 +203,7 @@ function UnifiedRequirementBoard({
   onEnvironment: (id: EnvironmentId | null) => void;
   initial: WorkItemsRouteParams | undefined;
 }) {
+  const gt = useGT();
   const t = useUiTranslation();
   const insets = useSafeAreaInsets();
   const workspaceTabs = useWorkspaceTabs();
@@ -609,13 +627,16 @@ function UnifiedRequirementBoard({
       pill
       environment={{
         title: t("Environment"),
-        label: environmentLabelText,
+        label: filterEnvironmentId ? environmentLabel(filterEnvironmentId) : gt`Environment`,
+        accessibilityValue: environmentLabelText,
         active: filterEnvironmentId !== null,
         actions: environmentActions,
+        selectionMode: "single",
       }}
       project={{
         title: t("Project"),
-        label: projectLabel,
+        label: selectedProject?.title ?? gt`Projects`,
+        accessibilityValue: projectLabel,
         active: projectFilter !== null,
         actions: projectActions,
       }}
@@ -714,6 +735,16 @@ function UnifiedRequirementBoard({
         onPress: viewAction.onPress,
       },
       ...managementItems,
+      ...(Platform.OS === "android"
+        ? [
+            {
+              id: "app-settings",
+              title: gt`Settings`,
+              icon: "gearshape" as const,
+              onPress: () => selectTab("settings"),
+            },
+          ]
+        : []),
     ],
   };
 
