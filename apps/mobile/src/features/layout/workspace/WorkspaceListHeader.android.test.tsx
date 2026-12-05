@@ -295,22 +295,17 @@ it("applies environment and project scopes from anchored menus", () => {
 
   click("Filter threads by project: " + longProject);
   expect(menu()?.getAttribute("aria-label")).toBe("Filter projects");
+  expect(menu()?.textContent).not.toContain("Done");
   expect(menuButton(longProject).getAttribute("aria-checked")).toBe("true");
   expect(menuButton("Beta").getAttribute("aria-checked")).toBe("false");
   clickInMenu("Beta");
   expect(menu()).not.toBeNull();
   expect(menuButton("Beta").getAttribute("aria-checked")).toBe("true");
-  expect(onProjectsChange).not.toHaveBeenCalled();
-  clickInMenu("Done");
   expect(onProjectsChange).toHaveBeenLastCalledWith(["alpha", "beta", "remote"]);
-  expect(menu()).toBeNull();
   expect(rootElement.querySelector("input")?.value).toBe("needle");
 
-  click("Filter threads by project: 2 projects selected");
   clickInMenu("All projects");
-  expect(menu()).not.toBeNull();
-  expect(menuButton(longProject).getAttribute("aria-checked")).toBe("false");
-  clickInMenu("Done");
+  expect(menu()).toBeNull();
   expect(onProjectsChange).toHaveBeenLastCalledWith(["remote"]);
   button("Filter threads by project: All projects");
 
@@ -319,8 +314,11 @@ it("applies environment and project scopes from anchored menus", () => {
   button("Filter threads by project: Remote project");
   click("Filter threads by project: Remote project");
   clickInMenu("Beta");
-  clickInMenu("Done");
+  expect(menu()).not.toBeNull();
   expect(onProjectsChange).toHaveBeenLastCalledWith(["beta", "remote"]);
+  clickInMenu("Beta");
+  expect(menu()).not.toBeNull();
+  expect(onProjectsChange).toHaveBeenLastCalledWith(["remote"]);
 
   click("More actions");
   click("Manage environments");

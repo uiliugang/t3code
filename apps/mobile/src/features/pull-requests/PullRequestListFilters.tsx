@@ -264,7 +264,8 @@ export function usePullRequestListFilters(props: {
   ];
   const sortAction = {
     id: "sort",
-    title: m(SORTS[value.sort]),
+    title: gt({ context: "noun, sort order menu" })`Sort`,
+    image: "arrow.up.arrow.down",
     subactions: choices("sort", resolveOptions(SORTS, m), value.sort),
   };
   const reset = (withEnvironment: boolean): MenuProps["actions"][number] => ({

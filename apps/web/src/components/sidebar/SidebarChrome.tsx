@@ -16,7 +16,6 @@ import {
 } from "@dnd-kit/sortable";
 import {
   ArchiveIcon,
-  ArrowLeftIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
   ClipboardListIcon,
@@ -60,7 +59,6 @@ import {
   useSidebarMobile,
 } from "../ui/sidebar";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
-import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
@@ -259,10 +257,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
     }),
   );
   const navigate = useNavigate();
-  const navigateToMainApp = useNavigateToMainApp();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const pathname = useLocation({ select: (location) => location.pathname });
-  const isOnUtilityPage = isSidebarUtilityPage(pathname);
   const pullRequestsSupported = usePullRequestsSupported();
   const environmentIds = useConnectedEnvironmentIds();
   const closeMobileSidebar = () => {
@@ -287,11 +283,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
       setOpenMobile(false);
     }
     void navigate({ to: "/usage" });
-  };
-
-  const handleBackClick = () => {
-    closeMobileSidebar();
-    void navigateToMainApp();
   };
 
   const shortcuts = [
@@ -470,11 +461,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
           })}
         </MenuPopup>
       </Menu>
-      {isOnUtilityPage ? (
-        <SidebarMenuButton size="icon" aria-label={t("Back")} onClick={handleBackClick}>
-          <ArrowLeftIcon />
-        </SidebarMenuButton>
-      ) : null}
     </div>
   );
 });

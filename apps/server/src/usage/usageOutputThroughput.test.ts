@@ -192,3 +192,125 @@ it.effect("aggregates only measured root turns in the selected window and models
     );
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
+
+it.effect(
+  "matches Antigravity thinking-suffixed turns to scanned base models without collapsing suffixed usage models",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES ('ag-run', 'thread', 1, 'antigravity', 'completed', '2026-11-01T06:59:00.000Z', '{}')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_run_attempts
+          (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, provider_thread_id, status, payload_json)
+        VALUES ('ag-attempt', 'thread', 'ag-run', 1, 'ag-root', 'antigravity', 'ag-thread', 'completed', '{}')
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_provider_threads
+          (provider_thread_id, thread_id, provider, driver, provider_instance_id, status, updated_at, payload_json)
+        VALUES ('ag-thread', 'thread', 'antigravity', 'antigravity', 'antigravity', 'idle', '2026-11-01T06:59:00.000Z', '{}')
+      `;
+      const complete = { usageStatus: "complete", outputTokens: 200 };
+      const opening = "2026-11-01T07:00:00.000Z";
+      for (const [index, [startedAt, model]] of [
+        ["2026-11-01T06:59:58.000Z", "gemini-4-neon-high"],
+        ["2026-11-01T06:59:59.000Z", "gemini-4-neon-low"],
+        ["2026-11-01T06:59:56.000Z", "gemini-4-hydrogen-tiered-xhigh"],
+        ["2026-11-01T06:59:55.000Z", "claude-opus-5-5-high"],
+      ].entries()) {
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_provider_turns
+            (provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal,
+             status, started_at, completed_at, payload_json)
+          VALUES (${`ag-turn-${index}`}, 'thread', 'ag-thread', 'ag-root', 'ag-attempt', ${index + 1},
+            'completed', ${startedAt}, ${opening},
+            ${JSON.stringify({ model, turnTokenUsage: { ...complete, models: [model] } })})
+        `;
+      }
+      const day = UsageDay.make("2026-11-01");
+      const input = { sinceDay: day, untilDay: day, timeZone: "UTC" };
+      const scannedBuckets = [
+        { provider: "antigravity", model: "gemini-4-neon" },
+        { provider: "antigravity", model: "gemini-4-hydrogen" },
+        { provider: "antigravity", model: "claude-opus-5-5-high" },
+      ];
+      assert.deepStrictEqual(yield* readUsageOutputThroughput(input, new Map(), scannedBuckets), [
+        {
+          provider: "antigravity",
+          model: "claude-opus-5-5-high",
+          outputTokens: 200,
+          durationMs: 5000,
+        },
+        {
+          provider: "antigravity",
+          model: "gemini-4-hydrogen",
+          outputTokens: 200,
+          durationMs: 4000,
+        },
+        { provider: "antigravity", model: "gemini-4-neon", outputTokens: 400, durationMs: 3000 },
+      ]);
+      assert.deepStrictEqual(
+        yield* readUsageOutputThroughput(
+          {
+            ...input,
+            modelFilter: { include: [{ provider: "antigravity", model: "gemini-4-neon" }] },
+          },
+          new Map(),
+          [{ provider: "antigravity", model: "gemini-4-neon" }],
+        ),
+        [{ provider: "antigravity", model: "gemini-4-neon", outputTokens: 400, durationMs: 3000 }],
+      );
+      assert.deepStrictEqual(
+        yield* readUsageOutputThroughput(
+          {
+            ...input,
+            modelFilter: { exclude: [{ provider: "antigravity", model: "gemini-4-neon" }] },
+          },
+          new Map(),
+          [
+            { provider: "antigravity", model: "gemini-4-hydrogen" },
+            { provider: "antigravity", model: "claude-opus-5-5-high" },
+          ],
+        ),
+        [
+          {
+            provider: "antigravity",
+            model: "claude-opus-5-5-high",
+            outputTokens: 200,
+            durationMs: 5000,
+          },
+          {
+            provider: "antigravity",
+            model: "gemini-4-hydrogen",
+            outputTokens: 200,
+            durationMs: 4000,
+          },
+        ],
+      );
+      assert.deepStrictEqual(
+        yield* readUsageOutputThroughput(input, new Map([["gemini-4-neon", "neon-custom"]]), [
+          { provider: "antigravity", model: "neon-custom" },
+          { provider: "antigravity", model: "gemini-4-hydrogen" },
+          { provider: "antigravity", model: "claude-opus-5-5-high" },
+        ]),
+        [
+          {
+            provider: "antigravity",
+            model: "claude-opus-5-5-high",
+            outputTokens: 200,
+            durationMs: 5000,
+          },
+          {
+            provider: "antigravity",
+            model: "gemini-4-hydrogen",
+            outputTokens: 200,
+            durationMs: 4000,
+          },
+          { provider: "antigravity", model: "neon-custom", outputTokens: 400, durationMs: 3000 },
+        ],
+      );
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
