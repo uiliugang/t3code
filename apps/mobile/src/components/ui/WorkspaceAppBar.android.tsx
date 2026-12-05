@@ -19,6 +19,7 @@ import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
 import { AndroidHeaderIconButton } from "./AndroidScreenHeader.android";
 import { AppText } from "./AppText";
 import { NativeAppBar } from "./NativeAppBar.android";
+import { useAndroidControlSizing } from "./useAndroidControlSizing";
 import { useControlTheme } from "./useControlTheme";
 import { useToolbarLayout } from "./useToolbarLayout";
 
@@ -152,6 +153,7 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
   const { colors } = useControlTheme();
   const tint = colors["--color-header-foreground"];
   const { height, paddingTop, paddingBottom } = useToolbarLayout();
+  const { iconSize } = useAndroidControlSizing();
   const filterMenu = filter ? (
     <AndroidAnchoredMenu
       actions={filter.actions}
@@ -173,7 +175,7 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
           <Pressable
             accessibilityLabel={filter.accessibilityLabel}
             accessibilityRole="button"
-            android_ripple={{ borderless: true, radius: 20 }}
+            android_ripple={{ borderless: true, radius: ACTION_SIZE / 2 }}
             onPress={open}
             style={{ width: ACTION_SIZE, height: ACTION_SIZE }}
           />
@@ -207,9 +209,9 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
                 <View collapsable={false} className="justify-center" style={{ height }}>
                   {props.titleContent ?? (
                     <AppText
-                      textRole="headline"
+                      textRole="title"
                       numberOfLines={1}
-                      className="font-t3-semibold text-header-foreground"
+                      className="font-t3-medium text-header-foreground"
                     >
                       {props.title}
                     </AppText>
@@ -231,7 +233,7 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
                       : []),
                   ]}
                 >
-                  <Icon source={SEARCH_ICON} size={20} tint={search ? tint : "transparent"} />
+                  <Icon source={SEARCH_ICON} size={iconSize} tint={search ? tint : "transparent"} />
                 </IconButton>
                 {inlineActions.length > 0 ? (
                   <RNHostView matchContents>
@@ -255,7 +257,7 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
                 >
                   <Icon
                     source={filter?.customized ? FILTER_FILLED_ICON : FILTER_ICON}
-                    size={20}
+                    size={iconSize}
                     tint={filter ? tint : "transparent"}
                   />
                 </Box>
