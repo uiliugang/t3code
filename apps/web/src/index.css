@@ -773,6 +773,14 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   body {
     @apply text-foreground relative;
   }
+  /* A hidden window still paints; loop animations would keep burning GPU for
+     frames nobody sees. `blur` deliberately does not set this, so a window on a
+     second display keeps animating while a thread streams. */
+  :root[data-document-hidden="true"] *,
+  :root[data-document-hidden="true"] *::before,
+  :root[data-document-hidden="true"] *::after {
+    animation-play-state: paused !important;
+  }
 }
 
 @layer components {

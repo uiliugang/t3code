@@ -74,6 +74,7 @@ import {
   resetHeldThreadTimeline,
   resolveThreadSwitchTimeline,
   timelineHasEphemeralPreviewUrls,
+  trimRememberedThreadTimelines,
   createLocalDispatchSnapshot,
   deriveCommittedServerUserMessageIds,
   deriveComposerSendState,
@@ -1876,5 +1877,63 @@ describe("resolveThreadErrorBanner", () => {
     },
   ])("$name", ({ input, expected }) => {
     expect(resolveThreadErrorBanner(input)).toEqual(expected);
+  });
+});
+
+describe("rememberedThreadTimelines", () => {
+  afterEach(() => {
+    resetHeldThreadTimeline();
+  });
+
+  const remember = (threadKey: string, entryCount: number) => {
+    rememberReadyThreadTimeline({
+      threadKey,
+      entries: Array.from({ length: entryCount }, (_, index) => `${threadKey}:${index}`),
+    });
+  };
+
+  it("evicts the least recently remembered thread past eight threads", () => {
+    for (let index = 0; index < 9; index += 1) {
+      remember(`env-1:thread-${index}`, 1);
+    }
+
+    expect(peekRememberedThreadTimeline<string[]>("env-1:thread-0")).toBeNull();
+    expect(peekRememberedThreadTimeline<string[]>("env-1:thread-8")).not.toBeNull();
+  });
+
+  it("evicts the oldest threads until the entry budget fits", () => {
+    remember("env-1:thread-a", 400);
+    remember("env-1:thread-b", 400);
+
+    expect(peekRememberedThreadTimeline<string[]>("env-1:thread-a")).toBeNull();
+    expect(peekRememberedThreadTimeline<string[]>("env-1:thread-b")).toHaveLength(400);
+  });
+
+  it("keeps the timeline just written when it alone exceeds the entry budget", () => {
+    remember("env-1:thread-a", 700);
+
+    expect(peekRememberedThreadTimeline<string[]>("env-1:thread-a")).toHaveLength(700);
+  });
+
+  it("trims every timeline except the requested one", () => {
+    remember("env-1:thread-a", 1);
+    remember("env-1:thread-b", 1);
+    remember("env-1:thread-c", 1);
+
+    trimRememberedThreadTimelines("env-1:thread-b");
+
+    expect(peekRememberedThreadTimeline<string[]>("env-1:thread-a")).toBeNull();
+    expect(peekRememberedThreadTimeline<string[]>("env-1:thread-b")).not.toBeNull();
+    expect(peekRememberedThreadTimeline<string[]>("env-1:thread-c")).toBeNull();
+  });
+
+  it("drops every timeline when no thread is kept", () => {
+    remember("env-1:thread-a", 1);
+    remember("env-1:thread-b", 1);
+
+    trimRememberedThreadTimelines();
+
+    expect(peekRememberedThreadTimeline<string[]>("env-1:thread-a")).toBeNull();
+    expect(peekRememberedThreadTimeline<string[]>("env-1:thread-b")).toBeNull();
   });
 });
