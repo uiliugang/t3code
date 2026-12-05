@@ -9,7 +9,10 @@ import {
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -62,7 +65,16 @@ export const descriptorOf = (
 });
 
 /** An environment's own sessions and pairing links, on a database and secret store of its own. */
-export const layerEnvironmentAuth = (prefix: string, identity?: EnvironmentId) =>
+export const layerEnvironmentAuth = (
+  prefix: string,
+  identity?: EnvironmentId,
+  /** A config its routes and its tools share, such as the one its checkout and uploads use. */
+  serverConfig: Layer.Layer<
+    ServerConfig.ServerConfig,
+    PlatformError.PlatformError,
+    FileSystem.FileSystem | Path.Path
+  > = ServerConfig.layerTest(process.cwd(), { prefix }),
+) =>
   EnvironmentAuth.layer.pipe(
     Layer.provide(ManagedPolicy.layerTest()),
     Layer.provideMerge(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
@@ -75,7 +87,7 @@ export const layerEnvironmentAuth = (prefix: string, identity?: EnvironmentId) =
           })
         : ServerEnvironment.layerIdentity,
     ),
-    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix })),
+    Layer.provideMerge(serverConfig),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     Layer.fresh,
   );
@@ -91,6 +103,12 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
   tools: Layer.Layer<never, E, R>,
   /** More of its HTTP routes, whose handlers get the same auth and settings. */
   routes: Layer.Layer<never, E2, R2> = Layer.empty,
+  /** A config its routes and its tools share, such as the one its checkout and uploads use. */
+  serverConfig?: Layer.Layer<
+    ServerConfig.ServerConfig,
+    PlatformError.PlatformError,
+    FileSystem.FileSystem | Path.Path
+  >,
 ) =>
   Effect.gen(function* () {
     const descriptor = yield* Ref.make(initial);
@@ -104,7 +122,7 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
       getDescriptor: Ref.get(descriptor),
     });
     const authContext = yield* Layer.build(
-      layerEnvironmentAuth("t3-peer-link-peer-", initial.environmentId),
+      layerEnvironmentAuth("t3-peer-link-peer-", initial.environmentId, serverConfig),
     );
     const layerRecordBearers = HttpRouter.middleware(
       (httpEffect) =>
@@ -179,6 +197,8 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
     return {
       url,
       auth,
+      /** Its config, which its upload route and its tools share. */
+      config: Context.get(authContext, ServerConfig.ServerConfig),
       /** Its settings, as for turning its Linked environments beta off. */
       settings: Context.get(authContext, ServerSettings.ServerSettingsService),
       descriptor,

@@ -66,6 +66,11 @@ function ThreadHandoffDialog({
   const hasDraft = useThreadHasUnsentDraft(threadRef);
   const [picked, setPicked] = useState<EnvironmentId | null>(null);
   const options = targets.data?.options ?? [];
+  const blockedReason = targets.data?.blockedReason ?? null;
+  // A machine that stopped answering may answer again; offer a fresh probe.
+  const hasUnreachable = options.some(
+    (option) => option.reason !== null && !option.projectSelectionRequired,
+  );
   const chosen = defaultHandoffTarget(options, picked);
   const needsProject = chosen?.projectSelectionRequired === true;
   const project = useHandoffProject(
@@ -134,15 +139,29 @@ function ThreadHandoffDialog({
               {gt`Send or discard the unsent draft before moving.`}
             </p>
           ) : null}
-          {targets.data === null && targets.error === null ? (
+          {blockedReason !== null ? (
+            <p role="alert" className="text-destructive text-sm">
+              {blockedReason}
+            </p>
+          ) : targets.data === null && targets.error === null ? (
             <p className="flex items-center gap-2 text-muted-foreground text-sm">
               <Spinner size="sm" />
               <T>Asking linked machines…</T>
             </p>
           ) : targets.data === null ? (
-            <p role="alert" className="text-destructive text-sm">
-              {targets.error}
-            </p>
+            <div className="flex flex-col items-start gap-2">
+              <p role="alert" className="text-destructive text-sm">
+                {targets.error}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => targets.refresh()}
+                disabled={targets.isPending}
+              >
+                {gt`Try again`}
+              </Button>
+            </div>
           ) : options.length === 0 ? (
             <p className="text-muted-foreground text-sm">
               {gt`This machine has no linked machines.`}{" "}
@@ -151,38 +170,52 @@ function ThreadHandoffDialog({
               </Link>
             </p>
           ) : (
-            <RadioGroup
-              aria-label={gt`Machine to continue on`}
-              value={chosen?.environmentId ?? ""}
-              onValueChange={(value) => setPicked(value as EnvironmentId)}
-            >
-              {options.map((option) => (
-                <label
-                  key={option.environmentId}
-                  className="flex items-start gap-2.5 text-sm has-data-disabled:text-muted-foreground"
-                >
-                  <Radio
-                    className="mt-0.5"
-                    value={option.environmentId}
-                    disabled={option.reason !== null && !option.projectSelectionRequired}
-                  />
-                  <span className="flex min-w-0 flex-col gap-0.5">
-                    <span className="flex min-w-0 items-center gap-1.5 font-medium">
-                      <EnvironmentMachineIcon
-                        kind={machines.get(option.environmentId) ?? "server"}
-                        className="size-3.5 shrink-0"
-                      />
-                      <span className="truncate">
-                        <Var>{option.label}</Var>
+            <div className="flex flex-col gap-2">
+              <RadioGroup
+                aria-label={gt`Machine to continue on`}
+                value={chosen?.environmentId ?? ""}
+                onValueChange={(value) => setPicked(value as EnvironmentId)}
+              >
+                {options.map((option) => (
+                  <label
+                    key={option.environmentId}
+                    className="flex items-start gap-2.5 text-sm has-data-disabled:text-muted-foreground"
+                  >
+                    <Radio
+                      className="mt-0.5"
+                      value={option.environmentId}
+                      disabled={option.reason !== null && !option.projectSelectionRequired}
+                    />
+                    <span className="flex min-w-0 flex-col gap-0.5">
+                      <span className="flex min-w-0 items-center gap-1.5 font-medium">
+                        <EnvironmentMachineIcon
+                          kind={machines.get(option.environmentId) ?? "server"}
+                          className="size-3.5 shrink-0"
+                        />
+                        <span className="truncate">
+                          <Var>{option.label}</Var>
+                        </span>
                       </span>
+                      {option.reason === null ? null : (
+                        <span className="text-muted-foreground text-xs">{option.reason}</span>
+                      )}
                     </span>
-                    {option.reason === null ? null : (
-                      <span className="text-muted-foreground text-xs">{option.reason}</span>
-                    )}
-                  </span>
-                </label>
-              ))}
-            </RadioGroup>
+                  </label>
+                ))}
+              </RadioGroup>
+              {hasUnreachable ? (
+                <div className="flex justify-end">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => targets.refresh()}
+                    disabled={targets.isPending}
+                  >
+                    {gt`Try again`}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
           )}
           {project.picker}
         </DialogPanel>
@@ -198,6 +231,7 @@ function ThreadHandoffDialog({
             }}
             disabled={
               hasDraft ||
+              blockedReason !== null ||
               chosen === undefined ||
               (needsProject && !project.projectId && !project.clone)
             }

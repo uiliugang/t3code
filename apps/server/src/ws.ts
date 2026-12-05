@@ -3020,8 +3020,13 @@ export const layerWsRpc = (
         }),
         [WS_METHODS.threadHandoffOptions]: ({ threadId }) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": threadId }).pipe(
-            Effect.andThen(threadHandoff.options(threadId)),
-            Effect.map((options) => ({ options })),
+            // A local blocker spares every linked machine a probe that cannot change it.
+            Effect.andThen(threadHandoff.preflight(threadId)),
+            Effect.flatMap((preflight) =>
+              preflight.blockedReason === undefined
+                ? threadHandoff.options(threadId).pipe(Effect.map((options) => ({ options })))
+                : Effect.succeed({ options: [], blockedReason: preflight.blockedReason }),
+            ),
           ),
         [WS_METHODS.threadHandoffStart]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(

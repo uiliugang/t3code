@@ -84,6 +84,11 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
   };
 
   const options = targets.data?.options ?? [];
+  const blockedReason = targets.data?.blockedReason ?? null;
+  // A machine that stopped answering may answer again; offer a fresh probe.
+  const hasUnreachable = options.some(
+    (option) => option.reason !== null && !option.projectSelectionRequired,
+  );
   const chosen = options.find((option) => option.environmentId === picked);
   const needsProject = chosen?.projectSelectionRequired === true;
   const project = useHandoffProject(
@@ -116,52 +121,85 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
           <T>Send or discard the unsent draft before moving.</T>
         </Text>
       ) : null}
-      {targets.data === null ? (
-        <Text className="pt-4 text-sm text-foreground-muted">
-          {targets.error ?? gt`Asking linked machines…`}
+      {blockedReason !== null ? (
+        <Text accessibilityRole="alert" className="pt-4 text-sm text-danger-foreground">
+          {blockedReason}
         </Text>
+      ) : targets.data === null ? (
+        <View className="gap-2 pt-4">
+          <Text className="text-sm text-foreground-muted">
+            {targets.error ?? gt`Asking linked machines…`}
+          </Text>
+          {targets.error === null ? null : (
+            <Button
+              label={gt`Try again`}
+              tone="secondary"
+              disabled={targets.isPending}
+              onPress={targets.refresh}
+            />
+          )}
+        </View>
       ) : options.length === 0 ? (
         <Text className="pt-4 text-sm text-foreground-muted">
           <T>This machine has no linked machines. Link one in Settings on desktop or web.</T>
         </Text>
       ) : (
-        options.map((option) => {
-          const disabled =
-            (option.reason !== null && !option.projectSelectionRequired) ||
-            starting !== null ||
-            outboxWaiting ||
-            hasDraft ||
-            !localWorkLoaded;
-          return (
-            <Pressable
-              key={option.environmentId}
-              accessibilityRole="button"
-              accessibilityState={{ disabled, busy: starting === option.environmentId }}
-              disabled={disabled}
-              onPress={() => {
-                if (option.projectSelectionRequired) setPicked(option.environmentId);
-                else void choose(option.environmentId);
-              }}
-              className="border-b border-border py-3.5 active:opacity-70 disabled:opacity-50"
-            >
-              <Text className="text-base font-t3-bold text-foreground">
-                {starting === option.environmentId
-                  ? gt`Moving to ${{ machine: option.label }}…`
-                  : option.label}
-              </Text>
-              {option.reason === null ? null : (
-                <Text className="text-xs text-foreground-muted">{option.reason}</Text>
-              )}
-            </Pressable>
-          );
-        })
+        <View>
+          {options.map((option) => {
+            const disabled =
+              blockedReason !== null ||
+              (option.reason !== null && !option.projectSelectionRequired) ||
+              starting !== null ||
+              outboxWaiting ||
+              hasDraft ||
+              !localWorkLoaded;
+            return (
+              <Pressable
+                key={option.environmentId}
+                accessibilityRole="button"
+                accessibilityState={{ disabled, busy: starting === option.environmentId }}
+                disabled={disabled}
+                onPress={() => {
+                  if (option.projectSelectionRequired) setPicked(option.environmentId);
+                  else void choose(option.environmentId);
+                }}
+                className="border-b border-border py-3.5 active:opacity-70 disabled:opacity-50"
+              >
+                <Text className="text-base font-t3-bold text-foreground">
+                  {starting === option.environmentId
+                    ? gt`Moving to ${{ machine: option.label }}…`
+                    : option.label}
+                </Text>
+                {option.reason === null ? null : (
+                  <Text className="text-xs text-foreground-muted">{option.reason}</Text>
+                )}
+              </Pressable>
+            );
+          })}
+          {hasUnreachable ? (
+            <View className="pt-3">
+              <Button
+                label={gt`Try again`}
+                tone="secondary"
+                disabled={targets.isPending}
+                onPress={targets.refresh}
+              />
+            </View>
+          ) : null}
+        </View>
       )}
       {project.picker}
       {needsProject && picked !== undefined && (project.clone || project.projectId) ? (
         <Button
           label={project.clone ? gt`Add project and move` : gt`Move`}
           tone="primary"
-          disabled={starting !== null || outboxWaiting || hasDraft || !localWorkLoaded}
+          disabled={
+            blockedReason !== null ||
+            starting !== null ||
+            outboxWaiting ||
+            hasDraft ||
+            !localWorkLoaded
+          }
           onPress={() => {
             if (project.clone) project.clone();
             else void choose(picked, project.projectId);

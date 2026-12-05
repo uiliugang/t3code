@@ -98,6 +98,7 @@ function PendingHandoffRequest(props: {
   // Two clicks can land before a render.
   const inFlight = useRef(false);
   const options = targets.data?.options ?? [];
+  const blockedReason = targets.data?.blockedReason ?? null;
   // Machines this client is connected to and may link the thread's environment to itself.
   const candidates = handoffLinkCandidates(useLinkableMachines(props.environmentId, true));
   const mayLink = useEnvironmentsWithScope(candidates, AuthAccessWriteScope);
@@ -222,68 +223,81 @@ function PendingHandoffRequest(props: {
           </T>
         </p>
       </div>
-      <Select
-        value={target?.environmentId ?? null}
-        disabled={disabled || (options.length === 0 && linkable.length === 0)}
-        onValueChange={(value) => {
-          if (value) setPicked(value);
-        }}
-      >
-        <SelectTrigger size="sm" aria-label={gt`Machine to continue on`}>
-          <SelectValue>
-            {target?.label ??
-              (targets.data === null && targets.error === null
-                ? gt`Asking linked machines…`
-                : gt`Choose a machine`)}
-          </SelectValue>
-        </SelectTrigger>
-        <SelectPopup alignItemWithTrigger={false}>
-          {options.map((option) => (
-            <SelectItem
-              key={option.environmentId}
-              value={option.environmentId}
-              disabled={option.reason !== null && !option.projectSelectionRequired}
-            >
-              {option.reason === null || option.projectSelectionRequired
-                ? option.label
-                : `${option.label}: ${option.reason}`}
-            </SelectItem>
-          ))}
-          {linkable.map((machine) => (
-            <SelectItem key={machine.environmentId} value={machine.environmentId}>
-              {gt`${{ machine: machine.label }} (not linked yet)`}
-            </SelectItem>
-          ))}
-        </SelectPopup>
-      </Select>
-      {toLink !== undefined ? (
-        <div className="flex min-w-0 flex-col gap-2">
-          <p className="text-xs text-muted-foreground">
-            {gt`This machine is not linked to ${{ machine: toLink.label }} yet. Moving the thread links them first, with a code this device creates there. Choose what agents here may do there.`}
-          </p>
-          <LinkAccessPicker value={access} onChange={setAccess} disabled={disabled} forWriting />
-        </div>
-      ) : null}
-      {project.picker}
-      {hasDraft ? (
+      {blockedReason !== null ? (
         <p role="alert" className="text-xs text-destructive">
-          {gt`Send or discard the unsent draft before moving.`}
+          {blockedReason}
         </p>
-      ) : null}
-      {needsProject && project.picker === null && project.clone === undefined ? (
-        <p className="text-xs text-muted-foreground">
-          {chosen?.reason ?? gt`No project is available on this machine.`}
-        </p>
-      ) : null}
-      {(error ?? targets.error) !== null ? (
-        <p role="alert" className="text-xs text-destructive">
-          {error ?? targets.error}
-        </p>
-      ) : !canMove ? (
-        <p className="text-xs text-muted-foreground">
-          <T>Only someone who can run agents on this machine can move it or decline.</T>
-        </p>
-      ) : null}
+      ) : (
+        <>
+          <Select
+            value={target?.environmentId ?? null}
+            disabled={disabled || (options.length === 0 && linkable.length === 0)}
+            onValueChange={(value) => {
+              if (value) setPicked(value);
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt`Machine to continue on`}>
+              <SelectValue>
+                {target?.label ??
+                  (targets.data === null && targets.error === null
+                    ? gt`Asking linked machines…`
+                    : gt`Choose a machine`)}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup alignItemWithTrigger={false}>
+              {options.map((option) => (
+                <SelectItem
+                  key={option.environmentId}
+                  value={option.environmentId}
+                  disabled={option.reason !== null && !option.projectSelectionRequired}
+                >
+                  {option.reason === null || option.projectSelectionRequired
+                    ? option.label
+                    : `${option.label}: ${option.reason}`}
+                </SelectItem>
+              ))}
+              {linkable.map((machine) => (
+                <SelectItem key={machine.environmentId} value={machine.environmentId}>
+                  {gt`${{ machine: machine.label }} (not linked yet)`}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+          {toLink !== undefined ? (
+            <div className="flex min-w-0 flex-col gap-2">
+              <p className="text-xs text-muted-foreground">
+                {gt`This machine is not linked to ${{ machine: toLink.label }} yet. Moving the thread links them first, with a code this device creates there. Choose what agents here may do there.`}
+              </p>
+              <LinkAccessPicker
+                value={access}
+                onChange={setAccess}
+                disabled={disabled}
+                forWriting
+              />
+            </div>
+          ) : null}
+          {project.picker}
+          {hasDraft ? (
+            <p role="alert" className="text-xs text-destructive">
+              {gt`Send or discard the unsent draft before moving.`}
+            </p>
+          ) : null}
+          {needsProject && project.picker === null && project.clone === undefined ? (
+            <p className="text-xs text-muted-foreground">
+              {chosen?.reason ?? gt`No project is available on this machine.`}
+            </p>
+          ) : null}
+          {(error ?? targets.error) !== null ? (
+            <p role="alert" className="text-xs text-destructive">
+              {error ?? targets.error}
+            </p>
+          ) : !canMove ? (
+            <p className="text-xs text-muted-foreground">
+              <T>Only someone who can run agents on this machine can move it or decline.</T>
+            </p>
+          ) : null}
+        </>
+      )}
       <div className="flex items-center justify-end gap-2">
         <Button
           type="button"
@@ -307,6 +321,7 @@ function PendingHandoffRequest(props: {
           disabled={
             disabled ||
             hasDraft ||
+            blockedReason !== null ||
             target === undefined ||
             (needsProject && !project.projectId && !project.clone)
           }
