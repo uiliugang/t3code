@@ -26,6 +26,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Secrets from "../auth/ServerSecretStore.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as Events from "../orchestration-v2/EventSink.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Client from "./WechatClient.ts";
 import * as Store from "./WechatStore.ts";
 
@@ -73,6 +74,7 @@ const make = Effect.gen(function* () {
   const client = yield* Client.WechatClient;
   const store = yield* Store.WechatStore;
   const secrets = yield* Secrets.ServerSecretStore;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
   const threads = yield* Threads.ThreadManagementService;
   const events = yield* Events.EventSinkV2;
   const latestSequence = events.latestSequence().pipe(Effect.mapError(() => fail("storage")));
@@ -177,11 +179,28 @@ const make = Effect.gen(function* () {
     );
   });
   const target = Effect.fn("WechatBridge.target")(function* (connection: Store.Connection) {
-    if (!connection.threadId || !connection.projectId) return yield* fail("target");
+    let threadId = connection.threadId;
+    let projectId = connection.projectId;
+    if (!threadId || !projectId) {
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+      const firstMateThreadId =
+        settings?.firstMateEnabled === true ? settings.firstMateThreadId : null;
+      if (!firstMateThreadId) return yield* fail("target");
+      const shell = yield* threads
+        .getThreadShell(firstMateThreadId)
+        .pipe(Effect.mapError(() => fail("target")));
+      if (
+        !shell ||
+        shell.archivedAt !== null ||
+        shell.deletedAt !== null ||
+        shell.lineage.relationshipToParent === "subagent"
+      )
+        return yield* fail("target");
+      threadId = shell.id;
+      projectId = shell.projectId;
+    }
     const records = yield* threads
-      .getProjectThreadRecords({ projectId: connection.projectId, threadId: connection.threadId }, [
-        "runs",
-      ])
+      .getProjectThreadRecords({ projectId, threadId }, ["runs"])
       .pipe(Effect.mapError(() => fail("target")));
     if (
       records.thread.archivedAt !== null ||
@@ -189,7 +208,7 @@ const make = Effect.gen(function* () {
       records.thread.lineage.relationshipToParent === "subagent"
     )
       return yield* fail("target");
-    return { ...records, threadId: connection.threadId, projectId: connection.projectId };
+    return { ...records, threadId, projectId };
   });
   const processInbox = Effect.fn("WechatBridge.processInbox")(function* (
     connection: Store.Connection,

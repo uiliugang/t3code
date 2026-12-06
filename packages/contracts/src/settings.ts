@@ -1931,6 +1931,16 @@ export const ServerSettings = Schema.Struct({
   mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Skill names hidden from every agent on this environment. */
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  firstMateEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  firstMateThreadId: Schema.NullOr(ThreadId).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  firstMateGlobalSupervision: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  firstMateAutoRemediate: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  firstMateExcludedThreadIds: Schema.Array(ThreadId).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  firstMateWatchedThreadIds: Schema.Array(ThreadId).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2471,6 +2481,12 @@ export const ServerSettingsPatch = Schema.Struct({
    */
   mcpServers: Schema.optionalKey(Schema.Record(McpServerName, Schema.NullOr(McpServerConfig))),
   disabledSkills: Schema.optionalKey(DisabledSkills),
+  firstMateEnabled: Schema.optionalKey(Schema.Boolean),
+  firstMateThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  firstMateGlobalSupervision: Schema.optionalKey(Schema.Boolean),
+  firstMateAutoRemediate: Schema.optionalKey(Schema.Boolean),
+  firstMateExcludedThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
+  firstMateWatchedThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

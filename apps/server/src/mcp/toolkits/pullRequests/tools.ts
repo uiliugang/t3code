@@ -3,6 +3,7 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   PositiveInt,
+  ProjectId,
   PullRequestCheck,
   PullRequestCommentKind,
   PullRequestChecksState,
@@ -62,6 +63,11 @@ const watchDependencies = [...dependencies, PullRequestWatchService.PullRequestW
 
 export const PullRequestTargetInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
+  projectId: Schema.optional(
+    ProjectId.annotate({
+      description: "Project. Default: this thread's project.",
+    }),
+  ),
   threadId: Schema.optional(
     ThreadId.annotate({
       description: "Thread. Default: this thread.",
@@ -504,6 +510,12 @@ const ReadPullRequestGuideTool = Tool.make("read_pull_request_guide", {
 
 export const ThreadPullRequestInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
+  projectId: Schema.optional(
+    ProjectId.annotate({
+      description: "Project. Default: this thread's project.",
+    }),
+  ),
+  url: Schema.optional(TrimmedNonEmptyString),
   number: Schema.optional(PositiveInt.annotate({ description: "Default: branch PR." })),
   repository: Schema.optional(TrimmedNonEmptyString),
 });
@@ -668,9 +680,14 @@ const ReadPullRequestTool = Tool.make("pull_request_read", {
 const RepositoryAlias = Schema.optional(TrimmedNonEmptyString);
 
 const ListPullRequestsTool = Tool.make("pull_request_list", {
-  description: "List PRs by workspace alias.",
+  description: "List PRs by workspace alias or project.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
+    projectId: Schema.optional(
+      ProjectId.annotate({
+        description: "Project. Default: this thread's project.",
+      }),
+    ),
     repositoryAlias: RepositoryAlias,
     state: Schema.optional(PullRequestListState.annotate({ description: "Default: open." })),
     involvement: Schema.optional(PullRequestInvolvement),
