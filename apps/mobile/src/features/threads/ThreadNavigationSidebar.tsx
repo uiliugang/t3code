@@ -1,7 +1,14 @@
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { formatProjectDisplayName } from "@t3tools/shared/projectPresentation";
+import { Atom } from "effect/reactivity";
 import { useProjectPresentation } from "../../lib/useProjectPresentation";
 import { useUiTranslation } from "../../lib/useUiTranslation";
-import { useGT, useMessages } from "gt-react-native";
+import { msg, useGT, useMessages } from "gt-react-native";
+import * as Dialog from "../../components/ui/Dialog";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
@@ -33,7 +40,16 @@ import { Button } from "../../components/ui/Button";
 import { useBarInset } from "../../components/ui/useBarInset";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { useProjects } from "../../state/entities";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  filterMobileNonFirstMateProjects,
+  HomeFirstMateBanner,
+  isMobileFirstMateThread,
+  summarizeMobileFirstMateStatus,
+  type HomeFirstMateEntry,
+} from "../home/HomeFirstMateBanner";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
 import { useThreadListNow } from "./use-thread-list-now";
 import { usePendingThreadOrder } from "../../state/thread-order";
@@ -140,6 +156,8 @@ export function ThreadNavigationSidebar(props: ThreadNavigationSidebarProps) {
   );
 }
 
+const FIRST_MATE_UNAVAILABLE_PERMISSION_ATOM = Atom.make(false);
+
 function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const t = useUiTranslation();
   const { capitalizeProjectNames } = useProjectPresentation();
@@ -156,10 +174,23 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const { fabSize } = useAndroidControlSizing();
   const workspace = useWorkspaceTabControls();
   const listRef = useRef<LegendListRef>(null);
-  const projects = useProjects();
-  const threads = useAtomValueWhileVisible(
+  const rawProjects = useProjects();
+  const rawThreads = useAtomValueWhileVisible(
     steadyNavigationThreadShellsAtom,
     use(NativeWorkspaceTabActivityContext)?.active ?? true,
+  );
+  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
+  const ensureFirstMate = useAtomCommand(serverEnvironment.ensureFirstMate, {
+    reportFailure: false,
+  });
+  const [openingFirstMate, setOpeningFirstMate] = useState(false);
+  const threads = useMemo(
+    () => rawThreads.filter((thread) => !isMobileFirstMateThread(thread, serverConfigs)),
+    [rawThreads, serverConfigs],
+  );
+  const projects = useMemo(
+    () => filterMobileNonFirstMateProjects(rawProjects, rawThreads, serverConfigs),
+    [rawProjects, rawThreads, serverConfigs],
   );
   const selectedThreadKey = useSidebarRowThreadKey(props.selectedThreadKey);
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
@@ -194,6 +225,86 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   );
   const { options, setSelectedEnvironmentId, setSelectedProjectKeys } =
     useHomeListOptions(availableEnvironmentIds);
+  const firstMateTarget = (() => {
+    const candidates =
+      options.selectedEnvironmentId === null
+        ? environments
+        : environments.filter(
+            (environment) => environment.environmentId === options.selectedEnvironmentId,
+          );
+    for (const environment of candidates) {
+      if (environment.connectionState !== "connected") continue;
+      const settings = serverConfigs.get(environment.environmentId)?.settings;
+      if (settings?.firstMateEnabled === true) {
+        return { environmentId: environment.environmentId, settings };
+      }
+    }
+    return null;
+  })();
+  const canEnsureFirstMate = useAtomValue(
+    firstMateTarget === null
+      ? FIRST_MATE_UNAVAILABLE_PERMISSION_ATOM
+      : serverEnvironment.ensureFirstMate.permissionAtom(firstMateTarget.environmentId),
+  );
+  const firstMateStatus =
+    firstMateTarget === null
+      ? null
+      : summarizeMobileFirstMateStatus({
+          environmentId: firstMateTarget.environmentId,
+          settings: firstMateTarget.settings,
+          threads: rawThreads,
+        });
+  const handleOpenFirstMate = () => {
+    if (firstMateTarget === null || !canEnsureFirstMate || openingFirstMate) return;
+    const loadedThread = firstMateStatus?.firstMateThread ?? null;
+    if (
+      loadedThread !== null &&
+      loadedThread.archivedAt === null &&
+      loadedThread.settledOverride !== "settled"
+    ) {
+      props.onSelectThread(loadedThread);
+      return;
+    }
+    setOpeningFirstMate(true);
+    void ensureFirstMate({
+      environmentId: firstMateTarget.environmentId,
+      input: {},
+    }).then((result) => {
+      setOpeningFirstMate(false);
+      if (result._tag === "Success") {
+        props.onOpenThread({
+          environmentId: firstMateTarget.environmentId,
+          threadId: result.value.threadId,
+        });
+        return;
+      }
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        Dialog.alert(
+          messages(msg("Could not open First Mate")),
+          errorDisplayMessage(error, messages) ?? messages(msg("An error occurred.")),
+        );
+      }
+    });
+  };
+  const firstMateEntry: HomeFirstMateEntry | null =
+    firstMateTarget !== null && firstMateStatus !== null
+      ? {
+          environmentId: firstMateTarget.environmentId,
+          threadId: firstMateTarget.settings.firstMateThreadId,
+          status: firstMateStatus,
+          disabled: !canEnsureFirstMate || openingFirstMate,
+          opening: openingFirstMate,
+          onPress: handleOpenFirstMate,
+        }
+      : null;
+  const firstMateSelected =
+    firstMateEntry !== null &&
+    firstMateEntry.threadId !== null &&
+    selectedThreadKey === scopedThreadKey(firstMateEntry.environmentId, firstMateEntry.threadId);
+  const firstMateHeader = firstMateEntry ? (
+    <HomeFirstMateBanner entry={firstMateEntry} pane="sidebar" selected={firstMateSelected} />
+  ) : undefined;
   const searchEnvironmentIds =
     options.selectedEnvironmentId === null
       ? workspaceEnvironments
@@ -393,7 +504,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   );
   const shelfAnchor = useThreadListShelfAnchor({
     listRef,
-    listMounted: Platform.OS === "ios" || listItems.length > 0,
+    listMounted: Platform.OS === "ios" || listItems.length > 0 || firstMateEntry !== null,
     estimatedItemSize: 64,
     nativeTopInset: Platform.OS === "ios" ? barInset : 0,
     paddingBottom: Platform.OS === "ios" ? iosListPaddingBottom : androidListPaddingBottom,
@@ -750,6 +861,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
+                ListHeaderComponent={firstMateHeader}
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>
@@ -778,7 +890,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           overflow: "hidden",
         }}
       >
-        {listItems.length === 0 ? (
+        {listItems.length === 0 && firstMateEntry === null ? (
           <View className="flex-1 items-center justify-center">{listEmpty}</View>
         ) : (
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
@@ -810,6 +922,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
+                ListHeaderComponent={firstMateHeader}
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>

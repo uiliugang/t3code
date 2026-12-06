@@ -273,6 +273,7 @@ import {
 } from "../hooks/useSettings";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { usePanelAnimationSettings, usePanelPresence } from "../panelAnimations";
+import { filterNonFirstMateProjects } from "../lib/firstMate";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useWorktreeRepositoryChoices } from "../hooks/useWorktreeRepositoryChoices";
 import { useRememberedWorktreeRepositories } from "../worktreeRepositoryChoiceStore";
@@ -306,7 +307,11 @@ import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query"
 import { filesystemEnvironment } from "../state/filesystem";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import { useEnvironmentScope } from "~/state/session";
-import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
+import {
+  environmentServerConfigsAtom,
+  primaryServerKeybindingsAtom,
+  serverEnvironment,
+} from "../state/server";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { environmentThreadDetails, threadEnvironment } from "../state/threads";
 import {
@@ -322,6 +327,8 @@ import {
   usePrimaryEnvironment,
 } from "../state/environments";
 import {
+  readProjects,
+  readThreadShells,
   resolveThreadDetailRef,
   useEnvironmentSupportsServerBrowser,
   useProject,
@@ -1393,7 +1400,24 @@ export default function ChatView(props: ChatViewProps) {
     !isServerThread && (draftFallback || draftDefaultModelSelection)
       ? (draftModelResolution?.selection ?? null)
       : activeProjectSettings.settings.defaultModelSelection;
+  const isActiveFirstMate =
+    isServerThread &&
+    activeThreadShell?.archivedAt === null &&
+    settings.firstMateEnabled === true &&
+    settings.firstMateThreadId === activeThread?.id;
   const handleNewThreadInActiveProject = () => {
+    if (isActiveFirstMate) {
+      const fallbackProject = filterNonFirstMateProjects(
+        readProjects(),
+        readThreadShells(),
+        appAtomRegistry.get(environmentServerConfigsAtom),
+      )[0];
+      startNewThreadForProject(
+        fallbackProject ? scopeProjectRef(fallbackProject.environmentId, fallbackProject.id) : null,
+        handleNewThread,
+      );
+      return;
+    }
     startNewThreadForProject(activeProjectRef, handleNewThread);
   };
   const handleNewThreadInActiveProjectStable = useStableCallback(handleNewThreadInActiveProject);
@@ -3990,7 +4014,7 @@ export default function ChatView(props: ChatViewProps) {
               isServerThread={isServerThread}
               activeThreadTitle={activeThread.title}
               activeThreadLinkOrigin={activeThreadShell?.linkOrigin?.label ?? null}
-              activeProject={activeProject ?? null}
+              activeProject={isActiveFirstMate ? null : (activeProject ?? null)}
               activeProjectNameOverride={isAdhocGroupDraft ? draftThread?.groupTitle : undefined}
               activeProjectIsGroupOverride={isAdhocGroupDraft}
               parentThreadLink={headerParentThreadLink}

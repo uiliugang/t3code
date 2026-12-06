@@ -1,9 +1,4 @@
-import type {
-  EnvironmentProject,
-  EnvironmentThreadShell,
-} from "@t3tools/client-runtime/state/shell";
-import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
-import type { EnvironmentId, ServerSettings, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { part, plural, useGT } from "gt-react-native";
 import { View } from "react-native";
 
@@ -12,22 +7,21 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { cn } from "../../lib/cn";
-import { scopedProjectKey } from "../../lib/scopedEntities";
 import {
   THREAD_LIST_V2_ROW_DIVIDER_CLASS_NAME,
   selectedThreadRowColors,
 } from "../threads/thread-list-v2-row-appearance";
+import { type HomeFirstMateStatus } from "./firstMate.logic";
 
-const FIRST_MATE_PROJECT_TITLE = "First Mate";
-const FIRST_MATE_WORKSPACE_ROOT_PATTERN = /(?:^|[/\\])first-mate[/\\]?$/i;
-
-export interface HomeFirstMateStatus {
-  readonly firstMateThread: EnvironmentThreadShell | null;
-  readonly firstMateNeedsInput: boolean;
-  readonly firstMateWorking: boolean;
-  readonly pendingSupervisedCount: number;
-  readonly workingSupervisedCount: number;
-}
+export {
+  buildMobileFirstMateSupervisionPatch,
+  filterMobileNonFirstMateProjects,
+  isMobileFirstMateSupervisionEligible,
+  isMobileFirstMateThread,
+  isMobileThreadSupervisedByFirstMate,
+  summarizeMobileFirstMateStatus,
+  type HomeFirstMateStatus,
+} from "./firstMate.logic";
 
 export interface HomeFirstMateEntry {
   readonly environmentId: EnvironmentId;
@@ -36,93 +30,6 @@ export interface HomeFirstMateEntry {
   readonly disabled: boolean;
   readonly opening: boolean;
   readonly onPress: () => void;
-}
-
-export function isMobileFirstMateThread(
-  thread: Pick<EnvironmentThreadShell, "environmentId" | "id" | "archivedAt">,
-  serverConfigs: ReadonlyMap<EnvironmentId, { readonly settings: ServerSettings }>,
-): boolean {
-  if (thread.archivedAt !== null) return false;
-  const settings = serverConfigs.get(thread.environmentId)?.settings;
-  return settings?.firstMateEnabled === true && settings.firstMateThreadId === thread.id;
-}
-
-export function filterMobileNonFirstMateProjects<
-  P extends Pick<EnvironmentProject, "environmentId" | "id" | "title" | "workspaceRoot">,
->(
-  projects: readonly P[],
-  threads: readonly Pick<
-    EnvironmentThreadShell,
-    "environmentId" | "id" | "projectId" | "archivedAt"
-  >[],
-  serverConfigs: ReadonlyMap<EnvironmentId, { readonly settings: ServerSettings }>,
-): P[] {
-  const firstMateProjectKeys = new Set<string>();
-  const nonFirstMateProjectKeys = new Set<string>();
-  for (const thread of threads) {
-    if (isMobileFirstMateThread(thread, serverConfigs)) {
-      firstMateProjectKeys.add(scopedProjectKey(thread.environmentId, thread.projectId));
-    } else if (thread.archivedAt === null) {
-      nonFirstMateProjectKeys.add(scopedProjectKey(thread.environmentId, thread.projectId));
-    }
-  }
-  return projects.filter((project) => {
-    const key = scopedProjectKey(project.environmentId, project.id);
-    if (nonFirstMateProjectKeys.has(key)) return true;
-    const settings = serverConfigs.get(project.environmentId)?.settings;
-    if (settings?.firstMateEnabled !== true) return true;
-    if (firstMateProjectKeys.has(key)) return false;
-    return !(
-      project.title === FIRST_MATE_PROJECT_TITLE &&
-      FIRST_MATE_WORKSPACE_ROOT_PATTERN.test(project.workspaceRoot)
-    );
-  });
-}
-
-export function summarizeMobileFirstMateStatus(input: {
-  readonly environmentId: EnvironmentId;
-  readonly settings: ServerSettings;
-  readonly threads: readonly EnvironmentThreadShell[];
-}): HomeFirstMateStatus {
-  const { environmentId, settings, threads } = input;
-  let firstMateThread: EnvironmentThreadShell | null = null;
-  let pendingSupervisedCount = 0;
-  let workingSupervisedCount = 0;
-
-  for (const thread of threads) {
-    if (thread.environmentId !== environmentId || thread.archivedAt !== null) continue;
-    if (settings.firstMateThreadId !== null && thread.id === settings.firstMateThreadId) {
-      firstMateThread = thread;
-      continue;
-    }
-    if (
-      thread.lineage.relationshipToParent === "subagent" ||
-      thread.lineage.sideChat === true ||
-      settings.firstMateExcludedThreadIds.includes(thread.id)
-    ) {
-      continue;
-    }
-    const supervised =
-      settings.firstMateGlobalSupervision || settings.firstMateWatchedThreadIds.includes(thread.id);
-    if (!supervised) continue;
-
-    if (thread.hasPendingApprovals || thread.hasPendingUserInput) {
-      pendingSupervisedCount += 1;
-    } else if (isThreadWorking(thread)) {
-      workingSupervisedCount += 1;
-    }
-  }
-
-  return {
-    firstMateThread,
-    firstMateNeedsInput: Boolean(
-      firstMateThread &&
-      (firstMateThread.hasPendingApprovals || firstMateThread.hasPendingUserInput),
-    ),
-    firstMateWorking: Boolean(firstMateThread && isThreadWorking(firstMateThread)),
-    pendingSupervisedCount,
-    workingSupervisedCount,
-  };
 }
 
 export function HomeFirstMateBanner({
