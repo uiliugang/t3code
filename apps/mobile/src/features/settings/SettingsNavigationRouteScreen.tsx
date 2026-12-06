@@ -12,6 +12,7 @@ import {
   resolveHiddenNavigationTabs,
 } from "../layout/workspace/navigation-tab-order";
 import { botSymbolName } from "../bot/bot.logic";
+import { BotPetIcon } from "../bot/BotPetIcon";
 import { useActiveBotEnabled, useActiveBotIcon, useActiveBotName } from "../../state/bot";
 import { AppText as Text } from "../../components/ui/AppText";
 import { IconButton } from "../../components/ui/IconButton";
@@ -30,6 +31,7 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { resolveWorkspaceTabOrder } from "../layout/workspace/workspace-tabs-state";
 import { useUiTranslation } from "../../lib/useUiTranslation";
+import { useAppearancePreferences } from "./appearance/AppearancePreferencesProvider";
 
 export function SettingsNavigationRouteScreen() {
   const t = useUiTranslation();
@@ -41,7 +43,12 @@ export function SettingsNavigationRouteScreen() {
   const botName = useActiveBotName();
   const botIcon = useActiveBotIcon();
   const { layout } = useAdaptiveWorkspaceLayout();
-  const capacity = Platform.OS === "android" && layout.usesSplitView ? 5 : 4;
+  const { androidNavigationStyle, themeVariables } = useAppearancePreferences();
+  // The Material bottom bar and the split-view rail both hold all five primary tabs.
+  const capacity =
+    Platform.OS === "android" && (layout.usesSplitView || androidNavigationStyle === "material")
+      ? 5
+      : 4;
   const enabled = useEnabledNavigationTabs();
   const preferences = useAtomValue(mobilePreferencesAtom);
   const hidden = resolveHiddenNavigationTabs(
@@ -79,7 +86,11 @@ export function SettingsNavigationRouteScreen() {
             )
             .map((tab, index) => (
               <View key={tab} className="flex-row items-center gap-3 px-4 py-3">
-                <SymbolView name={tabIcon(tab)} size={22} tintColorClassName="accent-icon" />
+                {tab === "bot" ? (
+                  <BotPetIcon icon={botIcon} size={22} color={themeVariables["--color-icon"]} />
+                ) : (
+                  <SymbolView name={tabIcon(tab)} size={22} tintColorClassName="accent-icon" />
+                )}
                 <View className="flex-1">
                   <Text>{tabLabel(tab)}</Text>
                   <Text className="text-xs text-foreground-muted">

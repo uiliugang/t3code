@@ -110,7 +110,7 @@ export function AndroidWorkspaceNavigation(props: {
   const window = useWindowDimensions();
   const rail = Boolean(props.rail);
   const floating = !rail && Boolean(props.floating);
-  const tabs = androidWorkspaceNavigationTabs(order, hidden, rail);
+  const tabs = androidWorkspaceNavigationTabs(order, hidden, rail, floating);
   const { containerColor, indicatorColor, selectedColor, unselectedColor } =
     androidWorkspaceNavigationColors(colors, rail, floating);
   const selectedTab = androidWorkspaceSelectedTab(
@@ -120,7 +120,7 @@ export function AndroidWorkspaceNavigation(props: {
       workspace.state.selectedTab,
       root?.settingsOpen ?? false,
       hidden,
-      rail ? 5 : 4,
+      rail || !floating ? 5 : 4,
     ),
   );
   // FloatingWorkspaceTabs starts the bar at the left inset, so a cutout narrows the room.

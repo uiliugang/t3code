@@ -1,4 +1,4 @@
-import { effectiveBotName } from "@t3tools/contracts";
+import { DEFAULT_BOT_ICON, effectiveBotName } from "@t3tools/contracts";
 import type { SettingsPageTarget } from "./components/settings-page-targets";
 import { overflowNavigationTabs } from "../layout/workspace/navigation-tab-order";
 import {
@@ -7,7 +7,7 @@ import {
   useNavigationTabOrder,
   useHiddenNavigationTabs,
 } from "../layout/workspace/navigation-tabs";
-import { botSymbolName } from "../bot/bot.logic";
+import { BotPetIcon } from "../bot/BotPetIcon";
 import { useActiveBotIcon, useActiveBotName } from "../../state/bot";
 import { currentWorkspaceSelections } from "../layout/workspace/workspace-selection-store";
 import { rememberedSettingsPage } from "../layout/workspace/workspace-tab-navigation";
@@ -39,6 +39,7 @@ import { filterSettingsSections } from "./settings-search";
 import { usePaneRole } from "../../components/ui/Pane";
 import { useGT, useMessages } from "gt-react-native";
 import { useUiTranslation } from "../../lib/useUiTranslation";
+import { useAppearancePreferences } from "./appearance/AppearancePreferencesProvider";
 
 export function SettingsRouteScreen() {
   const list = useSettingsListPlacement();
@@ -261,6 +262,7 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
 
 function useSettingsIndexSections(): SettingsListSection[] {
   const gt = useGT();
+  const { themeVariables } = useAppearancePreferences();
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
   const noServerTargets = selectedTargets.length === 0;
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
@@ -308,11 +310,19 @@ function useSettingsIndexSections(): SettingsListSection[] {
       rows: [
         ...(botTarget
           ? [
-              serverPage(
-                "SettingsBot",
-                botSymbolName(botTarget.serverConfig.settings.botIcon),
-                effectiveBotName(botTarget.serverConfig.settings.botName),
-              ),
+              {
+                id: "SettingsBot",
+                leading: (
+                  <BotPetIcon
+                    icon={botTarget.serverConfig.settings.botIcon ?? DEFAULT_BOT_ICON}
+                    size={20}
+                    color={themeVariables["--color-icon"]}
+                  />
+                ),
+                label: effectiveBotName(botTarget.serverConfig.settings.botName),
+                target: "SettingsBot",
+                disabled: noServerTargets,
+              } satisfies SettingsListRow,
             ]
           : []),
         serverPage("SettingsProviderAccounts", "person.crop.circle", gt`Providers`),
@@ -352,12 +362,21 @@ function useOverflowRows(): SettingsListRow[] {
   const botName = useActiveBotName();
   const botIcon = useActiveBotIcon();
   const { layout } = useAdaptiveWorkspaceLayout();
+  const { androidNavigationStyle, themeVariables } = useAppearancePreferences();
+  // The material bottom bar holds all five primary tabs; the split-view rail holds them too.
+  const capacity = Platform.OS === "android" && androidNavigationStyle === "material" ? 5 : 4;
   const tabs =
-    Platform.OS === "android" && layout.usesSplitView ? [] : overflowNavigationTabs(order, hidden);
+    Platform.OS === "android" && layout.usesSplitView
+      ? []
+      : overflowNavigationTabs(order, hidden, capacity);
   const selectTab = useSelectWorkspaceTab();
   return tabs.map((tab) => ({
     id: tab,
-    icon: tab === "bot" ? botSymbolName(botIcon) : NAVIGATION_TAB_ICONS[tab],
+    ...(tab === "bot"
+      ? {
+          leading: <BotPetIcon icon={botIcon} size={20} color={themeVariables["--color-icon"]} />,
+        }
+      : { icon: NAVIGATION_TAB_ICONS[tab] }),
     label: tab === "bot" ? botName : m(WORKSPACE_TAB_LABELS[tab]),
     onPress: () => selectTab(tab),
   }));

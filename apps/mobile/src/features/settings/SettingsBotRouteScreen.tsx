@@ -25,7 +25,6 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -43,7 +42,8 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { botSymbolName } from "../bot/bot.logic";
+import { BotPetIcon } from "../bot/BotPetIcon";
+import { useAppearancePreferences } from "./appearance/AppearancePreferencesProvider";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
@@ -68,6 +68,9 @@ const BOT_ICON_LABELS: Readonly<Record<BotIconId, string | Msg>> = {
   fish: msg({ context: "pet bot icon" })`Fish`,
   bot: msg({ context: "pet bot icon" })`Robot`,
 };
+
+/** Two fixed rows of four keep the picker from wrapping under Android's Yoga layout. */
+const BOT_ICON_ROWS = [BOT_ICON_IDS.slice(0, 4), BOT_ICON_IDS.slice(4, 8)] as const;
 
 function BotNameField(props: {
   readonly value: string | null;
@@ -324,6 +327,7 @@ export function SettingsBotRouteScreen() {
   const m = useMessages();
   const t = useUiTranslation();
   const insets = useSafeAreaInsets();
+  const { themeVariables } = useAppearancePreferences();
   const environmentMenu = useSettingsEnvironmentMenu();
   const { selectedTargets } = useSettingsEnvironmentFilter();
   const writableEnvironments = useEnvironmentsWithScope(selectedTargets, AuthSettingsWriteScope);
@@ -441,43 +445,55 @@ export function SettingsBotRouteScreen() {
                 </View>
                 <View className="gap-2 pt-1">
                   <Text className="text-sm font-t3-medium text-foreground-muted">{gt`Icon`}</Text>
-                  <View className="flex-row flex-wrap gap-2">
-                    {BOT_ICON_IDS.map((iconId) => {
-                      const selected = selectedIcon === iconId;
-                      const label = m(BOT_ICON_LABELS[iconId]);
-                      return (
-                        <Pressable
-                          key={iconId}
-                          accessibilityRole="button"
-                          accessibilityLabel={label}
-                          accessibilityState={{ selected, disabled: disabledFor("botIcon") }}
-                          disabled={disabledFor("botIcon")}
-                          onPress={() => write({ botIcon: iconId })}
-                          className={cn(
-                            "min-w-[22%] flex-1 items-center justify-center gap-1 rounded-2xl border px-2 py-2.5",
-                            selected
-                              ? "border-primary bg-primary/10"
-                              : "border-border-subtle bg-surface",
-                            disabledFor("botIcon") && "opacity-50",
-                          )}
-                        >
-                          <SymbolView
-                            name={botSymbolName(iconId)}
-                            size={20}
-                            tintColorClassName={selected ? "accent-primary" : "accent-icon"}
-                          />
-                          <Text
-                            numberOfLines={1}
-                            className={cn(
-                              "text-xs",
-                              selected ? "font-t3-semibold text-primary" : "text-foreground-muted",
-                            )}
-                          >
-                            {label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
+                  {/* Explicit 2x4 rows: flex-wrap lets Android Yoga stretch the first row and
+                      clip the second inside this card. */}
+                  <View className="gap-2">
+                    {BOT_ICON_ROWS.map((row) => (
+                      <View key={row[0]} className="flex-row gap-2">
+                        {row.map((iconId) => {
+                          const selected = selectedIcon === iconId;
+                          const label = m(BOT_ICON_LABELS[iconId]);
+                          return (
+                            <Pressable
+                              key={iconId}
+                              accessibilityRole="button"
+                              accessibilityLabel={label}
+                              accessibilityState={{ selected, disabled: disabledFor("botIcon") }}
+                              disabled={disabledFor("botIcon")}
+                              onPress={() => write({ botIcon: iconId })}
+                              className={cn(
+                                "flex-1 items-center justify-center gap-1.5 rounded-2xl border px-2 py-2.5",
+                                selected
+                                  ? "border-primary bg-primary/10"
+                                  : "border-border-subtle bg-surface",
+                                disabledFor("botIcon") && "opacity-50",
+                              )}
+                            >
+                              <BotPetIcon
+                                icon={iconId}
+                                size={20}
+                                color={
+                                  selected
+                                    ? themeVariables["--color-primary"]
+                                    : themeVariables["--color-icon"]
+                                }
+                              />
+                              <Text
+                                numberOfLines={1}
+                                className={cn(
+                                  "text-xs",
+                                  selected
+                                    ? "font-t3-semibold text-primary"
+                                    : "text-foreground-muted",
+                                )}
+                              >
+                                {label}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    ))}
                   </View>
                 </View>
               </View>
@@ -485,7 +501,13 @@ export function SettingsBotRouteScreen() {
 
             <SettingsSection title={gt`Model`} footer={managed("botModelSelection")}>
               <ListRow
-                icon={botSymbolName(selectedIcon ?? DEFAULT_BOT_ICON)}
+                leading={
+                  <BotPetIcon
+                    icon={selectedIcon ?? DEFAULT_BOT_ICON}
+                    size={20}
+                    color={themeVariables["--color-icon"]}
+                  />
+                }
                 label={gt`Model`}
                 description={currentModelLabel}
                 disabled={disabledFor("botModelSelection")}

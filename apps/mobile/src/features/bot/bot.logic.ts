@@ -59,7 +59,9 @@ export function isMobileBotThread(
 ): boolean {
   if (thread.archivedAt !== null) return false;
   const settings = serverConfigs.get(thread.environmentId)?.settings;
-  return settings?.botEnabled === true && settings.botThreadId === thread.id;
+  // Keep the bot's own thread hidden even after the switch is turned off; otherwise the internal
+  // `bot:` thread leaks into the normal phone thread list.
+  return settings?.botThreadId === thread.id || thread.id.startsWith("bot:");
 }
 
 export function isMobileBotSupervisionEligible(
@@ -114,6 +116,9 @@ export function buildMobileBotSupervisionPatch(
   return { botExcludedThreadIds, botWatchedThreadIds };
 }
 
+/** The workspace directory the server gives a project that exists only to host the bot. */
+const BOT_WORKSPACE_ROOT = /(?:^|[/\\])bot[/\\]?$/i;
+
 export function filterMobileNonBotProjects<
   P extends Pick<EnvironmentProject, "environmentId" | "id" | "title" | "workspaceRoot"> & {
     readonly isScratch?: boolean;
@@ -138,9 +143,9 @@ export function filterMobileNonBotProjects<
   return projects.filter((project) => {
     const key = scopedProjectKey(project.environmentId, project.id);
     if (nonBotProjectKeys.has(key)) return true;
-    const settings = serverConfigs.get(project.environmentId)?.settings;
-    if (settings?.botEnabled !== true) return true;
-    return !botProjectKeys.has(key);
+    if (botProjectKeys.has(key)) return false;
+    // The bot's fallback project can outlive its thread snapshot; hide it by path as well.
+    return !BOT_WORKSPACE_ROOT.test(project.workspaceRoot);
   });
 }
 

@@ -59,6 +59,13 @@ describe("navigation tab order", () => {
     expect(selectedNavigationTab(undefined, "usage", false, [], 2)).toBe("settings");
   });
 
+  it("overflows past the requested capacity so wider bars can show every tab", () => {
+    expect(overflowNavigationTabs()).toEqual(["usage"]);
+    expect(overflowNavigationTabs(undefined, [], 5)).toEqual([]);
+    expect(visibleNavigationTabs(undefined, [], 5)).toEqual(NAVIGATION_TAB_ORDER);
+    expect(selectedNavigationTab(undefined, "usage", false, [], 5)).toBe("usage");
+  });
+
   it("hides bot when disabled and overflows usage into Settings when bot is enabled", () => {
     const withoutBot = effectiveHiddenNavigationTabs(undefined, "threads", undefined, {
       botEnabled: false,
