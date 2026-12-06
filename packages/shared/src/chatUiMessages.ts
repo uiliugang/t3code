@@ -524,7 +524,7 @@ export const chatUiMessages: Readonly<Record<string, string>> = {
   "Skill {name}": "技能 {name}",
   "Skip compaction and send this message": "跳过压缩并发送此消息",
   "Snooze until reset": "暂缓至重置",
-  "Snoozed, {time} left": "已稍后提醒，剩余 {time}",
+  "Snoozed, {time} left": "已暂停，剩余 {time}",
   "Some attachments were not restored": "部分附件未能恢复",
   "Start a Codex thread first": "请先启动一个 Codex 会话",
   "Start a fresh session; earlier messages stay visible": "开始新会话；更早的消息仍会保留",

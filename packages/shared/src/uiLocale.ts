@@ -1711,6 +1711,7 @@ const zhCN: Readonly<Record<string, string>> = {
   Dismiss: "关闭",
   "Context handoff pending": "等待上下文移交",
   "Context handoff": "上下文移交",
+  "Move to project…": "移至项目…",
   "Continue on another machine": "在另一台机器继续",
   "Continue on another machine…": "在另一台机器继续…",
   "Open a new draft. Nothing is sent and the original thread stays on this machine.":
@@ -1873,7 +1874,7 @@ const zhCN: Readonly<Record<string, string>> = {
   "Trace Diagnostics": "追踪诊断",
   "Most Common Failures": "常见故障",
   "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.":
-    "将侧边栏对话按项目文件夹分组。置顶对话保留在顶部，稍后提醒与已完成对话位于文件夹下方。",
+    "将侧边栏对话按项目文件夹分组。置顶对话保留在顶部，已暂停与已结束对话位于文件夹下方。",
   "In the boring sidebar, show folder threads on two lines: the title, then the branch, pull request, and agent.":
     "在简洁侧边栏中，将文件夹内对话分两行显示：第一行为标题，第二行为分支、合并请求和智能体。",
   "Share a thread with a guest who watches it live in their browser and sends messages you approve. Sign in to T3 Connect to use guest links.":
