@@ -1,0 +1,378 @@
+import {
+  BotEnsureError,
+  type BotEnsureInput,
+  type BotEnsureResult,
+  CommandId,
+  MessageId,
+  type ModelSelection,
+  ProjectId,
+  type RuntimeMode,
+  type ServerProvider,
+  type ServerSettings,
+  ThreadId,
+  TrimmedNonEmptyString,
+  effectiveBotName,
+  resolveProjectProviderInstanceEnabled,
+} from "@t3tools/contracts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Semaphore from "effect/Semaphore";
+
+import * as ServerConfig from "../config.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettingsService from "../serverSettings.ts";
+import { BOT_FOLDER, buildBotAgentsMd, buildBotStarterMemoryMd } from "./botCharter.ts";
+
+export class BotService extends Context.Service<
+  BotService,
+  {
+    readonly ensure: (input: BotEnsureInput) => Effect.Effect<BotEnsureResult, BotEnsureError>;
+  }
+>()("t3/assistant/BotService") {}
+
+function isSelectionReady(
+  settings: ServerSettings,
+  providers: ReadonlyArray<ServerProvider>,
+  projectId: ProjectId,
+  selection: ModelSelection | null,
+): selection is ModelSelection {
+  if (selection === null) return false;
+  const provider = providers.find((entry) => entry.instanceId === selection.instanceId);
+  if (provider === undefined || !provider.enabled || provider.status !== "ready") {
+    return false;
+  }
+  return resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId);
+}
+
+function pickFallbackSelection(
+  settings: ServerSettings,
+  providers: ReadonlyArray<ServerProvider>,
+  projectId: ProjectId,
+  requireReady: boolean,
+): ModelSelection | null {
+  let replayCandidate: ModelSelection | null = null;
+  for (const provider of providers) {
+    if (!provider.enabled) continue;
+    if (requireReady && provider.status !== "ready") continue;
+    if (!resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId)) continue;
+    const model = provider.models[0];
+    if (model === undefined) continue;
+    const candidate: ModelSelection = { instanceId: provider.instanceId, model: model.slug };
+    if (String(provider.instanceId).includes("replay")) {
+      replayCandidate ??= candidate;
+      continue;
+    }
+    return candidate;
+  }
+  return replayCandidate;
+}
+
+function isSelectionEnabledForProject(
+  settings: ServerSettings,
+  providers: ReadonlyArray<ServerProvider>,
+  projectId: ProjectId,
+  selection: ModelSelection | null,
+): selection is ModelSelection {
+  if (selection === null) return false;
+  const provider = providers.find((entry) => entry.instanceId === selection.instanceId);
+  if (provider === undefined || !provider.enabled) return false;
+  return resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId);
+}
+
+function resolveRuntimeModeForProvider(
+  preferred: RuntimeMode,
+  providers: ReadonlyArray<ServerProvider>,
+  selection: ModelSelection,
+): RuntimeMode {
+  const supported = providers.find(
+    (provider) => provider.instanceId === selection.instanceId,
+  )?.supportedRuntimeModes;
+  if (supported === undefined || supported.length === 0 || supported.includes(preferred)) {
+    return preferred;
+  }
+  return supported[0]!;
+}
+
+const make = Effect.gen(function* () {
+  const config = yield* ServerConfig.ServerConfig;
+  const serverSettings = yield* ServerSettingsService.ServerSettingsService;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
+  const projects = yield* ProjectService.ProjectService;
+  const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
+  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const random = yield* SecureRandom.SecureRandom;
+  const mutex = yield* Semaphore.make(1);
+
+  const uuid = () =>
+    random
+      .uuidV4()
+      .pipe(Effect.mapError((cause) => new BotEnsureError({ reason: "launch_failed", cause })));
+
+  const ensureWorkspace = Effect.fn("BotService.ensureWorkspace")(function* (
+    botWorkspaceDir: string,
+    settings: ServerSettings,
+  ) {
+    yield* fileSystem.makeDirectory(botWorkspaceDir, { recursive: true });
+
+    const agentsPath = path.join(botWorkspaceDir, "AGENTS.md");
+    const memoryPath = path.join(botWorkspaceDir, "MEMORY.md");
+
+    yield* fileSystem.writeFileString(
+      agentsPath,
+      buildBotAgentsMd({
+        botName: settings.botName,
+        globalSupervision: settings.botGlobalSupervision,
+        autoRemediate: settings.botAutoRemediate,
+        customInstructions: settings.botCustomInstructions,
+      }),
+    );
+
+    if (!(yield* fileSystem.exists(memoryPath))) {
+      yield* fileSystem.writeFileString(memoryPath, buildBotStarterMemoryMd(settings.botName));
+    }
+  });
+
+  const ensureFallbackProject = Effect.fn("BotService.ensureFallbackProject")(function* (
+    workspaceRoot: string,
+    title: string,
+  ) {
+    const id = yield* uuid();
+    const bootstrapped = yield* projects
+      .bootstrap({
+        commandId: CommandId.make(`bot-project:${id}`),
+        projectId: ProjectId.make(id),
+        title,
+        workspaceRoot,
+      })
+      .pipe(
+        Effect.catchTags({
+          ProjectConflictError: (conflict) =>
+            Effect.succeed({
+              project: { id: conflict.conflictingProjectId },
+              created: false,
+            }),
+        }),
+        Effect.mapError((cause) => new BotEnsureError({ reason: "launch_failed", cause })),
+      );
+    return bootstrapped.project.id;
+  });
+
+  const disableAutoSettle = Effect.fn("BotService.disableAutoSettle")(function* (
+    threadId: ThreadId,
+  ) {
+    const id = yield* uuid();
+    yield* threadManagement
+      .dispatch({
+        type: "thread.auto-settle.set",
+        commandId: CommandId.make(`bot-auto-settle:${id}`),
+        threadId,
+        enabled: false,
+      })
+      .pipe(Effect.mapError((cause) => new BotEnsureError({ reason: "launch_failed", cause })));
+  });
+
+  const ensure: BotService["Service"]["ensure"] = Effect.fn("BotService.ensure")(function* (input) {
+    return yield* mutex.withPermit(
+      Effect.gen(function* () {
+        const settings = yield* serverSettings.getSettings.pipe(
+          Effect.mapError((cause) => new BotEnsureError({ reason: "launch_failed", cause })),
+        );
+        if (!settings.botEnabled) {
+          return yield* new BotEnsureError({ reason: "disabled" });
+        }
+
+        const botTitle = TrimmedNonEmptyString.make(effectiveBotName(settings.botName));
+        const scratchRoot = yield* managedFolders.scratchRoot;
+
+        let botWorkspaceDir: string;
+        let projectId: ProjectId;
+        let workspaceStrategy: ThreadLaunchService.ThreadLaunchWorkspaceStrategy;
+        if (Option.isSome(scratchRoot)) {
+          const scratchProject = yield* managedFolders.ensureScratchProject.pipe(
+            Effect.mapError((cause) => new BotEnsureError({ reason: "launch_failed", cause })),
+          );
+          projectId = scratchProject.projectId;
+          botWorkspaceDir = path.join(scratchRoot.value, BOT_FOLDER);
+          yield* ensureWorkspace(botWorkspaceDir, settings).pipe(
+            Effect.mapError((cause) => new BotEnsureError({ reason: "launch_failed", cause })),
+          );
+          workspaceStrategy = { type: "existing_worktree", worktreePath: botWorkspaceDir };
+        } else {
+          botWorkspaceDir = path.resolve(config.baseDir, BOT_FOLDER);
+          yield* ensureWorkspace(botWorkspaceDir, settings).pipe(
+            Effect.mapError((cause) => new BotEnsureError({ reason: "launch_failed", cause })),
+          );
+          projectId = yield* ensureFallbackProject(botWorkspaceDir, botTitle);
+          workspaceStrategy = { type: "root" };
+        }
+
+        if (settings.botThreadId !== null) {
+          const existing = yield* threadManagement
+            .getThreadShell(settings.botThreadId)
+            .pipe(
+              Effect.mapError((cause) => new BotEnsureError({ reason: "launch_failed", cause })),
+            );
+          if (existing !== null && existing.deletedAt === null) {
+            if (existing.archivedAt !== null) {
+              const id = yield* uuid();
+              yield* threadManagement
+                .dispatch({
+                  type: "thread.unarchive",
+                  commandId: CommandId.make(`bot-unarchive:${id}`),
+                  threadId: existing.id,
+                })
+                .pipe(
+                  Effect.mapError(
+                    (cause) => new BotEnsureError({ reason: "launch_failed", cause }),
+                  ),
+                );
+            }
+            if (existing.settledOverride === "settled") {
+              const id = yield* uuid();
+              yield* threadManagement
+                .dispatch({
+                  type: "thread.unsettle",
+                  commandId: CommandId.make(`bot-unsettle:${id}`),
+                  threadId: existing.id,
+                  reason: "user",
+                })
+                .pipe(
+                  Effect.mapError(
+                    (cause) => new BotEnsureError({ reason: "launch_failed", cause }),
+                  ),
+                );
+            }
+            if (existing.autoSettleDisabledAt == null) {
+              yield* disableAutoSettle(existing.id);
+            }
+            if (existing.title !== botTitle) {
+              const id = yield* uuid();
+              yield* threadManagement
+                .dispatch({
+                  type: "thread.metadata.update",
+                  commandId: CommandId.make(`bot-title:${id}`),
+                  threadId: existing.id,
+                  title: botTitle,
+                })
+                .pipe(
+                  Effect.mapError(
+                    (cause) => new BotEnsureError({ reason: "launch_failed", cause }),
+                  ),
+                );
+            }
+            if (input.prompt !== undefined) {
+              const id = yield* uuid();
+              yield* threadManagement
+                .sendToThread({
+                  projectId: existing.projectId,
+                  threadId: existing.id,
+                  commandId: CommandId.make(`bot-send:${id}`),
+                  messageId: MessageId.make(`bot-msg:${id}`),
+                  text: input.prompt,
+                  attachments: [],
+                  mode: "queue",
+                  createdBy: "user",
+                  creationSource: "server",
+                })
+                .pipe(
+                  Effect.mapError(
+                    (cause) => new BotEnsureError({ reason: "launch_failed", cause }),
+                  ),
+                );
+            }
+            return { projectId: existing.projectId, threadId: existing.id, created: false };
+          }
+        }
+
+        const providers = yield* providerRegistry.getProviders;
+        const { settings: projectSettings } = resolveProjectSettings(settings, projectId);
+        const now = DateTime.toEpochMillis(yield* DateTime.now);
+        const preferredBotSelection = settings.botModelSelection;
+        const resolvedSelection = resolveNewThreadModelSelection({
+          defaultSelection: projectSettings.defaultModelSelection,
+          fallbackSelection: projectSettings.fallbackModelSelection,
+          providers,
+          settings: projectSettings,
+          projectId,
+          now,
+        }).selection;
+        const modelSelection =
+          (isSelectionReady(settings, providers, projectId, preferredBotSelection)
+            ? preferredBotSelection
+            : null) ??
+          (isSelectionReady(settings, providers, projectId, resolvedSelection)
+            ? resolvedSelection
+            : null) ??
+          pickFallbackSelection(settings, providers, projectId, true) ??
+          (isSelectionEnabledForProject(settings, providers, projectId, preferredBotSelection)
+            ? preferredBotSelection
+            : null) ??
+          (isSelectionEnabledForProject(settings, providers, projectId, resolvedSelection)
+            ? resolvedSelection
+            : null) ??
+          pickFallbackSelection(settings, providers, projectId, false);
+        if (modelSelection === null) {
+          return yield* new BotEnsureError({ reason: "unavailable" });
+        }
+
+        const runtimeMode = resolveRuntimeModeForProvider(
+          projectSettings.defaultRuntimeMode,
+          providers,
+          modelSelection,
+        );
+        const launchId = yield* uuid();
+        const threadId = ThreadId.make(`bot:${launchId}`);
+        yield* threadLaunch
+          .launch({
+            commandId: CommandId.make(`bot-launch:${launchId}`),
+            threadId,
+            projectId,
+            title: botTitle,
+            titleRenamed: true,
+            modelSelection,
+            runtimeMode,
+            interactionMode: "default",
+            workspaceStrategy,
+            ...(input.prompt === undefined
+              ? {}
+              : {
+                  initialMessage: {
+                    messageId: MessageId.make(`bot-init:${launchId}`),
+                    text: input.prompt,
+                    attachments: [],
+                  },
+                }),
+            createdBy: "user",
+            creationSource: "server",
+          })
+          .pipe(Effect.mapError((cause) => new BotEnsureError({ reason: "launch_failed", cause })));
+
+        yield* disableAutoSettle(threadId);
+        yield* serverSettings
+          .updateSettings({ botThreadId: threadId })
+          .pipe(Effect.mapError((cause) => new BotEnsureError({ reason: "launch_failed", cause })));
+
+        return { projectId, threadId, created: true };
+      }),
+    );
+  });
+
+  return BotService.of({ ensure });
+});
+
+export const layer = Layer.effect(BotService, make);

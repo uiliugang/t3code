@@ -4055,25 +4055,22 @@ const make = Effect.gen(function* () {
         if (created.length > 0) {
           yield* serverSettings.getSettings.pipe(
             Effect.flatMap((settings) => {
-              if (
-                !settings.firstMateEnabled ||
-                settings.firstMateThreadId !== scope.thread.threadId
-              ) {
+              if (!settings.botEnabled || settings.botThreadId !== scope.thread.threadId) {
                 return Effect.void;
               }
               const createdIds = created.map((entry) => entry.threadId);
               const createdSet = new Set(createdIds);
               const nextWatched = [
-                ...settings.firstMateWatchedThreadIds,
-                ...createdIds.filter((id) => !settings.firstMateWatchedThreadIds.includes(id)),
+                ...settings.botWatchedThreadIds,
+                ...createdIds.filter((id) => !settings.botWatchedThreadIds.includes(id)),
               ];
-              const nextExcluded = settings.firstMateExcludedThreadIds.filter(
+              const nextExcluded = settings.botExcludedThreadIds.filter(
                 (id) => !createdSet.has(id),
               );
               return serverSettings
                 .updateSettings({
-                  firstMateWatchedThreadIds: nextWatched,
-                  firstMateExcludedThreadIds: nextExcluded,
+                  botWatchedThreadIds: nextWatched,
+                  botExcludedThreadIds: nextExcluded,
                 })
                 .pipe(Effect.asVoid);
             }),
