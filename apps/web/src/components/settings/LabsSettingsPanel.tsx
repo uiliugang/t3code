@@ -37,6 +37,9 @@ export function LabsSettingsPanel() {
       <SettingsSection id="beta" title={gt`Beta`}>
         {/* Clerk is only mounted when this build has T3 Connect. */}
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
+        <FirstMateRow />
+        <FirstMateGlobalSupervisionRow />
+        <FirstMateAutoRemediateRow />
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
         <McpGatewayRow />
@@ -108,6 +111,81 @@ function GuestLinksRow() {
           checked={settings.guestSharingEnabled}
           onCheckedChange={(checked) => updateSettings({ guestSharingEnabled: Boolean(checked) })}
           aria-label={t("Guest links")}
+        />
+      }
+    />
+  );
+}
+
+function FirstMateRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("first-mate-beta")}
+      settingKeys={["firstMateEnabled"]}
+      description={gt`Coordinate projects, threads, and pull requests through a single persistent assistant. Turning it off pauses event-driven fleet supervision.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["firstMateEnabled"]}
+          checked={settings.firstMateEnabled}
+          onCheckedChange={(checked) => updateSettings({ firstMateEnabled: Boolean(checked) })}
+          aria-label={gt`First Mate`}
+        />
+      }
+    />
+  );
+}
+
+function FirstMateGlobalSupervisionRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  if (!settings.firstMateEnabled) return null;
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("first-mate-global-supervision")}
+      settingKeys={["firstMateGlobalSupervision"]}
+      description={gt`Automatically supervise all active top-level threads on this environment unless paused per thread.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["firstMateGlobalSupervision"]}
+          checked={settings.firstMateGlobalSupervision}
+          onCheckedChange={(checked) =>
+            updateSettings({ firstMateGlobalSupervision: Boolean(checked) })
+          }
+          aria-label={gt`Supervise all active threads`}
+        />
+      }
+    />
+  );
+}
+
+function FirstMateAutoRemediateRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  if (!settings.firstMateEnabled) return null;
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("first-mate-auto-remediate")}
+      settingKeys={["firstMateAutoRemediate"]}
+      description={gt`Wake coding threads to fix failing checks, merge conflicts, or clear review feedback before reporting back. Permission approvals still require you.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["firstMateAutoRemediate"]}
+          checked={settings.firstMateAutoRemediate}
+          onCheckedChange={(checked) =>
+            updateSettings({ firstMateAutoRemediate: Boolean(checked) })
+          }
+          aria-label={gt`Automatically fix issues before reporting`}
         />
       }
     />

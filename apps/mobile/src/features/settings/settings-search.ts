@@ -226,6 +226,13 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`provider updates`,
     msg({ context: "settings search keyword" })`restart`,
     msg({ context: "settings search keyword" })`manage environments`,
+    msg("First Mate"),
+    msg({ context: "settings search keyword" })`first mate`,
+    msg({ context: "settings search keyword" })`coordinator`,
+    msg({ context: "settings search keyword" })`supervise`,
+    "主控",
+    "大副",
+    "全局托管",
   ],
   SettingsClientStorage: ["configuration", "import", "export", "backup", "restore", "sync", "JSON"],
   SettingsAbout: [

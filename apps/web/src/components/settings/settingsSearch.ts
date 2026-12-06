@@ -681,6 +681,38 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta workflow durable runs automation steps schedule webhook folder")],
   },
   {
+    id: "first-mate-beta",
+    title: msg("First Mate"),
+    to: "/settings/labs",
+    scope: "environment",
+    searchTerms: [
+      msg("beta first mate coordinator assistant bot supervise fleet pull requests threads"),
+      "主控 助理 大副 全局托管 自动修复",
+    ],
+  },
+  {
+    id: "first-mate-global-supervision",
+    title: msg("Supervise all active threads"),
+    to: "/settings/labs",
+    targetId: "first-mate-beta",
+    scope: "environment",
+    searchTerms: [
+      msg("first mate global supervision watch all threads pause"),
+      "全局托管 监听 线程",
+    ],
+  },
+  {
+    id: "first-mate-auto-remediate",
+    title: msg("Automatically fix issues before reporting"),
+    to: "/settings/labs",
+    targetId: "first-mate-beta",
+    scope: "environment",
+    searchTerms: [
+      msg("first mate auto remediate fix ci checks merge conflicts review"),
+      "自动修复 唤醒 汇报",
+    ],
+  },
+  {
     id: "workflow-skipped-runs",
     title: msg("Skipped runs kept"),
     to: "/settings/labs",

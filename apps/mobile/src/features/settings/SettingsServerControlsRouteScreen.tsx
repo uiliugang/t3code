@@ -769,6 +769,55 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     />
                   </View>
                 </SettingsSection>
+                <SettingsSection title={gt`First Mate (Beta)`}>
+                  <SettingsSwitchRow
+                    icon="bolt.circle"
+                    label={gt`First Mate`}
+                    subtitle={managedSubtitle(
+                      "firstMateEnabled",
+                      projectSelected
+                        ? gt`Environment-wide setting. Select All projects to change it.`
+                        : gt`Coordinate projects, threads, and pull requests through a single persistent assistant.`,
+                    )}
+                    value={uniform("firstMateEnabled")}
+                    disabled={disabledFor("firstMateEnabled")}
+                    onValueChange={(value) => write({ firstMateEnabled: value })}
+                  />
+                  {uniform("firstMateEnabled") === true ? (
+                    <>
+                      <View className="border-t border-border-subtle">
+                        <SettingsSwitchRow
+                          icon="eye"
+                          label={gt`Supervise all active threads`}
+                          subtitle={managedSubtitle(
+                            "firstMateGlobalSupervision",
+                            projectSelected
+                              ? gt`Environment-wide setting. Select All projects to change it.`
+                              : gt`Automatically supervise all active top-level threads unless paused per thread.`,
+                          )}
+                          value={uniform("firstMateGlobalSupervision")}
+                          disabled={disabledFor("firstMateGlobalSupervision")}
+                          onValueChange={(value) => write({ firstMateGlobalSupervision: value })}
+                        />
+                      </View>
+                      <View className="border-t border-border-subtle">
+                        <SettingsSwitchRow
+                          icon="wrench.and.screwdriver"
+                          label={gt`Automatically fix issues before reporting`}
+                          subtitle={managedSubtitle(
+                            "firstMateAutoRemediate",
+                            projectSelected
+                              ? gt`Environment-wide setting. Select All projects to change it.`
+                              : gt`Wake coding threads to fix failing checks or review feedback before reporting back.`,
+                          )}
+                          value={uniform("firstMateAutoRemediate")}
+                          disabled={disabledFor("firstMateAutoRemediate")}
+                          onValueChange={(value) => write({ firstMateAutoRemediate: value })}
+                        />
+                      </View>
+                    </>
+                  ) : null}
+                </SettingsSection>
               </>
             ) : null}
           </>
