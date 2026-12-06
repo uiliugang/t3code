@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
   EventId,
   MessageId,
   NodeId,
@@ -25,6 +26,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Secrets from "../auth/ServerSecretStore.ts";
 import * as Events from "../orchestration-v2/EventSink.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as Bridge from "./WechatBridge.ts";
@@ -253,7 +255,10 @@ const setup = Effect.fn("WechatBridgeTest.setup")(function* (options?: {
         ),
       ),
   });
-  const deps = Layer.mergeAll(secretLayer, clientLayer, threadLayer, eventLayer);
+  const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
+    getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+  });
+  const deps = Layer.mergeAll(secretLayer, settingsLayer, clientLayer, threadLayer, eventLayer);
   const store = yield* Store.WechatStore;
   yield* store.save(connection);
   bytes.set(

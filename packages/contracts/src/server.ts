@@ -608,6 +608,37 @@ export class ServerPrepareTriageError extends Schema.TaggedError<
   }
 }
 
+export const FirstMateEnsureInput = Schema.Struct({
+  prompt: Schema.optional(TrimmedNonEmptyString),
+});
+export type FirstMateEnsureInput = typeof FirstMateEnsureInput.Type;
+
+export const FirstMateEnsureResult = Schema.Struct({
+  projectId: ProjectId,
+  threadId: ThreadId,
+  created: Schema.Boolean,
+});
+export type FirstMateEnsureResult = typeof FirstMateEnsureResult.Type;
+
+export class FirstMateEnsureError extends Schema.TaggedError<
+  FirstMateEnsureError,
+  { readonly brand: unique symbol }
+>()("FirstMateEnsureError", {
+  reason: Schema.Literals(["disabled", "unavailable", "launch_failed"]),
+  cause: Schema.optional(Schema.Defect()),
+}) {
+  override get message(): string {
+    switch (this.reason) {
+      case "disabled":
+        return "First Mate is disabled in server settings.";
+      case "unavailable":
+        return "No enabled provider or model is available to start First Mate.";
+      case "launch_failed":
+        return "Could not prepare or launch the First Mate session.";
+    }
+  }
+}
+
 export const ServerTraceDiagnosticsErrorKind = Schema.Literals([
   "trace-file-not-found",
   "trace-file-read-failed",

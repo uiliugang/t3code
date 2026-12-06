@@ -488,7 +488,13 @@ const make = Effect.gen(function* () {
     const threadId = input.threadId ?? scope.thread?.threadId;
     if (threadId === undefined) return yield* new PullRequestThreadRequiredError();
     return yield* watches
-      .setWatching({ threadId, target: input, watching, until: input.until })
+      .setWatching({
+        threadId,
+        ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+        target: input,
+        watching,
+        until: input.until,
+      })
       .pipe(
         Effect.map((result) =>
           result.state !== undefined
@@ -678,54 +684,110 @@ const make = Effect.gen(function* () {
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
   const locate = Effect.fn("PullRequestsToolkit.locate")(function* (input: ThreadPullRequestInput) {
     const thread = yield* requireThread(PullRequestForgeError, undefined);
-    const checkoutRoot =
-      (input.number === undefined ? boundRepository(thread)?.resource.checkoutRoot : undefined) ??
-      thread.projectWorkspaceRoot;
-    const project = yield* projectOf(thread, PullRequestForgeError, checkoutRoot);
-    if (project === undefined) {
+    const isCrossProject = input.projectId !== undefined && input.projectId !== thread.projectId;
+    const checkoutRoot = isCrossProject
+      ? undefined
+      : ((input.number === undefined && input.url === undefined
+          ? boundRepository(thread)?.resource.checkoutRoot
+          : undefined) ?? thread.projectWorkspaceRoot);
+    const initialProject = yield* pullRequests
+      .addressedProject(input.projectId ?? thread.projectId, checkoutRoot)
+      .pipe(Effect.mapError((cause) => new PullRequestForgeError({ cause })));
+    if (initialProject === undefined && input.projectId !== undefined) {
       return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
     }
-    // Status sync sets branchPullRequest later. Workspace branches can share a name across repos.
-    const opened =
-      thread.branchPullRequest === null || thread.branchPullRequest === undefined
-        ? threadPullRequestsOf(thread).findLast(
-            (link) =>
-              link.source === "created" &&
-              (link.snapshot === null || link.snapshot.headBranch === thread.branch) &&
-              isProjectPullRequest(project, link),
-          )
-        : undefined;
-    const branchPullRequest = thread.branchPullRequest ?? opened ?? null;
-    const targetProject =
-      input.number !== undefined && input.repository === undefined
-        ? projectForPullRequestListing(project)
-        : project;
-    const branchRepository =
-      targetProject.repositoryIdentity == null
-        ? undefined
-        : (sourceControlDefinitions.repositorySelector(targetProject.repositoryIdentity) ??
-          undefined);
-    const named =
-      input.number !== undefined
-        ? { number: input.number, repository: input.repository ?? branchRepository }
-        : branchPullRequest === null
-          ? null
-          : { url: branchPullRequest.url };
-    if (named === null) return yield* new PullRequestBranchHasNoneError();
-    const target = yield* resolveTarget(named, targetProject);
+    let project = initialProject;
+    let target: ResolvedTarget;
+    if (input.url !== undefined) {
+      const known = yield* projects
+        .listShells()
+        .pipe(Effect.mapError((cause) => new PullRequestForgeError({ cause })));
+      target = yield* resolveTarget({ url: input.url }, project);
+      project = projectForPullRequest(known, target, project) ?? project;
+      if (project === undefined) {
+        return yield* new PullRequestProjectNotFoundError({ repository: target.repository });
+      }
+    } else if (input.number !== undefined) {
+      const targetProject =
+        input.repository === undefined && project !== undefined
+          ? projectForPullRequestListing(project)
+          : project;
+      const branchRepository =
+        targetProject?.repositoryIdentity == null
+          ? undefined
+          : (sourceControlDefinitions.repositorySelector(targetProject.repositoryIdentity) ??
+            undefined);
+      const named = { number: input.number, repository: input.repository ?? branchRepository };
+      if (project !== undefined && project.repositoryIdentity != null) {
+        target = yield* resolveTarget(named, targetProject);
+        if (input.repository !== undefined && !isProjectPullRequest(project, target)) {
+          const known = yield* projects
+            .listShells()
+            .pipe(Effect.mapError((cause) => new PullRequestForgeError({ cause })));
+          project = projectForPullRequest(known, target, project) ?? project;
+        }
+      } else {
+        const known = yield* projects
+          .listShells()
+          .pipe(Effect.mapError((cause) => new PullRequestForgeError({ cause })));
+        const hintedProject =
+          input.repository === undefined
+            ? project
+            : (known.find((candidate) =>
+                ownPullRequestRepositories(candidate.repositoryIdentity).some(
+                  ({ key }) => key.repository.toLowerCase() === input.repository!.toLowerCase(),
+                ),
+              ) ?? project);
+        target = yield* resolveTarget(named, hintedProject);
+        project = projectForPullRequest(known, target, hintedProject) ?? hintedProject;
+        if (project === undefined) {
+          return yield* new PullRequestProjectNotFoundError({ repository: target.repository });
+        }
+      }
+    } else {
+      if (project === undefined) {
+        return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
+      }
+      // Status sync sets branchPullRequest later. Workspace branches can share a name across repos.
+      const opened =
+        thread.branchPullRequest === null || thread.branchPullRequest === undefined
+          ? threadPullRequestsOf(thread).findLast(
+              (link) =>
+                link.source === "created" &&
+                (link.snapshot === null || link.snapshot.headBranch === thread.branch) &&
+                isProjectPullRequest(project!, link),
+            )
+          : undefined;
+      const branchPullRequest = thread.branchPullRequest ?? opened ?? null;
+      if (branchPullRequest === null) return yield* new PullRequestBranchHasNoneError();
+      target = yield* resolveTarget({ url: branchPullRequest.url }, project);
+      const ref: PullRequestService.CheckoutRef = {
+        projectId: project.id,
+        host: target.host,
+        target: target.target,
+        repository: target.repository,
+        number: target.number,
+        ...(checkoutRoot === undefined ? {} : { [PullRequestService.checkoutRoot]: checkoutRoot }),
+      };
+      if (opened !== undefined && opened.snapshot === null) {
+        // Not synced yet, so only the host knows which branch it was opened from.
+        const summary = yield* pullRequests.summary(ref).pipe(Effect.mapError(forgeFailure));
+        if (summary.headBranch !== thread.branch) return yield* new PullRequestBranchHasNoneError();
+      }
+      return { thread, project, target, ref };
+    }
+    const resolvedCheckoutRoot =
+      project.id === thread.projectId ? checkoutRoot : project.workspaceRoot;
     const ref: PullRequestService.CheckoutRef = {
       projectId: project.id,
       host: target.host,
       target: target.target,
       repository: target.repository,
       number: target.number,
-      ...(checkoutRoot === undefined ? {} : { [PullRequestService.checkoutRoot]: checkoutRoot }),
+      ...(resolvedCheckoutRoot === undefined
+        ? {}
+        : { [PullRequestService.checkoutRoot]: resolvedCheckoutRoot }),
     };
-    if (input.number === undefined && opened !== undefined && opened.snapshot === null) {
-      // Not synced yet, so only the host knows which branch it was opened from.
-      const summary = yield* pullRequests.summary(ref).pipe(Effect.mapError(forgeFailure));
-      if (summary.headBranch !== thread.branch) return yield* new PullRequestBranchHasNoneError();
-    }
     return { thread, project, target, ref };
   });
 
@@ -906,7 +968,12 @@ const make = Effect.gen(function* () {
           thread.lineage.relationshipToParent === "subagent"
             ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
             : {};
-        const project = yield* projectOf(thread, PullRequestLinkFailedError);
+        const project =
+          input.projectId !== undefined && input.projectId !== thread.projectId
+            ? yield* pullRequests
+                .addressedProject(input.projectId)
+                .pipe(Effect.mapError((cause) => new PullRequestLinkFailedError({ cause })))
+            : yield* projectOf(thread, PullRequestLinkFailedError);
         const target = yield* resolveTarget(input, project);
         const identity = identityOf(target);
         const existing = threadPullRequestsOf(thread).find((link) =>
@@ -982,7 +1049,12 @@ const make = Effect.gen(function* () {
     unlink_pull_request: writesThread((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestUnlinkFailedError, input.threadId);
-        const project = yield* projectOf(thread, PullRequestUnlinkFailedError);
+        const project =
+          input.projectId !== undefined && input.projectId !== thread.projectId
+            ? yield* pullRequests
+                .addressedProject(input.projectId)
+                .pipe(Effect.mapError((cause) => new PullRequestUnlinkFailedError({ cause })))
+            : yield* projectOf(thread, PullRequestUnlinkFailedError);
         const target = yield* resolveTarget(input, project);
         if (
           !threadPullRequestsOf(thread).some(
@@ -1180,9 +1252,13 @@ const make = Effect.gen(function* () {
           ...identityOf(target),
           ...(yield* readSections(
             ref,
-            (input.number === undefined ? boundRepository(thread)?.resource.checkoutRoot : null) ??
-              thread.worktreePath ??
-              project.workspaceRoot,
+            project.id !== thread.projectId
+              ? project.workspaceRoot
+              : ((input.number === undefined && input.url === undefined
+                  ? boundRepository(thread)?.resource.checkoutRoot
+                  : null) ??
+                  thread.worktreePath ??
+                  project.workspaceRoot),
             sections,
             includeResolved,
             cursor,
@@ -1197,10 +1273,15 @@ const make = Effect.gen(function* () {
           input.repositoryAlias === undefined
             ? undefined
             : yield* selectBoundRepository(thread, input.repositoryAlias);
+        const targetProjectId = input.projectId ?? thread.projectId;
+        const workspaceRoot =
+          input.projectId !== undefined && input.projectId !== thread.projectId
+            ? undefined
+            : (selected?.resource.checkoutRoot ?? thread.projectWorkspaceRoot);
         const listed = yield* pullRequests
           .list(
             {
-              projectId: thread.projectId,
+              projectId: targetProjectId,
               state: input.state ?? "open",
               involvement: input.involvement ?? "all",
               limit: input.limit ?? 30,
@@ -1209,7 +1290,7 @@ const make = Effect.gen(function* () {
                 ? {}
                 : { cursors: yield* listCursors.decode(input.cursor) }),
             },
-            selected?.resource.checkoutRoot ?? thread.projectWorkspaceRoot,
+            workspaceRoot,
           )
           .pipe(Effect.mapError(forgeFailure));
         const failure = listed.errors[0];

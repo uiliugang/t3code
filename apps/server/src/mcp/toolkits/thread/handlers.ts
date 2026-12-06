@@ -27,6 +27,7 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
@@ -455,5 +456,50 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
     }),
+  ),
+  t3_thread_watch: McpToolAccess.either(
+    (input) => input.action === "list",
+    McpToolAccess.reads(() =>
+      Effect.gen(function* () {
+        const settingsService = yield* ServerSettings.ServerSettingsService;
+        const settings = yield* settingsService.getSettings.pipe(Effect.mapError(unavailable));
+        return {
+          globalSupervision: settings.firstMateGlobalSupervision,
+          watchedThreadIds: settings.firstMateWatchedThreadIds,
+          excludedThreadIds: settings.firstMateExcludedThreadIds,
+        };
+      }),
+    ),
+    writesThread((input) =>
+      Effect.gen(function* () {
+        const { projection } = yield* readThread(input.threadId);
+        const targetThreadId = projection.thread.id;
+        const settingsService = yield* ServerSettings.ServerSettingsService;
+        const current = yield* settingsService.getSettings.pipe(Effect.mapError(unavailable));
+        const nextWatched =
+          input.action === "watch"
+            ? current.firstMateWatchedThreadIds.includes(targetThreadId)
+              ? current.firstMateWatchedThreadIds
+              : [...current.firstMateWatchedThreadIds, targetThreadId]
+            : current.firstMateWatchedThreadIds.filter((id) => id !== targetThreadId);
+        const nextExcluded =
+          input.action === "watch"
+            ? current.firstMateExcludedThreadIds.filter((id) => id !== targetThreadId)
+            : current.firstMateExcludedThreadIds.includes(targetThreadId)
+              ? current.firstMateExcludedThreadIds
+              : [...current.firstMateExcludedThreadIds, targetThreadId];
+        const updated = yield* settingsService
+          .updateSettings({
+            firstMateWatchedThreadIds: nextWatched,
+            firstMateExcludedThreadIds: nextExcluded,
+          })
+          .pipe(Effect.mapError(unavailable));
+        return {
+          globalSupervision: updated.firstMateGlobalSupervision,
+          watchedThreadIds: updated.firstMateWatchedThreadIds,
+          excludedThreadIds: updated.firstMateExcludedThreadIds,
+        };
+      }),
+    ),
   ),
 });

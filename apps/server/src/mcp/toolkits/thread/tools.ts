@@ -28,6 +28,7 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
@@ -256,12 +257,32 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const ThreadWatchTool = Tool.make("t3_thread_watch", {
+  ...commandTool,
+  description:
+    "Manage First Mate thread supervision. list: show global supervision mode, watched threads, and excluded threads. watch: supervise `threadId` (default: this thread). unwatch: exclude `threadId` from First Mate supervision.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    action: Schema.Literals(["watch", "unwatch", "list"]),
+    threadId: Schema.optional(ThreadId),
+  }),
+  success: Schema.Struct({
+    globalSupervision: Schema.Boolean,
+    watchedThreadIds: Schema.Array(ThreadId),
+    excludedThreadIds: Schema.Array(ThreadId),
+  }),
+  dependencies: [...commandTool.dependencies, ServerSettings.ServerSettingsService],
+})
+  .annotate(Tool.Title, "Manage First Mate thread watch list")
+  .annotate(Tool.Destructive, false);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
   ThreadConfigureTool,
   ThreadTransferTool,
   ThreadOrganizeTool,
+  ThreadWatchTool,
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,

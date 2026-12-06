@@ -1810,6 +1810,11 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverPrepareTriage,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    ensureFirstMate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:ensure-first-mate",
+      tag: WS_METHODS.firstMateEnsure,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     databaseStorage,
     databaseCompactionRecommendations,
     reclaimDatabaseSpace: createEnvironmentRpcCommand(runtime, {

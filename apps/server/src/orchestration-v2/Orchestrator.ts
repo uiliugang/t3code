@@ -10857,6 +10857,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         );
       const readOnlyWorkspace = queued !== undefined && command.workspaceStrategy === undefined;
+      const isCrossProject =
+        command.projectId !== undefined && command.projectId !== parentProjection.thread.projectId;
       if (
         (parentProjection.thread.lineage.sideChat === true ||
           parentProjection.thread.lineage.readOnlyWorkspace === true) &&
@@ -10872,6 +10874,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       if (
         !readOnlyWorkspace &&
+        !isCrossProject &&
         parentProjection.thread.workspace !== undefined &&
         command.workspaceStrategy?.type !== "worktree"
       )
@@ -10984,6 +10987,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       const childThread: OrchestrationV2AppThread = {
         ...baseChildThread,
+        ...(isCrossProject
+          ? {
+              projectId: command.projectId,
+              branch: null,
+              worktreePath: null,
+              workspace: undefined,
+            }
+          : {}),
         ...(readOnlyWorkspace
           ? { lineage: { ...baseChildThread.lineage, readOnlyWorkspace: true } }
           : {}),
