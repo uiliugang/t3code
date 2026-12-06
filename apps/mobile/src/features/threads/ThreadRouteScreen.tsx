@@ -10,6 +10,7 @@ import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTu
 import { useWorktreeSetup } from "./use-worktree-setup";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { AppBar } from "../../components/ui/AppBar";
+import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
 import {
   StackActions,
   useIsFocused,
@@ -162,6 +163,15 @@ const UNREACHABLE_WAIT_SETTLE_MS = 1_000;
 // The inspector pane's bar belongs to ThreadInspectorHeader; the fallback must not draw its own.
 const InspectorHeaderShownContext = createContext(false);
 
+export interface BotTabChromeProps {
+  readonly title: string;
+  readonly subtitle?: string | null;
+  readonly actions: ReadonlyArray<AppBarAction>;
+  readonly menus?: ReadonlyArray<AppBarMenu>;
+}
+
+const BotTabChromeContext = createContext<BotTabChromeProps | null>(null);
+
 function ThreadRouteFallbackLayout(props: {
   readonly children: ReactNode;
   readonly subtitle?: string;
@@ -169,10 +179,23 @@ function ThreadRouteFallbackLayout(props: {
   const t = useUiTranslation();
   const goBack = useWorkspaceBackNavigation();
   const inspectorHeaderShown = use(InspectorHeaderShownContext);
+  const botTab = use(BotTabChromeContext);
   return (
     <ThreadScreenFallback
       header={
-        inspectorHeaderShown ? undefined : (
+        inspectorHeaderShown ? undefined : botTab ? (
+          <AppBar
+            title={botTab.title}
+            {...(props.subtitle !== undefined
+              ? { subtitle: props.subtitle }
+              : botTab.subtitle !== undefined
+                ? { subtitle: botTab.subtitle }
+                : {})}
+            actions={botTab.actions}
+            menus={botTab.menus}
+            hideBottomBorder
+          />
+        ) : (
           <AppBar
             title={t("Thread")}
             {...(props.subtitle === undefined ? {} : { subtitle: props.subtitle })}
@@ -205,6 +228,7 @@ type ThreadRouteScreenRouteProps = StaticScreenProps<{
 }>;
 
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
+  readonly botTab?: BotTabChromeProps;
   readonly inspectorPresentation?: ThreadInspectorPresentation;
   readonly onReturnToThread?: () => void;
   readonly renderInspector?: () => ReactNode;
@@ -415,23 +439,25 @@ function UnavailableThreadDraftRedirect(props: { readonly environmentId: Environ
 
 export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
   return (
-    <ThreadScreenHost>
-      {props.route.params?.draft ? (
-        <NewTaskDraftRouteScreen
-          key={draftRouteIdentity(props.route.params.draft)}
-          route={{ ...props.route, params: props.route.params.draft }}
-        />
-      ) : (
-        <LiveThreadRouteController {...props} />
-      )}
-    </ThreadScreenHost>
+    <BotTabChromeContext value={props.botTab ?? null}>
+      <ThreadScreenHost>
+        {props.route.params?.draft ? (
+          <NewTaskDraftRouteScreen
+            key={draftRouteIdentity(props.route.params.draft)}
+            route={{ ...props.route, params: props.route.params.draft }}
+          />
+        ) : (
+          <LiveThreadRouteController {...props} />
+        )}
+      </ThreadScreenHost>
+    </BotTabChromeContext>
   );
 }
 
 function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const t = useUiTranslation();
 
-  useAndroidWorkspaceBack();
+  useAndroidWorkspaceBack(props.botTab === undefined);
   const connectionsReady = useConnectionsReady();
   const { connectedEnvironments, connectionState } = useRemoteConnectionStatus();
   const { selectedThread } = useThreadSelection();
@@ -1416,7 +1442,7 @@ function ThreadRouteContent(
   return (
     <>
       {inspectorHeader}
-      {!props.inspectorPresentation && inspectorContent ? (
+      {!props.inspectorPresentation && !props.botTab && inspectorContent ? (
         <Inspector
           // A route's own inspector (files) opens once per thread; going back keeps the user's choice.
           revealKey={
@@ -1433,8 +1459,17 @@ function ThreadRouteContent(
         onOpenPullRequest={openPullRequest}
       />
       <ThreadScreenBinding
+        botTab={props.botTab !== undefined}
         header={
-          props.inspectorPresentation ? null : (
+          props.inspectorPresentation ? null : props.botTab ? (
+            <AppBar
+              title={props.botTab.title}
+              subtitle={threadStatusLabel ?? props.botTab.subtitle ?? undefined}
+              actions={props.botTab.actions}
+              menus={props.botTab.menus}
+              hideBottomBorder
+            />
+          ) : (
             <ThreadRouteHeader
               title={selectedThread.title}
               project={selectedThreadProject}
@@ -1451,7 +1486,7 @@ function ThreadRouteContent(
           )
         }
         canOperateThread={canOperateThread}
-        forkDestinationMenu={forkDestinationMenu}
+        forkDestinationMenu={props.botTab ? null : forkDestinationMenu}
         selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
         selectedThreadDetailRef={selectedThreadDetailRef}
         contentPresentation={contentPresentation}
@@ -1480,7 +1515,7 @@ function ThreadRouteContent(
         providerSubagentStatus={composer.providerSubagentStatus}
         creationState={creationState}
         worktreeSetup={
-          worktreeSetup
+          !props.botTab && worktreeSetup
             ? {
                 snapshot: worktreeSetup,
                 turnStarted: setupTurnStartedAt !== null,

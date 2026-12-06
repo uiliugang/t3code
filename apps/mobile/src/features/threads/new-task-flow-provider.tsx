@@ -31,7 +31,7 @@ import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
 
 import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
-import { filterMobileNonFirstMateProjects } from "../home/firstMate.logic";
+import { filterMobileNonBotProjects } from "../bot/bot.logic";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
@@ -260,7 +260,7 @@ export function NewTaskFlowProvider(
   const threads = useThreadShells();
   const serverConfigs = useServerConfigs();
   const projects = React.useMemo(
-    () => filterMobileNonFirstMateProjects(rawProjects, threads, serverConfigs),
+    () => filterMobileNonBotProjects(rawProjects, threads, serverConfigs),
     [rawProjects, serverConfigs, threads],
   );
   const { savedConnectionsById } = useSavedRemoteConnections();

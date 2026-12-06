@@ -243,6 +243,7 @@ import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input"
 import { McpServerIconsProvider } from "./McpServerIconsContext";
 
 export interface ThreadDetailScreenProps {
+  readonly botTab?: boolean;
   readonly draftMode?: {
     /** viewportHeight excludes the composer so draft chrome can resize it without feedback. */
     readonly content: (
@@ -597,7 +598,13 @@ function ThreadDetailBody(
   const [sendingWithKeyboard, setSendingWithKeyboard] = useState(false);
   if (sendingWithKeyboard && !isKeyboardVisible) setSendingWithKeyboard(false);
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
-  const composerBottomInset = useComposerBottomInset();
+  const workspaceTabs = useWorkspaceTabs();
+  const baseComposerBottomInset = useComposerBottomInset();
+  const botTabBottomInset =
+    props.botTab && Platform.OS === "ios" && workspaceTabs
+      ? Math.max(0, workspaceTabs.bottomClearance - 16)
+      : 0;
+  const composerBottomInset = Math.max(baseComposerBottomInset, botTabBottomInset);
   const composerKeyboardOffset = composerBottomInset;
   const contentPresentationKind = props.contentPresentation.kind;
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
@@ -1864,11 +1871,13 @@ function ThreadDetailBody(
                       threadRef={props.selectedThreadDetailRef}
                       maxHeight={pendingUserInputMaxHeight}
                     />
-                    <ThreadGuestShareBar
-                      threadRef={props.selectedThreadDetailRef}
-                      canOperateThread={props.canOperateThread}
-                    />
-                    {props.draftMode ? null : (
+                    {props.botTab ? null : (
+                      <ThreadGuestShareBar
+                        threadRef={props.selectedThreadDetailRef}
+                        canOperateThread={props.canOperateThread}
+                      />
+                    )}
+                    {props.draftMode || props.botTab ? null : (
                       <ThreadSideChatsRow
                         environmentId={props.environmentId}
                         threadId={props.selectedThread.id}
@@ -2086,6 +2095,7 @@ function ThreadDetailBody(
                           : {})}
                         offersSideChat={
                           props.offersSideChat &&
+                          !props.botTab &&
                           !props.draftMode &&
                           props.canOperateThread &&
                           props.queuedRunEdit === null &&

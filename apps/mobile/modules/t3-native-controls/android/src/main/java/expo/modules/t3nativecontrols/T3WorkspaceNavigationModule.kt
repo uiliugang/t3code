@@ -439,6 +439,7 @@ class T3WorkspaceNavigationView(
 
   private fun tabTitle(tab: String) = tabTitles[tab] ?: when (tab) {
     "threads" -> "Chats"
+    "bot" -> "Bot"
     "requirements" -> "Requirements"
     "pullRequests" -> "Pulls"
     "issues" -> "Issues"
@@ -454,6 +455,7 @@ class T3WorkspaceNavigationView(
   private fun tabIconPainter(tab: String) = painterResource(
     when (tab) {
       "threads" -> R.drawable.t3_chats
+      "bot" -> R.drawable.t3_bot_cat
       "requirements" -> R.drawable.t3_requirements
       "pullRequests" -> R.drawable.t3_pull_requests
       "issues" -> R.drawable.t3_issues

@@ -7,6 +7,7 @@ import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScroll
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import {
   DEFAULT_SERVER_SETTINGS,
+  effectiveBotName,
   type ResponseStreamingMode,
   type ServerSettings,
   type ServerSettingsPatch,
@@ -49,6 +50,7 @@ import { useUiTranslation } from "../../lib/useUiTranslation";
 import { mergedWorktreeCleanupState } from "@t3tools/shared/projectSettings";
 import { ManagedWorktreesSection } from "./ManagedWorktreesSection";
 import { SourceControlToolsSection } from "./components/SourceControlToolsSection";
+import { botSymbolName } from "../bot/bot.logic";
 
 function RemoteBranchDisplayDaysField(props: {
   value: number | null;
@@ -769,53 +771,30 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     />
                   </View>
                 </SettingsSection>
-                <SettingsSection title={gt`First Mate (Beta)`}>
+                <SettingsSection title={gt`Bot`}>
                   <SettingsSwitchRow
-                    icon="bolt.circle"
-                    label={gt`First Mate`}
+                    icon={botSymbolName(reference.settings.botIcon)}
+                    label={gt`Bot`}
                     subtitle={managedSubtitle(
-                      "firstMateEnabled",
+                      "botEnabled",
                       projectSelected
                         ? gt`Environment-wide setting. Select All projects to change it.`
                         : gt`Coordinate projects, threads, and pull requests through a single persistent assistant.`,
                     )}
-                    value={uniform("firstMateEnabled")}
-                    disabled={disabledFor("firstMateEnabled")}
-                    onValueChange={(value) => write({ firstMateEnabled: value })}
+                    value={uniform("botEnabled")}
+                    disabled={disabledFor("botEnabled")}
+                    onValueChange={(value) => write({ botEnabled: value })}
                   />
-                  {uniform("firstMateEnabled") === true ? (
-                    <>
-                      <View className="border-t border-border-subtle">
-                        <SettingsSwitchRow
-                          icon="eye"
-                          label={gt`Supervise all active threads`}
-                          subtitle={managedSubtitle(
-                            "firstMateGlobalSupervision",
-                            projectSelected
-                              ? gt`Environment-wide setting. Select All projects to change it.`
-                              : gt`Automatically supervise all active top-level threads unless paused per thread.`,
-                          )}
-                          value={uniform("firstMateGlobalSupervision")}
-                          disabled={disabledFor("firstMateGlobalSupervision")}
-                          onValueChange={(value) => write({ firstMateGlobalSupervision: value })}
-                        />
-                      </View>
-                      <View className="border-t border-border-subtle">
-                        <SettingsSwitchRow
-                          icon="wrench.and.screwdriver"
-                          label={gt`Automatically fix issues before reporting`}
-                          subtitle={managedSubtitle(
-                            "firstMateAutoRemediate",
-                            projectSelected
-                              ? gt`Environment-wide setting. Select All projects to change it.`
-                              : gt`Wake coding threads to fix failing checks or review feedback before reporting back.`,
-                          )}
-                          value={uniform("firstMateAutoRemediate")}
-                          disabled={disabledFor("firstMateAutoRemediate")}
-                          onValueChange={(value) => write({ firstMateAutoRemediate: value })}
-                        />
-                      </View>
-                    </>
+                  {displayTargets.some((target) => target.settings.botEnabled === true) ? (
+                    <View className="border-t border-border-subtle">
+                      <SettingsRow
+                        icon={botSymbolName(reference.settings.botIcon)}
+                        label={gt`Configure in Agents`}
+                        value={effectiveBotName(reference.settings.botName)}
+                        valuePosition="trailing"
+                        target="SettingsBot"
+                      />
+                    </View>
                   ) : null}
                 </SettingsSection>
               </>

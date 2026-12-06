@@ -29,6 +29,7 @@ import { useSoftKeyboardShowing } from "../../keyboard/useSoftKeyboardShowing";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { useAndroidWorkspaceRoot } from "./AndroidWorkspaceTabsProvider";
 import { useNavigationTabOrder, useHiddenNavigationTabs } from "./navigation-tabs";
+import { useActiveBotName } from "../../../state/bot";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { FLOATING_TABS, floatingTabsMetrics } from "./floating-workspace-tabs";
 
@@ -94,6 +95,7 @@ export function AndroidWorkspaceNavigation(props: {
   const m = useMessages();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
+  const botName = useActiveBotName();
   const root = useAndroidWorkspaceRoot();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -147,8 +149,11 @@ export function AndroidWorkspaceNavigation(props: {
           collapseRail: t("Collapse navigation rail"),
           expandRail: t("Expand navigation rail"),
         }}
-        tabTitles={Object.fromEntries(tabs.map((tab) => [tab, m(TAB_TITLES[tab])]))}
+        tabTitles={Object.fromEntries(
+          tabs.map((tab) => [tab, tab === "bot" ? botName : m(TAB_TITLES[tab])]),
+        )}
         expandedTabTitles={{
+          bot: botName,
           requirements: m(NAVIGATION_TAB_LABELS.requirements),
           pullRequests: gt`Pull requests`,
         }}

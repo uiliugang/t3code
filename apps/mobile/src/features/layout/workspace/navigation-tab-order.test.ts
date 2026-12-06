@@ -16,7 +16,7 @@ import {
 
 describe("navigation tab order", () => {
   it("enables customization only above four registered sections, excluding Settings", () => {
-    expect(navigationCustomizationAvailable()).toBe(false);
+    expect(navigationCustomizationAvailable()).toBe(true);
     expect(navigationCustomizationAvailable(3)).toBe(false);
     expect(navigationCustomizationAvailable(4)).toBe(false);
     expect(navigationCustomizationAvailable(5)).toBe(true);
@@ -26,7 +26,7 @@ describe("navigation tab order", () => {
   it("fills missing sections and drops removed placeholders, duplicates, and Settings", () => {
     expect(
       resolveNavigationTabOrder(["usage", "home", "issues", "inbox", "settings", "usage", null]),
-    ).toEqual(["usage", "threads", "requirements", "pullRequests"]);
+    ).toEqual(["usage", "threads", "bot", "requirements", "pullRequests"]);
     expect(resolveNavigationTabOrder()).toEqual(NAVIGATION_TAB_ORDER);
   });
 
@@ -49,12 +49,50 @@ describe("navigation tab order", () => {
     }
   });
 
-  it("shows every real section without overflow and keeps Settings selected during editing", () => {
-    expect(visibleNavigationTabs()).toEqual(NAVIGATION_TAB_ORDER);
-    expect(overflowNavigationTabs()).toEqual([]);
+  it("shows four primary tabs with overflow for the fifth and keeps Settings selected during editing", () => {
+    expect(visibleNavigationTabs()).toEqual(["threads", "bot", "requirements", "pullRequests"]);
+    expect(overflowNavigationTabs()).toEqual(["usage"]);
     expect(selectedNavigationTab(undefined, "threads", true)).toBe("settings");
-    expect(selectedNavigationTab(undefined, "usage", false)).toBe("usage");
+    expect(selectedNavigationTab(undefined, "pullRequests", false)).toBe("pullRequests");
+    expect(selectedNavigationTab(undefined, "usage", false)).toBe("settings");
+    expect(selectedNavigationTab(undefined, "usage", false, [], 5)).toBe("usage");
     expect(selectedNavigationTab(undefined, "usage", false, [], 2)).toBe("settings");
+  });
+
+  it("hides bot when disabled and hides usage by default when bot is enabled", () => {
+    const withoutBot = effectiveHiddenNavigationTabs(undefined, "threads", undefined, {
+      botEnabled: false,
+    });
+    expect(visibleNavigationTabs(undefined, withoutBot)).toEqual([
+      "threads",
+      "requirements",
+      "pullRequests",
+      "usage",
+    ]);
+    expect(overflowNavigationTabs(undefined, withoutBot)).toEqual([]);
+
+    const withBotDefault = effectiveHiddenNavigationTabs(undefined, "threads", undefined, {
+      botEnabled: true,
+    });
+    expect(visibleNavigationTabs(undefined, withBotDefault)).toEqual([
+      "threads",
+      "bot",
+      "requirements",
+      "pullRequests",
+    ]);
+    expect(overflowNavigationTabs(undefined, withBotDefault)).toEqual([]);
+
+    const withBotAllShown = effectiveHiddenNavigationTabs([], "threads", undefined, {
+      botEnabled: true,
+    });
+    expect(visibleNavigationTabs(undefined, withBotAllShown)).toEqual([
+      "threads",
+      "bot",
+      "requirements",
+      "pullRequests",
+    ]);
+    expect(overflowNavigationTabs(undefined, withBotAllShown)).toEqual(["usage"]);
+    expect(toggleNavigationTabVisibility(undefined, "usage", { botEnabled: true })).toEqual([]);
   });
 
   it("removes hidden sections from navigation and restores their saved positions", () => {
@@ -62,6 +100,7 @@ describe("navigation tab order", () => {
     const hidden = toggleNavigationTabVisibility([], "usage");
     expect(enabledNavigationTabs(order, hidden)).toEqual([
       "threads",
+      "bot",
       "requirements",
       "pullRequests",
     ]);
@@ -73,7 +112,10 @@ describe("navigation tab order", () => {
   });
 
   it("falls back when the selected section is hidden, including when all are hidden", () => {
-    expect(resolveSelectedNavigationTab(undefined, ["threads"], "threads")).toBe("requirements");
+    expect(resolveSelectedNavigationTab(undefined, ["threads"], "threads")).toBe("bot");
+    expect(resolveSelectedNavigationTab(undefined, ["threads", "bot"], "threads")).toBe(
+      "requirements",
+    );
     expect(resolveSelectedNavigationTab(undefined, ["threads"], "usage")).toBe("usage");
     expect(
       visibleNavigationTabs(

@@ -1,0 +1,191 @@
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import {
+  DEFAULT_BOT_ICON,
+  type BotIconId,
+  type EnvironmentId,
+  type ServerSettings,
+  type ThreadId,
+} from "@t3tools/contracts";
+
+import { scopedProjectKey } from "../../lib/scopedEntities";
+
+export type BotSymbolName =
+  | "cat"
+  | "dog"
+  | "hare"
+  | "bird"
+  | "pawprint"
+  | "tortoise"
+  | "fish"
+  | "robot";
+
+export const BOT_SYMBOL_BY_ICON: Readonly<Record<BotIconId, BotSymbolName>> = {
+  cat: "cat",
+  dog: "dog",
+  rabbit: "hare",
+  bird: "bird",
+  squirrel: "pawprint",
+  turtle: "tortoise",
+  fish: "fish",
+  bot: "robot",
+};
+
+export function botSymbolName(icon: BotIconId | null | undefined): BotSymbolName {
+  if (!icon) return BOT_SYMBOL_BY_ICON[DEFAULT_BOT_ICON];
+  return BOT_SYMBOL_BY_ICON[icon] ?? BOT_SYMBOL_BY_ICON[DEFAULT_BOT_ICON];
+}
+
+/** Native iOS UITabBarItem requires a built-in SF Symbol name (custom Tabler "robot" has no SF Symbol). */
+export function botNativeIosSfSymbol(icon: BotIconId | null | undefined): string {
+  const symbol = botSymbolName(icon);
+  return symbol === "robot" ? "cpu" : symbol;
+}
+
+export interface MobileBotStatus {
+  readonly botThread: EnvironmentThreadShell | null;
+  readonly botNeedsInput: boolean;
+  readonly botWorking: boolean;
+  readonly pendingSupervisedCount: number;
+  readonly workingSupervisedCount: number;
+}
+
+export function isMobileBotThread(
+  thread: Pick<EnvironmentThreadShell, "environmentId" | "id" | "archivedAt">,
+  serverConfigs: ReadonlyMap<EnvironmentId, { readonly settings: ServerSettings }>,
+): boolean {
+  if (thread.archivedAt !== null) return false;
+  const settings = serverConfigs.get(thread.environmentId)?.settings;
+  return settings?.botEnabled === true && settings.botThreadId === thread.id;
+}
+
+export function isMobileBotSupervisionEligible(
+  thread: {
+    readonly id: ThreadId;
+    readonly archivedAt: string | null;
+    readonly lineage: Pick<EnvironmentThreadShell["lineage"], "relationshipToParent" | "sideChat">;
+  },
+  settings: Pick<ServerSettings, "botEnabled" | "botThreadId">,
+): boolean {
+  return (
+    settings.botEnabled === true &&
+    settings.botThreadId !== thread.id &&
+    thread.archivedAt === null &&
+    thread.lineage.relationshipToParent !== "subagent" &&
+    thread.lineage.sideChat !== true
+  );
+}
+
+export function isMobileThreadSupervisedByBot(
+  threadId: ThreadId,
+  settings: Pick<
+    ServerSettings,
+    "botGlobalSupervision" | "botExcludedThreadIds" | "botWatchedThreadIds"
+  >,
+): boolean {
+  if (settings.botExcludedThreadIds.includes(threadId)) return false;
+  return settings.botGlobalSupervision || settings.botWatchedThreadIds.includes(threadId);
+}
+
+export function buildMobileBotSupervisionPatch(
+  settings: Pick<
+    ServerSettings,
+    "botGlobalSupervision" | "botExcludedThreadIds" | "botWatchedThreadIds"
+  >,
+  threadId: ThreadId,
+  action: "pause" | "resume",
+): Pick<ServerSettings, "botExcludedThreadIds" | "botWatchedThreadIds"> {
+  if (action === "pause") {
+    const botWatchedThreadIds = settings.botWatchedThreadIds.filter((id) => id !== threadId);
+    const botExcludedThreadIds = settings.botGlobalSupervision
+      ? settings.botExcludedThreadIds.includes(threadId)
+        ? [...settings.botExcludedThreadIds]
+        : [...settings.botExcludedThreadIds, threadId]
+      : [...settings.botExcludedThreadIds];
+    return { botExcludedThreadIds, botWatchedThreadIds };
+  }
+  const botExcludedThreadIds = settings.botExcludedThreadIds.filter((id) => id !== threadId);
+  const botWatchedThreadIds = settings.botWatchedThreadIds.includes(threadId)
+    ? [...settings.botWatchedThreadIds]
+    : [...settings.botWatchedThreadIds, threadId];
+  return { botExcludedThreadIds, botWatchedThreadIds };
+}
+
+export function filterMobileNonBotProjects<
+  P extends Pick<EnvironmentProject, "environmentId" | "id" | "title" | "workspaceRoot"> & {
+    readonly isScratch?: boolean;
+  },
+>(
+  projects: readonly P[],
+  threads: readonly Pick<
+    EnvironmentThreadShell,
+    "environmentId" | "id" | "projectId" | "archivedAt"
+  >[],
+  serverConfigs: ReadonlyMap<EnvironmentId, { readonly settings: ServerSettings }>,
+): P[] {
+  const botProjectKeys = new Set<string>();
+  const nonBotProjectKeys = new Set<string>();
+  for (const thread of threads) {
+    if (isMobileBotThread(thread, serverConfigs)) {
+      botProjectKeys.add(scopedProjectKey(thread.environmentId, thread.projectId));
+    } else if (thread.archivedAt === null) {
+      nonBotProjectKeys.add(scopedProjectKey(thread.environmentId, thread.projectId));
+    }
+  }
+  return projects.filter((project) => {
+    if (project.isScratch === true) return true;
+    const key = scopedProjectKey(project.environmentId, project.id);
+    if (nonBotProjectKeys.has(key)) return true;
+    const settings = serverConfigs.get(project.environmentId)?.settings;
+    if (settings?.botEnabled !== true) return true;
+    return !botProjectKeys.has(key);
+  });
+}
+
+export function summarizeMobileBotStatus(input: {
+  readonly environmentId: EnvironmentId;
+  readonly settings: ServerSettings;
+  readonly threads: readonly EnvironmentThreadShell[];
+}): MobileBotStatus {
+  const { environmentId, settings, threads } = input;
+  let botThread: EnvironmentThreadShell | null = null;
+  let pendingSupervisedCount = 0;
+  let workingSupervisedCount = 0;
+
+  for (const thread of threads) {
+    if (thread.environmentId !== environmentId || thread.archivedAt !== null) continue;
+    if (settings.botThreadId !== null && thread.id === settings.botThreadId) {
+      botThread = thread;
+      continue;
+    }
+    if (
+      thread.lineage.relationshipToParent === "subagent" ||
+      thread.lineage.sideChat === true ||
+      settings.botExcludedThreadIds.includes(thread.id)
+    ) {
+      continue;
+    }
+    const supervised =
+      settings.botGlobalSupervision || settings.botWatchedThreadIds.includes(thread.id);
+    if (!supervised) continue;
+
+    if (thread.hasPendingApprovals || thread.hasPendingUserInput) {
+      pendingSupervisedCount += 1;
+    } else if (isThreadWorking(thread)) {
+      workingSupervisedCount += 1;
+    }
+  }
+
+  return {
+    botThread,
+    botNeedsInput: Boolean(
+      botThread && (botThread.hasPendingApprovals || botThread.hasPendingUserInput),
+    ),
+    botWorking: Boolean(botThread && isThreadWorking(botThread)),
+    pendingSupervisedCount,
+    workingSupervisedCount,
+  };
+}
