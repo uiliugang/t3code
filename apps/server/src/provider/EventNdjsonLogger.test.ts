@@ -210,6 +210,75 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
     }),
   );
 
+  it.effect("skips repeated rate limit notifications until their values change", () =>
+    Effect.gen(function* () {
+      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
+      const basePath = NodePath.join(tempDir, "events.log");
+
+      try {
+        const store = yield* makeEventNdjsonLogStore(basePath, { batchWindowMs: 0 });
+        const logger = store.logger("native");
+        const threadId = ThreadId.make("rate-limits");
+        const rateLimitEvent = (providerSessionId: string, usedPercent: number) => ({
+          provider: "codex",
+          protocol: "codex.app-server",
+          kind: "protocol",
+          providerSessionId,
+          event: {
+            direction: "incoming",
+            stage: "decoded",
+            payload: {
+              method: "account/rateLimits/updated",
+              params: {
+                rateLimits: {
+                  limitId: "codex",
+                  primary: { usedPercent, resetsAt: 2000100000, windowDurationMins: 300 },
+                },
+              },
+            },
+          },
+        });
+
+        yield* logger.write(rateLimitEvent("session-one", 10), threadId);
+        yield* logger.write(rateLimitEvent("session-one", 10), threadId);
+        yield* logger.write(rateLimitEvent("session-one", 25), threadId);
+        yield* logger.write(rateLimitEvent("session-two", 10), threadId);
+        yield* store.close();
+
+        const records = NodeFS.readFileSync(ownedLogPath(basePath, "rate-limits"), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => parseLogLine(line).payload);
+        assert.equal(records.length, 3);
+        assert.deepEqual(
+          records.map((payload) => {
+            const record = JSON.parse(payload) as {
+              readonly providerSessionId: string;
+              readonly event: {
+                readonly payload: {
+                  readonly params: {
+                    readonly rateLimits: { readonly primary: { readonly usedPercent: number } };
+                  };
+                };
+              };
+            };
+            return [
+              record.providerSessionId,
+              record.event.payload.params.rateLimits.primary.usedPercent,
+            ];
+          }),
+          [
+            ["session-one", 10],
+            ["session-one", 25],
+            ["session-two", 10],
+          ],
+        );
+      } finally {
+        NodeFS.rmSync(tempDir, { recursive: true, force: true });
+      }
+    }),
+  );
+
   it.effect("retires a thread log once a retention interval passes without writes", () =>
     Effect.gen(function* () {
       const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));

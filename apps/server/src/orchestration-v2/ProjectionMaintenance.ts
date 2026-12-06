@@ -62,6 +62,10 @@ export const EVENT_LOG_PRESSURE_BYTES = 128 * 1024 * 1024;
 const COLD_THREAD_MIN_AGE = Duration.days(7);
 const COLD_ARCHIVED_THREAD_MIN_AGE = Duration.days(1);
 const COLD_TURN_ITEM_MIN_BYTES = COLD_TURN_ITEM_TRIGGER_BYTES;
+// Spent pairing credentials have no reader left; a day keeps recent retries and approvals legible.
+const AUTH_PAIRING_LINK_RETENTION = Duration.days(1);
+// Incremental vacuum returns free pages without rewriting the whole file the way VACUUM does.
+const RECLAIMABLE_VACUUM_THRESHOLD_BYTES = 64 * 1024 * 1024;
 // Small pages bound work on the reader worker and synchronous fallback.
 const PAGE_SIZE = 50;
 const REFERENCE_SCAN_WINDOW = 1000;
@@ -80,6 +84,14 @@ const decodeTurnItemJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2TurnItemJson),
 );
 const encodeTurnItemJson = Schema.encodeEffect(Schema.fromJsonString(OrchestrationV2TurnItemJson));
+
+/** `auto_vacuum = 2` is incremental mode, where free pages can be returned without a full rewrite. */
+export function shouldReclaimFreelistPages(input: {
+  readonly autoVacuum: number;
+  readonly reclaimableBytes: number;
+}): boolean {
+  return input.autoVacuum === 2 && input.reclaimableBytes >= RECLAIMABLE_VACUUM_THRESHOLD_BYTES;
+}
 
 export function isEventLogMarkDue(input: {
   readonly markAgeMs: number;
@@ -655,6 +667,12 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               AND json_valid(thread.payload_json)
               AND json_extract(thread.payload_json, '$.settledAt') IS NOT NULL
             )
+            -- Finished delegated subagents pile up turn items faster than user threads do.
+            OR (
+              thread.updated_at <= ${archivedCutoff}
+              AND json_valid(thread.payload_json)
+              AND json_extract(thread.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+            )
           )
           AND NOT EXISTS (
             SELECT 1 FROM orchestration_v2_projection_runs AS run
@@ -858,12 +876,40 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           yield* writeMetadata(LEGACY_RECEIPTS_THROUGH, legacy.legacyReceiptsThrough, now);
         }
 
+        // A pending request keeps a recent row; only spent or expired credentials age out.
+        const pairingLinkCutoff = DateTime.formatIso(
+          DateTime.makeUnsafe(
+            DateTime.toEpochMillis(now) - Duration.toMillis(AUTH_PAIRING_LINK_RETENTION),
+          ),
+        );
+        yield* sql`
+          DELETE FROM auth_pairing_links
+          WHERE (consumed_at IS NOT NULL OR revoked_at IS NOT NULL OR expires_at <= ${pairingLinkCutoff})
+            AND created_at <= ${pairingLinkCutoff}
+        `;
+
         const compactedTurnItemCount = yield* compactColdTurnItems(now, betweenPages);
 
-        const freelistRows = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
         const pageSizeRows = yield* sql<{ readonly page_size: number }>`PRAGMA page_size`;
-        const reclaimableBytes =
-          (freelistRows[0]?.freelist_count ?? 0) * (pageSizeRows[0]?.page_size ?? 0);
+        const pageSize = pageSizeRows[0]?.page_size ?? 0;
+        const readReclaimableBytes = Effect.gen(function* () {
+          const freelistRows = yield* sql<{
+            readonly freelist_count: number;
+          }>`PRAGMA freelist_count`;
+          return (freelistRows[0]?.freelist_count ?? 0) * pageSize;
+        });
+        let reclaimableBytes = yield* readReclaimableBytes;
+        const autoVacuumRows = yield* sql<{ readonly auto_vacuum: number }>`PRAGMA auto_vacuum`;
+        if (
+          shouldReclaimFreelistPages({
+            autoVacuum: autoVacuumRows[0]?.auto_vacuum ?? 0,
+            reclaimableBytes,
+          })
+        ) {
+          // Bounded, so a large freelist never holds the writer for the length of a full vacuum.
+          yield* sql`PRAGMA incremental_vacuum(4096)`;
+          reclaimableBytes = yield* readReclaimableBytes;
+        }
 
         return {
           deletedEventCount,

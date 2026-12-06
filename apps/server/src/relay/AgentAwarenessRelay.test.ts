@@ -30,6 +30,7 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import * as HttpClientError from "effect/http/HttpClientError";
 
 import * as EnvironmentKeys from "../cloud/environmentKeys.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -173,6 +174,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
+    readonly failTransport?: () => boolean;
   } = {},
 ) {
   const values = new Map<string, Uint8Array>(
@@ -283,9 +285,19 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly state: RelayAgentActivityState | null;
     readonly protocol: "wake" | "legacy";
   }> = [];
+  const httpAttempts = { count: 0 };
   let loadDetails: AgentAwarenessRelay.AgentAwarenessRelay["Service"]["readActivity"];
   const http = HttpClient.make((request) =>
     Effect.gen(function* () {
+      httpAttempts.count += 1;
+      if (options.failTransport?.()) {
+        return yield* new HttpClientError.HttpClientError({
+          reason: new HttpClientError.TransportError({
+            request,
+            description: "getaddrinfo EAI_AGAIN",
+          }),
+        });
+      }
       if (request.body._tag !== "Uint8Array")
         return yield* Effect.die("Expected a serialized wake");
       const payload = JSON.parse(new TextDecoder().decode(request.body.body));
@@ -382,7 +394,16 @@ const makeTestRelay = Effect.fnUntraced(function* (
     Effect.provide(NodeCrypto.layer),
   );
   loadDetails = relay.readActivity;
-  return { relay, secrets, secretReads, currentShell, shellReads, publications, catchUp };
+  return {
+    relay,
+    secrets,
+    secretReads,
+    currentShell,
+    shellReads,
+    publications,
+    httpAttempts,
+    catchUp,
+  };
 });
 
 describe("AgentAwarenessRelay", () => {
@@ -606,6 +627,130 @@ describe("AgentAwarenessRelay", () => {
           ["Thread", "Intermediate", "Thread"],
         );
       }),
+  );
+
+  it.effect("keeps a failed publish's backoff while stream events keep arriving", () =>
+    Effect.gen(function* () {
+      const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const pulls = yield* Queue.unbounded<void>();
+      const { relay, currentShell, publications } = yield* makeTestRelay({
+        domainEvents: Stream.fromEffectRepeat(
+          Queue.offer(pulls, undefined).pipe(Effect.andThen(Queue.take(events))),
+        ),
+        respond: (attempt) =>
+          attempt === 1
+            ? new Response("unavailable", { status: 503 })
+            : Response.json({ ok: true, deliveries: [] }),
+      });
+      yield* relay.start();
+      yield* Queue.take(pulls);
+      let emitted = 0;
+      const emit = (title: string) =>
+        Effect.gen(function* () {
+          emitted += 1;
+          yield* Ref.set(currentShell, shell({ title }));
+          yield* Queue.offer(events, {
+            id: EventId.make(`event:publish-backoff:${emitted}`),
+            type: "thread.created",
+            threadId: THREAD_ID,
+            occurredAt: DateTime.makeUnsafe(NOW),
+            payload: {
+              createdBy: "user",
+              creationSource: "web",
+              id: THREAD_ID,
+              projectId: PROJECT_ID,
+              title,
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "test-model",
+              },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: null,
+              lineage: {
+                rootThreadId: THREAD_ID,
+                parentThreadId: null,
+                relationshipToParent: null,
+              },
+              forkedFrom: null,
+              createdAt: DateTime.makeUnsafe(NOW),
+              updatedAt: DateTime.makeUnsafe(NOW),
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+          });
+          yield* Queue.take(pulls);
+          yield* relay.drain;
+        });
+
+      yield* emit("First");
+      assert.equal(publications.length, 1);
+      // The first attempt failed, so a one-second backoff now waits to republish.
+      yield* TestClock.adjust("100 millis");
+      yield* emit("Second");
+      yield* emit("Third");
+      assert.equal(publications.length, 1);
+
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
+      assert.equal(publications.length, 2);
+      assert.equal(publications[1]?.state?.threadTitle, "Third");
+    }),
+  );
+
+  it.effect(
+    "cools the endpoint down after a transport failure instead of retrying every thread",
+    () =>
+      Effect.gen(function* () {
+        let offline = true;
+        const { relay, publications, httpAttempts } = yield* makeTestRelay({
+          readShell: (threadId) => Effect.succeed(shell({ id: threadId })),
+          failTransport: () => offline,
+        });
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(httpAttempts.count, 1);
+
+        // Cooldown skips the second thread's attempt, but its retry still lands once it expires.
+        yield* relay.publishThread(SECOND_THREAD_ID);
+        assert.equal(httpAttempts.count, 1);
+        assert.equal(publications.length, 0);
+
+        offline = false;
+        yield* TestClock.adjust("1 second");
+        yield* relay.drain;
+        assert.equal(httpAttempts.count, 1);
+
+        yield* TestClock.adjust("4 seconds");
+        yield* relay.drain;
+        assert.isAtLeast(httpAttempts.count, 2);
+        assert.equal(publications.length, 2);
+      }),
+  );
+
+  it.effect("does not send a tombstone for a deleted subagent", () =>
+    Effect.gen(function* () {
+      const childShell = yield* Ref.make<OrchestrationV2ThreadShell | null>(
+        waitingChild({ pendingRuntimeRequest: null }),
+      );
+      const { relay, publications } = yield* makeTestRelay({
+        readShell: (threadId) =>
+          threadId === CHILD_THREAD_ID ? Ref.get(childShell) : Effect.succeed(shell()),
+      });
+      yield* relay.publishThread(CHILD_THREAD_ID);
+      assert.equal(publications.length, 0);
+
+      yield* Ref.set(childShell, null);
+      yield* relay.publishThread(CHILD_THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.equal(publications.length, 0);
+    }),
   );
 
   it.effect("deduplicates state and republishes title changes", () =>

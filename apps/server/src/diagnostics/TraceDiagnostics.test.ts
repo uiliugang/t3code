@@ -16,9 +16,11 @@ function record(input: {
   readonly name: string;
   readonly traceId: string;
   readonly spanId: string;
+  readonly parentSpanId?: string;
   readonly startMs: number;
   readonly durationMs: number;
   readonly exit?: { readonly _tag: "Success" | "Failure" | "Interrupted"; readonly cause?: string };
+  readonly attributes?: Readonly<Record<string, unknown>>;
   readonly events?: ReadonlyArray<unknown>;
 }) {
   return JSON.stringify({
@@ -26,12 +28,13 @@ function record(input: {
     name: input.name,
     traceId: input.traceId,
     spanId: input.spanId,
+    ...(input.parentSpanId === undefined ? {} : { parentSpanId: input.parentSpanId }),
     sampled: true,
     kind: "internal",
     startTimeUnixNano: ns(input.startMs),
     endTimeUnixNano: ns(input.startMs + input.durationMs),
     durationMs: input.durationMs,
-    attributes: {},
+    attributes: input.attributes ?? {},
     events: input.events ?? [],
     links: [],
     exit: input.exit ?? { _tag: "Success" },
@@ -137,6 +140,139 @@ describe("TraceDiagnostics", () => {
       assert.equal(diagnostics.slowestSpans[0]?.traceId, "trace-b");
       assert.equal(diagnostics.latestWarningAndErrorLogs[0]?.message, "status delayed");
       assert.equal(diagnostics.topSpansByCount[0]?.name, "orchestration.dispatch");
+    }),
+  );
+
+  it.effect("counts a cascaded failure once under its root cause", () =>
+    Effect.sync(() => {
+      const diagnostics = aggregateLines([
+        record({
+          name: "provider.call",
+          traceId: "trace-cascade",
+          spanId: "span-leaf",
+          parentSpanId: "span-middle",
+          startMs: 1_000,
+          durationMs: 10,
+          exit: {
+            _tag: "Failure",
+            cause: "TypeError: boom\n    at leaf (/repo/leaf.ts:1:1)",
+          },
+        }),
+        record({
+          name: "runner.run",
+          traceId: "trace-cascade",
+          spanId: "span-middle",
+          parentSpanId: "span-root",
+          startMs: 900,
+          durationMs: 100,
+          exit: {
+            _tag: "Failure",
+            cause: "TypeError: boom\n    at runner (/repo/runner.ts:2:2)",
+          },
+        }),
+        record({
+          name: "orchestration.dispatch",
+          traceId: "trace-cascade",
+          spanId: "span-root",
+          startMs: 800,
+          durationMs: 200,
+          exit: {
+            _tag: "Failure",
+            cause: "TypeError: boom\n    at dispatch (/repo/dispatch.ts:3:3)",
+          },
+        }),
+      ]);
+
+      assert.equal(diagnostics.failureCount, 3);
+      assert.equal(diagnostics.commonFailures.length, 1);
+      assert.equal(diagnostics.commonFailures[0]?.name, "provider.call");
+      assert.equal(diagnostics.commonFailures[0]?.cause, "TypeError: boom");
+      assert.equal(diagnostics.commonFailures[0]?.count, 1);
+      assert.deepEqual(
+        diagnostics.latestFailures.map((failure) => failure.name),
+        ["provider.call"],
+      );
+    }),
+  );
+
+  it.effect("keeps long-lived lifecycle spans out of the slow span list", () =>
+    Effect.sync(() => {
+      const longLived: ReadonlyArray<Parameters<typeof record>[0]> = [
+        {
+          name: "AcpAdapterV2.watchPromptInactivity",
+          traceId: "trace-wait",
+          spanId: "span-wait",
+          startMs: 1_000,
+          durationMs: 3_600_000,
+          exit: { _tag: "Interrupted", cause: "Interrupted" },
+        },
+        {
+          name: "desktop.app",
+          traceId: "trace-app",
+          spanId: "span-app",
+          startMs: 2_000,
+          durationMs: 1_800_000,
+        },
+        {
+          name: "runBackendProcess",
+          traceId: "trace-process",
+          spanId: "span-process",
+          startMs: 3_000,
+          durationMs: 1_700_000,
+        },
+        {
+          name: "desktop.backendProcess.awaitExit",
+          traceId: "trace-exit",
+          spanId: "span-exit",
+          startMs: 4_000,
+          durationMs: 1_600_000,
+        },
+        {
+          name: "LoopbackTunnel.serve",
+          traceId: "trace-tunnel",
+          spanId: "span-tunnel",
+          startMs: 5_000,
+          durationMs: 1_500_000,
+        },
+        {
+          name: "session/prompt",
+          traceId: "trace-prompt",
+          spanId: "span-prompt",
+          startMs: 6_000,
+          durationMs: 1_400_000,
+        },
+        {
+          name: "ClaudeAdapterV2.prompt",
+          traceId: "trace-adapter",
+          spanId: "span-adapter",
+          startMs: 7_000,
+          durationMs: 1_300_000,
+        },
+        {
+          name: "runtime.websocket",
+          traceId: "trace-upgrade",
+          spanId: "span-upgrade",
+          startMs: 8_000,
+          durationMs: 1_200_000,
+          attributes: { "http.response.status_code": 101 },
+        },
+      ];
+      const diagnostics = aggregateLines([
+        ...longLived.map(record),
+        record({
+          name: "tool.exec",
+          traceId: "trace-request",
+          spanId: "span-request",
+          startMs: 9_000,
+          durationMs: 1_500,
+        }),
+      ]);
+
+      assert.equal(diagnostics.slowSpanCount, 1);
+      assert.deepEqual(
+        diagnostics.slowestSpans.map((span) => span.name),
+        ["tool.exec"],
+      );
     }),
   );
 

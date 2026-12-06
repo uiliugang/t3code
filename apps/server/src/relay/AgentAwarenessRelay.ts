@@ -20,6 +20,7 @@ import {
   subagentAwaitsUser,
   turnItemCanChangeUserWait,
 } from "@t3tools/shared/agentAwareness";
+import { boundedAdd } from "@t3tools/shared/boundedSet";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import {
@@ -227,6 +228,25 @@ const RELAY_AGENT_ACTIVITY_STEADY_RETRY_DELAY_MS = 60_000;
 // A 404/410 from the relay wake endpoint means this relay/environment does not support it right now;
 // back off at the environment level instead of retrying every thread every minute.
 const RELAY_AGENT_ACTIVITY_UNSUPPORTED_COOLDOWN_MS = 60 * 60_000;
+// A transient transport failure is shared by every active thread, so one per-endpoint cooldown
+// replaces a burst of concurrent DNS/HTTP attempts.
+const RELAY_AGENT_ACTIVITY_TRANSPORT_COOLDOWN_MS = 3_000;
+// Subagents and side chats never own a relay row; remember the ones that vanished so a deleted
+// child is not mistaken for a top-level thread that still needs its tombstone.
+const UNLISTED_THREAD_ID_LIMIT = 4_096;
+const DELEGATED_THREAD_ID_PREFIX = "thread:delegated-task:";
+
+function isTransportFailure(value: unknown): boolean {
+  return HttpClientError.isHttpClientError(value) && value.reason._tag === "TransportError";
+}
+
+function causeHasTransportFailure(cause: Cause.Cause<unknown>): boolean {
+  return cause.reasons.some(
+    (reason) =>
+      (Cause.isFailReason(reason) && isTransportFailure(reason.error)) ||
+      (Cause.isDieReason(reason) && isTransportFailure(reason.defect)),
+  );
+}
 
 function unsupportedWakeStatus(value: unknown): number | null {
   if (!HttpClientError.isHttpClientError(value)) return null;
@@ -539,6 +559,8 @@ export const make = Effect.gen(function* () {
   let cachedRelayClient: Effect.Success<ReturnType<typeof makeRelayClient>> | undefined;
   let publishedRelayConfig: NonNullable<Effect.Success<typeof readRelayConfig>> | undefined;
   let unsupportedWakeBlockedUntilNanos: bigint | null = null;
+  let transportBlockedUntilNanos: bigint | null = null;
+  const unlistedThreadIds = new Set<string>();
   let unsupportedWakeProbePending = false;
   let unsupportedWakeTimer: Fiber.Fiber<void> | undefined;
   let officialRelayCompatibility = false;
@@ -579,6 +601,7 @@ export const make = Effect.gen(function* () {
   const resetPublishedConnection = Effect.gen(function* () {
     publishedRelayConfig = undefined;
     cachedRelayClient = undefined;
+    transportBlockedUntilNanos = null;
     yield* clearUnsupportedWake;
     publishConfirmDeadlines.clear();
     heldCompletions.clear();
@@ -723,7 +746,7 @@ export const make = Effect.gen(function* () {
       yield* Effect.logDebug("agent activity publish skipped; publication disabled", {
         threadId,
       });
-      return;
+      return false;
     }
     const relayConfig = yield* readRelayConfig;
     if (!relayConfig) {
@@ -732,11 +755,13 @@ export const make = Effect.gen(function* () {
       yield* Effect.logDebug("agent activity publish skipped; relay link credentials unavailable", {
         threadId,
       });
-      return;
+      return false;
     }
     yield* selectRelayConfig(relayConfig);
     const environmentId = yield* serverEnvironment.getEnvironmentId;
 
+    // Returns whether the caller must keep this thread's retry: a deferred publish has not landed,
+    // while a skipped or delivered one has nothing left to retry.
     const publishState = Effect.fn("relay.agent_activity.publish")(function* (input: {
       readonly projectId: string | null;
       readonly state: RelayAgentActivityState | null;
@@ -753,14 +778,25 @@ export const make = Effect.gen(function* () {
       ) {
         if (officialRelayCompatibility) {
           yield* publishLegacyActivity(relayConfig, environmentId, threadId);
-          return;
+          return false;
         }
         yield* Effect.logDebug("agent activity wake skipped; endpoint in unsupported cooldown", {
           environmentId,
           threadId,
           remainingMs: Number((unsupportedWakeBlockedUntilNanos - nowNanos) / 1_000_000n),
         });
-        return;
+        return false;
+      }
+      // One transport failure is shared by every active thread; a short endpoint cooldown keeps each
+      // of them from repeating the same DNS/HTTP attempt, and their own retries land the state after.
+      if (transportBlockedUntilNanos !== null && nowNanos < transportBlockedUntilNanos) {
+        yield* Effect.logDebug("agent activity publish deferred; relay transport cooling down", {
+          environmentId,
+          threadId,
+          remainingMs: Number((transportBlockedUntilNanos - nowNanos) / 1_000_000n),
+        });
+        yield* schedulePublishRetry(threadId);
+        return true;
       }
 
       yield* Effect.logInfo("publishing agent activity for thread", {
@@ -774,18 +810,24 @@ export const make = Effect.gen(function* () {
 
       unconfirmedWakes.add(threadId);
       yield* wakeEnvironment(relayConfig, environmentId, threadId);
+      return false;
     });
 
     // Read only this thread; full shell reads would make each activity event scale with all threads.
     const threadShell = yield* readAwarenessThread(threadId);
     yield* trackSubagentRequest(threadId, threadShell);
-    if (
-      threadShell !== null &&
-      !isListedThreadLineage(threadShell.lineage) &&
-      !hasLivePublishedState(yield* Ref.get(publishedStateByThreadRef), threadId)
-    ) {
+    const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
+    if (threadShell !== null && !isListedThreadLineage(threadShell.lineage)) {
+      boundedAdd(unlistedThreadIds, threadId, UNLISTED_THREAD_ID_LIMIT);
       // Subagents and side chats have no relay rows to clear; per-event tombstones would needlessly redeliver user aggregates.
-      return;
+      if (!hasLivePublishedState(publishedStateByThread, threadId)) return false;
+    } else if (
+      threadShell === null &&
+      (unlistedThreadIds.has(threadId) || threadId.startsWith(DELEGATED_THREAD_ID_PREFIX)) &&
+      !hasLivePublishedState(publishedStateByThread, threadId)
+    ) {
+      // A removed subagent leaves no relay row either, so its tombstone would only redeliver aggregates.
+      return false;
     }
     const thread =
       threadShell === null || threadShell.archivedAt !== null
@@ -801,12 +843,11 @@ export const make = Effect.gen(function* () {
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
     });
     const publishIdentity = agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait);
-    const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
     if (
       (snapshot.state?.phase === "completed" || snapshot.state?.phase === "failed") &&
       !hasLivePublishedState(publishedStateByThread, threadId)
     ) {
-      if (Option.isNone(thread) || !terminalWorkSinceStart(thread.value, startedAt)) return;
+      if (Option.isNone(thread) || !terminalWorkSinceStart(thread.value, startedAt)) return false;
     }
     if (
       publishedStateByThread.get(threadId) === publishIdentity &&
@@ -822,7 +863,7 @@ export const make = Effect.gen(function* () {
         threadId,
         reason: snapshot.reason,
       });
-      return;
+      return false;
     }
 
     // Confirm tombstones over live state to avoid removing active cards.
@@ -843,10 +884,10 @@ export const make = Effect.gen(function* () {
           shell: describeThreadShellForAwareness(thread),
         });
         yield* schedulePublishConfirm(threadId);
-        return;
+        return false;
       }
       if (nowMs < deadline) {
-        return;
+        return false;
       }
       yield* Effect.logInfo("agent activity deferred publish confirmed", {
         environmentId,
@@ -871,18 +912,19 @@ export const make = Effect.gen(function* () {
           : null;
       if (unsettled?.state?.phase === "completed") {
         const completion = unsettled.state;
-        yield* publishState({
+        const keepRetry = yield* publishState({
           projectId: unsettled.projectId,
           state: completion,
           reason: unsettled.reason,
         });
+        if (keepRetry) return true;
         heldCompletions.delete(threadId);
         publishConfirmDeadlines.set(threadId, nowMs + 5_000);
         yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
           new Map(publishedStates).set(threadId, agentAwarenessPublishIdentity(completion)),
         );
         yield* schedulePublishConfirm(threadId);
-        return;
+        return false;
       }
     } else {
       publishConfirmDeadlines.delete(threadId);
@@ -910,11 +952,13 @@ export const make = Effect.gen(function* () {
       childAlert?.requestId === childRequestId
         ? { ...snapshot.state, updatedAt: childAlert.updatedAt }
         : snapshot.state;
-    yield* publishState({
+    const keepRetry = yield* publishState({
       projectId: snapshot.projectId,
       state,
       reason: snapshot.reason,
     });
+    // A cooldown deferral recorded no identity, so its retry must publish this snapshot again.
+    if (keepRetry) return true;
     if (state !== null && childRequestId !== undefined) {
       childAlertByThread.set(threadId, { requestId: childRequestId, updatedAt: state.updatedAt });
     }
@@ -923,6 +967,7 @@ export const make = Effect.gen(function* () {
     yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
       new Map(publishedStates).set(threadId, publishIdentity),
     );
+    return false;
   });
 
   const readAwarenessThread = (threadId: ThreadId) =>
@@ -1000,7 +1045,7 @@ export const make = Effect.gen(function* () {
       yield* Fiber.interrupt(timer);
     }
     yield* publishThreadUnsafe(threadId).pipe(
-      Effect.tap(
+      Effect.tap((keepRetry) =>
         Effect.gen(function* () {
           // The wake covers the entire environment, even when the last thread has since settled.
           if (
@@ -1015,26 +1060,43 @@ export const make = Effect.gen(function* () {
               threadId,
             );
           }
-          yield* cancelPublishRetry(threadId);
+          // A publish deferred by a transport cooldown keeps its scheduled retry.
+          if (!keepRetry) yield* cancelPublishRetry(threadId);
         }),
       ),
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.void;
-        return Effect.logWarning("agent activity publish failed", {
-          threadId,
-          cause: Cause.pretty(cause),
-        }).pipe(Effect.andThen(schedulePublishRetry(threadId)));
+        return Effect.gen(function* () {
+          if (causeHasTransportFailure(cause)) {
+            transportBlockedUntilNanos =
+              (yield* Clock.monotonicTimeNanos) +
+              BigInt(RELAY_AGENT_ACTIVITY_TRANSPORT_COOLDOWN_MS) * 1_000_000n;
+          }
+          yield* Effect.logWarning("agent activity publish failed", {
+            threadId,
+            cause: Cause.pretty(cause),
+          });
+          yield* schedulePublishRetry(threadId);
+        });
       }),
       Effect.withSpan("AgentAwarenessRelay.publishThread"),
     );
   });
 
   const worker = yield* makeAgentAwarenessPublishWorker(processThreadPublish);
+  // While a failed publish waits out its backoff, its timer already publishes the newest snapshot;
+  // restarting the worker from a stream event would keep the first backoff step from ever landing.
   const enqueueThreadPublish = (threadId: ThreadId) =>
-    cancelPublishRetry(threadId).pipe(Effect.andThen(worker.enqueue(threadId)));
+    Effect.suspend(() =>
+      publishRetries.get(threadId)?.timer === undefined ? worker.enqueue(threadId) : Effect.void,
+    );
   enqueueTopLevelPublish = enqueueThreadPublish;
+  // An explicit publish is user- or catch-up-driven, so it supersedes a pending backoff.
   const publishThread: AgentAwarenessRelay["Service"]["publishThread"] = (threadId) =>
-    enqueueThreadPublish(threadId).pipe(Effect.andThen(worker.drain));
+    cancelPublishRetry(threadId).pipe(
+      Effect.andThen(worker.enqueue(threadId)),
+      Effect.andThen(worker.drain),
+    );
 
   schedulePublishRetry = Effect.fnUntraced(function* (threadId: ThreadId) {
     const attempts = publishRetries.get(threadId)?.attempts ?? 0;
@@ -1281,6 +1343,9 @@ export const make = Effect.gen(function* () {
           const threadId = eventThreadId(event);
           if (!shouldPublishAgentAwarenessEvent(event)) {
             return Effect.void;
+          }
+          if (threadId.startsWith(DELEGATED_THREAD_ID_PREFIX)) {
+            boundedAdd(unlistedThreadIds, threadId, UNLISTED_THREAD_ID_LIMIT);
           }
           return Effect.logDebug("agent activity publishing queued thread publish", {
             eventType: event.type,
