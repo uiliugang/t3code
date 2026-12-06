@@ -17,7 +17,12 @@ import type {
   ConnectionTarget,
   PreparedConnection,
 } from "./model.ts";
-import { NoiseConnections, type ApprovedNoiseConnection } from "../platform/capabilities.ts";
+import {
+  NoiseConnections,
+  type ApprovedNoiseConnection,
+  type NoiseDirectEndpointProbe,
+  type NoiseEndpointOverride,
+} from "../platform/capabilities.ts";
 import { ConnectionTransientError, RelayConnectionTarget } from "./model.ts";
 import { isHostCredentialRefusal } from "./errors.ts";
 import * as ConnectionResolver from "./resolver.ts";
@@ -26,6 +31,7 @@ import {
   connectionRoutes,
   entryWithRoutes,
   hasRelayRoute,
+  isOrdinaryConnectRoute,
   isRelayEncryptionRestrictedRoute,
   routeEntry,
   routeHttpBaseUrl,
@@ -287,13 +293,14 @@ export const make = Effect.gen(function* () {
         );
 
   const connectNoise = Effect.fn("ConnectionDriver.connectNoise")(function* (
-    target: RelayConnectionTarget,
+    target: ConnectionTarget,
     authorize: Effect.Effect<
       { readonly key: Uint8Array; readonly connection: ApprovedNoiseConnection } | null,
       ConnectionAttemptError,
       Scope.Scope
     >,
     reportProgress: (progress: ConnectionDriverProgress) => Effect.Effect<void>,
+    endpoint?: NoiseEndpointOverride,
   ) {
     const prepared: PreparedConnection = {
       environmentId: target.environmentId,
@@ -310,10 +317,10 @@ export const make = Effect.gen(function* () {
     const { key, connection } = authorized;
     const session = yield* sessions.connect(prepared, connection);
     const mediaOrigins = yield* (
-      noise?.openMediaOrigins?.(target.environmentId, key) ?? Effect.undefined
+      noise?.openMediaOrigins?.(target.environmentId, key, endpoint) ?? Effect.undefined
     );
     const browserMedia = yield* (
-      noise?.openBrowserMedia?.(target.environmentId, key) ?? Effect.undefined
+      noise?.openBrowserMedia?.(target.environmentId, key, endpoint) ?? Effect.undefined
     );
     const connected = {
       ...prepared,
@@ -367,9 +374,43 @@ export const make = Effect.gen(function* () {
         : entry;
     return yield* connectOverRoutes(
       routedEntry,
-      (route) => checkRoute(routedEntry, route),
+      (route) =>
+        Effect.gen(function* () {
+          if (!noise?.openRelay || !isOrdinaryConnectRoute(route)) {
+            return yield* checkRoute(routedEntry, route);
+          }
+          const check = yield* checkRoute(routedEntry, route);
+          if (check !== "answered") return check;
+          const profile = Option.getOrNull(route.profile);
+          const probe: NoiseDirectEndpointProbe | undefined =
+            noise.probeDirectEndpoint && profile?._tag === "BearerConnectionProfile"
+              ? yield* noise.probeDirectEndpoint(
+                  routedEntry.target.environmentId,
+                  profile.httpBaseUrl,
+                )
+              : undefined;
+          // An unpinned or mismatched LAN host must not consume a relay mint or mask the
+          // relay's approval code, so keep it silent until it can prove the host key.
+          return probe === "unprepared" || probe === "refused" ? "silent" : check;
+        }),
       Effect.fnUntraced(function* (route) {
         yield* reportProgress({ stage: "preparing", target: route.target });
+        if (noise?.openRelay && isOrdinaryConnectRoute(route)) {
+          const profile = Option.getOrNull(route.profile);
+          if (profile?._tag === "BearerConnectionProfile") {
+            const endpoint = {
+              httpBaseUrl: profile.httpBaseUrl,
+              wsBaseUrl: profile.wsBaseUrl,
+            };
+            const encrypted = yield* connectNoise(
+              route.target,
+              noise.openRelay(route.target.environmentId, endpoint),
+              reportProgress,
+              endpoint,
+            );
+            if (encrypted !== null) return encrypted;
+          }
+        }
         if (route.target._tag === "RelayConnectionTarget" && noise?.openRelay) {
           const encrypted = yield* connectNoise(
             route.target,
@@ -418,6 +459,23 @@ export const make = Effect.gen(function* () {
         (route.target._tag === "RelayConnectionTarget" || isRelayEncryptionRestrictedRoute(route))
       )
         return "unchecked" as const;
+    }
+    if (noise?.openRelay && isOrdinaryConnectRoute(route)) {
+      const check = sendsTokenInClear(connectionRoutes(entry), route)
+        ? ("silent" as const)
+        : yield* checkRoute(entry, route);
+      if (check !== "answered") return check;
+      const profile = Option.getOrNull(route.profile);
+      const probe: NoiseDirectEndpointProbe | undefined =
+        noise.probeDirectEndpoint && profile?._tag === "BearerConnectionProfile"
+          ? yield* noise.probeDirectEndpoint(entry.target.environmentId, profile.httpBaseUrl)
+          : undefined;
+      if (probe === undefined) return "ready";
+      if (probe !== "compatibility") return probe;
+      return yield* preflightRoute(
+        Effect.succeed("answered" as const),
+        resolver.prepare(routeEntry(entry, route)),
+      );
     }
     return yield* preflightRoute(
       sendsTokenInClear(connectionRoutes(entry), route)

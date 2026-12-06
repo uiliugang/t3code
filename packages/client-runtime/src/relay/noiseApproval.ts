@@ -46,6 +46,8 @@ interface HandshakeInput {
   pin: NonNullable<ReturnType<typeof readNoisePin>>;
   wsBaseUrl: string;
   credential: string;
+  /** Plain `ws:` is trusted only for a pre-pinned key; Noise IK still authenticates the host. */
+  allowPinnedWs?: boolean;
   createPeer: (environment: string, key: Uint8Array) => NoiseApprovalPeer;
 }
 
@@ -55,8 +57,9 @@ const handshake = Effect.fn("connectNoise.handshake")(function* (
 ) {
   const rpc = mode !== "approval";
   const endpoint = parseUrl(input.wsBaseUrl);
+  const pinnedWs = rpc && input.allowPinnedWs === true;
   if (
-    endpoint?.protocol !== "wss:" ||
+    (endpoint?.protocol !== "wss:" && !(pinnedWs && endpoint?.protocol === "ws:")) ||
     endpoint.username ||
     endpoint.password ||
     endpoint.hash ||

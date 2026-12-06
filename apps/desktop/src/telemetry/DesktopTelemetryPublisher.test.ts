@@ -124,6 +124,51 @@ describe("DesktopTelemetryPublisher", () => {
   );
 });
 
+const registerPreviewRenderer = (tabId: string) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const directory = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "t3-renderer-tabid-",
+    });
+    const filePath = `${directory}/renderer-history.ndjson`;
+    const written = yield* Deferred.make<void>();
+    const layerFile = Layer.succeed(FileSystem.FileSystem, {
+      ...fileSystem,
+      writeFile: (target, bytes, options) =>
+        fileSystem
+          .writeFile(target, bytes, options)
+          .pipe(Effect.tap(() => Deferred.succeed(written, undefined))),
+    });
+    const layer = DesktopRendererHistory.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(
+            DesktopEnvironment.DesktopEnvironment,
+            DesktopEnvironment.DesktopEnvironment.of({
+              logDir: directory,
+            } as DesktopEnvironment.DesktopEnvironment["Service"]),
+          ),
+          layerFile,
+        ),
+      ),
+    );
+    const renderer = Object.assign(new NodeEvents.EventEmitter(), {
+      id: 7,
+      getOSProcessId: () => 9_001,
+      isDestroyed: () => false,
+    });
+    return yield* Effect.gen(function* () {
+      const history = yield* DesktopRendererHistory.DesktopRendererHistory;
+      yield* history.register(renderer as unknown as Electron.WebContents, {
+        surface: "preview",
+        tabId,
+      });
+      yield* Deferred.await(written);
+      const line = (yield* fileSystem.readFileString(filePath)).split("\n")[0] ?? "";
+      return JSON.parse(line) as { readonly tabId?: string };
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(NodeServices.layer));
+
 describe("DesktopRendererHistory", () => {
   it.effect("rotates retained incident history within three 256 kib files", () =>
     Effect.gen(function* () {
@@ -197,8 +242,54 @@ describe("DesktopRendererHistory", () => {
       assert.include(yield* fileSystem.readFileString(`${filePath}.1`), '"seed":"current"');
       assert.include(yield* fileSystem.readFileString(`${filePath}.2`), '"seed":"previous"');
       const current = yield* fileSystem.readFileString(filePath);
-      assert.include(current, `"tabId":"${"t".repeat(128)}"`);
-      assert.notInclude(current, "t".repeat(129));
+      assert.include(current, `"tabId":"${"t".repeat(512)}"`);
+      assert.notInclude(current, "t".repeat(513));
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps a long preview tabId tuple intact below the bound", () =>
+    Effect.gen(function* () {
+      const environmentId = "env-1";
+      const threadId = `imported-${"x".repeat(180)}`;
+      const innerTabId = "preview-tab-42";
+      const tabId = JSON.stringify([environmentId, threadId, innerTabId]);
+      assert.isAbove(tabId.length, 150);
+      assert.isAtMost(tabId.length, 512);
+
+      const record = yield* registerPreviewRenderer(tabId);
+
+      assert.strictEqual(record.tabId, tabId);
+    }),
+  );
+
+  it.effect("compresses only the middle thread id of an oversized preview tabId tuple", () =>
+    Effect.gen(function* () {
+      const environmentId = "env-abc";
+      const threadId = `imported-${"x".repeat(600)}-tail`;
+      const innerTabId = "preview-tab-42";
+      const tabId = JSON.stringify([environmentId, threadId, innerTabId]);
+      assert.isAbove(tabId.length, 512);
+
+      const record = yield* registerPreviewRenderer(tabId);
+      const bounded = record.tabId;
+      assert.isDefined(bounded);
+      if (bounded === undefined) return;
+
+      assert.isAtMost(bounded.length, 512);
+      assert.notEqual(bounded, tabId);
+      const parsed: unknown = JSON.parse(bounded);
+      assert.isTrue(Array.isArray(parsed));
+      if (!Array.isArray(parsed)) return;
+      assert.lengthOf(parsed, 3);
+      assert.strictEqual(parsed[0], environmentId);
+      assert.strictEqual(parsed[2], innerTabId);
+      assert.isString(parsed[1]);
+      if (typeof parsed[1] === "string") {
+        assert.include(parsed[1], "…");
+        assert.isTrue(parsed[1].startsWith("imported-"));
+        assert.isTrue(parsed[1].endsWith("-tail"));
+        assert.isBelow(parsed[1].length, threadId.length);
+      }
+    }),
   );
 });

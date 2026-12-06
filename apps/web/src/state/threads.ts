@@ -12,10 +12,17 @@ import {
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
-import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OrchestrationV2ThreadShell,
+  ScopedThreadRef,
+  ThreadId,
+} from "@t3tools/contracts";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
+import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { getClientSettings } from "../hooks/useSettings";
@@ -44,9 +51,43 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   snapshotAtom: threadEnvironment.snapshotAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
 });
+function sameThreadKeys(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const key of left) if (!right.has(key)) return false;
+  return true;
+}
+
+function readLocalDraftThreadKeys(
+  drafts: ReturnType<typeof useComposerDraftStore.getState>["draftThreadsByThreadKey"],
+): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const draft of Object.values(drafts)) {
+    keys.add(scopedThreadKey({ environmentId: draft.environmentId, threadId: draft.threadId }));
+  }
+  return keys;
+}
+
+const localDraftThreadKeysAtom = Atom.make((get) => {
+  // Push via setSelf instead of refreshSelf: re-subscribing inside Zustand's Set.forEach
+  // notification pass re-enters the same update in an infinite loop.
+  get.addFinalizer(
+    useComposerDraftStore.subscribe((state, previous) => {
+      if (state.draftThreadsByThreadKey !== previous.draftThreadsByThreadKey) {
+        get.setSelf(readLocalDraftThreadKeys(state.draftThreadsByThreadKey));
+      }
+    }),
+  );
+  return readLocalDraftThreadKeys(useComposerDraftStore.getState().draftThreadsByThreadKey);
+}).pipe(Atom.withEquality(sameThreadKeys));
+
+const isLocalDraftThreadAtom = (ref: ScopedThreadRef) =>
+  Atom.make((get) => get(localDraftThreadKeysAtom).has(scopedThreadKey(ref)));
+
 const environmentThreads = createEnvironmentThreadStateAtoms(
   connectionAtomRuntime,
   environmentThreadShells.threadExistsAtom,
+  isLocalDraftThreadAtom,
 );
 export const environmentThreadStateAtom = environmentThreads.stateAtom;
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(

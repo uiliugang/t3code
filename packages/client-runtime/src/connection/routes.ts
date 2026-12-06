@@ -251,7 +251,7 @@ export function hasRelayRoute(
   );
 }
 
-function isOrdinaryConnectRoute(route: ConnectionRoute): boolean {
+export function isOrdinaryConnectRoute(route: ConnectionRoute): boolean {
   return Option.exists(
     route.profile,
     (profile) =>

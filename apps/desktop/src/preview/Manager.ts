@@ -1542,9 +1542,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         yield* publishHumanController("none");
       }),
     );
-    const handleHumanInput = Effect.fn("PreviewManager.handleHumanInput")(function* (
-      rawSignal?: unknown,
-    ) {
+    const handleHumanInput = Effect.fn("PreviewManager.handleHumanInput", {
+      attributes: routineSpan,
+    })(function* (rawSignal?: unknown) {
       if (!listening) return;
       humanInputDeadline = (yield* currentMillis) + 750;
       if (!humanInputWorker) {

@@ -22,6 +22,7 @@ import {
   type WorktreeKeepWhen,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { routineSpan } from "@t3tools/shared/observability";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
@@ -114,11 +115,16 @@ const hasProtectedFiles = (
     return keepWhen !== "tracked-changes" || !entry.startsWith("?? ");
   });
 
+/** `threadIds` narrows the expensive per-group inspection to the given threads. */
+export type ManagedWorktreesListOptions = ManagedWorktreesListInput & {
+  readonly threadIds?: ReadonlySet<ThreadId>;
+};
+
 export class ManagedWorktrees extends Context.Service<
   ManagedWorktrees,
   {
     readonly list: (
-      input: ManagedWorktreesListInput,
+      input: ManagedWorktreesListOptions,
     ) => Effect.Effect<ReadonlyArray<ManagedWorktreeGroup>, ManagedWorktreeError>;
     readonly remove: (
       input: ManagedWorktreesRemoveInput,
@@ -392,10 +398,9 @@ const make = Effect.gen(function* () {
     }
   });
   // Read-only precheck for listing. Removal and recovery still call the live `assertIdle`.
-  const assertIdleFromSnapshot = Effect.fn("ManagedWorktrees.assertIdleFromSnapshot")(function* (
-    group: Group,
-    snapshot: IdleSnapshot,
-  ) {
+  const assertIdleFromSnapshot = Effect.fn("ManagedWorktrees.assertIdleFromSnapshot", {
+    attributes: routineSpan,
+  })(function* (group: Group, snapshot: IdleSnapshot) {
     if (group.paths.some((root) => contains(root, snapshot.serverDirectory)))
       return yield* new ManagedWorktreeError({
         detail: "This worktree hosts the running T3 server.",
@@ -777,7 +782,11 @@ const make = Effect.gen(function* () {
       const recovery = yield* Effect.forEach(saved.resources, (resource) =>
         Effect.gen(function* () {
           yield* context.verifyRepositoryCached(resource.identity);
-          if (yield* context.existsCached(resource.identity.checkoutRoot))
+          // A leftover directory without `.git` is rebuilt by restore, not verified as a worktree.
+          if (
+            (yield* context.existsCached(resource.identity.checkoutRoot)) &&
+            (yield* context.existsCached(path.join(resource.identity.checkoutRoot, ".git")))
+          )
             yield* context.verifyCached(resource.restoredIdentity ?? resource.identity);
           const targetRef =
             resource.branch === null ? resource.ref : `refs/heads/${resource.branch}`;
@@ -855,12 +864,14 @@ const make = Effect.gen(function* () {
     };
     return { report, identities, saved, excluded };
   });
-  const list = Effect.fn("ManagedWorktrees.list")(function* (input: ManagedWorktreesListInput) {
+  const list = Effect.fn("ManagedWorktrees.list")(function* (input: ManagedWorktreesListOptions) {
     const { groups, threads } = yield* inventoryWithThreads();
     const filteredGroups = groups.filter(
       (group) =>
-        input.projectIds === undefined ||
-        group.threads.some((thread) => input.projectIds!.includes(thread.projectId)),
+        (input.projectIds === undefined ||
+          group.threads.some((thread) => input.projectIds!.includes(thread.projectId))) &&
+        (input.threadIds === undefined ||
+          group.threads.some((thread) => input.threadIds!.has(thread.id))),
     );
     const context = yield* inspectionContext({
       threads,

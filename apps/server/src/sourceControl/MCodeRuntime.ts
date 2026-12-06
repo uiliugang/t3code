@@ -1,5 +1,6 @@
 import { VcsProcessSpawnError, isRequirementCli } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { routineSpan } from "@t3tools/shared/observability";
 import { resolveNodeExecutable } from "@t3tools/shared/nodeRuntime";
 import { resolveCommandPath, resolveCommandPaths } from "@t3tools/shared/shell";
 import type { SourceControlProcessInput } from "@t3tools/source-control-core/server/SourceControlHost";
@@ -53,7 +54,7 @@ export const makeResolveMCodeCommand = Effect.gen(function* () {
   const path = yield* Path.Path;
   const environment = yield* HostProcess.Environment;
   const resolveCliNode = yield* makeSkillInstallerNode;
-  return Effect.fn("MCodeRuntime.resolve")(
+  return Effect.fn("MCodeRuntime.resolve", { attributes: routineSpan })(
     function* (input: SourceControlProcessInput) {
       if (input.command !== "code-cli" && !isRequirementCli(input.command)) return input;
       const env = { ...environment, ...input.env };

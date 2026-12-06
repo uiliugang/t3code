@@ -74,8 +74,8 @@ export const layerNoiseConnections = Layer.effect(
     const noise = yield* ClientCapabilities.NoiseConnections;
     return {
       ...noise,
-      openMediaOrigins: (environmentId, key) =>
-        openAndroidMediaOrigins(noise.open(environmentId, key, "media")),
+      openMediaOrigins: (environmentId, key, endpoint) =>
+        openAndroidMediaOrigins(noise.open(environmentId, key, "media", endpoint)),
     } satisfies ClientCapabilities.NoiseConnections["Service"];
   }),
 ).pipe(Layer.provide(layer));

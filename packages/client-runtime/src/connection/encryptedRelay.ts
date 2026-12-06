@@ -60,10 +60,23 @@ const pinDiscoveryFailed = () =>
     hop: "tunnel",
   });
 
+const sameKey = (left: Uint8Array, right: Uint8Array) =>
+  left.length === right.length && left.every((byte, index) => byte === right[index]);
+
 const discoverPin = Effect.fn("connectNoise.discoverPin")(
-  function* (httpBaseUrl: string, environmentId: EnvironmentId) {
+  function* (
+    httpBaseUrl: string,
+    environmentId: EnvironmentId,
+    options: { readonly allowPlainHttp?: boolean } = {},
+  ) {
     const origin = URL.parse(httpBaseUrl);
-    if (origin?.protocol !== "https:" || origin.username || origin.password)
+    // Plain HTTP only compares against an already pinned key; it never establishes trust.
+    if (
+      (origin?.protocol !== "https:" &&
+        !(options.allowPlainHttp === true && origin?.protocol === "http:")) ||
+      origin.username ||
+      origin.password
+    )
       return yield* invalidPin();
     const response = yield* HttpClient.get(new URL(CONNECT_NOISE_KEY_PATH, origin)).pipe(
       Effect.provideService(FetchHttpClient.RequestInit, {
@@ -156,6 +169,8 @@ export function makeEncryptedRelay<R, E, R2 = never>(options: {
         bootstrap: RelayEnvironmentConnectResponse,
         mode: "rpc" | "media",
         rememberKey?: Effect.Effect<void, ConnectionBlockedError>,
+        wsBaseUrl: string = bootstrap.endpoint.wsBaseUrl,
+        allowPinnedWs = false,
       ) {
         const reply = yield* options.loadPeer.pipe(
           Effect.flatMap((createPeer) =>
@@ -163,7 +178,8 @@ export function makeEncryptedRelay<R, E, R2 = never>(options: {
               {
                 pin: { environmentId, key },
                 credential: bootstrap.credential,
-                wsBaseUrl: bootstrap.endpoint.wsBaseUrl,
+                wsBaseUrl,
+                ...(allowPinnedWs ? { allowPinnedWs } : {}),
                 createPeer,
               },
               mode,
@@ -224,9 +240,24 @@ export function makeEncryptedRelay<R, E, R2 = never>(options: {
           options.enabled() ? readPin(store, environmentId) : Effect.succeed(null),
         ),
         open: Effect.fn("NoiseConnections.open")(
-          (environmentId: EnvironmentId, key: Uint8Array, mode: "rpc" | "media" = "rpc") =>
+          (
+            environmentId: EnvironmentId,
+            key: Uint8Array,
+            mode: "rpc" | "media" = "rpc",
+            endpoint?: ClientCapabilities.NoiseEndpointOverride,
+          ) =>
             mint(environmentId).pipe(
-              Effect.flatMap((bootstrap) => open(environmentId, key, bootstrap, mode)),
+              Effect.flatMap((bootstrap) =>
+                open(
+                  environmentId,
+                  key,
+                  bootstrap,
+                  mode,
+                  undefined,
+                  endpoint?.wsBaseUrl,
+                  endpoint !== undefined,
+                ),
+              ),
             ),
         ),
         ...(automatic
@@ -240,8 +271,85 @@ export function makeEncryptedRelay<R, E, R2 = never>(options: {
               }),
               readRelayPin: (environmentId: EnvironmentId) =>
                 readPin(automatic.storage, environmentId),
-              openRelay: Effect.fn("connectNoise.openRelay")(function* (environmentId) {
+              probeDirectEndpoint: Effect.fn("connectNoise.probeDirectEndpoint")(function* (
+                environmentId: EnvironmentId,
+                httpBaseUrl: string,
+              ) {
+                const saved = yield* readPin(automatic.storage, environmentId).pipe(
+                  Effect.orElseSucceed(() => null),
+                );
+                const pinned = saved !== null;
+                // A plain HTTP address may only be compared with a pinned key, never trusted.
+                if (!pinned && URL.parse(httpBaseUrl)?.protocol !== "https:")
+                  return (yield* automatic.allowCompatibility)
+                    ? ("compatibility" as const)
+                    : ("unprepared" as const);
+                const discovered = yield* discoverPin(
+                  httpBaseUrl,
+                  environmentId,
+                  pinned ? { allowPlainHttp: true } : {},
+                ).pipe(
+                  Effect.provide(FetchHttpClient.layer),
+                  Effect.orElseSucceed(() => null),
+                );
+                if (discovered === null) return "unprepared" as const;
+                if (saved === null) return "ready" as const;
+                return sameKey(saved, discovered) ? ("ready" as const) : ("refused" as const);
+              }),
+              openRelay: Effect.fn("connectNoise.openRelay")(function* (
+                environmentId: EnvironmentId,
+                endpoint?: ClientCapabilities.NoiseEndpointOverride,
+              ) {
                 const saved = yield* readPin(automatic.storage, environmentId);
+                if (endpoint !== undefined) {
+                  // A pinned key may use plain ws; discovery over plain HTTP is never trusted.
+                  const plainHttpAddress = URL.parse(endpoint.httpBaseUrl)?.protocol !== "https:";
+                  // An unpinned plain HTTP address can never prove a host key, so keep it
+                  // retryable instead of blocking every other route for the environment.
+                  if (
+                    saved === null &&
+                    plainHttpAddress &&
+                    !(yield* automatic.allowCompatibility)
+                  ) {
+                    return yield* new ConnectionTransientError({
+                      reason: "endpoint-unavailable",
+                      detail: "Direct address requires a pinned host key.",
+                      hop: "server",
+                    });
+                  }
+                  const key =
+                    saved ??
+                    (plainHttpAddress
+                      ? null
+                      : yield* discoverPin(endpoint.httpBaseUrl, environmentId).pipe(
+                          Effect.provide(FetchHttpClient.layer),
+                        ));
+                  if (key === null) {
+                    if (yield* automatic.allowCompatibility) return null;
+                    return yield* encryptionUnavailable();
+                  }
+                  // Mint only once the direct address has proven it offers the key.
+                  const bootstrap = yield* mint(environmentId);
+                  const rememberKey =
+                    saved === null
+                      ? automatic.storage.setItem(environmentId, Base64Url.encode(key), null).pipe(
+                          Effect.mapError(invalidPin),
+                          Effect.flatMap((stored) =>
+                            stored === false ? Effect.fail(invalidPin()) : Effect.void,
+                          ),
+                        )
+                      : Effect.void;
+                  const connection = yield* open(
+                    environmentId,
+                    key,
+                    bootstrap,
+                    "rpc",
+                    rememberKey,
+                    endpoint.wsBaseUrl,
+                    saved !== null,
+                  );
+                  return { key, connection };
+                }
                 const bootstrap = yield* mint(environmentId);
                 const key =
                   saved ??
