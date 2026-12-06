@@ -27,6 +27,7 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
+import { readFirstMateStatus } from "../../../assistant/firstMateStatus.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
@@ -455,6 +456,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }
       const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
+    }),
+  ),
+  t3_first_mate_status: McpToolAccess.readsHistory(() =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      return yield* readFirstMateStatus(scope).pipe(Effect.mapError(unavailable));
     }),
   ),
   t3_thread_watch: McpToolAccess.either(

@@ -69,6 +69,7 @@ import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
+import * as PullRequestWatchService from "./pullRequest/PullRequestWatchService.ts";
 import * as IssueService from "./issue/IssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
@@ -244,6 +245,7 @@ import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as FirstMateService from "./assistant/FirstMateService.ts";
+import * as FirstMateSweeper from "./assistant/FirstMateSweeper.ts";
 import * as FirstMateWatchReactor from "./assistant/FirstMateWatchReactor.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as DesktopTelemetryReceiver from "./resourceTelemetry/DesktopTelemetryReceiver.ts";
@@ -842,6 +844,17 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ).pipe(
     Layer.provide(FirstMateWatchReactor.layer),
+    Layer.provide(ProjectionStoreV2.layer),
+    Layer.provide(layerServerEnvironment),
+  ),
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      yield* (yield* FirstMateSweeper.FirstMateSweeper).start();
+    }),
+  ).pipe(
+    Layer.provide(FirstMateSweeper.layer),
+    Layer.provide(PullRequestWatchService.layer),
+    Layer.provide(layerPullRequestService),
     Layer.provide(ProjectionStoreV2.layer),
     Layer.provide(layerServerEnvironment),
   ),

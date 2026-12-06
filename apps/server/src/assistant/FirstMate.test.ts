@@ -5,24 +5,37 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   EventId,
+  GitRefName,
   IsoDateTime,
   MessageId,
   MilestoneId,
   NodeId,
+  NonNegativeInt,
+  PositiveInt,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   RuntimeRequestId,
+  SourceControlProviderKind,
   ThreadId,
+  TrimmedNonEmptyString,
   type MilestoneEvent,
+  type OrchestrationProjectShell,
   type OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2PendingBackgroundTask,
+  type OrchestrationV2PendingRuntimeRequestSummary,
+  type OrchestrationV2ShellThreadStatus,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
+  type PullRequestListEntry,
   type ServerProvider,
+  type ServerSettings as ServerSettingsType,
+  type ThreadPullRequestLink,
 } from "@t3tools/contracts";
+import { McpSchema, McpServer } from "effect/ai";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -36,8 +49,11 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
@@ -46,14 +62,21 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as FirstMateService from "./FirstMateService.ts";
+import * as FirstMateSweeper from "./FirstMateSweeper.ts";
 import * as FirstMateWatchReactor from "./FirstMateWatchReactor.ts";
 
 const CODEX_INSTANCE_ID = ProviderInstanceId.make("codex");
@@ -92,6 +115,14 @@ function makeThreadShell(input: {
   readonly sideChat?: boolean;
   readonly branch?: string | null;
   readonly worktreePath?: string | null;
+  readonly status?: OrchestrationV2ShellThreadStatus;
+  readonly activeRunId?: RunId | null;
+  readonly latestRunId?: RunId | null;
+  readonly pendingRuntimeRequest?: OrchestrationV2PendingRuntimeRequestSummary | null;
+  readonly pendingBackgroundTasks?: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+  readonly blockedOnThreadWait?: boolean;
+  readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink>;
+  readonly updatedAt?: DateTime.Utc;
 }): OrchestrationV2ThreadShell {
   return {
     id: input.id,
@@ -111,10 +142,17 @@ function makeThreadShell(input: {
       relationshipToParent: input.relationshipToParent ?? "root",
       ...(input.sideChat ? { sideChat: true } : {}),
     },
+    status: input.status ?? "idle",
+    activeRunId: input.activeRunId ?? null,
+    latestRunId: input.latestRunId ?? input.activeRunId ?? null,
+    pendingRuntimeRequest: input.pendingRuntimeRequest ?? null,
+    pendingBackgroundTasks: input.pendingBackgroundTasks ?? [],
+    ...(input.blockedOnThreadWait ? { blockedOnThreadWait: true } : {}),
+    ...(input.pullRequests !== undefined ? { pullRequests: input.pullRequests } : {}),
     createdBy: "user",
     creationSource: "server",
-    createdAt: NOW_UTC,
-    updatedAt: NOW_UTC,
+    createdAt: input.updatedAt ?? NOW_UTC,
+    updatedAt: input.updatedAt ?? NOW_UTC,
     archivedAt: input.archivedAt ?? null,
     deletedAt: input.deletedAt ?? null,
     settledOverride: input.settledOverride ?? null,
@@ -722,5 +760,681 @@ describe("Cross-project delegate_task", () => {
           assert.deepEqual(preparedRuns, [{ threadId: childThreadId, runId: childRunId }]);
         }).pipe(Effect.provide(layer));
       }),
+  );
+});
+
+describe("FirstMateSweeper", () => {
+  it.effect(
+    "syncs AGENTS.md live when supervision or auto-remediate settings change and skips when absent",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "first-mate-charter-sync-",
+        });
+        const firstMateDir = path.join(baseDir, "first-mate");
+        const agentsPath = path.join(firstMateDir, "AGENTS.md");
+
+        const initialSettings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          firstMateEnabled: true,
+          firstMateGlobalSupervision: true,
+          firstMateAutoRemediate: true,
+        };
+        const settingsChanges = yield* Queue.unbounded<ServerSettingsType>();
+
+        const layer = FirstMateSweeper.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.mock(ServerSettings.ServerSettingsService)({
+              getSettings: Effect.succeed(initialSettings),
+              streamChanges: Stream.fromQueue(settingsChanges),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+              shouldRunHostWork: Effect.succeed(false),
+            }),
+          ),
+          Layer.provide(Layer.mock(ProjectionStore.ProjectionStoreV2)({})),
+          Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+          Layer.provide(Layer.mock(PullRequestService.PullRequestService)({})),
+          Layer.provide(Layer.mock(PullRequestWatchService.PullRequestWatchService)({})),
+          Layer.provide(Layer.mock(Orchestrator.OrchestratorV2)({})),
+          Layer.provide(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(ENV_ID),
+            }),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* FirstMateSweeper.FirstMateSweeper;
+          yield* sweeper.start();
+
+          // Before AGENTS.md exists, settings changes must not create it.
+          yield* Queue.offer(settingsChanges, {
+            ...initialSettings,
+            firstMateAutoRemediate: false,
+          });
+          yield* TestClock.adjust(0);
+          assert.isFalse(yield* fileSystem.exists(agentsPath));
+
+          // Once AGENTS.md exists, toggling supervision / auto-remediate rewrites it immediately.
+          yield* fileSystem.makeDirectory(firstMateDir, { recursive: true });
+          yield* fileSystem.writeFileString(agentsPath, "initial");
+
+          yield* Queue.offer(settingsChanges, {
+            ...initialSettings,
+            firstMateGlobalSupervision: false,
+            firstMateAutoRemediate: false,
+          });
+          yield* TestClock.adjust(0);
+
+          const updated = yield* fileSystem.readFileString(agentsPath);
+          assert.include(updated, "Global supervision is **off**");
+          assert.include(updated, "Auto-remediation is **disabled**");
+
+          yield* Queue.offer(settingsChanges, {
+            ...initialSettings,
+            firstMateGlobalSupervision: true,
+            firstMateAutoRemediate: true,
+          });
+          yield* TestClock.adjust(0);
+
+          const restored = yield* fileSystem.readFileString(agentsPath);
+          assert.include(restored, "Global supervision is **enabled**");
+          assert.include(restored, "Auto-remediation is **enabled**");
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "discovers authored open PRs, attaches watches to matching branch or First Mate once, and wakes on failing orphan PR",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "first-mate-pr-sweep-",
+        });
+        const firstMateThreadId = ThreadId.make("thread:first-mate");
+        const branchThreadId = ThreadId.make("thread:branch-worker");
+        const alreadyWatchedThreadId = ThreadId.make("thread:already-watching");
+        const projectId = ProjectId.make("project:app");
+
+        const firstMateShell = makeThreadShell({
+          id: firstMateThreadId,
+          projectId: ProjectId.make("project:first-mate"),
+          title: "First Mate",
+        });
+        const branchShell = makeThreadShell({
+          id: branchThreadId,
+          projectId,
+          title: "Feature branch work",
+          branch: "feat/matching-branch",
+        });
+        const alreadyWatchedShell = makeThreadShell({
+          id: alreadyWatchedThreadId,
+          projectId,
+          title: "Already watched PR",
+          pullRequests: [
+            {
+              host: TrimmedNonEmptyString.make("github.com"),
+              repository: TrimmedNonEmptyString.make("acme/app"),
+              number: PositiveInt.make(103),
+              url: TrimmedNonEmptyString.make("https://github.com/acme/app/pull/103"),
+              source: "agent",
+              linkedAt: NOW_ISO,
+              snapshot: null,
+              stack: null,
+              watch: {
+                startedAt: NOW_ISO,
+                headSha: null,
+                failedChecks: [],
+                passed: false,
+                passedChecks: [],
+                remarksThrough: NOW_ISO,
+                remarkIds: [],
+                conflicting: false,
+                wakes: NonNegativeInt.make(0),
+              },
+            },
+          ],
+        });
+
+        const makePr = (overrides: {
+          readonly number: number;
+          readonly title: string;
+          readonly headBranch: string;
+          readonly isDraft?: boolean;
+          readonly checksState?: "passing" | "failing" | "pending";
+        }): PullRequestListEntry => ({
+          provider: SourceControlProviderKind.make("github"),
+          host: TrimmedNonEmptyString.make("github.com"),
+          projectId,
+          projectTitle: TrimmedNonEmptyString.make("App"),
+          repository: TrimmedNonEmptyString.make("acme/app"),
+          number: PositiveInt.make(overrides.number),
+          title: TrimmedNonEmptyString.make(overrides.title),
+          url: TrimmedNonEmptyString.make(`https://github.com/acme/app/pull/${overrides.number}`),
+          author: null,
+          headBranch: GitRefName.make(overrides.headBranch),
+          baseBranch: GitRefName.make("main"),
+          state: "open",
+          isDraft: overrides.isDraft ?? false,
+          mergeability: "mergeable",
+          additions: NonNegativeInt.make(10),
+          deletions: NonNegativeInt.make(2),
+          createdAt: NOW_ISO,
+          updatedAt: NOW_ISO,
+          viewerReviewRequested: false,
+          labels: [],
+          ...(overrides.checksState !== undefined ? { checksState: overrides.checksState } : {}),
+        });
+
+        const watchCalls: Array<{ readonly threadId: ThreadId; readonly url: string }> = [];
+        const wakes =
+          yield* Queue.unbounded<
+            Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>
+          >();
+
+        const appProject = {
+          id: projectId,
+          title: "App",
+          workspaceRoot: "/tmp/acme-app",
+          repositoryIdentity: {
+            provider: "github",
+            host: "github.com",
+            owner: "acme",
+            name: "app",
+          },
+        } as unknown as OrchestrationProjectShell;
+
+        const layer = FirstMateSweeper.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            ServerSettings.layerTest({
+              firstMateEnabled: true,
+              firstMateThreadId,
+              firstMateGlobalSupervision: true,
+              firstMateAutoRemediate: true,
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+              shouldRunHostWork: Effect.succeed(true),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (id) =>
+                Effect.succeed(id === firstMateThreadId ? firstMateShell : null),
+              getShellSnapshot: () =>
+                Effect.succeed({
+                  schemaVersion: 1,
+                  snapshotSequence: 1,
+                  threads: [firstMateShell, branchShell, alreadyWatchedShell],
+                  archivedThreads: [],
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectService.ProjectService)({
+              listShells: () => Effect.succeed([appProject]),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(PullRequestService.PullRequestService)({
+              withSharedProjectReads: (effect) => effect,
+              list: () =>
+                Effect.succeed({
+                  viewers: {},
+                  providers: [],
+                  entries: [
+                    makePr({
+                      number: 101,
+                      title: "Matching branch PR",
+                      headBranch: "feat/matching-branch",
+                      checksState: "pending",
+                    }),
+                    makePr({
+                      number: 102,
+                      title: "Orphan failing PR",
+                      headBranch: "fix/orphan-ci",
+                      checksState: "failing",
+                    }),
+                    makePr({
+                      number: 103,
+                      title: "Already watched PR",
+                      headBranch: "feat/watched",
+                      checksState: "failing",
+                    }),
+                    makePr({
+                      number: 104,
+                      title: "Draft PR",
+                      headBranch: "wip/draft",
+                      isDraft: true,
+                      checksState: "failing",
+                    }),
+                  ],
+                  errors: [],
+                  truncated: false,
+                  nextCursors: {},
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(PullRequestWatchService.PullRequestWatchService)({
+              setWatching: (input) =>
+                Effect.sync(() => {
+                  watchCalls.push({
+                    threadId: input.threadId,
+                    url: input.target.url ?? "",
+                  });
+                  return { watching: true, wasWatching: false } as never;
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              dispatch: (command) =>
+                command.type === "message.dispatch"
+                  ? Queue.offer(wakes, command).pipe(
+                      Effect.as({ sequence: 1, storedEvents: [] } as never),
+                    )
+                  : Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(ENV_ID),
+            }),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* FirstMateSweeper.FirstMateSweeper;
+          yield* sweeper.start();
+
+          yield* TestClock.adjust("10 minutes");
+
+          assert.deepEqual(watchCalls, [
+            { threadId: branchThreadId, url: "https://github.com/acme/app/pull/101" },
+            { threadId: firstMateThreadId, url: "https://github.com/acme/app/pull/102" },
+          ]);
+
+          const wake = yield* Queue.take(wakes);
+          assert.equal(wake.threadId, firstMateThreadId);
+          assert.equal(wake.dispatchMode.type, "queue_after_active");
+          assert.equal(wake.notification?.source.kind, "monitor");
+          assert.equal(wake.notification?.outcome, "failed");
+          assert.include(wake.text, "acme/app#102");
+          assert.include(wake.text, "CI checks failing");
+          assert.notInclude(wake.text, "acme/app#101");
+          assert.notInclude(wake.text, "acme/app#103");
+          assert.notInclude(wake.text, "acme/app#104");
+
+          // Subsequent sweeps must not re-attach or re-wake already processed PRs.
+          yield* TestClock.adjust("10 minutes");
+          assert.equal(watchCalls.length, 2);
+          assert.equal(yield* Queue.size(wakes), 0);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "alerts First Mate once after 20 minutes for stuck running supervised threads and ignores waiting threads",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "first-mate-stale-watchdog-",
+        });
+        const firstMateThreadId = ThreadId.make("thread:first-mate");
+        const stuckThreadId = ThreadId.make("thread:stuck-run");
+        const approvalThreadId = ThreadId.make("thread:waiting-approval");
+        const subagentParentThreadId = ThreadId.make("thread:waiting-subagent");
+        const projectId = ProjectId.make("project:app");
+        const startUtc = yield* DateTime.now;
+
+        const firstMateShell = makeThreadShell({
+          id: firstMateThreadId,
+          projectId,
+          title: "First Mate",
+          updatedAt: startUtc,
+        });
+        const stuckShell = makeThreadShell({
+          id: stuckThreadId,
+          projectId,
+          title: "Stuck migration",
+          status: "running",
+          activeRunId: RunId.make("run:stuck-1"),
+          updatedAt: startUtc,
+        });
+        const waitingApprovalShell = makeThreadShell({
+          id: approvalThreadId,
+          projectId,
+          title: "Needs approval",
+          status: "running",
+          activeRunId: RunId.make("run:approval-1"),
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("req:approval-1"),
+            kind: "command",
+            createdAt: startUtc,
+          },
+          updatedAt: startUtc,
+        });
+        const waitingSubagentShell = makeThreadShell({
+          id: subagentParentThreadId,
+          projectId,
+          title: "Waiting on scout",
+          status: "running",
+          activeRunId: RunId.make("run:parent-1"),
+          pendingBackgroundTasks: [
+            {
+              kind: "subagent",
+              taskId: "task:scout-1",
+              description: "Scout child",
+            },
+          ],
+          updatedAt: startUtc,
+        });
+
+        const wakes =
+          yield* Queue.unbounded<
+            Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>
+          >();
+
+        const layer = FirstMateSweeper.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            ServerSettings.layerTest({
+              firstMateEnabled: true,
+              firstMateThreadId,
+              firstMateGlobalSupervision: true,
+              firstMateAutoRemediate: true,
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+              shouldRunHostWork: Effect.succeed(true),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (id) =>
+                Effect.succeed(id === firstMateThreadId ? firstMateShell : null),
+              getShellSnapshot: () =>
+                Effect.succeed({
+                  schemaVersion: 1,
+                  snapshotSequence: 1,
+                  threads: [firstMateShell, stuckShell, waitingApprovalShell, waitingSubagentShell],
+                  archivedThreads: [],
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectService.ProjectService)({
+              listShells: () => Effect.succeed([]),
+            }),
+          ),
+          Layer.provide(Layer.mock(PullRequestService.PullRequestService)({})),
+          Layer.provide(Layer.mock(PullRequestWatchService.PullRequestWatchService)({})),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              dispatch: (command) =>
+                command.type === "message.dispatch"
+                  ? Queue.offer(wakes, command).pipe(
+                      Effect.as({ sequence: 1, storedEvents: [] } as never),
+                    )
+                  : Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(ENV_ID),
+            }),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* FirstMateSweeper.FirstMateSweeper;
+          yield* sweeper.start();
+
+          // At 15 minutes, nothing is stale yet.
+          yield* TestClock.adjust("5 minutes");
+          yield* TestClock.adjust("5 minutes");
+          yield* TestClock.adjust("5 minutes");
+          assert.equal(yield* Queue.size(wakes), 0);
+
+          // At 20 minutes, only the genuinely stuck thread wakes First Mate.
+          yield* TestClock.adjust("5 minutes");
+          const wake = yield* Queue.take(wakes);
+          assert.equal(wake.threadId, firstMateThreadId);
+          assert.equal(wake.dispatchMode.type, "queue_after_active");
+          assert.equal(wake.notification?.source.kind, "monitor");
+          assert.equal(wake.notification?.outcome, "updated");
+          assert.include(
+            wake.text,
+            formatThreadLink({ environmentId: ENV_ID, threadId: stuckThreadId }, "Stuck migration"),
+          );
+          assert.notInclude(wake.text, approvalThreadId);
+          assert.notInclude(wake.text, subagentParentThreadId);
+
+          // Subsequent 5-minute tick must not alert again for the same stalled run.
+          yield* TestClock.adjust("5 minutes");
+          assert.equal(yield* Queue.size(wakes), 0);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("t3_first_mate_status MCP tool", () => {
+  it.effect("returns prioritized supervised threads and truncated MEMORY.md snapshot", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "first-mate-status-" });
+      const firstMateDir = path.join(baseDir, "first-mate");
+      const memoryPath = path.join(firstMateDir, "MEMORY.md");
+      yield* fileSystem.makeDirectory(firstMateDir, { recursive: true });
+      const longMemory = `# Memory\n${"a".repeat(9_000)}`;
+      yield* fileSystem.writeFileString(memoryPath, longMemory);
+
+      const firstMateThreadId = ThreadId.make("thread:first-mate");
+      const projectId = ProjectId.make("project:app");
+      const approvalThreadId = ThreadId.make("thread:approval");
+      const runningThreadId = ThreadId.make("thread:running");
+      const failedThreadId = ThreadId.make("thread:failed");
+      const prThreadId = ThreadId.make("thread:pr-watch");
+      const excludedThreadId = ThreadId.make("thread:excluded");
+      const subagentThreadId = ThreadId.make("thread:subagent");
+
+      const shells: ReadonlyArray<OrchestrationV2ThreadShell> = [
+        makeThreadShell({ id: firstMateThreadId, projectId, title: "First Mate" }),
+        makeThreadShell({
+          id: prThreadId,
+          projectId,
+          title: "Watching PR",
+          status: "completed",
+          branch: "feat/pr-watch",
+          pullRequests: [
+            {
+              host: TrimmedNonEmptyString.make("github.com"),
+              repository: TrimmedNonEmptyString.make("acme/app"),
+              number: PositiveInt.make(42),
+              url: TrimmedNonEmptyString.make("https://github.com/acme/app/pull/42"),
+              source: "agent",
+              linkedAt: NOW_ISO,
+              snapshot: null,
+              stack: null,
+              watch: {
+                startedAt: NOW_ISO,
+                headSha: null,
+                failedChecks: [],
+                passed: false,
+                passedChecks: [],
+                remarksThrough: NOW_ISO,
+                remarkIds: [],
+                conflicting: false,
+                wakes: NonNegativeInt.make(0),
+              },
+            },
+          ],
+        }),
+        makeThreadShell({
+          id: failedThreadId,
+          projectId,
+          title: "Failed build",
+          status: "failed",
+        }),
+        makeThreadShell({
+          id: runningThreadId,
+          projectId,
+          title: "Active refactor",
+          status: "running",
+        }),
+        makeThreadShell({
+          id: approvalThreadId,
+          projectId,
+          title: "Awaiting command approval",
+          status: "running",
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("req:1"),
+            kind: "command",
+            createdAt: NOW_UTC,
+          },
+        }),
+        makeThreadShell({ id: excludedThreadId, projectId, title: "Muted thread" }),
+        makeThreadShell({
+          id: subagentThreadId,
+          projectId,
+          title: "Hidden scout",
+          relationshipToParent: "subagent",
+        }),
+      ];
+
+      const scope: McpInvocationScope = {
+        environmentId: ENV_ID,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+        requestNamespace: "first-mate-status-test",
+        thread: {
+          threadId: firstMateThreadId,
+          providerSessionId: "sess:fm",
+          providerInstanceId: CODEX_INSTANCE_ID,
+        },
+        client: undefined,
+      };
+      const mcpClient = McpSchema.McpServerClient.of({
+        clientId: 1,
+        protocolVersion: "2025-06-18",
+        clientCapabilities: {},
+        clientInfo: { name: "first-mate-test", version: "1" },
+        initializePayload: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "first-mate-test", version: "1" },
+        },
+        getClient: Effect.die("unused"),
+      });
+
+      const layer = McpHttpServer.layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+        Layer.provide(
+          ServerSettings.layerTest({
+            firstMateEnabled: true,
+            firstMateThreadId,
+            firstMateGlobalSupervision: true,
+            firstMateAutoRemediate: true,
+            firstMateExcludedThreadIds: [excludedThreadId],
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getShellSnapshot: () =>
+              Effect.succeed({
+                schemaVersion: 1,
+                snapshotSequence: 1,
+                threads: shells,
+                archivedThreads: [],
+              }),
+          }),
+        ),
+        Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
+        Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+        Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+        Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+        Layer.provide(
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const result = yield* server
+          .callTool({ name: "t3_first_mate_status", arguments: {} })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, mcpClient),
+          );
+
+        assert.notEqual(result.isError, true);
+        const content = result.content[0];
+        assert.equal(content?.type, "text");
+        const parsed = JSON.parse(content?.type === "text" ? content.text : "{}") as {
+          readonly enabled: boolean;
+          readonly firstMateThreadId: string | null;
+          readonly globalSupervision: boolean;
+          readonly autoRemediate: boolean;
+          readonly excludedThreadIds: ReadonlyArray<string>;
+          readonly supervisedThreads: ReadonlyArray<{
+            readonly threadId: string;
+            readonly hasPendingApprovals: boolean;
+            readonly hasPendingUserInput: boolean;
+            readonly watchedPullRequests: ReadonlyArray<{
+              readonly repository: string;
+              readonly number: number;
+              readonly url: string;
+            }>;
+          }>;
+          readonly memory: {
+            readonly path: string;
+            readonly exists: boolean;
+            readonly content: string | null;
+          };
+        };
+
+        assert.isTrue(parsed.enabled);
+        assert.equal(parsed.firstMateThreadId, firstMateThreadId);
+        assert.isTrue(parsed.globalSupervision);
+        assert.isTrue(parsed.autoRemediate);
+        assert.deepEqual(parsed.excludedThreadIds, [excludedThreadId]);
+        assert.deepEqual(
+          parsed.supervisedThreads.map((entry) => entry.threadId),
+          [approvalThreadId, runningThreadId, failedThreadId, prThreadId],
+        );
+        assert.isTrue(parsed.supervisedThreads[0]?.hasPendingApprovals);
+        assert.isFalse(parsed.supervisedThreads[0]?.hasPendingUserInput);
+        assert.deepEqual(parsed.supervisedThreads[3]?.watchedPullRequests, [
+          {
+            repository: "acme/app",
+            number: 42,
+            url: "https://github.com/acme/app/pull/42",
+          },
+        ]);
+        assert.equal(parsed.memory.path, memoryPath);
+        assert.isTrue(parsed.memory.exists);
+        assert.equal(parsed.memory.content?.length, 8_192);
+        assert.isTrue(parsed.memory.content?.startsWith("# Memory\n"));
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
