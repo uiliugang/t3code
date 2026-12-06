@@ -189,8 +189,10 @@ export function describeComposerEffort(
   };
 }
 
+// No horizontal padding: the row's label lines up with the level control above and the model
+// name below, while its hover fill still spans the settings column.
 const COLUMN_ROW =
-  "flex h-8 w-full shrink-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-sm text-foreground outline-none hover:bg-foreground/[0.09] focus-visible:bg-foreground/[0.09] disabled:cursor-not-allowed disabled:opacity-64";
+  "flex h-8 w-full shrink-0 cursor-pointer items-center gap-2 rounded-md text-left text-sm text-muted-foreground outline-none hover:bg-foreground/[0.09] focus-visible:bg-foreground/[0.09] disabled:cursor-not-allowed disabled:opacity-64";
 
 /** The levels share one line, so Up and Down step over the group instead of through it. */
 function rowOnAdjacentLine(
@@ -489,10 +491,7 @@ function OptionMenuRow(props: {
         }
       >
         <OptionRowText label={descriptor.label} value={current} />
-        <ChevronRightIcon
-          aria-hidden="true"
-          className="-me-1 size-3.5 shrink-0 text-muted-foreground"
-        />
+        <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
       </MenuTrigger>
       <MenuPopup
         ref={popupRef}
@@ -582,37 +581,6 @@ function OptionSwitchRow(props: {
 }
 
 /**
- * The heading naming the model the settings below belong to and its remaining usage. It sits
- * under the speed footer, so the levels stay directly under the model list.
- */
-export function ComposerEffortHeader(props: { traits: TraitsSelectionInput | null }) {
-  const gt = useGT();
-  const messages = useMessages();
-  const picker = use(DockedPickerContext);
-  const visibility = props.traits
-    ? getTraitsSectionVisibility({ ...props.traits, resolve: messages })
-    : null;
-  const controls =
-    props.traits && visibility
-      ? columnControls(visibility.selectDescriptors, visibility.booleanDescriptors)
-      : null;
-  return (
-    <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border/70 px-3.5 py-2">
-      <div className="flex min-w-0 items-baseline gap-2 text-muted-foreground">
-        <span className="shrink-0 text-sm font-medium">
-          {controls?.effort?.descriptor.label ??
-            (controls?.others.length
-              ? gt({ context: "heading for model options" })`Options`
-              : gt`Model`)}
-        </span>
-        <span className="min-w-0 truncate text-xs">{picker.modelLabel}</span>
-      </div>
-      <div className="min-w-0 max-w-1/2 shrink-0">{picker.usage}</div>
-    </div>
-  );
-}
-
-/**
  * The model picker's settings: the selected model's reasoning levels, then its other options,
  * such as an agent's session mode, one row each.
  */
@@ -673,61 +641,69 @@ function SpeedControl(props: { traits: TraitsSelectionInput }) {
   const resetUltra = ultraToggle ? [{ id: ultraToggle.id, value: false }] : [];
   const standardTier =
     speedSelect?.options.find((option) => option.isDefault) ?? speedSelect?.options[0];
+  const label = speedSelect?.label ?? fastToggle?.label ?? ultraToggle?.label;
   return (
-    <div
-      role="radiogroup"
-      aria-label={speedSelect?.label ?? fastToggle?.label ?? ultraToggle?.label}
-      className="flex gap-1 rounded-xl bg-foreground/[0.07] p-1"
-    >
-      {speedSelect
-        ? selectableProviderOptionChoices(speedSelect).map((option) => (
-            <SpeedSegment
-              key={option.id}
-              checked={!ultra && option.id === traits.selectValue(speedSelect)}
-              label={option.label}
-              speed={getServiceTierSpeed(option.id)}
-              description={option.description}
-              onPick={() =>
-                traits.changeOptions([{ id: speedSelect.id, value: option.id }, ...resetUltra])
-              }
-            />
-          ))
-        : (fastToggle ? [false, true] : [false]).map((value) => (
-            <SpeedSegment
-              key={String(value)}
-              checked={!ultra && (fastToggle?.currentValue === true) === value}
-              speed={value ? "Fast" : null}
-              label={t(value ? "Fast" : "Standard")}
-              onPick={() =>
-                traits.changeOptions([
-                  ...(fastToggle ? [{ id: fastToggle.id, value }] : []),
-                  ...resetUltra,
-                ])
-              }
-            />
-          ))}
-      {ultraToggle ? (
-        <SpeedSegment
-          checked={ultra}
-          speed="Ultrafast"
-          label={messages(msg("Ultrafast"))}
-          description={ultraToggle.label}
-          onPick={() =>
-            traits.changeOptions([
-              { id: ultraToggle.id, value: true },
-              ...(fastToggle ? [{ id: fastToggle.id, value: false }] : []),
-              ...(speedSelect && standardTier
-                ? [
-                    {
-                      id: speedSelect.id,
-                      value: standardTier.id,
-                    },
-                  ]
-                : []),
-            ])
-          }
-        />
+    // A labelled row, like the other option rows above it, so it reads as a setting instead of
+    // floating above the status line.
+    <div className="flex h-8 items-center justify-between gap-2">
+      {label ? (
+        <span className="min-w-0 truncate text-sm text-muted-foreground">{label}</span>
       ) : null}
+      <div
+        role="radiogroup"
+        aria-label={label}
+        className="flex shrink-0 gap-1 rounded-xl bg-foreground/[0.07] p-1"
+      >
+        {speedSelect
+          ? selectableProviderOptionChoices(speedSelect).map((option) => (
+              <SpeedSegment
+                key={option.id}
+                checked={!ultra && option.id === traits.selectValue(speedSelect)}
+                label={option.label}
+                speed={getServiceTierSpeed(option.id)}
+                description={option.description}
+                onPick={() =>
+                  traits.changeOptions([{ id: speedSelect.id, value: option.id }, ...resetUltra])
+                }
+              />
+            ))
+          : (fastToggle ? [false, true] : [false]).map((value) => (
+              <SpeedSegment
+                key={String(value)}
+                checked={!ultra && (fastToggle?.currentValue === true) === value}
+                speed={value ? "Fast" : null}
+                label={t(value ? "Fast" : "Standard")}
+                onPick={() =>
+                  traits.changeOptions([
+                    ...(fastToggle ? [{ id: fastToggle.id, value }] : []),
+                    ...resetUltra,
+                  ])
+                }
+              />
+            ))}
+        {ultraToggle ? (
+          <SpeedSegment
+            checked={ultra}
+            speed="Ultrafast"
+            label={messages(msg("Ultrafast"))}
+            description={ultraToggle.label}
+            onPick={() =>
+              traits.changeOptions([
+                { id: ultraToggle.id, value: true },
+                ...(fastToggle ? [{ id: fastToggle.id, value: false }] : []),
+                ...(speedSelect && standardTier
+                  ? [
+                      {
+                        id: speedSelect.id,
+                        value: standardTier.id,
+                      },
+                    ]
+                  : []),
+              ])
+            }
+          />
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -800,7 +776,10 @@ function PermissionsMenu(props: {
   );
 }
 
-/** The model picker's footer: speed stays one click away, permissions sit one menu deeper. */
+/**
+ * The model picker's footer: speed keeps its own line when the model has it, so the status line
+ * below can always name the model and its remaining usage, with permissions at the far end.
+ */
 export function ComposerPickerFooter(
   props: { traits: TraitsSelectionInput | null } & (
     | {
@@ -815,16 +794,33 @@ export function ComposerPickerFooter(
       }
   ),
 ) {
+  const picker = use(DockedPickerContext);
   return (
-    <div className="flex items-center justify-between gap-2 px-3.5 pt-1 pb-2 empty:hidden">
-      {props.traits ? <SpeedControl traits={props.traits} /> : null}
-      {props.runtimeMode === undefined ? null : (
-        <PermissionsMenu
-          runtimeMode={props.runtimeMode}
-          options={props.runtimeModeOptions}
-          onChange={props.onRuntimeModeChange}
-        />
-      )}
+    <div className="flex flex-col gap-1 px-3.5 pt-1 pb-2 empty:hidden">
+      {props.traits ? (
+        <div className="empty:hidden">
+          <SpeedControl traits={props.traits} />
+        </div>
+      ) : null}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {picker.modelLabel ? (
+            <span className="min-w-0 truncate text-sm font-medium text-muted-foreground">
+              {picker.modelLabel}
+            </span>
+          ) : null}
+          {picker.usage ? <div className="min-w-0 shrink-0">{picker.usage}</div> : null}
+        </div>
+        <div className="flex min-w-0 shrink-0 items-center gap-2">
+          {props.runtimeMode === undefined ? null : (
+            <PermissionsMenu
+              runtimeMode={props.runtimeMode}
+              options={props.runtimeModeOptions}
+              onChange={props.onRuntimeModeChange}
+            />
+          )}
+        </div>
+      </div>
     </div>
   );
 }
