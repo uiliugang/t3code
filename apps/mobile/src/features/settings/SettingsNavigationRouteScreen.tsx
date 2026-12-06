@@ -46,7 +46,6 @@ export function SettingsNavigationRouteScreen() {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const hidden = resolveHiddenNavigationTabs(
     AsyncResult.isSuccess(preferences) ? preferences.value.hiddenNavigationTabs : undefined,
-    { botEnabled },
   );
   const availableTabs = botEnabled ? order : order.filter((tab) => tab !== "bot");
   const customizable = navigationCustomizationAvailable(availableTabs.length);
@@ -107,7 +106,6 @@ export function SettingsNavigationRouteScreen() {
                         hiddenNavigationTabs: toggleNavigationTabVisibility(
                           current.hiddenNavigationTabs,
                           tab,
-                          { botEnabled },
                         ),
                       }),
                     });

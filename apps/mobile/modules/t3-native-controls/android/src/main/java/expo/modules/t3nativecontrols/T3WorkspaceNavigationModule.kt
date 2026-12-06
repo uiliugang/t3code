@@ -96,6 +96,9 @@ class T3WorkspaceNavigationModule : Module() {
       Prop("newEnabled") { view: T3WorkspaceNavigationView, value: Boolean ->
         view.newEnabled = value
       }
+      Prop("botIcon") { view: T3WorkspaceNavigationView, value: String? ->
+        view.botIcon = value ?: "cat"
+      }
       Prop("safeAreaTop") { view: T3WorkspaceNavigationView, value: Float ->
         view.safeAreaTop = value
       }
@@ -150,6 +153,7 @@ class T3WorkspaceNavigationView(
   var dark by mutableStateOf(false)
   var textScale by mutableStateOf(1f)
   var newEnabled by mutableStateOf(false)
+  var botIcon by mutableStateOf("cat")
   var safeAreaTop by mutableStateOf(0f)
   var safeAreaBottom by mutableStateOf(0f)
   var headerHeight by mutableStateOf(56f)
@@ -455,7 +459,16 @@ class T3WorkspaceNavigationView(
   private fun tabIconPainter(tab: String) = painterResource(
     when (tab) {
       "threads" -> R.drawable.t3_chats
-      "bot" -> R.drawable.t3_bot_cat
+      "bot" -> when (botIcon) {
+        "dog" -> R.drawable.t3_bot_dog
+        "rabbit" -> R.drawable.t3_bot_rabbit
+        "bird" -> R.drawable.t3_bot_bird
+        "squirrel" -> R.drawable.t3_bot_squirrel
+        "turtle" -> R.drawable.t3_bot_turtle
+        "fish" -> R.drawable.t3_bot_fish
+        "bot" -> R.drawable.t3_bot_robot
+        else -> R.drawable.t3_bot_cat
+      }
       "requirements" -> R.drawable.t3_requirements
       "pullRequests" -> R.drawable.t3_pull_requests
       "issues" -> R.drawable.t3_issues

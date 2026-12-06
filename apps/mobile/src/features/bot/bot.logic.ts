@@ -136,7 +136,6 @@ export function filterMobileNonBotProjects<
     }
   }
   return projects.filter((project) => {
-    if (project.isScratch === true) return true;
     const key = scopedProjectKey(project.environmentId, project.id);
     if (nonBotProjectKeys.has(key)) return true;
     const settings = serverConfigs.get(project.environmentId)?.settings;

@@ -43,7 +43,7 @@ export function effectiveHiddenNavigationTabs(
   options?: NavigationTabVisibilityOptions,
 ) {
   const botEnabled = options?.botEnabled === true;
-  const hidden = resolveHiddenNavigationTabs(saved, { botEnabled });
+  const hidden = resolveHiddenNavigationTabs(saved);
   const withAvailability =
     !botEnabled && !hidden.includes("bot") ? ([...hidden, "bot"] as const) : hidden;
   // The shared slot only exists while both tabs are registered. A fork that leaves one out must
@@ -95,22 +95,16 @@ export function moveNavigationTab(
   return order;
 }
 
-export function resolveHiddenNavigationTabs(
-  saved?: readonly unknown[],
-  options?: NavigationTabVisibilityOptions,
-): readonly NavigationTab[] {
-  if (saved === undefined) {
-    return options?.botEnabled === true ? ["usage"] : [];
-  }
+export function resolveHiddenNavigationTabs(saved?: readonly unknown[]): readonly NavigationTab[] {
+  if (saved === undefined) return [];
   return [...new Set(saved.filter(isNavigationTab))];
 }
 
 export function toggleNavigationTabVisibility(
   saved: readonly unknown[] | undefined,
   tab: NavigationTab,
-  options?: NavigationTabVisibilityOptions,
 ) {
-  const hidden = resolveHiddenNavigationTabs(saved, options);
+  const hidden = resolveHiddenNavigationTabs(saved);
   return hidden.includes(tab) ? hidden.filter((candidate) => candidate !== tab) : [...hidden, tab];
 }
 

@@ -175,7 +175,9 @@ function BotWechatBindingSection(props: {
   const state = query.data;
   const isPaired = Boolean(state?.botId);
   const isBoundToBot =
-    isPaired && props.botThreadId !== null && state?.threadId === props.botThreadId;
+    isPaired &&
+    (state?.threadId === null ||
+      (props.botThreadId !== null && state?.threadId === props.botThreadId));
 
   const openWechatSettings = () => {
     navigation.navigate("SettingsSharingAccess", { environmentId: props.environmentId });

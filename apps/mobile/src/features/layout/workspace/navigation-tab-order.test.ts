@@ -59,7 +59,7 @@ describe("navigation tab order", () => {
     expect(selectedNavigationTab(undefined, "usage", false, [], 2)).toBe("settings");
   });
 
-  it("hides bot when disabled and hides usage by default when bot is enabled", () => {
+  it("hides bot when disabled and overflows usage into Settings when bot is enabled", () => {
     const withoutBot = effectiveHiddenNavigationTabs(undefined, "threads", undefined, {
       botEnabled: false,
     });
@@ -71,6 +71,8 @@ describe("navigation tab order", () => {
     ]);
     expect(overflowNavigationTabs(undefined, withoutBot)).toEqual([]);
 
+    // Bot fills the fifth slot, so Usage overflows to the top of Settings instead of being
+    // explicitly hidden there.
     const withBotDefault = effectiveHiddenNavigationTabs(undefined, "threads", undefined, {
       botEnabled: true,
     });
@@ -80,7 +82,7 @@ describe("navigation tab order", () => {
       "requirements",
       "pullRequests",
     ]);
-    expect(overflowNavigationTabs(undefined, withBotDefault)).toEqual([]);
+    expect(overflowNavigationTabs(undefined, withBotDefault)).toEqual(["usage"]);
 
     const withBotAllShown = effectiveHiddenNavigationTabs([], "threads", undefined, {
       botEnabled: true,
@@ -92,7 +94,7 @@ describe("navigation tab order", () => {
       "pullRequests",
     ]);
     expect(overflowNavigationTabs(undefined, withBotAllShown)).toEqual(["usage"]);
-    expect(toggleNavigationTabVisibility(undefined, "usage", { botEnabled: true })).toEqual([]);
+    expect(toggleNavigationTabVisibility(undefined, "usage")).toEqual(["usage"]);
   });
 
   it("removes hidden sections from navigation and restores their saved positions", () => {

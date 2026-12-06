@@ -96,8 +96,9 @@ export function BotTabScreen() {
       : null,
   );
 
-  const [ensuredByEnv, setEnsuredByEnv] = useState<{
+  const [ensuredState, setEnsuredState] = useState<{
     readonly environmentId: EnvironmentId;
+    readonly forConfiguredId: ThreadId | null;
     readonly threadId: ThreadId;
   } | null>(null);
   const [ensureFailure, setEnsureFailure] = useState<{
@@ -108,22 +109,27 @@ export function BotTabScreen() {
   const [wechatBusy, setWechatBusy] = useState(false);
 
   const configuredThreadId = activeTarget?.settings.botThreadId ?? null;
-  const existingThread =
-    activeEnvironmentId !== null && configuredThreadId !== null
+  const effectiveEnsuredId =
+    ensuredState !== null &&
+    ensuredState.environmentId === activeEnvironmentId &&
+    ensuredState.forConfiguredId === configuredThreadId
+      ? ensuredState.threadId
+      : null;
+  const candidateThreadId = effectiveEnsuredId ?? configuredThreadId;
+  const existingShell =
+    activeEnvironmentId !== null && candidateThreadId !== null
       ? threads.find(
           (thread) =>
-            thread.environmentId === activeEnvironmentId &&
-            thread.id === configuredThreadId &&
-            thread.archivedAt === null,
+            thread.environmentId === activeEnvironmentId && thread.id === candidateThreadId,
         )
       : undefined;
-
-  const activeThreadId: ThreadId | null =
-    existingThread?.id ??
-    configuredThreadId ??
-    (ensuredByEnv !== null && ensuredByEnv.environmentId === activeEnvironmentId
-      ? ensuredByEnv.threadId
-      : null);
+  // An archived or settled thread shell cannot host the assistant; keep ensuring until the
+  // server unarchives or recreates it.
+  const shellReady =
+    existingShell !== undefined &&
+    existingShell.archivedAt === null &&
+    existingShell.settledOverride !== "settled";
+  const activeThreadId: ThreadId | null = candidateThreadId;
 
   const runEnsure = useEffectEvent((environmentId: EnvironmentId) => {
     if (ensuringEnvRef.current === environmentId) return;
@@ -133,7 +139,11 @@ export function BotTabScreen() {
         ensuringEnvRef.current = null;
       }
       if (result._tag === "Success") {
-        setEnsuredByEnv({ environmentId, threadId: result.value.threadId });
+        setEnsuredState({
+          environmentId,
+          forConfiguredId: configuredThreadId,
+          threadId: result.value.threadId,
+        });
         setEnsureFailure(null);
         return;
       }
@@ -152,7 +162,7 @@ export function BotTabScreen() {
     !headerOnly &&
     tabActive &&
     activeEnvironmentId !== null &&
-    activeThreadId === null &&
+    !shellReady &&
     canEnsureBot &&
     ensureFailure?.environmentId !== activeEnvironmentId;
 
@@ -165,7 +175,9 @@ export function BotTabScreen() {
   const wechatState = wechatQuery.data;
   const wechatPaired = Boolean(wechatState?.botId);
   const wechatBoundToBot =
-    wechatPaired && activeThreadId !== null && wechatState?.threadId === activeThreadId;
+    wechatPaired &&
+    (wechatState?.threadId === null ||
+      (activeThreadId !== null && wechatState?.threadId === activeThreadId));
 
   const handleWechatPress = async () => {
     if (activeEnvironmentId === null || wechatBusy) return;
@@ -202,7 +214,11 @@ export function BotTabScreen() {
         return;
       }
       targetThreadId = ensured.value.threadId;
-      setEnsuredByEnv({ environmentId: activeEnvironmentId, threadId: targetThreadId });
+      setEnsuredState({
+        environmentId: activeEnvironmentId,
+        forConfiguredId: configuredThreadId,
+        threadId: targetThreadId,
+      });
     }
     const result = await mutateWechat({
       environmentId: activeEnvironmentId,
@@ -317,7 +333,7 @@ export function BotTabScreen() {
     );
   }
 
-  if (activeThreadId === null) {
+  if (!shellReady || activeThreadId === null) {
     const failed = ensureFailure?.environmentId === activeEnvironmentId;
     return (
       <View className="flex-1 bg-screen">

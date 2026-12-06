@@ -15,7 +15,7 @@ Bot (Beta) gives an environment a single persistent coordinator session that act
 ## Open Bot
 
 - **Web and desktop** — Click the pet icon in the top-right header bar (outside the chat box), use the hideable shortcut in the bottom sidebar dock, or run **Open Bot** (using your custom name) from the command palette. Bot opens on its own clean `/bot` view without repository, branch, or inspector clutter; click the top-right pet icon again to jump back to your previous thread.
-- **Mobile** — Tap the dedicated **Bot** tab (labeled with your custom name) in the bottom navigation bar. When Bot is enabled and pushes the total tab count past five slots, **Usage** is hidden from the main bar by default and remains accessible from **Settings** (and customizable under **Settings → Navigation tabs**).
+- **Mobile** — Tap the dedicated **Bot** tab (labeled with your custom name) in the bottom navigation bar. When Bot is enabled and pushes the total tab count past five slots, **Usage** moves from the main bar into the top of **Settings** by default (and remains customizable under **Settings → Navigation tabs**).
 
 ## How work and `@` mentions are routed
 
