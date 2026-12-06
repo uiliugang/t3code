@@ -8,6 +8,8 @@ export interface PreviewPanelInlineSize {
   readonly handlers: ResizableWidthHandlers;
   /** Ref-callback body for the panel host: measures the row the panel shares. */
   readonly observeRow: (host: HTMLElement) => () => void;
+  /** Clears a dragged width or ratio so the default split applies again. */
+  readonly resetWidth: () => void;
 }
 
 const PREVIEW_PANEL_WIDTH_STORAGE_KEY = "t3code:preview-panel-width";
@@ -23,8 +25,8 @@ export function usePreviewPanelInlineSize(
     readonly widthStorageKey?: string | undefined;
     readonly defaultWidth?: number | undefined;
     /**
-     * Splits the row evenly by default, so the panel starts near half the
-     * available workspace. A width the user dragged stays persisted instead.
+     * Splits the row evenly by default and keeps that share when the row resizes. The
+     * persisted value is a fraction of the row, not a pixel width.
      */
     readonly defaultWidthFraction?: number | undefined;
     readonly container?: HTMLElement | null | undefined;
@@ -32,22 +34,42 @@ export function usePreviewPanelInlineSize(
 ): PreviewPanelInlineSize {
   const enabled = options.enabled ?? true;
   const container = options.container;
+  const defaultWidthFraction = options.defaultWidthFraction;
+  const ratioMode = defaultWidthFraction !== undefined;
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window === "undefined" ? 1280 : window.innerWidth,
   );
-  const [rowWidth, setRowWidth] = useState<number | null>(null);
-  const [maxWidth, setMaxWidth] = useState(() => getPreviewPanelMaxWidth(viewportWidth));
-  const defaultWidth =
-    options.defaultWidth ??
-    (options.defaultWidthFraction !== undefined && rowWidth !== null && rowWidth > 0
-      ? Math.round(rowWidth * options.defaultWidthFraction)
-      : PREVIEW_PANEL_DEFAULT_WIDTH);
-  const { width, handlers } = useResizableWidth({
+  // The workspace row is usually measured already when the panel mounts, so start from it
+  // instead of painting the default width for a frame before the first 50/50 split.
+  const [rowWidth, setRowWidth] = useState<number | null>(() => {
+    const measured = options.container?.clientWidth ?? 0;
+    return measured > 0 ? measured : null;
+  });
+  const [maxWidth, setMaxWidth] = useState(() => {
+    const measured = options.container?.clientWidth ?? 0;
+    return getPreviewPanelMaxWidth(
+      typeof window === "undefined" ? 1280 : window.innerWidth,
+      measured > 0 ? measured : undefined,
+    );
+  });
+  // A split panel only needs its own minimum; `viewportWidth / 3` becomes huge on wide
+  // screens and would stop the chat and the panel from sharing the row evenly.
+  const minWidth = ratioMode
+    ? Math.min(maxWidth, PREVIEW_PANEL_MIN_WIDTH)
+    : Math.min(maxWidth, Math.max(PREVIEW_PANEL_MIN_WIDTH, Math.floor(viewportWidth / 3)));
+  const { width, handlers, resetWidth } = useResizableWidth({
     storageKey: options.widthStorageKey ?? PREVIEW_PANEL_WIDTH_STORAGE_KEY,
-    defaultWidth,
-    minWidth: Math.min(maxWidth, Math.max(PREVIEW_PANEL_MIN_WIDTH, Math.floor(viewportWidth / 3))),
+    defaultWidth:
+      options.defaultWidth ??
+      (defaultWidthFraction !== undefined && rowWidth !== null && rowWidth > 0
+        ? Math.round(rowWidth * defaultWidthFraction)
+        : PREVIEW_PANEL_DEFAULT_WIDTH),
+    minWidth,
     maxWidth,
     edge: "left",
+    ...(defaultWidthFraction !== undefined
+      ? { ratio: { rowWidth, defaultFraction: defaultWidthFraction } }
+      : {}),
   });
   const observeRow = (host: HTMLElement) => {
     const row = container ?? (enabled ? host.parentElement : null) ?? null;
@@ -75,7 +97,7 @@ export function usePreviewPanelInlineSize(
       stopObserving?.();
     };
   };
-  return { width, handlers, observeRow };
+  return { width, handlers, observeRow, resetWidth };
 }
 
 function getPreviewPanelMaxWidth(viewportWidth: number, containerWidth?: number): number {

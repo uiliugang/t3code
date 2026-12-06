@@ -1,7 +1,11 @@
 import * as Schema from "effect/Schema";
 import { type PointerEvent as ReactPointerEvent, useLayoutEffect, useState } from "react";
 
-import { getLocalStorageItem, setLocalStorageItem } from "./useLocalStorage";
+import {
+  getLocalStorageItem,
+  removeLocalStorageItem,
+  setLocalStorageItem,
+} from "./useLocalStorage";
 import { useResizeDrag } from "./useResizeDrag";
 import { useStableCallback } from "./useStableCallback";
 
@@ -16,6 +20,14 @@ export interface UseResizableWidthOptions {
   readonly minWidth: number;
   readonly maxWidth: number;
   readonly edge: "left" | "right";
+  /**
+   * Persists the panel as its share of the row instead of a pixel width, so it keeps that
+   * share as the row grows or shrinks. `rowWidth` is null until the row is measured; the
+   * panel then uses `defaultWidth` so a stored fraction is never read as pixels.
+   */
+  readonly ratio?:
+    | { readonly rowWidth: number | null; readonly defaultFraction: number }
+    | undefined;
 }
 
 export interface ResizableWidthHandlers {
@@ -31,13 +43,29 @@ export interface ResizableWidthHandlers {
 export function useResizableWidth(options: UseResizableWidthOptions): {
   readonly width: number;
   readonly setWidth: (width: number) => void;
+  /** Clears a chosen width so the default (or default fraction) applies again. */
+  readonly resetWidth: () => void;
   readonly handlers: ResizableWidthHandlers;
 } {
-  const { storageKey, defaultWidth, minWidth, maxWidth, edge } = options;
+  const { storageKey, defaultWidth, minWidth, maxWidth, edge, ratio } = options;
+  const ratioRow = ratio?.rowWidth != null && ratio.rowWidth > 0 ? ratio.rowWidth : null;
+  // A ratio panel starts at its default share of the row; the row is measured before paint.
+  const ratioDefaultWidth =
+    ratio !== undefined && ratioRow !== null
+      ? Math.round(ratioRow * ratio.defaultFraction)
+      : defaultWidth;
 
-  const clamp = (value: number): number => {
-    if (!Number.isFinite(value)) return defaultWidth;
+  const clamp = (value: number, fallback: number): number => {
+    if (!Number.isFinite(value)) return fallback;
     return Math.max(minWidth, Math.min(maxWidth, value));
+  };
+  const resolveWidth = (persisted: number | null): number => {
+    if (ratio === undefined) return clamp(persisted ?? defaultWidth, defaultWidth);
+    if (ratioRow === null) return clamp(defaultWidth, defaultWidth);
+    return clamp(
+      Math.round((persisted ?? ratio.defaultFraction) * ratioRow),
+      clamp(ratioDefaultWidth, defaultWidth),
+    );
   };
 
   const readWidth = (): number | null => {
@@ -54,7 +82,7 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
     setWidthState({ storageKey, width: readWidth() });
   }
 
-  const clampedWidth = clamp(widthState.width ?? defaultWidth);
+  const clampedWidth = resolveWidth(widthState.width);
   const restoreWidth = useStableCallback((host: HTMLElement | null) => {
     host?.style.setProperty(RESIZABLE_WIDTH_PROPERTY, `${clampedWidth}px`);
   });
@@ -77,6 +105,8 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
     // switches keys before the pointer is released.
     const startStorageKey = storageKey;
     const startWidth = clampedWidth;
+    // A ratio panel stores the pointer's share of the row it started in.
+    const startRatioRow = ratioRow;
     return {
       width: startWidth,
       edge,
@@ -86,8 +116,13 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
         return nextWidth;
       },
       finish(finalWidth, moved) {
-        if (moved) commitWidth(startStorageKey, finalWidth);
-        else restoreWidth(host);
+        if (!moved) {
+          restoreWidth(host);
+        } else if (ratio !== undefined) {
+          if (startRatioRow !== null) commitWidth(startStorageKey, finalWidth / startRatioRow);
+        } else {
+          commitWidth(startStorageKey, finalWidth);
+        }
       },
       cleanup(committed) {
         host?.style.removeProperty("transition-property");
@@ -102,9 +137,19 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reapplies the live drag pointer position to the DOM before paint when the bounds change
   useLayoutEffect(() => refresh({ min: minWidth, max: maxWidth }), [refresh, minWidth, maxWidth]);
 
+  const resetWidth = () => {
+    setWidthState({ storageKey, width: null });
+    try {
+      removeLocalStorageItem(storageKey);
+    } catch (error) {
+      console.error("Could not clear persisted panel width.", error);
+    }
+  };
+
   return {
     width: clampedWidth,
-    setWidth: (value) => commitWidth(storageKey, clamp(value)),
+    setWidth: (value) => commitWidth(storageKey, clamp(value, defaultWidth)),
+    resetWidth,
     handlers: {
       ref: drag.ref,
       onPointerDown: drag.onPointerDown,

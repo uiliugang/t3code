@@ -1,7 +1,7 @@
 import "~/index.css";
 
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts";
-import { Globe2, Smartphone } from "lucide-react";
+import { Globe2 } from "lucide-react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -32,76 +32,20 @@ function baseProps(overrides: Partial<PanelLayoutControlsProps> = {}): PanelLayo
   };
 }
 
-it("renders shortcuts as plain buttons inside a surfaced group with distinct ARIA labels and resets on hide", async () => {
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-  const openBrowser = vi.fn();
-  const openDevice = vi.fn();
-  const shortcuts: NonNullable<PanelLayoutControlsProps["shortcuts"]> = [
-    {
-      label: "Browser",
-      icon: <Globe2 className="size-4" />,
-      available: true,
-      onClick: openBrowser,
-    },
-    {
-      label: "Device",
-      icon: <Smartphone className="size-4" />,
-      available: false,
-      onClick: openDevice,
-    },
-  ];
-  const props = baseProps({ shortcuts });
-  // The shortcuts expand inline-start of the toggle, so give the controls their real
-  // right-aligned titlebar place instead of leaving them at the viewport's left edge.
-  await using screen = await render(<PanelLayoutControls {...props} />, {
-    container: rightAlignedTitlebar("100vw"),
-  });
-
-  const toggle = screen.getByRole("button", { name: "Toggle panel shortcuts" });
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect
-    .element(screen.getByRole("group", { name: "Panel shortcuts" }))
-    .not.toBeInTheDocument();
-
-  await toggle.click();
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
-  const group = screen.getByRole("group", { name: "Panel shortcuts" });
-  await expect.element(group).toBeVisible();
-  expect(group.element().className).toContain("bg-background/95");
-  expect(group.element().className).toContain("border");
-
-  const browser = screen.getByRole("button", { name: "Browser" });
-  const device = screen.getByRole("button", { name: "Device" });
-  await expect.element(browser).toBeEnabled();
-  expect(browser.element().hasAttribute("aria-pressed")).toBe(false);
-  await expect.element(device).toBeDisabled();
-  expect(device.element().hasAttribute("aria-pressed")).toBe(false);
-
-  await browser.click();
-  expect(openBrowser).toHaveBeenCalledOnce();
-
-  await screen.rerender(
-    <PanelLayoutControls {...baseProps({ shortcuts: undefined, rightPanelOpen: true })} />,
-  );
-  await expect
-    .element(screen.getByRole("button", { name: "Toggle panel shortcuts" }))
-    .not.toBeInTheDocument();
-
-  await screen.rerender(<PanelLayoutControls {...props} />);
-  await expect
-    .element(screen.getByRole("button", { name: "Toggle panel shortcuts" }))
-    .toHaveAttribute("aria-expanded", "false");
-  await expect
-    .element(screen.getByRole("group", { name: "Panel shortcuts" }))
-    .not.toBeInTheDocument();
-});
-
-function shortcutsFixture(count: number): NonNullable<PanelLayoutControlsProps["shortcuts"]> {
-  return Array.from({ length: count }, (_, index) => ({
-    label: `Shortcut ${index + 1}`,
+function shortcutsFixture(
+  entries: {
+    label: string;
+    shortcut?: string;
+    available?: boolean;
+    onClick?: () => void;
+  }[],
+): NonNullable<PanelLayoutControlsProps["shortcuts"]> {
+  return entries.map((entry) => ({
+    label: entry.label,
     icon: <Globe2 className="size-4" />,
-    available: true,
-    onClick: vi.fn(),
+    shortcut: entry.shortcut ?? "B",
+    available: entry.available ?? true,
+    onClick: entry.onClick ?? vi.fn(),
   }));
 }
 
@@ -124,83 +68,119 @@ async function useViewport(width: number, height: number) {
   return { [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height) };
 }
 
-it("opens the shortcuts toward the inline start without moving the toggle or its neighbors", async () => {
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-  await using _viewport = await useViewport(1280, 800);
-  const container = rightAlignedTitlebar("600px");
-  await using screen = await render(
-    <PanelLayoutControls {...baseProps({ shortcuts: shortcutsFixture(4) })} />,
-    { container },
-  );
+describe("split panel launcher", () => {
+  it("opens in place as a labelled menu with icons, names and shortcut hints", async () => {
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+    const openBrowser = vi.fn();
+    const openDevice = vi.fn();
+    const shortcuts = shortcutsFixture([
+      { label: "Browser", shortcut: "B", onClick: openBrowser },
+      { label: "Device", shortcut: "M", available: false, onClick: openDevice },
+    ]);
+    await using screen = await render(<PanelLayoutControls {...baseProps({ shortcuts })} />, {
+      container: rightAlignedTitlebar("100vw"),
+    });
 
-  const toggle = screen.getByRole("button", { name: "Toggle panel shortcuts" });
-  const rightPanelToggle = screen.getByRole("button", { name: "Toggle right panel" });
-  const toggleBefore = toggle.element().getBoundingClientRect();
-  const rightPanelBefore = rightPanelToggle.element().getBoundingClientRect();
+    const trigger = screen.getByRole("button", { name: "Open in split panel" });
+    const before = trigger.element().getBoundingClientRect();
+    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
 
-  await toggle.click();
+    await trigger.click();
 
-  const toggleAfter = toggle.element().getBoundingClientRect();
-  await expect.element(toggle).toHaveFocus();
-  expect(Math.abs(toggleAfter.left - toggleBefore.left)).toBeLessThan(0.5);
-  expect(Math.abs(toggleAfter.right - toggleBefore.right)).toBeLessThan(0.5);
-  expect(
-    Math.abs(rightPanelToggle.element().getBoundingClientRect().left - rightPanelBefore.left),
-  ).toBeLessThan(0.5);
+    const menu = page.getByRole("menu");
+    await expect.element(menu).toBeVisible();
+    // The trigger stays exactly where it was; the menu grows downward from it.
+    const after = trigger.element().getBoundingClientRect();
+    expect(Math.abs(after.left - before.left)).toBeLessThan(0.5);
+    expect(Math.abs(after.right - before.right)).toBeLessThan(0.5);
 
-  const group = screen.getByRole("group", { name: "Panel shortcuts" }).element();
-  const groupRect = group.getBoundingClientRect();
-  expect(groupRect.width).toBeGreaterThan(0);
-  // The list grows to the toggle's inline start and never covers it.
-  expect(groupRect.right).toBeLessThanOrEqual(toggleBefore.left);
+    const browser = page.getByRole("menuitem", { name: /Browser/ });
+    const device = page.getByRole("menuitem", { name: /Device/ });
+    await expect.element(browser).toBeVisible();
+    expect(browser.element().textContent).toContain("Browser");
+    expect(browser.element().textContent).toContain("B");
+    expect(device.element().getAttribute("aria-disabled")).toBe("true");
 
-  await toggle.click();
-  await expect
-    .element(screen.getByRole("group", { name: "Panel shortcuts" }))
-    .not.toBeInTheDocument();
-  expect(Math.abs(toggle.element().getBoundingClientRect().left - toggleBefore.left)).toBeLessThan(
-    0.5,
-  );
+    await browser.click();
+    expect(openBrowser).toHaveBeenCalledOnce();
+    expect(openDevice).not.toHaveBeenCalled();
+    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("closes on a second trigger click, on Escape, and on a click outside", async () => {
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+    await using screen = await render(
+      <PanelLayoutControls {...baseProps({ shortcuts: shortcutsFixture([{ label: "Browser" }]) })} />,
+      { container: rightAlignedTitlebar("100vw") },
+    );
+
+    const trigger = screen.getByRole("button", { name: "Open in split panel" });
+    await trigger.click();
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    await trigger.click();
+    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+
+    await trigger.click();
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+
+    await trigger.click();
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    await userEvent.click(document.body);
+    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("keeps the menu on screen in a narrow window", async () => {
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+    await using _viewport = await useViewport(390, 844);
+    const shortcuts = shortcutsFixture([
+      { label: "Browser" },
+      { label: "Terminal" },
+      { label: "Files" },
+      { label: "Diff" },
+      { label: "Pull request" },
+      { label: "Linked items" },
+      { label: "Device" },
+      { label: "Side chat" },
+    ]);
+    await using screen = await render(<PanelLayoutControls {...baseProps({ shortcuts })} />, {
+      container: rightAlignedTitlebar("100vw"),
+    });
+
+    await screen.getByRole("button", { name: "Open in split panel" }).click();
+    const menu = page.getByRole("menu").element();
+    const rect = menu.getBoundingClientRect();
+    expect(rect.left).toBeGreaterThanOrEqual(0);
+    expect(rect.right).toBeLessThanOrEqual(window.innerWidth);
+  });
+
+  it("offers the launcher whether the split is collapsed or open", async () => {
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+    const shortcuts = shortcutsFixture([{ label: "Browser" }]);
+    await using screen = await render(
+      <PanelLayoutControls {...baseProps({ shortcuts, rightPanelOpen: false })} />,
+    );
+    await expect
+      .element(screen.getByRole("button", { name: "Open in split panel" }))
+      .toBeVisible();
+
+    await screen.rerender(
+      <PanelLayoutControls {...baseProps({ shortcuts, rightPanelOpen: true })} />,
+    );
+    await expect
+      .element(screen.getByRole("button", { name: "Open in split panel" }))
+      .toBeVisible();
+  });
 });
 
-it("keeps the expanded shortcuts on screen and clear of the toggle in a narrow window", async () => {
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-  await using _viewport = await useViewport(390, 844);
-  const container = rightAlignedTitlebar("100vw");
-  await using screen = await render(
-    <PanelLayoutControls {...baseProps({ shortcuts: shortcutsFixture(8) })} />,
-    { container },
-  );
-
-  const toggle = screen.getByRole("button", { name: "Toggle panel shortcuts" });
-  const toggleBefore = toggle.element().getBoundingClientRect();
-  await toggle.click();
-
-  const group = screen.getByRole("group", { name: "Panel shortcuts" }).element();
-  const groupRect = group.getBoundingClientRect();
-  expect(groupRect.left).toBeGreaterThanOrEqual(0);
-  expect(groupRect.right).toBeLessThanOrEqual(toggleBefore.left);
-  expect(Math.abs(toggle.element().getBoundingClientRect().left - toggleBefore.left)).toBeLessThan(
-    0.5,
-  );
-  // The capped width stays scrollable rather than pushing the controls off screen.
-  expect(group.scrollWidth).toBeGreaterThan(group.clientWidth);
-});
-
-it("never renders panel shortcuts inside ThreadPanelHeaderControl", async () => {
+it("never renders the launcher inside ThreadPanelHeaderControl", async () => {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
   await using screen = await render(
     <ThreadPanelHeaderControl
       {...baseProps({
         rightPanelOpen: true,
-        shortcuts: [
-          {
-            label: "Browser",
-            icon: <Globe2 className="size-4" />,
-            available: true,
-            onClick: vi.fn(),
-          },
-        ],
+        shortcuts: shortcutsFixture([{ label: "Browser" }]),
       })}
     />,
   );
@@ -208,7 +188,7 @@ it("never renders panel shortcuts inside ThreadPanelHeaderControl", async () => 
     .element(screen.getByRole("button", { name: "Toggle thread details panel" }))
     .toBeVisible();
   await expect
-    .element(screen.getByRole("button", { name: "Toggle panel shortcuts" }))
+    .element(screen.getByRole("button", { name: "Open in split panel" }))
     .not.toBeInTheDocument();
   await expect
     .element(screen.getByRole("button", { name: "Toggle right panel" }))

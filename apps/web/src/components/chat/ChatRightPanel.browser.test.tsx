@@ -97,20 +97,23 @@ it("opens at half the usable workspace, leaving the chat the other half", async 
   const panel = screen.container.querySelector<HTMLElement>('[data-preview-panel-mode="inline"]');
   expect(panel).not.toBeNull();
 
+  // The first committed frame is already the measured half, not the 540px fallback.
+  expect(Math.round(panel!.getBoundingClientRect().width)).toBe(700);
   await expect.poll(() => Math.round(chat.element().getBoundingClientRect().width)).toBe(700);
   expect(Math.round(panel!.getBoundingClientRect().width)).toBe(700);
   expect(localStorage.getItem(WIDTH_STORAGE_KEY)).toBe(null);
 });
 
-it("keeps a width the user dragged instead of the half split", async () => {
-  localStorage.setItem(WIDTH_STORAGE_KEY, JSON.stringify(820));
+it("keeps the share the user dragged instead of the half split", async () => {
+  // The stored value is a fraction of the shared row, not a pixel width.
+  localStorage.setItem(WIDTH_STORAGE_KEY, JSON.stringify(0.6));
   await using _viewport = await useWideViewport();
   try {
     await using screen = await render(<Workspace />);
     const panel = screen.container.querySelector<HTMLElement>('[data-preview-panel-mode="inline"]');
     expect(panel).not.toBeNull();
 
-    await expect.poll(() => Math.round(panel!.getBoundingClientRect().width)).toBe(820);
+    await expect.poll(() => Math.round(panel!.getBoundingClientRect().width)).toBe(840);
   } finally {
     localStorage.removeItem(WIDTH_STORAGE_KEY);
   }

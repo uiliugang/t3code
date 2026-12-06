@@ -210,7 +210,6 @@ import { FileMetadataThreadProvider } from "../hooks/FileMetadataThreadProvider"
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 import { Button } from "./ui/button";
 import { PopoverCreateHandle } from "./ui/popover";
-import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import {
   selectActiveRightPanel,
   selectActiveRightPanelSurface,
@@ -3829,6 +3828,7 @@ export default function ChatView(props: ChatViewProps) {
       {
         label: gt`Browser`,
         icon: <Globe2 className="size-4" />,
+        shortcut: "B",
         available: canOperatePreview && browserAvailable,
         onClick: () => {
           void createBrowserSurface();
@@ -3837,36 +3837,42 @@ export default function ChatView(props: ChatViewProps) {
       {
         label: gt`Terminal`,
         icon: <TerminalSquare className="size-4" />,
+        shortcut: "T",
         available: activeProject !== null && canOperateTerminal,
         onClick: addTerminalSurfaceStable,
       },
       {
         label: gt`Files`,
         icon: <Files className="size-4" />,
+        shortcut: "F",
         available: activeProject !== null,
         onClick: addFilesSurfaceStable,
       },
       {
         label: gt`Diff`,
         icon: <FileDiff className="size-4" />,
+        shortcut: "D",
         available: diffAvailable,
         onClick: addDiffSurfaceStable,
       },
       {
         label: gt`Pull request`,
         icon: <PullRequestGlyph.pullRequest className="size-4" />,
+        shortcut: "P",
         available: pullRequestSurfaceAvailable,
         onClick: addPullRequestSurfaceStable,
       },
       {
         label: gt`Linked items`,
         icon: <Link className="size-4" />,
+        shortcut: "L",
         available: linkedItemsSurfaceAvailable,
         onClick: addPullRequestsSurfaceStable,
       },
       {
         label: gt`Device`,
         icon: <Smartphone className="size-4" />,
+        shortcut: "M",
         available: activeProject !== null && activeThreadRef !== null,
         onClick: addDeviceSurfaceStable,
       },
@@ -3875,6 +3881,7 @@ export default function ChatView(props: ChatViewProps) {
             {
               label: gt`Side chat`,
               icon: <MessagesSquare className="size-4" />,
+              shortcut: "S",
               available: sideChat.available && !sideChatDisabledReason,
               onClick: openSideChatStable,
             },
@@ -3899,36 +3906,12 @@ export default function ChatView(props: ChatViewProps) {
   const panelToggleControls = (
     <PanelLayoutControls
       {...panelToggleControlProps}
-      shortcuts={rightPanelOpen ? undefined : panelToggleControlProps.shortcuts}
       showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
     />
   );
   const threadPanelHeaderControl = (
     <ThreadPanelHeaderControl {...panelToggleControlProps} shortcuts={undefined} />
   );
-  // The split replaces the chat's right side, so its titlebar keeps an explicit
-  // browser entry even though the shortcut tray is hidden while the panel is open.
-  const panelOpenBrowserControl = rightPanelOpen ? (
-    <SharedTooltipTrigger
-      render={<span className="flex shrink-0" />}
-      label={gt`Browser`}
-      side="bottom"
-    >
-      <Button
-        type="button"
-        size="icon-sm"
-        variant="ghost"
-        className="shrink-0 [-webkit-app-region:no-drag]"
-        disabled={!canOperatePreview || !browserAvailable}
-        aria-label={gt`Browser`}
-        onClick={() => {
-          void createBrowserSurface();
-        }}
-      >
-        <Globe2 className="size-4" />
-      </Button>
-    </SharedTooltipTrigger>
-  ) : null;
   const panelLayoutControls = (
     <WorkspaceTitlebarControls
       showMaximizeControl={!shouldUsePlanSidebarSheet}
@@ -3937,10 +3920,7 @@ export default function ChatView(props: ChatViewProps) {
       maximized={rightPanelMaximized}
       onToggleMaximized={toggleRightPanelMaximizedStable}
     >
-      <div className="flex h-full items-center gap-1">
-        {panelOpenBrowserControl}
-        {panelToggleControls}
-      </div>
+      <div className="flex h-full items-center gap-1">{panelToggleControls}</div>
     </WorkspaceTitlebarControls>
   );
   const workspaceFileDropHandlers = makeWorkspaceFileDropHandlers({
@@ -4006,7 +3986,7 @@ export default function ChatView(props: ChatViewProps) {
             {isElectron && rightPanelControlsAtRoot ? (
               <span
                 aria-hidden
-                className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
+                className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-32 [-webkit-app-region:no-drag]"
               />
             ) : null}
             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
@@ -4789,7 +4769,7 @@ export default function ChatView(props: ChatViewProps) {
           ref={rightPanelTabsRef}
           sheet={shouldUsePlanSidebarSheet}
           workspaceLayoutElement={workspaceLayoutElement}
-          widthStorageKey={`t3code:preview-panel-width:${activeThreadKey}`}
+          widthStorageKey={`t3code:split-panel-ratio:${activeThreadKey}`}
           sheetAnimationDurationMs={panelAnimationsActive ? panelAnimationDurationMs : 0}
           onCloseSheet={closePreviewPanelStable}
           open={rightPanelOpen}

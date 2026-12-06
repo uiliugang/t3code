@@ -1,14 +1,13 @@
 import {
   PanelBottomIcon,
   PanelRightIcon,
+  PlusIcon,
   SquareMenuIcon,
   Maximize2Icon,
   Minimize2Icon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
 } from "lucide-react";
 import { useGT } from "gt-react";
-import { memo, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
@@ -16,6 +15,7 @@ import { useUiTranslation } from "../../hooks/useUiTranslation";
 
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
 import { Button } from "../ui/button";
+import { Menu, MenuItem, MenuPopup, MenuShortcut, MenuTrigger } from "../ui/menu";
 import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
 import { useMobileSidebarSheetMounted } from "../ui/sidebar";
 import { Toggle } from "../ui/toggle";
@@ -26,7 +26,14 @@ const THREAD_PANEL_HEADER_INSET_PX = 12;
 
 export interface PanelLayoutControlsProps {
   shortcuts?:
-    | { label: string; icon: ReactNode; available: boolean; onClick: () => void }[]
+    | {
+        label: string;
+        icon: ReactNode;
+        available: boolean;
+        /** Single-key hint shown in the menu, such as `B` for browser. */
+        shortcut?: string;
+        onClick: () => void;
+      }[]
     | undefined;
   showThreadPanelControl?: boolean;
   showTerminalControl?: boolean;
@@ -68,12 +75,10 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   onToggleRightPanel,
 }: PanelLayoutControlsProps) {
   const t = useUiTranslation();
+  const gt = useGT();
   const closeFromPanelByPointer = useRef(false);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const hasShortcuts = shortcuts !== undefined && shortcuts.length > 0;
-  if (!hasShortcuts && shortcutsOpen) {
-    setShortcutsOpen(false);
-  }
+  const shortcutsLabel = gt`Open in split panel`;
   const rightPanelUnavailable = rightPanelUnavailableLabel ?? t("Right panel is unavailable");
   const threadPanelToggle = (
     <Toggle
@@ -111,59 +116,42 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       data-panel-layout-controls
     >
       {hasShortcuts ? (
-        // The list is taken out of flow so opening it cannot widen this control cluster and
-        // shift the toggle (or the controls beside it); it grows toward the inline start instead.
-        <span className="relative flex shrink-0 items-center">
-          {shortcutsOpen ? (
-            <div
-              className="absolute top-1/2 end-full me-1 flex max-w-[min(16rem,40vw)] -translate-y-1/2 items-center gap-0.5 overflow-x-auto rounded-lg border border-border/80 bg-background/95 p-0.5 shadow-xs backdrop-blur-xs [-webkit-app-region:no-drag]"
-              role="group"
-              aria-label={t("Panel shortcuts")}
+        // A fixed trigger with a downward menu: it never moves and never covers the title,
+        // whether the split is collapsed or open.
+        <SharedTooltipTrigger
+          render={<span className="flex shrink-0" />}
+          label={shortcutsLabel}
+          side="bottom"
+        >
+          <Menu>
+            <MenuTrigger
+              render={
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="ghost"
+                  className="shrink-0 [-webkit-app-region:no-drag]"
+                  aria-label={shortcutsLabel}
+                />
+              }
             >
+              <PlusIcon className="size-4" />
+            </MenuTrigger>
+            <MenuPopup align="end" side="bottom" sideOffset={6}>
               {shortcuts.map((action) => (
-                <SharedTooltipTrigger
+                <MenuItem
                   key={action.label}
-                  label={action.label}
-                  render={<span className="flex shrink-0" />}
-                  side="bottom"
+                  disabled={!action.available}
+                  onClick={action.onClick}
                 >
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant="ghost"
-                    className="shrink-0 [-webkit-app-region:no-drag]"
-                    disabled={!action.available}
-                    aria-label={action.label}
-                    onClick={action.onClick}
-                  >
-                    {action.icon}
-                  </Button>
-                </SharedTooltipTrigger>
+                  {action.icon}
+                  <span className="min-w-0 truncate">{action.label}</span>
+                  {action.shortcut ? <MenuShortcut>{action.shortcut}</MenuShortcut> : null}
+                </MenuItem>
               ))}
-            </div>
-          ) : null}
-          <SharedTooltipTrigger
-            render={<span className="flex shrink-0" />}
-            label={shortcutsOpen ? t("Hide panel shortcuts") : t("Show panel shortcuts")}
-            side="bottom"
-          >
-            <Toggle
-              className="shrink-0 [-webkit-app-region:no-drag]"
-              size="sm"
-              variant="ghost"
-              pressed={shortcutsOpen}
-              aria-expanded={shortcutsOpen}
-              aria-label={t("Toggle panel shortcuts")}
-              onPressedChange={setShortcutsOpen}
-            >
-              {shortcutsOpen ? (
-                <ChevronRightIcon className="size-4" />
-              ) : (
-                <ChevronLeftIcon className="size-4" />
-              )}
-            </Toggle>
-          </SharedTooltipTrigger>
-        </span>
+            </MenuPopup>
+          </Menu>
+        </SharedTooltipTrigger>
       ) : null}
       {showThreadPanelControl ? threadPanelControl : null}
       {showTerminalControl ? (
