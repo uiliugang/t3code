@@ -27,6 +27,7 @@ import type {
   OrchestrationV2RemoteTaskChild,
   OrchestrationV2ThreadShell,
   NodeId,
+  ServerSettings,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -400,6 +401,10 @@ export function readEnvironmentSupportsServerBrowser(environmentId: EnvironmentI
 
 export function readEnvironmentServerConfigLoaded(environmentId: EnvironmentId): boolean {
   return appAtomRegistry.get(environmentServerConfigsAtom).has(environmentId);
+}
+
+export function readEnvironmentServerSettings(environmentId: EnvironmentId): ServerSettings | null {
+  return appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.settings ?? null;
 }
 
 export function readEnvironmentSupportsAutoSettleOptOut(environmentId: EnvironmentId): boolean {

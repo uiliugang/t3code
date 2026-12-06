@@ -72,6 +72,7 @@ import {
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
   type ContextMenuSource,
   type ScopedThreadRef,
   type ThreadId,
@@ -163,9 +164,10 @@ import {
   useQuietThreadShells,
 } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
-import { primaryServerKeybindingsAtom } from "../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
 import { environmentProjects } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
+import { useAtomCommand } from "../state/use-atom-command";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -277,6 +279,15 @@ import {
 } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
+import {
+  buildFirstMateSupervisionPatch,
+  collectFirstMateProjectKeys,
+  isFirstMateStandaloneProject,
+  isFirstMateSupervisionEligible,
+  isFirstMateThread,
+  isThreadSupervisedByFirstMate,
+} from "../lib/firstMate";
+import { SidebarFirstMateBar } from "./sidebar/SidebarFirstMateBar";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { TooltipScrollDismissArea } from "./ui/tooltip";
 import { useSidebarArchivedThreads } from "./sidebar/SidebarArchivedThreads";
@@ -914,6 +925,7 @@ function useSidebarLookups(
   ];
   return {
     projects,
+    allServerConfigs,
     serverConfigs,
     projectGroups,
     allGroupsByKey,
@@ -996,6 +1008,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   const {
     projects,
+    allServerConfigs,
     serverConfigs,
     projectGroups,
     allGroupsByKey,
@@ -1035,6 +1048,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     reportFailure: false,
   });
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
+    reportFailure: false,
+  });
+  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
   });
   const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
@@ -1217,10 +1233,36 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? asLaunchingThread(thread)
             : thread,
         );
-  const threads =
+  const environmentThreads =
     environmentFilterId === null
       ? observedThreads
       : observedThreads.filter((thread) => thread.environmentId === environmentFilterId);
+  const firstMateProjectKeys = collectFirstMateProjectKeys(environmentThreads, serverConfigs);
+  const threads = environmentThreads.filter((thread) => !isFirstMateThread(thread, serverConfigs));
+  const sidebarObservedThreads = observedThreads.filter(
+    (thread) => !isFirstMateThread(thread, allServerConfigs),
+  );
+  const nonFirstMateThreadProjectKeys = new Set(
+    threads
+      .filter((thread) => thread.archivedAt === null)
+      .map((thread) =>
+        scopedProjectKey({ environmentId: thread.environmentId, projectId: thread.projectId }),
+      ),
+  );
+  const hiddenFirstMateProjectGroupKeys = new Set(
+    projectGroups
+      .filter(
+        (group) =>
+          group.memberProjects.length > 0 &&
+          group.memberProjects.every((member) =>
+            isFirstMateStandaloneProject(member, serverConfigs, firstMateProjectKeys),
+          ) &&
+          !group.memberProjectRefs.some((ref) =>
+            nonFirstMateThreadProjectKeys.has(scopedProjectKey(ref)),
+          ),
+      )
+      .map((group) => group.projectKey),
+  );
   const delegatedUnderParent = scopeSidebarDelegatedUnderParent(
     environmentFilterId,
     threads,
@@ -1291,8 +1333,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
   const rowLayout = resolveSidebarRowLayout(storedRowLayout);
   // Pinning from a row keeps rows in place while the menu is open.
+  const visibleLookupProjectScopeItems = lookupProjectScopeItems.filter(
+    (item) =>
+      !hiddenFirstMateProjectGroupKeys.has(item.value) || projectScopeKeys.includes(item.value),
+  );
   const projectScopeItems = useOrderWhileOpen(
-    lookupProjectScopeItems,
+    visibleLookupProjectScopeItems,
     (item) => item.value,
     projectScopeMenuState.open,
   );
@@ -1519,14 +1565,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     connectedEnvironmentIds,
     optimisticDrop,
     threads,
-    observedThreads,
+    observedThreads: sidebarObservedThreads,
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
     folderGroups: boringSidebarEnabled
       ? scopedProjectGroups.length === 0
         ? // An archived project keeps a folder for its active threads, below the rest.
-          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
+          [
+            ...scopeGroups.filter(
+              (group) => !hiddenFirstMateProjectGroupKeys.has(group.projectKey),
+            ),
+            ...projectGroups.filter(
+              (project) =>
+                project.archived && !hiddenFirstMateProjectGroupKeys.has(project.projectKey),
+            ),
+          ]
         : scopedProjectGroups
       : null,
     keepEmptyFolders: (group) =>
@@ -2951,6 +3005,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 projectRef.projectId === thread.projectId,
             ),
           ) ?? null;
+        const envServerSettings = serverConfigs.get(thread.environmentId)?.settings ?? null;
+        const firstMateSupervision =
+          envServerSettings !== null && isFirstMateSupervisionEligible(thread, envServerSettings)
+            ? {
+                isSupervised: isThreadSupervisedByFirstMate(thread.id, envServerSettings),
+                canManage: readEnvironmentScope(threadRef.environmentId, AuthSettingsWriteScope),
+              }
+            : null;
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildThreadActionMenuItems(
@@ -2989,6 +3051,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   threadCanStartHandoff(thread.handoff) &&
                   readCanMoveThreadWorkspace(threadRef.environmentId),
                 canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+                firstMateSupervision,
                 canRename: !fromSearch,
                 supports: {
                   settlement: configLoaded,
@@ -3110,6 +3173,36 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 stackedThreadToast({
                   type: "error",
                   title: gt`Failed to update auto-settle`,
+                  description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+                }),
+              );
+            }
+            return;
+          }
+          case "first-mate:pause":
+          case "first-mate:resume": {
+            if (
+              envServerSettings === null ||
+              !readEnvironmentScope(threadRef.environmentId, AuthSettingsWriteScope)
+            ) {
+              return;
+            }
+            const result = await updateServerSettings({
+              environmentId: threadRef.environmentId,
+              input: {
+                patch: buildFirstMateSupervisionPatch(
+                  envServerSettings,
+                  thread.id,
+                  clicked.value === "first-mate:pause" ? "pause" : "resume",
+                ),
+              },
+            });
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: gt`Failed to update First Mate supervision`,
                   description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
                 }),
               );
@@ -3395,6 +3488,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             <SidebarGroup className="z-[1]">{archivedThreadsView.header}</SidebarGroup>
           ) : (
             <SidebarGroup className="z-[1]">
+              <SidebarFirstMateBar
+                connectedEnvironmentIds={allConnectedEnvironmentIds}
+                serverConfigs={allServerConfigs}
+                environmentFilterId={environmentFilterId}
+                primaryEnvironmentId={primaryEnvironmentId}
+                threads={observedThreads}
+                routeThreadRef={routeThreadRef}
+                onOpenThread={(target) => {
+                  void navigateToThread(target);
+                }}
+              />
               <SidebarThreadHeader
                 projectScope={
                   <Combobox

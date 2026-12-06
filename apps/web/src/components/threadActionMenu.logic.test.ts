@@ -1,5 +1,7 @@
+import { ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { buildFirstMateSupervisionPatch, isThreadSupervisedByFirstMate } from "../lib/firstMate";
 import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
 
 const baseState: ThreadActionMenuState = {
@@ -76,5 +78,90 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.find((item) => item.id === "archive")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "turn-into-project")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
+  });
+
+  it("exposes pause and resume First Mate supervision actions and respects manage permission", () => {
+    const pauseItems = buildThreadActionMenuItems({
+      ...baseState,
+      firstMateSupervision: { isSupervised: true, canManage: true },
+    });
+    expect(pauseItems.find((item) => item.id === "first-mate:pause")).toMatchObject({
+      id: "first-mate:pause",
+      label: "Pause First Mate supervision",
+      icon: "eye-off",
+      disabled: false,
+    });
+    expect(pauseItems.find((item) => item.id === "first-mate:resume")).toBeUndefined();
+
+    const resumeItems = buildThreadActionMenuItems({
+      ...baseState,
+      firstMateSupervision: { isSupervised: false, canManage: false },
+    });
+    expect(resumeItems.find((item) => item.id === "first-mate:resume")).toMatchObject({
+      id: "first-mate:resume",
+      label: "Resume First Mate supervision",
+      icon: "compass",
+      disabled: true,
+    });
+    expect(resumeItems.find((item) => item.id === "first-mate:pause")).toBeUndefined();
+  });
+
+  it("computes pause and resume supervision patches for global and opt-in modes", () => {
+    const threadA = ThreadId.make("thread-a");
+    const threadB = ThreadId.make("thread-b");
+
+    const globalSettings = {
+      firstMateGlobalSupervision: true,
+      firstMateExcludedThreadIds: [],
+      firstMateWatchedThreadIds: [threadA, threadB],
+    };
+    const pausedGlobal = buildFirstMateSupervisionPatch(globalSettings, threadA, "pause");
+    expect(pausedGlobal).toEqual({
+      firstMateExcludedThreadIds: [threadA],
+      firstMateWatchedThreadIds: [threadB],
+    });
+    expect(isThreadSupervisedByFirstMate(threadA, { ...globalSettings, ...pausedGlobal })).toBe(
+      false,
+    );
+
+    const resumedGlobal = buildFirstMateSupervisionPatch(
+      { ...globalSettings, ...pausedGlobal },
+      threadA,
+      "resume",
+    );
+    expect(resumedGlobal).toEqual({
+      firstMateExcludedThreadIds: [],
+      firstMateWatchedThreadIds: [threadB, threadA],
+    });
+    expect(isThreadSupervisedByFirstMate(threadA, { ...globalSettings, ...resumedGlobal })).toBe(
+      true,
+    );
+
+    const optInSettings = {
+      firstMateGlobalSupervision: false,
+      firstMateExcludedThreadIds: [threadA],
+      firstMateWatchedThreadIds: [threadB],
+    };
+    const resumedOptIn = buildFirstMateSupervisionPatch(optInSettings, threadA, "resume");
+    expect(resumedOptIn).toEqual({
+      firstMateExcludedThreadIds: [],
+      firstMateWatchedThreadIds: [threadB, threadA],
+    });
+    expect(isThreadSupervisedByFirstMate(threadA, { ...optInSettings, ...resumedOptIn })).toBe(
+      true,
+    );
+
+    const pausedOptIn = buildFirstMateSupervisionPatch(
+      { ...optInSettings, ...resumedOptIn },
+      threadA,
+      "pause",
+    );
+    expect(pausedOptIn).toEqual({
+      firstMateExcludedThreadIds: [],
+      firstMateWatchedThreadIds: [threadB],
+    });
+    expect(isThreadSupervisedByFirstMate(threadA, { ...optInSettings, ...pausedOptIn })).toBe(
+      false,
+    );
   });
 });
