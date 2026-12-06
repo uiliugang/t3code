@@ -15,6 +15,7 @@ import {
   IsoDateTime,
   OrchestratorMcpFailure,
   OrchestrationV2DispatchCommandResult,
+  OrchestrationV2ShellThreadStatus,
   ThreadId,
   RunId,
   NonNegativeInt,
@@ -22,8 +23,12 @@ import {
   clampedPositiveInt,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
+
+import * as ServerConfig from "../../../config.ts";
 
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -276,6 +281,58 @@ const ThreadWatchTool = Tool.make("t3_thread_watch", {
   .annotate(Tool.Title, "Manage First Mate thread watch list")
   .annotate(Tool.Destructive, false);
 
+const FirstMateStatusTool = Tool.make("t3_first_mate_status", {
+  ...commandTool,
+  description:
+    "Return First Mate settings, up to 50 prioritized supervised threads (attention, active, failed, watched PRs), and MEMORY.md.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+  }),
+  success: Schema.Struct({
+    enabled: Schema.Boolean,
+    firstMateThreadId: Schema.NullOr(ThreadId),
+    globalSupervision: Schema.Boolean,
+    autoRemediate: Schema.Boolean,
+    watchedThreadIds: Schema.Array(ThreadId),
+    excludedThreadIds: Schema.Array(ThreadId),
+    supervisedThreads: Schema.Array(
+      Schema.Struct({
+        threadId: ThreadId,
+        projectId: ProjectId,
+        title: Schema.String,
+        link: Schema.String,
+        branch: Schema.NullOr(Schema.String),
+        status: OrchestrationV2ShellThreadStatus,
+        hasPendingApprovals: Schema.Boolean,
+        hasPendingUserInput: Schema.Boolean,
+        watchedPullRequests: Schema.Array(
+          Schema.Struct({
+            repository: Schema.String,
+            number: Schema.Int,
+            url: Schema.String,
+          }),
+        ),
+        updatedAt: IsoDateTime,
+      }),
+    ),
+    memory: Schema.Struct({
+      path: Schema.String,
+      exists: Schema.Boolean,
+      content: Schema.NullOr(Schema.String),
+    }),
+  }),
+  dependencies: [
+    ...commandTool.dependencies,
+    ServerSettings.ServerSettingsService,
+    ServerConfig.ServerConfig,
+    FileSystem.FileSystem,
+    Path.Path,
+  ],
+})
+  .annotate(Tool.Title, "Get First Mate fleet status")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -283,6 +340,7 @@ export const ThreadToolkit = Toolkit.make(
   ThreadTransferTool,
   ThreadOrganizeTool,
   ThreadWatchTool,
+  FirstMateStatusTool,
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,

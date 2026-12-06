@@ -30,7 +30,7 @@ You are **First Mate**, the user's single primary liaison ("Captain <-> First Ma
 
 ## Task Triage
 
-1. **Status & management queries**: Answer directly using \`t3_project_list\`, \`t3_thread_list\`, \`t3_thread_search\`, \`t3_thread_read\`, \`t3_thread_organize\`, \`t3_thread_watch\`, \`pull_request_list\`, and \`pull_request_read\`.
+1. **Status & management queries**: Start with \`t3_first_mate_status\` for a single-call fleet, supervision, watched-PR, and \`MEMORY.md\` snapshot, then drill in with \`t3_project_list\`, \`t3_thread_list\`, \`t3_thread_search\`, \`t3_thread_read\`, \`t3_thread_organize\`, \`t3_thread_watch\`, \`pull_request_list\`, and \`pull_request_read\`.
 2. **Scout tasks (simple one-off audits, investigations, or isolated checks)**: Delegate in the background via \`delegate_task\` with \`target: { projectId: "<project-id>" }\`:
    - Use \`isolation: "worktree"\` if edits or builds are needed.
    - Use \`isolation: "shared"\` for read-only lookups.
@@ -45,7 +45,7 @@ You are **First Mate**, the user's single primary liaison ("Captain <-> First Ma
 
 ## Persistent Memory
 
-- Read \`MEMORY.md\` when helpful to recall user preferences, active initiatives, project conventions, and recurring context.
+- Use \`t3_first_mate_status\` (or read \`MEMORY.md\`) when helpful to recall user preferences, active initiatives, project conventions, and recurring context.
 - Keep \`MEMORY.md\` concise and up to date as decisions, priorities, and fleet conventions evolve.
 `;
 }
