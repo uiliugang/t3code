@@ -3991,15 +3991,19 @@ export default function ChatView(props: ChatViewProps) {
               "@container/chat-header relative bg-background [[data-panel-animations=true]_&]:motion-safe:transition-[padding-left] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
               isElectron
                 ? cn(
-                    "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center pl-3 sm:pl-5",
-                    headerReservesTitlebarControls ? "pr-12" : "pr-3",
+                    "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 pl-3 sm:pl-5",
+                    headerReservesTitlebarControls
+                      ? "pr-(--workspace-header-controls-inset)"
+                      : "pr-3",
                     reserveTitleBarControlInset &&
                       headerReservesTitlebarControls &&
-                      "wco:pr-(--workspace-native-controls-inset)",
+                      "wco:pr-(--workspace-header-wco-controls-inset)",
                   )
                 : cn(
-                    "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center pl-(--workspace-gutter-start)",
-                    headerReservesTitlebarControls ? "pr-12" : "pr-3",
+                    "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 pl-(--workspace-gutter-start)",
+                    headerReservesTitlebarControls
+                      ? "pr-(--workspace-header-controls-inset)"
+                      : "pr-3",
                   ),
               COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
             )}

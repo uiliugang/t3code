@@ -60,7 +60,7 @@ const PINNED_SHORTCUTS_SCHEMA = ForwardCompatibleArray(
 const DEFAULT_PINNED_SHORTCUTS: readonly PanelShortcutId[] = ["browser", "terminal", "side-chat"];
 
 /** Pinned split-panel tools; unknown ids are dropped and a corrupt store falls back to the default. */
-export function usePinnedPanelShortcuts() {
+function usePinnedPanelShortcuts() {
   return useLocalStorage(
     CHAT_HEADER_PINNED_SHORTCUTS_STORAGE_KEY,
     DEFAULT_PINNED_SHORTCUTS,
