@@ -372,7 +372,6 @@ import {
   PanelLayoutControls,
   type PanelLayoutControlsProps,
   RightPanelMaximizeControl,
-  ThreadPanelHeaderControl,
   WorkspaceTitlebarControls,
 } from "./chat/PanelLayoutControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
@@ -1317,7 +1316,6 @@ export default function ChatView(props: ChatViewProps) {
   const rightPanelPresent = rightPanelPresence.present;
   const rightPanelControlsInPanel =
     shouldUsePlanSidebarSheet && rightPanelPresent && rightPanelOpen;
-  const rightPanelControlsAtRoot = rightPanelPresent && !shouldUsePlanSidebarSheet;
   const renderedRightPanelSurface = rightPanelPresence.value?.activeSurface ?? null;
   const renderedRightPanelSurfaces = rightPanelPresence.value?.surfaces ?? [];
   const previewMiniPlayerVisible = shouldRenderPreviewMiniPlayer(
@@ -1329,6 +1327,9 @@ export default function ChatView(props: ChatViewProps) {
   const rightPanelMaximized =
     !embedded && canMaximizeRightPanel && rightPanelState.maximized === true;
   const inlineRightPanelOwnsTitleBar = rightPanelOpen && !shouldUsePlanSidebarSheet;
+  // The fixed window overlay holds the split toggle whenever the sheet does not own it.
+  const headerReservesTitlebarControls =
+    !inlineRightPanelOwnsTitleBar && !rightPanelControlsInPanel;
   const [threadPanelPopoverHandle] = useState(PopoverCreateHandle);
   const [chatCanvasStore] = useState(createChatCanvasStore);
 
@@ -3826,6 +3827,7 @@ export default function ChatView(props: ChatViewProps) {
   const panelToggleControlProps = {
     shortcuts: [
       {
+        id: "browser",
         label: gt`Browser`,
         icon: <Globe2 className="size-4" />,
         shortcut: "B",
@@ -3835,6 +3837,7 @@ export default function ChatView(props: ChatViewProps) {
         },
       },
       {
+        id: "terminal",
         label: gt`Terminal`,
         icon: <TerminalSquare className="size-4" />,
         shortcut: "T",
@@ -3842,6 +3845,7 @@ export default function ChatView(props: ChatViewProps) {
         onClick: addTerminalSurfaceStable,
       },
       {
+        id: "files",
         label: gt`Files`,
         icon: <Files className="size-4" />,
         shortcut: "F",
@@ -3849,6 +3853,7 @@ export default function ChatView(props: ChatViewProps) {
         onClick: addFilesSurfaceStable,
       },
       {
+        id: "diff",
         label: gt`Diff`,
         icon: <FileDiff className="size-4" />,
         shortcut: "D",
@@ -3856,6 +3861,7 @@ export default function ChatView(props: ChatViewProps) {
         onClick: addDiffSurfaceStable,
       },
       {
+        id: "pull-request",
         label: gt`Pull request`,
         icon: <PullRequestGlyph.pullRequest className="size-4" />,
         shortcut: "P",
@@ -3863,6 +3869,7 @@ export default function ChatView(props: ChatViewProps) {
         onClick: addPullRequestSurfaceStable,
       },
       {
+        id: "linked-items",
         label: gt`Linked items`,
         icon: <Link className="size-4" />,
         shortcut: "L",
@@ -3870,6 +3877,7 @@ export default function ChatView(props: ChatViewProps) {
         onClick: addPullRequestsSurfaceStable,
       },
       {
+        id: "device",
         label: gt`Device`,
         icon: <Smartphone className="size-4" />,
         shortcut: "M",
@@ -3879,6 +3887,7 @@ export default function ChatView(props: ChatViewProps) {
       ...(sideChatsOffered
         ? [
             {
+              id: "side-chat" as const,
               label: gt`Side chat`,
               icon: <MessagesSquare className="size-4" />,
               shortcut: "S",
@@ -3903,14 +3912,22 @@ export default function ChatView(props: ChatViewProps) {
     onToggleThreadPanel: toggleThreadPanelStable,
     onToggleRightPanel: toggleRightPanelStable,
   } satisfies PanelLayoutControlsProps;
+  // The chat header owns the pinned tools and thread-details toggle in normal flow, so the fixed
+  // window overlay keeps only the split-panel toggle (and maximize while the split is open).
+  const chatHeaderPanelControls = (
+    <PanelLayoutControls
+      {...panelToggleControlProps}
+      showRightPanelControl={false}
+      showTerminalControl={false}
+    />
+  );
   const panelToggleControls = (
     <PanelLayoutControls
       {...panelToggleControlProps}
-      showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
+      shortcuts={undefined}
+      showThreadPanelControl={false}
+      showTerminalControl={false}
     />
-  );
-  const threadPanelHeaderControl = (
-    <ThreadPanelHeaderControl {...panelToggleControlProps} shortcuts={undefined} />
   );
   const panelLayoutControls = (
     <WorkspaceTitlebarControls
@@ -3950,7 +3967,7 @@ export default function ChatView(props: ChatViewProps) {
           state={deviceState}
         />
       )}
-      {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
+      {!rightPanelControlsInPanel && !embedded ? panelLayoutControls : null}
       <div
         className={cn(
           "flex min-h-0 min-w-0 flex-col overflow-x-hidden",
@@ -3971,26 +3988,28 @@ export default function ChatView(props: ChatViewProps) {
             ref={threadPanelPopoverAnchorRef}
             data-chat-header
             className={cn(
-              "relative bg-background [[data-panel-animations=true]_&]:motion-safe:transition-[padding-left] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
+              "@container/chat-header relative bg-background [[data-panel-animations=true]_&]:motion-safe:transition-[padding-left] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
               isElectron
                 ? cn(
-                    "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center px-3 sm:px-5",
+                    "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center pl-3 sm:pl-5",
+                    headerReservesTitlebarControls ? "pr-12" : "pr-3",
                     reserveTitleBarControlInset &&
-                      !inlineRightPanelOwnsTitleBar &&
+                      headerReservesTitlebarControls &&
                       "wco:pr-(--workspace-native-controls-inset)",
                   )
-                : "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center pl-(--workspace-gutter-start) pr-(--workspace-gutter-end)",
+                : cn(
+                    "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center pl-(--workspace-gutter-start)",
+                    headerReservesTitlebarControls ? "pr-12" : "pr-3",
+                  ),
               COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
             )}
           >
-            {isElectron && rightPanelControlsAtRoot ? (
+            {isElectron && !rightPanelControlsInPanel ? (
               <span
                 aria-hidden
-                className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-32 [-webkit-app-region:no-drag]"
+                className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
               />
             ) : null}
-            {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
-            {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
             <ChatHeader
               activeThreadEnvironmentId={activeThread.environmentId}
               activeThreadId={activeThread.id}
@@ -4002,13 +4021,13 @@ export default function ChatView(props: ChatViewProps) {
               activeProjectIsGroupOverride={isAdhocGroupDraft}
               parentThreadLink={headerParentThreadLink}
               onOpenThread={onOpenRelatedThreadStable}
-              rightPanelOpen={inlineRightPanelOwnsTitleBar}
               onNewThreadInProject={handleNewThreadInActiveProjectStable}
               {...(activeDraftLogicalProjectKey
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
             />
+            {chatHeaderPanelControls}
           </header>
         )}
 

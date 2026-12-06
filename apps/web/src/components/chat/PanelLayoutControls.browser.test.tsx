@@ -1,17 +1,18 @@
 import "~/index.css";
 
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts";
-import { Globe2 } from "lucide-react";
-import { useState } from "react";
+import { FileDiff, Files, Globe2, MessagesSquare, TerminalSquare } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
-import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
 import { getWorkspaceFocusRequestVersion, startWorkspaceFocus } from "../../lib/workspaceFocus";
 import {
+  CHAT_HEADER_PINNED_SHORTCUTS_STORAGE_KEY,
   PanelLayoutControls,
-  ThreadPanelHeaderControl,
   type PanelLayoutControlsProps,
+  type PanelShortcutId,
 } from "./PanelLayoutControls";
 
 function baseProps(overrides: Partial<PanelLayoutControlsProps> = {}): PanelLayoutControlsProps {
@@ -32,8 +33,20 @@ function baseProps(overrides: Partial<PanelLayoutControlsProps> = {}): PanelLayo
   };
 }
 
+const shortcutIcons: Record<PanelShortcutId, ReactNode> = {
+  browser: <Globe2 className="size-4" />,
+  terminal: <TerminalSquare className="size-4" />,
+  files: <Files className="size-4" />,
+  diff: <FileDiff className="size-4" />,
+  "pull-request": <Files className="size-4" />,
+  "linked-items": <Files className="size-4" />,
+  device: <Files className="size-4" />,
+  "side-chat": <MessagesSquare className="size-4" />,
+};
+
 function shortcutsFixture(
   entries: {
+    id: PanelShortcutId;
     label: string;
     shortcut?: string;
     available?: boolean;
@@ -41,17 +54,30 @@ function shortcutsFixture(
   }[],
 ): NonNullable<PanelLayoutControlsProps["shortcuts"]> {
   return entries.map((entry) => ({
+    id: entry.id,
     label: entry.label,
-    icon: <Globe2 className="size-4" />,
+    icon: shortcutIcons[entry.id],
     shortcut: entry.shortcut ?? "B",
     available: entry.available ?? true,
     onClick: entry.onClick ?? vi.fn(),
   }));
 }
 
-/** A titlebar strip whose controls hug the inline end, as `WorkspaceTitlebarControls` does. */
-function rightAlignedTitlebar(width: string): HTMLDivElement {
+function defaultShortcuts(overrides: { onClick?: (name: string) => void } = {}) {
+  const click = (name: string) => () => overrides.onClick?.(name);
+  return shortcutsFixture([
+    { id: "browser", label: "Browser", shortcut: "B", onClick: click("browser") },
+    { id: "terminal", label: "Terminal", shortcut: "T", onClick: click("terminal") },
+    { id: "files", label: "Files", shortcut: "F", onClick: click("files") },
+    { id: "diff", label: "Diff", shortcut: "D", onClick: click("diff") },
+    { id: "side-chat", label: "Side chat", shortcut: "S", onClick: click("sides") },
+  ]);
+}
+
+/** A chat header's container so the pinned tools answer its container queries. */
+function chatHeaderContainer(width: string): HTMLDivElement {
   const container = document.createElement("div");
+  container.className = "@container/chat-header";
   Object.assign(container.style, {
     display: "flex",
     justifyContent: "flex-end",
@@ -62,135 +88,204 @@ function rightAlignedTitlebar(width: string): HTMLDivElement {
   return container;
 }
 
-async function useViewport(width: number, height: number) {
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await page.viewport(width, height);
-  return { [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height) };
+function readPinnedShortcuts(): unknown {
+  const raw = localStorage.getItem(CHAT_HEADER_PINNED_SHORTCUTS_STORAGE_KEY);
+  return raw === null ? null : JSON.parse(raw);
 }
 
-describe("split panel launcher", () => {
-  it("opens in place as a labelled menu with icons, names and shortcut hints", async () => {
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-    const openBrowser = vi.fn();
-    const openDevice = vi.fn();
-    const shortcuts = shortcutsFixture([
-      { label: "Browser", shortcut: "B", onClick: openBrowser },
-      { label: "Device", shortcut: "M", available: false, onClick: openDevice },
-    ]);
-    await using screen = await render(<PanelLayoutControls {...baseProps({ shortcuts })} />, {
-      container: rightAlignedTitlebar("100vw"),
-    });
+/** English labels plus a clean pinned list, restored when the test disposes. */
+function prepareTest(): Disposable {
+  const previousSettings = getClientSettings();
+  const previousPinned = localStorage.getItem(CHAT_HEADER_PINNED_SHORTCUTS_STORAGE_KEY);
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  localStorage.removeItem(CHAT_HEADER_PINNED_SHORTCUTS_STORAGE_KEY);
+  return {
+    [Symbol.dispose]() {
+      __setClientSettingsForTests(previousSettings);
+      if (previousPinned === null)
+        localStorage.removeItem(CHAT_HEADER_PINNED_SHORTCUTS_STORAGE_KEY);
+      else localStorage.setItem(CHAT_HEADER_PINNED_SHORTCUTS_STORAGE_KEY, previousPinned);
+    },
+  };
+}
 
-    const trigger = screen.getByRole("button", { name: "Open in split panel" });
-    const before = trigger.element().getBoundingClientRect();
-    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
-
-    await trigger.click();
-
-    const menu = page.getByRole("menu");
-    await expect.element(menu).toBeVisible();
-    // The trigger stays exactly where it was; the menu grows downward from it.
-    const after = trigger.element().getBoundingClientRect();
-    expect(Math.abs(after.left - before.left)).toBeLessThan(0.5);
-    expect(Math.abs(after.right - before.right)).toBeLessThan(0.5);
-
-    const browser = page.getByRole("menuitem", { name: /Browser/ });
-    const device = page.getByRole("menuitem", { name: /Device/ });
-    await expect.element(browser).toBeVisible();
-    expect(browser.element().textContent).toContain("Browser");
-    expect(browser.element().textContent).toContain("B");
-    expect(device.element().getAttribute("aria-disabled")).toBe("true");
-
-    await browser.click();
-    expect(openBrowser).toHaveBeenCalledOnce();
-    expect(openDevice).not.toHaveBeenCalled();
-    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
-  });
-
-  it("closes on a second trigger click, on Escape, and on a click outside", async () => {
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+describe("chat header panel shortcuts", () => {
+  it("pins browser, terminal and side chat as one-click tools by default", async () => {
+    using _prepare = prepareTest();
+    const clicked: string[] = [];
+    const shortcuts = defaultShortcuts({ onClick: (name) => clicked.push(name) });
     await using screen = await render(
       <PanelLayoutControls
-        {...baseProps({ shortcuts: shortcutsFixture([{ label: "Browser" }]) })}
+        {...baseProps({ shortcuts })}
+        showRightPanelControl={false}
+        showTerminalControl={false}
       />,
-      { container: rightAlignedTitlebar("100vw") },
+      { container: chatHeaderContainer("40rem") },
     );
 
-    const trigger = screen.getByRole("button", { name: "Open in split panel" });
-    await trigger.click();
-    await expect.element(page.getByRole("menu")).toBeVisible();
-    await trigger.click();
+    await expect.element(screen.getByRole("button", { name: "Browser" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Terminal" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Side chat" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Files" })).not.toBeInTheDocument();
+
+    await screen.getByRole("button", { name: "Browser" }).click();
+    expect(clicked).toEqual(["browser"]);
+  });
+
+  it("lists every tool in the overflow menu and closes it after a tool runs", async () => {
+    using _prepare = prepareTest();
+    const clicked: string[] = [];
+    const shortcuts = defaultShortcuts({ onClick: (name) => clicked.push(name) });
+    await using screen = await render(
+      <PanelLayoutControls
+        {...baseProps({ shortcuts })}
+        showRightPanelControl={false}
+        showTerminalControl={false}
+      />,
+      { container: chatHeaderContainer("40rem") },
+    );
+
+    const trigger = screen.getByRole("button", { name: "More panel tools" });
     await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
 
     await trigger.click();
     await expect.element(page.getByRole("menu")).toBeVisible();
-    await userEvent.keyboard("{Escape}");
+    for (const label of ["Browser", "Terminal", "Files", "Diff", "Side chat"]) {
+      await expect
+        .element(page.getByRole("menuitem", { name: new RegExp(`^${label}`) }))
+        .toBeVisible();
+    }
+
+    await page.getByRole("menuitem", { name: /^Files/ }).click();
+    expect(clicked).toEqual(["files"]);
     await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
 
     await trigger.click();
     await expect.element(page.getByRole("menu")).toBeVisible();
-    await userEvent.click(document.body);
+    // The popup takes focus on open, and the single-key handler lives on it.
+    await vi.waitFor(() => {
+      expect(document.activeElement?.closest('[role="menu"]')).not.toBeNull();
+    });
+    await userEvent.keyboard("d");
+    expect(clicked).toEqual(["files", "diff"]);
     await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
   });
 
-  it("keeps the menu on screen in a narrow window", async () => {
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-    await using _viewport = await useViewport(390, 844);
-    const shortcuts = shortcutsFixture([
-      { label: "Browser" },
-      { label: "Terminal" },
-      { label: "Files" },
-      { label: "Diff" },
-      { label: "Pull request" },
-      { label: "Linked items" },
-      { label: "Device" },
-      { label: "Side chat" },
-    ]);
-    await using screen = await render(<PanelLayoutControls {...baseProps({ shortcuts })} />, {
-      container: rightAlignedTitlebar("100vw"),
+  it("ignores a held shortcut key while the menu is open", async () => {
+    using _prepare = prepareTest();
+    const clicked: string[] = [];
+    const shortcuts = defaultShortcuts({ onClick: (name) => clicked.push(name) });
+    await using screen = await render(
+      <PanelLayoutControls
+        {...baseProps({ shortcuts })}
+        showRightPanelControl={false}
+        showTerminalControl={false}
+      />,
+      { container: chatHeaderContainer("40rem") },
+    );
+
+    await screen.getByRole("button", { name: "More panel tools" }).click();
+    const menu = page.getByRole("menu").element();
+    await act(() => {
+      menu.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "d",
+          repeat: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
     });
 
-    await screen.getByRole("button", { name: "Open in split panel" }).click();
-    const menu = page.getByRole("menu").element();
-    const rect = menu.getBoundingClientRect();
-    expect(rect.left).toBeGreaterThanOrEqual(0);
-    expect(rect.right).toBeLessThanOrEqual(window.innerWidth);
+    expect(clicked).toEqual([]);
+    await expect.element(page.getByRole("menu")).toBeVisible();
   });
 
-  it("offers the launcher whether the split is collapsed or open", async () => {
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-    const shortcuts = shortcutsFixture([{ label: "Browser" }]);
+  it("pins and unpins tools from the menu and remembers the choice", async () => {
+    using _prepare = prepareTest();
     await using screen = await render(
-      <PanelLayoutControls {...baseProps({ shortcuts, rightPanelOpen: false })} />,
+      <PanelLayoutControls
+        {...baseProps({ shortcuts: defaultShortcuts() })}
+        showRightPanelControl={false}
+        showTerminalControl={false}
+      />,
+      { container: chatHeaderContainer("40rem") },
     );
-    await expect.element(screen.getByRole("button", { name: "Open in split panel" })).toBeVisible();
 
-    await screen.rerender(
-      <PanelLayoutControls {...baseProps({ shortcuts, rightPanelOpen: true })} />,
-    );
-    await expect.element(screen.getByRole("button", { name: "Open in split panel" })).toBeVisible();
+    await screen.getByRole("button", { name: "More panel tools" }).click();
+
+    await page.getByRole("menuitem", { name: "Unpin Browser" }).click();
+    expect(readPinnedShortcuts()).toEqual(["terminal", "side-chat"]);
+    await expect.element(screen.getByRole("button", { name: "Browser" })).not.toBeInTheDocument();
+    // The pin button keeps the menu open for another change.
+    await expect.element(page.getByRole("menu")).toBeVisible();
+
+    await page.getByRole("menuitem", { name: "Pin Files" }).click();
+    expect(readPinnedShortcuts()).toEqual(["terminal", "side-chat", "files"]);
+    await expect.element(screen.getByRole("button", { name: "Files" })).toBeVisible();
   });
-});
 
-it("never renders the launcher inside ThreadPanelHeaderControl", async () => {
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
-  await using screen = await render(
-    <ThreadPanelHeaderControl
-      {...baseProps({
-        rightPanelOpen: true,
-        shortcuts: shortcutsFixture([{ label: "Browser" }]),
-      })}
-    />,
-  );
-  await expect
-    .element(screen.getByRole("button", { name: "Toggle thread details panel" }))
-    .toBeVisible();
-  await expect
-    .element(screen.getByRole("button", { name: "Open in split panel" }))
-    .not.toBeInTheDocument();
-  await expect
-    .element(screen.getByRole("button", { name: "Toggle right panel" }))
-    .not.toBeInTheDocument();
+  it("keeps a pinned tool out of the header when the session does not offer it", async () => {
+    using _prepare = prepareTest();
+    localStorage.setItem(
+      CHAT_HEADER_PINNED_SHORTCUTS_STORAGE_KEY,
+      JSON.stringify(["browser", "side-chat"]),
+    );
+    await using screen = await render(
+      <PanelLayoutControls
+        {...baseProps({
+          shortcuts: shortcutsFixture([{ id: "browser", label: "Browser", shortcut: "B" }]),
+        })}
+        showRightPanelControl={false}
+        showTerminalControl={false}
+      />,
+      { container: chatHeaderContainer("40rem") },
+    );
+
+    await expect.element(screen.getByRole("button", { name: "Browser" })).toBeVisible();
+    expect(readPinnedShortcuts()).toEqual(["browser", "side-chat"]);
+  });
+
+  it("drops the inline tools on a very narrow header but keeps the menu", async () => {
+    using _prepare = prepareTest();
+    await using screen = await render(
+      <PanelLayoutControls
+        {...baseProps({ shortcuts: defaultShortcuts() })}
+        showRightPanelControl={false}
+        showTerminalControl={false}
+      />,
+      { container: chatHeaderContainer("20rem") },
+    );
+
+    // The buttons stay mounted for the wider layout; the container query hides them here.
+    const browser = screen.container.querySelector<HTMLElement>('[data-panel-shortcut="browser"]');
+    const terminal = screen.container.querySelector<HTMLElement>(
+      '[data-panel-shortcut="terminal"]',
+    );
+    expect(browser).not.toBeNull();
+    expect(terminal).not.toBeNull();
+    expect(getComputedStyle(browser!.parentElement!).display).toBe("none");
+    expect(getComputedStyle(terminal!.parentElement!).display).toBe("none");
+    await expect.element(screen.getByRole("button", { name: "More panel tools" })).toBeVisible();
+  });
+
+  it("keeps the split panel's top bar free of chat shortcuts", async () => {
+    using _prepare = prepareTest();
+    await using screen = await render(
+      <PanelLayoutControls
+        {...baseProps()}
+        shortcuts={undefined}
+        showThreadPanelControl={false}
+        showTerminalControl={false}
+      />,
+    );
+
+    await expect.element(screen.getByRole("button", { name: "Toggle right panel" })).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "More panel tools" }))
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Browser" })).not.toBeInTheDocument();
+  });
 });
 
 function Workspace() {

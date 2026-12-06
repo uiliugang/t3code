@@ -3862,7 +3862,7 @@ const zhCN: Readonly<Record<string, string>> = {
   "Move {shortcut} to position {position}": "将{shortcut}移动到第 {position} 位",
   "Shortcut order saved": "快捷入口顺序已保存",
   "Reordering cancelled": "已取消排序",
-  "Open in split panel": "在分屏中打开",
+  "More panel tools": "更多分屏工具",
   "Panel shortcuts": "面板快捷入口",
   "Toggle panel shortcuts": "切换面板快捷入口",
   "Show panel shortcuts": "展开面板快捷入口",
