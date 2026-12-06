@@ -3222,18 +3222,27 @@ it.layer(Layer.succeed(HttpClient.HttpClient, noDownloadHttpClient))(
       }),
     );
 
-    it.effect.each(["managed", "external"] as const)(
-      "reuses recorded %s server without runtime metadata or an update wait",
-      (recordedKind) =>
+    it.effect("reuses a recorded managed server without runtime metadata or an update wait", () =>
+      Effect.gen(function* () {
+        const result = runLauncher(yield* captureLauncher, {
+          marker: { startedAt: 0, expiresAt: 60_000 },
+          recordedKind: "managed",
+        });
+        assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
+        assert.equal(result.now, 0);
+        assert.isFalse(result.events.some((event) => event.startsWith("kill ")));
+        assert.isFalse(result.events.some((event) => event.startsWith("start ")));
+      }),
+    );
+
+    it.effect(
+      "starts a server instead of adopting a recorded external port nothing vouches for",
+      () =>
         Effect.gen(function* () {
-          const result = runLauncher(yield* captureLauncher, {
-            marker: { startedAt: 0, expiresAt: 60_000 },
-            recordedKind,
-          });
-          assert.deepEqual(result.output, { remotePort: 5999, serverKind: recordedKind });
-          assert.equal(result.now, 0);
-          assert.isFalse(result.events.some((event) => event.startsWith("kill ")));
-          assert.isFalse(result.events.some((event) => event.startsWith("start ")));
+          // No runtime record names the port, so whatever answers there may be another account's.
+          const result = runLauncher(yield* captureLauncher, { recordedKind: "external" });
+          assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
+          assert.isTrue(result.events.some((event) => event.startsWith("start ")));
         }),
     );
 

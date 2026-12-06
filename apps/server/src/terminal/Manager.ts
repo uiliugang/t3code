@@ -2453,7 +2453,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           return [undefined, { ...state, killFibers }] as const;
         }),
       ),
-      Effect.forkIn(workerScope),
+      Effect.forkIn(workerScope, { startImmediately: true }),
     );
 
     yield* registerKillFiber(process, fiber);

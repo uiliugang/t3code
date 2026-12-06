@@ -256,11 +256,12 @@ export function AddEnvironmentDialog({
     const session = savedBackendSessionRef.current;
     setIsAddingSavedBackend(true);
     onErrorChange(null);
+    const expected = routeTarget ?? prefill;
     const result = await connectSshEnvironment({
       target,
       label: "",
       ...(manualPassword ? { password: Redacted.make(manualPassword) } : {}),
-      ...(routeTarget ? { expectedEnvironmentId: routeTarget.environmentId } : {}),
+      ...(expected ? { expectedEnvironmentId: expected.environmentId } : {}),
     });
     if (result._tag === "Failure") {
       if (session === savedBackendSessionRef.current && !isAtomCommandInterrupted(result)) {

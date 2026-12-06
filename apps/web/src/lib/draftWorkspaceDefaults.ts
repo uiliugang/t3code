@@ -69,6 +69,8 @@ type DraftCheckoutOutcome =
 
 interface PendingDraftCheckout {
   readonly outcome: Promise<DraftCheckoutOutcome>;
+  /** Derived once so repeated reads hand a waiting send the same promise. */
+  readonly workspaceDefault: Promise<boolean | "moved">;
   readonly stopWatching: () => void;
 }
 
@@ -154,8 +156,12 @@ export function trackPendingDraftCheckout<T>(
       if (signal !== undefined) signal.removeEventListener("abort", onAbort);
       if (pendingCheckouts.get(draftId) === pending) pendingCheckouts.delete(draftId);
     });
+  const pendingOutcome = Promise.race([outcome, invalidated]);
   const pending: PendingDraftCheckout = {
-    outcome: Promise.race([outcome, invalidated]),
+    outcome: pendingOutcome,
+    workspaceDefault: pendingOutcome.then((settled) =>
+      settled.status === "moved" ? "moved" : settled.status === "ready",
+    ),
     stopWatching,
   };
   // A dismissed handoff frees a send waiting on this checkout now, rather than after a server
@@ -174,11 +180,8 @@ export function trackPendingDraftCheckout<T>(
 }
 
 export function readPendingWorkspaceDefault(draftId: DraftId): Promise<boolean | "moved"> | null {
-  const checkout = readPendingDraftCheckout(draftId);
-  if (checkout)
-    return checkout.then((outcome) =>
-      outcome.status === "moved" ? "moved" : outcome.status === "ready",
-    );
+  const checkout = pendingCheckouts.get(draftId);
+  if (checkout) return checkout.workspaceDefault;
   const pending = pendingDefaults.get(draftId);
   if (!pending) return null;
   const draft = useComposerDraftStore.getState().getDraftSession(draftId);

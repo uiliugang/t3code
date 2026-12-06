@@ -500,7 +500,9 @@ export function usePullRequestHandoffs({
         threadId: opened.threadId,
       }),
       () => cancel.signal.aborted,
-      cancel.signal,
+      // A local checkout still moves the project's ref server-side, so a dismissed toast must
+      // keep the draft's send waiting for it; only a worktree checkout can be abandoned.
+      mode === "worktree" ? cancel.signal : undefined,
     );
     setHandoff(null);
     if (cancel.signal.aborted) return;

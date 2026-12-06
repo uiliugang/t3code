@@ -61,17 +61,17 @@ const state = vi.hoisted(() => ({
     AsyncResult.success(undefined),
   ),
   commentCommand: null as unknown,
+  updateCommand: null as unknown,
 }));
 
 vi.mock(import("~/browser/useOpenLink"), () => ({ useOpenLink: () => state.openLink }));
 vi.mock(import("~/state/use-atom-command"), async (original) => {
   const actual = await original();
-  const { issueEnvironment } = await import("~/state/issues");
   return {
     useAtomCommand: ((command, options) =>
-      command === state.commentCommand || command.label === issueEnvironment.comment.label
+      command === state.commentCommand
         ? state.comment
-        : command.label === issueEnvironment.update.label
+        : command === state.updateCommand
           ? state.update
           : actual.useAtomCommand(command, options)) as typeof actual.useAtomCommand,
   };
@@ -115,6 +115,7 @@ vi.mock(import("~/state/issues"), async (original) => {
   const allowed = Atom.make(true);
   const comment = { ...actual.issueEnvironment.comment, permissionAtom: () => allowed };
   state.commentCommand = comment;
+  state.updateCommand = actual.issueEnvironment.update;
   return {
     ...actual,
     issueEnvironment: {

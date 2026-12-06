@@ -49,7 +49,7 @@ vi.mock(import("~/state/environments"), async (original) => ({
 }));
 vi.mock(import("~/state/session"), async (original) => ({
   ...(await original()),
-  usePreparedConnection: (() => Option.none()) as never,
+  usePreparedConnection: (() => Option.some({ transport: "direct" })) as never,
   useEnvironmentScope: (() => false) as never,
 }));
 
