@@ -130,7 +130,7 @@ describe("searchSettings", () => {
       hasThreadAutoSettlement: false,
     };
     for (const enabled of [false, true]) {
-      const navPaths = settingsNavGroups(enabled, false).flatMap((group) => group.paths);
+      const navPaths = settingsNavGroups(enabled, false, false).flatMap((group) => group.paths);
       const searchPaths = searchSettings(
         "1password",
         filterAvailableSettingsSearchItems({
@@ -145,7 +145,7 @@ describe("searchSettings", () => {
 
   it("shows the Tools page in nav and search only when an environment has the Labs MCP gateway on", () => {
     for (const enabled of [false, true]) {
-      const navPaths = settingsNavGroups(false, enabled).flatMap((group) => group.paths);
+      const navPaths = settingsNavGroups(false, enabled, false).flatMap((group) => group.paths);
       const searchPaths = searchSettings(
         "mcp",
         filterAvailableSettingsSearchItems({
@@ -162,6 +162,42 @@ describe("searchSettings", () => {
     }
   });
 
+  it("shows the Bot page in nav and search only when an environment enables the assistant", () => {
+    for (const enabled of [false, true]) {
+      const navPaths = settingsNavGroups(false, false, enabled).flatMap((group) => group.paths);
+      const searchItems = filterAvailableSettingsSearchItems({
+        hasCloudPublicConfig: false,
+        hasEnvironment: true,
+        hasProviderSettingsEnvironment: true,
+        canManageLocalBackend: false,
+        hasThreadAutoSettlement: false,
+        hasBotEnvironment: enabled,
+      });
+      for (const query of ["bot name", "pet icon", "custom instructions"]) {
+        const tos = searchSettings(query, searchItems).map((item) => item.to);
+        expect(tos.includes("/settings/bot"), query).toBe(enabled);
+        expect(tos.includes("/settings/agents"), query).toBe(false);
+      }
+      expect(navPaths.includes("/settings/bot")).toBe(enabled);
+      if (enabled) {
+        expect(navPaths[navPaths.indexOf("/settings/bot") + 1]).toBe("/settings/providers");
+      }
+    }
+    expect(
+      searchSettings(
+        "bot model",
+        filterAvailableSettingsSearchItems({
+          hasCloudPublicConfig: false,
+          hasEnvironment: true,
+          hasProviderSettingsEnvironment: true,
+          canManageLocalBackend: false,
+          hasThreadAutoSettlement: false,
+          hasBotEnvironment: true,
+        }),
+      ).find((item) => item.id === "bot-model")?.to,
+    ).toBe("/settings/bot");
+  });
+
   it("finds where subagents and side chats open by any of its names", () => {
     for (const query of ["side panel", "subagent", "side chat", "linked thread", "middle click"]) {
       expect(searchSettings(query).map((item) => item.id)).toContain("side-thread-open-target");
@@ -173,7 +209,7 @@ describe("searchSettings", () => {
       id: "delegation-profiles",
       to: "/settings/agents",
     });
-    const paths = settingsNavGroups(false, false).flatMap((group) => group.paths);
+    const paths = settingsNavGroups(false, false, false).flatMap((group) => group.paths);
     expect(paths[paths.indexOf("/settings/providers") + 1]).toBe("/settings/agents");
   });
 

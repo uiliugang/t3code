@@ -130,8 +130,8 @@ function BotBetaRow() {
           <T>
             Coordinate projects, threads, and pull requests through a customizable persistent
             assistant.{" "}
-            <Link to="/settings/agents" hash="bot" className="underline underline-offset-2">
-              Configure name, icon, model, and supervision in Agents
+            <Link to="/settings/bot" className="underline underline-offset-2">
+              Configure name, icon, model, and supervision
             </Link>
             .
           </T>

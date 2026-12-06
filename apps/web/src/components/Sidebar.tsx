@@ -1254,7 +1254,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         (group) =>
           group.memberProjects.length > 0 &&
           group.memberProjects.every((member) =>
-            isBotStandaloneProject(member, serverConfigs, botProjectKeys, nonBotThreadProjectKeys),
+            isBotStandaloneProject(member, botProjectKeys, nonBotThreadProjectKeys),
           ) &&
           !group.memberProjectRefs.some((ref) =>
             nonBotThreadProjectKeys.has(scopedProjectKey(ref)),

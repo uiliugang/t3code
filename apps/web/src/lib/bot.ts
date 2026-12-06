@@ -4,12 +4,7 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
-import {
-  DEFAULT_BOT_NAME,
-  type EnvironmentId,
-  type ServerSettings,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { type EnvironmentId, type ServerSettings, type ThreadId } from "@t3tools/contracts";
 
 export interface BotEnvironmentTarget {
   readonly environmentId: EnvironmentId;
@@ -76,7 +71,9 @@ export function isBotThread(
 ): boolean {
   if (thread.archivedAt !== null) return false;
   const settings = serverConfigs.get(thread.environmentId)?.settings;
-  return settings?.botEnabled === true && settings.botThreadId === thread.id;
+  // A stored Bot thread or the internal `bot:` namespace stays hidden after Bot is turned off,
+  // so leftover sessions cannot leak into the ordinary thread list.
+  return settings?.botThreadId === thread.id || thread.id.startsWith("bot:");
 }
 
 export function collectBotProjectKeys(
@@ -101,24 +98,22 @@ export function isBotStandaloneProject(
   project: Pick<EnvironmentProject, "environmentId" | "id" | "title" | "workspaceRoot"> & {
     readonly isScratch?: boolean;
   },
-  serverConfigs: ReadonlyMap<EnvironmentId, { readonly settings: ServerSettings }>,
   botProjectKeys: ReadonlySet<string>,
   nonBotProjectKeys?: ReadonlySet<string>,
 ): boolean {
-  const settings = serverConfigs.get(project.environmentId)?.settings;
-  if (settings?.botEnabled !== true) return false;
   const key = scopedProjectKey({ environmentId: project.environmentId, projectId: project.id });
   // Bot shares the "No project" scratch container; it only disappears when Bot is the sole
   // resident and no ordinary thread keeps it alive.
   if (project.isScratch === true) {
     return botProjectKeys.has(key) && !(nonBotProjectKeys?.has(key) ?? false);
   }
-  if (botProjectKeys.has(key)) {
+  if (botProjectKeys.has(key) && !(nonBotProjectKeys?.has(key) ?? false)) {
     return true;
   }
+  // A renamed fallback keeps its `.t3/bot` workspace root; the title no longer names it.
   return (
-    project.title === DEFAULT_BOT_NAME &&
-    LEGACY_BOT_WORKSPACE_ROOT_PATTERN.test(project.workspaceRoot)
+    LEGACY_BOT_WORKSPACE_ROOT_PATTERN.test(project.workspaceRoot) &&
+    !(nonBotProjectKeys?.has(key) ?? false)
   );
 }
 
@@ -146,7 +141,7 @@ export function filterNonBotProjects<
   return projects.filter((project) => {
     const key = scopedProjectKey({ environmentId: project.environmentId, projectId: project.id });
     if (nonBotProjectKeys.has(key)) return true;
-    return !isBotStandaloneProject(project, serverConfigs, botProjectKeys, nonBotProjectKeys);
+    return !isBotStandaloneProject(project, botProjectKeys, nonBotProjectKeys);
   });
 }
 

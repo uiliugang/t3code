@@ -110,7 +110,8 @@ function SettingsContentLayout() {
   const contentScopeKey =
     pathname === "/settings/diagnostics" ||
     pathname === "/settings/providers" ||
-    pathname === "/settings/tools"
+    pathname === "/settings/tools" ||
+    pathname === "/settings/bot"
       ? environment?.environmentId
       : pathname === "/settings/connections"
         ? "connections"
@@ -149,7 +150,9 @@ function SettingsRouteLayout() {
     <SettingsScopeProvider
       search={rawSearch}
       singleEnvironment={
-        SINGLE_ENVIRONMENT_SETTINGS_PATHS.has(pathname) || pathname === "/settings/tools"
+        SINGLE_ENVIRONMENT_SETTINGS_PATHS.has(pathname) ||
+        pathname === "/settings/tools" ||
+        pathname === "/settings/bot"
       }
       deviceOnly={SETTINGS_DEVICE_ONLY_PATHS.has(pathname)}
       onChange={(next) => {

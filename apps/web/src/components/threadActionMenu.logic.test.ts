@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildBotSupervisionPatch,
   filterNonBotProjects,
+  isBotThread,
   isThreadSupervisedByBot,
 } from "../lib/bot";
 import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
@@ -209,6 +210,88 @@ describe("buildThreadActionMenuItems", () => {
       serverConfigs,
     );
     expect(filtered.map((project) => project.id)).toEqual([appProjectId]);
+  });
+
+  it("hides a stored Bot thread and its project after the assistant is turned off", () => {
+    const envId = EnvironmentId.make("env:local");
+    const botProjectId = ProjectId.make("proj:bot");
+    const appProjectId = ProjectId.make("proj:app");
+    const botThreadId = ThreadId.make("thread:bot:stored");
+    const appThreadId = ThreadId.make("thread:app:1");
+    const serverConfigs = new Map([
+      [
+        envId,
+        {
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: false,
+            botThreadId,
+          },
+        },
+      ],
+    ]);
+    expect(
+      isBotThread({ environmentId: envId, id: botThreadId, archivedAt: null }, serverConfigs),
+    ).toBe(true);
+    expect(
+      isBotThread(
+        { environmentId: envId, id: ThreadId.make("bot:legacy"), archivedAt: null },
+        serverConfigs,
+      ),
+    ).toBe(true);
+    const filtered = filterNonBotProjects(
+      [
+        {
+          environmentId: envId,
+          id: botProjectId,
+          title: "哈基米",
+          workspaceRoot: "/Users/dev/repo/.t3/bot",
+        },
+        {
+          environmentId: envId,
+          id: appProjectId,
+          title: "t3code",
+          workspaceRoot: "/Users/dev/repo",
+        },
+      ],
+      [
+        { environmentId: envId, id: botThreadId, projectId: botProjectId, archivedAt: null },
+        { environmentId: envId, id: appThreadId, projectId: appProjectId, archivedAt: null },
+      ],
+      serverConfigs,
+    );
+    expect(filtered.map((project) => project.id)).toEqual([appProjectId]);
+  });
+
+  it("filters a renamed .t3/bot fallback project with no Bot thread", () => {
+    const envId = EnvironmentId.make("env:local");
+    const botProjectId = ProjectId.make("proj:bot");
+    const serverConfigs = new Map([
+      [
+        envId,
+        {
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: false,
+            botThreadId: null,
+          },
+        },
+      ],
+    ]);
+    expect(
+      filterNonBotProjects(
+        [
+          {
+            environmentId: envId,
+            id: botProjectId,
+            title: "哈基米",
+            workspaceRoot: "/Users/dev/repo/.t3/bot",
+          },
+        ],
+        [],
+        serverConfigs,
+      ),
+    ).toEqual([]);
   });
 
   it("keeps the scratch container when an ordinary thread also lives in it", () => {
