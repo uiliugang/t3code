@@ -766,6 +766,7 @@ export default function ChatView(props: ChatViewProps) {
     return ids;
   })();
   const settings = useEnvironmentSettings(environmentId);
+  const botDisplayName = effectiveBotName(settings.botName);
   const clientSettingsHydrated = useClientSettingsHydrated();
   const timestampFormat = settings.timestampFormat;
   const navigate = useNavigate();
@@ -4033,7 +4034,7 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   />
                   <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">
-                    {effectiveBotName(settings.botName)}
+                    {botDisplayName}
                   </h2>
                   {botHeaderAddon}
                 </div>
@@ -4041,7 +4042,7 @@ export default function ChatView(props: ChatViewProps) {
                   <BotWechatControl
                     environmentId={environmentId}
                     botThreadId={threadId}
-                    botName={effectiveBotName(settings.botName)}
+                    botName={botDisplayName}
                   />
                   {threadFindEnabled ? (
                     <SharedTooltipTrigger
@@ -4063,7 +4064,7 @@ export default function ChatView(props: ChatViewProps) {
                   ) : null}
                   <SharedTooltipTrigger
                     render={<span className="flex shrink-0" />}
-                    label={gt`Bot settings`}
+                    label={gt`${{ name: botDisplayName }} settings`}
                     side="bottom"
                   >
                     <Button
@@ -4071,9 +4072,9 @@ export default function ChatView(props: ChatViewProps) {
                       variant="ghost"
                       size="icon-sm"
                       className="shrink-0 [-webkit-app-region:no-drag]"
-                      aria-label={gt`Bot settings`}
+                      aria-label={gt`${{ name: botDisplayName }} settings`}
                       onClick={() => {
-                        void navigate({ to: "/settings/agents", hash: "bot" });
+                        void navigate({ to: "/settings/bot" });
                       }}
                     >
                       <SlidersHorizontalIcon className="size-4" />
