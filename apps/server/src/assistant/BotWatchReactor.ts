@@ -69,7 +69,7 @@ function hasTextAtMention(text: string, candidate: string): boolean {
   return false;
 }
 
-export function messageMentionsBot(input: {
+function messageMentionsBot(input: {
   readonly text: string;
   readonly context?: OrchestrationMessageContext | undefined;
   readonly botName: string;

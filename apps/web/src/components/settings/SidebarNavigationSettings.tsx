@@ -38,9 +38,10 @@ export function SidebarNavigationSettings() {
     serverConfigs,
     preferredEnvironmentId: primaryEnvironmentId,
   });
-  const visibleCount = OPTIONAL_NAVIGATION_ENTRIES.filter(
-    (entry) => !hidden.includes(entry),
-  ).length;
+  const availableEntries = OPTIONAL_NAVIGATION_ENTRIES.filter(
+    (entry) => entry !== "bot" || botTarget !== null,
+  );
+  const visibleCount = availableEntries.filter((entry) => !hidden.includes(entry)).length;
   return (
     <SettingsRow
       {...setting("navigation-entries")}
@@ -67,17 +68,17 @@ export function SidebarNavigationSettings() {
                 variant="outline"
                 size="sm"
                 className="w-full justify-between sm:w-44"
-                aria-label={gt`Navigation entries: ${{ enabled: visibleCount }} of ${{ total: OPTIONAL_NAVIGATION_ENTRIES.length }} on`}
+                aria-label={gt`Navigation entries: ${{ enabled: visibleCount }} of ${{ total: availableEntries.length }} on`}
               />
             }
           >
             <T>
-              <Var>{visibleCount}</Var> of <Var>{OPTIONAL_NAVIGATION_ENTRIES.length}</Var> on
+              <Var>{visibleCount}</Var> of <Var>{availableEntries.length}</Var> on
             </T>
             <ChevronDownIcon aria-hidden />
           </MenuTrigger>
           <MenuPopup align="end">
-            {OPTIONAL_NAVIGATION_ENTRIES.map((entry) => {
+            {availableEntries.map((entry) => {
               const Icon =
                 entry === "bot" && botTarget !== null
                   ? BOT_ICON_COMPONENTS[botTarget.settings.botIcon]
