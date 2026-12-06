@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -31,7 +32,7 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../../state/ser
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ThreadSelectionOverrideContext } from "../../state/use-thread-selection";
 import { useWorkspaceState } from "../../state/workspace";
-import { useVisibleThreadShells } from "../../state/entities";
+import { useQuietThreadShell } from "../../state/entities";
 import { ThreadRouteScreen, type BotTabChromeProps } from "../threads/ThreadRouteScreen";
 
 const FALSE_PERMISSION_ATOM = Atom.make(false);
@@ -51,7 +52,6 @@ export function BotTabScreen() {
   const tabActive = tabActivity?.active ?? true;
   const { environments } = useWorkspaceState();
   const serverConfigs = useAtomValue(environmentServerConfigsAtom);
-  const threads = useVisibleThreadShells();
 
   const botTargets: BotEnvironmentTarget[] = [];
   for (const environment of environments) {
@@ -116,19 +116,20 @@ export function BotTabScreen() {
       ? ensuredState.threadId
       : null;
   const candidateThreadId = effectiveEnsuredId ?? configuredThreadId;
-  const existingShell =
+  const candidateThreadRef =
     activeEnvironmentId !== null && candidateThreadId !== null
-      ? threads.find(
-          (thread) =>
-            thread.environmentId === activeEnvironmentId && thread.id === candidateThreadId,
-        )
-      : undefined;
-  // An archived or settled thread shell cannot host the assistant; keep ensuring until the
-  // server unarchives or recreates it.
+      ? scopeThreadRef(activeEnvironmentId, candidateThreadId)
+      : null;
+  const existingShell = useQuietThreadShell(candidateThreadRef);
+  // An archived or settled thread shell cannot host the assistant; once ensureBot confirms a live
+  // thread, ThreadRouteScreen can hydrate from projection even outside the bounded shell window.
+  const shellBlocked =
+    existingShell !== null &&
+    (existingShell.archivedAt !== null || existingShell.settledOverride === "settled");
   const shellReady =
-    existingShell !== undefined &&
-    existingShell.archivedAt === null &&
-    existingShell.settledOverride !== "settled";
+    candidateThreadId !== null &&
+    !shellBlocked &&
+    (existingShell !== null || effectiveEnsuredId !== null);
   const activeThreadId: ThreadId | null = candidateThreadId;
 
   const runEnsure = useEffectEvent((environmentId: EnvironmentId) => {

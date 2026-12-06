@@ -170,13 +170,15 @@ function BotEnvironmentSession({
   const activeThreadRef =
     activeThreadId !== null ? scopeThreadRef(environmentId, activeThreadId) : null;
   const activeThreadShell = useQuietThreadShell(activeThreadRef);
-  // A missing shell covers deleted threads, cold starts and a bounded shell window; archived or
-  // settled threads still need unarchiving, so any of them triggers a single ensureBot call.
+  // A missing shell covers deleted threads, cold starts and a bounded shell window; once ensureBot
+  // confirms the thread for this configured id, ChatView can hydrate from projection without a shell.
+  const shellBlocked =
+    activeThreadShell !== null &&
+    (activeThreadShell.archivedAt !== null || activeThreadShell.settledOverride === "settled");
   const needsEnsure =
     activeThreadId === null ||
-    activeThreadShell === null ||
-    activeThreadShell.archivedAt !== null ||
-    activeThreadShell.settledOverride === "settled";
+    shellBlocked ||
+    (activeThreadShell === null && effectiveEnsuredId === null);
   const attemptKey = `${environmentId}:${configuredThreadId ?? "none"}:${retryCount}`;
   const errorMessage = failedAttempt?.key === attemptKey ? failedAttempt.message : null;
 
