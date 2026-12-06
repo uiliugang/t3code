@@ -6779,6 +6779,31 @@
   "6595ad358d877e28": "Filter environments",
   "216e31aa2e6a06b0": "Filter projects",
   "43ce76ce529e969b": ["Filter threads by project: ", ["projects"]],
+  "22e18a62399d020f": "Coordinator",
+  "e544353b2d8a5979": "Opening…",
+  "a8b82725f7585e11": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread needs input"],
+        "other": [["count"], " threads need input"]
+      }
+    ]
+  ],
+  "c884bd89809a0191": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active supervised thread"],
+        "other": [["count"], " active supervised threads"]
+      }
+    ]
+  ],
+  "aa72de62273175a9": "First Mate",
+  "25c0f72892ba9093": [["title"], ", ", ["subtitle"]],
+  "c566a856e753bd1b": "Could not open First Mate",
   "ed052a9db03205a9": [["appName"], ", Threads"],
   "8b479a8cc85ec5d8": "Search threads",
   "91dd9851247de1ac": "this environment",
@@ -8585,6 +8610,12 @@
   "7baeba88b961ec4c": "Environment-wide setting. Select All projects to change it.",
   "a3835242b9d3f31e": "Check installed provider CLIs for newer versions and fetch model catalog updates. When off, new models may not appear.",
   "cc219dda86f357ab": "Resume interrupted threads after an update or restart.",
+  "0c00f0602ba08fb5": "First Mate (Beta)",
+  "e323dccd795de3fe": "Coordinate projects, threads, and pull requests through a single persistent assistant.",
+  "40db74a7474e7f34": "Supervise all active threads",
+  "c09cee378b1f3993": "Automatically supervise all active top-level threads unless paused per thread.",
+  "ea77faf8503e28aa": "Automatically fix issues before reporting",
+  "fb8c3a783f77dace": "Wake coding threads to fix failing checks or review feedback before reporting back.",
   "5debd2174f396089": "Selected project checkouts use different values",
   "2e07ac73a545eb58": "Selected environments use different values",
   "373a91e6afc23b7b": [
@@ -8899,6 +8930,9 @@
   "d35062d3bf8aee3b": "provider updates",
   "231fe0fdc5cf87a1": "restart",
   "75ae5b22718a4133": "manage environments",
+  "61dd55d408b5a083": "first mate",
+  "f81ca218626e0537": "coordinator",
+  "3438e5ae68850a0d": "supervise",
   "451292eabe8e5d5a": [["environment"], ": ", ["error"]],
   "2766377be360c044": "Could not save settings",
   "ccebb91c05069165": "Could not import shared content.",

@@ -5963,6 +5963,7 @@
   "68c3690b2351b448": "Enter Git clone URL",
   "5b6e3b63f0dad1df": ["Enter ", ["source"], " repository (", ["hint"], ")"],
   "f24a9891c7178b0b": "Change theme",
+  "c566a856e753bd1b": "Could not open First Mate",
   "aecd9dc9516169d2": "File picker",
   "864582083b8105a8": "Search project contents",
   "80cd3498537b75c5": "Command palette",
@@ -5978,6 +5979,7 @@
   "39314babd17a059d": "Copy PR link",
   "646a8bc95b317f8c": "Copy thread",
   "521642b9445bb6f1": "Show linked items",
+  "4577d8f1efb18404": "Open First Mate",
   "c4a57796810f295b": "Open workflows",
   "43bf8f748f083289": "Focus Next Workspace Area",
   "b67bb846c01caafa": "Focus Previous Workspace Area",
@@ -6911,6 +6913,7 @@
   "d83ad0e030e11756": "Project created",
   "34a59f5a86403a52": "Could not turn thread into a project",
   "47ceb9578c6420dc": "Failed to update auto-settle",
+  "42221606674baa19": "Failed to update First Mate supervision",
   "2713f967f437f01d": "Failed to delete thread",
   "2a75a0477e58f02c": ["Projects: ", ["projects"]],
   "a39800db88f2d5c6": ["Project settings for ", ["project"]],
@@ -7818,6 +7821,7 @@
   "80d6f348b2263cd0": "Setting saved on some environments",
   "e75521c17d51ef09": ["Saved on ", ["environments"], "."],
   "5ddd22b70b76ed3e": "Open in side panel",
+  "2f4606fe15639698": "This connection cannot change server settings.",
   "d496164500ab1b6d": "Path unavailable",
   "aed3c03f29d8a756": "This thread does not have a workspace path to copy.",
   "0b4cbe90b5ec4cd8": "Thread archived, but navigation failed",
@@ -12474,6 +12478,12 @@
   "7189314b73d9fe61": "Unassigned",
   "d188aae2ef2f1815": "No keyboard shortcut assigned. Click Unassigned to set one.",
   "9d32746c0e493ffb": "Beta",
+  "1ad312d5e1a446ac": "Coordinate projects, threads, and pull requests through a single persistent assistant. Turning it off pauses event-driven fleet supervision.",
+  "aa72de62273175a9": "First Mate",
+  "bf1ef7cf5f48484a": "Automatically supervise all active top-level threads on this environment unless paused per thread.",
+  "40db74a7474e7f34": "Supervise all active threads",
+  "e80b46c9285e57c1": "Wake coding threads to fix failing checks, merge conflicts, or clear review feedback before reporting back. Permission approvals still require you.",
+  "ea77faf8503e28aa": "Automatically fix issues before reporting",
   "612cd1682e2c6ea7": "Run multi-step workflows from files in the workflows folder of this server's T3 home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
   "b43641ed4dc3539a": "Workflows",
   "1740c3938dd7faa9": "How many skipped runs each workflow keeps in its history. Older skipped runs are deleted; runs that did something are always kept.",
@@ -14469,6 +14479,9 @@
   "88a0f175a2ee5030": "beta share guest invite link teammate watch t3 connect tunnel",
   "5100b41c18d510a4": "beta link another machine vps peer agents work there delegate",
   "250a9fc4b7e8bbda": "beta workflow durable runs automation steps schedule webhook folder",
+  "eab1413faaea73f2": "beta first mate coordinator assistant bot supervise fleet pull requests threads",
+  "502bef9cd81d023e": "first mate global supervision watch all threads pause",
+  "c985d9a6846915d5": "first mate auto remediate fix ci checks merge conflicts review",
   "ad9c3407cab83d7a": "workflow history retention delete old skipped runs webhook",
   "7e4e0b984dd8e00d": "beta tab autocomplete predict next message claude codex ghost text",
   "68cb5aca87d53d1d": "beta mcp server gateway sign in oauth token claude codex connector proxy",
@@ -14727,6 +14740,26 @@
   ],
   "edb38fdc9f7c97fa": "Unsent draft",
   "90a349d827d1dcf5": "Discard draft",
+  "8802e6b9ae8df7b9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pending"],
+        "other": [["count"], " pending"]
+      }
+    ]
+  ],
+  "1b860f77fd99f982": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active"],
+        "other": [["count"], " active"]
+      }
+    ]
+  ],
   "849be05c37ee95a4": "Dropping folders needs the desktop app",
   "02851d34961b46f1": "Browsers do not share folder paths. Use Add project to choose a folder.",
   "559c03ba240f117f": "This computer's server is not connected yet",
