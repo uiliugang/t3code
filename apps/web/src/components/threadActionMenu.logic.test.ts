@@ -161,7 +161,7 @@ describe("buildThreadActionMenuItems", () => {
     expect(isThreadSupervisedByBot(threadA, { ...optInSettings, ...pausedOptIn })).toBe(false);
   });
 
-  it("excludes standalone Bot projects from new-thread project lists while keeping scratch container", () => {
+  it("excludes standalone Bot projects from new-thread project lists, including a Bot-only scratch container", () => {
     const envId = EnvironmentId.make("env:local");
     const scratchProjectId = ProjectId.make("proj:scratch");
     const legacyBotProjectId = ProjectId.make("proj:bot");
@@ -208,6 +208,47 @@ describe("buildThreadActionMenuItems", () => {
       ],
       serverConfigs,
     );
-    expect(filtered.map((project) => project.id)).toEqual([scratchProjectId, appProjectId]);
+    expect(filtered.map((project) => project.id)).toEqual([appProjectId]);
+  });
+
+  it("keeps the scratch container when an ordinary thread also lives in it", () => {
+    const envId = EnvironmentId.make("env:local");
+    const scratchProjectId = ProjectId.make("proj:scratch");
+    const botThreadId = ThreadId.make("bot:1");
+    const scratchThreadId = ThreadId.make("thread:scratch:1");
+    const serverConfigs = new Map([
+      [
+        envId,
+        {
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+          },
+        },
+      ],
+    ]);
+    const filtered = filterNonBotProjects(
+      [
+        {
+          environmentId: envId,
+          id: scratchProjectId,
+          title: "No project",
+          workspaceRoot: "/Users/dev/.t3/scratch",
+          isScratch: true,
+        },
+      ],
+      [
+        { environmentId: envId, id: botThreadId, projectId: scratchProjectId, archivedAt: null },
+        {
+          environmentId: envId,
+          id: scratchThreadId,
+          projectId: scratchProjectId,
+          archivedAt: null,
+        },
+      ],
+      serverConfigs,
+    );
+    expect(filtered.map((project) => project.id)).toEqual([scratchProjectId]);
   });
 });

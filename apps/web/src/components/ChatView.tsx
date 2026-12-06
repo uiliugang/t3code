@@ -1422,11 +1422,12 @@ export default function ChatView(props: ChatViewProps) {
     settings.botThreadId === activeThread?.id;
   const handleNewThreadInActiveProject = () => {
     if (isActiveBot) {
-      const fallbackProject = filterNonBotProjects(
+      const candidates = filterNonBotProjects(
         readProjects(),
         readThreadShells(),
         appAtomRegistry.get(environmentServerConfigsAtom),
-      )[0];
+      );
+      const fallbackProject = candidates.find((project) => !project.isScratch) ?? candidates[0];
       startNewThreadForProject(
         fallbackProject ? scopeProjectRef(fallbackProject.environmentId, fallbackProject.id) : null,
         handleNewThread,
@@ -2432,8 +2433,8 @@ export default function ChatView(props: ChatViewProps) {
     : linkedThreadPullRequestKey;
   const activeRunningTurnId = activeRuntime?.activeRunId ?? null;
   useProactivePanels({
-    threadRef: isServerThread && !embedded ? activeThreadRef : null,
-    enabled: settings.proactivePanelsEnabled && !shouldUsePlanSidebarSheet && !embedded,
+    threadRef: isServerThread && !embedded && !botPage ? activeThreadRef : null,
+    enabled: settings.proactivePanelsEnabled && !shouldUsePlanSidebarSheet && !embedded && !botPage,
     settingsHydrated: clientSettingsHydrated,
     threadDetailLoading,
     runningTurnId: activeRunningTurnId,
@@ -4851,7 +4852,7 @@ export default function ChatView(props: ChatViewProps) {
           </ThreadFindCanvas>
         </div>
 
-        {embedded ? null : (
+        {embedded || botPage ? null : (
           <ChatTerminalDrawers
             activeThreadKey={activeThreadKey}
             activeTerminalOpen={Boolean(terminalUiState.terminalOpen)}
@@ -4865,7 +4866,7 @@ export default function ChatView(props: ChatViewProps) {
             onAddTerminalContext={addTerminalContextToDraftStable}
           />
         )}
-        {activeThreadRef && !embedded ? (
+        {activeThreadRef && !embedded && !botPage ? (
           <RightPanelTerminalReconciler threadRef={activeThreadRef} />
         ) : null}
       </div>
