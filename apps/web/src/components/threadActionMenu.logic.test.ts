@@ -2,10 +2,10 @@ import { DEFAULT_SERVER_SETTINGS, EnvironmentId, ProjectId, ThreadId } from "@t3
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  buildFirstMateSupervisionPatch,
-  filterNonFirstMateProjects,
-  isThreadSupervisedByFirstMate,
-} from "../lib/firstMate";
+  buildBotSupervisionPatch,
+  filterNonBotProjects,
+  isThreadSupervisedByBot,
+} from "../lib/bot";
 import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
 
 const baseState: ThreadActionMenuState = {
@@ -84,30 +84,30 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
   });
 
-  it("exposes pause and resume First Mate supervision actions and respects manage permission", () => {
+  it("exposes pause and resume Bot supervision actions with custom name and respects manage permission", () => {
     const pauseItems = buildThreadActionMenuItems({
       ...baseState,
-      firstMateSupervision: { isSupervised: true, canManage: true },
+      botSupervision: { isSupervised: true, botName: "哈基米", canManage: true },
     });
-    expect(pauseItems.find((item) => item.id === "first-mate:pause")).toMatchObject({
-      id: "first-mate:pause",
-      label: "Pause First Mate supervision",
+    expect(pauseItems.find((item) => item.id === "bot:pause")).toMatchObject({
+      id: "bot:pause",
+      label: "Pause 哈基米 supervision",
       icon: "eye-off",
       disabled: false,
     });
-    expect(pauseItems.find((item) => item.id === "first-mate:resume")).toBeUndefined();
+    expect(pauseItems.find((item) => item.id === "bot:resume")).toBeUndefined();
 
     const resumeItems = buildThreadActionMenuItems({
       ...baseState,
-      firstMateSupervision: { isSupervised: false, canManage: false },
+      botSupervision: { isSupervised: false, canManage: false },
     });
-    expect(resumeItems.find((item) => item.id === "first-mate:resume")).toMatchObject({
-      id: "first-mate:resume",
-      label: "Resume First Mate supervision",
+    expect(resumeItems.find((item) => item.id === "bot:resume")).toMatchObject({
+      id: "bot:resume",
+      label: "Resume Bot supervision",
       icon: "compass",
       disabled: true,
     });
-    expect(resumeItems.find((item) => item.id === "first-mate:pause")).toBeUndefined();
+    expect(resumeItems.find((item) => item.id === "bot:pause")).toBeUndefined();
   });
 
   it("computes pause and resume supervision patches for global and opt-in modes", () => {
@@ -115,65 +115,58 @@ describe("buildThreadActionMenuItems", () => {
     const threadB = ThreadId.make("thread-b");
 
     const globalSettings = {
-      firstMateGlobalSupervision: true,
-      firstMateExcludedThreadIds: [],
-      firstMateWatchedThreadIds: [threadA, threadB],
+      botGlobalSupervision: true,
+      botExcludedThreadIds: [],
+      botWatchedThreadIds: [threadA, threadB],
     };
-    const pausedGlobal = buildFirstMateSupervisionPatch(globalSettings, threadA, "pause");
+    const pausedGlobal = buildBotSupervisionPatch(globalSettings, threadA, "pause");
     expect(pausedGlobal).toEqual({
-      firstMateExcludedThreadIds: [threadA],
-      firstMateWatchedThreadIds: [threadB],
+      botExcludedThreadIds: [threadA],
+      botWatchedThreadIds: [threadB],
     });
-    expect(isThreadSupervisedByFirstMate(threadA, { ...globalSettings, ...pausedGlobal })).toBe(
-      false,
-    );
+    expect(isThreadSupervisedByBot(threadA, { ...globalSettings, ...pausedGlobal })).toBe(false);
 
-    const resumedGlobal = buildFirstMateSupervisionPatch(
+    const resumedGlobal = buildBotSupervisionPatch(
       { ...globalSettings, ...pausedGlobal },
       threadA,
       "resume",
     );
     expect(resumedGlobal).toEqual({
-      firstMateExcludedThreadIds: [],
-      firstMateWatchedThreadIds: [threadB, threadA],
+      botExcludedThreadIds: [],
+      botWatchedThreadIds: [threadB, threadA],
     });
-    expect(isThreadSupervisedByFirstMate(threadA, { ...globalSettings, ...resumedGlobal })).toBe(
-      true,
-    );
+    expect(isThreadSupervisedByBot(threadA, { ...globalSettings, ...resumedGlobal })).toBe(true);
 
     const optInSettings = {
-      firstMateGlobalSupervision: false,
-      firstMateExcludedThreadIds: [threadA],
-      firstMateWatchedThreadIds: [threadB],
+      botGlobalSupervision: false,
+      botExcludedThreadIds: [threadA],
+      botWatchedThreadIds: [threadB],
     };
-    const resumedOptIn = buildFirstMateSupervisionPatch(optInSettings, threadA, "resume");
+    const resumedOptIn = buildBotSupervisionPatch(optInSettings, threadA, "resume");
     expect(resumedOptIn).toEqual({
-      firstMateExcludedThreadIds: [],
-      firstMateWatchedThreadIds: [threadB, threadA],
+      botExcludedThreadIds: [],
+      botWatchedThreadIds: [threadB, threadA],
     });
-    expect(isThreadSupervisedByFirstMate(threadA, { ...optInSettings, ...resumedOptIn })).toBe(
-      true,
-    );
+    expect(isThreadSupervisedByBot(threadA, { ...optInSettings, ...resumedOptIn })).toBe(true);
 
-    const pausedOptIn = buildFirstMateSupervisionPatch(
+    const pausedOptIn = buildBotSupervisionPatch(
       { ...optInSettings, ...resumedOptIn },
       threadA,
       "pause",
     );
     expect(pausedOptIn).toEqual({
-      firstMateExcludedThreadIds: [],
-      firstMateWatchedThreadIds: [threadB],
+      botExcludedThreadIds: [],
+      botWatchedThreadIds: [threadB],
     });
-    expect(isThreadSupervisedByFirstMate(threadA, { ...optInSettings, ...pausedOptIn })).toBe(
-      false,
-    );
+    expect(isThreadSupervisedByBot(threadA, { ...optInSettings, ...pausedOptIn })).toBe(false);
   });
 
-  it("excludes standalone First Mate projects from new-thread project lists", () => {
+  it("excludes standalone Bot projects from new-thread project lists while keeping scratch container", () => {
     const envId = EnvironmentId.make("env:local");
-    const fmProjectId = ProjectId.make("proj:first-mate");
+    const scratchProjectId = ProjectId.make("proj:scratch");
+    const legacyBotProjectId = ProjectId.make("proj:bot");
     const appProjectId = ProjectId.make("proj:app");
-    const fmThreadId = ThreadId.make("first-mate:1");
+    const botThreadId = ThreadId.make("bot:1");
     const appThreadId = ThreadId.make("thread:app:1");
     const serverConfigs = new Map([
       [
@@ -181,19 +174,26 @@ describe("buildThreadActionMenuItems", () => {
         {
           settings: {
             ...DEFAULT_SERVER_SETTINGS,
-            firstMateEnabled: true,
-            firstMateThreadId: fmThreadId,
+            botEnabled: true,
+            botThreadId,
           },
         },
       ],
     ]);
-    const filtered = filterNonFirstMateProjects(
+    const filtered = filterNonBotProjects(
       [
         {
           environmentId: envId,
-          id: fmProjectId,
-          title: "First Mate",
-          workspaceRoot: "/Users/dev/.t3/first-mate",
+          id: scratchProjectId,
+          title: "No project",
+          workspaceRoot: "/Users/dev/.t3/scratch",
+          isScratch: true,
+        },
+        {
+          environmentId: envId,
+          id: legacyBotProjectId,
+          title: "Bot",
+          workspaceRoot: "/Users/dev/.t3/bot",
         },
         {
           environmentId: envId,
@@ -203,11 +203,11 @@ describe("buildThreadActionMenuItems", () => {
         },
       ],
       [
-        { environmentId: envId, id: fmThreadId, projectId: fmProjectId, archivedAt: null },
+        { environmentId: envId, id: botThreadId, projectId: scratchProjectId, archivedAt: null },
         { environmentId: envId, id: appThreadId, projectId: appProjectId, archivedAt: null },
       ],
       serverConfigs,
     );
-    expect(filtered.map((project) => project.id)).toEqual([appProjectId]);
+    expect(filtered.map((project) => project.id)).toEqual([scratchProjectId, appProjectId]);
   });
 });

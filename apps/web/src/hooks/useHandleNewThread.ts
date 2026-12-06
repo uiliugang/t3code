@@ -43,7 +43,7 @@ import {
   resolveNewThreadModelSelectionOverride,
   threadHasStarted,
 } from "../lib/chatThreadActions";
-import { filterNonFirstMateProjects, isFirstMateThread } from "../lib/firstMate";
+import { filterNonBotProjects, isBotThread } from "../lib/bot";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { trackPendingWorkspaceDefault } from "../lib/draftWorkspaceDefaults";
 import { peekT3ProjectFile, readT3ProjectFile } from "../lib/t3ProjectFileDefaults";
@@ -514,7 +514,7 @@ export function useHandleNewThread() {
   const rawActiveThread = useQuietThreadShell(routeThreadRef);
   const serverConfigs = useAtomValue(environmentServerConfigsAtom);
   const activeThread =
-    rawActiveThread && !isFirstMateThread(rawActiveThread, serverConfigs) ? rawActiveThread : null;
+    rawActiveThread && !isBotThread(rawActiveThread, serverConfigs) ? rawActiveThread : null;
   const getDraftThread = useComposerDraftStore((store) => store.getDraftThread);
   const activeDraftThread = useComposerDraftStore(() =>
     routeTarget
@@ -523,7 +523,7 @@ export function useHandleNewThread() {
         : useComposerDraftStore.getState().getDraftSession(routeTarget.draftId)
       : null,
   );
-  const projects = filterNonFirstMateProjects(useProjects(), readThreadShells(), serverConfigs);
+  const projects = filterNonBotProjects(useProjects(), readThreadShells(), serverConfigs);
   const handleNewThread = useNewThreadHandler();
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
   const defaultProjectRef = resolveDefaultProjectRef(

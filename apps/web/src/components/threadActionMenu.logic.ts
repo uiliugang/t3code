@@ -1,7 +1,7 @@
 import { translateUi, type UiTranslator } from "@t3tools/shared/uiLocale";
 import { msg } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
-import type { ContextMenuItem } from "@t3tools/contracts";
+import { effectiveBotName, type ContextMenuItem } from "@t3tools/contracts";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 
 export type ThreadActionMenuId =
@@ -17,8 +17,8 @@ export type ThreadActionMenuId =
   | "auto-settle"
   | "auto-settle:enabled"
   | "auto-settle:disabled"
-  | "first-mate:pause"
-  | "first-mate:resume"
+  | "bot:pause"
+  | "bot:resume"
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
@@ -134,9 +134,10 @@ export interface ThreadActionMenuState {
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
-  /** First Mate supervision state for eligible top-level non-archived threads. */
-  readonly firstMateSupervision?: {
+  /** Bot supervision state for eligible top-level non-archived threads. */
+  readonly botSupervision?: {
     readonly isSupervised: boolean;
+    readonly botName?: string;
     /** Updating supervision writes server settings; omit to fall back to `canOperate`. */
     readonly canManage?: boolean;
   } | null;
@@ -150,8 +151,8 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "project-settings",
     "mark-unread",
     "share-guest",
-    "first-mate:pause",
-    "first-mate:resume",
+    "bot:pause",
+    "bot:resume",
     "copy",
     "copy-path",
     "copy-branch",
@@ -310,28 +311,29 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
-    ...(state.firstMateSupervision
-      ? [
-          state.firstMateSupervision.isSupervised
-            ? {
-                id: "first-mate:pause" as const,
-                label: t("Pause First Mate supervision"),
-                icon: "eye-off",
-                disabled:
-                  state.firstMateSupervision.canManage === undefined
-                    ? !state.canOperate
-                    : !state.firstMateSupervision.canManage,
-              }
-            : {
-                id: "first-mate:resume" as const,
-                label: t("Resume First Mate supervision"),
-                icon: "compass",
-                disabled:
-                  state.firstMateSupervision.canManage === undefined
-                    ? !state.canOperate
-                    : !state.firstMateSupervision.canManage,
-              },
-        ]
+    ...(state.botSupervision
+      ? (() => {
+          const name = effectiveBotName(state.botSupervision.botName);
+          const disabled =
+            state.botSupervision.canManage === undefined
+              ? !state.canOperate
+              : !state.botSupervision.canManage;
+          return [
+            state.botSupervision.isSupervised
+              ? {
+                  id: "bot:pause" as const,
+                  label: t("Pause {name} supervision", { name }),
+                  icon: "eye-off",
+                  disabled,
+                }
+              : {
+                  id: "bot:resume" as const,
+                  label: t("Resume {name} supervision", { name }),
+                  icon: "compass",
+                  disabled,
+                },
+          ];
+        })()
       : []),
     {
       id: "copy",

@@ -4,7 +4,7 @@ import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { m } from "../i18n/messages";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
 import { attachSidebarTree } from "../lib/sidebarTree";
-import { type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
+import { effectiveBotName, type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
   dropThreadContext,
@@ -280,14 +280,13 @@ import {
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import {
-  buildFirstMateSupervisionPatch,
-  collectFirstMateProjectKeys,
-  isFirstMateStandaloneProject,
-  isFirstMateSupervisionEligible,
-  isFirstMateThread,
-  isThreadSupervisedByFirstMate,
-} from "../lib/firstMate";
-import { SidebarFirstMateBar } from "./sidebar/SidebarFirstMateBar";
+  buildBotSupervisionPatch,
+  collectBotProjectKeys,
+  isBotStandaloneProject,
+  isBotSupervisionEligible,
+  isBotThread,
+  isThreadSupervisedByBot,
+} from "../lib/bot";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { TooltipScrollDismissArea } from "./ui/tooltip";
 import { useSidebarArchivedThreads } from "./sidebar/SidebarArchivedThreads";
@@ -1237,28 +1236,28 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     environmentFilterId === null
       ? observedThreads
       : observedThreads.filter((thread) => thread.environmentId === environmentFilterId);
-  const firstMateProjectKeys = collectFirstMateProjectKeys(environmentThreads, serverConfigs);
-  const threads = environmentThreads.filter((thread) => !isFirstMateThread(thread, serverConfigs));
+  const botProjectKeys = collectBotProjectKeys(environmentThreads, serverConfigs);
+  const threads = environmentThreads.filter((thread) => !isBotThread(thread, serverConfigs));
   const sidebarObservedThreads = observedThreads.filter(
-    (thread) => !isFirstMateThread(thread, allServerConfigs),
+    (thread) => !isBotThread(thread, allServerConfigs),
   );
-  const nonFirstMateThreadProjectKeys = new Set(
+  const nonBotThreadProjectKeys = new Set(
     threads
       .filter((thread) => thread.archivedAt === null)
       .map((thread) =>
         scopedProjectKey({ environmentId: thread.environmentId, projectId: thread.projectId }),
       ),
   );
-  const hiddenFirstMateProjectGroupKeys = new Set(
+  const hiddenBotProjectGroupKeys = new Set(
     projectGroups
       .filter(
         (group) =>
           group.memberProjects.length > 0 &&
           group.memberProjects.every((member) =>
-            isFirstMateStandaloneProject(member, serverConfigs, firstMateProjectKeys),
+            isBotStandaloneProject(member, serverConfigs, botProjectKeys),
           ) &&
           !group.memberProjectRefs.some((ref) =>
-            nonFirstMateThreadProjectKeys.has(scopedProjectKey(ref)),
+            nonBotThreadProjectKeys.has(scopedProjectKey(ref)),
           ),
       )
       .map((group) => group.projectKey),
@@ -1334,8 +1333,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const rowLayout = resolveSidebarRowLayout(storedRowLayout);
   // Pinning from a row keeps rows in place while the menu is open.
   const visibleLookupProjectScopeItems = lookupProjectScopeItems.filter(
-    (item) =>
-      !hiddenFirstMateProjectGroupKeys.has(item.value) || projectScopeKeys.includes(item.value),
+    (item) => !hiddenBotProjectGroupKeys.has(item.value) || projectScopeKeys.includes(item.value),
   );
   const projectScopeItems = useOrderWhileOpen(
     visibleLookupProjectScopeItems,
@@ -1573,12 +1571,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? scopedProjectGroups.length === 0
         ? // An archived project keeps a folder for its active threads, below the rest.
           [
-            ...scopeGroups.filter(
-              (group) => !hiddenFirstMateProjectGroupKeys.has(group.projectKey),
-            ),
+            ...scopeGroups.filter((group) => !hiddenBotProjectGroupKeys.has(group.projectKey)),
             ...projectGroups.filter(
-              (project) =>
-                project.archived && !hiddenFirstMateProjectGroupKeys.has(project.projectKey),
+              (project) => project.archived && !hiddenBotProjectGroupKeys.has(project.projectKey),
             ),
           ]
         : scopedProjectGroups
@@ -3006,10 +3001,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ),
           ) ?? null;
         const envServerSettings = serverConfigs.get(thread.environmentId)?.settings ?? null;
-        const firstMateSupervision =
-          envServerSettings !== null && isFirstMateSupervisionEligible(thread, envServerSettings)
+        const botSupervision =
+          envServerSettings !== null && isBotSupervisionEligible(thread, envServerSettings)
             ? {
-                isSupervised: isThreadSupervisedByFirstMate(thread.id, envServerSettings),
+                isSupervised: isThreadSupervisedByBot(thread.id, envServerSettings),
+                botName: effectiveBotName(envServerSettings.botName),
                 canManage: readEnvironmentScope(threadRef.environmentId, AuthSettingsWriteScope),
               }
             : null;
@@ -3051,7 +3047,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   threadCanStartHandoff(thread.handoff) &&
                   readCanMoveThreadWorkspace(threadRef.environmentId),
                 canTurnIntoProject: canTurnThreadIntoProject(threadRef),
-                firstMateSupervision,
+                botSupervision,
                 canRename: !fromSearch,
                 supports: {
                   settlement: configLoaded,
@@ -3179,21 +3175,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             }
             return;
           }
-          case "first-mate:pause":
-          case "first-mate:resume": {
+          case "bot:pause":
+          case "bot:resume": {
             if (
               envServerSettings === null ||
               !readEnvironmentScope(threadRef.environmentId, AuthSettingsWriteScope)
             ) {
               return;
             }
+            const botName = effectiveBotName(envServerSettings.botName);
             const result = await updateServerSettings({
               environmentId: threadRef.environmentId,
               input: {
-                patch: buildFirstMateSupervisionPatch(
+                patch: buildBotSupervisionPatch(
                   envServerSettings,
                   thread.id,
-                  clicked.value === "first-mate:pause" ? "pause" : "resume",
+                  clicked.value === "bot:pause" ? "pause" : "resume",
                 ),
               },
             });
@@ -3202,7 +3199,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               toastManager.add(
                 stackedThreadToast({
                   type: "error",
-                  title: gt`Failed to update First Mate supervision`,
+                  title: gt`Failed to update ${{ name: botName }} supervision`,
                   description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
                 }),
               );
@@ -3407,10 +3404,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     : null;
 
   const visibleScopeGroupsCount = scopeGroups.filter(
-    (group) => !hiddenFirstMateProjectGroupKeys.has(group.projectKey),
+    (group) => !hiddenBotProjectGroupKeys.has(group.projectKey),
   ).length;
   const visibleProjectGroupsCount = projectGroups.filter(
-    (group) => !hiddenFirstMateProjectGroupKeys.has(group.projectKey),
+    (group) => !hiddenBotProjectGroupKeys.has(group.projectKey),
   ).length;
   const currentProjectRef = resolveThreadActionProjectRef({
     ...newThreadContext,
@@ -3494,17 +3491,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             <SidebarGroup className="z-[1]">{archivedThreadsView.header}</SidebarGroup>
           ) : (
             <SidebarGroup className="z-[1]">
-              <SidebarFirstMateBar
-                connectedEnvironmentIds={allConnectedEnvironmentIds}
-                serverConfigs={allServerConfigs}
-                environmentFilterId={environmentFilterId}
-                primaryEnvironmentId={primaryEnvironmentId}
-                threads={observedThreads}
-                routeThreadRef={routeThreadRef}
-                onOpenThread={(target) => {
-                  void navigateToThread(target);
-                }}
-              />
               <SidebarThreadHeader
                 projectScope={
                   <Combobox

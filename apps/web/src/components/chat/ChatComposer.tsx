@@ -58,6 +58,7 @@ import {
   AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   clampManagedRuntimeMode,
+  effectiveBotName,
   ProviderDriverKind,
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -1373,6 +1374,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     workspaceSkillsScanning,
     questionAttachmentTarget,
     modelMentions: { instanceEntries: providerInstanceEntries, modelOptionsByInstance },
+    bot: settings.botEnabled
+      ? {
+          threadId: settings.botThreadId,
+          name: effectiveBotName(settings.botName),
+          icon: settings.botIcon,
+        }
+      : null,
   });
 
   const composerMenuOpen = Boolean(composerTrigger);

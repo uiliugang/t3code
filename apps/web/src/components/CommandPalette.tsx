@@ -8,7 +8,7 @@ import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import { threadPullRequestLinkMode } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 
-import { isMeituanServiceEnabled } from "@t3tools/contracts";
+import { effectiveBotName, isMeituanServiceEnabled } from "@t3tools/contracts";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -72,7 +72,6 @@ import {
   ClipboardListIcon,
   CheckIcon,
   ChevronRightIcon,
-  CompassIcon,
   CornerLeftUpIcon,
   FileSearchIcon,
   FolderGit2Icon,
@@ -114,7 +113,8 @@ import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
 import { copyThreadReference } from "../lib/copyThreadReference";
-import { filterNonFirstMateProjects, resolveFirstMateTarget } from "../lib/firstMate";
+import { filterNonBotProjects, resolveBotTarget } from "../lib/bot";
+import { BotPetIcon } from "./bot/BotPetIcon";
 import { moveDraftToProject } from "../lib/moveDraftToProject";
 import {
   queueWorkspaceFocusFromPalette,
@@ -304,7 +304,7 @@ import { ProjectFolderImportDialog } from "./ProjectFolderImportDialog";
 
 const ADD_PROJECT_ENTRY_GROUP = "add-project";
 const NEW_THREAD_IN_GROUP = "projects";
-const FIRST_MATE_UNAVAILABLE_PERMISSION_ATOM = Atom.make(false);
+const BOT_UNAVAILABLE_PERMISSION_ATOM = Atom.make(false);
 const latestProjectOpen = new Map<DraftId | null, symbol>();
 
 /** The submenu an open intent starts in; its groups resolve while rendering. */
@@ -542,9 +542,6 @@ function OpenCommandPaletteDialog(props: {
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
-  const ensureFirstMate = useAtomCommand(serverEnvironment.ensureFirstMate, {
-    reportFailure: false,
-  });
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const settingsSearchItems = useCommandPaletteSettingsItems(deferredQuery.trim().length > 0);
@@ -554,17 +551,17 @@ function OpenCommandPaletteDialog(props: {
   const rawProjects = useProjects();
   const visibleThreadShells = useVisibleThreadShells();
   const serverConfigs = useServerConfigs();
-  const projects = filterNonFirstMateProjects(rawProjects, visibleThreadShells, serverConfigs);
-  const firstMateTarget = resolveFirstMateTarget({
+  const projects = filterNonBotProjects(rawProjects, visibleThreadShells, serverConfigs);
+  const botTarget = resolveBotTarget({
     connectedEnvironmentIds,
     serverConfigs,
     preferredEnvironmentId:
       activeThread?.environmentId ?? activeDraftThread?.environmentId ?? primaryEnvironmentId,
   });
-  const canEnsureFirstMate = useAtomValue(
-    firstMateTarget === null
-      ? FIRST_MATE_UNAVAILABLE_PERMISSION_ATOM
-      : serverEnvironment.ensureFirstMate.permissionAtom(firstMateTarget.environmentId),
+  const canEnsureBot = useAtomValue(
+    botTarget === null
+      ? BOT_UNAVAILABLE_PERMISSION_ATOM
+      : serverEnvironment.ensureBot.permissionAtom(botTarget.environmentId),
   );
   const referenceThreadRef =
     pathname === "/pull-requests"
@@ -1994,47 +1991,27 @@ function OpenCommandPaletteDialog(props: {
     },
   });
 
-  if (firstMateTarget !== null && canEnsureFirstMate) {
+  if (botTarget !== null && canEnsureBot) {
+    const botName = effectiveBotName(botTarget.settings.botName);
     actionItems.push({
       kind: "action",
-      value: "action:first-mate",
+      value: "action:bot",
       searchTerms: [
-        "first mate",
+        botName,
+        "bot",
         "assistant",
         "coordinator",
-        "bot",
-        "captain",
+        "pet",
         "fleet",
         "主控",
         "助理",
-        "大副",
+        "宠物",
+        "哈基米",
       ],
-      title: gt`Open First Mate`,
-      icon: <CompassIcon className={ITEM_ICON_CLASS} />,
+      title: gt`Open ${{ name: botName }}`,
+      icon: <BotPetIcon icon={botTarget.settings.botIcon} iconClassName={ITEM_ICON_CLASS} />,
       run: async () => {
-        const result = await ensureFirstMate({
-          environmentId: firstMateTarget.environmentId,
-          input: {},
-        });
-        if (result._tag === "Success") {
-          await navigate({
-            to: "/$environmentId/$threadId",
-            params: buildThreadRouteParams(
-              scopeThreadRef(firstMateTarget.environmentId, result.value.threadId),
-            ),
-          });
-          return;
-        }
-        if (!isAtomCommandInterrupted(result)) {
-          const error = squashAtomCommandFailure(result);
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: m(msg("Could not open First Mate")),
-              description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
-            }),
-          );
-        }
+        await navigate({ to: "/bot" });
       },
     });
   }

@@ -1,0 +1,466 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  BOT_ICON_IDS,
+  DEFAULT_BOT_NAME,
+  effectiveBotName,
+  type BotIconId,
+  type EnvironmentId,
+  type ModelSelection,
+  type SelectProviderOptionDescriptor,
+  type ServerSettings,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts";
+import { Link } from "@tanstack/react-router";
+import { useGT, useMessages } from "gt-react";
+import { useId, useState } from "react";
+
+import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { getCustomModelOptionsByInstance } from "../../modelSelection";
+import {
+  deriveProviderInstanceEntries,
+  isProviderInstancePickerReady,
+} from "../../providerInstances";
+import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { BOT_ICON_LABELS, BotPetIcon } from "../bot/BotPetIcon";
+import {
+  ComposerEffortColumn,
+  ComposerEffortHeader,
+  ComposerPickerFooter,
+  describeComposerEffort,
+} from "../chat/ComposerModelEffort";
+import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import type { TraitsSelectionInput } from "../chat/TraitsPicker";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { Spinner } from "../ui/spinner";
+import { Switch } from "../ui/switch";
+import { Textarea } from "../ui/textarea";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import {
+  SETTINGS_PICKER_TRIGGER_CLASSNAME,
+  SettingResetButton,
+  SettingsRow,
+  SettingsSection,
+} from "./settingsLayout";
+import { useSearchableSetting } from "./settingsSearch";
+
+function isBotIconId(value: string): value is BotIconId {
+  return (BOT_ICON_IDS as readonly string[]).includes(value);
+}
+
+export function BotAgentSettingsSection({
+  environmentId,
+  settings,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly settings: ServerSettings;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const searchableSetting = useSearchableSetting();
+  const formId = useId();
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, "bot settings");
+  const permitted = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
+  const providers =
+    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
+  const environmentSettings = useEnvironmentSettings(environmentId);
+  const [saving, setSaving] = useState(false);
+
+  const [nameDraft, setNameDraft] = useState(settings.botName);
+  const [syncedName, setSyncedName] = useState(settings.botName);
+  if (syncedName !== settings.botName) {
+    setSyncedName(settings.botName);
+    setNameDraft(settings.botName);
+  }
+
+  const [instructionsDraft, setInstructionsDraft] = useState(settings.botCustomInstructions);
+  const [syncedInstructions, setSyncedInstructions] = useState(settings.botCustomInstructions);
+  if (syncedInstructions !== settings.botCustomInstructions) {
+    setSyncedInstructions(settings.botCustomInstructions);
+    setInstructionsDraft(settings.botCustomInstructions);
+  }
+
+  const [modelModeDraft, setModelModeDraft] = useState<"auto" | "custom">(
+    settings.botModelSelection === null ? "auto" : "custom",
+  );
+  const [syncedHasCustomModel, setSyncedHasCustomModel] = useState(
+    settings.botModelSelection !== null,
+  );
+  if (syncedHasCustomModel !== (settings.botModelSelection !== null)) {
+    setSyncedHasCustomModel(settings.botModelSelection !== null);
+    setModelModeDraft(settings.botModelSelection === null ? "auto" : "custom");
+  }
+
+  const patchSettings = async (patch: ServerSettingsPatch) => {
+    if (!permitted || saving) return;
+    setSaving(true);
+    await updateSettings({
+      environmentId,
+      input: { patch },
+    });
+    setSaving(false);
+  };
+
+  const commitName = () => {
+    const normalized = effectiveBotName(nameDraft);
+    setNameDraft(normalized);
+    if (normalized === settings.botName) return;
+    void patchSettings({ botName: normalized });
+  };
+
+  const commitInstructions = () => {
+    if (instructionsDraft === settings.botCustomInstructions) return;
+    void patchSettings({ botCustomInstructions: instructionsDraft });
+  };
+
+  const entries = deriveProviderInstanceEntries(providers);
+  const modelOptions = new Map(
+    getCustomModelOptionsByInstance(
+      environmentSettings,
+      providers,
+      settings.botModelSelection?.instanceId,
+      settings.botModelSelection?.model,
+    ),
+  );
+  const selectedProvider = entries.find(
+    (entry) => entry.instanceId === settings.botModelSelection?.instanceId,
+  );
+  const selectedModel = selectedProvider?.models.find(
+    (candidate) => candidate.slug === settings.botModelSelection?.model,
+  );
+  if (selectedProvider && selectedModel) {
+    const options = modelOptions.get(selectedProvider.instanceId) ?? [];
+    if (!options.some((option) => option.slug === selectedModel.slug)) {
+      modelOptions.set(selectedProvider.instanceId, [selectedModel, ...options]);
+    }
+  }
+  const optionDescriptors =
+    selectedModel?.capabilities?.optionDescriptors?.filter(
+      (descriptor): descriptor is SelectProviderOptionDescriptor =>
+        descriptor.type === "select" && descriptor.role !== "mode",
+    ) ?? [];
+  const selectedOptions = settings.botModelSelection?.options?.filter((option) =>
+    optionDescriptors.some(
+      (descriptor) =>
+        descriptor.id === option.id &&
+        descriptor.options.some((choice) => choice.id === option.value),
+    ),
+  );
+  const traits: TraitsSelectionInput | null =
+    selectedProvider && selectedModel && settings.botModelSelection
+      ? {
+          provider: selectedProvider.driverKind,
+          instanceId: selectedProvider.instanceId,
+          models: [
+            {
+              ...selectedModel,
+              capabilities: { ...selectedModel.capabilities, optionDescriptors },
+            },
+          ],
+          model: settings.botModelSelection.model,
+          modelOptions: selectedOptions,
+          allowPromptInjectedEffort: false,
+          onModelOptionsChange: (options) => {
+            if (!settings.botModelSelection) return;
+            const { options: _previous, ...selection } = settings.botModelSelection;
+            const nextSelection: ModelSelection = {
+              ...selection,
+              ...(options ? { options } : {}),
+            };
+            void patchSettings({ botModelSelection: nextSelection });
+          },
+        }
+      : null;
+  const effort = describeComposerEffort(traits, "label", "sm", m);
+  const firstReadyEntry = entries.find(
+    (entry) =>
+      isProviderInstancePickerReady(entry) &&
+      modelOptions.get(entry.instanceId)?.some((candidate) => !candidate.isUnavailable),
+  );
+  const activeInstanceId = settings.botModelSelection?.instanceId ?? firstReadyEntry?.instanceId;
+  const botDisplayName = effectiveBotName(settings.botName);
+  const instructionsDirty = instructionsDraft !== settings.botCustomInstructions;
+
+  return (
+    <SettingsSection
+      id="bot"
+      title={botDisplayName}
+      icon={<BotPetIcon icon={settings.botIcon} />}
+      description={gt`Customize your persistent assistant's name, icon, model, supervision scope, and instructions.`}
+    >
+      <SettingsRow
+        serverScoped
+        {...searchableSetting("bot-name")}
+        settingKeys={["botName"]}
+        description={gt`Display name shown in navigation shortcuts, headers, and @ mentions (for example, @${{ name: botDisplayName }}).`}
+        resetAction={
+          settings.botName !== DEFAULT_BOT_NAME ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset Bot name to default`}
+              onClick={() => {
+                setNameDraft(DEFAULT_BOT_NAME);
+                void patchSettings({ botName: DEFAULT_BOT_NAME });
+              }}
+            />
+          ) : null
+        }
+        control={
+          <div className="w-full sm:w-56">
+            <Input
+              id={`${formId}-bot-name`}
+              size="sm"
+              value={nameDraft}
+              maxLength={80}
+              placeholder={DEFAULT_BOT_NAME}
+              aria-label={gt`Bot name`}
+              disabled={saving || !permitted}
+              onChange={(event) => setNameDraft(event.target.value)}
+              onBlur={commitName}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  commitName();
+                } else if (event.key === "Escape") {
+                  setNameDraft(settings.botName);
+                }
+              }}
+            />
+          </div>
+        }
+      />
+
+      <SettingsRow
+        serverScoped
+        {...searchableSetting("bot-icon")}
+        settingKeys={["botIcon"]}
+        description={gt`Choose the pet icon displayed in the sidebar, top bar, and @ mention picker.`}
+        control={
+          <ToggleGroup
+            variant="outline"
+            size="sm"
+            aria-label={gt`Bot icon`}
+            value={[settings.botIcon]}
+            onValueChange={(next) => {
+              const selected = next[0];
+              if (selected && isBotIconId(selected) && selected !== settings.botIcon) {
+                void patchSettings({ botIcon: selected });
+              }
+            }}
+          >
+            {BOT_ICON_IDS.map((iconId) => {
+              const label = m(BOT_ICON_LABELS[iconId]);
+              return (
+                <SharedTooltipTrigger
+                  key={iconId}
+                  label={label}
+                  render={
+                    <Toggle value={iconId} aria-label={label} disabled={saving || !permitted} />
+                  }
+                >
+                  <BotPetIcon icon={iconId} />
+                </SharedTooltipTrigger>
+              );
+            })}
+          </ToggleGroup>
+        }
+      />
+
+      <SettingsRow
+        serverScoped
+        {...searchableSetting("bot-model")}
+        settingKeys={["botModelSelection"]}
+        description={gt`Choose a dedicated model for Bot, or let it follow your ready default provider automatically.`}
+        resetAction={
+          settings.botModelSelection !== null ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset Bot model to automatic`}
+              onClick={() => {
+                setModelModeDraft("auto");
+                void patchSettings({ botModelSelection: null });
+              }}
+            />
+          ) : null
+        }
+        control={
+          <div className="flex w-full flex-col items-stretch gap-2 sm:w-64">
+            <Select
+              value={modelModeDraft}
+              disabled={saving || !permitted}
+              onValueChange={(value) => {
+                if (value !== "auto" && value !== "custom") return;
+                setModelModeDraft(value);
+                if (value === "auto" && settings.botModelSelection !== null) {
+                  void patchSettings({ botModelSelection: null });
+                } else if (value === "custom" && settings.botModelSelection === null) {
+                  const defaultModel = firstReadyEntry
+                    ? modelOptions
+                        .get(firstReadyEntry.instanceId)
+                        ?.find((candidate) => !candidate.isUnavailable)
+                    : undefined;
+                  if (firstReadyEntry && defaultModel) {
+                    void patchSettings({
+                      botModelSelection: {
+                        instanceId: firstReadyEntry.instanceId,
+                        model: defaultModel.slug,
+                      },
+                    });
+                  }
+                }
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt`Bot model mode`}>
+                <SelectValue>
+                  {modelModeDraft === "auto" ? gt`Automatic (ready default)` : gt`Custom model`}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="auto">{gt`Automatic (ready default)`}</SelectItem>
+                <SelectItem value="custom">{gt`Custom model`}</SelectItem>
+              </SelectPopup>
+            </Select>
+            {modelModeDraft === "custom" ? (
+              activeInstanceId === undefined ? (
+                <div className="flex flex-col gap-1">
+                  <p className="text-xs text-muted-foreground">
+                    {gt`No available models. Set up a provider first.`}
+                  </p>
+                  <Link
+                    to="/settings/providers"
+                    search={{ machine: environmentId }}
+                    className="w-fit text-xs underline underline-offset-2"
+                  >
+                    {gt`Manage providers`}
+                  </Link>
+                </div>
+              ) : (
+                <ProviderModelPicker
+                  environmentId={environmentId}
+                  activeInstanceId={activeInstanceId}
+                  model={settings.botModelSelection?.model ?? ""}
+                  {...(settings.botModelSelection === null
+                    ? { triggerLabel: gt`Choose model` }
+                    : {})}
+                  triggerAriaLabel={gt`Bot provider and model`}
+                  triggerClassName={`${SETTINGS_PICKER_TRIGGER_CLASSNAME} w-full sm:max-w-none`}
+                  lockedProvider={null}
+                  instanceEntries={entries}
+                  modelOptionsByInstance={modelOptions}
+                  isComposerOwned={false}
+                  triggerSuffix={effort.suffix}
+                  triggerDetail={effort.detail}
+                  effortColumn={<ComposerEffortColumn traits={traits} />}
+                  effortHeader={<ComposerEffortHeader traits={traits} />}
+                  footer={<ComposerPickerFooter traits={traits} />}
+                  disabled={saving || !permitted}
+                  onInstanceModelChange={(instanceId, model) => {
+                    if (
+                      settings.botModelSelection?.instanceId === instanceId &&
+                      settings.botModelSelection.model === model
+                    ) {
+                      return;
+                    }
+                    void patchSettings({ botModelSelection: { instanceId, model } });
+                  }}
+                />
+              )
+            ) : null}
+          </div>
+        }
+      />
+
+      <SettingsRow
+        serverScoped
+        {...searchableSetting("bot-supervision-scope")}
+        settingKeys={["botGlobalSupervision"]}
+        description={
+          settings.botGlobalSupervision
+            ? gt`Automatically supervise all active top-level threads on this environment unless paused per thread.`
+            : gt`Supervise only threads where you @-mention ${{ name: botDisplayName }}, threads it starts, or threads manually resumed in the thread menu.`
+        }
+        control={
+          <div className="w-full sm:w-64">
+            <Select
+              value={settings.botGlobalSupervision ? "all" : "mentions"}
+              disabled={saving || !permitted}
+              onValueChange={(value) => {
+                if (value !== "all" && value !== "mentions") return;
+                const nextGlobal = value === "all";
+                if (nextGlobal === settings.botGlobalSupervision) return;
+                void patchSettings({ botGlobalSupervision: nextGlobal });
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt`Supervision scope`}>
+                <SelectValue>
+                  {settings.botGlobalSupervision
+                    ? gt`Supervise all active threads`
+                    : gt`Only threads I @-mention`}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="all">{gt`Supervise all active threads`}</SelectItem>
+                <SelectItem value="mentions">{gt`Only threads I @-mention`}</SelectItem>
+              </SelectPopup>
+            </Select>
+          </div>
+        }
+      />
+
+      <SettingsRow
+        serverScoped
+        {...searchableSetting("bot-auto-remediate")}
+        settingKeys={["botAutoRemediate"]}
+        description={gt`Wake coding threads to fix failing checks, merge conflicts, or clear review feedback before reporting back. Permission approvals still require you.`}
+        control={
+          <Switch
+            checked={settings.botAutoRemediate}
+            disabled={saving || !permitted}
+            onCheckedChange={(checked) =>
+              void patchSettings({ botAutoRemediate: Boolean(checked) })
+            }
+            aria-label={gt`Automatically fix issues before reporting`}
+          />
+        }
+      />
+
+      <SettingsRow
+        serverScoped
+        {...searchableSetting("bot-custom-instructions")}
+        settingKeys={["botCustomInstructions"]}
+        description={gt`Additional persona, workflow, or repository guidelines synced to Bot's AGENTS.md.`}
+      >
+        <div className="mt-2 grid gap-2">
+          <Textarea
+            id={`${formId}-bot-instructions`}
+            value={instructionsDraft}
+            maxLength={16000}
+            rows={4}
+            placeholder={gt`Add custom instructions for ${{ name: botDisplayName }}…`}
+            aria-label={gt`Custom instructions`}
+            disabled={saving || !permitted}
+            onChange={(event) => setInstructionsDraft(event.target.value)}
+            onBlur={commitInstructions}
+          />
+          {instructionsDirty ? (
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={saving}
+                onClick={() => setInstructionsDraft(settings.botCustomInstructions)}
+              >
+                {gt`Discard`}
+              </Button>
+              <Button size="xs" disabled={saving || !permitted} onClick={commitInstructions}>
+                {saving ? <Spinner /> : null}
+                {gt`Save`}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      </SettingsRow>
+    </SettingsSection>
+  );
+}

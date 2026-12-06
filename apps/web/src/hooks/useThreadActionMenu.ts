@@ -13,6 +13,7 @@ import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/threa
 import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
+  effectiveBotName,
   type ScopedThreadRef,
   type ThreadId,
   type ContextMenuSource,
@@ -32,10 +33,10 @@ import { titleRegenerationToast } from "../components/threadTitleRegenerationToa
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import {
-  buildFirstMateSupervisionPatch,
-  isFirstMateSupervisionEligible,
-  isThreadSupervisedByFirstMate,
-} from "../lib/firstMate";
+  buildBotSupervisionPatch,
+  isBotSupervisionEligible,
+  isThreadSupervisedByBot,
+} from "../lib/bot";
 import { m } from "../i18n/messages";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
@@ -152,10 +153,11 @@ export function useThreadActionMenu(input: {
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
     const envServerSettings = readEnvironmentServerSettings(threadRef.environmentId);
-    const firstMateSupervision =
-      envServerSettings !== null && isFirstMateSupervisionEligible(thread, envServerSettings)
+    const botSupervision =
+      envServerSettings !== null && isBotSupervisionEligible(thread, envServerSettings)
         ? {
-            isSupervised: isThreadSupervisedByFirstMate(thread.id, envServerSettings),
+            isSupervised: isThreadSupervisedByBot(thread.id, envServerSettings),
+            botName: effectiveBotName(envServerSettings.botName),
             canManage: readEnvironmentScope(threadRef.environmentId, AuthSettingsWriteScope),
           }
         : null;
@@ -186,7 +188,7 @@ export function useThreadActionMenu(input: {
           threadCanStartHandoff(thread.handoff) &&
           readCanMoveThreadWorkspace(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
-        firstMateSupervision,
+        botSupervision,
       },
       t,
     );
@@ -290,8 +292,8 @@ export function useThreadActionMenu(input: {
             setThreadAutoSettle(threadRef, action === "auto-settle:enabled"),
           );
           return;
-        case "first-mate:pause":
-        case "first-mate:resume": {
+        case "bot:pause":
+        case "bot:resume": {
           if (envServerSettings === null) return;
           if (!readEnvironmentScope(threadRef.environmentId, AuthSettingsWriteScope)) {
             failureToast(
@@ -300,14 +302,15 @@ export function useThreadActionMenu(input: {
             );
             return;
           }
-          await reportFailure(m(msg("Failed to update First Mate supervision")), () =>
+          const botName = effectiveBotName(envServerSettings.botName);
+          await reportFailure(m(msg`Failed to update ${{ name: botName }} supervision`), () =>
             updateServerSettings({
               environmentId: threadRef.environmentId,
               input: {
-                patch: buildFirstMateSupervisionPatch(
+                patch: buildBotSupervisionPatch(
                   envServerSettings,
                   thread.id,
-                  action === "first-mate:pause" ? "pause" : "resume",
+                  action === "bot:pause" ? "pause" : "resume",
                 ),
               },
             }),

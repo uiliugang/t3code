@@ -26,7 +26,7 @@ import {
 import { createScratchProjectActions } from "../hooks/useScratchProject";
 import { getClientSettings } from "../hooks/useSettings";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
-import { filterNonFirstMateProjects, isFirstMateThread } from "../lib/firstMate";
+import { filterNonBotProjects, isBotThread } from "../lib/bot";
 import {
   pickableProjectGroups,
   selectProjectGroupingSettings,
@@ -95,15 +95,13 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
     const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
     const rawActiveThread = target?.kind === "server" ? readThreadShell(target.threadRef) : null;
     const activeThread =
-      rawActiveThread && !isFirstMateThread(rawActiveThread, serverConfigs)
-        ? rawActiveThread
-        : null;
+      rawActiveThread && !isBotThread(rawActiveThread, serverConfigs) ? rawActiveThread : null;
     const activeDraftThread = target
       ? target.kind === "server"
         ? drafts.getDraftThread(target.threadRef)
         : drafts.getDraftSession(target.draftId)
       : null;
-    const candidateProjects = filterNonFirstMateProjects(
+    const candidateProjects = filterNonBotProjects(
       readProjects(),
       readThreadShells(),
       serverConfigs,
@@ -124,7 +122,7 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
   // Grouped like the sidebar, so the shortcut and the New thread button agree.
   const readProjectGroups = (environmentId: EnvironmentId | null = null) => {
     const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
-    const candidateProjects = filterNonFirstMateProjects(
+    const candidateProjects = filterNonBotProjects(
       readProjects(),
       readThreadShells(),
       serverConfigs,

@@ -71,6 +71,7 @@ import {
 } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 
+import { BotAgentSettingsSection } from "./BotAgentSettingsSection";
 import { SubagentDisplaySettings } from "./SubagentDisplaySettings";
 
 export function DelegationProfilesSettings() {
@@ -90,6 +91,13 @@ export function DelegationProfilesSettings() {
   const delegationMode = config?.settings.subagentDelegationMode ?? "mcp";
   return (
     <SettingsPageContainer>
+      {environment != null && config != null && config.settings.botEnabled ? (
+        <BotAgentSettingsSection
+          key={`bot:${environment.environmentId}`}
+          environmentId={environment.environmentId}
+          settings={config.settings}
+        />
+      ) : null}
       {environment != null && config != null ? (
         <>
           <SubagentDelegationModeSettings

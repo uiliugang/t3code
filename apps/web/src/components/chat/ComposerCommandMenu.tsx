@@ -5,6 +5,7 @@ import {
   type ProviderSkillSourceKind,
 } from "@t3tools/client-runtime/providerSkills";
 import {
+  type BotIconId,
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ProjectEntry,
@@ -33,6 +34,7 @@ import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
 import { Command, CommandGroup, CommandItem, CommandList } from "../ui/command";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { BotPetIcon } from "../bot/BotPetIcon";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
@@ -85,6 +87,8 @@ export type ComposerCommandItem =
       thread: ScopedThreadRef;
       label: string;
       description: string;
+      isBot?: boolean;
+      botIcon?: BotIconId;
     }
   | {
       id: string;
@@ -342,7 +346,15 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
         />
       ) : null}
       {props.item.type === "thread" ? (
-        <MessagesSquareIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
+        props.item.isBot ? (
+          <BotPetIcon
+            icon={props.item.botIcon}
+            className="text-secondary-label"
+            iconClassName="size-4"
+          />
+        ) : (
+          <MessagesSquareIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
+        )
       ) : null}
       {props.item.type === "environment" ? (
         <EnvironmentMachineIcon

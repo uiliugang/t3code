@@ -1,0 +1,245 @@
+import { scopedProjectKey } from "@t3tools/client-runtime/environment";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import {
+  DEFAULT_BOT_NAME,
+  type EnvironmentId,
+  type ServerSettings,
+  type ThreadId,
+} from "@t3tools/contracts";
+
+export interface BotEnvironmentTarget {
+  readonly environmentId: EnvironmentId;
+  readonly settings: ServerSettings;
+}
+
+export interface BotStatusSummary {
+  readonly botThread: EnvironmentThreadShell | null;
+  readonly botNeedsInput: boolean;
+  readonly botWorking: boolean;
+  readonly pendingSupervisedCount: number;
+  readonly workingSupervisedCount: number;
+}
+
+export type BotIndicatorState = "idle" | "working" | "attention";
+
+const LEGACY_BOT_WORKSPACE_ROOT_PATTERN = /(?:^|[/\\])bot[/\\]?$/i;
+
+export function listBotTargets(input: {
+  readonly connectedEnvironmentIds: readonly EnvironmentId[];
+  readonly serverConfigs: ReadonlyMap<EnvironmentId, { readonly settings: ServerSettings }>;
+}): BotEnvironmentTarget[] {
+  const targets: BotEnvironmentTarget[] = [];
+  for (const environmentId of input.connectedEnvironmentIds) {
+    const settings = input.serverConfigs.get(environmentId)?.settings;
+    if (settings?.botEnabled === true) {
+      targets.push({ environmentId, settings });
+    }
+  }
+  return targets;
+}
+
+export function resolveBotTarget(input: {
+  readonly connectedEnvironmentIds: readonly EnvironmentId[];
+  readonly serverConfigs: ReadonlyMap<EnvironmentId, { readonly settings: ServerSettings }>;
+  readonly preferredEnvironmentId: EnvironmentId | null;
+  readonly strictPreferred?: boolean;
+}): BotEnvironmentTarget | null {
+  const { connectedEnvironmentIds, serverConfigs, preferredEnvironmentId, strictPreferred } = input;
+  const resolveEnvironment = (environmentId: EnvironmentId): BotEnvironmentTarget | null => {
+    if (!connectedEnvironmentIds.includes(environmentId)) return null;
+    const settings = serverConfigs.get(environmentId)?.settings;
+    if (settings?.botEnabled !== true) return null;
+    return { environmentId, settings };
+  };
+
+  if (strictPreferred && preferredEnvironmentId !== null) {
+    return resolveEnvironment(preferredEnvironmentId);
+  }
+  if (preferredEnvironmentId !== null) {
+    const preferred = resolveEnvironment(preferredEnvironmentId);
+    if (preferred !== null) return preferred;
+  }
+  for (const environmentId of connectedEnvironmentIds) {
+    const candidate = resolveEnvironment(environmentId);
+    if (candidate !== null) return candidate;
+  }
+  return null;
+}
+
+export function isBotThread(
+  thread: Pick<EnvironmentThreadShell, "environmentId" | "id" | "archivedAt">,
+  serverConfigs: ReadonlyMap<EnvironmentId, { readonly settings: ServerSettings }>,
+): boolean {
+  if (thread.archivedAt !== null) return false;
+  const settings = serverConfigs.get(thread.environmentId)?.settings;
+  return settings?.botEnabled === true && settings.botThreadId === thread.id;
+}
+
+export function collectBotProjectKeys(
+  threads: readonly Pick<
+    EnvironmentThreadShell,
+    "environmentId" | "id" | "projectId" | "archivedAt"
+  >[],
+  serverConfigs: ReadonlyMap<EnvironmentId, { readonly settings: ServerSettings }>,
+): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const thread of threads) {
+    if (isBotThread(thread, serverConfigs)) {
+      keys.add(
+        scopedProjectKey({ environmentId: thread.environmentId, projectId: thread.projectId }),
+      );
+    }
+  }
+  return keys;
+}
+
+export function isBotStandaloneProject(
+  project: Pick<EnvironmentProject, "environmentId" | "id" | "title" | "workspaceRoot"> & {
+    readonly isScratch?: boolean;
+  },
+  serverConfigs: ReadonlyMap<EnvironmentId, { readonly settings: ServerSettings }>,
+  botProjectKeys: ReadonlySet<string>,
+): boolean {
+  // Bot shares the "No project" scratch container, which must remain available for ordinary threads.
+  if (project.isScratch === true) return false;
+  const settings = serverConfigs.get(project.environmentId)?.settings;
+  if (settings?.botEnabled !== true) return false;
+  if (
+    botProjectKeys.has(
+      scopedProjectKey({ environmentId: project.environmentId, projectId: project.id }),
+    )
+  ) {
+    return true;
+  }
+  return (
+    project.title === DEFAULT_BOT_NAME &&
+    LEGACY_BOT_WORKSPACE_ROOT_PATTERN.test(project.workspaceRoot)
+  );
+}
+
+export function filterNonBotProjects<
+  P extends Pick<EnvironmentProject, "environmentId" | "id" | "title" | "workspaceRoot"> & {
+    readonly isScratch?: boolean;
+  },
+>(
+  projects: readonly P[],
+  threads: readonly Pick<
+    EnvironmentThreadShell,
+    "environmentId" | "id" | "projectId" | "archivedAt"
+  >[],
+  serverConfigs: ReadonlyMap<EnvironmentId, { readonly settings: ServerSettings }>,
+): P[] {
+  const botProjectKeys = collectBotProjectKeys(threads, serverConfigs);
+  const nonBotProjectKeys = new Set<string>();
+  for (const thread of threads) {
+    if (thread.archivedAt === null && !isBotThread(thread, serverConfigs)) {
+      nonBotProjectKeys.add(
+        scopedProjectKey({ environmentId: thread.environmentId, projectId: thread.projectId }),
+      );
+    }
+  }
+  return projects.filter((project) => {
+    if (project.isScratch === true) return true;
+    const key = scopedProjectKey({ environmentId: project.environmentId, projectId: project.id });
+    if (nonBotProjectKeys.has(key)) return true;
+    return !isBotStandaloneProject(project, serverConfigs, botProjectKeys);
+  });
+}
+
+export function isBotSupervisionEligible(
+  thread: Pick<EnvironmentThreadShell, "id" | "archivedAt" | "lineage">,
+  settings: Pick<ServerSettings, "botEnabled" | "botThreadId">,
+): boolean {
+  return (
+    settings.botEnabled === true &&
+    settings.botThreadId !== thread.id &&
+    thread.archivedAt === null &&
+    thread.lineage.relationshipToParent !== "subagent" &&
+    thread.lineage.sideChat !== true
+  );
+}
+
+export function isThreadSupervisedByBot(
+  threadId: ThreadId,
+  settings: Pick<
+    ServerSettings,
+    "botGlobalSupervision" | "botExcludedThreadIds" | "botWatchedThreadIds"
+  >,
+): boolean {
+  if (settings.botExcludedThreadIds.includes(threadId)) return false;
+  return settings.botGlobalSupervision || settings.botWatchedThreadIds.includes(threadId);
+}
+
+export function buildBotSupervisionPatch(
+  settings: Pick<
+    ServerSettings,
+    "botGlobalSupervision" | "botExcludedThreadIds" | "botWatchedThreadIds"
+  >,
+  threadId: ThreadId,
+  action: "pause" | "resume",
+): Pick<ServerSettings, "botExcludedThreadIds" | "botWatchedThreadIds"> {
+  if (action === "pause") {
+    const botWatchedThreadIds = settings.botWatchedThreadIds.filter((id) => id !== threadId);
+    const botExcludedThreadIds = settings.botGlobalSupervision
+      ? settings.botExcludedThreadIds.includes(threadId)
+        ? [...settings.botExcludedThreadIds]
+        : [...settings.botExcludedThreadIds, threadId]
+      : [...settings.botExcludedThreadIds];
+    return { botExcludedThreadIds, botWatchedThreadIds };
+  }
+  const botExcludedThreadIds = settings.botExcludedThreadIds.filter((id) => id !== threadId);
+  const botWatchedThreadIds = settings.botWatchedThreadIds.includes(threadId)
+    ? [...settings.botWatchedThreadIds]
+    : [...settings.botWatchedThreadIds, threadId];
+  return { botExcludedThreadIds, botWatchedThreadIds };
+}
+
+export function summarizeBotStatus(input: {
+  readonly environmentId: EnvironmentId;
+  readonly settings: ServerSettings;
+  readonly threads: readonly EnvironmentThreadShell[];
+}): BotStatusSummary {
+  const { environmentId, settings, threads } = input;
+  let botThread: EnvironmentThreadShell | null = null;
+  let pendingSupervisedCount = 0;
+  let workingSupervisedCount = 0;
+
+  for (const thread of threads) {
+    if (thread.environmentId !== environmentId || thread.archivedAt !== null) continue;
+    if (settings.botThreadId !== null && thread.id === settings.botThreadId) {
+      botThread = thread;
+      continue;
+    }
+    if (
+      !isBotSupervisionEligible(thread, settings) ||
+      !isThreadSupervisedByBot(thread.id, settings)
+    ) {
+      continue;
+    }
+    if (thread.hasPendingApprovals || thread.hasPendingUserInput) {
+      pendingSupervisedCount += 1;
+    } else if (isThreadWorking(thread)) {
+      workingSupervisedCount += 1;
+    }
+  }
+
+  return {
+    botThread,
+    botNeedsInput: Boolean(
+      botThread && (botThread.hasPendingApprovals || botThread.hasPendingUserInput),
+    ),
+    botWorking: Boolean(botThread && isThreadWorking(botThread)),
+    pendingSupervisedCount,
+    workingSupervisedCount,
+  };
+}
+
+export function resolveBotIndicatorState(status: BotStatusSummary): BotIndicatorState {
+  if (status.botNeedsInput || status.pendingSupervisedCount > 0) return "attention";
+  if (status.botWorking || status.workingSupervisedCount > 0) return "working";
+  return "idle";
+}

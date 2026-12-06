@@ -10,6 +10,7 @@ import {
 } from "@t3tools/client-runtime/composerThreadItems";
 import { useAtomValue } from "@effect/atom-react";
 import type {
+  BotIconId,
   EnvironmentId,
   ProjectId,
   ProviderDriverKind,
@@ -85,6 +86,7 @@ export function useComposerMenuItems({
   workspaceSkillsScanning,
   questionAttachmentTarget,
   modelMentions,
+  bot,
 }: {
   readonly composerTrigger: ComposerTrigger | null;
   readonly environmentId: EnvironmentId;
@@ -108,6 +110,11 @@ export function useComposerMenuItems({
     readonly instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
     readonly modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
   };
+  readonly bot?: {
+    readonly threadId: ThreadId | null;
+    readonly name: string;
+    readonly icon?: BotIconId;
+  } | null;
 }) {
   const t = useUiTranslation();
   const gt = useGT();
@@ -226,6 +233,7 @@ export function useComposerMenuItems({
             excludeThreadId: activeThreadId,
             query: composerTrigger.query,
             now,
+            bot: bot ?? null,
           },
           messages,
         ),

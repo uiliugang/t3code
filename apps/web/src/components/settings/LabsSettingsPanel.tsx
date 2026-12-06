@@ -2,7 +2,7 @@ import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAuth } from "@clerk/react";
 import { Link } from "@tanstack/react-router";
-import { useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import {
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
@@ -37,9 +37,7 @@ export function LabsSettingsPanel() {
       <SettingsSection id="beta" title={gt`Beta`}>
         {/* Clerk is only mounted when this build has T3 Connect. */}
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
-        <FirstMateRow />
-        <FirstMateGlobalSupervisionRow />
-        <FirstMateAutoRemediateRow />
+        <BotBetaRow />
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
         <McpGatewayRow />
@@ -117,7 +115,7 @@ function GuestLinksRow() {
   );
 }
 
-function FirstMateRow() {
+function BotBetaRow() {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -125,67 +123,28 @@ function FirstMateRow() {
   return (
     <SettingsRow
       serverScoped
-      {...searchableSetting("first-mate-beta")}
-      settingKeys={["firstMateEnabled"]}
-      description={gt`Coordinate projects, threads, and pull requests through a single persistent assistant. Turning it off pauses event-driven fleet supervision.`}
-      control={
-        <ScopedSwitch
-          settingKeys={["firstMateEnabled"]}
-          checked={settings.firstMateEnabled}
-          onCheckedChange={(checked) => updateSettings({ firstMateEnabled: Boolean(checked) })}
-          aria-label={gt`First Mate`}
-        />
+      {...searchableSetting("bot-beta")}
+      settingKeys={["botEnabled"]}
+      description={
+        settings.botEnabled ? (
+          <T>
+            Coordinate projects, threads, and pull requests through a customizable persistent
+            assistant.{" "}
+            <Link to="/settings/agents" hash="bot" className="underline underline-offset-2">
+              Configure name, icon, model, and supervision in Agents
+            </Link>
+            .
+          </T>
+        ) : (
+          gt`Coordinate projects, threads, and pull requests through a customizable persistent assistant. Turning it off pauses event-driven fleet supervision.`
+        )
       }
-    />
-  );
-}
-
-function FirstMateGlobalSupervisionRow() {
-  const searchableSetting = useSearchableSetting();
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  const gt = useGT();
-  if (!settings.firstMateEnabled) return null;
-  return (
-    <SettingsRow
-      serverScoped
-      {...searchableSetting("first-mate-global-supervision")}
-      settingKeys={["firstMateGlobalSupervision"]}
-      description={gt`Automatically supervise all active top-level threads on this environment unless paused per thread.`}
       control={
         <ScopedSwitch
-          settingKeys={["firstMateGlobalSupervision"]}
-          checked={settings.firstMateGlobalSupervision}
-          onCheckedChange={(checked) =>
-            updateSettings({ firstMateGlobalSupervision: Boolean(checked) })
-          }
-          aria-label={gt`Supervise all active threads`}
-        />
-      }
-    />
-  );
-}
-
-function FirstMateAutoRemediateRow() {
-  const searchableSetting = useSearchableSetting();
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  const gt = useGT();
-  if (!settings.firstMateEnabled) return null;
-  return (
-    <SettingsRow
-      serverScoped
-      {...searchableSetting("first-mate-auto-remediate")}
-      settingKeys={["firstMateAutoRemediate"]}
-      description={gt`Wake coding threads to fix failing checks, merge conflicts, or clear review feedback before reporting back. Permission approvals still require you.`}
-      control={
-        <ScopedSwitch
-          settingKeys={["firstMateAutoRemediate"]}
-          checked={settings.firstMateAutoRemediate}
-          onCheckedChange={(checked) =>
-            updateSettings({ firstMateAutoRemediate: Boolean(checked) })
-          }
-          aria-label={gt`Automatically fix issues before reporting`}
+          settingKeys={["botEnabled"]}
+          checked={settings.botEnabled}
+          onCheckedChange={(checked) => updateSettings({ botEnabled: Boolean(checked) })}
+          aria-label={gt`Bot`}
         />
       }
     />
