@@ -478,6 +478,13 @@ export interface AcpAdapterV2Flavor {
     sessionId: string,
     turnStart?: AcpPromptOutcomeCheck,
   ) => Effect.Effect<AcpPromptOutcomeCheck>;
+  /**
+   * Runs before `session/prompt` to track cumulative output tokens for the running turn when
+   * mid-turn ACP `usage_update` notifications omit output counts.
+   */
+  readonly watchRunningOutputTokens?: (
+    sessionId: string,
+  ) => Effect.Effect<Effect.Effect<number | undefined>>;
   readonly requiresSignIn?: (cause: unknown) => boolean;
   /**
    * Runs before attachment paths, T3 instructions and native slash-command detection,
@@ -2108,6 +2115,8 @@ interface ActiveAcpTurn {
   inactivityOutcomeCheck: AcpPromptOutcomeCheck | undefined;
   /** The outcome check of the turn's first prompt, which later prompt-steers build on. */
   turnOutcomeCheck: AcpPromptOutcomeCheck | undefined;
+  readRunningOutputTokens: Effect.Effect<number | undefined> | undefined;
+  lastEmittedTurnOutputTokens: number;
   /** Per-turn steer boundary classifier supplied by `flavor.promptSteerBoundary`. */
   readonly steerBoundary: AcpPromptSteerBoundary | undefined;
   /** Prompt-steers deferred until the agent finishes its prior reply and starts answering them. */
@@ -7606,6 +7615,33 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               );
               if (context?.nativeThreadId === notification.sessionId) {
                 context.contextUsage = stateEvent.usage;
+                if (!context.finalized && context.readRunningOutputTokens !== undefined) {
+                  const turnOutputTokens = yield* context.readRunningOutputTokens;
+                  if (
+                    turnOutputTokens !== undefined &&
+                    turnOutputTokens > context.lastEmittedTurnOutputTokens
+                  ) {
+                    context.lastEmittedTurnOutputTokens = turnOutputTokens;
+                    const updatedAt = DateTime.formatIso(yield* DateTime.now);
+                    yield* emitProviderEvent({
+                      type: "provider_turn.updated",
+                      driver,
+                      threadId: context.input.threadId,
+                      providerTurn: {
+                        ...providerTurnPayload(context, "running", null),
+                        tokenUsage: {
+                          usedTokens: Math.max(0, Math.trunc(stateEvent.usage.usedTokens)),
+                          maxTokens:
+                            stateEvent.usage.maxTokens === undefined
+                              ? null
+                              : Math.max(0, Math.trunc(stateEvent.usage.maxTokens)),
+                          turnOutputTokens: Math.trunc(turnOutputTokens),
+                          updatedAt,
+                        },
+                      },
+                    });
+                  }
+                }
               }
             } else {
               const metadata = yield* Ref.modify(nativeMetadataBySessionId, (current) => {
@@ -11598,6 +11634,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               inactivityWatchdog: undefined,
               inactivityOutcomeCheck: undefined,
               turnOutcomeCheck: undefined,
+              readRunningOutputTokens: undefined,
+              lastEmittedTurnOutputTokens: 0,
               steerBoundary: flavor.promptSteerBoundary?.(),
               pendingPromptSteers: [],
               completedPreSteerReply: null,
@@ -11771,6 +11809,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 ? undefined
                 : yield* flavor.watchPromptOutcome(requestedSessionId);
             context.turnOutcomeCheck = checkPromptOutcome;
+            context.readRunningOutputTokens =
+              flavor.watchRunningOutputTokens === undefined
+                ? undefined
+                : yield* flavor.watchRunningOutputTokens(requestedSessionId);
             const promptGeneration = yield* Ref.get(runtimeCallbackGeneration);
             const promptOptions = {
               dispatched: context.promptDispatched,

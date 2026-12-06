@@ -8,7 +8,10 @@ import * as Path from "effect/Path";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts";
 
-import { watchAntigravityPromptOutcome } from "./AntigravityTurnOutcome.ts";
+import {
+  watchAntigravityPromptOutcome,
+  watchAntigravityRunningOutputTokens,
+} from "./AntigravityTurnOutcome.ts";
 
 const USER_INPUT = 14;
 const PLANNER_RESPONSE = 15;
@@ -451,6 +454,84 @@ describe("watchAntigravityPromptOutcome", () => {
           retryable: true,
         }),
       );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("accumulates running turn output tokens from new gen_metadata rows only", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-output-tokens-" });
+      const conversations = path.join(root, "antigravity-acp", "conversations");
+      yield* fs.makeDirectory(conversations, { recursive: true });
+      const sessionId = "session-live-speed";
+      const file = path.join(conversations, `${sessionId}.db`);
+
+      const varint = (value: number): number[] => {
+        const bytes: number[] = [];
+        let n = value;
+        while (n >= 0x80) {
+          bytes.push((n & 0x7f) | 0x80);
+          n >>>= 7;
+        }
+        bytes.push(n);
+        return bytes;
+      };
+      const fieldVarint = (field: number, value: number) => [
+        ...varint((field << 3) | 0),
+        ...varint(value),
+      ];
+      const fieldBytes = (field: number, payload: number[]) => [
+        ...varint((field << 3) | 2),
+        ...varint(payload.length),
+        ...payload,
+      ];
+      const genRow = (usage: {
+        output?: number;
+        thinking?: number;
+        text?: number;
+        retryOutput?: number;
+      }) => {
+        const primary = [
+          ...(usage.output === undefined ? [] : fieldVarint(3, usage.output)),
+          ...(usage.thinking === undefined ? [] : fieldVarint(9, usage.thinking)),
+          ...(usage.text === undefined ? [] : fieldVarint(10, usage.text)),
+        ];
+        const retry =
+          usage.retryOutput === undefined
+            ? []
+            : fieldBytes(17, fieldBytes(2, fieldVarint(3, usage.retryOutput)));
+        return Uint8Array.from(fieldBytes(1, [...fieldBytes(4, primary), ...retry]));
+      };
+
+      const insertRow = (idx: number, data: Uint8Array) => {
+        const database = new NodeSqlite.DatabaseSync(file);
+        try {
+          database.exec(
+            "CREATE TABLE IF NOT EXISTS gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)",
+          );
+          database.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(idx, data);
+        } finally {
+          database.close();
+        }
+      };
+
+      // Turn 1 starts before the DB exists.
+      const readTurn1 = yield* watchAntigravityRunningOutputTokens(root, sessionId);
+      assert.isUndefined(yield* readTurn1);
+      // Duplicate retry usage in field 17 must not double-count field 4.
+      insertRow(0, genRow({ output: 400, thinking: 150, text: 250, retryOutput: 400 }));
+      assert.equal(yield* readTurn1, 400);
+      insertRow(1, genRow({ thinking: 120, text: 80 }));
+      assert.equal(yield* readTurn1, 600);
+      // No new rows keeps the accumulated total stable.
+      assert.equal(yield* readTurn1, 600);
+
+      // Turn 2 starts after idx 1 and must ignore Turn 1's rows.
+      const readTurn2 = yield* watchAntigravityRunningOutputTokens(root, sessionId);
+      assert.isUndefined(yield* readTurn2);
+      insertRow(2, genRow({ output: 325 }));
+      assert.equal(yield* readTurn2, 325);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
