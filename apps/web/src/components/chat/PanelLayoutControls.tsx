@@ -91,7 +91,8 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   }
   const shortcutsLabel = gt`Open in split panel`;
   const handleShortcutsMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!shortcuts || event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (!shortcuts || event.defaultPrevented || event.repeat || event.nativeEvent.isComposing)
+      return;
     if (event.metaKey || event.ctrlKey || event.altKey || event.key.length !== 1) return;
     const key = event.key.toLowerCase();
     const action = shortcuts.find((item) => item.available && item.shortcut?.toLowerCase() === key);

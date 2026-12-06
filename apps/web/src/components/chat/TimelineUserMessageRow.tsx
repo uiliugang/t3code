@@ -457,6 +457,8 @@ export function FoldedMessageHeader(props: {
   label: string;
   /** A generic label (not a thread title) never truncates, whatever its length in the UI language. */
   fitLabel?: boolean;
+  /** Set when the label is another thread's title, so privacy mode blurs it. */
+  labelDataPrivacy?: "title" | undefined;
   summary: string;
   /** Set when the summary is message content, so privacy mode blurs it with the body. */
   summaryDataPrivacy?: "message" | undefined;
@@ -478,6 +480,7 @@ export function FoldedMessageHeader(props: {
           "shrink-0 text-muted-foreground",
           props.fitLabel !== true && "max-w-1/2 truncate",
         )}
+        data-privacy={props.labelDataPrivacy}
       >
         {props.label}
       </span>
@@ -1037,6 +1040,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             icon={MessagesSquareIcon}
             label={senderLabel}
             fitLabel={!senderTitle}
+            labelDataPrivacy={senderTitle ? "title" : undefined}
             summary={foldSummary}
             summaryDataPrivacy="message"
             expanded={expanded}
