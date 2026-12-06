@@ -1,32 +1,84 @@
+import { ForwardCompatibleArray } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import {
+  EllipsisIcon,
   PanelBottomIcon,
   PanelRightIcon,
+  PinIcon,
+  PinOffIcon,
   SquareMenuIcon,
   Maximize2Icon,
   Minimize2Icon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
 } from "lucide-react";
 import { useGT } from "gt-react";
-import { memo, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import {
+  memo,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  useRef,
+  useState,
+} from "react";
 
+import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { cn } from "~/lib/utils";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
 import { Button } from "../ui/button";
+import { Menu, MenuItem, MenuPopup, MenuShortcut, MenuTrigger } from "../ui/menu";
 import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
 import { useMobileSidebarSheetMounted } from "../ui/sidebar";
 import { Toggle } from "../ui/toggle";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
-/** Matches the right inset of `ThreadPanelHeaderControl`. */
-const THREAD_PANEL_HEADER_INSET_PX = 12;
+/** Stable ids let the header remember which split-panel tools a session pins. */
+export type PanelShortcutId =
+  | "browser"
+  | "terminal"
+  | "files"
+  | "diff"
+  | "pull-request"
+  | "linked-items"
+  | "device"
+  | "side-chat";
+
+export const CHAT_HEADER_PINNED_SHORTCUTS_STORAGE_KEY = "t3code:chat-header-pinned-shortcuts:v1";
+
+const PINNED_SHORTCUTS_SCHEMA = ForwardCompatibleArray(
+  Schema.Literals([
+    "browser",
+    "terminal",
+    "files",
+    "diff",
+    "pull-request",
+    "linked-items",
+    "device",
+    "side-chat",
+  ]),
+);
+const DEFAULT_PINNED_SHORTCUTS: readonly PanelShortcutId[] = ["browser", "terminal", "side-chat"];
+
+/** Pinned split-panel tools; unknown ids are dropped and a corrupt store falls back to the default. */
+function usePinnedPanelShortcuts() {
+  return useLocalStorage(
+    CHAT_HEADER_PINNED_SHORTCUTS_STORAGE_KEY,
+    DEFAULT_PINNED_SHORTCUTS,
+    PINNED_SHORTCUTS_SCHEMA,
+  );
+}
 
 export interface PanelLayoutControlsProps {
   shortcuts?:
-    | { label: string; icon: ReactNode; available: boolean; onClick: () => void }[]
+    | {
+        id: PanelShortcutId;
+        label: string;
+        icon: ReactNode;
+        available: boolean;
+        /** Single-key hint shown in the menu, such as `B` for browser. */
+        shortcut?: string;
+        onClick: () => void;
+      }[]
     | undefined;
   showThreadPanelControl?: boolean;
   showTerminalControl?: boolean;
@@ -45,6 +97,14 @@ export interface PanelLayoutControlsProps {
   onToggleTerminal: () => void;
   onToggleThreadPanel: () => void;
   onToggleRightPanel: () => void;
+}
+
+/**
+ * The pinned tools hide through container queries on the chat header, so a half-width split still
+ * shows three direct buttons while a narrow one keeps only the overflow menu.
+ */
+function pinnedShortcutVisibilityClass(index: number) {
+  return index < 2 ? "@max-[22rem]/chat-header:hidden" : "@max-[26rem]/chat-header:hidden";
 }
 
 export const PanelLayoutControls = memo(function PanelLayoutControls({
@@ -68,12 +128,34 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   onToggleRightPanel,
 }: PanelLayoutControlsProps) {
   const t = useUiTranslation();
+  const gt = useGT();
   const closeFromPanelByPointer = useRef(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [pinnedShortcutIds, setPinnedShortcutIds] = usePinnedPanelShortcuts();
   const hasShortcuts = shortcuts !== undefined && shortcuts.length > 0;
   if (!hasShortcuts && shortcutsOpen) {
     setShortcutsOpen(false);
   }
+  const pinnedShortcuts =
+    shortcuts?.filter((action) => pinnedShortcutIds.includes(action.id)) ?? [];
+  const moreToolsLabel = gt`More panel tools`;
+  const togglePinnedShortcut = (id: PanelShortcutId) => {
+    setPinnedShortcutIds((current) =>
+      current.includes(id) ? current.filter((value) => value !== id) : [...current, id],
+    );
+  };
+  const handleShortcutsMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!shortcuts || event.defaultPrevented || event.repeat || event.nativeEvent.isComposing)
+      return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.key.length !== 1) return;
+    const key = event.key.toLowerCase();
+    const action = shortcuts.find((item) => item.available && item.shortcut?.toLowerCase() === key);
+    if (!action) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setShortcutsOpen(false);
+    action.onClick();
+  };
   const rightPanelUnavailable = rightPanelUnavailableLabel ?? t("Right panel is unavailable");
   const threadPanelToggle = (
     <Toggle
@@ -112,55 +194,89 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
     >
       {hasShortcuts ? (
         <>
-          {shortcutsOpen ? (
-            <div
-              className="flex max-w-[min(16rem,40vw)] items-center gap-0.5 overflow-x-auto rounded-lg border border-border/80 bg-background/95 p-0.5 shadow-xs backdrop-blur-xs"
-              role="group"
-              aria-label={t("Panel shortcuts")}
+          {pinnedShortcuts.map((action, index) => (
+            <SharedTooltipTrigger
+              key={action.id}
+              label={action.label}
+              side="bottom"
+              render={
+                <span className={cn("flex shrink-0", pinnedShortcutVisibilityClass(index))} />
+              }
             >
-              {shortcuts.map((action) => (
-                <SharedTooltipTrigger
-                  key={action.label}
-                  label={action.label}
-                  render={<span className="flex shrink-0" />}
-                  side="bottom"
-                >
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant="ghost"
-                    className="shrink-0 [-webkit-app-region:no-drag]"
-                    disabled={!action.available}
-                    aria-label={action.label}
-                    onClick={action.onClick}
-                  >
-                    {action.icon}
-                  </Button>
-                </SharedTooltipTrigger>
-              ))}
-            </div>
-          ) : null}
-          <SharedTooltipTrigger
-            render={<span className="flex shrink-0" />}
-            label={shortcutsOpen ? t("Hide panel shortcuts") : t("Show panel shortcuts")}
-            side="bottom"
-          >
-            <Toggle
-              className="shrink-0 [-webkit-app-region:no-drag]"
-              size="sm"
-              variant="ghost"
-              pressed={shortcutsOpen}
-              aria-expanded={shortcutsOpen}
-              aria-label={t("Toggle panel shortcuts")}
-              onPressedChange={setShortcutsOpen}
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                className="shrink-0 [-webkit-app-region:no-drag]"
+                disabled={!action.available}
+                aria-label={action.label}
+                data-panel-shortcut={action.id}
+                onClick={action.onClick}
+              >
+                {action.icon}
+              </Button>
+            </SharedTooltipTrigger>
+          ))}
+          <Menu open={shortcutsOpen} onOpenChange={setShortcutsOpen}>
+            <SharedTooltipTrigger
+              label={moreToolsLabel}
+              side="bottom"
+              render={
+                <MenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      className="shrink-0 [-webkit-app-region:no-drag]"
+                      aria-label={moreToolsLabel}
+                    />
+                  }
+                />
+              }
             >
-              {shortcutsOpen ? (
-                <ChevronRightIcon className="size-4" />
-              ) : (
-                <ChevronLeftIcon className="size-4" />
-              )}
-            </Toggle>
-          </SharedTooltipTrigger>
+              <EllipsisIcon className="size-4" />
+            </SharedTooltipTrigger>
+            <MenuPopup
+              align="end"
+              side="bottom"
+              sideOffset={6}
+              onKeyDownCapture={handleShortcutsMenuKeyDown}
+            >
+              {shortcuts.map((action) => {
+                const pinned = pinnedShortcutIds.includes(action.id);
+                const pinLabel = pinned
+                  ? gt`Unpin ${{ name: action.label }}`
+                  : gt`Pin ${{ name: action.label }}`;
+                return (
+                  <div key={action.id} className="flex items-center gap-1">
+                    <MenuItem
+                      className="min-w-0 flex-1"
+                      disabled={!action.available}
+                      aria-keyshortcuts={action.shortcut}
+                      onClick={action.onClick}
+                    >
+                      {action.icon}
+                      <span className="min-w-0 truncate">{action.label}</span>
+                      {action.shortcut ? <MenuShortcut>{action.shortcut}</MenuShortcut> : null}
+                    </MenuItem>
+                    <SharedTooltipTrigger
+                      label={pinLabel}
+                      render={
+                        <MenuItem
+                          aria-label={pinLabel}
+                          closeOnClick={false}
+                          onClick={() => togglePinnedShortcut(action.id)}
+                        />
+                      }
+                    >
+                      {pinned ? <PinOffIcon /> : <PinIcon />}
+                    </SharedTooltipTrigger>
+                  </div>
+                );
+              })}
+            </MenuPopup>
+          </Menu>
         </>
       ) : null}
       {showThreadPanelControl ? threadPanelControl : null}
@@ -260,27 +376,6 @@ export const RightPanelMaximizeControl = memo(function RightPanelMaximizeControl
   );
 });
 
-/** The thread panel toggle on a header whose right side the inline right panel covers. */
-export function ThreadPanelHeaderControl(props: PanelLayoutControlsProps) {
-  const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
-  return (
-    <div
-      className={cn(
-        "absolute top-[var(--workspace-controls-top)] right-[calc(env(safe-area-inset-right)+0.75rem)] z-50 flex h-[var(--workspace-topbar-height)] items-center [-webkit-app-region:no-drag]",
-        mobileSidebarSheetMounted && "hidden",
-      )}
-      data-workspace-titlebar-controls
-    >
-      <PanelLayoutControls
-        {...props}
-        shortcuts={undefined}
-        showTerminalControl={false}
-        showRightPanelControl={false}
-      />
-    </div>
-  );
-}
-
 /** The window's top-right panel controls, with the maximize toggle while the panel is open. */
 export function WorkspaceTitlebarControls(props: {
   readonly showMaximizeControl: boolean;
@@ -290,32 +385,9 @@ export function WorkspaceTitlebarControls(props: {
   readonly onToggleMaximized: () => void;
   readonly children: ReactNode;
 }) {
-  const { rightPanelOpen, maximized } = props;
-  const controlsRef = useRef<HTMLDivElement | null>(null);
-  const previous = useRef({ rightPanelOpen, maximized });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the toggle's slide before the commit that swapped it in paints; the animation is cancelled on change or unmount.
-  useLayoutEffect(() => {
-    const { rightPanelOpen: wasOpen, maximized: wasMaximized } = previous.current;
-    previous.current = { rightPanelOpen, maximized };
-    if (!wasOpen || rightPanelOpen || wasMaximized) return;
-    const toggle = controlsRef.current?.querySelector("[data-thread-panel-toggle]");
-    const panel = toggle?.ownerDocument.querySelector("[data-preview-panel-mode='inline']");
-    const timing = panel?.getAnimations()[0]?.effect?.getTiming();
-    if (!toggle || !panel || !timing) return;
-    // The header's toggle was just removed, so slide this one in from where it sat.
-    const headerRight = panel.getBoundingClientRect().left - THREAD_PANEL_HEADER_INSET_PX;
-    const offset = headerRight - toggle.getBoundingClientRect().right;
-    const animation = toggle.animate(
-      [{ transform: `translateX(${offset}px)` }, { transform: "none" }],
-      { ...timing, easing: getComputedStyle(panel).transitionTimingFunction },
-    );
-    return () => animation.cancel();
-  }, [rightPanelOpen, maximized]);
-
   const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
   return (
     <div
-      ref={controlsRef}
       className={cn(
         "pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] z-50 mr-px flex h-[var(--workspace-topbar-height)] items-center gap-1 [-webkit-app-region:no-drag]",
         mobileSidebarSheetMounted && "hidden",
@@ -343,7 +415,9 @@ export function WorkspaceTitlebarControls(props: {
           />
         </span>
       ) : null}
-      <div className="pointer-events-auto flex h-full items-center">{props.children}</div>
+      {props.children ? (
+        <div className="pointer-events-auto flex h-full items-center">{props.children}</div>
+      ) : null}
     </div>
   );
 }

@@ -48,7 +48,6 @@ import {
   WorkspaceBreadcrumbText,
 } from "../WorkspaceBreadcrumb";
 import { observeResize } from "~/lib/observeResize";
-import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
@@ -65,7 +64,6 @@ interface ChatHeaderProps {
   activeProjectIsGroupOverride?: boolean | undefined;
   parentThreadLink: { threadId: ThreadId; title: string } | null;
   onOpenThread: (threadId: ThreadId) => void;
-  rightPanelOpen: boolean;
   onNewThreadInProject: () => void;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
@@ -92,7 +90,6 @@ export const ChatHeader = memo(function ChatHeader({
   activeProjectIsGroupOverride = false,
   parentThreadLink,
   onOpenThread,
-  rightPanelOpen,
   onNewThreadInProject,
   onOpenProjectSettings,
   onFindInThread,
@@ -281,10 +278,7 @@ export const ChatHeader = memo(function ChatHeader({
   return (
     <div
       ref={breadcrumbContainerRef}
-      className={cn(
-        "@container/thread-header flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
-        rightPanelOpen ? "pr-10" : "pr-28 sm:pr-24",
-      )}
+      className="@container/thread-header flex min-w-0 flex-1 items-center gap-2 sm:gap-3"
       onContextMenu={handleHeaderContextMenu}
     >
       <WorkspaceBreadcrumb
@@ -311,6 +305,7 @@ export const ChatHeader = memo(function ChatHeader({
                 <ProjectFavicon project={activeProject} className="size-3.5" />
                 <MiddleTruncate
                   data-slot="workspace-breadcrumb-text"
+                  data-privacy={activeProject.isScratch ? undefined : "project"}
                   value={
                     activeProject.isScratch
                       ? t("No project")
@@ -354,6 +349,7 @@ export const ChatHeader = memo(function ChatHeader({
                 <WorkspaceBreadcrumbText
                   aria-hidden
                   className={collapseParentTitle ? "w-0" : undefined}
+                  data-privacy="title"
                 >
                   {parentThreadLink.title}
                 </WorkspaceBreadcrumbText>
@@ -407,7 +403,9 @@ export const ChatHeader = memo(function ChatHeader({
               label={activeThreadTitle}
             >
               <h2 className="min-w-0" dir={textDirection(activeThreadTitle)}>
-                <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
+                <WorkspaceBreadcrumbText data-privacy="title">
+                  {activeThreadTitle}
+                </WorkspaceBreadcrumbText>
               </h2>
               <ChevronDownIcon
                 aria-hidden
@@ -426,7 +424,9 @@ export const ChatHeader = memo(function ChatHeader({
               }
               label={activeThreadTitle}
             >
-              <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
+              <WorkspaceBreadcrumbText data-privacy="title">
+                {activeThreadTitle}
+              </WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
           {renamingTitle === null && activeThreadLinkOrigin ? (

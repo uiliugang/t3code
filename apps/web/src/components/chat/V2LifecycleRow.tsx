@@ -140,7 +140,10 @@ export function V2LifecycleRow(props: {
           <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/60">
             <MessageSquareIcon className="size-4 text-secondary-label" aria-hidden />
           </span>
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">
+          <span
+            className="min-w-0 flex-1 truncate text-sm font-medium"
+            data-privacy={item.title ? "title" : undefined}
+          >
             {item.title ?? t("Created thread")}
           </span>
           <Button
@@ -161,7 +164,12 @@ export function V2LifecycleRow(props: {
         label={
           <>
             {t("Created thread")}
-            {item.title ? ` · ${item.title}` : ""}
+            {item.title ? (
+              <>
+                {" · "}
+                <span data-privacy="title">{item.title}</span>
+              </>
+            ) : null}
           </>
         }
         trailing={

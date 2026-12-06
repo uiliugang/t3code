@@ -355,10 +355,8 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
   const [expanded, setExpanded] = useState(false);
   const revealRef = findRevealRef(() => setExpanded(true));
   const { text, scheduledTaskId } = resolveUserMessagePresentation(row.message);
-  const summary =
-    useScheduledTaskTitle(ctx.activeThreadEnvironmentId, scheduledTaskId) ??
-    text.trim().split(/\r?\n/, 1)[0] ??
-    "";
+  const scheduledTaskTitle = useScheduledTaskTitle(ctx.activeThreadEnvironmentId, scheduledTaskId);
+  const summary = scheduledTaskTitle ?? text.trim().split(/\r?\n/, 1)[0] ?? "";
 
   const revertTurnCount = row.revertTurnCount;
   const promptLink = promptLinkFor(text);
@@ -388,6 +386,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
           label={t("Automation")}
           fitLabel
           summary={summary}
+          summaryDataPrivacy={scheduledTaskTitle === undefined ? "message" : undefined}
           expanded={expanded}
           onToggle={() => setExpanded((value) => !value)}
         />
@@ -398,6 +397,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
             hidden={!expanded}
             className={cn("px-3 pb-3", !ctx.findActive && "max-h-96 overflow-auto")}
             data-thread-find-text="true"
+            data-privacy="message"
           >
             <UserMessageBody text={text} skills={ctx.skills} markdownCwd={ctx.markdownCwd} />
           </div>
@@ -457,7 +457,11 @@ export function FoldedMessageHeader(props: {
   label: string;
   /** A generic label (not a thread title) never truncates, whatever its length in the UI language. */
   fitLabel?: boolean;
+  /** Set when the label is another thread's title, so privacy mode blurs it. */
+  labelDataPrivacy?: "title" | undefined;
   summary: string;
+  /** Set when the summary is message content, so privacy mode blurs it with the body. */
+  summaryDataPrivacy?: "message" | undefined;
   expanded: boolean;
   onToggle: () => void;
 }) {
@@ -476,11 +480,14 @@ export function FoldedMessageHeader(props: {
           "shrink-0 text-muted-foreground",
           props.fitLabel !== true && "max-w-1/2 truncate",
         )}
+        data-privacy={props.labelDataPrivacy}
       >
         {props.label}
       </span>
       {/* Mentioned macOS paths can be NFD; compose them like the chips in the body. */}
-      <span className="min-w-0 flex-1 truncate">{props.summary.normalize("NFC")}</span>
+      <span className="min-w-0 flex-1 truncate" data-privacy={props.summaryDataPrivacy}>
+        {props.summary.normalize("NFC")}
+      </span>
       <ChevronDownIcon
         className={cn(
           "size-3.5 shrink-0 text-muted-foreground transition-transform",
@@ -789,6 +796,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const mediaBlock =
     regularImages.length > 0 || userVideos.length > 0 ? (
       <div
+        data-privacy={mediaAboveText ? "message" : undefined}
         className={cn(
           "grid",
           !standaloneMedia
@@ -1032,7 +1040,9 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             icon={MessagesSquareIcon}
             label={senderLabel}
             fitLabel={!senderTitle}
+            labelDataPrivacy={senderTitle ? "title" : undefined}
             summary={foldSummary}
+            summaryDataPrivacy="message"
             expanded={expanded}
             onToggle={() => setExpanded((value) => !value)}
           />
@@ -1047,6 +1057,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
               folded && "px-3 pb-3",
               folded && !ctx.findActive && "max-h-96 overflow-auto",
             )}
+            data-privacy="message"
           >
             {!mediaAboveText && mediaBlock}
             {userAudio.length > 0 ? (

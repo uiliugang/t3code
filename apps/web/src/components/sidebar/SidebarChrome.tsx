@@ -22,18 +22,20 @@ import {
   SettingsIcon,
   EllipsisIcon,
   ChevronDownIcon,
+  EyeOffIcon,
   MonitorIcon,
   PinIcon,
   PinOffIcon,
 } from "lucide-react";
 import { useGT } from "gt-react";
 import type { ComponentProps, ReactNode } from "react";
-import { memo } from "react";
+import { memo, useRef } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { cn } from "../../lib/utils";
+import { setPrivacyModeEnabled, usePrivacyModeEnabled } from "../../privacy/privacyMode";
 import { useConnectedEnvironmentIds, usePullRequestsSupported } from "../../state/environments";
 import { prefetchRequirementIssues } from "@t3tools/client-runtime/state/requirement-board";
 import { serverEnvironment } from "../../state/server";
@@ -249,6 +251,9 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
 }) {
   const t = useUiTranslation();
   const gt = useGT();
+  const privacyModeEnabled = usePrivacyModeEnabled();
+  // The active privacy button disappears when the mode turns off; keep focus on the menu trigger.
+  const shortcutsMenuButtonRef = useRef<HTMLButtonElement>(null);
   const [preferences, setPreferences] = useSidebarPreferences();
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -418,12 +423,38 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
         </SortableContext>
       </DndContext>
       <SidebarUpdatePill placement="footer" />
+      {privacyModeEnabled ? (
+        <SharedTooltipTrigger
+          label={t("Turn off privacy mode")}
+          render={
+            <SidebarMenuButton
+              aria-label={t("Turn off privacy mode")}
+              aria-pressed
+              isActive
+              onClick={() => {
+                setPrivacyModeEnabled(false);
+                // The icon unmounts with the mode; avoid dropping keyboard focus to the body.
+                shortcutsMenuButtonRef.current?.focus();
+              }}
+              size="icon"
+            />
+          }
+        >
+          <EyeOffIcon />
+        </SharedTooltipTrigger>
+      ) : null}
       <Menu>
         <SharedTooltipTrigger
           label={t("Sidebar shortcuts")}
           render={
             <MenuTrigger
-              render={<SidebarMenuButton size="icon" aria-label={t("Sidebar shortcuts")} />}
+              render={
+                <SidebarMenuButton
+                  aria-label={t("Sidebar shortcuts")}
+                  ref={shortcutsMenuButtonRef}
+                  size="icon"
+                />
+              }
             />
           }
         >

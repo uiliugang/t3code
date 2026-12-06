@@ -577,7 +577,10 @@ function ArchivedThreadRow({
         )}
       >
         <span className="flex w-full min-w-0 items-center gap-2">
-          <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+          <span
+            className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+            data-privacy="title"
+          >
             {row.title}
           </span>
           <SharedTooltipTrigger
