@@ -1188,6 +1188,11 @@ describe("BotSweeper", () => {
               getThreadShell: (id) => Effect.succeed(id === botThreadId ? botShell : null),
             }),
           ),
+          Layer.provide(
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([makeProvider(CLAUDE_INSTANCE_ID, "claude-sonnet-4-6")]),
+            }),
+          ),
           Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
           Layer.provide(Layer.mock(PullRequestService.PullRequestService)({})),
           Layer.provide(Layer.mock(PullRequestWatchService.PullRequestWatchService)({})),
@@ -1256,6 +1261,26 @@ describe("BotSweeper", () => {
           if (secondCmd.type === "provider.switch") {
             assert.equal(secondCmd.threadId, botThreadId);
             assert.deepEqual(secondCmd.modelSelection, {
+              instanceId: CLAUDE_INSTANCE_ID,
+              model: "claude-sonnet-4-6",
+            });
+          }
+
+          // Resetting to Automatic (null) must resolve and push the default model live.
+          yield* Queue.offer(settingsChanges, {
+            ...initialSettings,
+            botThreadId,
+            botName: "哈基米",
+            botGlobalSupervision: false,
+            botAutoRemediate: false,
+            botCustomInstructions: "Use bullet lists for status reports.",
+            botModelSelection: null,
+          });
+          const resetCmd = yield* Queue.take(commands);
+          assert.equal(resetCmd.type, "provider.switch");
+          if (resetCmd.type === "provider.switch") {
+            assert.equal(resetCmd.threadId, botThreadId);
+            assert.deepEqual(resetCmd.modelSelection, {
               instanceId: CLAUDE_INSTANCE_ID,
               model: "claude-sonnet-4-6",
             });
