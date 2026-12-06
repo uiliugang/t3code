@@ -501,3 +501,21 @@ export const OnePasswordIcon: Icon = (props) => (
     />
   </svg>
 );
+
+export const MeituanHelmetIcon: Icon = (props) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={2}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    {...props}
+  >
+    <path d="M8.5 9.5C6.4 7 4.2 4.5 5.4 3.4C6.6 2.3 9.2 5 10.5 8.5" />
+    <path d="M15.5 9.5C17.6 7 19.8 4.5 18.6 3.4C17.4 2.3 14.8 5 13.5 8.5" />
+    <path d="M4.5 17C4.5 12.6 7.9 9 12 9C16.1 9 19.5 12.6 19.5 17V18.5C19.5 19.3 18.8 20 18 20H6C5.2 20 4.5 19.3 4.5 18.5V17Z" />
+    <path d="M8 16H16" />
+  </svg>
+);
