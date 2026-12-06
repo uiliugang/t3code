@@ -696,6 +696,139 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("compacts a finished delegated subagent after the archive grace", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+
+    const initialNow = yield* DateTime.now;
+    const parentThreadId = ThreadId.make("thread:subagent-parent");
+    const subagentThread: OrchestrationV2AppThread = {
+      ...makeThread(ThreadId.make("thread:subagent-compact"), initialNow),
+      createdBy: "agent",
+      creationSource: "mcp",
+      lineage: {
+        rootThreadId: parentThreadId,
+        parentThreadId,
+        relationshipToParent: "subagent",
+      },
+    };
+    const hugeOutput = `HEADER\n${"x".repeat(60_000)}\nTAIL_SUMMARY`;
+    yield* sink.write({
+      events: [
+        {
+          ...threadCreated(subagentThread, initialNow),
+          id: EventId.make("event:subagent:created"),
+        },
+        {
+          id: EventId.make("event:subagent:command"),
+          type: "turn-item.updated",
+          threadId: subagentThread.id,
+          occurredAt: initialNow,
+          payload: {
+            id: TurnItemId.make("turn-item:subagent:command"),
+            threadId: subagentThread.id,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed",
+            title: "subagent command",
+            type: "command_execution",
+            input: "pnpm test",
+            output: hugeOutput,
+            startedAt: initialNow,
+            completedAt: initialNow,
+            updatedAt: initialNow,
+          },
+        },
+      ],
+    });
+
+    // Two days is inside the seven-day cold-active age but past the one-day archive grace.
+    yield* TestClock.adjust("2 days");
+    const pass = yield* maintenance.pruneEventStore();
+    assert.equal(pass.compactedTurnItemCount, 1);
+
+    const compacted = (yield* projections.getThreadProjection(subagentThread.id)).turnItems[0];
+    assert.equal(compacted?.type, "command_execution");
+    if (compacted?.type === "command_execution") {
+      assert.include(compacted.output ?? "", "output compacted from history");
+      assert.isBelow(Buffer.byteLength(compacted.output ?? "", "utf8"), 20_000);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "removes spent pairing links older than a day while keeping pending and recent ones",
+  () =>
+    Effect.gen(function* () {
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const twoDaysAgo = DateTime.formatIso(DateTime.add(now, { days: -2 }));
+      const thirtySixHoursAgo = DateTime.formatIso(DateTime.add(now, { hours: -36 }));
+      const anHourAgo = DateTime.formatIso(DateTime.add(now, { hours: -1 }));
+      const tomorrow = DateTime.formatIso(DateTime.add(now, { days: 1 }));
+      const insertPairingLink = (
+        id: string,
+        createdAt: string,
+        expiresAt: string,
+        consumedAt: string | null,
+      ) =>
+        sql`
+        INSERT INTO auth_pairing_links (
+          id, credential, method, scopes, subject, created_at, expires_at, consumed_at, revoked_at
+        ) VALUES (
+          ${id}, ${`credential:${id}`}, 'one-time-token', '["environment:read"]', 'test',
+          ${createdAt}, ${expiresAt}, ${consumedAt}, NULL
+        )
+      `;
+
+      yield* insertPairingLink("stale-consumed", twoDaysAgo, tomorrow, twoDaysAgo);
+      yield* insertPairingLink("stale-expired", twoDaysAgo, thirtySixHoursAgo, null);
+      yield* insertPairingLink("recent-consumed", anHourAgo, tomorrow, anHourAgo);
+      yield* insertPairingLink("pending-old", twoDaysAgo, tomorrow, null);
+      yield* insertPairingLink("pending-recent", anHourAgo, tomorrow, null);
+
+      yield* maintenance.pruneEventStore();
+
+      const remaining = yield* sql<{ readonly id: string }>`
+      SELECT id FROM auth_pairing_links ORDER BY id
+    `;
+      assert.deepEqual(
+        remaining.map((row) => row.id),
+        ["pending-old", "pending-recent", "recent-consumed"],
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it("reclaims free pages only for incremental autovacuum with enough space", () => {
+  const threshold = 64 * 1024 * 1024;
+  assert.isFalse(
+    ProjectionMaintenance.shouldReclaimFreelistPages({
+      autoVacuum: 2,
+      reclaimableBytes: threshold - 1,
+    }),
+  );
+  assert.isFalse(
+    ProjectionMaintenance.shouldReclaimFreelistPages({
+      autoVacuum: 1,
+      reclaimableBytes: threshold * 2,
+    }),
+  );
+  assert.isTrue(
+    ProjectionMaintenance.shouldReclaimFreelistPages({
+      autoVacuum: 2,
+      reclaimableBytes: threshold,
+    }),
+  );
+});
+
 it.effect("compacts a cold thread in bounded pages instead of one unbounded filtered scan", () =>
   Effect.gen(function* () {
     const sink = yield* EventSink.EventSinkV2;

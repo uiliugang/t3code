@@ -424,6 +424,10 @@ const startup = Effect.gen(function* () {
     yield* logStartupInfo("safe storage ready", {
       backend: Option.getOrElse(selectedBackend, () => "unknown"),
     });
+  } else {
+    // macOS may wait on securityd for this probe; warm it before the renderer asks for the
+    // connection catalog so the first credential read does not pay for it.
+    yield* safeStorage.isEncryptionAvailable.pipe(Effect.ignore, Effect.forkScoped);
   }
   yield* appIdentity.configure;
   // Sets canInstallUpdates, which the backend bootstrap payload reads.

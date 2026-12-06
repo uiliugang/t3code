@@ -38,6 +38,7 @@ const DEFAULT_MAX_BUFFERED_RECORDS = 512;
 const MAX_RECORD_CHARACTERS = 64 * 1024;
 const MAX_RECORD_FIELDS = 1_024;
 const MAX_RECORD_DEPTH = 16;
+const MAX_TRACKED_RATE_LIMIT_SESSIONS = 128;
 const GLOBAL_THREAD_SEGMENT = "_global";
 const LOG_SCOPE = "provider-observability";
 const encodeUnknownJsonString = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
@@ -276,6 +277,34 @@ export function shouldPersistProviderEvent(stream: EventNdjsonStream, event: unk
     return true;
   } catch {
     return true;
+  }
+}
+
+/**
+ * Codex app-server repeats `account/rateLimits/updated` with identical values every few seconds.
+ * Only a session's first occurrence and later value changes are worth a log record.
+ */
+function rateLimitUpdateFingerprint(
+  event: unknown,
+): { readonly providerSessionId: string; readonly fingerprint: string } | null {
+  try {
+    if (typeof event !== "object" || event === null) return null;
+    const providerSessionId = Reflect.get(event, "providerSessionId");
+    if (typeof providerSessionId !== "string" || providerSessionId.length === 0) return null;
+    const envelope = Reflect.get(event, "event");
+    if (typeof envelope !== "object" || envelope === null) return null;
+    const payload = Reflect.get(envelope, "payload");
+    const nativeEvent = typeof payload === "object" && payload !== null ? payload : envelope;
+    if (Reflect.get(nativeEvent, "method") !== "account/rateLimits/updated") return null;
+    const params = Reflect.get(nativeEvent, "params");
+    const rateLimits =
+      typeof params === "object" && params !== null ? Reflect.get(params, "rateLimits") : undefined;
+    return {
+      providerSessionId,
+      fingerprint: JSON.stringify(rateLimits ?? params ?? null),
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -782,12 +811,33 @@ export const makeEventNdjsonLogStore = Effect.fnUntraced(function* (
   });
 
   const loggerViews = new Map<EventNdjsonStream, ProviderEventLoggers.EventNdjsonLogger>();
+  const rateLimitFingerprintBySession = new Map<string, string>();
   const logger = (stream: EventNdjsonStream): ProviderEventLoggers.EventNdjsonLogger => {
     const existing = loggerViews.get(stream);
     if (existing) return existing;
 
     const write = Effect.fnUntraced(function* (event: unknown, threadId: ThreadId | null) {
       if (!shouldPersistProviderEvent(stream, event)) return;
+      const rateLimitUpdate = rateLimitUpdateFingerprint(event);
+      if (rateLimitUpdate !== null) {
+        if (
+          rateLimitFingerprintBySession.get(rateLimitUpdate.providerSessionId) ===
+          rateLimitUpdate.fingerprint
+        ) {
+          return;
+        }
+        // Refresh insertion order so eviction drops the least recently updated session.
+        rateLimitFingerprintBySession.delete(rateLimitUpdate.providerSessionId);
+        rateLimitFingerprintBySession.set(
+          rateLimitUpdate.providerSessionId,
+          rateLimitUpdate.fingerprint,
+        );
+        while (rateLimitFingerprintBySession.size > MAX_TRACKED_RATE_LIMIT_SESSIONS) {
+          const oldest = rateLimitFingerprintBySession.keys().next().value;
+          if (oldest === undefined) break;
+          rateLimitFingerprintBySession.delete(oldest);
+        }
+      }
       let payload = yield* serializeEvent(boundProviderEventForLogging(event));
       if (payload === undefined) return;
       // Escaping can expand strings beyond their input size.

@@ -7,7 +7,6 @@ import type {
   ServerTraceDiagnosticsSpanOccurrence,
   ServerTraceDiagnosticsSpanSummary,
 } from "@t3tools/contracts";
-import { WsRpcGroup } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -16,7 +15,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
-import * as RpcSchema from "effect/rpc/RpcSchema";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
@@ -64,11 +62,29 @@ const DEFAULT_SLOW_SPAN_THRESHOLD_MS = 1_000;
 const TOP_LIMIT = 10;
 const RECENT_LIMIT = 20;
 
-const STREAMING_RPC_METHODS: ReadonlySet<string> = new Set(
-  [...WsRpcGroup.requests.values()]
-    .filter((rpc) => RpcSchema.isStreamSchema(rpc.successSchema))
-    .map((rpc) => rpc._tag),
-);
+// Spans that wrap a process, connection, or whole turn measure residency rather than one request.
+const LIFECYCLE_SPAN_NAMES: ReadonlySet<string> = new Set([
+  "desktop.app",
+  "runBackendProcess",
+  "desktop.backendProcess.awaitExit",
+  "LoopbackTunnel.serve",
+  "session/prompt",
+]);
+
+function isLifecycleSpan(name: string): boolean {
+  return LIFECYCLE_SPAN_NAMES.has(name) || name.endsWith("AdapterV2.prompt");
+}
+
+// A 101 response keeps a WebSocket open for as long as the client subscribes.
+function isUpgradeConnection(attributes: Readonly<Record<string, unknown>>): boolean {
+  return attributes["http.response.status_code"] === 101;
+}
+
+/** The first line of a cause, so stack frames do not split one root cause into many entries. */
+function summarizeFailureCause(cause: string): string {
+  const firstLine = cause.split("\n")[0]?.trim() ?? "";
+  return firstLine.length > 0 ? firstLine.slice(0, 240) : "Failure";
+}
 
 export function toRotatedTracePaths(
   traceFilePath: string,
@@ -208,6 +224,8 @@ export function makeTraceDiagnosticsAggregator(
     { count: number; failureCount: number; totalDurationMs: number; maxDurationMs: number }
   >();
   const failuresByKey = new Map<string, ServerTraceDiagnosticsFailureSummary>();
+  // Effect ends a failing child before its parent, so this marks spans that only replay one.
+  const spansWithFailedChild = new Set<string>();
   const latestFailures: ServerTraceDiagnosticsRecentFailure[] = [];
   const slowestSpans: ServerTraceDiagnosticsSpanOccurrence[] = [];
   const latestWarningAndErrorLogs: ServerTraceDiagnosticsLogEvent[] = [];
@@ -232,6 +250,7 @@ export function makeTraceDiagnosticsAggregator(
     const name = toStringValue(parsed.name);
     const traceId = toStringValue(parsed.traceId);
     const spanId = toStringValue(parsed.spanId);
+    const parentSpanId = toStringValue(parsed.parentSpanId);
     const durationMs = toNumberValue(parsed.durationMs);
     const endedAt = unixNanoToDateTime(parsed.endTimeUnixNano);
     const startedAt = unixNanoToDateTime(parsed.startTimeUnixNano);
@@ -273,10 +292,9 @@ export function makeTraceDiagnosticsAggregator(
     spansByName.set(name, spanSummary);
 
     const spanItem = { name, durationMs, endedAt, traceId, spanId };
-    // A subscription's span lasts until the client unsubscribes, so its duration is not latency.
-    const isClosedSubscription =
-      isInterrupted && STREAMING_RPC_METHODS.has(toStringValue(attributes["rpc.method"]) ?? "");
-    if (!isClosedSubscription) {
+    // Interrupted waits, upgrade connections, and process/turn wrappers last as long as the thing
+    // they cover, so their duration is not the latency of one request.
+    if (!isInterrupted && !isUpgradeConnection(attributes) && !isLifecycleSpan(name)) {
       if (durationMs >= slowSpanThresholdMs) {
         slowSpanCount += 1;
       }
@@ -284,23 +302,30 @@ export function makeTraceDiagnosticsAggregator(
     }
 
     if (isFailure) {
-      const cause =
-        exitTag === "Failure"
-          ? readExitCause(parsed.exit)
-          : (toStringValue(status.message)?.trim() ?? "Failure");
-      insertBounded(latestFailures, { ...spanItem, cause }, RECENT_LIMIT, latestEndedFirst);
+      const spanKey = `${traceId}\0${spanId}`;
+      const isPropagatedParentFailure = spansWithFailedChild.has(spanKey);
+      if (parentSpanId !== null) spansWithFailedChild.add(`${traceId}\0${parentSpanId}`);
+      // A parent that only carries its child's failure is not another occurrence of it.
+      if (!isPropagatedParentFailure) {
+        const cause =
+          exitTag === "Failure"
+            ? readExitCause(parsed.exit)
+            : (toStringValue(status.message)?.trim() ?? "Failure");
+        insertBounded(latestFailures, { ...spanItem, cause }, RECENT_LIMIT, latestEndedFirst);
 
-      const failureKey = `${name}\0${cause}`;
-      const existing = failuresByKey.get(failureKey);
-      const isLatestFailure = !existing || DateTime.isGreaterThan(endedAt, existing.lastSeenAt);
-      failuresByKey.set(failureKey, {
-        name,
-        cause,
-        count: (existing?.count ?? 0) + 1,
-        lastSeenAt: isLatestFailure ? endedAt : existing!.lastSeenAt,
-        traceId: isLatestFailure ? traceId : existing!.traceId,
-        spanId: isLatestFailure ? spanId : existing!.spanId,
-      });
+        const causeSummary = summarizeFailureCause(cause);
+        const failureKey = `${name}\0${causeSummary}`;
+        const existing = failuresByKey.get(failureKey);
+        const isLatestFailure = !existing || DateTime.isGreaterThan(endedAt, existing.lastSeenAt);
+        failuresByKey.set(failureKey, {
+          name,
+          cause: causeSummary,
+          count: (existing?.count ?? 0) + 1,
+          lastSeenAt: isLatestFailure ? endedAt : existing!.lastSeenAt,
+          traceId: isLatestFailure ? traceId : existing!.traceId,
+          spanId: isLatestFailure ? spanId : existing!.spanId,
+        });
+      }
     }
 
     if (Array.isArray(parsed.events)) {

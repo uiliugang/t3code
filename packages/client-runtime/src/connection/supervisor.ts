@@ -43,6 +43,7 @@ import {
   type ConnectionRouteKind,
   entryWithRoutes,
   insertRoute,
+  isOrdinaryConnectRoute,
   usableRoutes,
   type ReportedEndpoint,
 } from "./routes.ts";
@@ -1033,8 +1034,21 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     }
   });
 
+  // A Noise session opened on an ordinary T3 Connect route still holds the
+  // managed account's credential, even though its target is the LAN address.
   const isRelayLease = (lease: ConnectionDriver.EnvironmentConnectionLease) =>
-    lease.prepared.target._tag === "RelayConnectionTarget";
+    Ref.get(currentEntry).pipe(
+      Effect.map(
+        (entry) =>
+          lease.prepared.target._tag === "RelayConnectionTarget" ||
+          (lease.prepared.transport === "noise" &&
+            connectionRoutes(entry).some(
+              (route) =>
+                connectionRouteId(route.target) === connectionRouteId(lease.prepared.target) &&
+                isOrdinaryConnectRoute(route),
+            )),
+      ),
+    );
 
   const connectedLeaseEnd = Effect.fnUntraced(function* (
     next: ConnectedLeaseSignal,
@@ -1046,7 +1060,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     if (next._tag === "Wakeup" && typeof next.reason === "object") {
       if (
         next.reason.type === "relay-policy-changed" &&
-        (!isRelayLease(lease) || lease.prepared.transport === "noise")
+        (!(yield* isRelayLease(lease)) || lease.prepared.transport === "noise")
       )
         return undefined;
       return "reset" as const;
@@ -1060,7 +1074,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       return "reset" as const;
     }
     // Only a session over T3 Connect holds the old account's credential.
-    if (next._tag === "Wakeup" && next.reason === "credentials-changed" && isRelayLease(lease)) {
+    if (
+      next._tag === "Wakeup" &&
+      next.reason === "credentials-changed" &&
+      (yield* isRelayLease(lease))
+    ) {
       yield* logManagedRelayAccountChange;
       return "end" as const;
     }

@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 
 import * as Electron from "electron";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 
 const electronSafeStorageErrorFields = {
   cause: Schema.Defect(),
@@ -167,7 +168,9 @@ export const make = Effect.gen(function* () {
         catch: (cause) => new ElectronSafeStorageEncryptError({ cause }),
       });
     }),
-    decryptString: Effect.fn("ElectronSafeStorage.decryptString")(function (value) {
+    decryptString: Effect.fn("ElectronSafeStorage.decryptString", {
+      attributes: routineSpan,
+    })(function (value) {
       if (!useAsync)
         return Effect.try({
           try: () => Electron.safeStorage.decryptString(Buffer.from(value)),

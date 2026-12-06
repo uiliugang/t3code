@@ -529,26 +529,26 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  const decryptDocument = Effect.fn("desktop.connectionCatalogStore.decryptDocument")(
-    function* (snapshot: {
-      readonly document: EncryptedConnectionCatalogDocument;
-      readonly raw: string;
-    }) {
-      const encryptedCatalog = yield* decodeSecretBytes(
-        catalogPath,
-        snapshot.document.encryptedCatalog,
-      );
-      return yield* safeStorage.decryptString(encryptedCatalog).pipe(
-        Effect.asSome,
-        Effect.catchTags({
-          ElectronSafeStorageDecryptError: (error) =>
-            preserveUndecryptableCatalog(snapshot.raw, encryptedCatalog, error).pipe(
-              Effect.as(Option.none<string>()),
-            ),
-        }),
-      );
-    },
-  );
+  const decryptDocument = Effect.fn("desktop.connectionCatalogStore.decryptDocument", {
+    attributes: routineSpan,
+  })(function* (snapshot: {
+    readonly document: EncryptedConnectionCatalogDocument;
+    readonly raw: string;
+  }) {
+    const encryptedCatalog = yield* decodeSecretBytes(
+      catalogPath,
+      snapshot.document.encryptedCatalog,
+    );
+    return yield* safeStorage.decryptString(encryptedCatalog).pipe(
+      Effect.asSome,
+      Effect.catchTags({
+        ElectronSafeStorageDecryptError: (error) =>
+          preserveUndecryptableCatalog(snapshot.raw, encryptedCatalog, error).pipe(
+            Effect.as(Option.none<string>()),
+          ),
+      }),
+    );
+  });
 
   const keepUnreadableCatalog = readDocument(fileSystem, catalogPath).pipe(
     Effect.flatMap(Option.match({ onNone: () => Effect.succeedNone, onSome: decryptDocument })),

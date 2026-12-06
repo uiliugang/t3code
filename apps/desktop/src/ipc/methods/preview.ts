@@ -33,6 +33,7 @@ import {
   PreviewForwardedShortcut,
   MAX_KEYBINDINGS_COUNT,
 } from "@t3tools/contracts";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
@@ -240,7 +241,10 @@ const setShown = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_SET_SHOWN_CHANNEL,
   payload: DesktopPreviewSetShownInputSchema,
   result: Schema.Void,
-  handler: Effect.fn("desktop.ipc.preview.setShown")(function* ({ tabId, shown }) {
+  handler: Effect.fn("desktop.ipc.preview.setShown", { attributes: routineSpan })(function* ({
+    tabId,
+    shown,
+  }) {
     const manager = yield* PreviewManager.PreviewManager;
     yield* manager.setShown(tabId, shown);
   }),

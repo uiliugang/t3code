@@ -56,21 +56,21 @@ export const layerNoiseConnections = Layer.effect(
     if (!create)
       return ClientCapabilities.NoiseConnections.of({
         ...noise,
-        openBrowserMedia: Effect.fn("web.noiseMedia.openBrowserMedia")((id, key) =>
+        openBrowserMedia: Effect.fn("web.noiseMedia.openBrowserMedia")((id, key, endpoint) =>
           Effect.acquireRelease(
             Effect.sync(() => new AbortController()),
             (lifetime) => Effect.sync(() => lifetime.abort()),
           ).pipe(
             Effect.map((lifetime) =>
-              makeBrowserMediaTransport(noise.open(id, key, "media"), lifetime.signal),
+              makeBrowserMediaTransport(noise.open(id, key, "media", endpoint), lifetime.signal),
             ),
           ),
         ),
       });
     return ClientCapabilities.NoiseConnections.of({
       ...noise,
-      openMediaOrigins: Effect.fn("web.noiseMedia.openOrigins")((id, key) =>
-        openLocalMediaOrigins(create, noise.open(id, key, "media")),
+      openMediaOrigins: Effect.fn("web.noiseMedia.openOrigins")((id, key, endpoint) =>
+        openLocalMediaOrigins(create, noise.open(id, key, "media", endpoint)),
       ),
     });
   }),

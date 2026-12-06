@@ -367,14 +367,94 @@ export type HeldThreadTimeline<T extends readonly unknown[]> = {
 
 const MAX_REMEMBERED_THREAD_TIMELINES = 8;
 const MAX_REMEMBERED_TIMELINE_ENTRIES = 600;
+const MAX_REMEMBERED_TIMELINE_CHARS = 512_000;
+// Only the string fields timelines commonly carry, so a huge payload is weighed
+// without serializing the whole entry.
+const TIMELINE_SIZE_FIELDS = [
+  "text",
+  "content",
+  "detail",
+  "diff",
+  "patch",
+  "output",
+  "command",
+  "summary",
+  "planMarkdown",
+  "rawCommand",
+  "label",
+] as const;
+const TIMELINE_NESTED_SIZE_FIELDS = [
+  "text",
+  "content",
+  "detail",
+  "diff",
+  "patch",
+  "output",
+  "input",
+  "command",
+  "summary",
+  "reasoning",
+] as const;
 
 let rememberedThreadTimelines = new Map<string, HeldThreadTimeline<readonly unknown[]>>();
 let rememberedThreadTimelineOrder: string[] = [];
+let rememberedThreadTimelineChars = new Map<string, number>();
+
+function sumRecordStringChars(value: unknown, fields: readonly string[]): number {
+  if (value === null || typeof value !== "object") return 0;
+  const record = value as Record<string, unknown>;
+  let total = 0;
+  for (const field of fields) {
+    const fieldValue = record[field];
+    if (typeof fieldValue === "string") total += fieldValue.length;
+  }
+  return total;
+}
+
+function nestedRecordField(value: unknown, field: string): unknown {
+  if (value === null || typeof value !== "object") return undefined;
+  return (value as Record<string, unknown>)[field];
+}
+
+function rememberedEntryChars(entry: unknown): number {
+  if (typeof entry === "string") return entry.length;
+  if (entry === null || typeof entry !== "object") return 0;
+  const record = entry as Record<string, unknown>;
+  // TimelineEntry keeps most weight in nested fields, so weigh those too.
+  return (
+    sumRecordStringChars(record, TIMELINE_SIZE_FIELDS) +
+    sumRecordStringChars(nestedRecordField(record, "message"), ["text"]) +
+    sumRecordStringChars(nestedRecordField(record, "proposedPlan"), ["planMarkdown"]) +
+    sumRecordStringChars(nestedRecordField(record, "htmlRender"), ["title", "summary"]) +
+    sumRecordStringChars(nestedRecordField(record, "projectedItem"), TIMELINE_NESTED_SIZE_FIELDS) +
+    sumRecordStringChars(
+      nestedRecordField(nestedRecordField(record, "projectedItem"), "item"),
+      TIMELINE_NESTED_SIZE_FIELDS,
+    ) +
+    sumRecordStringChars(nestedRecordField(record, "entry"), [
+      "label",
+      "detail",
+      "command",
+      "rawCommand",
+    ]) +
+    sumRecordStringChars(
+      nestedRecordField(nestedRecordField(record, "entry"), "structuredPayload"),
+      TIMELINE_NESTED_SIZE_FIELDS,
+    )
+  );
+}
+
+function rememberedTimelineChars(entries: readonly unknown[]): number {
+  let total = 0;
+  for (const entry of entries) total += rememberedEntryChars(entry);
+  return total;
+}
 
 function evictOldestRememberedThreadTimeline(): void {
   const evicted = rememberedThreadTimelineOrder.shift();
   if (evicted !== undefined) {
     rememberedThreadTimelines.delete(evicted);
+    rememberedThreadTimelineChars.delete(evicted);
   }
 }
 
@@ -386,11 +466,20 @@ function rememberedThreadTimelineEntryCount(): number {
   return total;
 }
 
+function rememberedThreadTimelineCharCount(): number {
+  let total = 0;
+  for (const chars of rememberedThreadTimelineChars.values()) {
+    total += chars;
+  }
+  return total;
+}
+
 function rememberThreadTimelineEntries(held: HeldThreadTimeline<readonly unknown[]>): void {
   if (held.threadKey === null) {
     return;
   }
   rememberedThreadTimelines.set(held.threadKey, held);
+  rememberedThreadTimelineChars.set(held.threadKey, rememberedTimelineChars(held.entries));
   rememberedThreadTimelineOrder = [
     ...rememberedThreadTimelineOrder.filter((key) => key !== held.threadKey),
     held.threadKey,
@@ -398,10 +487,16 @@ function rememberThreadTimelineEntries(held: HeldThreadTimeline<readonly unknown
   while (rememberedThreadTimelineOrder.length > MAX_REMEMBERED_THREAD_TIMELINES) {
     evictOldestRememberedThreadTimeline();
   }
-  // Always keep the timeline just written, even when it alone exceeds the budget.
+  // Always keep the timeline just written, even when it alone exceeds a budget.
   while (
     rememberedThreadTimelineOrder.length > 1 &&
     rememberedThreadTimelineEntryCount() > MAX_REMEMBERED_TIMELINE_ENTRIES
+  ) {
+    evictOldestRememberedThreadTimeline();
+  }
+  while (
+    rememberedThreadTimelineOrder.length > 1 &&
+    rememberedThreadTimelineCharCount() > MAX_REMEMBERED_TIMELINE_CHARS
   ) {
     evictOldestRememberedThreadTimeline();
   }
@@ -412,6 +507,7 @@ export function trimRememberedThreadTimelines(keepThreadKey: string | null = nul
   for (const threadKey of rememberedThreadTimelines.keys()) {
     if (threadKey !== keepThreadKey) {
       rememberedThreadTimelines.delete(threadKey);
+      rememberedThreadTimelineChars.delete(threadKey);
     }
   }
   rememberedThreadTimelineOrder =
@@ -439,6 +535,7 @@ export function peekRememberedThreadTimeline<T extends readonly unknown[]>(
 export function resetHeldThreadTimeline(): void {
   rememberedThreadTimelines = new Map();
   rememberedThreadTimelineOrder = [];
+  rememberedThreadTimelineChars = new Map();
 }
 
 export function resolveThreadSwitchTimeline<T extends readonly unknown[]>(input: {

@@ -511,7 +511,9 @@ const layerBase: Layer.Layer<
       );
     });
 
-    const writeEffect = Effect.fn("orchestrationV2.EventSink.write")(function* (
+    const writeEffect = Effect.fn("orchestrationV2.EventSink.write", {
+      attributes: routineSpan,
+    })(function* (
       input: Parameters<EventSinkV2Shape["writeWithEffects"]>[0] &
         Pick<Parameters<EventSinkV2Shape["write"]>[0], "moveTurnItemToEnd">,
     ) {
