@@ -910,6 +910,17 @@ describe("rememberedThreadTimelines", () => {
     expect(peekRememberedThreadTimeline<string[]>("env-1:thread-a")).toHaveLength(700);
   });
 
+  it("evicts old threads early when a timeline's content exceeds the character budget", () => {
+    remember("env-1:thread-a", 1);
+    rememberReadyThreadTimeline({
+      threadKey: "env-1:thread-b",
+      entries: [{ text: "x".repeat(600_000) }],
+    });
+
+    expect(peekRememberedThreadTimeline("env-1:thread-a")).toBeNull();
+    expect(peekRememberedThreadTimeline("env-1:thread-b")).not.toBeNull();
+  });
+
   it("trims every timeline except the requested one", () => {
     remember("env-1:thread-a", 1);
     remember("env-1:thread-b", 1);

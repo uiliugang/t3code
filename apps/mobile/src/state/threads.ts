@@ -12,7 +12,7 @@ import {
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
 import { createSteadyShellAtoms } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
@@ -76,9 +76,20 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   preserveMovedThreadKeysAtom,
   preserveAllMovedThreadsAtom,
 });
+const isLocalDraftThreadAtom = (ref: ScopedThreadRef) => {
+  const key = scopedThreadKey(ref.environmentId, ref.threadId);
+  return Atom.make((get) => {
+    const queued = get(threadOutboxManager.queuedMessagesByThreadKeyAtom)[key];
+    if (queued?.some((message) => message.creation !== undefined)) return true;
+    const outcome = get(pendingThreadCreationOutcomesAtom)[key];
+    return outcome?.kind === "failed";
+  });
+};
+
 export const environmentThreads = createEnvironmentThreadStateAtoms(
   connectionAtomRuntime,
   environmentThreadShells.threadExistsAtom,
+  isLocalDraftThreadAtom,
 );
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
   environmentThreads.stateAtom,

@@ -56,9 +56,11 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
   readonly socketSnapshot?: false;
   readonly transport?: "noise";
   readonly initiallyMissing?: boolean;
+  readonly localDraft?: boolean;
 }) {
   let present = !options?.initiallyMissing;
   const existsAtom = Atom.make(present);
+  const localDraftAtom = Atom.make(options?.localDraft ?? false);
   const httpRequests = yield* Queue.unbounded<number>();
   const subscriptions = yield* Queue.unbounded<{
     readonly afterSequence: number | undefined;
@@ -231,7 +233,11 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
       ),
     ),
   );
-  const raw = createEnvironmentThreadStateAtoms(runtime, () => existsAtom);
+  const raw = createEnvironmentThreadStateAtoms(
+    runtime,
+    () => existsAtom,
+    () => localDraftAtom,
+  );
   const details = createEnvironmentThreadDetailAtoms(raw.stateAtom);
   const ref = { environmentId: TARGET.environmentId, threadId: THREAD_ID };
   const stateAtom = details.stateAtom(ref);
@@ -306,6 +312,27 @@ describe("createEnvironmentThreadStateAtoms", () => {
         unmount();
         yield* Deferred.await(subscription.closed);
       }),
+  );
+
+  it.effect("skips remote synchronization for a local draft until the shell confirms it", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ initiallyMissing: true, localDraft: true });
+      const unmount = h.registry.mount(h.stateAtom);
+      // The draft has no shell and no saved session, so it opens no stream, loads no
+      // cache, and issues no 404 retries until creation is confirmed.
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      expect(h.counts()).toEqual({ httpLoads: 0, diskLoads: 0, opened: 0, active: 0 });
+
+      h.confirmCreated();
+      const subscription = yield* Queue.take(h.subscriptions);
+      yield* Queue.offer(subscription.events, { kind: "synchronized" });
+      yield* observeState(h.registry, h.stateAtom, (state) => state.status === "live");
+      expect(currentThread(h.registry, h.stateAtom).thread.id).toBe(THREAD_ID);
+      expect(h.counts()).toEqual({ httpLoads: 1, diskLoads: 1, opened: 1, active: 1 });
+      unmount();
+      yield* Deferred.await(subscription.closed);
+    }),
   );
 
   it.effect("keeps warm data and resumes a completed cursor without loading another snapshot", () =>

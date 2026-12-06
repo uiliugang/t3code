@@ -60,10 +60,18 @@ const pinDiscoveryFailed = () =>
     hop: "tunnel",
   });
 
+const sameKey = (left: Uint8Array, right: Uint8Array) =>
+  left.length === right.length && left.every((byte, index) => byte === right[index]);
+
 const discoverPin = Effect.fn("connectNoise.discoverPin")(
   function* (httpBaseUrl: string, environmentId: EnvironmentId) {
     const origin = URL.parse(httpBaseUrl);
-    if (origin?.protocol !== "https:" || origin.username || origin.password)
+    // The key route is public and carries no credential, so a LAN address may serve it over plain HTTP.
+    if (
+      (origin?.protocol !== "https:" && origin?.protocol !== "http:") ||
+      origin.username ||
+      origin.password
+    )
       return yield* invalidPin();
     const response = yield* HttpClient.get(new URL(CONNECT_NOISE_KEY_PATH, origin)).pipe(
       Effect.provideService(FetchHttpClient.RequestInit, {
@@ -156,6 +164,7 @@ export function makeEncryptedRelay<R, E, R2 = never>(options: {
         bootstrap: RelayEnvironmentConnectResponse,
         mode: "rpc" | "media",
         rememberKey?: Effect.Effect<void, ConnectionBlockedError>,
+        wsBaseUrl: string = bootstrap.endpoint.wsBaseUrl,
       ) {
         const reply = yield* options.loadPeer.pipe(
           Effect.flatMap((createPeer) =>
@@ -163,7 +172,7 @@ export function makeEncryptedRelay<R, E, R2 = never>(options: {
               {
                 pin: { environmentId, key },
                 credential: bootstrap.credential,
-                wsBaseUrl: bootstrap.endpoint.wsBaseUrl,
+                wsBaseUrl,
                 createPeer,
               },
               mode,
@@ -224,9 +233,16 @@ export function makeEncryptedRelay<R, E, R2 = never>(options: {
           options.enabled() ? readPin(store, environmentId) : Effect.succeed(null),
         ),
         open: Effect.fn("NoiseConnections.open")(
-          (environmentId: EnvironmentId, key: Uint8Array, mode: "rpc" | "media" = "rpc") =>
+          (
+            environmentId: EnvironmentId,
+            key: Uint8Array,
+            mode: "rpc" | "media" = "rpc",
+            endpoint?: ClientCapabilities.NoiseEndpointOverride,
+          ) =>
             mint(environmentId).pipe(
-              Effect.flatMap((bootstrap) => open(environmentId, key, bootstrap, mode)),
+              Effect.flatMap((bootstrap) =>
+                open(environmentId, key, bootstrap, mode, undefined, endpoint?.wsBaseUrl),
+              ),
             ),
         ),
         ...(automatic
@@ -240,8 +256,62 @@ export function makeEncryptedRelay<R, E, R2 = never>(options: {
               }),
               readRelayPin: (environmentId: EnvironmentId) =>
                 readPin(automatic.storage, environmentId),
-              openRelay: Effect.fn("connectNoise.openRelay")(function* (environmentId) {
+              probeDirectEndpoint: Effect.fn("connectNoise.probeDirectEndpoint")(function* (
+                environmentId: EnvironmentId,
+                httpBaseUrl: string,
+              ) {
+                const saved = yield* readPin(automatic.storage, environmentId).pipe(
+                  Effect.orElseSucceed(() => null),
+                );
+                const discovered = yield* discoverPin(httpBaseUrl, environmentId).pipe(
+                  Effect.provide(FetchHttpClient.layer),
+                  Effect.orElseSucceed(() => null),
+                );
+                if (saved !== null) {
+                  if (discovered === null) return "unprepared" as const;
+                  return sameKey(saved, discovered) ? ("ready" as const) : ("refused" as const);
+                }
+                if (discovered !== null) return "ready" as const;
+                return (yield* automatic.allowCompatibility)
+                  ? ("compatibility" as const)
+                  : ("unprepared" as const);
+              }),
+              openRelay: Effect.fn("connectNoise.openRelay")(function* (
+                environmentId: EnvironmentId,
+                endpoint?: ClientCapabilities.NoiseEndpointOverride,
+              ) {
                 const saved = yield* readPin(automatic.storage, environmentId);
+                if (endpoint !== undefined) {
+                  const key =
+                    saved ??
+                    (yield* discoverPin(endpoint.httpBaseUrl, environmentId).pipe(
+                      Effect.provide(FetchHttpClient.layer),
+                    ));
+                  if (key === null) {
+                    if (yield* automatic.allowCompatibility) return null;
+                    return yield* encryptionUnavailable();
+                  }
+                  // Mint only once the direct address has proven it offers the key.
+                  const bootstrap = yield* mint(environmentId);
+                  const rememberKey =
+                    saved === null
+                      ? automatic.storage.setItem(environmentId, Base64Url.encode(key), null).pipe(
+                          Effect.mapError(invalidPin),
+                          Effect.flatMap((stored) =>
+                            stored === false ? Effect.fail(invalidPin()) : Effect.void,
+                          ),
+                        )
+                      : Effect.void;
+                  const connection = yield* open(
+                    environmentId,
+                    key,
+                    bootstrap,
+                    "rpc",
+                    rememberKey,
+                    endpoint.wsBaseUrl,
+                  );
+                  return { key, connection };
+                }
                 const bootstrap = yield* mint(environmentId);
                 const key =
                   saved ??

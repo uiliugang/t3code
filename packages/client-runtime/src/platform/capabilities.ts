@@ -97,6 +97,14 @@ export interface ApprovedNoiseConnection {
   readonly authSessionState: AuthSessionState;
 }
 
+/** A direct address to open Noise against instead of the relay tunnel. */
+export interface NoiseEndpointOverride {
+  readonly httpBaseUrl: string;
+  readonly wsBaseUrl: string;
+}
+
+export type NoiseDirectEndpointProbe = "ready" | "refused" | "unprepared" | "compatibility";
+
 export class NoiseConnections extends Context.Service<
   NoiseConnections,
   {
@@ -108,18 +116,26 @@ export class NoiseConnections extends Context.Service<
     ) => Effect.Effect<Uint8Array | null, ConnectionAttemptError>;
     readonly openRelay?: (
       environmentId: EnvironmentId,
+      endpoint?: NoiseEndpointOverride,
     ) => Effect.Effect<
       { readonly key: Uint8Array; readonly connection: ApprovedNoiseConnection } | null,
       ConnectionAttemptError,
       Scope.Scope
     >;
+    /** Checks a direct address without spending a relay credential. */
+    readonly probeDirectEndpoint?: (
+      environmentId: EnvironmentId,
+      httpBaseUrl: string,
+    ) => Effect.Effect<NoiseDirectEndpointProbe>;
     readonly openBrowserMedia?: (
       environmentId: EnvironmentId,
       key: Uint8Array,
+      endpoint?: NoiseEndpointOverride,
     ) => Effect.Effect<import("../device/hubAccess.ts").DeviceMediaTransport, never, Scope.Scope>;
     readonly openMediaOrigins?: (
       environmentId: EnvironmentId,
       key: Uint8Array,
+      endpoint?: NoiseEndpointOverride,
     ) => Effect.Effect<
       import("../connection/model.ts").NoiseMediaOrigins | undefined,
       never,
@@ -132,6 +148,7 @@ export class NoiseConnections extends Context.Service<
       environmentId: EnvironmentId,
       key: Uint8Array,
       mode?: "rpc" | "media",
+      endpoint?: NoiseEndpointOverride,
     ) => Effect.Effect<ApprovedNoiseConnection, ConnectionAttemptError, Scope.Scope>;
   }
 >()("@t3tools/client-runtime/platform/capabilities/NoiseConnections") {}
