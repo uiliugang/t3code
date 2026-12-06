@@ -62,10 +62,11 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
   const resolveWidth = (persisted: number | null): number => {
     if (ratio === undefined) return clamp(persisted ?? defaultWidth, defaultWidth);
     if (ratioRow === null) return clamp(defaultWidth, defaultWidth);
-    return clamp(
-      Math.round((persisted ?? ratio.defaultFraction) * ratioRow),
-      clamp(ratioDefaultWidth, defaultWidth),
-    );
+    const fraction =
+      persisted !== null && Number.isFinite(persisted) && persisted > 0 && persisted < 1
+        ? persisted
+        : ratio.defaultFraction;
+    return clamp(Math.round(fraction * ratioRow), clamp(ratioDefaultWidth, defaultWidth));
   };
 
   const readWidth = (): number | null => {
@@ -148,7 +149,14 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
 
   return {
     width: clampedWidth,
-    setWidth: (value) => commitWidth(storageKey, clamp(value, defaultWidth)),
+    setWidth: (value) => {
+      const clamped = clamp(value, defaultWidth);
+      if (ratio !== undefined) {
+        if (ratioRow !== null) commitWidth(storageKey, clamped / ratioRow);
+        return;
+      }
+      commitWidth(storageKey, clamped);
+    },
     resetWidth,
     handlers: {
       ref: drag.ref,

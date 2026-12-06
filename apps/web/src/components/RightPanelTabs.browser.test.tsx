@@ -178,9 +178,7 @@ describe("add surface launcher", () => {
       expect(onAddSideChat).toHaveBeenCalledTimes(1);
     });
     // The tab joins the panel that is already open instead of opening a second one.
-    expect(
-      document.querySelectorAll('[data-preview-panel-mode="inline"]'),
-    ).toHaveLength(1);
+    expect(document.querySelectorAll('[data-preview-panel-mode="inline"]')).toHaveLength(1);
   });
 
   it("keeps menu focus and surface shortcuts working when Mod+T is pressed again while the Add menu is open", async () => {

@@ -7,7 +7,14 @@ import {
   Minimize2Icon,
 } from "lucide-react";
 import { useGT } from "gt-react";
-import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
+import {
+  memo,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { cn } from "~/lib/utils";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
@@ -77,8 +84,23 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   const t = useUiTranslation();
   const gt = useGT();
   const closeFromPanelByPointer = useRef(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const hasShortcuts = shortcuts !== undefined && shortcuts.length > 0;
+  if (!hasShortcuts && shortcutsOpen) {
+    setShortcutsOpen(false);
+  }
   const shortcutsLabel = gt`Open in split panel`;
+  const handleShortcutsMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!shortcuts || event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.key.length !== 1) return;
+    const key = event.key.toLowerCase();
+    const action = shortcuts.find((item) => item.available && item.shortcut?.toLowerCase() === key);
+    if (!action) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setShortcutsOpen(false);
+    action.onClick();
+  };
   const rightPanelUnavailable = rightPanelUnavailableLabel ?? t("Right panel is unavailable");
   const threadPanelToggle = (
     <Toggle
@@ -118,40 +140,46 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       {hasShortcuts ? (
         // A fixed trigger with a downward menu: it never moves and never covers the title,
         // whether the split is collapsed or open.
-        <SharedTooltipTrigger
-          render={<span className="flex shrink-0" />}
-          label={shortcutsLabel}
-          side="bottom"
-        >
-          <Menu>
-            <MenuTrigger
-              render={
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  className="shrink-0 [-webkit-app-region:no-drag]"
-                  aria-label={shortcutsLabel}
-                />
-              }
-            >
-              <PlusIcon className="size-4" />
-            </MenuTrigger>
-            <MenuPopup align="end" side="bottom" sideOffset={6}>
-              {shortcuts.map((action) => (
-                <MenuItem
-                  key={action.label}
-                  disabled={!action.available}
-                  onClick={action.onClick}
-                >
-                  {action.icon}
-                  <span className="min-w-0 truncate">{action.label}</span>
-                  {action.shortcut ? <MenuShortcut>{action.shortcut}</MenuShortcut> : null}
-                </MenuItem>
-              ))}
-            </MenuPopup>
-          </Menu>
-        </SharedTooltipTrigger>
+        <Menu open={shortcutsOpen} onOpenChange={setShortcutsOpen}>
+          <SharedTooltipTrigger
+            label={shortcutsLabel}
+            side="bottom"
+            render={
+              <MenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    className="shrink-0 [-webkit-app-region:no-drag]"
+                    aria-label={shortcutsLabel}
+                  />
+                }
+              />
+            }
+          >
+            <PlusIcon className="size-4" />
+          </SharedTooltipTrigger>
+          <MenuPopup
+            align="end"
+            side="bottom"
+            sideOffset={6}
+            onKeyDownCapture={handleShortcutsMenuKeyDown}
+          >
+            {shortcuts.map((action) => (
+              <MenuItem
+                key={action.label}
+                disabled={!action.available}
+                aria-keyshortcuts={action.shortcut}
+                onClick={action.onClick}
+              >
+                {action.icon}
+                <span className="min-w-0 truncate">{action.label}</span>
+                {action.shortcut ? <MenuShortcut>{action.shortcut}</MenuShortcut> : null}
+              </MenuItem>
+            ))}
+          </MenuPopup>
+        </Menu>
       ) : null}
       {showThreadPanelControl ? threadPanelControl : null}
       {showTerminalControl ? (

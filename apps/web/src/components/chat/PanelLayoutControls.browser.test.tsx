@@ -110,7 +110,9 @@ describe("split panel launcher", () => {
   it("closes on a second trigger click, on Escape, and on a click outside", async () => {
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
     await using screen = await render(
-      <PanelLayoutControls {...baseProps({ shortcuts: shortcutsFixture([{ label: "Browser" }]) })} />,
+      <PanelLayoutControls
+        {...baseProps({ shortcuts: shortcutsFixture([{ label: "Browser" }]) })}
+      />,
       { container: rightAlignedTitlebar("100vw") },
     );
 
@@ -161,16 +163,12 @@ describe("split panel launcher", () => {
     await using screen = await render(
       <PanelLayoutControls {...baseProps({ shortcuts, rightPanelOpen: false })} />,
     );
-    await expect
-      .element(screen.getByRole("button", { name: "Open in split panel" }))
-      .toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Open in split panel" })).toBeVisible();
 
     await screen.rerender(
       <PanelLayoutControls {...baseProps({ shortcuts, rightPanelOpen: true })} />,
     );
-    await expect
-      .element(screen.getByRole("button", { name: "Open in split panel" }))
-      .toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Open in split panel" })).toBeVisible();
   });
 });
 
