@@ -2042,6 +2042,8 @@ interface ActiveAcpTurn {
         readonly itemOrdinal: number;
       }
     | undefined;
+  /** The latest retry, kept across a stray output chunk that settled `providerRetry`. */
+  lastOutcomeRetry?: ActiveAcpTurn["providerRetry"];
   contextUsage: ThreadTokenUsageSnapshot | null;
   nativeMetadata: OrchestrationV2ProviderThreadNativeMetadata | null;
   readonly tools: Map<string, AcpToolCallState & { readonly backgroundCommandTaskId?: string }>;
@@ -3924,9 +3926,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   : (previous?.retry.maxAttempts ?? null),
               retryDelayMs: notice.retryDelayMs ?? null,
             },
-            startedAt: previous?.startedAt ?? (yield* DateTime.now),
+            // A stray output chunk clears `providerRetry`; keep the burst's start time and row.
+            startedAt:
+              previous?.startedAt ?? context.lastOutcomeRetry?.startedAt ?? (yield* DateTime.now),
             itemOrdinal:
               previous?.itemOrdinal ??
+              context.lastOutcomeRetry?.itemOrdinal ??
               (yield* resolveItemOrdinal(context, `terminal-failure:${context.providerTurnId}`)),
           };
           yield* emitProviderRetry(context, "running");
@@ -3955,6 +3960,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           ) {
             return undefined;
           }
+          // Never advertise a burst larger than the retries left in the turn.
+          const remainingTotal = outcomeRetryMaxTotalAttempts - context.totalOutcomeRetries;
+          const burstMaxAttempts = Math.min(
+            outcomeRetryMaxAttempts,
+            context.consecutiveOutcomeRetries + remainingTotal,
+          );
           const attempt = context.consecutiveOutcomeRetries + 1;
           context.consecutiveOutcomeRetries = attempt;
           context.totalOutcomeRetries += 1;
@@ -3965,9 +3976,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             sessionId: context.nativeThreadId,
             failure: hiddenFailure.failure,
             attempt,
-            maxAttempts: flavor.outcomeRetry === undefined ? null : outcomeRetryMaxAttempts,
+            maxAttempts: flavor.outcomeRetry === undefined ? null : burstMaxAttempts,
             retryDelayMs: delayMs > 0 ? delayMs : null,
           });
+          context.lastOutcomeRetry = context.providerRetry;
           return {
             failure: hiddenFailure.failure,
             threadDisposition: hiddenFailure.threadDisposition,
@@ -7987,6 +7999,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             update.sessionUpdate === "agent_thought"
           ) {
             context.outcomeRetryMadeProgress = true;
+            context.lastOutcomeRetry = undefined;
           }
           if (
             update.sessionUpdate !== "tool_call_update" &&
@@ -10765,6 +10778,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               (followsAgentWorkState &&
                 rootSessionId !== null &&
                 hasWorkingDescendant(rootSessionId)));
+          // A failed retry that emitted a stray output chunk cleared `providerRetry`; its last
+          // recorded attempt still belongs on the terminal.
+          const finalRetry =
+            settledStatus === "failed"
+              ? (context.providerRetry ?? context.lastOutcomeRetry)
+              : undefined;
           yield* emitProviderEvent(
             settledStatus === "failed"
               ? {
@@ -10780,11 +10799,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   status: settledStatus,
                   ...(childTurnsContinue ? { childTurnsContinue: true } : {}),
                   failure: failure ?? makeProviderFailure({ class: "provider_error" }),
-                  ...(context.providerRetry === undefined
+                  ...(finalRetry === undefined
                     ? {}
                     : {
-                        retry: context.providerRetry.retry,
-                        retryStartedAt: context.providerRetry.startedAt,
+                        retry: finalRetry.retry,
+                        retryStartedAt: finalRetry.startedAt,
                       }),
                   threadDisposition,
                 }
@@ -10812,6 +10831,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               });
             }
           }
+          context.lastOutcomeRetry = undefined;
           yield* Ref.set(activeTurn, null);
           yield* reportRuntimeGone;
           if (settledStatus === "completed" && !directStopQuarantine) {
@@ -11238,6 +11258,23 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           yield* Ref.set(completedCompactionIds, new Set());
           yield* Ref.set(snapshot, emptySnapshotState());
           return true;
+        });
+
+        /** Brings the agent runtime back to this turn's session after a teardown or restart. */
+        const restoreRuntimeForActiveTurn = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          yield* restartRuntimeAfterTeardownIfRequired(context.input.threadId);
+          const activated = yield* activateSession(context.nativeThreadId, context.input.threadId);
+          yield* Ref.set(activeSessionId, activated.sessionId);
+          yield* Ref.set(loadingSessionId, null);
+          yield* setActiveSessionSetup(activated);
+          yield* configureSession(
+            activated,
+            context.input.modelSelection,
+            context.input.runtimePolicy,
+          );
+          yield* Ref.set(activeSelection, context.input.modelSelection);
+          yield* Ref.set(activeInteractionMode, context.input.runtimePolicy.interactionMode);
+          yield* Deferred.succeed(context.promptWireSettled, undefined);
         });
 
         const commitAcpAppContext = Effect.fnUntraced(function* (input: {
@@ -12038,26 +12075,37 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 if (retryFiber !== undefined) {
                   yield* Fiber.interrupt(retryFiber).pipe(Effect.forkDetach, Effect.asVoid);
                 }
+                // The user's steer replaces the pending automatic retry, so settle its notice.
+                yield* runtimeCallbackPermit.withPermit(
+                  Effect.gen(function* () {
+                    context.lastOutcomeRetry = undefined;
+                    yield* emitProviderRetry(context, "cancelled");
+                  }),
+                );
                 if (yield* Ref.get(runtimeRestartRequired)) {
-                  yield* restartRuntimeAfterTeardownIfRequired(context.input.threadId);
-                  const activated = yield* activateSession(
-                    context.nativeThreadId,
-                    context.input.threadId,
+                  yield* restoreRuntimeForActiveTurn(context).pipe(
+                    Effect.catchCause((cause) =>
+                      Cause.hasInterruptsOnly(cause)
+                        ? Effect.interrupt
+                        : runtimeCallbackPermit.withPermit(
+                            Effect.gen(function* () {
+                              // A failed restore must not leave the turn open forever.
+                              if (context.finalized) return;
+                              yield* requireRuntimeRestart;
+                              yield* terminalizeOpenForegroundTools(context, "failed");
+                              yield* finalizeTurn(
+                                context,
+                                "failed",
+                                makeProviderFailure({
+                                  cause: Cause.squash(cause),
+                                  class: "provider_error",
+                                }),
+                              );
+                            }),
+                          ),
+                    ),
                   );
-                  yield* Ref.set(activeSessionId, activated.sessionId);
-                  yield* Ref.set(loadingSessionId, null);
-                  yield* setActiveSessionSetup(activated);
-                  yield* configureSession(
-                    activated,
-                    context.input.modelSelection,
-                    context.input.runtimePolicy,
-                  );
-                  yield* Ref.set(activeSelection, context.input.modelSelection);
-                  yield* Ref.set(
-                    activeInteractionMode,
-                    context.input.runtimePolicy.interactionMode,
-                  );
-                  yield* Deferred.succeed(context.promptWireSettled, undefined);
+                  if (context.finalized) return undefined;
                 }
               }
               const generation = yield* Ref.get(runtimeCallbackGeneration);
@@ -12356,25 +12404,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   ) {
                     return false;
                   }
-                  yield* restartRuntimeAfterTeardownIfRequired(context.input.threadId);
-                  const activated = yield* activateSession(
-                    context.nativeThreadId,
-                    context.input.threadId,
-                  );
-                  yield* Ref.set(activeSessionId, activated.sessionId);
-                  yield* Ref.set(loadingSessionId, null);
-                  yield* setActiveSessionSetup(activated);
-                  yield* configureSession(
-                    activated,
-                    context.input.modelSelection,
-                    context.input.runtimePolicy,
-                  );
-                  yield* Ref.set(activeSelection, context.input.modelSelection);
-                  yield* Ref.set(
-                    activeInteractionMode,
-                    context.input.runtimePolicy.interactionMode,
-                  );
-                  yield* Deferred.succeed(context.promptWireSettled, undefined);
+                  yield* restoreRuntimeForActiveTurn(context);
                   return true;
                 }),
               );
@@ -12398,14 +12428,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               false,
             );
           }).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                if (context.outcomeRetryFiber === selfFiber) {
-                  context.outcomeRetryFiber = undefined;
-                  context.awaitingOutcomeRetry = false;
-                }
-              }),
-            ),
+            // Finalize on failure before clearing the retry state, so a failed restart or
+            // dispatch cannot leave the turn waiting on a retry that no longer exists.
             Effect.catchCause((cause) => {
               if (Cause.hasInterruptsOnly(cause)) return Effect.void;
               return runtimeCallbackPermit.withPermit(
@@ -12426,6 +12450,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 }),
               );
             }),
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (context.outcomeRetryFiber === selfFiber) {
+                  context.outcomeRetryFiber = undefined;
+                  context.awaitingOutcomeRetry = false;
+                }
+              }),
+            ),
           );
           selfFiber = yield* retryEffect.pipe(Effect.forkIn(sessionScope));
           context.outcomeRetryFiber = selfFiber;

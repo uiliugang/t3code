@@ -323,6 +323,10 @@ describe("watchAntigravityPromptOutcome", () => {
           "API error (attempt 2): request failed: stream idle timeout (10m0s): context deadline exceeded",
           "API error (attempt 2): request failed: stream idle timeout (10m0s): context deadline exceeded",
         ],
+        [
+          "API error (attempt 1): request failed: http2: stream error: stream ID 1; INTERNAL_ERROR",
+          "API error (attempt 1): request failed: http2: stream error: stream ID 1; INTERNAL_ERROR",
+        ],
       ] as const) {
         assert.deepEqual(
           yield* turn([
@@ -340,6 +344,48 @@ describe("watchAntigravityPromptOutcome", () => {
           },
         );
       }
+      // The harness error text leads the payload, but the 16 KiB read cuts off a long Go stack
+      // trace after it. The error string must still decode and auto-resume.
+      const transport =
+        "API error (attempt 1): request failed: http2: stream error: stream ID 1; INTERNAL_ERROR";
+      const truncatedPayload = encodeLengthField(
+        24,
+        encodeLengthField(
+          3,
+          Buffer.concat([
+            encodeLengthField(2, Buffer.from(transport)),
+            encodeLengthField(3, Buffer.from("x".repeat(20_000))),
+          ]),
+        ),
+      );
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, truncatedPayload],
+        ]),
+        {
+          ...reusable({
+            class: "transport_error",
+            message: transport,
+            code: null,
+            retryable: true,
+          }),
+          resumeWith: "continue",
+        },
+      );
+      // A lowercase "eof" in an ordinary message is not a transport failure.
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, protobufErrorPayload("API error: syntax error before eof")],
+        ]),
+        reusable({
+          class: "provider_error",
+          message: "API error: syntax error before eof",
+          code: null,
+          retryable: null,
+        }),
+      );
       // Non-transient structured harness errors surface their message without auto-resuming.
       assert.deepEqual(
         yield* turn([

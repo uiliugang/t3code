@@ -30,8 +30,24 @@ const API_ERROR =
 const STATUS_ERROR = /(?<![A-Z_])([A-Z_]+) \(code (\d{3})\): (\P{Cc}+)/u;
 // Go harness transport/stream errors when no HTTP status code was returned.
 const HARNESS_API_ERROR = /API error(?: \(attempt \d+\))?: \P{Cc}+/u;
+// Concrete transport failures, absent from ordinary stack traces, so they hold even without a
+// decoded harness message.
 const TRANSIENT_TRANSPORT_ERROR =
-  /\b(?:connection reset by peer|broken pipe|unexpected EOF|EOF|stream reading error|stream idle timeout|context deadline exceeded|i\/o timeout|TLS handshake timeout|Client\.Timeout|connection refused|no such host|temporary failure in name resolution|network is unreachable|use of closed network connection|client connection lost|server sent GOAWAY|stream error:|bad gateway|service unavailable|gateway timeout|overloaded)\b/i;
+  /\b(?:connection reset by peer|broken pipe|stream reading error|stream idle timeout|context deadline exceeded|i\/o timeout|TLS handshake timeout|Client\.Timeout|connection refused|no such host|temporary failure in name resolution|network is unreachable|use of closed network connection|client connection lost|server sent GOAWAY)\b/i;
+// Go's HTTP/2 layer renders a stream failure as "http2: stream error: stream ID 1; INTERNAL_ERROR",
+// where the trailing colon is not a word boundary.
+const TRANSIENT_STREAM_ERROR = /\bstream error\s*:/i;
+// Match "unexpected EOF" or a transport's ": EOF" case-sensitively for EOF, so a lowercase "eof"
+// in an arbitrary message such as "syntax error before eof" is not a transport failure.
+const TRANSIENT_EOF = /\bunexpected EOF\b|:\s*EOF(?=$|\s|["'.,;)\]])/;
+// Loose harness renderings of a network outage; trusted only in the harness's own message.
+const TRANSIENT_HARNESS_WORD =
+  /\b(?:bad gateway|service unavailable|gateway timeout|overloaded)\b/i;
+const isTransientTransport = (text: string, concreteOnly: boolean) =>
+  TRANSIENT_TRANSPORT_ERROR.test(text) ||
+  TRANSIENT_STREAM_ERROR.test(text) ||
+  TRANSIENT_EOF.test(text) ||
+  (!concreteOnly && TRANSIENT_HARNESS_WORD.test(text));
 const ERROR_STEP_ROOT_FIELDS = new Set([24]);
 const ERROR_STEP_BODY_FIELDS = new Set([3]);
 const ERROR_STEP_DETAIL_FIELDS = new Set([2]);
@@ -175,9 +191,11 @@ function statusError(text: string) {
 
 function protobufErrorMessage(payload: Uint8Array | null): string | undefined {
   if (payload === null) return undefined;
-  const body = protobufFields(payload, ERROR_STEP_ROOT_FIELDS).get(24);
+  // The payload is truncated at MAX_ERROR_PAYLOAD_BYTES, so a large Go stack trace after the
+  // message leaves the containers short; keep their truncated bytes and read the leaf strictly.
+  const body = protobufFields(payload, ERROR_STEP_ROOT_FIELDS, true).get(24);
   if (!(body instanceof Uint8Array)) return undefined;
-  const detail = protobufFields(body, ERROR_STEP_BODY_FIELDS).get(3);
+  const detail = protobufFields(body, ERROR_STEP_BODY_FIELDS, true).get(3);
   if (!(detail instanceof Uint8Array)) return undefined;
   const message = protobufFields(detail, ERROR_STEP_DETAIL_FIELDS).get(2);
   if (!(message instanceof Uint8Array)) return undefined;
@@ -286,7 +304,9 @@ function turnFailure(
   if (apiError === null) {
     const harnessMessage =
       protobufErrorMessage(step?.payload ?? null) ?? HARNESS_API_ERROR.exec(text)?.[0].trim();
-    if (TRANSIENT_TRANSPORT_ERROR.test(harnessMessage ?? text)) {
+    // Without the harness's own message, only concrete transport patterns may match the raw
+    // payload; loose words could appear in an ordinary stack trace.
+    if (isTransientTransport(harnessMessage ?? text, harnessMessage === undefined)) {
       return {
         failure: makeProviderFailure({
           class: "transport_error",
@@ -445,6 +465,7 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
 function protobufFields(
   bytes: Uint8Array,
   wanted: ReadonlySet<number>,
+  allowTruncated = false,
 ): Map<number, number | Uint8Array> {
   const result = new Map<number, number | Uint8Array>();
   let offset = 0;
@@ -475,7 +496,14 @@ function protobufFields(
       if (wanted.has(number) && !result.has(number)) result.set(number, value);
     } else if (wire === 1 || wire === 5 || wire === 2) {
       const length = wire === 2 ? varint() : wire === 1 ? 8 : 4;
-      if (length === undefined || length > bytes.length - offset) return result;
+      if (length === undefined) return result;
+      if (length > bytes.length - offset) {
+        // A container cut off by MAX_ERROR_PAYLOAD_BYTES still holds the fields before the cut.
+        if (allowTruncated && wire === 2 && wanted.has(number) && !result.has(number)) {
+          result.set(number, bytes.subarray(offset));
+        }
+        return result;
+      }
       if (wire === 2 && wanted.has(number) && !result.has(number)) {
         result.set(number, bytes.subarray(offset, offset + length));
       }
