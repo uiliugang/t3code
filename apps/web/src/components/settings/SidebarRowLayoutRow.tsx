@@ -53,7 +53,6 @@ import { projectGroupsSpanEnvironments } from "../../sidebarProjectGrouping";
 import { sidebarProviderEntriesAtom } from "../Sidebar";
 import { SidebarPointerSensor } from "../Sidebar.pointer";
 import { SidebarThreadRow } from "../sidebar/SidebarThreadRow";
-import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 import {
   previewThreads,
   seededPreviewRandom,
@@ -698,7 +697,6 @@ function PreviewSidebar(props: { layout: SidebarRowLayout }) {
   const multiplePullRequestsSupported = useSupportsMultiplePullRequests(environmentId);
   const environments = useEnvironmentIdentities();
   const machines = useEnvironmentMachines();
-  const privacy = usePrivacyDisplay();
   const providerEntries = useAtomValue(sidebarProviderEntriesAtom);
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const spansEnvironments = projectGroupsSpanEnvironments(useSidebarProjectGroups());
@@ -812,7 +810,7 @@ function PreviewSidebar(props: { layout: SidebarRowLayout }) {
                     : (machines.get(environmentId) ?? "server")
                 }
                 project={sample.project}
-                projectDisplayName={privacy.projectName(sample.thread, sample.project.title)}
+                projectDisplayName={sample.project.title}
                 providerEntryByInstanceId={entries}
                 timestampFormat={timestampFormat}
                 onThreadClick={noop}

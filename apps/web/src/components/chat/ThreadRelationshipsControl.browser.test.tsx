@@ -9,7 +9,7 @@ import {
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -110,8 +110,6 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 
 import { render } from "../../../test/render";
 import { isMacPlatform } from "../../lib/utils";
-import { privacyThreadAlias } from "../../privacy/privacyDisplay";
-import { setPrivacyModeEnabled } from "../../privacy/privacyMode";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ToastProvider } from "../ui/toast";
@@ -251,68 +249,4 @@ it("opens an idle child beside the thread, and in its place with the modifier", 
     expect(screen.router?.state.location.pathname).toBe("/local/omitted-child"),
   );
   expect(panel().surfaces).toHaveLength(1);
-});
-
-it("redacts a remote subagent's title and tooltip but keeps the environment it runs on", async () => {
-  setup();
-  using _privacy = { [Symbol.dispose]: () => setPrivacyModeEnabled(false) };
-  setPrivacyModeEnabled(true);
-  const projection = makeThreadProjectionFixture();
-  const sentinel = "SENTINEL REMOTE SUBAGENT TITLE";
-  const remoteEnvironmentId = EnvironmentId.make("remote-environment");
-  const remoteThreadId = ThreadId.make("remote-thread");
-  state.projection = {
-    ...projection,
-    subagents: [
-      {
-        id: NodeId.make("remote-agent"),
-        threadId: projection.thread.id,
-        runId: null,
-        parentNodeId: NodeId.make("parent"),
-        origin: "app_owned",
-        createdBy: "agent",
-        driver: "codex",
-        providerInstanceId: projection.thread.providerInstanceId,
-        providerThreadId: null,
-        childThreadId: null,
-        remoteChild: {
-          environmentId: remoteEnvironmentId,
-          threadId: remoteThreadId,
-          label: "Linked machine",
-          title: sentinel,
-        },
-        nativeTaskRef: null,
-        prompt: "Remote task",
-        title: sentinel,
-        model: null,
-        status: "running",
-        result: null,
-        startedAt: projection.thread.updatedAt,
-        completedAt: null,
-        updatedAt: projection.thread.updatedAt,
-      },
-    ],
-  };
-  await using screen = await render(
-    <ThreadRelationshipsPanel
-      environmentId={environmentId}
-      threadId={threadId}
-      showLineage
-      showSideChats={false}
-    />,
-    { router: "/environment/fork" },
-  );
-  const alias = privacyThreadAlias({ environmentId: remoteEnvironmentId, id: remoteThreadId });
-  const row = screen.getByRole("button", { name: new RegExp(alias) });
-  await expect.element(row).toBeVisible();
-  expect(screen.container.textContent).toContain("Linked machine");
-  expect(screen.container.textContent).not.toContain(sentinel);
-
-  await userEvent.hover(row);
-  await vi.waitFor(() =>
-    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(alias),
-  );
-  expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).not.toContain(
-    sentinel,
-  );
 });

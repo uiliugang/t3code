@@ -24,7 +24,6 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { ProjectLabel } from "../ProjectLabel";
-import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 
 import { msg, T, useGT, useMessages } from "gt-react";
 import { type ReactNode, useRef, useState } from "react";
@@ -90,7 +89,6 @@ export function ArchivedThreadsPanel() {
   const t = useUiTranslation();
   const gt = useGT();
   const m = useMessages();
-  const privacy = usePrivacyDisplay();
   const { scope, groups: projectGroups, environments } = useSettingsScope();
   const { unarchiveThread, confirmAndDeleteThread } = useThreadActions();
   const pendingActionsRef = useRef(new Set<string>());
@@ -228,7 +226,7 @@ export function ArchivedThreadsPanel() {
     const result = await settlePromise(async () => {
       const result = await (action === "unarchive"
         ? unarchiveThread(target)
-        : confirmAndDeleteThread(target, privacy.threadTitle(thread, thread.title)));
+        : confirmAndDeleteThread(target, thread.title));
       if (result._tag === "Success") refreshArchivedThreads();
       return result;
     }).finally(() => {
@@ -278,7 +276,7 @@ export function ArchivedThreadsPanel() {
             contextMenuSourceOf(event),
           );
         }}
-        title={privacy.threadTitle(thread, thread.title)}
+        title={thread.title}
         description={
           <span className={hasMultipleEnvironments ? "block truncate" : undefined}>
             {hasMultipleEnvironments ? `${thread.environmentLabel} · ` : null}
@@ -299,9 +297,7 @@ export function ArchivedThreadsPanel() {
                     type="button"
                     variant={action === "delete" ? "destructive-outline" : "outline"}
                     size="icon-sm"
-                    aria-label={m(
-                      threadLabel({ title: privacy.threadTitle(thread, thread.title) }),
-                    )}
+                    aria-label={m(threadLabel({ title: thread.title }))}
                     disabled={pendingKeys.has(threadKey)}
                     onClick={() => void handleThreadAction(action, thread)}
                   />

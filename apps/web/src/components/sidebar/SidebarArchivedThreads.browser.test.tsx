@@ -12,10 +12,8 @@ import { AsyncResult } from "effect/reactivity";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
-import { act, render } from "../../../test/render";
+import { render } from "../../../test/render";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
-import { privacyAliasCode } from "../../privacy/privacyAliases";
-import { setPrivacyModeEnabled } from "../../privacy/privacyMode";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { useEnvironmentScope } from "../../state/session";
 import { SidebarProvider } from "../ui/sidebar";
@@ -70,12 +68,10 @@ function archived(id: string, projectIdForThread = projectId): OrchestrationV2Th
 function Harness({
   query: initialQuery = "",
   projectKeys = null,
-  projectGroupKeyByRefKey,
   onOpenThread = vi.fn(),
 }: {
   readonly query?: string;
   readonly projectKeys?: ReadonlySet<string> | null;
-  readonly projectGroupKeyByRefKey?: ReadonlyMap<string, string>;
   readonly onOpenThread?: (target: { environmentId: EnvironmentId; threadId: ThreadId }) => void;
 }) {
   const [query, setQuery] = useState(initialQuery);
@@ -84,7 +80,6 @@ function Harness({
     environmentIds: [environmentId],
     environmentLabelById: new Map([[environmentId, "Local"]]),
     projectKeys,
-    ...(projectGroupKeyByRefKey ? { projectGroupKeyByRefKey } : {}),
     scopedProjectNames: projectKeys === null ? "" : "Selected project",
     query,
     onQueryChange: setQuery,
@@ -245,38 +240,4 @@ it("offers a clear action when filters match no archived threads", async () => {
   await expect
     .element(screen.getByRole("button", { name: "Show all archived threads" }))
     .toBeVisible();
-});
-
-it("reads one group alias for archived threads from different project refs, then restores names", async () => {
-  using _privacy = { [Symbol.dispose]: () => setPrivacyModeEnabled(false) };
-  setPrivacyModeEnabled(false);
-  const firstProject = ProjectId.make("grouped-first");
-  const secondProject = ProjectId.make("grouped-second");
-  const groupKey = "repository:grouped";
-  vi.mocked(useEnvironmentScope).mockReturnValue(true);
-  mockSnapshots(
-    [archived("First archived", firstProject), archived("Second archived", secondProject)],
-    [project(firstProject, "First project"), project(secondProject, "Second project")],
-  );
-  const projectGroupKeyByRefKey = new Map([
-    [`${environmentId}:${firstProject}`, groupKey],
-    [`${environmentId}:${secondProject}`, groupKey],
-  ]);
-  await using screen = await render(
-    <Harness projectGroupKeyByRefKey={projectGroupKeyByRefKey} />,
-  );
-  await expect.element(screen.getByText("First project", { exact: true })).toBeVisible();
-  await expect.element(screen.getByText("Second project", { exact: true })).toBeVisible();
-
-  await act(() => setPrivacyModeEnabled(true));
-  const alias = `Project ${privacyAliasCode(groupKey)}`;
-  expect(screen.container.textContent?.match(new RegExp(alias, "g"))).toHaveLength(2);
-  expect(screen.container.textContent).not.toContain("First project");
-  expect(screen.container.textContent).not.toContain("Second project");
-  expect(screen.container.textContent).not.toContain("First archived");
-  expect(screen.container.textContent).not.toContain("Second archived");
-
-  await act(() => setPrivacyModeEnabled(false));
-  await expect.element(screen.getByText("First project", { exact: true })).toBeVisible();
-  await expect.element(screen.getByText("Second project", { exact: true })).toBeVisible();
 });

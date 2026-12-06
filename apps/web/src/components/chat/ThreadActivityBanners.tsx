@@ -59,7 +59,6 @@ export function childInputNowItem(
   },
   resolve: MessageResolver = m,
   t: UiTranslator = translateUi.bind(null, "en"),
-  displayThreadTitle: (child: EnvironmentThreadShell) => string = (child) => child.title,
 ): (ThreadNowItem & { readonly waitingLabel: string }) | null {
   const { childThreadInputs, onOpenThread } = input;
   const first = childThreadInputs[0];
@@ -81,7 +80,7 @@ export function childInputNowItem(
         {index > 0 ? " " : null}
         <span className="whitespace-nowrap">
           <InlineButton tone="muted" onClick={() => onOpenThread(child.id, child.environmentId)}>
-            {displayThreadTitle(child)}
+            {child.title}
           </InlineButton>
           {index < childThreadInputs.length - 1 ? "," : null}
         </span>

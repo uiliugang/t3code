@@ -236,6 +236,7 @@ function CommandPaletteResultContent({
           <span
             className="truncate"
             dir={typeof title === "string" ? textDirection(title) : undefined}
+            data-privacy={item.threadRef ? "title" : undefined}
           >
             {title}
           </span>

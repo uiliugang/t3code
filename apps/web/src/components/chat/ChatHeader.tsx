@@ -51,7 +51,6 @@ import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
-import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -100,18 +99,6 @@ export const ChatHeader = memo(function ChatHeader({
 }: ChatHeaderProps) {
   const t = useUiTranslation();
   const gt = useGT();
-  const privacy = usePrivacyDisplay();
-  const displayThreadTitle = privacy.threadTitle(
-    { environmentId: activeThreadEnvironmentId, id: activeThreadId },
-    activeThreadTitle,
-  );
-  const displayParentTitle =
-    parentThreadLink === null
-      ? null
-      : privacy.threadTitle(
-          { environmentId: activeThreadEnvironmentId, id: parentThreadLink.threadId },
-          parentThreadLink.title,
-        );
   const capitalizeProjectNames = useClientSettings((settings) => settings.capitalizeProjectNames);
   const projects = useProjects();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
@@ -198,7 +185,6 @@ export const ChatHeader = memo(function ChatHeader({
   const titleButtonRef = useRef<HTMLButtonElement>(null);
   const startRename = () => {
     if (
-      privacy.enabled ||
       !isServerThread ||
       !readEnvironmentScope(activeThreadEnvironmentId, AuthOrchestrationOperateScope)
     )
@@ -325,6 +311,7 @@ export const ChatHeader = memo(function ChatHeader({
                 <ProjectFavicon project={activeProject} className="size-3.5" />
                 <MiddleTruncate
                   data-slot="workspace-breadcrumb-text"
+                  data-privacy={activeProject.isScratch ? undefined : "project"}
                   value={
                     activeProject.isScratch
                       ? t("No project")
@@ -357,19 +344,20 @@ export const ChatHeader = memo(function ChatHeader({
                   <button
                     type="button"
                     aria-label={t("Open parent thread: {title}", {
-                      title: displayParentTitle ?? "",
+                      title: parentThreadLink.title,
                     })}
                     onClick={() => onOpenThread(parentThreadLink.threadId)}
                     className="inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   />
                 }
-                label={displayParentTitle ?? ""}
+                label={parentThreadLink.title}
               >
                 <WorkspaceBreadcrumbText
                   aria-hidden
                   className={collapseParentTitle ? "w-0" : undefined}
+                  data-privacy="title"
                 >
-                  {displayParentTitle}
+                  {parentThreadLink.title}
                 </WorkspaceBreadcrumbText>
                 {collapseParentTitle ? (
                   <span aria-hidden data-parent-breadcrumb-ellipsis>
@@ -384,7 +372,7 @@ export const ChatHeader = memo(function ChatHeader({
           </>
         ) : null}
         <WorkspaceBreadcrumbItem current className="min-w-10 flex-1 gap-2">
-          {renamingTitle !== null && !privacy.enabled ? (
+          {renamingTitle !== null ? (
             <input
               autoFocus
               dir="auto"
@@ -411,17 +399,19 @@ export const ChatHeader = memo(function ChatHeader({
                 <button
                   ref={titleButtonRef}
                   type="button"
-                  aria-label={t("Thread actions for {title}", { title: displayThreadTitle })}
+                  aria-label={t("Thread actions for {title}", { title: activeThreadTitle })}
                   aria-haspopup="menu"
                   onClick={openMenuFromTitle}
                   onDoubleClick={canOperateThread ? handleTitleDoubleClick : undefined}
                   className="group/thread-title inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 />
               }
-              label={displayThreadTitle}
+              label={activeThreadTitle}
             >
-              <h2 className="min-w-0" dir={textDirection(displayThreadTitle)}>
-                <WorkspaceBreadcrumbText>{displayThreadTitle}</WorkspaceBreadcrumbText>
+              <h2 className="min-w-0" dir={textDirection(activeThreadTitle)}>
+                <WorkspaceBreadcrumbText data-privacy="title">
+                  {activeThreadTitle}
+                </WorkspaceBreadcrumbText>
               </h2>
               <ChevronDownIcon
                 aria-hidden
@@ -433,14 +423,16 @@ export const ChatHeader = memo(function ChatHeader({
             <SharedTooltipTrigger
               render={
                 <h2
-                  aria-label={displayThreadTitle}
+                  aria-label={activeThreadTitle}
                   className="min-w-0 flex-1"
-                  dir={textDirection(displayThreadTitle)}
+                  dir={textDirection(activeThreadTitle)}
                 />
               }
-              label={displayThreadTitle}
+              label={activeThreadTitle}
             >
-              <WorkspaceBreadcrumbText>{displayThreadTitle}</WorkspaceBreadcrumbText>
+              <WorkspaceBreadcrumbText data-privacy="title">
+                {activeThreadTitle}
+              </WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
           {renamingTitle === null && activeThreadLinkOrigin ? (

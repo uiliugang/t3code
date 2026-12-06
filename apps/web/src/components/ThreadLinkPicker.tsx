@@ -5,7 +5,6 @@ import { CheckIcon, MessageSquareIcon } from "lucide-react";
 import { T, useGT, Var } from "gt-react";
 import { useState } from "react";
 
-import { usePrivacyDisplay } from "~/privacy/privacyDisplay";
 import { useProjects, useVisibleThreadShells } from "~/state/entities";
 import { useConnectedEnvironmentIds, useEnvironment } from "~/state/environments";
 import { useThreadSearch } from "~/state/queries";
@@ -29,7 +28,6 @@ export function ThreadLinkPicker({
   onSelect: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
-  const privacy = usePrivacyDisplay();
   const threads = useVisibleThreadShells();
   const projects = useProjects();
   const otherEnvironmentIds = useConnectedEnvironmentIds().filter((id) => id !== environmentId);
@@ -96,11 +94,7 @@ export function ThreadLinkPicker({
               >
                 <PickerRowContent
                   icon={<MessageSquareIcon aria-hidden className="size-4 shrink-0" />}
-                  title={
-                    <span className="truncate">
-                      {privacy.threadTitle(thread, thread.title || gt`Untitled thread`)}
-                    </span>
-                  }
+                  title={<span className="truncate">{thread.title || gt`Untitled thread`}</span>}
                   description={
                     projectName ? (
                       <span className="truncate text-xs text-muted-foreground">{projectName}</span>

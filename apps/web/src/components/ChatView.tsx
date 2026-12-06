@@ -9,7 +9,6 @@ import {
   MessagesSquare,
 } from "lucide-react";
 import { useUiTranslation } from "../hooks/useUiTranslation";
-import { usePrivacyDisplay } from "../privacy/privacyDisplay";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react";
@@ -581,7 +580,6 @@ export default function ChatView(props: ChatViewProps) {
   const t = useUiTranslation();
   const gt = useGT();
   const messages = useMessages();
-  const privacy = usePrivacyDisplay();
   const {
     environmentId,
     threadId,
@@ -1086,10 +1084,7 @@ export default function ChatView(props: ChatViewProps) {
   const sideChatParent = useQuietThreadShell(sideChatParentRef);
   const parentThreadLink = (() => {
     if (sideChatParentRef !== null) {
-      const title =
-        sideChatParent === null
-          ? gt`Parent thread`
-          : privacy.threadTitle(sideChatParentRef, sideChatParent.title);
+      const title = sideChatParent?.title ?? gt`Parent thread`;
       // Embedded, the parent is the view around it.
       if (embedded) return { title, sideChat: true };
       return {
@@ -1104,10 +1099,7 @@ export default function ChatView(props: ChatViewProps) {
       };
     }
     if (parentSubagentThreadRef !== null) {
-      const title =
-        parentSubagentThread === null
-          ? gt`Parent thread`
-          : privacy.threadTitle(parentSubagentThreadRef, parentSubagentThread.title);
+      const title = parentSubagentThread?.title ?? gt`Parent thread`;
       // Embedded in its parent's panel, the parent is the view around it.
       if (
         parentPanel !== undefined &&
@@ -1144,7 +1136,7 @@ export default function ChatView(props: ChatViewProps) {
     if (delegatedFrom === null || delegatedFromRef === null) return null;
     const parentRef = delegatedFromRef;
     return {
-      title: privacy.threadTitle(parentRef, delegatedFromThread?.title ?? delegatedFrom.title),
+      title: delegatedFromThread?.title ?? delegatedFrom.title,
       environmentLabel: delegatedFromEnvironment?.label ?? activeThread?.linkOrigin?.label ?? "",
       // Only an environment this client is connected to can open the parent.
       ...(delegatedFromEnvironment === null

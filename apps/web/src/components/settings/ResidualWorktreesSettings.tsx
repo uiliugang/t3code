@@ -20,11 +20,9 @@ import {
   AlertDialogDescription,
   AlertDialogFooter,
 } from "../ui/alert-dialog";
-import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 
 export function ResidualWorktreesSettings({ environmentId }: { environmentId: EnvironmentId }) {
   const t = useUiTranslation();
-  const privacy = usePrivacyDisplay();
   const [open, setOpen] = useState(false);
   const query = useEnvironmentQuery(
     open ? serverEnvironment.residualWorktrees({ environmentId, input: {} }) : null,
@@ -124,7 +122,7 @@ export function ResidualWorktreesSettings({ environmentId }: { environmentId: En
                   : row.threads
                       .map(
                         (thread) =>
-                          `${privacy.threadTitle({ environmentId, id: thread.id }, thread.title)} (${t(thread.deleted ? "Deleted thread" : "Thread still exists")})`,
+                          `${thread.title} (${t(thread.deleted ? "Deleted thread" : "Thread still exists")})`,
                       )
                       .join(" · ")}
               </p>

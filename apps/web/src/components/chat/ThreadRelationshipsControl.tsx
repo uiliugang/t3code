@@ -64,7 +64,6 @@ import type { MessageResolver } from "~/i18n/messages";
 
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { useLinkedThreadOpener } from "../../state/linkedThreadView";
@@ -349,7 +348,6 @@ function RemoteSubagentRow(props: {
   const t = useUiTranslation();
   const gt = useGT();
   const m = useMessages();
-  const privacy = usePrivacyDisplay();
   const { remoteChild } = props.agent;
   const childRef = scopeThreadRef(remoteChild.environmentId, remoteChild.threadId);
   const child = useQuietThreadShell(childRef);
@@ -370,15 +368,11 @@ function RemoteSubagentRow(props: {
     completedAt: props.agent.completedAt ? DateTime.formatIso(props.agent.completedAt) : null,
   };
   const showElapsed = !failed && deriveSubagentElapsedMs(timing, 0) !== null;
-  const realTitle = child?.title ?? titles.data?.[childRef.threadId] ?? props.agent.title ?? null;
-  const displayTitle = relationshipThreadTitle({
-    title: realTitle ?? t("Subagent"),
+  const title = relationshipThreadTitle({
+    title: child?.title ?? titles.data?.[childRef.threadId] ?? props.agent.title ?? t("Subagent"),
     isSubagent: true,
   });
-  // The generic "Subagent" label names no thread, so it stays; a real title becomes the alias.
-  // The opener still records the real title for the tab it opens.
-  const title = realTitle === null ? displayTitle : privacy.threadTitle(childRef, displayTitle);
-  const opener = useLinkedThreadOpener(props.parentRef, remoteChild, displayTitle);
+  const opener = useLinkedThreadOpener(props.parentRef, remoteChild, title);
   const trigger = useSideThreadTrigger();
   return (
     <li className="group relative flex h-8 items-center rounded-lg">
@@ -446,7 +440,6 @@ function DelegatedFromRow(props: {
   readonly anyInstanceBadge: boolean;
 }) {
   const t = useUiTranslation();
-  const privacy = usePrivacyDisplay();
   const navigate = useNavigate();
   const router = useRouter();
   const { delegatedFrom } = props;
@@ -457,10 +450,7 @@ function DelegatedFromRow(props: {
   const readParent = useAtomCommand(threadTitlesRead);
   const [opening, setOpening] = useState(false);
   const label = environment?.label ?? props.fallbackLabel;
-  const title = privacy.threadTitle(
-    { environmentId: delegatedFrom.environmentId, id: delegatedFrom.threadId },
-    parent?.title ?? delegatedFrom.title,
-  );
+  const title = parent?.title ?? delegatedFrom.title;
   // The parent may have been deleted there since delegation, and the shell can't
   // tell a deleted parent from one this client never loaded, so ask its environment.
   const openParent = async () => {
@@ -547,7 +537,6 @@ export function ThreadRelationshipsPanel(props: {
 }) {
   const t = useUiTranslation();
   const m = useMessages();
-  const privacy = usePrivacyDisplay();
   const ref = scopeThreadRef(props.environmentId, props.threadId);
   const projection = useQuietThreadProjection(ref)?.projection ?? null;
   const providersByEnvironment = useEnvironmentProviders();
@@ -889,12 +878,7 @@ export function ThreadRelationshipsPanel(props: {
       ? null
       : isHiddenRelation(mergeTargetThreadId)
         ? null
-        : graph.nodes.get(mergeTargetThreadId)?.thread?.title == null
-          ? null
-          : privacy.threadTitle(
-              { environmentId: props.environmentId, id: mergeTargetThreadId },
-              graph.nodes.get(mergeTargetThreadId)!.thread!.title,
-            );
+        : (graph.nodes.get(mergeTargetThreadId)?.thread?.title ?? null);
 
   const renderRelationshipRow = ({ threadId, edge }: ThreadRelationshipWalkRow) => {
     const node = graph.nodes.get(threadId);
@@ -933,21 +917,16 @@ export function ThreadRelationshipsPanel(props: {
           ["pending", "running", "waiting"].includes(agent.nativeStatus))) &&
       agent.startedAt &&
       ["pending", "running", "waiting"].includes(agent.status);
-    const resolvedTitle =
-      workflowGroup?.workflow.workflowName ??
-      // Fresher than an archived snapshot's copy.
-      (Object.hasOwn(resolvedThreadTitles, threadId)
-        ? resolvedThreadTitles[threadId]
-        : undefined) ??
-      childThread?.title ??
-      agent?.title ??
-      threadId;
     const threadTitle = relationshipThreadTitle({
-      // A workflow name is not a session title; only thread titles are redacted.
       title:
-        workflowGroup === undefined
-          ? privacy.threadTitle({ environmentId: props.environmentId, id: threadId }, resolvedTitle)
-          : resolvedTitle,
+        workflowGroup?.workflow.workflowName ??
+        // Fresher than an archived snapshot's copy.
+        (Object.hasOwn(resolvedThreadTitles, threadId)
+          ? resolvedThreadTitles[threadId]
+          : undefined) ??
+        childThread?.title ??
+        agent?.title ??
+        threadId,
       isSubagent,
     });
     const childSelection = agent?.origin === "app_owned" ? childThread?.modelSelection : undefined;

@@ -31,8 +31,6 @@ import {
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
-import { usePrivacyDisplay } from "../../privacy/privacyDisplay";
-import { resolveProjectGroupKey } from "../../sidebarProjectGrouping";
 import { useEnvironmentScope } from "../../state/session";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
@@ -59,10 +57,6 @@ interface ArchivedThreadRowData {
   readonly id: ThreadId;
   readonly projectId: ProjectId;
   readonly title: string;
-  /** Alias rendered instead of the real title while privacy mode is on. */
-  readonly displayTitle: string;
-  /** Alias for the project's logical group, again display-only. */
-  readonly displayProjectName: string | null;
   readonly archivedAt: string | null;
   readonly createdAt: string;
   readonly sortAtMs: number;
@@ -74,8 +68,6 @@ export interface SidebarArchivedViewInput {
   readonly environmentIds: ReadonlyArray<EnvironmentId>;
   readonly environmentLabelById: ReadonlyMap<EnvironmentId, string>;
   readonly projectKeys: ReadonlySet<string> | null;
-  /** Logical group keys for project refs, so an archived row reads its group's alias. */
-  readonly projectGroupKeyByRefKey?: ReadonlyMap<string, string>;
   readonly scopedProjectNames: string;
   readonly query: string;
   readonly onQueryChange: (query: string) => void;
@@ -94,8 +86,6 @@ export function useSidebarArchivedThreads(input: SidebarArchivedViewInput): {
   readonly content: ReactNode;
 } {
   const { snapshots, error, isLoading, refresh } = useArchivedThreadSnapshots(input.environmentIds);
-  const privacy = usePrivacyDisplay();
-  const projectGroupKeyByRefKey = input.projectGroupKeyByRefKey ?? new Map<string, string>();
 
   const projectsByKey = new Map<string, EnvironmentProject>();
   for (const { environmentId, snapshot } of snapshots) {
@@ -107,34 +97,17 @@ export function useSidebarArchivedThreads(input: SidebarArchivedViewInput): {
   const normalizedQuery = input.query.trim().toLocaleLowerCase();
   const rows: ArchivedThreadRowData[] = snapshots
     .flatMap(({ environmentId, snapshot }) =>
-      snapshot.threads.map((thread) => {
-        const project = projectsByKey.get(`${environmentId}:${thread.projectId}`) ?? null;
-        return {
-          environmentId,
-          id: thread.id,
-          projectId: thread.projectId,
-          title: thread.title,
-          displayTitle: privacy.threadTitle(
-            { environmentId, id: thread.id },
-            thread.title,
-          ),
-          displayProjectName:
-            project === null
-              ? null
-              : privacy.projectNameByKey(
-                  resolveProjectGroupKey(
-                    projectGroupKeyByRefKey,
-                    scopedProjectKey({ environmentId, projectId: thread.projectId }),
-                  ),
-                  project.title,
-                ),
-          archivedAt: thread.archivedAt === null ? null : DateTime.formatIso(thread.archivedAt),
-          createdAt: DateTime.formatIso(thread.createdAt),
-          sortAtMs: DateTime.toEpochMillis(thread.archivedAt ?? thread.createdAt),
-          project,
-          target: scopeThreadRef(environmentId, thread.id),
-        };
-      }),
+      snapshot.threads.map((thread) => ({
+        environmentId,
+        id: thread.id,
+        projectId: thread.projectId,
+        title: thread.title,
+        archivedAt: thread.archivedAt === null ? null : DateTime.formatIso(thread.archivedAt),
+        createdAt: DateTime.formatIso(thread.createdAt),
+        sortAtMs: DateTime.toEpochMillis(thread.archivedAt ?? thread.createdAt),
+        project: projectsByKey.get(`${environmentId}:${thread.projectId}`) ?? null,
+        target: scopeThreadRef(environmentId, thread.id),
+      })),
     )
     .filter(
       (row) =>
@@ -400,7 +373,7 @@ function SidebarArchivedThreads({
     const settled = await settlePromise(async () => {
       return action === "unarchive"
         ? await unarchiveThread(row.target)
-        : await confirmAndDeleteThread(row.target, row.displayTitle);
+        : await confirmAndDeleteThread(row.target, row.title);
     });
     pending.delete(key);
     setPendingKeys(new Set(pending));
@@ -584,7 +557,7 @@ function ArchivedThreadRow({
       <button
         type="button"
         aria-current={isActive ? "page" : undefined}
-        aria-label={row.displayTitle}
+        aria-label={row.title}
         onClick={() => onOpen(row.target)}
         onContextMenu={(event) => {
           event.preventDefault();
@@ -604,8 +577,11 @@ function ArchivedThreadRow({
         )}
       >
         <span className="flex w-full min-w-0 items-center gap-2">
-          <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-            {row.displayTitle}
+          <span
+            className="min-w-0 flex-1 truncate text-sm font-medium text-foreground"
+            data-privacy="title"
+          >
+            {row.title}
           </span>
           <SharedTooltipTrigger
             label={timestampTooltip}
@@ -629,10 +605,7 @@ function ArchivedThreadRow({
           ) : null}
           <span className="min-w-0 truncate">
             {row.project !== null ? (
-              <ProjectLabel
-                name={row.displayProjectName ?? row.project.title}
-                project={row.project}
-              />
+              <ProjectLabel name={row.project.title} project={row.project} />
             ) : (
               t("No project")
             )}
@@ -651,7 +624,7 @@ function ArchivedThreadRow({
                 type="button"
                 size="icon-xs"
                 variant="ghost-muted"
-                aria-label={t("Unarchive {title}", { title: row.displayTitle })}
+                aria-label={t("Unarchive {title}", { title: row.title })}
                 disabled={pending}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -669,7 +642,7 @@ function ArchivedThreadRow({
                 type="button"
                 size="icon-xs"
                 variant="ghost-destructive"
-                aria-label={t("Delete {title}", { title: row.displayTitle })}
+                aria-label={t("Delete {title}", { title: row.title })}
                 disabled={pending}
                 onClick={(event) => {
                   event.stopPropagation();

@@ -7,6 +7,7 @@ import {
   readPersistedPrivacyMode,
   setPrivacyModeEnabled,
   subscribePrivacyMode,
+  syncPrivacyModeDocumentAttribute,
 } from "./privacyMode";
 
 function fakeStorage(initial: string | null = null) {
@@ -36,19 +37,47 @@ describe("privacy mode store", () => {
   });
 
   it("restores the stored value at module load, before anything renders", async () => {
+    const dataset: Record<string, string> = {};
     vi.stubGlobal("sessionStorage", {
       getItem: (key: string) => (key === PRIVACY_MODE_STORAGE_KEY ? "1" : null),
       setItem: () => {},
     });
+    vi.stubGlobal("document", { documentElement: { dataset } });
     using _restore = {
       [Symbol.dispose]() {
         vi.unstubAllGlobals();
+        setPrivacyModeEnabled(false);
       },
     };
     vi.resetModules();
 
     const reloaded = await import("./privacyMode");
     expect(reloaded.isPrivacyModeEnabled()).toBe(true);
+    // The root attribute already matches, so the first paint is masked.
+    expect(dataset.privacyMode).toBe("on");
+  });
+
+  it("mirrors the toggle onto the root data attribute and clears it on exit", () => {
+    const dataset: Record<string, string> = {};
+    vi.stubGlobal("document", { documentElement: { dataset } });
+    using _restore = {
+      [Symbol.dispose]() {
+        vi.unstubAllGlobals();
+        setPrivacyModeEnabled(false);
+      },
+    };
+
+    setPrivacyModeEnabled(false);
+    setPrivacyModeEnabled(true);
+    expect(dataset.privacyMode).toBe("on");
+    setPrivacyModeEnabled(false);
+    expect(dataset.privacyMode).toBeUndefined();
+
+    // The helper is idempotent and safe to call directly.
+    syncPrivacyModeDocumentAttribute(true);
+    expect(dataset.privacyMode).toBe("on");
+    syncPrivacyModeDocumentAttribute(false);
+    expect(dataset.privacyMode).toBeUndefined();
   });
 
   it("keeps the in-memory toggle when storage refuses to write", () => {

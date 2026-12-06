@@ -73,7 +73,6 @@ import { installCommandPaletteCommands } from "./shortcuts/commandPaletteCommand
 import { registerOpenFavoriteEditorCommand } from "./components/chat/OpenInPickerShortcut";
 import { environmentThreadShells, threadEnvironment } from "./state/threads";
 import { isPrivacyModeEnabled, subscribePrivacyMode } from "./privacy/privacyMode";
-import { privacyThreadAlias } from "./privacy/privacyDisplay";
 import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "./threadRoutes";
 
 /** Writes appearance settings onto the document, touching only the groups that changed. */
@@ -195,11 +194,8 @@ function startDocumentTitle(router: AppRouter): void {
         primaryServerVersion:
           appAtomRegistry.get(primaryServerConfigAtom)?.environment.serverVersion ?? null,
       }),
-      projectTitle: project?.title ?? null,
-      // Privacy mode hides the thread name only; the project, status and app name still title
-      // the window, so Alt+Tab and the taskbar stay usable.
-      threadTitle:
-        thread === null ? null : isPrivacyModeEnabled() ? privacyThreadAlias(thread) : thread.title,
+      projectTitle: isPrivacyModeEnabled() ? null : (project?.title ?? null),
+      threadTitle: isPrivacyModeEnabled() ? null : (thread?.title ?? null),
       ...(getClientSettings().screenReaderWindowTitle && {
         screenReader: {
           threadStatus: windowTitleThreadStatus(thread),

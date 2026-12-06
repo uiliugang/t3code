@@ -3,8 +3,6 @@ import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import { isListedThreadLineage } from "@t3tools/contracts";
 import { translateUi } from "@t3tools/shared/uiLocale";
 import { getClientSettings } from "../hooks/useSettings";
-import { privacyThreadAlias } from "../privacy/privacyDisplay";
-import { isPrivacyModeEnabled } from "../privacy/privacyMode";
 import type { AnyRouter } from "@tanstack/react-router";
 import type { AtomRegistry } from "effect/reactivity";
 
@@ -53,8 +51,7 @@ export function startBackgroundThreadAnnouncements(
       if (!liveEnvironmentIds.has(thread.environmentId)) continue;
       snapshots.push({
         key: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-        // Keep status announcements; never speak the real title while the screen is shared.
-        title: isPrivacyModeEnabled() ? privacyThreadAlias(thread) : thread.title,
+        title: thread.title,
         ...resolveBackgroundThreadRequest(thread),
         runId: thread.latestRun?.runId ?? null,
         runStatus: resolveBackgroundThreadRunStatus(thread),

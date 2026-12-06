@@ -34,7 +34,6 @@ import { useThreadSearch } from "../state/queries";
 import { primaryServerProvidersAtom } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { useStableCallback } from "../hooks/useStableCallback";
-import { usePrivacyDisplay } from "../privacy/privacyDisplay";
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { formatRelativeTimeLabel } from "../timestampFormat";
@@ -195,7 +194,6 @@ export function useCommandPaletteThreadItems(input: {
 }) {
   const { activeThread, threadSearchQuery, hasInteractedWithResults = false } = input;
   const messages = useMessages();
-  const privacy = usePrivacyDisplay();
   const navigate = useNavigate();
   const messageSearch = useConnectedThreadSearch(threadSearchQuery);
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
@@ -258,8 +256,7 @@ export function useCommandPaletteThreadItems(input: {
           : {}),
         threadContentMatch: {
           source: match.source,
-          // A raw message excerpt is another display of the message.
-          snippet: privacy.text(match.snippet),
+          snippet: match.snippet,
           query: messageSearch.query,
         },
         // Opens the thread with find on the word at the matched message, so it is in view.

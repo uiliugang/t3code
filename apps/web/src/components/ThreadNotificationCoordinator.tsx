@@ -27,8 +27,7 @@ import {
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
-import { privacyThreadAlias } from "../privacy/privacyDisplay";
-import { isPrivacyModeEnabled, subscribePrivacyMode } from "../privacy/privacyMode";
+import { isPrivacyModeEnabled } from "../privacy/privacyMode";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
@@ -98,10 +97,7 @@ export function startThreadNotifications(
   };
   // Toast ids by thread key, so hiding or opening a thread, or removing its environment, closes them.
   const openToasts = new Map<string, Array<ToastId>>();
-  // The real title each open toast was created with, so privacy mode can swap in an alias and back.
-  const openToastTitles = new Map<ToastId, string>();
   const forgetToast = (key: string, toastId: ToastId) => {
-    openToastTitles.delete(toastId);
     const remaining = (openToasts.get(key) ?? []).filter((id) => id !== toastId);
     if (remaining.length === 0) openToasts.delete(key);
     else openToasts.set(key, remaining);
@@ -109,24 +105,8 @@ export function startThreadNotifications(
   const closeToasts = (shouldClose: (key: string) => boolean) => {
     for (const [key, toastIds] of openToasts) {
       if (!shouldClose(key)) continue;
-      for (const toastId of toastIds) {
-        openToastTitles.delete(toastId);
-        toastManager.close(toastId);
-      }
+      for (const toastId of toastIds) toastManager.close(toastId);
       openToasts.delete(key);
-    }
-  };
-  // A toast created before privacy mode turned on keeps its real title; a later switch retitles it.
-  const syncOpenToastPrivacy = () => {
-    const enabled = isPrivacyModeEnabled();
-    for (const [key, toastIds] of openToasts) {
-      const { environmentId, threadId } = parseThreadKey(key);
-      const alias = privacyThreadAlias({ environmentId, threadId });
-      for (const toastId of toastIds) {
-        const realTitle = openToastTitles.get(toastId);
-        if (realTitle === undefined) continue;
-        toastManager.update(toastId, { description: enabled ? alias : realTitle });
-      }
     }
   };
   const activeThread = () =>
@@ -205,8 +185,8 @@ export function startThreadNotifications(
         onRemove: (): void => forgetToast(toastKey, toastId),
         type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
         title,
-        // Keep the alert; never echo the real thread title into a notification surface.
-        description: isPrivacyModeEnabled() ? privacyThreadAlias(thread) : thread.title,
+        // The CSS mask reacts to the root flag, so the toast swaps without a remount.
+        description: <span data-privacy="title">{thread.title}</span>,
         data: {
           hideCopyButton: true,
           leadingIcon:
@@ -234,7 +214,6 @@ export function startThreadNotifications(
         },
       });
       openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), toastId]);
-      openToastTitles.set(toastId, thread.title);
       return;
     }
     if (
@@ -246,7 +225,8 @@ export function startThreadNotifications(
       return;
     try {
       const notification = new Notification(title, {
-        body: isPrivacyModeEnabled() ? privacyThreadAlias(thread) : thread.title,
+        // The OS surface cannot be masked by CSS, so keep the real title out of it.
+        body: isPrivacyModeEnabled() ? m(msg("Thread")) : thread.title,
         tag: threadNotificationTag(environmentId, thread.id),
         silent: true,
         // Windows drops clicks after a toast moves into Notification Center.
@@ -624,7 +604,6 @@ export function startThreadNotifications(
     registry.subscribe(environmentThreadShells.threadRefsAtom, closeHiddenPending),
   ];
   const unsubscribeRoute = router.subscribe("onResolved", closeOpenedThreadToasts);
-  const unsubscribePrivacy = subscribePrivacyMode(syncOpenToastPrivacy);
   onSettings();
 
   return () => {
@@ -632,7 +611,6 @@ export function startThreadNotifications(
     unsubscribeEnvironmentIds();
     for (const unsubscribe of unsubscribeHidden) unsubscribe();
     unsubscribeRoute();
-    unsubscribePrivacy();
     for (const entry of watched.values()) entry.unsubscribe();
     watched.clear();
     stopModeListeners();

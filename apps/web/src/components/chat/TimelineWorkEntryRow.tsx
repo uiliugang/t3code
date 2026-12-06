@@ -1,5 +1,4 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
-import { usePrivacyDisplay } from "~/privacy/privacyDisplay";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import {
@@ -100,7 +99,6 @@ export function useThreadReadTarget(
   sourceEnvironmentId: EnvironmentId,
   canNavigate: boolean,
 ) {
-  const privacy = usePrivacyDisplay();
   const target = threadReadTarget(entry.structuredPayload, sourceEnvironmentId);
   const ref = target?.ref ?? null;
   const remote = ref !== null && ref.environmentId !== sourceEnvironmentId;
@@ -133,7 +131,7 @@ export function useThreadReadTarget(
     environmentId,
     threadId,
     sourceEnvironmentId,
-    title: privacy.threadTitle({ environmentId, id: threadId }, title),
+    title,
     useLinkedRoute: remote && connectionPhase === null,
     checkLinkedRoute: remote && !connected,
   };
