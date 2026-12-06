@@ -265,7 +265,7 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
 const ThreadWatchTool = Tool.make("t3_thread_watch", {
   ...commandTool,
   description:
-    "Manage First Mate thread supervision. list: show global supervision mode, watched threads, and excluded threads. watch: supervise `threadId` (default: this thread). unwatch: exclude `threadId` from First Mate supervision.",
+    "Manage Bot thread supervision. list: show global supervision mode, watched threads, and excluded threads. watch: supervise `threadId` (default: this thread). unwatch: exclude `threadId` from Bot supervision.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals(["watch", "unwatch", "list"]),
@@ -278,19 +278,20 @@ const ThreadWatchTool = Tool.make("t3_thread_watch", {
   }),
   dependencies: [...commandTool.dependencies, ServerSettings.ServerSettingsService],
 })
-  .annotate(Tool.Title, "Manage First Mate thread watch list")
+  .annotate(Tool.Title, "Manage Bot thread watch list")
   .annotate(Tool.Destructive, false);
 
-const FirstMateStatusTool = Tool.make("t3_first_mate_status", {
+const ThreadBotStatusTool = Tool.make("t3_bot_status", {
   ...commandTool,
   description:
-    "Return First Mate settings, up to 50 prioritized supervised threads (attention, active, failed, watched PRs), and MEMORY.md.",
+    "Return Bot settings, up to 50 prioritized supervised threads (attention, active, failed, watched PRs), and MEMORY.md.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
   }),
   success: Schema.Struct({
     enabled: Schema.Boolean,
-    firstMateThreadId: Schema.NullOr(ThreadId),
+    botName: Schema.String,
+    botThreadId: Schema.NullOr(ThreadId),
     globalSupervision: Schema.Boolean,
     autoRemediate: Schema.Boolean,
     watchedThreadIds: Schema.Array(ThreadId),
@@ -329,7 +330,7 @@ const FirstMateStatusTool = Tool.make("t3_first_mate_status", {
     Path.Path,
   ],
 })
-  .annotate(Tool.Title, "Get First Mate fleet status")
+  .annotate(Tool.Title, "Get Bot fleet status")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
 
@@ -340,7 +341,7 @@ export const ThreadToolkit = Toolkit.make(
   ThreadTransferTool,
   ThreadOrganizeTool,
   ThreadWatchTool,
-  FirstMateStatusTool,
+  ThreadBotStatusTool,
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,

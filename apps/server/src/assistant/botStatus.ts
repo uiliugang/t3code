@@ -4,19 +4,22 @@ import {
   type OrchestrationV2ThreadShell,
   type ProjectId,
   type ThreadId,
+  effectiveBotName,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import * as ServerConfig from "../config.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
+import { BOT_FOLDER } from "./botCharter.ts";
 
-const FIRST_MATE_FOLDER = "first-mate";
 const MAX_SUPERVISED_THREADS = 50;
 const MEMORY_MAX_CHARS = 8_192;
 
@@ -28,13 +31,13 @@ const ACTIVE_SHELL_STATUSES: ReadonlySet<OrchestrationV2ShellThreadStatus> = new
   "waiting",
 ]);
 
-export interface FirstMateWatchedPullRequestSummary {
+export interface BotWatchedPullRequestSummary {
   readonly repository: string;
   readonly number: number;
   readonly url: string;
 }
 
-export interface FirstMateSupervisedThreadSummary {
+export interface BotSupervisedThreadSummary {
   readonly threadId: ThreadId;
   readonly projectId: ProjectId;
   readonly title: string;
@@ -43,18 +46,19 @@ export interface FirstMateSupervisedThreadSummary {
   readonly status: OrchestrationV2ShellThreadStatus;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
-  readonly watchedPullRequests: ReadonlyArray<FirstMateWatchedPullRequestSummary>;
+  readonly watchedPullRequests: ReadonlyArray<BotWatchedPullRequestSummary>;
   readonly updatedAt: IsoDateTime;
 }
 
-export interface FirstMateStatusSnapshot {
+export interface BotStatusSnapshot {
   readonly enabled: boolean;
-  readonly firstMateThreadId: ThreadId | null;
+  readonly botName: string;
+  readonly botThreadId: ThreadId | null;
   readonly globalSupervision: boolean;
   readonly autoRemediate: boolean;
   readonly watchedThreadIds: ReadonlyArray<ThreadId>;
   readonly excludedThreadIds: ReadonlyArray<ThreadId>;
-  readonly supervisedThreads: ReadonlyArray<FirstMateSupervisedThreadSummary>;
+  readonly supervisedThreads: ReadonlyArray<BotSupervisedThreadSummary>;
   readonly memory: {
     readonly path: string;
     readonly exists: boolean;
@@ -66,7 +70,7 @@ function priorityTier(entry: {
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
   readonly status: OrchestrationV2ShellThreadStatus;
-  readonly watchedPullRequests: ReadonlyArray<FirstMateWatchedPullRequestSummary>;
+  readonly watchedPullRequests: ReadonlyArray<BotWatchedPullRequestSummary>;
 }): number {
   if (entry.hasPendingApprovals || entry.hasPendingUserInput) return 0;
   if (ACTIVE_SHELL_STATUSES.has(entry.status)) return 1;
@@ -91,7 +95,7 @@ function toSummary(
       number: link.number,
       url: link.url,
     }));
-  const summary: FirstMateSupervisedThreadSummary = {
+  const summary: BotSupervisedThreadSummary = {
     threadId: shell.id,
     projectId: shell.projectId,
     title: shell.title,
@@ -110,7 +114,7 @@ function toSummary(
   };
 }
 
-export const readFirstMateStatus = Effect.fn("FirstMate.readStatus")(function* (
+export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
   scope: Pick<McpInvocationContext.McpInvocationScope, "environmentId" | "client">,
 ) {
   const config = yield* ServerConfig.ServerConfig;
@@ -118,12 +122,13 @@ export const readFirstMateStatus = Effect.fn("FirstMate.readStatus")(function* (
   const path = yield* Path.Path;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const managedFolders = yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders);
 
   const settings = yield* serverSettings.getSettings;
   const snapshot = yield* threads.getShellSnapshot({ location: "active" });
 
-  const excludedSet = new Set<ThreadId>(settings.firstMateExcludedThreadIds);
-  const watchedSet = new Set<ThreadId>(settings.firstMateWatchedThreadIds);
+  const excludedSet = new Set<ThreadId>(settings.botExcludedThreadIds);
+  const watchedSet = new Set<ThreadId>(settings.botWatchedThreadIds);
 
   const supervisedThreads = snapshot.threads
     .filter(
@@ -132,16 +137,29 @@ export const readFirstMateStatus = Effect.fn("FirstMate.readStatus")(function* (
         shell.archivedAt === null &&
         shell.lineage.relationshipToParent !== "subagent" &&
         shell.lineage.sideChat !== true &&
-        shell.id !== settings.firstMateThreadId &&
+        shell.id !== settings.botThreadId &&
         !excludedSet.has(shell.id) &&
-        (settings.firstMateGlobalSupervision || watchedSet.has(shell.id)),
+        (settings.botGlobalSupervision || watchedSet.has(shell.id)),
     )
     .map((shell) => toSummary(shell, scope))
     .toSorted((left, right) => left.tier - right.tier || right.updatedAtMs - left.updatedAtMs)
     .slice(0, MAX_SUPERVISED_THREADS)
     .map((entry) => entry.summary);
 
-  const memoryPath = path.join(path.resolve(config.baseDir, FIRST_MATE_FOLDER), "MEMORY.md");
+  const botShell =
+    settings.botThreadId === null
+      ? undefined
+      : snapshot.threads.find((shell) => shell.id === settings.botThreadId);
+  let botWorkspaceDir = botShell?.worktreePath ?? null;
+  if (botWorkspaceDir === null) {
+    const scratchRoot = Option.isSome(managedFolders)
+      ? yield* managedFolders.value.scratchRoot
+      : Option.none<string>();
+    botWorkspaceDir = Option.isSome(scratchRoot)
+      ? path.join(scratchRoot.value, BOT_FOLDER)
+      : path.resolve(config.baseDir, BOT_FOLDER);
+  }
+  const memoryPath = path.join(botWorkspaceDir, "MEMORY.md");
   const exists = yield* fileSystem.exists(memoryPath).pipe(Effect.orElseSucceed(() => false));
   let content: string | null = null;
   if (exists) {
@@ -153,17 +171,18 @@ export const readFirstMateStatus = Effect.fn("FirstMate.readStatus")(function* (
   }
 
   return {
-    enabled: settings.firstMateEnabled,
-    firstMateThreadId: settings.firstMateThreadId,
-    globalSupervision: settings.firstMateGlobalSupervision,
-    autoRemediate: settings.firstMateAutoRemediate,
-    watchedThreadIds: settings.firstMateWatchedThreadIds,
-    excludedThreadIds: settings.firstMateExcludedThreadIds,
+    enabled: settings.botEnabled,
+    botName: effectiveBotName(settings.botName),
+    botThreadId: settings.botThreadId,
+    globalSupervision: settings.botGlobalSupervision,
+    autoRemediate: settings.botAutoRemediate,
+    watchedThreadIds: settings.botWatchedThreadIds,
+    excludedThreadIds: settings.botExcludedThreadIds,
     supervisedThreads,
     memory: {
       path: memoryPath,
       exists,
       content,
     },
-  } satisfies FirstMateStatusSnapshot;
+  } satisfies BotStatusSnapshot;
 });

@@ -244,9 +244,9 @@ import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
-import * as FirstMateService from "./assistant/FirstMateService.ts";
-import * as FirstMateSweeper from "./assistant/FirstMateSweeper.ts";
-import * as FirstMateWatchReactor from "./assistant/FirstMateWatchReactor.ts";
+import * as BotService from "./assistant/BotService.ts";
+import * as BotSweeper from "./assistant/BotSweeper.ts";
+import * as BotWatchReactor from "./assistant/BotWatchReactor.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as DesktopTelemetryReceiver from "./resourceTelemetry/DesktopTelemetryReceiver.ts";
 import * as NativeTelemetryClient from "./resourceTelemetry/NativeTelemetryClient.ts";
@@ -776,6 +776,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(McmRelease.layer.pipe(Layer.provide(ProcessRunner.layer))),
   ),
   WechatBridge.layer.pipe(
+    Layer.provide(BotService.layer),
     Layer.provide(RuntimeLayer.layerEventSink),
     Layer.provide(WechatClient.layer.pipe(Layer.provide(FetchHttpClient.layer))),
   ),
@@ -840,25 +841,27 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
   Layer.effectDiscard(
     Effect.gen(function* () {
-      yield* (yield* FirstMateWatchReactor.FirstMateWatchReactor).start();
+      yield* (yield* BotWatchReactor.BotWatchReactor).start();
     }),
   ).pipe(
-    Layer.provide(FirstMateWatchReactor.layer),
+    Layer.provide(BotWatchReactor.layer),
+    Layer.provide(BotService.layer),
     Layer.provide(ProjectionStoreV2.layer),
     Layer.provide(layerServerEnvironment),
   ),
   Layer.effectDiscard(
     Effect.gen(function* () {
-      yield* (yield* FirstMateSweeper.FirstMateSweeper).start();
+      yield* (yield* BotSweeper.BotSweeper).start();
     }),
   ).pipe(
-    Layer.provide(FirstMateSweeper.layer),
+    Layer.provide(BotSweeper.layer),
+    Layer.provide(BotService.layer),
     Layer.provide(PullRequestWatchService.layer),
     Layer.provide(layerPullRequestService),
     Layer.provide(ProjectionStoreV2.layer),
     Layer.provide(layerServerEnvironment),
   ),
-  FirstMateService.layer,
+  BotService.layer,
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,

@@ -689,3 +689,74 @@ it.effect("parks idle polling fibers until woken by pairing or enabling", () =>
     }).pipe(Effect.provide(Layer.merge(fixture.layer, countedStore)));
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
+
+it.effect("pins Bot thread first in targets with effectiveBotName when botEnabled is true", () =>
+  Effect.gen(function* () {
+    const botThreadId = ThreadId.make("bot:wechat-1");
+    const botProjectId = ProjectId.make("project:scratch");
+    const secretLayer = Layer.mock(Secrets.ServerSecretStore)({
+      get: () => Effect.succeedNone,
+      set: () => Effect.void,
+      remove: () => Effect.void,
+    });
+    const clientLayer = Layer.mock(Client.WechatClient)({});
+    const threadLayer = Layer.mock(Threads.ThreadManagementService)({
+      listProjectThreads: () =>
+        Effect.succeed([
+          {
+            id: connection.threadId,
+            projectId: connection.projectId,
+            title: "Regular thread",
+            lineage: {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: connection.threadId,
+            },
+            settledOverride: null,
+            settledAt: null,
+            snoozedUntil: null,
+            updatedAt: DateTime.makeUnsafe(100),
+          },
+          {
+            id: botThreadId,
+            projectId: botProjectId,
+            title: "Old Bot Title",
+            lineage: {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: botThreadId,
+            },
+            settledOverride: null,
+            settledAt: null,
+            snoozedUntil: null,
+            updatedAt: DateTime.makeUnsafe(50),
+          },
+        ]),
+    });
+    const eventLayer = Layer.mock(Events.EventSinkV2)({
+      latestSequence: () => Effect.succeed(0),
+      stream: () => Stream.empty,
+    });
+    const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
+      getSettings: Effect.succeed({
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botName: "哈基米",
+      }),
+    });
+    const layer = Bridge.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(secretLayer, settingsLayer, clientLayer, threadLayer, eventLayer),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const bridge = yield* Bridge.WechatBridge;
+      const [snapshot] = yield* bridge.subscribe.pipe(Stream.take(1), Stream.runCollect);
+      assert.deepEqual(snapshot?.targets, [
+        { threadId: botThreadId, projectId: botProjectId, title: "哈基米" },
+        { threadId: connection.threadId, projectId: connection.projectId, title: "Regular thread" },
+      ]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
+);

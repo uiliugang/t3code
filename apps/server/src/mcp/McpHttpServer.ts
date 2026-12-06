@@ -302,12 +302,12 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     Effect.map((settings) => ({
       linkedEnvironments: settings.linkedEnvironmentsEnabled,
       workflows: settings.workflowsEnabled,
-      firstMateThreadId: settings.firstMateEnabled ? settings.firstMateThreadId : null,
+      botThreadId: settings.botEnabled ? settings.botThreadId : null,
     })),
     Effect.orElseSucceed(() => ({
       linkedEnvironments: false,
       workflows: false,
-      firstMateThreadId: null,
+      botThreadId: null,
     })),
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
@@ -395,7 +395,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const asked = withModeLimit(withSenderThread(invocation, request), request);
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    const { linkedEnvironments, workflows, firstMateThreadId } = yield* settingsFlags;
+    const { linkedEnvironments, workflows, botThreadId } = yield* settingsFlags;
     if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     // A hung forge CLI must not hold the request past the client's connect timeout, and an
@@ -403,7 +403,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const forge =
       limited.thread === undefined
         ? undefined
-        : limited.thread.threadId === firstMateThreadId
+        : limited.thread.threadId === botThreadId
           ? true
           : yield* Cache.get(forgeOfThread, limited.thread.threadId).pipe(
               Effect.forkIn(lookupScope),

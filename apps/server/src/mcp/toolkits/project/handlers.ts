@@ -570,22 +570,17 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           const settingsService = yield* ServerSettings.ServerSettingsService;
           yield* settingsService.getSettings.pipe(
             Effect.flatMap((settings) => {
-              if (
-                !settings.firstMateEnabled ||
-                settings.firstMateThreadId !== scope.thread?.threadId
-              ) {
+              if (!settings.botEnabled || settings.botThreadId !== scope.thread?.threadId) {
                 return Effect.void;
               }
-              const nextWatched = settings.firstMateWatchedThreadIds.includes(thread.id)
-                ? settings.firstMateWatchedThreadIds
-                : [...settings.firstMateWatchedThreadIds, thread.id];
-              const nextExcluded = settings.firstMateExcludedThreadIds.filter(
-                (id) => id !== thread.id,
-              );
+              const nextWatched = settings.botWatchedThreadIds.includes(thread.id)
+                ? settings.botWatchedThreadIds
+                : [...settings.botWatchedThreadIds, thread.id];
+              const nextExcluded = settings.botExcludedThreadIds.filter((id) => id !== thread.id);
               return settingsService
                 .updateSettings({
-                  firstMateWatchedThreadIds: nextWatched,
-                  firstMateExcludedThreadIds: nextExcluded,
+                  botWatchedThreadIds: nextWatched,
+                  botExcludedThreadIds: nextExcluded,
                 })
                 .pipe(Effect.asVoid);
             }),
