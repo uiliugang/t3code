@@ -2188,3 +2188,64 @@ it.effect(
     }).pipe(Effect.provide(test.layer), Effect.scoped);
   },
 );
+
+it.effect("rejects a soft-deleted conversation when generating a draft", () => {
+  const test = setup();
+  const threadId = ThreadId.make("draft-deleted");
+  const base = projection(threadId);
+  test.projections.set(threadId, {
+    ...base,
+    thread: { ...base.thread, deletedAt: DateTime.makeUnsafe(now) },
+  });
+  return Effect.gen(function* () {
+    const service = yield* WorkItems.WorkItemService;
+    const failure = yield* Effect.flip(
+      service.generateDraft({ projectId, threadId, context: "Extra user note" }),
+    );
+    assert.equal(failure._tag, "WorkItemError");
+    assert.equal(failure.code, "not_found");
+    assert.deepEqual(test.draftRequests, []);
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});
+
+it.effect("keeps the conversation title and the transcript tail within the context limit", () => {
+  const test = setup();
+  const threadId = ThreadId.make("draft-long-transcript");
+  const base = projection(threadId);
+  const longText = `${"x".repeat(20_000)}TRANSCRIPT_TAIL`;
+  test.projections.set(threadId, {
+    ...base,
+    thread: { ...base.thread, title: "Fix issue creation" },
+    messages: [
+      {
+        createdBy: "user",
+        creationSource: "web",
+        id: MessageId.make("long-message"),
+        threadId,
+        runId: null,
+        nodeId: null,
+        role: "user",
+        text: longText,
+        attachments: [],
+        streaming: false,
+        createdAt: DateTime.makeUnsafe(now),
+        updatedAt: DateTime.makeUnsafe(now),
+      },
+    ],
+  });
+  return Effect.gen(function* () {
+    const service = yield* WorkItems.WorkItemService;
+    yield* service.generateDraft({
+      projectId,
+      threadId,
+      context: "Extra user note",
+    });
+    assert.equal(test.draftRequests.length, 1);
+    const context = test.draftRequests[0]!.context;
+    assert.isAtMost(context.length, 16_000);
+    assert.isTrue(context.startsWith("Conversation title: Fix issue creation"));
+    assert.include(context, "TRANSCRIPT_TAIL");
+    assert.include(context, "Additional context:\nExtra user note");
+    assert.isTrue(context.endsWith("Additional context:\nExtra user note"));
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});

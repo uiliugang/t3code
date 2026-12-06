@@ -19,6 +19,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { translateUi } from "@t3tools/shared/uiLocale";
 import { useUiLanguage, useUiTranslation } from "../../hooks/useUiTranslation";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
@@ -171,7 +172,9 @@ export function IssueCreateDialog({
   const canGenerateDraft = useAtomValue(
     serverEnvironment.generateWorkItemDraft.permissionAtom(environmentId),
   );
-  const generateDraft = useAtomCommand(serverEnvironment.generateWorkItemDraft);
+  const generateDraft = useAtomCommand(serverEnvironment.generateWorkItemDraft, {
+    reportFailure: false,
+  });
   const sources =
     sourceQuery.data?.[0]?.sources.filter(
       (source) => source.provider !== "meituan" || meituanEnabled,
@@ -269,12 +272,10 @@ export function IssueCreateDialog({
       ? `${environmentId}:${projectId}:${threadId}`
       : null;
   const isGenerating = generating || (autoFillKey !== null && settledAutoFillKey !== autoFillKey);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the initial AI draft from the server when opening from a thread
-  useEffect(() => {
+  const runAutoFill = useStableCallback((isCancelled: () => boolean) => {
     if (!autoFillKey || !threadId || !projectId) return;
-    let cancelled = false;
     void generateDraft({ environmentId, input: { projectId, threadId } }).then((result) => {
-      if (cancelled) return;
+      if (isCancelled()) return;
       setSettledAutoFillKey(autoFillKey);
       const translate = translateUi.bind(null, uiLanguage);
       if (result._tag === "Success") {
@@ -292,12 +293,18 @@ export function IssueCreateDialog({
         );
       }
     });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the initial AI draft from the server when opening from a thread
+  useEffect(() => {
+    if (!autoFillKey || !threadId || !projectId) return;
+    let cancelled = false;
+    runAutoFill(() => cancelled);
     return () => {
       cancelled = true;
     };
-  }, [autoFillKey, environmentId, generateDraft, projectId, threadId, uiLanguage]);
+  }, [autoFillKey, projectId, runAutoFill, threadId]);
   const submit = async () => {
-    if (!projectId || !destination || !title.trim() || isGenerating || !platformSelected) return;
+    if (!projectId || !destination || !title.trim() || !platformSelected) return;
     setBusy(true);
     setError(null);
     setFieldErrors([]);
@@ -350,7 +357,7 @@ export function IssueCreateDialog({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busy && !isGenerating) close();
+        if (!open && !busy) close();
       }}
     >
       <DialogPopup>
@@ -396,7 +403,7 @@ export function IssueCreateDialog({
                 }}
               />
             </div>
-            <fieldset disabled={isGenerating} className="contents">
+            <fieldset disabled={busy} className="contents">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 {!(lockProject && projects.length <= 1) ? (
                   <div className="space-y-1.5">
@@ -448,7 +455,7 @@ export function IssueCreateDialog({
                         setSubtypeTouched(false);
                         setFields({});
                       }}
-                      disabled={busy || isGenerating}
+                      disabled={busy}
                     />
                   </div>
                 ) : null}
@@ -656,14 +663,13 @@ export function IssueCreateDialog({
             </fieldset>
           </DialogPanel>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={close} disabled={busy || isGenerating}>
+            <Button type="button" variant="outline" onClick={close} disabled={busy}>
               {t("Cancel")}
             </Button>
             <Button
               type="submit"
               disabled={
                 !canCreate ||
-                isGenerating ||
                 !platformSelected ||
                 busy ||
                 uncertain ||

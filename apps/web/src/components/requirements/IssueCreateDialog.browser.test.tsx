@@ -4,7 +4,7 @@ import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 import { IssueCreateDialog } from "./IssueCreateDialog";
 
 const state = vi.hoisted(() => ({
@@ -208,4 +208,48 @@ it("auto-fills from a thread and applies Meituan defaults on submit", async () =
     issue,
     expect.objectContaining({ projectId, provider: "meituan", scope: "space-1" }),
   );
+});
+
+it("keeps the form editable and does not clobber manual input while auto-fill is pending", async () => {
+  resetState();
+  state.sources = [{ provider: "meituan", host: "mep.sankuai.com", scope: "space-1" }];
+  let resolveDraft!: (value: unknown) => void;
+  state.generateDraft.mockReturnValue(
+    new Promise((resolve) => {
+      resolveDraft = resolve;
+    }),
+  );
+  const created = vi.fn();
+  const close = vi.fn();
+  await using screen = await render(
+    <IssueCreateDialog
+      environmentId={environmentId}
+      provider="meituan"
+      projects={[{ id: projectId, title: "Example" }]}
+      initialProjectId={projectId}
+      threadId={threadId}
+      autoFillFromThread
+      lockProject
+      close={close}
+      created={created}
+    />,
+  );
+  const title = screen.getByRole("textbox", { name: /Title/ });
+  await expect.element(title).not.toBeDisabled();
+  await userEvent.fill(title, "Manual title");
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(close).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    resolveDraft({
+      _tag: "Success",
+      value: {
+        title: "Auto-filled title",
+        description: "Generated from conversation",
+        constraints: [],
+        acceptanceCriteria: [],
+      },
+    });
+    await Promise.resolve();
+  });
+  await expect.element(title).toHaveValue("Manual title");
 });

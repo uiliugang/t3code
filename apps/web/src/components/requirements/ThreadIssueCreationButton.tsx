@@ -113,7 +113,7 @@ export function ThreadIssueCreationButton({
                       id: issue.id,
                       url: issue.url,
                     },
-                    title: issue.title || `#${issue.id}`,
+                    title: (issue.title ?? "").trim().slice(0, 300) || `#${issue.id}`,
                   },
                 });
                 if (associated._tag === "Failure") {

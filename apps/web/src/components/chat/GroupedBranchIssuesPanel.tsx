@@ -2,6 +2,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   branchIssuePlaceholder,
+  CommandId,
   isMeituanServiceEnabled,
   parseBranchIssueUrl,
   type BranchIssue,
@@ -10,6 +11,7 @@ import {
   type IssueSource,
   type ProjectId,
   type ThreadId,
+  type WorkItemSummary,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import {
@@ -23,7 +25,7 @@ import {
 } from "lucide-react";
 import { useContext, useState, type ReactNode } from "react";
 import * as Schema from "effect/Schema";
-import { cn } from "~/lib/utils";
+import { cn, randomUUID } from "~/lib/utils";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
@@ -309,12 +311,13 @@ export function GroupedBranchIssuesPanel({
 }) {
   const t = useUiTranslation();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
-  const meituanEnabled = useEnvironmentSettings(
-    environmentId,
-    (settings) =>
-      isMeituanServiceEnabled(settings, "requirements") &&
-      isMeituanServiceEnabled(settings, "sourceControl"),
+  const meituanRequirementsEnabled = useEnvironmentSettings(environmentId, (settings) =>
+    isMeituanServiceEnabled(settings, "requirements"),
   );
+  const meituanSourceControlEnabled = useEnvironmentSettings(environmentId, (settings) =>
+    isMeituanServiceEnabled(settings, "sourceControl"),
+  );
+  const meituanEnabled = meituanRequirementsEnabled && meituanSourceControlEnabled;
   const linked = useEnvironmentQuery(
     threadId && config?.workItemDelivery === true
       ? serverEnvironment.workItemsLive({ environmentId, input: { threadId } })
@@ -330,7 +333,7 @@ export function GroupedBranchIssuesPanel({
   );
   const hasIssueSources =
     (projectSources.data?.[0]?.sources.some(
-      (source) => source.provider !== "meituan" || meituanEnabled,
+      (source) => source.provider !== "meituan" || meituanRequirementsEnabled,
     ) ??
       false) ||
     projectSources.isPending;
@@ -341,6 +344,26 @@ export function GroupedBranchIssuesPanel({
     sourceControlEnvironment.updateBranchIssues.permissionAtom(environmentId),
   );
   const updateBranchIssues = useAtomCommand(sourceControlEnvironment.updateBranchIssues);
+  const canMutateWorkItems = useAtomValue(
+    serverEnvironment.mutateWorkItem.permissionAtom(environmentId),
+  );
+  const mutateWorkItem = useAtomCommand(serverEnvironment.mutateWorkItem);
+  const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
+  async function unlinkThreadIssue(item: WorkItemSummary) {
+    if (!threadId || unlinkingId) return;
+    setUnlinkingId(item.id);
+    await mutateWorkItem({
+      environmentId,
+      input: {
+        type: "unlink_issue_thread",
+        id: item.id,
+        expectedVersion: item.version,
+        commandId: CommandId.make(randomUUID()),
+        threadId,
+      },
+    });
+    setUnlinkingId(null);
+  }
   const [expanded, setExpanded] = useLocalStorage(
     `branch-issues-expanded:${environmentId}`,
     true,
@@ -530,6 +553,21 @@ export function GroupedBranchIssuesPanel({
                   <ExternalLinkIcon className="size-3.5 text-muted-foreground" />
                 </TooltipTrigger>
                 <TooltipPopup>{t("View original")}</TooltipPopup>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <ThreadDetailsControl
+                      part="icon"
+                      disabled={!canMutateWorkItems || unlinkingId === item.id}
+                      aria-label={t("Unlink from this thread")}
+                      onClick={() => void unlinkThreadIssue(item)}
+                    />
+                  }
+                >
+                  <UnlinkIcon className="size-3.5 text-muted-foreground" />
+                </TooltipTrigger>
+                <TooltipPopup>{t("Unlink from this thread")}</TooltipPopup>
               </Tooltip>
             </div>
           </article>

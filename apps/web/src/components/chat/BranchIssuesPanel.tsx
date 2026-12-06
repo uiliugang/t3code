@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   branchIssuePlaceholder,
+  CommandId,
   isMeituanServiceEnabled,
   parseBranchIssueUrl,
   type BranchIssue,
@@ -9,7 +10,10 @@ import {
   type IssueSource,
   type ProjectId,
   type ThreadId,
+  type WorkItemSummary,
 } from "@t3tools/contracts";
+import { Link } from "@tanstack/react-router";
+import { randomUUID } from "~/lib/utils";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -24,6 +28,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vcsEnvironment } from "../../state/vcs";
@@ -158,6 +163,91 @@ function IssueRow({
   );
 }
 
+function ThreadIssueRow({
+  environmentId,
+  threadId,
+  item,
+}: {
+  environmentId: EnvironmentId;
+  threadId: ThreadId;
+  item: WorkItemSummary;
+}) {
+  const t = useUiTranslation();
+  const allowed = useAtomValue(serverEnvironment.mutateWorkItem.permissionAtom(environmentId));
+  const mutate = useAtomCommand(serverEnvironment.mutateWorkItem);
+  const [unlinking, setUnlinking] = useState(false);
+  const issue = item.issue;
+  async function unlink() {
+    if (unlinking) return;
+    setUnlinking(true);
+    await mutate({
+      environmentId,
+      input: {
+        type: "unlink_issue_thread",
+        id: item.id,
+        expectedVersion: item.version,
+        commandId: CommandId.make(randomUUID()),
+        threadId,
+      },
+    });
+    setUnlinking(false);
+  }
+  return (
+    <div className="flex items-start gap-1 border-t border-border/50 px-4 py-2">
+      <Link
+        className="min-w-0 flex-1 text-left text-xs font-medium leading-snug text-foreground/90 wrap-anywhere hover:text-primary"
+        to="/requirements"
+        search={
+          issue
+            ? {
+                environmentId,
+                provider: issue.provider,
+                issueId: issue.id,
+                issueProjectId: item.projectId,
+                issueScope: issue.repository,
+              }
+            : { environmentId, workItemId: item.id }
+        }
+      >
+        {item.title}
+      </Link>
+      {issue ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("View original")}
+                render={<a href={issue.url} target="_blank" rel="noopener noreferrer" />}
+              />
+            }
+          >
+            <ExternalLinkIcon />
+          </TooltipTrigger>
+          <TooltipPopup>{t("View original")}</TooltipPopup>
+        </Tooltip>
+      ) : null}
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("Unlink from this thread")}
+              disabled={!allowed || unlinking}
+              onClick={() => void unlink()}
+            />
+          }
+        >
+          <UnlinkIcon />
+        </TooltipTrigger>
+        <TooltipPopup>{t("Unlink from this thread")}</TooltipPopup>
+      </Tooltip>
+    </div>
+  );
+}
+
 function IssueList({
   target,
   provider,
@@ -165,6 +255,7 @@ function IssueList({
   creationControl,
   projectId,
   threadId,
+  threadIssues,
 }: {
   target: Target;
   provider: string;
@@ -172,6 +263,7 @@ function IssueList({
   creationControl?: ReactNode;
   projectId?: ProjectId | undefined;
   threadId?: ThreadId | undefined;
+  threadIssues: ReadonlyArray<WorkItemSummary>;
 }) {
   const t = useUiTranslation();
   const showEmpty = useClientSettings((settings) => settings.branchIssuesShowEmpty);
@@ -192,6 +284,10 @@ function IssueList({
   const [limit, setLimit] = useState(4);
   const issues = query.data?.issues ?? [];
   const unpublished = query.data?.published === false;
+  const issueUrls = new Set(issues.map((issue) => issue.url));
+  const ungroupedThreadIssues = threadIssues.filter(
+    (item) => item.issue && !issueUrls.has(item.issue.url),
+  );
   async function mutate(urls: string[], action: "associate" | "disassociate") {
     if (!urls.length || urls.some((url) => parseBranchIssueUrl(url)?.provider !== provider)) {
       setError(t("Enter valid issue links for this repository's hosting platform."));
@@ -246,9 +342,15 @@ function IssueList({
         onIssueCreated={handleIssueCreated}
       />
     ) : null);
-  if (query.data && issues.length === 0 && !showEmpty && !adding)
+  if (
+    query.data &&
+    issues.length === 0 &&
+    ungroupedThreadIssues.length === 0 &&
+    !showEmpty &&
+    !adding
+  )
     return resolvedCreationControl ? (
-      <div className="px-2 pb-1.5">{resolvedCreationControl}</div>
+      <div className="px-2 pb-1.5 empty:hidden">{resolvedCreationControl}</div>
     ) : null;
   return (
     <section
@@ -265,7 +367,7 @@ function IssueList({
         <h3 className="min-w-0 flex-1 text-xs font-medium text-foreground/80">
           {t("Linked issues")}{" "}
           <span className="text-xs font-normal tabular-nums text-muted-foreground">
-            {issues.length}
+            {issues.length + ungroupedThreadIssues.length}
           </span>
         </h3>
         <div className="flex shrink-0 items-center gap-0.5">
@@ -309,8 +411,20 @@ function IssueList({
           </Tooltip>
         </div>
       </div>
-      {resolvedCreationControl ? <div className="mt-0.5">{resolvedCreationControl}</div> : null}
-      {query.data && !unpublished && issues.length === 0 ? (
+      {resolvedCreationControl ? (
+        <div className="mt-0.5 empty:hidden">{resolvedCreationControl}</div>
+      ) : null}
+      {threadId
+        ? ungroupedThreadIssues.map((item) => (
+            <ThreadIssueRow
+              key={item.id}
+              environmentId={target.environmentId}
+              threadId={threadId}
+              item={item}
+            />
+          ))
+        : null}
+      {query.data && !unpublished && issues.length === 0 && ungroupedThreadIssues.length === 0 ? (
         <p className="px-2.5 pb-1.5 text-xs text-muted-foreground">
           {t("No issues linked to this branch.")}
         </p>
@@ -420,6 +534,13 @@ export function BranchIssuesPanel({
       isMeituanServiceEnabled(settings, "requirements") &&
       isMeituanServiceEnabled(settings, "sourceControl"),
   );
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const linked = useEnvironmentQuery(
+    threadId && config?.workItemDelivery === true
+      ? serverEnvironment.workItemsLive({ environmentId, input: { threadId } })
+      : null,
+  );
+  const threadIssueItems = (linked.data?.items ?? []).filter((item) => item.issue);
   const provider = status.data?.sourceControlProvider?.kind;
   const branch = status.data?.refName;
   if (
@@ -436,7 +557,24 @@ export function BranchIssuesPanel({
           threadId={threadId}
         />
       ) : null);
-    return fallbackCreation ? <div className="px-2 pb-1.5">{fallbackCreation}</div> : null;
+    if (!fallbackCreation && threadIssueItems.length === 0) return null;
+    return (
+      <div className="space-y-1">
+        {fallbackCreation ? (
+          <div className="px-2 pb-1.5 empty:hidden">{fallbackCreation}</div>
+        ) : null}
+        {threadId
+          ? threadIssueItems.map((item) => (
+              <ThreadIssueRow
+                key={item.id}
+                environmentId={environmentId}
+                threadId={threadId}
+                item={item}
+              />
+            ))
+          : null}
+      </div>
+    );
   }
   return (
     <IssueList
@@ -447,6 +585,7 @@ export function BranchIssuesPanel({
       creationControl={creationControl}
       projectId={projectId}
       threadId={threadId}
+      threadIssues={threadIssueItems}
     />
   );
 }

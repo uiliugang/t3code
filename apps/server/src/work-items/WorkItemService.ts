@@ -1362,7 +1362,7 @@ const make = Effect.gen(function* () {
         let context = input.context?.trim() ?? "";
         if (input.threadId !== undefined) {
           const thread = yield* threads.getThreadShell(input.threadId);
-          if (thread === null)
+          if (thread === null || thread.deletedAt !== null)
             return yield* new WorkItemError({
               code: "not_found",
               message: "Conversation unavailable.",
@@ -1377,13 +1377,23 @@ const make = Effect.gen(function* () {
             .filter((message) => !message.streaming && message.text.trim().length > 0)
             .map((message) => `${message.role}: ${message.text}`)
             .join("\n\n");
-          const threadContext = [
-            thread.title.trim() ? `Conversation title: ${thread.title.trim()}` : "",
-            transcript,
-          ]
-            .filter(Boolean)
-            .join("\n\n");
-          context = [threadContext, context].filter(Boolean).join("\n\n").slice(-16_000).trim();
+          const maxContextLength = 16_000;
+          const titleHeader = thread.title.trim()
+            ? `Conversation title: ${thread.title.trim()}`.slice(0, maxContextLength)
+            : "";
+          const userContextBudget = Math.max(
+            0,
+            maxContextLength - titleHeader.length - (titleHeader ? 2 : 0),
+          );
+          const userContext =
+            context && userContextBudget > 0
+              ? `Additional context:\n${context}`.slice(0, userContextBudget)
+              : "";
+          const reservedLength =
+            titleHeader.length + userContext.length + (titleHeader ? 2 : 0) + (userContext ? 2 : 0);
+          const transcriptBudget = Math.max(0, maxContextLength - reservedLength);
+          const transcriptTail = transcriptBudget > 0 ? transcript.slice(-transcriptBudget) : "";
+          context = [titleHeader, transcriptTail, userContext].filter(Boolean).join("\n\n").trim();
         }
         if (!context)
           return yield* new WorkItemError({

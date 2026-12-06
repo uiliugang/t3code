@@ -75,6 +75,7 @@ import { useDebouncedValue } from "../../state/queries";
 import { translateUi } from "@t3tools/shared/uiLocale";
 import { useUiLanguage, useUiTranslation } from "../../lib/useUiTranslation";
 import { useHardwareBack } from "../../lib/backHandler";
+import { useStableCallback } from "../../lib/useStableCallback";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useProjects, useThreadShell, useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
@@ -1597,7 +1598,9 @@ function IssueCreateFormBody({
   const canGenerateDraft = useAtomValue(
     serverEnvironment.generateWorkItemDraft.permissionAtom(environmentId),
   );
-  const generateDraft = useAtomCommand(serverEnvironment.generateWorkItemDraft);
+  const generateDraft = useAtomCommand(serverEnvironment.generateWorkItemDraft, {
+    reportFailure: false,
+  });
   const canAssociate = useAtomValue(
     serverEnvironment.associateWorkItemIssue.permissionAtom(environmentId),
   );
@@ -1717,12 +1720,10 @@ function IssueCreateFormBody({
       ? `${environmentId}:${projectId}:${threadId}`
       : null;
   const isGenerating = generating || (autoFillKey !== null && settledAutoFillKey !== autoFillKey);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the initial AI draft from the server when opening from a thread
-  useEffect(() => {
+  const runAutoFill = useStableCallback((isCancelled: () => boolean) => {
     if (!autoFillKey || !threadId) return;
-    let cancelled = false;
     void generateDraft({ environmentId, input: { projectId, threadId } }).then((result) => {
-      if (cancelled) return;
+      if (isCancelled()) return;
       setSettledAutoFillKey(autoFillKey);
       const translate = translateUi.bind(null, uiLanguage);
       if (result._tag === "Success") {
@@ -1740,12 +1741,18 @@ function IssueCreateFormBody({
         );
       }
     });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the initial AI draft from the server when opening from a thread
+  useEffect(() => {
+    if (!autoFillKey || !threadId || !projectId) return;
+    let cancelled = false;
+    runAutoFill(() => cancelled);
     return () => {
       cancelled = true;
     };
-  }, [autoFillKey, environmentId, generateDraft, projectId, threadId, uiLanguage]);
+  }, [autoFillKey, projectId, runAutoFill, threadId]);
   const submit = async () => {
-    if (!destination || isGenerating || !platformSelected) return;
+    if (!destination || !platformSelected) return;
     setBusy(true);
     onBusyChange?.(true);
     setError(null);
@@ -1783,7 +1790,7 @@ function IssueCreateFormBody({
               id: result.value.id,
               url: result.value.url,
             },
-            title: result.value.title || title || `#${result.value.id}`,
+            title: (result.value.title || title).trim().slice(0, 300) || `#${result.value.id}`,
           },
         });
       }
@@ -1817,7 +1824,7 @@ function IssueCreateFormBody({
           label={t("Project")}
           value={projectId}
           options={projects.map((project) => ({ value: project.id, label: project.title }))}
-          disabled={busy || generating}
+          disabled={busy}
           onChange={(value) => {
             setProjectId(ProjectId.make(value));
             setProvider(null);
@@ -1837,7 +1844,7 @@ function IssueCreateFormBody({
             value,
             label: value === "github" ? t("GitHub Issues") : t("MEP ONES"),
           }))}
-          disabled={busy || generating}
+          disabled={busy}
           onChange={(value) => {
             setProvider(value === "github" ? "github" : "meituan");
             setAssignee("");
@@ -1924,7 +1931,7 @@ function IssueCreateFormBody({
           userEditedRef.current = true;
           setTitle(value);
         }}
-        editable={!busy && !generating}
+        editable={!busy}
         maxLength={256}
       />
       <AppTextInput
@@ -1936,14 +1943,14 @@ function IssueCreateFormBody({
           userEditedRef.current = true;
           setBody(value);
         }}
-        editable={!busy && !generating}
+        editable={!busy}
       />
       <AppTextInput
         accessibilityLabel={t("Search people")}
         placeholder={t("Search people")}
         onSubmitEditing={(event) => setPersonQuery(event.nativeEvent.text)}
         returnKeyType="search"
-        editable={!busy && !generating}
+        editable={!busy}
       />
       <IssuePicker
         label={t("Assignee")}
@@ -1953,7 +1960,7 @@ function IssueCreateFormBody({
           setAssignee(value);
           setAssigneeTouched(true);
         }}
-        disabled={busy || generating}
+        disabled={busy}
       />
       {metadata.data?.fields.map((field) => {
         const value = fieldValue(field.variable);
@@ -1968,7 +1975,7 @@ function IssueCreateFormBody({
                 <ListToggleRow
                   key={option.value}
                   label={option.label}
-                  disabled={busy || generating}
+                  disabled={busy}
                   value={value.split(",").includes(option.value)}
                   onValueChange={(checked) => {
                     const selected = value
@@ -1988,14 +1995,14 @@ function IssueCreateFormBody({
                 value={value}
                 options={field.options}
                 onChange={(nextValue) => setFields({ ...fields, [field.variable]: nextValue })}
-                disabled={busy || generating}
+                disabled={busy}
               />
             ) : (
               <AppTextInput
                 accessibilityLabel={field.label}
                 value={value}
                 onChangeText={(nextValue) => setFields({ ...fields, [field.variable]: nextValue })}
-                editable={!busy && !generating}
+                editable={!busy}
               />
             )}
           </View>
@@ -2009,7 +2016,6 @@ function IssueCreateFormBody({
         icon="plus"
         loading={busy}
         disabled={
-          isGenerating ||
           !destination ||
           !platformSelected ||
           !allowed ||

@@ -32,7 +32,9 @@ export function DraftFillButton({
   const allowed = useAtomValue(
     serverEnvironment.generateWorkItemDraft.permissionAtom(environmentId),
   );
-  const generate = useAtomCommand(serverEnvironment.generateWorkItemDraft);
+  const generate = useAtomCommand(serverEnvironment.generateWorkItemDraft, {
+    reportFailure: !onError,
+  });
   const [busy, setBusy] = useState(false);
   const trimmedContext = context.trim();
   return (
