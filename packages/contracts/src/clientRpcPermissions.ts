@@ -121,6 +121,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.workItemsGenerateDraft]: AuthOrchestrationOperateScope,
   [WS_METHODS.workItemsMutate]: AuthOrchestrationOperateScope,
   [WS_METHODS.workItemsCreateIssue]: AuthSourceControlWriteScope,
+  [WS_METHODS.workItemsAssociateIssue]: AuthOrchestrationOperateScope,
   [WS_METHODS.workItemsRefreshDelivery]: AuthSourceControlWriteScope,
   [WS_METHODS.scheduledTasksUpsert]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksSetEnabled]: AuthOrchestrationOperateScope,

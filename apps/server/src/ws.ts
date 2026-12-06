@@ -2579,6 +2579,8 @@ export const layerWsRpc = (
         [WS_METHODS.workItemsMutate]: (input) => workItems.mutate(input),
         [WS_METHODS.workItemsGenerateDraft]: (input) => workItems.generateDraft(input),
         [WS_METHODS.workItemsCreateIssue]: (input) => deliveryAutomation.createIssue(input),
+        [WS_METHODS.workItemsAssociateIssue]: (input) =>
+          workItems.associateIssue({ ...input, automatic: false }),
         [WS_METHODS.workItemsRefreshDelivery]: (input) => deliverySync.refresh(input.id),
         [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
           providerSessionManager.subscribePromptSuggestion(input.threadId),

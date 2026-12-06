@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectId, WorkItemDraft } from "@t3tools/contracts";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, ProjectId, ThreadId, WorkItemDraft } from "@t3tools/contracts";
 import { BotIcon } from "lucide-react";
 import { useState } from "react";
 import { serverEnvironment } from "../../state/server";
@@ -10,17 +11,21 @@ import { Button } from "../ui/button";
 export function DraftFillButton({
   environmentId,
   projectId,
+  threadId,
   context,
   disabled,
   onDraft,
   onBusyChange,
+  onError,
 }: {
   environmentId: EnvironmentId;
   projectId: ProjectId | undefined;
+  threadId?: ThreadId | undefined;
   context: string;
   disabled?: boolean;
   onDraft: (draft: WorkItemDraft) => void;
   onBusyChange: (busy: boolean) => void;
+  onError?: (message: string | null) => void;
 }) {
   const t = useUiTranslation();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
@@ -29,6 +34,7 @@ export function DraftFillButton({
   );
   const generate = useAtomCommand(serverEnvironment.generateWorkItemDraft);
   const [busy, setBusy] = useState(false);
+  const trimmedContext = context.trim();
   return (
     <Button
       type="button"
@@ -39,7 +45,7 @@ export function DraftFillButton({
         busy ||
         !allowed ||
         !projectId ||
-        !context.trim() ||
+        (!trimmedContext && !threadId) ||
         context.length > 16000 ||
         config?.workItemDraftGeneration !== true
       }
@@ -47,13 +53,26 @@ export function DraftFillButton({
         if (!projectId) return;
         setBusy(true);
         onBusyChange(true);
-        const result = await generate({ environmentId, input: { projectId, context } }).finally(
-          () => {
-            setBusy(false);
-            onBusyChange(false);
+        onError?.(null);
+        const result = await generate({
+          environmentId,
+          input: {
+            projectId,
+            ...(trimmedContext ? { context } : {}),
+            ...(threadId ? { threadId } : {}),
           },
-        );
+        });
+        setBusy(false);
+        onBusyChange(false);
         if (result._tag === "Success") onDraft(result.value);
+        else {
+          const failure = squashAtomCommandFailure(result);
+          onError?.(
+            failure instanceof Error
+              ? t(failure.message)
+              : t("Could not generate a draft. Try again or fill in the fields manually."),
+          );
+        }
       }}
     >
       <BotIcon />

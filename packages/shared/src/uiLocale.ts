@@ -1041,6 +1041,9 @@ const zhCN: Readonly<Record<string, string>> = {
   "Generating draft...": "正在生成草稿…",
   "Could not generate a draft. Try again or fill in the fields manually.":
     "草稿生成失败，请重试或手动填写。",
+  "Add a title, description, or conversation message before generating a draft.":
+    "请先填写标题、描述，或在对话中发送消息后再生成草稿。",
+  "The conversation does not belong to this project.": "该对话不属于当前项目。",
   "Local work items": "本地工作项",
   "Local work item": "本地工作项",
   "Delivery progress": "交付进度",

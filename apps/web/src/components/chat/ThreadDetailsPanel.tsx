@@ -17,7 +17,6 @@ import { useThreadTerminalActions } from "../terminal/useThreadTerminalActions";
 import { RepositoryDetails } from "./RepositoryDetails";
 import { BranchIssuesPanel } from "./BranchIssuesPanel";
 import { GroupedBranchIssuesPanel } from "./GroupedBranchIssuesPanel";
-import { ThreadIssueCreationButton } from "../requirements/ThreadIssueCreationButton";
 import { BranchIssueAssociationProvider } from "./branchIssueAssociation";
 
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -221,14 +220,8 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
                   : []
             }
             currentCwd={props.gitCwd}
-            creationControl={
-              <ThreadIssueCreationButton
-                environmentId={props.environmentId}
-                projectId={props.projectId}
-                threadId={props.threadId}
-              />
-            }
-            threadId={props.threadId}
+            projectId={props.projectId}
+            {...(props.isServerThread ? { threadId: props.threadId } : {})}
           />
         ) : null
       }
@@ -382,13 +375,8 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
                     <BranchIssuesPanel
                       environmentId={props.environmentId}
                       cwd={props.gitCwd}
-                      creationControl={
-                        <ThreadIssueCreationButton
-                          environmentId={props.environmentId}
-                          projectId={props.projectId}
-                          threadId={props.threadId}
-                        />
-                      }
+                      projectId={props.projectId}
+                      {...(props.isServerThread ? { threadId: props.threadId } : {})}
                     />
                   </div>
                 ) : null}

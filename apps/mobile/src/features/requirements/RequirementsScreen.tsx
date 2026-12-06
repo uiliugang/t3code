@@ -10,12 +10,16 @@ import { requirementLabelsAtom } from "../issues/issueListFilters";
 import { Chip } from "../../components/ui/Chip";
 import { dedupeIssueSources, isMeituanServiceEnabled, issueSourceKey } from "@t3tools/contracts";
 import {
+  defaultMeituanDevEndDate,
+  formatWorkItemDraftBody,
+  MEITUAN_DEV_END_DATE_FIELD,
   trackerCreateTargetKey,
   trackerCreateTargetLabel,
   trackerCreateTargets,
   requirementTrackerLabel,
   type TrackerCreateTarget,
 } from "@t3tools/client-runtime/work-item";
+import { readMeituanCodeMis } from "@t3tools/client-runtime/source-control-clients";
 import { IssueRoute } from "../issues/IssueRouteScreen";
 import { issueEnvironment } from "../../state/issues";
 import {
@@ -30,8 +34,9 @@ import {
   type WorkItemCommandInput,
   type WorkItemId,
   type WorkItemSource,
+  type ThreadId,
 } from "@t3tools/contracts";
-import { use, useContext, useRef, useState } from "react";
+import { use, useContext, useEffect, useRef, useState } from "react";
 import { useGT } from "gt-react-native";
 import * as Schema from "effect/Schema";
 import {
@@ -67,7 +72,8 @@ import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import { useWorkspaceTabs } from "../layout/workspace/WorkspaceTabsContext";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useDebouncedValue } from "../../state/queries";
-import { useUiTranslation } from "../../lib/useUiTranslation";
+import { translateUi } from "@t3tools/shared/uiLocale";
+import { useUiLanguage, useUiTranslation } from "../../lib/useUiTranslation";
 import { useHardwareBack } from "../../lib/backHandler";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useProjects, useThreadShell, useEnvironmentServerConfig } from "../../state/entities";
@@ -1519,7 +1525,9 @@ function RequirementIssueExtras({
   );
 }
 
-export function IssueCreateScreen({ route }: StaticScreenProps<Target>) {
+export function IssueCreateScreen({
+  route,
+}: StaticScreenProps<Target & { threadId?: ThreadId; autoFillFromThread?: boolean }>) {
   const t = useUiTranslation();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
@@ -1538,7 +1546,9 @@ export function IssueCreateScreen({ route }: StaticScreenProps<Target>) {
           provider={route.params.provider}
           initialScope={route.params.scope}
           initialHost={route.params.host}
-          allowProjectChange
+          threadId={route.params.threadId}
+          autoFillFromThread={route.params.autoFillFromThread ?? false}
+          allowProjectChange={!route.params.threadId}
           onCreated={(target, id) =>
             navigation.dispatch(StackActions.replace("IssueDetail", { ...target, id }))
           }
@@ -1554,6 +1564,8 @@ function IssueCreateFormBody({
   provider: initialProvider,
   initialScope,
   initialHost,
+  threadId,
+  autoFillFromThread = false,
   allowProjectChange,
   onBusyChange,
   onCreated,
@@ -1563,11 +1575,14 @@ function IssueCreateFormBody({
   provider: IssueProvider;
   initialScope?: string;
   initialHost?: string;
+  threadId?: ThreadId;
+  autoFillFromThread?: boolean;
   allowProjectChange: boolean;
   onBusyChange?: (busy: boolean) => void;
   onCreated: (target: Target, id: string) => void;
 }) {
   const t = useUiTranslation();
+  const uiLanguage = useUiLanguage();
   const [selectedSourceKey, setSelectedSourceKey] = useState<string | null>(null);
   const projects = useProjects().filter(
     (project) => project.environmentId === environmentId && !project.isScratch,
@@ -1577,6 +1592,16 @@ function IssueCreateFormBody({
     allowProjectChange ? null : initialProvider,
   );
   const config = useEnvironmentServerConfig(environmentId);
+  const savedMis = readMeituanCodeMis(config?.settings.sourceControlHosts.meituan);
+  const defaultDevEndDate = defaultMeituanDevEndDate();
+  const canGenerateDraft = useAtomValue(
+    serverEnvironment.generateWorkItemDraft.permissionAtom(environmentId),
+  );
+  const generateDraft = useAtomCommand(serverEnvironment.generateWorkItemDraft);
+  const canAssociate = useAtomValue(
+    serverEnvironment.associateWorkItemIssue.permissionAtom(environmentId),
+  );
+  const associateIssue = useAtomCommand(serverEnvironment.associateWorkItemIssue);
   const sources = useEnvironmentQuery(
     sourceControlEnvironment.issueSources({
       environmentId,
@@ -1590,12 +1615,10 @@ function IssueCreateFormBody({
     ) ?? [];
   const availableProviders = [...new Set(availableSources.map((source) => source.provider))];
   const platformSelected =
-    !allowProjectChange ||
     availableProviders.length === 1 ||
     (selectedProvider !== null && availableProviders.includes(selectedProvider));
-  const provider = !allowProjectChange
-    ? initialProvider
-    : availableProviders.length === 1
+  const provider =
+    availableProviders.length === 1
       ? availableProviders[0]!
       : (selectedProvider ?? initialProvider);
   const destinations = dedupeIssueSources(
@@ -1619,20 +1642,25 @@ function IssueCreateFormBody({
   const destinationLabel = provider === "github" ? t("GitHub repository") : t("MEP space ID");
   const [type, setType] = useState<(typeof IssueMetadataInput.Type)["type"]>("REQUIREMENT");
   const [subtype, setSubtype] = useState("");
+  const [subtypeTouched, setSubtypeTouched] = useState(false);
   const [title, setTitle] = useState("");
   const [personQuery, setPersonQuery] = useState("");
   const [body, setBody] = useState("");
   const [assignee, setAssignee] = useState("");
+  const [assigneeTouched, setAssigneeTouched] = useState(false);
   const [fields, setFields] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [settledAutoFillKey, setSettledAutoFillKey] = useState<string | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [uncertain, setUncertain] = useState(false);
+  const userEditedRef = useRef(false);
   const allowed = useAtomValue(
     sourceControlEnvironment.createIssue.permissionAtom(target.environmentId),
   );
   const command = useAtomCommand(sourceControlEnvironment.createIssue, { reportFailure: false });
-  const metadata = useEnvironmentQuery(
+  const baseMetadata = useEnvironmentQuery(
     destination && platformSelected
       ? sourceControlEnvironment.issueMetadata({
           environmentId: target.environmentId,
@@ -1640,6 +1668,35 @@ function IssueCreateFormBody({
         })
       : null,
   );
+  const effectiveSubtype =
+    subtypeTouched || subtype
+      ? subtype
+      : baseMetadata.data?.subtypes.length === 1
+        ? baseMetadata.data.subtypes[0]!.value
+        : "";
+  const autoSubtypeMetadata = useEnvironmentQuery(
+    destination && platformSelected && effectiveSubtype && effectiveSubtype !== subtype
+      ? sourceControlEnvironment.issueMetadata({
+          environmentId: target.environmentId,
+          input: { ...target, type, subtype: effectiveSubtype, query: personQuery },
+        })
+      : null,
+  );
+  const metadata =
+    effectiveSubtype && effectiveSubtype !== subtype ? autoSubtypeMetadata : baseMetadata;
+  const subtypes = baseMetadata.data?.subtypes ?? [];
+  const effectiveAssignee =
+    assigneeTouched || assignee
+      ? assignee
+      : target.provider === "meituan" && savedMis
+        ? savedMis
+        : "";
+  const fieldValue = (variable: string) =>
+    variable in fields
+      ? (fields[variable] ?? "")
+      : target.provider === "meituan" && variable === MEITUAN_DEV_END_DATE_FIELD
+        ? (defaultDevEndDate ?? "")
+        : "";
   const people = useEnvironmentQuery(
     destination && platformSelected
       ? sourceControlEnvironment.issuePeople({
@@ -1648,11 +1705,59 @@ function IssueCreateFormBody({
         })
       : null,
   );
+  const peopleOptions =
+    effectiveAssignee && !(people.data ?? []).some((option) => option.value === effectiveAssignee)
+      ? [{ value: effectiveAssignee, label: effectiveAssignee }, ...(people.data ?? [])]
+      : (people.data ?? []);
+  const autoFillKey =
+    autoFillFromThread &&
+    threadId !== undefined &&
+    config?.workItemDraftGeneration === true &&
+    canGenerateDraft
+      ? `${environmentId}:${projectId}:${threadId}`
+      : null;
+  const isGenerating = generating || (autoFillKey !== null && settledAutoFillKey !== autoFillKey);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the initial AI draft from the server when opening from a thread
+  useEffect(() => {
+    if (!autoFillKey || !threadId) return;
+    let cancelled = false;
+    void generateDraft({ environmentId, input: { projectId, threadId } }).then((result) => {
+      if (cancelled) return;
+      setSettledAutoFillKey(autoFillKey);
+      const translate = translateUi.bind(null, uiLanguage);
+      if (result._tag === "Success") {
+        setDraftError(null);
+        if (!userEditedRef.current) {
+          setTitle(result.value.title);
+          setBody(formatWorkItemDraftBody(result.value, translate));
+        }
+      } else {
+        const failure = squashAtomCommandFailure(result);
+        setDraftError(
+          failure instanceof Error
+            ? translate(failure.message)
+            : translate("Could not generate a draft. Try again or fill in the fields manually."),
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [autoFillKey, environmentId, generateDraft, projectId, threadId, uiLanguage]);
   const submit = async () => {
-    if (!destination || generating || !platformSelected) return;
+    if (!destination || isGenerating || !platformSelected) return;
     setBusy(true);
     onBusyChange?.(true);
     setError(null);
+    const resolvedFields: Record<string, string> = { ...fields };
+    if (
+      target.provider === "meituan" &&
+      !(MEITUAN_DEV_END_DATE_FIELD in resolvedFields) &&
+      defaultDevEndDate &&
+      metadata.data?.fields.some((field) => field.variable === MEITUAN_DEV_END_DATE_FIELD)
+    ) {
+      resolvedFields[MEITUAN_DEV_END_DATE_FIELD] = defaultDevEndDate;
+    }
     const result = await command({
       environmentId: target.environmentId,
       input: {
@@ -1660,31 +1765,50 @@ function IssueCreateFormBody({
         title,
         body,
         type,
-        subtype,
-        assignees: assignee ? [assignee] : [],
-        fields,
+        subtype: effectiveSubtype,
+        assignees: effectiveAssignee ? [effectiveAssignee] : [],
+        fields: resolvedFields,
       },
     });
+    if (result._tag === "Success") {
+      if (threadId && canAssociate) {
+        await associateIssue({
+          environmentId: target.environmentId,
+          input: {
+            projectId: target.projectId,
+            threadId,
+            issue: {
+              provider: destination.provider,
+              repository: destination.scope,
+              id: result.value.id,
+              url: result.value.url,
+            },
+            title: result.value.title || title || `#${result.value.id}`,
+          },
+        });
+      }
+      setBusy(false);
+      onBusyChange?.(false);
+      onCreated(target, result.value.id);
+      return;
+    }
     setBusy(false);
     onBusyChange?.(false);
-    if (result._tag === "Success") onCreated(target, result.value.id);
-    else {
-      const failure = squashAtomCommandFailure(result);
-      setError(
-        isIssueError(failure)
-          ? [t(failure.message), ...(failure.fields ?? []).map((field) => field.message)].join("\n")
-          : failure instanceof Error
-            ? t(failure.message)
-            : t("Could not create issue."),
-      );
-      if (
-        failure &&
-        typeof failure === "object" &&
-        "reason" in failure &&
-        failure.reason === "outcome-unknown"
-      )
-        setUncertain(true);
-    }
+    const failure = squashAtomCommandFailure(result);
+    setError(
+      isIssueError(failure)
+        ? [t(failure.message), ...(failure.fields ?? []).map((field) => field.message)].join("\n")
+        : failure instanceof Error
+          ? t(failure.message)
+          : t("Could not create issue."),
+    );
+    if (
+      failure &&
+      typeof failure === "object" &&
+      "reason" in failure &&
+      failure.reason === "outcome-unknown"
+    )
+      setUncertain(true);
   };
   return (
     <>
@@ -1705,7 +1829,7 @@ function IssueCreateFormBody({
           }}
         />
       ) : null}
-      {allowProjectChange && availableProviders.length > 1 ? (
+      {availableProviders.length > 1 ? (
         <IssuePicker
           label={t("Choose platform")}
           value={selectedProvider ?? ""}
@@ -1727,28 +1851,23 @@ function IssueCreateFormBody({
       <DraftFillButton
         environmentId={target.environmentId}
         projectId={target.projectId}
+        threadId={threadId}
         context={[title, body].filter(Boolean).join("\n\n")}
-        disabled={busy || uncertain}
+        disabled={busy || uncertain || isGenerating}
         onBusyChange={setGenerating}
+        onError={setDraftError}
         onDraft={(draft) => {
+          userEditedRef.current = true;
+          setDraftError(null);
           setTitle(draft.title);
-          setBody(
-            [
-              draft.description,
-              draft.constraints.length
-                ? t("Constraints") + "\n" + draft.constraints.map((line) => "- " + line).join("\n")
-                : "",
-              draft.acceptanceCriteria.length
-                ? t("Acceptance criteria") +
-                  "\n" +
-                  draft.acceptanceCriteria.map((line) => "- " + line).join("\n")
-                : "",
-            ]
-              .filter(Boolean)
-              .join("\n\n"),
-          );
+          setBody(formatWorkItemDraftBody(draft, t));
         }}
       />
+      {isGenerating ? (
+        <Text className="text-xs text-foreground-muted">{t("Generating draft...")}</Text>
+      ) : draftError ? (
+        <Text className="text-xs text-foreground-muted">{draftError}</Text>
+      ) : null}
       {destinations.length > 1 || (destinations.length === 1 && !destination) ? (
         <IssuePicker
           label={destinationLabel}
@@ -1760,8 +1879,10 @@ function IssueCreateFormBody({
           onChange={(value) => {
             setSelectedSourceKey(value);
             setAssignee("");
+            setAssigneeTouched(false);
             setPersonQuery("");
             setSubtype("");
+            setSubtypeTouched(false);
             setFields({});
           }}
         />
@@ -1779,15 +1900,17 @@ function IssueCreateFormBody({
             onChange={(value) => {
               setType(value as typeof type);
               setSubtype("");
+              setSubtypeTouched(false);
               setFields({});
             }}
           />
           <IssuePicker
             label={t("Subtype")}
-            value={subtype}
-            options={metadata.data?.subtypes ?? []}
+            value={effectiveSubtype}
+            options={subtypes}
             onChange={(value) => {
               setSubtype(value);
+              setSubtypeTouched(true);
               setFields({});
             }}
           />
@@ -1797,7 +1920,10 @@ function IssueCreateFormBody({
         accessibilityLabel={t("Title")}
         placeholder={t("Title")}
         value={title}
-        onChangeText={setTitle}
+        onChangeText={(value) => {
+          userEditedRef.current = true;
+          setTitle(value);
+        }}
         editable={!busy && !generating}
         maxLength={256}
       />
@@ -1806,7 +1932,10 @@ function IssueCreateFormBody({
         placeholder={t("Description")}
         multiline
         value={body}
-        onChangeText={setBody}
+        onChangeText={(value) => {
+          userEditedRef.current = true;
+          setBody(value);
+        }}
         editable={!busy && !generating}
       />
       <AppTextInput
@@ -1818,54 +1947,60 @@ function IssueCreateFormBody({
       />
       <IssuePicker
         label={t("Assignee")}
-        value={assignee}
-        options={[{ value: "", label: t("Unassigned") }, ...(people.data ?? [])]}
-        onChange={setAssignee}
+        value={effectiveAssignee}
+        options={[{ value: "", label: t("Unassigned") }, ...peopleOptions]}
+        onChange={(value) => {
+          setAssignee(value);
+          setAssigneeTouched(true);
+        }}
         disabled={busy || generating}
       />
-      {metadata.data?.fields.map((field) => (
-        <View key={field.variable} className="gap-2">
-          <Text>
-            {field.label}
-            {field.required ? " *" : ""}
-          </Text>
-          {field.options.length && field.multiple ? (
-            field.options.map((option) => (
-              <ListToggleRow
-                key={option.value}
-                label={option.label}
+      {metadata.data?.fields.map((field) => {
+        const value = fieldValue(field.variable);
+        return (
+          <View key={field.variable} className="gap-2">
+            <Text>
+              {field.label}
+              {field.required ? " *" : ""}
+            </Text>
+            {field.options.length && field.multiple ? (
+              field.options.map((option) => (
+                <ListToggleRow
+                  key={option.value}
+                  label={option.label}
+                  disabled={busy || generating}
+                  value={value.split(",").includes(option.value)}
+                  onValueChange={(checked) => {
+                    const selected = value
+                      .split(",")
+                      .filter(Boolean)
+                      .filter((entry) => entry !== option.value);
+                    setFields({
+                      ...fields,
+                      [field.variable]: [...selected, ...(checked ? [option.value] : [])].join(","),
+                    });
+                  }}
+                />
+              ))
+            ) : field.options.length ? (
+              <IssuePicker
+                label={field.label}
+                value={value}
+                options={field.options}
+                onChange={(nextValue) => setFields({ ...fields, [field.variable]: nextValue })}
                 disabled={busy || generating}
-                value={(fields[field.variable] ?? "").split(",").includes(option.value)}
-                onValueChange={(checked) => {
-                  const selected = (fields[field.variable] ?? "")
-                    .split(",")
-                    .filter(Boolean)
-                    .filter((value) => value !== option.value);
-                  setFields({
-                    ...fields,
-                    [field.variable]: [...selected, ...(checked ? [option.value] : [])].join(","),
-                  });
-                }}
               />
-            ))
-          ) : field.options.length ? (
-            <IssuePicker
-              label={field.label}
-              value={fields[field.variable] ?? ""}
-              options={field.options}
-              onChange={(value) => setFields({ ...fields, [field.variable]: value })}
-              disabled={busy || generating}
-            />
-          ) : (
-            <AppTextInput
-              accessibilityLabel={field.label}
-              value={fields[field.variable] ?? ""}
-              onChangeText={(value) => setFields({ ...fields, [field.variable]: value })}
-              editable={!busy && !generating}
-            />
-          )}
-        </View>
-      ))}
+            ) : (
+              <AppTextInput
+                accessibilityLabel={field.label}
+                value={value}
+                onChangeText={(nextValue) => setFields({ ...fields, [field.variable]: nextValue })}
+                editable={!busy && !generating}
+              />
+            )}
+          </View>
+        );
+      })}
       {error || metadata.error ? (
         <Text className="text-danger">{error ?? metadata.error}</Text>
       ) : null}
@@ -1874,7 +2009,7 @@ function IssueCreateFormBody({
         icon="plus"
         loading={busy}
         disabled={
-          generating ||
+          isGenerating ||
           !destination ||
           !platformSelected ||
           !allowed ||
@@ -1883,9 +2018,9 @@ function IssueCreateFormBody({
           metadata.isPending ||
           Boolean(metadata.error) ||
           metadata.data?.fields.some(
-            (field) => field.required && !fields[field.variable]?.trim(),
+            (field) => field.required && !fieldValue(field.variable).trim(),
           ) ||
-          (target.provider === "meituan" && !subtype)
+          (target.provider === "meituan" && !effectiveSubtype)
         }
         onPress={() => void submit()}
       />

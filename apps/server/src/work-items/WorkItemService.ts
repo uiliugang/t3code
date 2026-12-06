@@ -1274,7 +1274,7 @@ const make = Effect.gen(function* () {
             url: ref.url,
             displayKey: `#${ref.id}`,
             title: input.title || result.title,
-            source: "agent",
+            source: input.automatic === false ? "manual" : "agent",
           })
           .pipe(Effect.mapError(persistenceError));
     }
@@ -1359,12 +1359,44 @@ const make = Effect.gen(function* () {
     generateDraft: Effect.fn("WorkItemService.generateDraft")(
       function* (input) {
         const project = yield* requireProject(input.projectId);
+        let context = input.context?.trim() ?? "";
+        if (input.threadId !== undefined) {
+          const thread = yield* threads.getThreadShell(input.threadId);
+          if (thread === null)
+            return yield* new WorkItemError({
+              code: "not_found",
+              message: "Conversation unavailable.",
+            });
+          if (thread.projectId !== input.projectId)
+            return yield* new WorkItemError({
+              code: "invalid_request",
+              message: "The conversation does not belong to this project.",
+            });
+          const records = yield* threads.getThreadRecords(input.threadId, ["messages"]);
+          const transcript = records.messages
+            .filter((message) => !message.streaming && message.text.trim().length > 0)
+            .map((message) => `${message.role}: ${message.text}`)
+            .join("\n\n");
+          const threadContext = [
+            thread.title.trim() ? `Conversation title: ${thread.title.trim()}` : "",
+            transcript,
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+          context = [threadContext, context].filter(Boolean).join("\n\n").slice(-16_000).trim();
+        }
+        if (!context)
+          return yield* new WorkItemError({
+            code: "invalid_request",
+            message: "Add a title, description, or conversation message before generating a draft.",
+          });
         const resolved = resolveProjectSettings(
           yield* settings.getSettings,
           input.projectId,
         ).settings;
         return yield* textGeneration.generateWorkItemDraft({
-          ...input,
+          projectId: input.projectId,
+          context,
           cwd: project.workspaceRoot,
           projectTitle: project.title,
           modelSelection: resolved.textGenerationModelSelection,

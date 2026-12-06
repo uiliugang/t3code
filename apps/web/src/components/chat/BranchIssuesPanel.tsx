@@ -5,6 +5,10 @@ import {
   parseBranchIssueUrl,
   type BranchIssue,
   type EnvironmentId,
+  type Issue,
+  type IssueSource,
+  type ProjectId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import {
   ChevronDownIcon,
@@ -27,6 +31,9 @@ import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
+import { ThreadDetailsControl } from "./ThreadDetailsControl";
+import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./threadDetailsPanelStyles";
+import { ThreadIssueCreationButton } from "../requirements/ThreadIssueCreationButton";
 
 type Target = { environmentId: EnvironmentId; cwd: string; branch: string };
 
@@ -156,11 +163,15 @@ function IssueList({
   provider,
   separate,
   creationControl,
+  projectId,
+  threadId,
 }: {
   target: Target;
   provider: string;
   separate: boolean;
   creationControl?: ReactNode;
+  projectId?: ProjectId | undefined;
+  threadId?: ThreadId | undefined;
 }) {
   const t = useUiTranslation();
   const showEmpty = useClientSettings((settings) => settings.branchIssuesShowEmpty);
@@ -208,79 +219,109 @@ function IssueList({
       );
     }
   }
+  async function handleIssueCreated(
+    issue: Issue,
+    createdTarget: IssueSource & { readonly projectId: ProjectId },
+  ) {
+    if (allowed && !unpublished && issues.length === 0 && createdTarget.provider === provider) {
+      await update({
+        environmentId: target.environmentId,
+        input: {
+          cwd: target.cwd,
+          branch: target.branch,
+          urls: [issue.url],
+          action: "associate",
+        },
+      });
+    }
+    query.refresh();
+  }
+  const resolvedCreationControl =
+    creationControl ??
+    (projectId && threadId ? (
+      <ThreadIssueCreationButton
+        environmentId={target.environmentId}
+        projectId={projectId}
+        threadId={threadId}
+        onIssueCreated={handleIssueCreated}
+      />
+    ) : null);
   if (query.data && issues.length === 0 && !showEmpty && !adding)
-    return creationControl ? <div className="px-4 pb-2">{creationControl}</div> : null;
+    return resolvedCreationControl ? (
+      <div className="px-2 pb-1.5">{resolvedCreationControl}</div>
+    ) : null;
   return (
     <section
       aria-label={t("Linked issues")}
       data-branch-issues-panel
       className={
         separate
-          ? "dropdown-glass shrink-0 overflow-hidden rounded-2xl"
-          : "border-t border-border/50"
+          ? "dropdown-glass shrink-0 overflow-hidden rounded-2xl p-2"
+          : "border-t border-border/50 pt-1.5"
       }
     >
-      <div className="flex items-center gap-2 px-4 py-2">
-        <Link2Icon className="size-4 text-muted-foreground" />
-        <h3 className="min-w-0 flex-1 text-xs font-medium">
-          {t("Linked issues")} <span className="text-muted-foreground">{issues.length}</span>
+      <div className="flex min-h-8 items-center gap-2 pr-1 pl-2.5">
+        <Link2Icon className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+        <h3 className="min-w-0 flex-1 text-xs font-medium text-foreground/80">
+          {t("Linked issues")}{" "}
+          <span className="text-xs font-normal tabular-nums text-muted-foreground">
+            {issues.length}
+          </span>
         </h3>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("Refresh issues")}
-                disabled={query.isPending || busy}
-                onClick={query.refresh}
-              />
-            }
-          >
-            <RefreshCwIcon />
-          </TooltipTrigger>
-          <TooltipPopup>{t("Refresh issues")}</TooltipPopup>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("Link issues")}
-                disabled={!allowed || busy || !query.data || unpublished || issues.length > 0}
-                onClick={() => setAdding(!adding)}
-              />
-            }
-          >
-            <PlusIcon />
-          </TooltipTrigger>
-          <TooltipPopup>
-            {t(
-              unpublished
-                ? "Push this branch before linking an issue."
-                : issues.length > 0
-                  ? "Each branch can link one issue. Unlink the existing issue first."
-                  : "Link issues",
-            )}
-          </TooltipPopup>
-        </Tooltip>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <ThreadDetailsControl
+                  part="icon"
+                  aria-label={t("Refresh issues")}
+                  disabled={query.isPending || busy}
+                  onClick={query.refresh}
+                />
+              }
+            >
+              <RefreshCwIcon className="size-3.5 text-muted-foreground" />
+            </TooltipTrigger>
+            <TooltipPopup>{t("Refresh issues")}</TooltipPopup>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <ThreadDetailsControl
+                  part="icon"
+                  aria-label={t("Link issues")}
+                  disabled={!allowed || busy || !query.data || unpublished || issues.length > 0}
+                  onClick={() => setAdding(!adding)}
+                />
+              }
+            >
+              <PlusIcon className="size-3.5 text-muted-foreground" />
+            </TooltipTrigger>
+            <TooltipPopup>
+              {t(
+                unpublished
+                  ? "Push this branch before linking an issue."
+                  : issues.length > 0
+                    ? "Each branch can link one issue. Unlink the existing issue first."
+                    : "Link issues",
+              )}
+            </TooltipPopup>
+          </Tooltip>
+        </div>
       </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 pb-2 empty:hidden">
-        <div className="min-w-0 shrink-0 empty:hidden">{creationControl}</div>
-        {query.data && !unpublished && issues.length === 0 ? (
-          <p className="min-w-0 text-xs text-muted-foreground">
-            {t("No issues linked to this branch.")}
-          </p>
-        ) : null}
-      </div>
+      {resolvedCreationControl ? <div className="mt-0.5">{resolvedCreationControl}</div> : null}
+      {query.data && !unpublished && issues.length === 0 ? (
+        <p className="px-2.5 pb-1.5 text-xs text-muted-foreground">
+          {t("No issues linked to this branch.")}
+        </p>
+      ) : null}
       {unpublished ? (
-        <p className="px-4 pb-3 text-xs text-muted-foreground">
+        <p className="px-2.5 pb-2 text-xs text-muted-foreground">
           {t("Push this branch before linking an issue.")}
         </p>
       ) : null}
       {query.error ? (
-        <div role="alert" className="px-4 pb-3 text-xs text-destructive">
+        <div role="alert" className="px-2.5 pb-2 text-xs text-destructive">
           {t("Could not load linked issues.")}{" "}
           <Button variant="ghost" size="xs" onClick={query.refresh}>
             {t("Retry")}
@@ -288,7 +329,7 @@ function IssueList({
         </div>
       ) : null}
       {!query.data && !query.error ? (
-        <p className="px-4 pb-3 text-xs text-muted-foreground">{t("Loading...")}</p>
+        <p className="px-2.5 pb-2 text-xs text-muted-foreground">{t("Loading...")}</p>
       ) : null}
       {issues.slice(0, limit).map((issue) => (
         <IssueRow
@@ -362,11 +403,15 @@ export function BranchIssuesPanel({
   cwd,
   separate = false,
   creationControl,
+  projectId,
+  threadId,
 }: {
   environmentId: EnvironmentId;
   cwd: string;
   separate?: boolean;
   creationControl?: ReactNode;
+  projectId?: ProjectId | undefined;
+  threadId?: ThreadId | undefined;
 }) {
   const status = useEnvironmentQuery(vcsEnvironment.status({ environmentId, input: { cwd } }));
   const meituanEnabled = useEnvironmentSettings(
@@ -381,8 +426,18 @@ export function BranchIssuesPanel({
     !branch ||
     (provider !== "github" && provider !== "meituan") ||
     (provider === "meituan" && !meituanEnabled)
-  )
-    return creationControl ? <div className="px-4 pb-2">{creationControl}</div> : null;
+  ) {
+    const fallbackCreation =
+      creationControl ??
+      (projectId && threadId ? (
+        <ThreadIssueCreationButton
+          environmentId={environmentId}
+          projectId={projectId}
+          threadId={threadId}
+        />
+      ) : null);
+    return fallbackCreation ? <div className="px-2 pb-1.5">{fallbackCreation}</div> : null;
+  }
   return (
     <IssueList
       key={`${environmentId}:${cwd}:${branch}`}
@@ -390,6 +445,8 @@ export function BranchIssuesPanel({
       provider={provider}
       separate={separate}
       creationControl={creationControl}
+      projectId={projectId}
+      threadId={threadId}
     />
   );
 }
