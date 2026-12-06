@@ -28,6 +28,13 @@ const API_ERROR =
   /Error (\d{3}), Message: ((?:(?!, Status: |Error \d{3}, Message: ).)+), Status: ([A-Z_]+|\d{3}[^,\n]*)/s;
 // Antigravity 1.5 with a Google account writes "STATUS (code NNN): message".
 const STATUS_ERROR = /(?<![A-Z_])([A-Z_]+) \(code (\d{3})\): (\P{Cc}+)/u;
+// Go harness transport/stream errors when no HTTP status code was returned.
+const HARNESS_API_ERROR = /API error(?: \(attempt \d+\))?: \P{Cc}+/u;
+const TRANSIENT_TRANSPORT_ERROR =
+  /\b(?:connection reset by peer|broken pipe|unexpected EOF|EOF|stream reading error|stream idle timeout|context deadline exceeded|i\/o timeout|TLS handshake timeout|Client\.Timeout|connection refused|no such host|temporary failure in name resolution|network is unreachable|use of closed network connection|client connection lost|server sent GOAWAY|stream error:|bad gateway|service unavailable|gateway timeout|overloaded)\b/i;
+const ERROR_STEP_ROOT_FIELDS = new Set([24]);
+const ERROR_STEP_BODY_FIELDS = new Set([3]);
+const ERROR_STEP_DETAIL_FIELDS = new Set([2]);
 // Newer Antigravity builds attach the HTTP JSON body (pretty-printed or compact) to the error step.
 const ERROR_JSON_START = /\{\s*"error"\s*:/g;
 const decodeVerificationError = Schema.decodeUnknownOption(
@@ -166,6 +173,18 @@ function statusError(text: string) {
   return match === null ? null : ([match[0], match[2], match[3], match[1]] as const);
 }
 
+function protobufErrorMessage(payload: Uint8Array | null): string | undefined {
+  if (payload === null) return undefined;
+  const body = protobufFields(payload, ERROR_STEP_ROOT_FIELDS).get(24);
+  if (!(body instanceof Uint8Array)) return undefined;
+  const detail = protobufFields(body, ERROR_STEP_BODY_FIELDS).get(3);
+  if (!(detail instanceof Uint8Array)) return undefined;
+  const message = protobufFields(detail, ERROR_STEP_DETAIL_FIELDS).get(2);
+  if (!(message instanceof Uint8Array)) return undefined;
+  const text = new TextDecoder().decode(message).trim();
+  return text.length > 0 ? text : undefined;
+}
+
 function balancedJsonObject(text: string, start: number): string | undefined {
   let depth = 0;
   let inString = false;
@@ -265,10 +284,23 @@ function turnFailure(
     );
   }
   if (apiError === null) {
+    const harnessMessage =
+      protobufErrorMessage(step?.payload ?? null) ?? HARNESS_API_ERROR.exec(text)?.[0].trim();
+    if (TRANSIENT_TRANSPORT_ERROR.test(harnessMessage ?? text)) {
+      return {
+        failure: makeProviderFailure({
+          class: "transport_error",
+          message: harnessMessage ?? "Antigravity stopped this turn because of a network error.",
+          retryable: true,
+        }),
+        threadDisposition: "reusable",
+        resumeWith: "continue",
+      };
+    }
     return reusable(
       makeProviderFailure({
         class: "provider_error",
-        message: "Antigravity stopped this turn because of an error.",
+        message: harnessMessage ?? "Antigravity stopped this turn because of an error.",
       }),
     );
   }
@@ -276,14 +308,15 @@ function turnFailure(
   const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
   // A 404 before the model answered is an unknown or unentitled model; after, a transient edge error.
   const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
+  const serverError = Number(httpStatus) >= 500;
   const failure = makeProviderFailure({
     class: rateLimited ? "usage_limit" : "provider_error",
     message: message!.trim(),
     code: status ?? null,
-    retryable: rateLimited || transientNotFound || Number(httpStatus) >= 500,
+    retryable: rateLimited || transientNotFound || serverError,
     resetAt: resetAtFrom(text, now) ?? null,
   });
-  return transientNotFound
+  return transientNotFound || serverError
     ? { failure, threadDisposition: "reusable", resumeWith: "continue" }
     : reusable(failure);
 }
