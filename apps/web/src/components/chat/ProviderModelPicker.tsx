@@ -128,14 +128,11 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   /** Composer shortcuts this trigger answers besides the picker's own. */
   triggerShortcuts?: string;
   /**
-   * Docks the selected model's settings under the list, its footer under them and a heading under
-   * that. The popup then stays open until Escape or an outside press, and picking a model moves
-   * focus to its levels.
+   * Docks the selected model's settings under the list, its footer under them. The popup then
+   * stays open until Escape or an outside press, and picking a model moves focus to its levels.
    */
   effortColumn?: ReactNode;
   footer?: ReactNode;
-  /** Names the settings and shows their usage, docked as the last row. */
-  effortHeader?: ReactNode;
 }) {
   const t = useUiTranslation();
   const composerFloatingLayerProps = useComposerMenuProps();
@@ -502,7 +499,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         {props.effortColumn ? (
           <DockedPickerContext
             value={{
-              modelLabel: triggerTitle,
+              // The docked footer names the model, so it keeps the provider prefix the
+              // compact trigger drops ("Gemini 4 Neon", not "4 Neon").
+              modelLabel: selectedModel ? getDisplayModelName(selectedModel) : triggerTitle,
               usage: (
                 <ProviderWeeklyUsage
                   environmentId={props.environmentId}
@@ -511,7 +510,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               ),
             }}
           >
-            <div className="flex max-h-(--available-height) flex-col sm:w-104">
+            <div className="flex max-h-(--available-height) flex-col sm:w-90">
               {/* The list gives up height first, so a model with more options never pushes the
                   settings or the footer out of a short window. */}
               {picker}
@@ -529,7 +528,6 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
                 {props.effortColumn}
               </div>
               {props.footer}
-              {props.effortHeader}
             </div>
           </DockedPickerContext>
         ) : (

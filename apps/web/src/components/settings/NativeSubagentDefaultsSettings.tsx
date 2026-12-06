@@ -15,7 +15,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import {
   ComposerEffortColumn,
-  ComposerEffortHeader,
   ComposerPickerFooter,
   describeComposerEffort,
 } from "../chat/ComposerModelEffort";
@@ -289,7 +288,6 @@ function NativeSubagentRow({
                   triggerSuffix={effort.suffix}
                   triggerDetail={effort.detail}
                   effortColumn={<ComposerEffortColumn traits={traits} />}
-                  effortHeader={<ComposerEffortHeader traits={traits} />}
                   footer={<ComposerPickerFooter traits={traits} />}
                   disabled={saving || !permitted}
                   onInstanceModelChange={(_instanceId, model) => {
