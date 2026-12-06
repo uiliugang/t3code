@@ -281,7 +281,7 @@ export function BotTabScreen() {
         ]
       : []),
     {
-      accessibilityLabel: gt`Bot settings`,
+      accessibilityLabel: gt`${{ name: botName }} settings`,
       icon: "slider.horizontal.3",
       separateBackground: false,
       onPress: handleOpenSettings,

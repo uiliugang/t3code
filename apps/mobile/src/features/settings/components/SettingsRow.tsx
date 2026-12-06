@@ -1,6 +1,6 @@
 import { useUiTranslation } from "../../../lib/useUiTranslation";
 import { useNavigation, useRoute } from "@react-navigation/native";
-import { use, type ComponentProps } from "react";
+import { use, type ComponentProps, type ReactNode } from "react";
 import { Platform } from "react-native";
 
 import { ListRow } from "../../../components/ui/ListRow";
@@ -14,7 +14,9 @@ import { openSettings } from "../settings-navigation";
 export function SettingsRow(props: {
   readonly plain?: boolean;
   readonly disabled?: boolean;
-  readonly icon: ComponentProps<typeof ListRow>["icon"];
+  readonly icon?: ComponentProps<typeof ListRow>["icon"];
+  /** Drawn in the icon column for marks a single symbol can't express, such as a pet avatar. */
+  readonly leading?: ReactNode;
   readonly label: string;
   readonly value?: string;
   readonly valuePosition?: "below" | "trailing";
@@ -32,6 +34,7 @@ export function SettingsRow(props: {
     (props.valuePosition === undefined && Platform.OS === "android");
   const content = {
     icon: props.icon,
+    leading: props.leading,
     label: t(props.label),
     description: valueBelow ? props.value : undefined,
     detail: valueBelow ? undefined : props.value,
