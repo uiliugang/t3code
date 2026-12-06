@@ -149,7 +149,10 @@ function BotEnvironmentSession({
   const gt = useGT();
   const canEnsureBot = useAtomValue(serverEnvironment.ensureBot.permissionAtom(environmentId));
   const ensureBot = useAtomCommand(serverEnvironment.ensureBot, { reportFailure: false });
-  const [ensuredThreadId, setEnsuredThreadId] = useState<ThreadId | null>(null);
+  const [ensuredState, setEnsuredState] = useState<{
+    readonly forConfiguredId: ThreadId | null;
+    readonly threadId: ThreadId;
+  } | null>(null);
   const [failedAttempt, setFailedAttempt] = useState<{
     readonly key: string;
     readonly message: string;
@@ -157,14 +160,23 @@ function BotEnvironmentSession({
   const [retryCount, setRetryCount] = useState(0);
   const ensuredAttemptKeyRef = useRef<string | null>(null);
 
-  const activeThreadId = configuredThreadId ?? ensuredThreadId;
+  // A just-ensured thread must win over the configured id until the settings stream catches up,
+  // but only for the configured id it was ensured against.
+  const effectiveEnsuredId =
+    ensuredState !== null && ensuredState.forConfiguredId === configuredThreadId
+      ? ensuredState.threadId
+      : null;
+  const activeThreadId = effectiveEnsuredId ?? configuredThreadId;
   const activeThreadRef =
     activeThreadId !== null ? scopeThreadRef(environmentId, activeThreadId) : null;
   const activeThreadShell = useQuietThreadShell(activeThreadRef);
+  // A missing shell covers deleted threads, cold starts and a bounded shell window; archived or
+  // settled threads still need unarchiving, so any of them triggers a single ensureBot call.
   const needsEnsure =
     activeThreadId === null ||
-    (activeThreadShell !== null &&
-      (activeThreadShell.archivedAt !== null || activeThreadShell.settledOverride === "settled"));
+    activeThreadShell === null ||
+    activeThreadShell.archivedAt !== null ||
+    activeThreadShell.settledOverride === "settled";
   const attemptKey = `${environmentId}:${configuredThreadId ?? "none"}:${retryCount}`;
   const errorMessage = failedAttempt?.key === attemptKey ? failedAttempt.message : null;
 
@@ -179,7 +191,7 @@ function BotEnvironmentSession({
     void ensureBot({ environmentId, input: {} }).then((result) => {
       if (cancelled) return;
       if (result._tag === "Success") {
-        setEnsuredThreadId(result.value.threadId);
+        setEnsuredState({ forConfiguredId: configuredThreadId, threadId: result.value.threadId });
         return;
       }
       if (!isAtomCommandInterrupted(result)) {
@@ -193,7 +205,7 @@ function BotEnvironmentSession({
     return () => {
       cancelled = true;
     };
-  }, [attemptKey, canEnsureBot, ensureBot, environmentId, gt, needsEnsure]);
+  }, [attemptKey, canEnsureBot, configuredThreadId, ensureBot, environmentId, gt, needsEnsure]);
 
   const readyThreadId = !needsEnsure ? activeThreadId : null;
 

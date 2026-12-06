@@ -103,16 +103,17 @@ export function isBotStandaloneProject(
   },
   serverConfigs: ReadonlyMap<EnvironmentId, { readonly settings: ServerSettings }>,
   botProjectKeys: ReadonlySet<string>,
+  nonBotProjectKeys?: ReadonlySet<string>,
 ): boolean {
-  // Bot shares the "No project" scratch container, which must remain available for ordinary threads.
-  if (project.isScratch === true) return false;
   const settings = serverConfigs.get(project.environmentId)?.settings;
   if (settings?.botEnabled !== true) return false;
-  if (
-    botProjectKeys.has(
-      scopedProjectKey({ environmentId: project.environmentId, projectId: project.id }),
-    )
-  ) {
+  const key = scopedProjectKey({ environmentId: project.environmentId, projectId: project.id });
+  // Bot shares the "No project" scratch container; it only disappears when Bot is the sole
+  // resident and no ordinary thread keeps it alive.
+  if (project.isScratch === true) {
+    return botProjectKeys.has(key) && !(nonBotProjectKeys?.has(key) ?? false);
+  }
+  if (botProjectKeys.has(key)) {
     return true;
   }
   return (
@@ -143,10 +144,9 @@ export function filterNonBotProjects<
     }
   }
   return projects.filter((project) => {
-    if (project.isScratch === true) return true;
     const key = scopedProjectKey({ environmentId: project.environmentId, projectId: project.id });
     if (nonBotProjectKeys.has(key)) return true;
-    return !isBotStandaloneProject(project, serverConfigs, botProjectKeys);
+    return !isBotStandaloneProject(project, serverConfigs, botProjectKeys, nonBotProjectKeys);
   });
 }
 

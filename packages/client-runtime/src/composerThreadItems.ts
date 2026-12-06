@@ -198,13 +198,18 @@ export function matchComposerThreadItems(
       : candidates.find(
           (shell) => shell.environmentId === input.environmentId && shell.id === botThreadId,
         );
+  // The Bot thread can fall outside the bounded shell window, so its mention must not depend on
+  // its shell being present; only exclude self-mentions of the Bot thread itself.
   const botMatches =
-    botShell !== undefined &&
     input.bot != null &&
+    botThreadId !== null &&
+    botThreadId !== input.excludeThreadId &&
     (foldSearchQuery(input.bot.name).includes(query) ||
       "bot".includes(query) ||
-      scoreThreadSearch(query, threadSearchSubject(botShell, null), input.now, { picks: false }) !==
-        null);
+      (botShell !== undefined &&
+        scoreThreadSearch(query, threadSearchSubject(botShell, null), input.now, {
+          picks: false,
+        }) !== null));
   const ranked = rankSearchItems(
     botMatches
       ? candidates.filter(
@@ -221,7 +226,24 @@ export function matchComposerThreadItems(
     .map(({ item: shell }) =>
       toItem(shell, shell.environmentId === input.environmentId && shell.id === botThreadId),
     );
-  return botMatches && botShell ? [toItem(botShell, true), ...ranked] : ranked;
+  if (!botMatches || !input.bot || botThreadId === null) return ranked;
+  const botItem: ComposerThreadItem =
+    botShell !== undefined
+      ? toItem(botShell, true)
+      : {
+          id: `thread:${input.environmentId}:${botThreadId}`,
+          type: "thread",
+          thread: { environmentId: input.environmentId, threadId: botThreadId },
+          label: input.bot.name,
+          description: [
+            input.environmentLabel ?? resolve(msg("Local machine")),
+            resolve(msg("Bot")),
+            resolve(msg("Ready")),
+          ].join(" · "),
+          isBot: true,
+          ...(input.bot.icon ? { botIcon: input.bot.icon } : {}),
+        };
+  return [botItem, ...ranked];
 }
 
 export interface ComposerEnvironmentCandidate {
