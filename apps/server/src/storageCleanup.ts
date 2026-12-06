@@ -2065,7 +2065,7 @@ const make = Effect.gen(function* () {
             if (yield* hasSubmoduleFiles(resource.identity))
               return `${resource.name} has local submodule data.`;
             return null;
-          }),
+          }).pipe(Effect.orElseSucceed(() => null)),
         );
         const blocker = unclean.find((value): value is string => value !== null);
         if (blocker !== undefined) {
@@ -2697,13 +2697,18 @@ const make = Effect.gen(function* () {
     );
     const terminalRootKey = pathKey(terminalRoot);
     const terminalRootInScope = inside(realRoot, terminalRoot);
+    // Spread once: a per-file spread here would reallocate on every visited file.
+    const livePartsList = [...expired.liveParts];
+    const terminalPartSet = new Set(expired.terminalParts);
     // Base64Url includes `_`, so a deleted id can prefix-match a live thread's file name.
     const isLiveThreadLog = (name: string) =>
       expired.liveLegacy.has(name) ||
-      [...expired.liveParts].some((part) => name === `${part}.log` || name.startsWith(`${part}_`));
+      (name.endsWith(".log") && expired.liveParts.has(name.slice(0, -4))) ||
+      livePartsList.some((part) => name.startsWith(`${part}_`));
     const isDeletedTerminalLog = (name: string) =>
       expired.terminalLegacy.has(name) ||
-      expired.terminalParts.some((part) => name === `${part}.log` || name.startsWith(`${part}_`));
+      (name.endsWith(".log") && terminalPartSet.has(name.slice(0, -4))) ||
+      expired.terminalParts.some((part) => name.startsWith(`${part}_`));
     const visit = Effect.fn("StorageCleanup.visitFiles")(function* (
       directory: string,
     ): Effect.fn.Return<void, PlatformError | ServerSettingsError> {

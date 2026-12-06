@@ -592,7 +592,8 @@ export const make = Effect.gen(function* () {
   const cancelPublishRetries = Effect.suspend(() =>
     Effect.forEach([...publishRetries.keys()], cancelPublishRetry, { discard: true }),
   );
-  let schedulePublishRetry: (threadId: ThreadId) => Effect.Effect<void> = () => Effect.void;
+  let schedulePublishRetry: (threadId: ThreadId, minDelayMs?: number) => Effect.Effect<void> = () =>
+    Effect.void;
   let enqueueTopLevelPublish: (threadId: ThreadId) => Effect.Effect<void> = () => Effect.void;
   const clearActivityDetails = () => {
     activityInitialized = false;
@@ -772,6 +773,22 @@ export const make = Effect.gen(function* () {
       else activityDetails.set(threadId, input.state);
 
       const nowNanos = yield* Clock.monotonicTimeNanos;
+      // One transport failure is shared by every active thread; a short endpoint cooldown keeps each
+      // of them from repeating the same DNS/HTTP attempt, and their own retries land the state after.
+      // It precedes the compatibility-wake cooldown so a legacy publish cannot hit the network while
+      // the relay transport is known to be down.
+      if (transportBlockedUntilNanos !== null && nowNanos < transportBlockedUntilNanos) {
+        yield* Effect.logDebug("agent activity publish deferred; relay transport cooling down", {
+          environmentId,
+          threadId,
+          remainingMs: Number((transportBlockedUntilNanos - nowNanos) / 1_000_000n),
+        });
+        yield* schedulePublishRetry(
+          threadId,
+          Math.max(1, Math.ceil(Number(transportBlockedUntilNanos - nowNanos) / 1_000_000)),
+        );
+        return true;
+      }
       if (
         unsupportedWakeBlockedUntilNanos !== null &&
         nowNanos < unsupportedWakeBlockedUntilNanos
@@ -786,17 +803,6 @@ export const make = Effect.gen(function* () {
           remainingMs: Number((unsupportedWakeBlockedUntilNanos - nowNanos) / 1_000_000n),
         });
         return false;
-      }
-      // One transport failure is shared by every active thread; a short endpoint cooldown keeps each
-      // of them from repeating the same DNS/HTTP attempt, and their own retries land the state after.
-      if (transportBlockedUntilNanos !== null && nowNanos < transportBlockedUntilNanos) {
-        yield* Effect.logDebug("agent activity publish deferred; relay transport cooling down", {
-          environmentId,
-          threadId,
-          remainingMs: Number((transportBlockedUntilNanos - nowNanos) / 1_000_000n),
-        });
-        yield* schedulePublishRetry(threadId);
-        return true;
       }
 
       yield* Effect.logInfo("publishing agent activity for thread", {
@@ -1048,7 +1054,9 @@ export const make = Effect.gen(function* () {
       Effect.tap((keepRetry) =>
         Effect.gen(function* () {
           // The wake covers the entire environment, even when the last thread has since settled.
+          // A publish deferred by a transport cooldown must not probe the wake endpoint.
           if (
+            !keepRetry &&
             publishedRelayConfig !== undefined &&
             (unsupportedWakeProbePending ||
               (unsupportedWakeBlockedUntilNanos !== null &&
@@ -1098,10 +1106,13 @@ export const make = Effect.gen(function* () {
       Effect.andThen(worker.drain),
     );
 
-  schedulePublishRetry = Effect.fnUntraced(function* (threadId: ThreadId) {
+  schedulePublishRetry = Effect.fnUntraced(function* (threadId: ThreadId, minDelayMs?: number) {
     const attempts = publishRetries.get(threadId)?.attempts ?? 0;
-    const delayMs =
+    const backoffMs =
       RELAY_AGENT_ACTIVITY_RETRY_DELAYS_MS[attempts] ?? RELAY_AGENT_ACTIVITY_STEADY_RETRY_DELAY_MS;
+    // A publish deferred by a transport cooldown waits out the remaining cooldown, so it lands
+    // once instead of waking mid-cooldown and deferring again.
+    const delayMs = Math.max(backoffMs, minDelayMs ?? 0);
     if (attempts === RELAY_AGENT_ACTIVITY_RETRY_DELAYS_MS.length) {
       yield* Effect.logWarning(
         "agent activity publish retry budget exhausted; retrying every minute",

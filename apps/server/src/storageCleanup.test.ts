@@ -3552,6 +3552,65 @@ describe("deleted thread worktrees", () => {
     },
   );
 
+  it.effect("keeps sweeping after a deleted workspace precheck fails on a broken worktree", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...disabledCleanup,
+        worktreeAfterDays: null,
+        worktreeOnDelete: true,
+      });
+      const broken = `${fixture.config.worktreesDir}/broken`;
+      const third = `${fixture.config.worktreesDir}/third`;
+      yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "broken", broken]);
+      yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "third", third]);
+      // A corrupt gitdir pointer turns the precheck's `git status` into a GitCommandError.
+      yield* fixture.fs.writeFileString(`${broken}/.git`, "not a gitdir\n");
+      const base = workspaceFixture();
+      const workspace = {
+        ...base,
+        projectId: ProjectId.make("project-1"),
+        resources: base.resources.map((resource, index) => ({
+          ...resource,
+          checkoutRoot: index === 0 ? fixture.worktree : broken,
+        })),
+        bindings: base.bindings.map((binding, index) => ({
+          ...binding,
+          sourcePathAtBind: fixture.repo,
+          executionPath: index === 0 ? fixture.worktree : broken,
+          launchBranch: index === 0 ? "feature" : "broken",
+        })),
+      };
+      const owner = shell({
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        workspace,
+        deletedAt: at(-DAY_MS),
+      });
+      const next = shell({
+        id: ThreadId.make("thread-2"),
+        branch: "third",
+        worktreePath: third,
+        deletedAt: at(-DAY_MS),
+      });
+      fixture.setDeletedThreads([owner, next]);
+      fixture.setThreads([]);
+
+      const report = yield* fixture.service.runNow;
+
+      expect(report.counts.failed).toBe(0);
+      // The broken precheck is reported instead of aborting the sweep.
+      expect(report.entries).toContainEqual(
+        expect.objectContaining({ threadId: owner.id, kind: "worktree" }),
+      );
+      // The next deleted worktree is still removed.
+      expect(report.entries).toContainEqual(
+        expect.objectContaining({ threadId: next.id, outcome: "removed" }),
+      );
+      expect(yield* fixture.fs.exists(third)).toBe(false);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
   it.effect("leaves a deleted owner's subagent on the owner's saved branch", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);

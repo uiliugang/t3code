@@ -345,6 +345,61 @@ describe("ConnectionDriver", () => {
       }),
     );
 
+    it.effect.each(["unprepared", "refused"] as const)(
+      "skips an answered LAN route whose host key probe is %s and surfaces relay approval",
+      (probe) =>
+        Effect.gen(function* () {
+          const learned = learnedRoute("lan", "http://192.168.0.1:3773");
+          const lanOpenRelayCalls: Array<NoiseEndpointOverride | undefined> = [];
+          let relayCalls = 0;
+          const approvalPending = new ConnectionTransientError({
+            reason: "approval-pending",
+            detail: "Approve this device on the host.",
+            verificationCode: "123456",
+            approvalMethod: "host-cli",
+            hop: "server",
+          });
+          const driver = yield* ConnectionDriver.make.pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.mock(NoiseConnections)({
+                  readPin: () => Effect.succeed(null),
+                  probeDirectEndpoint: () => Effect.succeed(probe),
+                  openRelay: (_environmentId: EnvironmentId, endpoint?: NoiseEndpointOverride) => {
+                    if (endpoint !== undefined) {
+                      lanOpenRelayCalls.push(endpoint);
+                      return Effect.fail(
+                        new ConnectionBlockedError({
+                          reason: "configuration",
+                          detail: "Noise required",
+                          hop: "server",
+                        }),
+                      );
+                    }
+                    relayCalls += 1;
+                    return Effect.fail(approvalPending);
+                  },
+                }),
+                Layer.mock(ConnectionResolver.ConnectionResolver)({}),
+                Layer.mock(RpcSession.RpcSessionFactory)({}),
+                Layer.mock(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization)({
+                  rememberCheckedDescriptor: () => Effect.void,
+                }),
+                descriptorLayer,
+              ),
+            ),
+          );
+
+          expect(
+            yield* driver
+              .connect(entryWith(learned), () => Effect.void)
+              .pipe(Effect.scoped, Effect.flip),
+          ).toBe(approvalPending);
+          expect(lanOpenRelayCalls).toEqual([]);
+          expect(relayCalls).toBe(1);
+        }),
+    );
+
     it.effect("keeps T3 Connect encryption for non-LAN learned routes", () =>
       Effect.gen(function* () {
         const error = new ConnectionBlockedError({

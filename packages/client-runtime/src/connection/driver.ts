@@ -374,7 +374,25 @@ export const make = Effect.gen(function* () {
         : entry;
     return yield* connectOverRoutes(
       routedEntry,
-      (route) => checkRoute(routedEntry, route),
+      (route) =>
+        Effect.gen(function* () {
+          if (!noise?.openRelay || !isOrdinaryConnectRoute(route)) {
+            return yield* checkRoute(routedEntry, route);
+          }
+          const check = yield* checkRoute(routedEntry, route);
+          if (check !== "answered") return check;
+          const profile = Option.getOrNull(route.profile);
+          const probe: NoiseDirectEndpointProbe | undefined =
+            noise.probeDirectEndpoint && profile?._tag === "BearerConnectionProfile"
+              ? yield* noise.probeDirectEndpoint(
+                  routedEntry.target.environmentId,
+                  profile.httpBaseUrl,
+                )
+              : undefined;
+          // An unpinned or mismatched LAN host must not consume a relay mint or mask the
+          // relay's approval code, so keep it silent until it can prove the host key.
+          return probe === "unprepared" || probe === "refused" ? "silent" : check;
+        }),
       Effect.fnUntraced(function* (route) {
         yield* reportProgress({ stage: "preparing", target: route.target });
         if (noise?.openRelay && isOrdinaryConnectRoute(route)) {

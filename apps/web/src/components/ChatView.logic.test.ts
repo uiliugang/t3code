@@ -921,6 +921,25 @@ describe("rememberedThreadTimelines", () => {
     expect(peekRememberedThreadTimeline("env-1:thread-b")).not.toBeNull();
   });
 
+  it("weighs nested TimelineEntry payloads when evicting old threads", () => {
+    const oversized = 600_000;
+    const oversizedTimelines: ReadonlyArray<readonly unknown[]> = [
+      [{ kind: "message", message: { text: "x".repeat(oversized) } }],
+      [{ kind: "work", entry: { detail: "x".repeat(oversized) } }],
+      [{ kind: "work", entry: { structuredPayload: { output: "x".repeat(oversized) } } }],
+      [{ kind: "proposed-plan", proposedPlan: { planMarkdown: "x".repeat(oversized) } }],
+    ];
+
+    for (const entries of oversizedTimelines) {
+      resetHeldThreadTimeline();
+      remember("env-1:thread-a", 1);
+      rememberReadyThreadTimeline({ threadKey: "env-1:thread-b", entries });
+
+      expect(peekRememberedThreadTimeline("env-1:thread-a")).toBeNull();
+      expect(peekRememberedThreadTimeline("env-1:thread-b")).not.toBeNull();
+    }
+  });
+
   it("trims every timeline except the requested one", () => {
     remember("env-1:thread-a", 1);
     remember("env-1:thread-b", 1);

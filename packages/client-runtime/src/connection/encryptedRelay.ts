@@ -303,13 +303,27 @@ export function makeEncryptedRelay<R, E, R2 = never>(options: {
                 const saved = yield* readPin(automatic.storage, environmentId);
                 if (endpoint !== undefined) {
                   // A pinned key may use plain ws; discovery over plain HTTP is never trusted.
+                  const plainHttpAddress = URL.parse(endpoint.httpBaseUrl)?.protocol !== "https:";
+                  // An unpinned plain HTTP address can never prove a host key, so keep it
+                  // retryable instead of blocking every other route for the environment.
+                  if (
+                    saved === null &&
+                    plainHttpAddress &&
+                    !(yield* automatic.allowCompatibility)
+                  ) {
+                    return yield* new ConnectionTransientError({
+                      reason: "endpoint-unavailable",
+                      detail: "Direct address requires a pinned host key.",
+                      hop: "server",
+                    });
+                  }
                   const key =
                     saved ??
-                    (URL.parse(endpoint.httpBaseUrl)?.protocol === "https:"
-                      ? yield* discoverPin(endpoint.httpBaseUrl, environmentId).pipe(
+                    (plainHttpAddress
+                      ? null
+                      : yield* discoverPin(endpoint.httpBaseUrl, environmentId).pipe(
                           Effect.provide(FetchHttpClient.layer),
-                        )
-                      : null);
+                        ));
                   if (key === null) {
                     if (yield* automatic.allowCompatibility) return null;
                     return yield* encryptionUnavailable();

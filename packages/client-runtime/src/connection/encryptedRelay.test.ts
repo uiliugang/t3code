@@ -125,9 +125,11 @@ it.effect("probes a direct endpoint without minting and opens Noise against its 
     expect(yield* probe()).toBe("unprepared");
     expect(mintCalls).toBe(0);
 
-    // An unpinned plain HTTP address never discovers a key, so openRelay mints nothing.
+    // An unpinned plain HTTP address never discovers a key, so openRelay mints nothing and
+    // stays retryable rather than blocking the environment's other routes.
     expect(yield* Effect.flip(noise.openRelay!(environmentId, endpoint))).toMatchObject({
-      reason: "configuration",
+      _tag: "ConnectionTransientError",
+      reason: "endpoint-unavailable",
     });
     compatibility = true;
     expect(yield* noise.openRelay!(environmentId, endpoint).pipe(Effect.scoped)).toBeNull();
