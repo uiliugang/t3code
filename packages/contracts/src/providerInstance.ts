@@ -79,6 +79,10 @@ const ProviderConnectionProfile = Schema.Struct({
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
 });
 
+/** Whether T3 may read this provider's local usage files and sign-in. Unset means not asked yet. */
+export const ProviderUsageAccess = Schema.Literals(["allowed", "denied"]);
+export type ProviderUsageAccess = typeof ProviderUsageAccess.Type;
+
 /** Drivers decode their own config; unknown-driver envelopes round-trip verbatim across versions. */
 export const ProviderInstanceConfig = Schema.Struct({
   driver: ProviderDriverKind,
@@ -86,6 +90,7 @@ export const ProviderInstanceConfig = Schema.Struct({
   accentColor: Schema.optional(TrimmedNonEmptyString),
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
+  usageAccess: Schema.optionalKey(ProviderUsageAccess),
   config: Schema.optionalKey(Schema.Unknown),
   connectionProfiles: Schema.optionalKey(Schema.Record(Schema.String, ProviderConnectionProfile)),
 });

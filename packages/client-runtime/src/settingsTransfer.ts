@@ -129,6 +129,7 @@ const applicationServerSettingsTransferPolicy = {
   workflowSkippedRunsKept: "local",
   promptSuggestionsEnabled: "portable",
   promptSuggestionPreference: "portable",
+  mcpGatewayEnabled: "local",
   backgroundActivity: "portable",
   automaticGitFetchInterval: "portable",
   providerHealthRefreshInterval: "portable",

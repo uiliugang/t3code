@@ -1,7 +1,7 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import type { PullRequestUpdateMethod } from "@t3tools/contracts";
 import { TriangleAlertIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { cn } from "~/lib/utils";
@@ -21,6 +21,7 @@ function PullRequestBaseFreshnessWarning({
   freshness,
   pending,
   onUpdate,
+  hidden,
   iconClassName,
   className,
   children,
@@ -29,12 +30,15 @@ function PullRequestBaseFreshnessWarning({
   readonly freshness: BaseFreshness;
   readonly pending: boolean;
   readonly onUpdate: (method: PullRequestUpdateMethod) => void;
+  readonly hidden: boolean;
   readonly iconClassName?: string | undefined;
   readonly className?: string;
   readonly children?: ReactNode;
 }) {
   const t = useUiTranslation();
   const countFormat = new Intl.NumberFormat(useFormattingLocale());
+  const [open, setOpen] = useState(false);
+  if (hidden && open) setOpen(false);
   const summary =
     freshness.behindBy === null
       ? t("This branch is out-of-date with {branch}.", { branch: baseBranch })
@@ -45,7 +49,7 @@ function PullRequestBaseFreshnessWarning({
           { branch: baseBranch, count: countFormat.format(freshness.behindBy) },
         );
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         openOnHover
         delay={0}
@@ -97,6 +101,7 @@ export function PullRequestBaseBranch({
   stacked,
   pending,
   onUpdate,
+  hidden = false,
   iconClassName,
 }: {
   readonly baseBranch: string;
@@ -104,6 +109,7 @@ export function PullRequestBaseBranch({
   readonly stacked: boolean;
   readonly pending: boolean;
   readonly onUpdate: (method: PullRequestUpdateMethod) => void;
+  readonly hidden?: boolean;
   readonly iconClassName?: string;
 }) {
   const t = useUiTranslation();
@@ -127,6 +133,7 @@ export function PullRequestBaseBranch({
         freshness={freshness}
         pending={pending}
         onUpdate={onUpdate}
+        hidden={hidden}
         iconClassName={iconClassName}
         className="max-w-[40%]"
       >

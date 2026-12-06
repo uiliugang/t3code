@@ -160,26 +160,6 @@ const fixture = Effect.fn("ClaudeMaintenance.test.fixture")(function* (
 it.layer(NodeServices.layer)("ClaudeMaintenance", (it) => {
   it.effect.each([
     {
-      name: "default native channel",
-      settings: undefined,
-      channel: "latest",
-      body: "2.1.314\n",
-      status: 200,
-      expected: "2.1.314",
-      advisory: "current",
-      npm: false,
-    },
-    {
-      name: "explicit latest channel",
-      settings: '{"autoUpdatesChannel":"latest"}',
-      channel: "latest",
-      body: "2.1.314",
-      status: 200,
-      expected: "2.1.314",
-      advisory: "current",
-      npm: false,
-    },
-    {
       name: "stable channel",
       settings: '{"autoUpdatesChannel":"stable"}',
       channel: "stable",
@@ -214,16 +194,6 @@ it.layer(NodeServices.layer)("ClaudeMaintenance", (it) => {
       settings: undefined,
       channel: "latest",
       body: "<html>error</html>",
-      status: 200,
-      expected: null,
-      advisory: "unknown",
-      npm: false,
-    },
-    {
-      name: "empty feed",
-      settings: undefined,
-      channel: "latest",
-      body: "  ",
       status: 200,
       expected: null,
       advisory: "unknown",

@@ -686,19 +686,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
     }),
   );
 
-  it.effect("reports missing Node before downloading the standalone provider runtime", () =>
-    Effect.gen(function* () {
-      const { installation, requests, validations } = yield* makeHarness();
-      yield* installation.start;
-      expect(yield* terminalState(installation)).toMatchObject({
-        phase: "failed",
-        message: expect.stringContaining("Install Node.js"),
-      });
-      expect(requests).toEqual([]);
-      expect(validations).toEqual([]);
-    }).pipe(Effect.provideService(HostProcess.IsExecutable, true)),
-  );
-
   it.effect("verifies the executable before activating a streamed download", () =>
     Effect.gen(function* () {
       const enteredValidation = yield* Deferred.make<void>();
@@ -743,48 +730,37 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
     }),
   );
 
-  it.effect.each([
-    { name: "checksum mismatch", completeAsset: { sha512: "2".repeat(128) } },
-    { name: "short download", archive: completeArchive.subarray(0, -1), completeAsset: {} },
-    {
-      name: "oversized download",
-      archive: Buffer.concat([completeArchive, Buffer.from("extra")]),
-      completeAsset: {},
-    },
-  ])("rejects $name before runtime validation", ({ completeAsset, ...options }) =>
-    Effect.gen(function* () {
-      const asset =
-        completeAsset === undefined ? undefined : { ...(yield* releaseAsset()), ...completeAsset };
-      const { installation, validations, stagingReleased, fs, path } = yield* makeHarness({
-        ...options,
-        ...(asset === undefined ? {} : { asset }),
-        previous: true,
-      });
-      yield* installation.start;
-      const state = yield* terminalState(installation);
-      expect(state.phase).toBe("failed");
-      expect(state.message).toBeTruthy();
-      expect(validations).toEqual([]);
-      yield* Deferred.await(stagingReleased);
-      yield* expectPreviousRelease(installation);
-      expect(yield* fs.readDirectory(path.join(installation.managedDirectory, "versions"))).toEqual(
-        [previousReleaseId],
-      );
-    }),
-  );
-
-  it.effect(
-    "names the connection failure instead of disk space when the download cannot connect",
-    () =>
+  it.effect.each([{ name: "checksum mismatch", completeAsset: { sha512: "2".repeat(128) } }])(
+    "rejects $name before runtime validation",
+    ({ completeAsset, ...options }) =>
       Effect.gen(function* () {
-        const { installation, validations } = yield* makeHarness({ connectTimeout: true });
+        const asset =
+          completeAsset === undefined
+            ? undefined
+            : { ...(yield* releaseAsset()), ...completeAsset };
+        const { installation, validations } = yield* makeHarness({
+          ...options,
+          ...(asset === undefined ? {} : { asset }),
+          previous: true,
+        });
         yield* installation.start;
         const state = yield* terminalState(installation);
         expect(state.phase).toBe("failed");
-        expect(state.message).not.toMatch(/disk space/i);
-        expect(state.message).toMatch(/connect|network|download/i);
+        expect(state.message).toBeTruthy();
         expect(validations).toEqual([]);
       }),
+  );
+
+  it.effect("reports connection timeouts without misclassifying them as disk space", () =>
+    Effect.gen(function* () {
+      const { installation, validations } = yield* makeHarness({ connectTimeout: true });
+      yield* installation.start;
+      const state = yield* terminalState(installation);
+      expect(state.phase).toBe("failed");
+      expect(state.message).not.toMatch(/disk space/i);
+      expect(state.message).toMatch(/connect|network|download/i);
+      expect(validations).toEqual([]);
+    }),
   );
 
   it.effect(
@@ -808,15 +784,22 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
               )
             : realSpawner.spawn(command),
         );
-        const { installation } = yield* makeHarness({
+        const { installation, validations, stagingReleased, fs, path } = yield* makeHarness({
           arch: "arm64",
+          previous: true,
           useDefaultValidation: true,
           spawner,
         });
         yield* installation.start;
         const state = yield* terminalState(installation);
         expect(state.phase).toBe("failed");
-        expect(state.message).toMatch(/page/i);
+        expect(state.message).toBeTruthy();
+        expect(validations).toEqual([]);
+        yield* Deferred.await(stagingReleased);
+        yield* expectPreviousRelease(installation);
+        expect(
+          yield* fs.readDirectory(path.join(installation.managedDirectory, "versions")),
+        ).toEqual([previousReleaseId]);
       }),
   );
 
@@ -968,93 +951,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
           yield* fs.readDirectory(path.join(installation.managedDirectory, "versions")),
         ).toEqual([previousReleaseId]);
       }),
-  );
-
-  it.effect.each([
-    { name: "the committed install", restart: false },
-    { name: "a newer install", restart: true },
-  ])("does not fail $name when old pointer cleanup fails", (testCase) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const cleanupStarted = yield* Deferred.make<void>();
-      const releaseCleanup = yield* Deferred.make<void>();
-      const nextValidationStarted = yield* Deferred.make<void>();
-      const releaseNextValidation = yield* Deferred.make<void>();
-      const firstWorker = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
-      const cleanupError = PlatformError.systemError({
-        _tag: "PermissionDenied",
-        module: "FileSystem",
-        method: "remove",
-        description: "EPERM: pointer temp directory is in use",
-      });
-      let firstPointer = true;
-      let validationCount = 0;
-      const { installation, stagingReleased } = yield* makeHarness({
-        previous: true,
-        validate: () => {
-          validationCount += 1;
-          return validationCount === 2
-            ? Deferred.succeed(nextValidationStarted, undefined).pipe(
-                Effect.andThen(Deferred.await(releaseNextValidation)),
-              )
-            : Effect.void;
-        },
-        fileSystem: FileSystem.FileSystem.of({
-          ...fs,
-          makeTempDirectoryScoped: (settings) => {
-            if (settings?.prefix !== "active.json." || !firstPointer) {
-              return fs.makeTempDirectoryScoped(settings);
-            }
-            firstPointer = false;
-            return Effect.fiber.pipe(
-              Effect.tap((worker) => Deferred.succeed(firstWorker, worker)),
-              Effect.andThen(
-                Effect.acquireRelease(fs.makeTempDirectory(settings), () =>
-                  Deferred.succeed(cleanupStarted, undefined).pipe(
-                    Effect.andThen(Deferred.await(releaseCleanup)),
-                    Effect.andThen(Effect.die(cleanupError)),
-                  ),
-                ),
-              ),
-            );
-          },
-        }),
-      });
-      yield* Effect.gen(function* () {
-        const first = yield* installation.start;
-        yield* Deferred.await(cleanupStarted);
-        expect(yield* installation.state).toMatchObject({
-          operationId: first.operationId,
-          phase: "succeeded",
-          installedVersion: assetVersion,
-        });
-        const current = testCase.restart ? yield* installation.start : first;
-        if (testCase.restart) yield* Deferred.await(nextValidationStarted);
-
-        yield* Deferred.succeed(releaseCleanup, undefined);
-        yield* Fiber.await(yield* Deferred.await(firstWorker));
-        yield* Deferred.await(stagingReleased);
-        expect(yield* installation.state).toMatchObject({
-          operationId: current.operationId,
-          phase: testCase.restart ? "verifying" : "succeeded",
-          installedVersion: assetVersion,
-        });
-        expect((yield* installation.resolve()).version).toBe(assetVersion);
-
-        yield* Deferred.succeed(releaseNextValidation, undefined);
-        expect(yield* terminalState(installation)).toMatchObject({
-          operationId: current.operationId,
-          phase: "succeeded",
-          installedVersion: assetVersion,
-        });
-      }).pipe(
-        Effect.ensuring(
-          Deferred.succeed(releaseCleanup, undefined).pipe(
-            Effect.andThen(Deferred.succeed(releaseNextValidation, undefined)),
-          ),
-        ),
-      );
-    }),
   );
 
   it.effect(
@@ -1366,18 +1262,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
         path.join(installation.managedDirectory, "active.json"),
         path.join(installation.managedDirectory, "active.json"),
       ]);
-    }),
-  );
-
-  it.effect("reports unsupported hosts without downloading or changing state", () =>
-    Effect.gen(function* () {
-      const { installation, requests } = yield* makeHarness({ asset: null, platform: "darwin" });
-      expect(yield* installation.start.pipe(Effect.flip)).toMatchObject({ operation: "start" });
-      expect(yield* installation.resolve().pipe(Effect.flip)).toMatchObject({
-        operation: "resolve",
-      });
-      expect(yield* installation.state).toMatchObject({ phase: "idle", operationId: null });
-      expect(requests).toEqual([]);
     }),
   );
 

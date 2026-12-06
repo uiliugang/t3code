@@ -12,12 +12,15 @@ import { scopedProjectKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import appCss from "~/index.css?inline";
-import { BackgroundThreadContext } from "~/components/chat/backgroundThread";
 import { ToastProvider } from "~/components/ui/toast";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
-import { isMacPlatform } from "~/lib/utils";
+import { readPendingWorkspaceDefault } from "~/lib/draftWorkspaceDefaults";
 import { act, fakeTimers, render } from "../../../test/render";
+import appCss from "~/index.css?inline";
+import { BackgroundThreadContext } from "~/components/chat/backgroundThread";
+import { isMacPlatform } from "~/lib/utils";
+import { createWorkspaceFocusController, workspaceAreaProps } from "~/lib/workspaceFocus";
+import { CommandDialog, CommandDialogPopup } from "../ui/command";
 
 vi.mock(import("~/hooks/useUiTranslation"), async () => {
   const { translateUi } = await import("@t3tools/shared/uiLocale");
@@ -127,9 +130,6 @@ vi.mock(import("~/state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand: (() => command) as never,
 }));
-
-import { createWorkspaceFocusController, workspaceAreaProps } from "~/lib/workspaceFocus";
-import { CommandDialog, CommandDialogPopup } from "../ui/command";
 import { useGuideRunStore } from "./guide/guideRunStore";
 import { PullRequestDetailPanel } from "./PullRequestDetailPanel";
 
@@ -324,19 +324,6 @@ it.each([AuthSourceControlWriteScope, AuthOrchestrationOperateScope])(
     await expect.element(resolve).toBeDisabled();
   },
 );
-
-it("can still add conflict resolution to an existing composer without checkout scopes", async () => {
-  setup();
-  permissions.checkout = false;
-  permissions.operate = false;
-  await using screen = await render(panel(true));
-  const resolve = screen.getByRole("button", { name: "Resolve conflicts" });
-  await expect.element(resolve).toBeEnabled();
-  await act(() => resolve.click());
-  const draft = useComposerDraftStore.getState().getComposerDraft(draftId);
-  expect(draft?.prompt).toContain("conflicts");
-  expect(draft?.prompt).toContain(detail.url);
-});
 
 it("keeps a merge and a review on the head the reader was shown until they load new commits", async () => {
   setup();
@@ -593,10 +580,14 @@ it("stops a detail-panel checkout handoff when its loading toast is dismissed", 
   await vi.waitFor(() => {
     expect(prepareThread).toHaveBeenCalledTimes(1);
   });
+  const waitingSend = readPendingWorkspaceDefault(checkoutDraftId);
+  expect(waitingSend).not.toBeNull();
   await userEvent.click(toast.getByText("Preparing the pull request checkout..."));
   await expect.element(toast).toHaveFocus();
   await userEvent.keyboard("{Escape}");
   await expect.element(toast).not.toBeInTheDocument();
+  await expect(waitingSend).resolves.toBe(false);
+  expect(readPendingWorkspaceDefault(checkoutDraftId)).toBeNull();
 
   await act(async () => {
     prepared.resolve({

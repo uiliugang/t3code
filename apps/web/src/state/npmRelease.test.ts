@@ -1,8 +1,8 @@
 import * as NodeAssert from "node:assert/strict";
 
-import { EnvironmentId, ServerConfig, ServerNpmReleaseError } from "@t3tools/contracts";
-import { expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
+import { EnvironmentId, ServerConfig } from "@t3tools/contracts";
+import { expect, it } from "@effect/vitest";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -12,6 +12,7 @@ import { githubReleaseAtom, npmReleaseFailureMessage } from "./npmRelease";
 import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import { serverEnvironment } from "./server";
 import { refreshGitHubRelease } from "./npmRelease";
+import { ServerNpmReleaseError } from "@t3tools/contracts";
 
 vi.mock("./server", () => ({
   serverEnvironment: { npmRelease: vi.fn(), configValueAtom: vi.fn() },

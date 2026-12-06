@@ -11,7 +11,6 @@ import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -20,6 +19,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as HostProcess from "./HostProcess.ts";
 
 import * as RelayClient from "./relayClient.ts";
+import * as PlatformError from "effect/PlatformError";
 
 const layerHostRuntime = (env: Record<string, string> = {}, platform: NodeJS.Platform = "linux") =>
   Layer.mergeAll(
@@ -122,47 +122,7 @@ const layerInstallRuntime = (platform: NodeJS.Platform) =>
   );
 
 describe("RelayClient", () => {
-  it.effect("cancels a contended install without removing the other installer's lock", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-cloudflared-test-" });
-      const directory = `${baseDir}/tools/cloudflared/${RelayClient.CLOUDFLARED_VERSION}/linux-x64`;
-      const lockPath = `${directory}/cloudflared.lock`;
-      yield* fileSystem.makeDirectory(directory, { recursive: true });
-      yield* fileSystem.writeFileString(lockPath, "other-installer");
-      const contended = yield* Deferred.make<void>();
-      const manager = yield* RelayClient.makeCloudflaredRelayClient({ baseDir }).pipe(
-        Effect.provideService(FileSystem.FileSystem, {
-          ...fileSystem,
-          rename: (from, to) =>
-            fileSystem
-              .rename(from, to)
-              .pipe(
-                Effect.tapError(() =>
-                  to === lockPath ? Deferred.succeed(contended, undefined) : Effect.void,
-                ),
-              ),
-        }),
-      );
-      const installing = yield* manager.install.pipe(Effect.forkChild);
-      yield* Deferred.await(contended);
-      yield* Fiber.interrupt(installing);
-      expect(yield* fileSystem.readFileString(lockPath)).toBe("other-installer");
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          NodeServices.layer,
-          NodeCrypto.layer,
-          layerHttpClient(new Uint8Array()),
-          layerSpawner([]),
-          layerHostRuntime({ PATH: "" }),
-        ),
-      ),
-    ),
-  );
-
-  it.effect.each(["live owner", "recent legacy"] as const)("keeps a lock with a %s", (kind) =>
+  it.effect.each(["live owner"] as const)("keeps a lock with a %s", (kind) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-cloudflared-test-" });

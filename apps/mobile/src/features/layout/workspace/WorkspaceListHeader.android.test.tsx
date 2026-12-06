@@ -5,8 +5,15 @@ import { expect, it, vi } from "vite-plus/test";
 
 import type { AppBarMenu, AppBarProps } from "../../../components/ui/AppBar.types";
 
-const { windowDimensions } = vi.hoisted(() => ({
+const { windowDimensions, searchHistoryMenu } = vi.hoisted(() => ({
   windowDimensions: { width: 390, height: 640, fontScale: 1 },
+  searchHistoryMenu: {
+    current: null as null | {
+      readonly title: string;
+      readonly icon: string;
+      readonly items: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+    },
+  },
 }));
 
 vi.mock("react-native", () => ({
@@ -43,6 +50,9 @@ vi.mock("./WorkspaceTabsContext", () => ({
 vi.mock("./WorkspaceBrandTitle", () => ({ WorkspaceBrandTitle: () => null }));
 vi.mock("../../home/WorkspaceConnectionTitle", () => ({
   WorkspaceConnectionTitle: ({ brand }: { brand: ReactNode }) => brand,
+}));
+vi.mock("../../home/useThreadSearchHistory", () => ({
+  useThreadSearchHistory: () => ({ remember: vi.fn(), menu: searchHistoryMenu.current }),
 }));
 vi.mock("../../../components/ui/AppBar", () => ({
   AppBar: ({ titleContent, search, trailing }: AppBarProps) =>
@@ -349,4 +359,53 @@ it("applies environment and project scopes from anchored menus", () => {
   });
   expect(rootElement.querySelector('[role="dialog"]')).toBeNull();
   expect(button("Filter threads by environment: Extra env").textContent).toBe("Extra env");
+});
+
+it("reaches recent searches from the More menu without a filter menu", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  windowDimensions.fontScale = 1;
+  // The fork's callers pass no filter, so recent searches must live in the overflow instead.
+  searchHistoryMenu.current = {
+    title: "Recent searches",
+    icon: "clock",
+    items: [{ id: "search:needle", title: "needle" }],
+  };
+  using _history = {
+    [Symbol.dispose]: () => {
+      searchHistoryMenu.current = null;
+    },
+  };
+  const rootElement = document.createElement("div");
+  const root = createRoot(rootElement);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  act(() =>
+    root.render(
+      <WorkspaceListHeader
+        accessibilityLabel="T3 Code, Threads"
+        search={{
+          value: "",
+          placeholder: "Search",
+          accessibilityLabel: "Search threads",
+          onChangeText() {},
+        }}
+        onOpenEnvironments={() => {}}
+        selection={{
+          environments,
+          projects,
+          selectedEnvironmentId: null,
+          selectedProjectKeys: [],
+          hiddenProjectKeys: [],
+          onEnvironmentChange() {},
+          onProjectsChange() {},
+        }}
+      />,
+    ),
+  );
+  const button = (label: string) =>
+    [...rootElement.querySelectorAll("button")].find(
+      (item) => (item.getAttribute("aria-label") ?? item.textContent) === label,
+    );
+  act(() => button("More actions")?.click());
+  expect(button("Recent searches")).toBeDefined();
 });

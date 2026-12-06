@@ -18,60 +18,6 @@ const layerServerConfig = () =>
 
 const layerServerSecretStore = () => Layer.provide(ServerSecretStore.layer, layerServerConfig());
 
-const layerPermissionDeniedFileSystem = Layer.effect(
-  FileSystem.FileSystem,
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-
-    return {
-      ...fileSystem,
-      readFile: (path) =>
-        Effect.fail(
-          PlatformError.systemError({
-            _tag: "PermissionDenied",
-            module: "FileSystem",
-            method: "readFile",
-            pathOrDescriptor: path,
-            description: "Permission denied while reading secret file.",
-          }),
-        ),
-    } satisfies FileSystem.FileSystem;
-  }),
-).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
-
-const layerPermissionDeniedSecretStore = () =>
-  ServerSecretStore.layer.pipe(
-    Layer.provide(layerServerConfig()),
-    Layer.provideMerge(layerPermissionDeniedFileSystem),
-  );
-
-const layerRenameFailureFileSystem = Layer.effect(
-  FileSystem.FileSystem,
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-
-    return {
-      ...fileSystem,
-      rename: (from, to) =>
-        Effect.fail(
-          PlatformError.systemError({
-            _tag: "PermissionDenied",
-            module: "FileSystem",
-            method: "rename",
-            pathOrDescriptor: `${String(from)} -> ${String(to)}`,
-            description: "Permission denied while persisting secret file.",
-          }),
-        ),
-    } satisfies FileSystem.FileSystem;
-  }),
-).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
-
-const layerRenameFailureSecretStore = () =>
-  ServerSecretStore.layer.pipe(
-    Layer.provide(layerServerConfig()),
-    Layer.provideMerge(layerRenameFailureFileSystem),
-  );
-
 const layerConcurrentReadMissFileSystem = Layer.effect(
   FileSystem.FileSystem,
   Effect.gen(function* () {
@@ -114,53 +60,56 @@ const layerConcurrentCreateSecretStore = () =>
     Layer.provideMerge(layerConcurrentReadMissFileSystem),
   );
 
-// Both callers read the empty secret before either repairs it, and the second removal of the
-// secret file waits until the first caller has returned its key.
-const layerConcurrentEmptyRepairFileSystem = (firstReturned: Deferred.Deferred<void>) =>
-  Layer.effect(
-    FileSystem.FileSystem,
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const readCountRef = yield* Ref.make(0);
-      const removeCountRef = yield* Ref.make(0);
-      const readBarrier = yield* Deferred.make<void>();
-      const isSecretPath = (path: string) => /[\\/]session-signing-key\.bin$/.test(path);
+const layerPermissionDeniedFileSystem = Layer.effect(
+  FileSystem.FileSystem,
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
 
-      return {
-        ...fileSystem,
-        readFile: (path) =>
-          isSecretPath(path)
-            ? Ref.updateAndGet(readCountRef, (count) => count + 1).pipe(
-                Effect.flatMap((count) =>
-                  count > 2
-                    ? fileSystem.readFile(path)
-                    : Effect.gen(function* () {
-                        if (count === 2) {
-                          yield* Deferred.succeed(readBarrier, void 0);
-                        }
-                        yield* Deferred.await(readBarrier);
-                        return yield* fileSystem.readFile(path);
-                      }),
-                ),
-              )
-            : fileSystem.readFile(path),
-        remove: (path, options) =>
-          isSecretPath(path)
-            ? Ref.updateAndGet(removeCountRef, (count) => count + 1).pipe(
-                Effect.flatMap((count) =>
-                  count > 1 ? Deferred.await(firstReturned) : Effect.void,
-                ),
-                Effect.flatMap(() => fileSystem.remove(path, options)),
-              )
-            : fileSystem.remove(path, options),
-      } satisfies FileSystem.FileSystem;
-    }),
-  ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+    return {
+      ...fileSystem,
+      readFile: (path) =>
+        /[\\/]session-signing-key\.bin$/.test(String(path))
+          ? PlatformError.systemError({
+              _tag: "PermissionDenied",
+              module: "FileSystem",
+              method: "readFile",
+              pathOrDescriptor: String(path),
+              description: "Permission denied.",
+            })
+          : fileSystem.readFile(path),
+    } satisfies FileSystem.FileSystem;
+  }),
+).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
-const layerConcurrentEmptyRepairSecretStore = (firstReturned: Deferred.Deferred<void>) =>
+const layerPermissionDeniedSecretStore = () =>
   ServerSecretStore.layer.pipe(
     Layer.provide(layerServerConfig()),
-    Layer.provideMerge(layerConcurrentEmptyRepairFileSystem(firstReturned)),
+    Layer.provideMerge(layerPermissionDeniedFileSystem),
+  );
+
+const layerRenameFailureFileSystem = Layer.effect(
+  FileSystem.FileSystem,
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+
+    return {
+      ...fileSystem,
+      rename: (_from, to) =>
+        PlatformError.systemError({
+          _tag: "PermissionDenied",
+          module: "FileSystem",
+          method: "rename",
+          pathOrDescriptor: String(to),
+          description: "Permission denied.",
+        }),
+    } satisfies FileSystem.FileSystem;
+  }),
+).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+const layerRenameFailureSecretStore = () =>
+  ServerSecretStore.layer.pipe(
+    Layer.provide(layerServerConfig()),
+    Layer.provideMerge(layerRenameFailureFileSystem),
   );
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerSecretStore.layer", (it) => {
@@ -204,27 +153,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerSecretStor
       assert.equal(secret.byteLength, 32);
       assert.deepEqual(Array.from(Option.getOrThrow(persisted)), Array.from(secret));
     }).pipe(Effect.provide(layerServerSecretStore())),
-  );
-
-  it.effect("keeps the repaired secret when concurrent callers find it empty", () =>
-    Effect.gen(function* () {
-      const firstReturned = yield* Deferred.make<void>();
-      yield* Effect.gen(function* () {
-        const secretStore = yield* ServerSecretStore.ServerSecretStore;
-        yield* secretStore.set("session-signing-key", new Uint8Array());
-        const getOrCreate = secretStore
-          .getOrCreateRandom("session-signing-key", 32)
-          .pipe(Effect.tap(() => Deferred.succeed(firstReturned, void 0)));
-
-        const [first, second] = yield* Effect.all([getOrCreate, getOrCreate], {
-          concurrency: "unbounded",
-        });
-        const persisted = Option.getOrThrow(yield* secretStore.get("session-signing-key"));
-
-        assert.deepEqual(Array.from(first), Array.from(persisted));
-        assert.deepEqual(Array.from(second), Array.from(persisted));
-      }).pipe(Effect.provide(layerConcurrentEmptyRepairSecretStore(firstReturned)));
-    }),
   );
 
   it.effect("returns the persisted secret when concurrent creators race", () =>

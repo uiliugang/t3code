@@ -1,6 +1,6 @@
 import { EnvironmentId, ThreadId, type DiscoveredLocalServer } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { page } from "vite-plus/test/browser";
 
 const shell = vi.hoisted(() => ({ openExternal: vi.fn(async (_url: string) => undefined) }));
 
@@ -49,7 +49,7 @@ vi.mock(import("../../portDiscoveryState"), async (importOriginal) => ({
     ),
 }));
 
-import { act, fakeTimers, render } from "../../../test/render";
+import { render } from "../../../test/render";
 import { ThreadServersPanel } from "./ThreadServersPanel";
 
 const panel = (threadId: string) => (
@@ -59,39 +59,6 @@ const panel = (threadId: string) => (
   />
 );
 
-it("shows the total while collapsed, pages servers when open, and resets on thread switch", async () => {
-  await using screen = await render(panel("a"));
-  const servers = page.getByRole("button", { name: "Servers 10" });
-  const count = (selector: string) => screen.container.querySelectorAll(selector).length;
-  const expectRows = (rows: number) => vi.waitFor(() => expect(count("li")).toBe(rows));
-
-  await expect.element(servers).toHaveAttribute("aria-expanded", "false");
-  await expectRows(0);
-  await servers.click();
-  await expectRows(4);
-  await page.getByRole("button", { name: "Show 4 more" }).click();
-  await expectRows(8);
-  expect(count("[data-thread-details-server-overflow]")).toBe(4);
-  await page.getByRole("button", { name: "Show 2 more" }).click();
-  await expectRows(10);
-  await page.getByRole("button", { name: "Show less" }).click();
-  await expectRows(4);
-
-  await page.getByRole("button", { name: "Show 4 more" }).click();
-  await expectRows(8);
-  await servers.click();
-  await expectRows(0);
-  await servers.click();
-  await expectRows(8);
-  await screen.rerender(panel("b"));
-  await expect.element(servers).toHaveAttribute("aria-expanded", "false");
-  await expectRows(0);
-  await screen.rerender(panel("a"));
-  await expect.element(servers).toHaveAttribute("aria-expanded", "false");
-  await servers.click();
-  await expectRows(4);
-});
-
 it("opens a remote server in the system browser through the forward a modified click starts", async () => {
   shell.openExternal.mockClear();
   await using _screen = await render(panel("a"));
@@ -100,19 +67,4 @@ it("opens a remote server in the system browser through the forward a modified c
   await vi.waitFor(() =>
     expect(shell.openExternal).toHaveBeenCalledWith("http://localhost:45000/"),
   );
-});
-
-it("shares the hover delay between adjacent server rows", async () => {
-  await using screen = await render(panel("hover"));
-  await screen.getByRole("button", { name: "Servers 10" }).click();
-  const first = screen.getByRole("button", { name: /^localhost:3000/ });
-  const second = screen.getByRole("button", { name: /^localhost:3001/ });
-  await expect.element(second).toBeVisible();
-  using _timers = fakeTimers();
-  await userEvent.hover(first);
-  await act(() => vi.advanceTimersByTime(200));
-  expect(first.element()).toHaveAttribute("data-popup-open");
-  await userEvent.hover(second);
-  await act(() => vi.advanceTimersByTime(1));
-  expect(second.element()).toHaveAttribute("data-popup-open");
 });

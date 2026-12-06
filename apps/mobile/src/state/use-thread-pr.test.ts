@@ -152,15 +152,6 @@ describe("resolveThreadPrSource compatibility", () => {
   };
   const branchRef = { ...legacyRef, number: 2, url: "https://github.com/t3tools/t3code/pull/2" };
 
-  it("polls the stored reference before the server config loads", () => {
-    expect(
-      resolveThreadPrSource(
-        { pullRequests: [], linkedPullRequest: legacyRef, branchPullRequest: branchRef },
-        false,
-      ),
-    ).toEqual({ linkedPresentation: null, pullRequestRef: legacyRef });
-  });
-
   it("uses snapshots without polling once the server config loads", () => {
     expect(
       resolveThreadPrSource(

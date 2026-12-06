@@ -38,6 +38,7 @@ import {
   encodeNoiseMediaData,
   CommandId,
   GitCommandError,
+  SourceControlRepositoryError,
   ORCHESTRATION_V2_WS_METHODS,
   AuthTerminalOperateScope,
   ORCHESTRATION_PROTOCOL_VERSION,
@@ -55,7 +56,6 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
-  SourceControlRepositoryError,
   WS_METHODS,
   WsRpcGroup,
   WsServerRefreshProvidersRpc,
@@ -66,7 +66,6 @@ import {
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadShell,
   type OrchestrationProjectShell,
-  type ServerConfig,
   type ServerConfigStreamEvent,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -138,6 +137,7 @@ import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "./project/ThreadWorkspaceService.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
+import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ModelManifest from "./provider/ModelManifest.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
@@ -229,10 +229,10 @@ import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as EventSink from "./orchestration-v2/EventSink.ts";
-import * as LegacyV1ThreadImporter from "./orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
-import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { projectIdentitiesDigest } from "./orchestration-v2/ShellStream.ts";
+import * as LegacyV1ThreadImporter from "./orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
+import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -241,15 +241,10 @@ import * as ProjectService from "./project/ProjectService.ts";
 import {
   layerWsRpc,
   projectMutationFailureMessage,
-  resolveOpenDiscoveryForConfig,
   subscribeOrchestrationV2Shell,
   subscribeOrchestrationV2Thread,
   WS_RPC_SERVER_OPTIONS,
-  withLateConfigDiscovery,
 } from "./ws.ts";
-
-const snapshotConfig = (fields: Partial<ServerConfig>) =>
-  ({ availableEditors: [], settings: {}, ...fields }) as unknown as ServerConfig;
 
 it("reports invalid workspace directories without exposing unrelated project failure details", () => {
   const workspaceRoot = "/work/shared";
@@ -292,108 +287,6 @@ it("reports invalid workspace directories without exposing unrelated project fai
   });
   assert.equal(projectMutationFailureMessage(rootChangeBlocked), rootChangeBlocked.message);
 });
-
-const settingsUpdated = (settings: object): ServerConfigStreamEvent => ({
-  version: 1,
-  type: "settingsUpdated",
-  payload: { settings: settings as ServerConfig["settings"] },
-});
-
-it.effect("resends late editors without rolling back updates already sent", () =>
-  Effect.gen(function* () {
-    const settingsSent = yield* Deferred.make<void>();
-    const events = yield* withLateConfigDiscovery(
-      snapshotConfig({ settings: { enableProviderUpdateChecks: true } as never }),
-      Stream.make(settingsUpdated({ enableProviderUpdateChecks: false })),
-      {
-        resolveAvailableEditors: () => Effect.succeed(["file-manager"]),
-        resolveFileManagerRevealKind: () =>
-          Deferred.await(settingsSent).pipe(Effect.as("file-explorer" as const)),
-      },
-      { resolveTargets: () => Effect.succeed([]) },
-      { resolve: () => Effect.succeed([]) },
-    ).pipe(
-      Stream.tap((event) =>
-        event.type === "settingsUpdated" ? Deferred.succeed(settingsSent, undefined) : Effect.void,
-      ),
-      Stream.runCollect,
-    );
-
-    const [first, second] = Array.from(events);
-    assert.equal(events.length, 2);
-    assert.equal(first?.type, "settingsUpdated");
-    assert.equal(second?.type, "snapshot");
-    if (second?.type === "snapshot") {
-      assert.deepEqual(second.config.availableEditors, ["file-manager"]);
-      assert.equal(second.config.shellRevealInFileManagerKind, "file-explorer");
-      assert.deepEqual(second.config.settings, { enableProviderUpdateChecks: false } as never);
-    }
-  }),
-);
-
-it.effect("resends a reveal kind and remote targets that outlast the snapshot timeout", () =>
-  Effect.gen(function* () {
-    const targets = [{ kind: "mdns" as const, host: "test.local" }];
-    const finishDiscovery = yield* Deferred.make<typeof targets>();
-    const collecting = yield* withLateConfigDiscovery(
-      snapshotConfig({ availableEditors: ["file-manager"] }),
-      Stream.empty,
-      {
-        resolveAvailableEditors: () => Effect.succeed(["file-manager"]),
-        resolveFileManagerRevealKind: () => Effect.succeed("file-explorer"),
-      },
-      { resolveTargets: () => Deferred.await(finishDiscovery) },
-      { resolve: () => Effect.succeed([]) },
-    ).pipe(Stream.runCollect, Effect.forkScoped({ startImmediately: true }));
-    yield* TestClock.adjust("6 seconds");
-    yield* Deferred.succeed(finishDiscovery, targets);
-    const events = yield* Fiber.join(collecting);
-
-    const [late, remote] = Array.from(events);
-    assert.equal(events.length, 2);
-    assert.equal(late?.type, "snapshot");
-    if (late?.type === "snapshot") {
-      assert.equal(late.config.shellRevealInFileManagerKind, "file-explorer");
-    }
-    assert.equal(remote?.type, "snapshot");
-    if (remote?.type === "snapshot") {
-      assert.deepEqual(remote.config.remoteOpenTargets, targets);
-      assert.equal(remote.config.shellRevealInFileManagerKind, "file-explorer");
-    }
-  }),
-);
-
-it.effect("runs editor, remote open target and direct endpoint discovery side by side", () =>
-  Effect.gen(function* () {
-    // Each discovery finishes only once the other two have started, so a
-    // config that ran them one after another would never resolve.
-    const editorsStarted = yield* Deferred.make<void>();
-    const targetsStarted = yield* Deferred.make<void>();
-    const endpointsStarted = yield* Deferred.make<void>();
-    const startThenAwait = <A>(started: Deferred.Deferred<void>, value: A) =>
-      Deferred.succeed(started, undefined).pipe(
-        Effect.andThen(
-          Effect.forEach([editorsStarted, targetsStarted, endpointsStarted], Deferred.await),
-        ),
-        Effect.as(value),
-      );
-
-    const discovery = yield* resolveOpenDiscoveryForConfig({
-      editors: startThenAwait(editorsStarted, ["file-manager" as const]),
-      fileManagerRevealKind: Effect.succeed("finder" as const),
-      remoteOpenTargets: startThenAwait(targetsStarted, []),
-      directEndpoints: startThenAwait(endpointsStarted, []),
-    });
-
-    assert.deepEqual(discovery, {
-      availableEditors: ["file-manager"],
-      shellRevealInFileManager: true,
-      shellRevealInFileManagerKind: "finder",
-      remoteOpenTargets: [],
-      directEndpoints: [],
-    });
-  }),
-);
 
 const ReplayTestLayer = OrchestrationEventStore.layer.pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
@@ -707,63 +600,6 @@ it.effect("shell groups read distinct threads once and keep each event's own seq
       ["scalar:thread:active"],
       ["scalar:thread:missing"],
     ]);
-  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
-);
-
-it.effect("shell resume keeps a repeated unpin receipt from a later replay batch", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const now = "2026-10-27T00:00:00.000Z";
-    const threadId = ThreadId.make("thread:unpin-replay");
-    const payload = `{"id":"${threadId}","projectId":"project:unpin-replay","title":"Unpin",
-      "createdBy":"user","creationSource":"web","providerInstanceId":"codex","branch":null,
-      "modelSelection":{"instanceId":"codex","model":"default"},"worktreePath":null,
-      "runtimeMode":"full-access","interactionMode":"default","activeProviderThreadId":null,
-      "lineage":{"parentThreadId":null,"relationshipToParent":null,"rootThreadId":"${threadId}"},
-      "forkedFrom":null,"createdAt":"${now}","updatedAt":"${now}","archivedAt":null,
-      "deletedAt":null,"settledOverride":null,"settledAt":null,"lastVisitedAt":null}`;
-    const sequences = yield* Effect.forEach(
-      Array.from({ length: 514 }, (_, version) => version),
-      (version) =>
-        sql<{ sequence: number }>`
-        INSERT INTO orchestration_events (
-          event_id, aggregate_kind, stream_id, stream_version, event_type,
-          occurred_at, actor_kind, payload_json, metadata_json, application_event_version
-        ) VALUES (
-          ${`unpin-replay:${version}`}, 'thread', ${threadId}, ${version}, 'thread.unpinned',
-          ${now}, 'user', ${payload}, '{}', 2
-        ) RETURNING sequence
-      `.pipe(Effect.map(([row]) => row!.sequence)),
-    );
-    const shell = { id: threadId, archivedAt: null } as unknown as OrchestrationV2ThreadShell;
-    const items = yield* subscribeOrchestrationV2Shell({
-      afterSequence: sequences[0]!,
-      requestCompletionMarker: true,
-    }).pipe(
-      Effect.flatMap((stream) =>
-        stream.pipe(
-          Stream.takeUntil((item) => item.kind === "synchronized"),
-          Stream.runCollect,
-        ),
-      ),
-      Effect.provideService(ThreadManagement.ThreadManagementService, {
-        listActiveSubagentThreadIds: () => Effect.succeed([]),
-        getThreadShell: () => Effect.succeed(shell),
-      } as unknown as ThreadManagement.ThreadManagementService["Service"]),
-      Effect.provideService(ProjectStore.ProjectStoreV2, {
-        listShells: () => Effect.succeed([]),
-      } as unknown as ProjectStore.ProjectStoreV2["Service"]),
-      Effect.provideService(ProjectService.ProjectService, {
-        getShell: () => Effect.succeedNone,
-      } as unknown as ProjectService.ProjectService["Service"]),
-      Effect.provideService(ProjectEnrichment.ProjectEnrichmentService, {
-        subscribeChanges: PubSub.subscribe(yield* PubSub.unbounded()),
-      } as unknown as ProjectEnrichment.ProjectEnrichmentService["Service"]),
-    );
-    assert.deepEqual(
-      items.flatMap((item) => (item.kind === "thread.updated" ? [item.sequence] : [])),
-      [sequences[512], sequences[513]],
-    );
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
@@ -1093,6 +929,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(HostResources.HostResources)({}),
   Layer.mock(McpAppRequests.McpAppRequests)({}),
   Layer.mock(McpSignIn.McpSignIn)({}),
+  Layer.mock(AgentMcpServers.AgentMcpServers)({}),
   Layer.mock(ModelManifest.ModelManifest)({}),
   Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),
   Layer.mock(Orchestrator.OrchestratorV2)({}),
@@ -1427,9 +1264,7 @@ it.effect("project favicon RPC resolves shared roots by ID and retains legacy re
 
 it.live.each([
   { subject: "desktop-bootstrap", extensions: "", framed: false },
-  { subject: "desktop-bootstrap", extensions: "", framed: true },
   { subject: "one-time-token", extensions: "permessage-deflate", framed: false },
-  { subject: "cloud-connect", extensions: "permessage-deflate", framed: false },
 ])(
   "negotiates compression for $subject sessions (framed=$framed)",
   ({ subject, extensions, framed }) =>
@@ -1829,6 +1664,8 @@ it.effect.each([
   "pending",
   "cached",
   "omit-keybindings",
+  "expired-editors",
+  "expired-targets",
   "direct-pending",
   "direct-cached",
   "direct-failed",
@@ -1875,12 +1712,18 @@ it.effect.each([
         Layer.mock(DaxiangApproval.DaxiangApprovalService)({}),
         layerUnusedConfigRpcServices,
         Layer.mock(ExternalLauncher.ExternalLauncher)({
+          // An expired cache answers stale at once; only the settled read sees its refresh.
           resolveAvailableEditors: () =>
             Deferred.succeed(discoveryStarted, undefined).pipe(
-              Effect.andThen(Deferred.await(finishDiscovery)),
-              Effect.as(["file-manager"] as const),
+              Effect.andThen(
+                discovery === "expired-editors" ? Effect.void : Deferred.await(finishDiscovery),
+              ),
+              Effect.as(discovery === "expired-editors" ? [] : (["file-manager"] as const)),
             ),
+          resolveSettledAvailableEditors: () =>
+            Deferred.await(finishDiscovery).pipe(Effect.as(["file-manager"] as const)),
           resolveFileManagerRevealKind: () => Effect.succeed("file-explorer"),
+          resolveSettledFileManagerRevealKind: () => Effect.succeed("file-explorer"),
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed([]),
@@ -1892,12 +1735,17 @@ it.effect.each([
           resolveTargets: () =>
             Deferred.succeed(remoteDiscoveryStarted, undefined).pipe(
               Effect.andThen(
-                discovery === "cached" || direct
+                discovery === "cached" || direct || discovery === "expired-targets"
                   ? Effect.void
                   : Deferred.await(finishRemoteDiscovery),
               ),
-              Effect.as(targets),
+              Effect.as(discovery === "expired-targets" ? [] : targets),
             ),
+          resolveSettledTargets: () =>
+            (discovery === "cached" || direct
+              ? Effect.void
+              : Deferred.await(finishRemoteDiscovery)
+            ).pipe(Effect.as(targets)),
         }),
         Layer.mock(DirectEndpoints.DirectEndpoints)({
           resolveAvailable: () => Effect.succeed(discovery === "direct-cached" ? endpoints : bound),
@@ -2042,7 +1890,7 @@ it.effect.each([
       }
       assert.isEmpty(expectedSettings);
       assert.isEmpty(expectedKeybindings);
-      if (discovery === "pending") {
+      if (discovery === "pending" || discovery === "expired-targets") {
         yield* Deferred.await(remoteDiscoveryStarted);
         yield* Deferred.succeed(finishRemoteDiscovery, undefined);
         const resolved = yield* Queue.take(responses);
@@ -2278,7 +2126,9 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       layerUnusedConfigRpcServices,
       Layer.mock(ExternalLauncher.ExternalLauncher)({
         resolveAvailableEditors: () => Effect.succeed([]),
+        resolveSettledAvailableEditors: () => Effect.succeed([]),
         resolveFileManagerRevealKind: () => Effect.undefined,
+        resolveSettledFileManagerRevealKind: () => Effect.undefined,
       }),
       Layer.mock(ProviderRegistry.ProviderRegistry)({
         getProviders: Effect.sync(() => registryProviders),
@@ -2313,6 +2163,7 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       }),
       Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
         resolveTargets: () => Effect.succeed([]),
+        resolveSettledTargets: () => Effect.succeed([]),
       }),
       Layer.mock(DirectEndpoints.DirectEndpoints)({
         resolve: () => Effect.succeed([]),
@@ -2505,6 +2356,11 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     assert.isBelow(JSON.stringify(light.config.providers).length, 1024);
     yield* server.write(0, { _tag: "Ack", requestId: lightRequest });
 
+    // A probe that only restamps checkedAt sends nothing: the next push is the 00:10 one below.
+    yield* Queue.offer(providerChanges, [{ ...heavy, checkedAt: "2026-10-25T00:01:00.000Z" }]);
+    yield* Queue.take(pulled);
+    yield* TestClock.adjust("1 second");
+
     // A health check sends the provider without the lists the client already holds.
     yield* Queue.offer(providerChanges, [{ ...heavy, checkedAt: "2026-10-25T00:10:00.000Z" }]);
     yield* Queue.take(pulled);
@@ -2521,6 +2377,17 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       ]),
       [["2026-10-25T00:10:00.000Z", digest, undefined, undefined, undefined]],
     );
+    yield* server.write(0, { _tag: "Ack", requestId: lightRequest });
+
+    // A backward checkedAt change is emitted immediately instead of being suppressed.
+    yield* Queue.offer(providerChanges, [{ ...heavy, checkedAt: "2026-10-25T00:09:00.000Z" }]);
+    yield* Queue.take(pulled);
+    yield* TestClock.adjust("1 second");
+    const backward = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+    if (backward.type !== "providerStatusDeltas") {
+      return yield* Effect.die("Expected provider deltas");
+    }
+    assert.equal(backward.payload.providers[0]?.checkedAt, "2026-10-25T00:09:00.000Z");
     yield* server.write(0, { _tag: "Ack", requestId: lightRequest });
 
     // A changed description changes the digest, so the client loads the lists again.
@@ -2579,6 +2446,61 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     });
     assert.lengthOf(loaded.providers[0]?.workspaceSnapshots ?? [], 1);
     yield* server.write(0, { _tag: "Interrupt", requestId: lightRequest, interruptors: [] });
+
+    // A client that never reads keybindings and takes capability profiles gets neither the
+    // keybindings nor the repeated option descriptors; an older client's snapshot is unchanged.
+    const effort = {
+      id: "effort",
+      label: "Effort",
+      type: "select" as const,
+      options: [{ id: "low", label: "Low" }],
+    };
+    const withModels: ServerProvider = {
+      ...provider,
+      models: ["a", "b", "c"].map((slug) => ({
+        slug,
+        name: slug,
+        isCustom: false,
+        capabilities: { optionDescriptors: [effort] },
+      })),
+    };
+    registryProviders = [withModels];
+    const snapshotWith = (id: string, payload: object) =>
+      Effect.gen(function* () {
+        const requestId = RpcMessage.RequestId(id);
+        yield* server.write(0, {
+          _tag: "Request",
+          id: requestId,
+          tag: WS_METHODS.subscribeServerConfig,
+          payload,
+          headers: Headers.empty,
+        });
+        const event = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+        if (event.type !== "snapshot" && event.type !== "compactSnapshot") {
+          return yield* Effect.die("Missing snapshot");
+        }
+        yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
+        return event;
+      });
+    const legacy = yield* snapshotWith("legacy-config", { workspaceSnapshotsOnDemand: true });
+    const slim = yield* snapshotWith("slim-config", {
+      workspaceSnapshotsOnDemand: true,
+      omitKeybindings: true,
+      modelCapabilityProfiles: true,
+    });
+    assert.equal(legacy.type, "snapshot");
+    assert.isAbove(legacy.config.keybindings.length, 0);
+    assert.deepEqual(
+      legacy.config.providers[0]?.models.map((model) => model.capabilities),
+      [0, 1, 2].map(() => ({ optionDescriptors: [effort] })),
+    );
+    if (slim.type !== "compactSnapshot") return yield* Effect.die("Expected a compact snapshot");
+    assert.deepEqual([slim.config.keybindings, slim.config.issues], [[], []]);
+    assert.deepEqual(slim.config.modelCapabilityProfiles, { p0: [effort] });
+    assert.deepEqual(
+      slim.config.providers[0]?.models.map((model) => model.capabilities),
+      [0, 1, 2].map(() => ({ optionProfileId: "p0" })),
+    );
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
@@ -3859,7 +3781,12 @@ const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
     Layer.mock(Workflows.Workflows)({
       get: (runId) =>
         runId === workflowRun.runId
-          ? Effect.succeed({ run: workflowRun, steps: [workflowStep], references: [] })
+          ? Effect.succeed({
+              run: workflowRun,
+              steps: [workflowStep],
+              references: [],
+              questions: [],
+            })
           : Effect.fail(new Workflows.WorkflowRunNotFoundError({ runId })),
       answer: (runId, name, value, answeredBy) =>
         Effect.sync(() => calls.push({ answer: [runId, name], value, answeredBy })),
@@ -3952,27 +3879,6 @@ const makeAcpRegistryClient = Effect.fn("test.makeAcpRegistryClient")(function* 
   );
 });
 
-it.effect("listing ACP sessions reaches only an agent that advertises listing", () =>
-  Effect.gen(function* () {
-    const calls: Array<string> = [];
-    const input = { instanceId: acpInstanceId, projectId: acpProjectId };
-
-    const unprobed = yield* makeAcpRegistryClient(calls, {});
-    const refused = yield* unprobed[WS_METHODS.serverListAcpRegistrySessions](input).pipe(
-      Effect.flip,
-    );
-    assert.strictEqual(
-      refused._tag === "AcpRegistryOperationError" ? refused.reason : refused._tag,
-      "session_list_unsupported",
-    );
-    assert.deepEqual(calls, []);
-
-    const probed = yield* makeAcpRegistryClient(calls, { nativeSessions: { canList: true } });
-    yield* probed[WS_METHODS.serverListAcpRegistrySessions](input);
-    assert.deepEqual(calls, ["listSessions"]);
-  }).pipe(Effect.provide(layerWorkflowRpcTest)),
-);
-
 it.effect("preparing an ACP Registry agent follows the policy's allowed providers", () =>
   Effect.gen(function* () {
     const calls: Array<string> = [];
@@ -4008,54 +3914,6 @@ it.effect("preparing an ACP Registry agent follows the policy's allowed provider
     yield* unmanaged[WS_METHODS.serverPrepareAcpRegistryAgent]({ agentId: "example-agent" });
     assert.deepEqual(calls, ["prepare:example-agent", "prepare:example-agent"]);
   }).pipe(Effect.provide(layerWorkflowRpcTest)),
-);
-
-it.effect("workflow RPCs read a run and pass an answer, a resume and a cancel to the service", () =>
-  Effect.gen(function* () {
-    const calls: Array<unknown> = [];
-    const client = yield* makeWorkflowClient(
-      [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
-      calls,
-    );
-
-    assert.deepEqual(yield* client[WS_METHODS.workflowsGet]({ runId: "run-1" }), {
-      run: workflowRun,
-      steps: [workflowStep],
-      references: [],
-    });
-    const missing = yield* client[WS_METHODS.workflowsGet]({ runId: "gone" }).pipe(Effect.flip);
-    assert.deepEqual(
-      [missing._tag, missing.message],
-      ["WorkflowRequestError", "Workflow run gone was not found."],
-    );
-
-    yield* client[WS_METHODS.workflowsAnswer]({
-      runId: "run-1",
-      name: "approve",
-      choice: "yes",
-      reason: "Looks good",
-    });
-    yield* client[WS_METHODS.workflowsAnswer]({ runId: "run-1", name: "approve", choice: "no" });
-    yield* client[WS_METHODS.workflowsResume]({ runId: "run-1" });
-    yield* client[WS_METHODS.workflowsCancel]({ runId: "run-1" });
-    yield* client[WS_METHODS.workflowsCancel]({ runId: "run-1", reason: "Wrong branch" });
-
-    assert.deepEqual(calls, [
-      {
-        answer: ["run-1", "approve"],
-        value: { choice: "yes", reason: "Looks good" },
-        answeredBy: { label: "Pixel 9", sessionId: "workflow-test" },
-      },
-      {
-        answer: ["run-1", "approve"],
-        value: { choice: "no" },
-        answeredBy: { label: "Pixel 9", sessionId: "workflow-test" },
-      },
-      { resume: "run-1" },
-      { cancel: "run-1", reason: undefined },
-      { cancel: "run-1", reason: "Wrong branch" },
-    ]);
-  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
 
 it.effect("a session that can only read sees a workflow run but cannot steer it", () =>

@@ -1,4 +1,4 @@
-import { isMainOrMasterBranch, sanitizeNewRefName } from "@t3tools/shared/git";
+import { foldRefSearchText, isMainOrMasterBranch, sanitizeNewRefName } from "@t3tools/shared/git";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
 import { resolveSendEnvMode } from "@t3tools/shared/projectSettings";
@@ -143,13 +143,13 @@ export function filterNewTaskBranches<
     readonly remoteName?: string;
   },
 >(branches: ReadonlyArray<T>, rawQuery: string, mainBranchOnly = false): ReadonlyArray<T> {
-  const query = sanitizeNewRefName(rawQuery).toLowerCase();
+  const query = foldRefSearchText(sanitizeNewRefName(rawQuery));
   if (!mainBranchOnly && query.length === 0) return branches;
   return branches.filter(
     (branch) =>
       (!mainBranchOnly ||
         isMainOrMasterBranch(branch.name, branch.isRemote ? branch.remoteName : undefined)) &&
-      (query.length === 0 || branch.name.toLowerCase().includes(query)),
+      (query.length === 0 || foldRefSearchText(branch.name).includes(query)),
   );
 }
 

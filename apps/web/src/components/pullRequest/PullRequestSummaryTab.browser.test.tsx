@@ -101,10 +101,10 @@ function setup() {
 }
 
 import "~/index.css";
-import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { act, render as renderUi } from "../../../test/render";
 import { PullRequestSummaryTab } from "./PullRequestSummaryTab";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { workspaceAreaProps } from "~/lib/workspaceFocus";
 
 const detail: PullRequestDetailView = {
   provider: SourceControlProviderKind.make("github"),

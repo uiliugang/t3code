@@ -2,7 +2,7 @@ import { memo } from "react";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { cn } from "~/lib/utils";
 
-export function formatCompactDiffCount(value: number): string {
+function formatCompactDiffCount(value: number): string {
   if (value < 1000) return String(value);
   if (value < 999_500) {
     const k = value / 1000;

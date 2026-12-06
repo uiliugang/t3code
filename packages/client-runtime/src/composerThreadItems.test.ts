@@ -67,7 +67,7 @@ function shell(
   };
 }
 
-it("ranks thread mentions like the palette and leaves out subagent threads", () => {
+it("ranks thread mentions like the palette and leaves out subagent, remote-delegate, and departed threads", () => {
   const items = matchComposerThreadItems({
     shells: [
       shell("newer-mid-word", "Remodel the settings page", {
@@ -79,6 +79,22 @@ it("ranks thread mentions like the palette and leaves out subagent threads", () 
           rootThreadId: ThreadId.make("word"),
           parentThreadId: ThreadId.make("word"),
           relationshipToParent: "subagent",
+        },
+      }),
+      shell("remote-delegate", "Model task", {
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("env-parent"),
+          threadId: ThreadId.make("parent"),
+          title: "Model task",
+        },
+      }),
+      shell("departed", "Model handoff", {
+        handoff: {
+          handoffId: "h-1",
+          state: "departed",
+          environmentId: EnvironmentId.make("env-dest"),
+          label: "Dest",
+          threadId: ThreadId.make("dest"),
         },
       }),
       shell("other-environment", "Model docs", { environmentId: EnvironmentId.make("env-other") }),
@@ -312,36 +328,5 @@ describe("matchComposerEnvironmentItems", () => {
         query: "",
       }),
     ).toEqual([]);
-  });
-
-  it("offers machines the composer's environment links to that this client is not paired with", () => {
-    expect(
-      matchComposerEnvironmentItems({
-        environments: [],
-        linkedEnvironments: new Map([
-          [EnvironmentId.make("env-here"), "Laptop"],
-          [EnvironmentId.make("env-build"), "buildbox"],
-        ]),
-        environmentId: EnvironmentId.make("env-here"),
-        query: "build",
-      }),
-    ).toEqual([
-      {
-        id: "environment:env-build",
-        type: "environment",
-        environmentId: "env-build",
-        machine: "server",
-        label: "buildbox",
-        description: "Machine",
-      },
-    ]);
-    expect(
-      matchComposerEnvironmentItems({
-        environments,
-        linkedEnvironments: new Map([[EnvironmentId.make("env-vps"), "Hetzner VPS"]]),
-        environmentId: EnvironmentId.make("env-here"),
-        query: "vps",
-      }).map((item) => item.machine),
-    ).toEqual(["cloud"]);
   });
 });

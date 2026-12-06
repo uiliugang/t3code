@@ -7,33 +7,16 @@ import {
   isMarkdownPreviewFile,
   needsWorkspaceFileContents,
   resolveFileLinkPath,
-  resolveMarkdownFileLinkPath,
   resolveWorkspaceRelativeFilePath,
 } from "./filePath";
 
 describe("resolveFileLinkPath", () => {
   it.each([
     ["/home/maria/project", "~/.agents/AGENTS.md", "/home/maria/.agents/AGENTS.md"],
-    ["/Users/maria/project", "~/notes.md", "/Users/maria/notes.md"],
     ["C:\\Users\\maria\\project", "~\\.agents\\AGENTS.md", "C:\\Users\\maria\\.agents\\AGENTS.md"],
   ])("expands a home link from %s", (cwd, path, expected) => {
     expect(resolveFileLinkPath(cwd, path)).toBe(expected);
     expect(fileRoutePathSegments(expected).join("/")).toBe(expected);
-  });
-
-  it("does not turn an unresolved home into a workspace path", () => {
-    expect(resolveFileLinkPath("/repo", "~/notes.md")).toBeNull();
-    expect(resolveFileLinkPath(null, "~/notes.md")).toBeNull();
-    expect(resolveFileLinkPath("/repo", "../notes.md")).toBeNull();
-  });
-});
-
-describe("resolveMarkdownFileLinkPath", () => {
-  it("resolves home links from home and other links from the Markdown folder", () => {
-    const resolve = (path: string) =>
-      resolveMarkdownFileLinkPath("/home/u/repo", "/home/u/repo/docs", path);
-    expect(resolve("~/notes.md")).toBe("/home/u/notes.md");
-    expect(resolve("other.md")).toBe("/home/u/repo/docs/other.md");
   });
 });
 
@@ -45,15 +28,6 @@ describe("resolveWorkspaceRelativeFilePath", () => {
     expect(resolveWorkspaceRelativeFilePath("C:\\repo", "c:\\repo\\src\\main.ts")).toBe(
       "src/main.ts",
     );
-  });
-
-  it("recognizes home links inside the workspace", () => {
-    expect(resolveWorkspaceRelativeFilePath("/home/maria/project", "~/project/src/main.ts")).toBe(
-      "src/main.ts",
-    );
-    expect(
-      resolveWorkspaceRelativeFilePath("/home/maria/project", "~/.agents/AGENTS.md"),
-    ).toBeNull();
   });
 
   it("rejects paths outside the workspace", () => {

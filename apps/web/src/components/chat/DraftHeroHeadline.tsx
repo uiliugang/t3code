@@ -21,14 +21,15 @@ import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
 import { moveDraftToProject } from "~/lib/moveDraftToProject";
 import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
 import { useScratchProject } from "~/hooks/useScratchProject";
-import { isTriagePrompt } from "@t3tools/shared/triagePrompt";
 import { useClientSettings } from "~/hooks/useSettings";
+import { isTriagePrompt } from "@t3tools/shared/triagePrompt";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { seedDraftModelSelection } from "~/lib/seedDraftModelSelection";
 import {
   deriveLogicalProjectKeyFromSettings,
   groupIconFallbacks,
   pickableProjectGroups,
+  resolveProjectDisplayTitle,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import {
@@ -87,13 +88,13 @@ export function DraftHeroHeadline({
   const t = useUiTranslation();
   const [beforeProject = "", afterProject = ""] = t("{project} to start").split("{project}");
   const projects = useProjects();
+  const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const permittedEnvironments = useEnvironmentsWithScope(
     environments,
     AuthOrchestrationOperateScope,
   );
-  const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const setLogicalProjectDraftThreadId = useComposerDraftStore(
     (store) => store.setLogicalProjectDraftThreadId,
   );
@@ -186,6 +187,13 @@ export function DraftHeroHeadline({
             project.environmentId === activeProjectRef.environmentId &&
             project.id === activeProjectRef.projectId,
         ) ?? null);
+  const resolvedProjectTitle = activeProject
+    ? resolveProjectDisplayTitle(activeProject, projects, projectGroupingSettings)
+    : activeProjectTitle;
+  const displayProjectTitle =
+    (isAdhocGroupDraft ? draftSession?.groupTitle : undefined) ??
+    resolvedProjectTitle ??
+    activeProjectTitle;
   const scratchTargetEnvironmentId = scratchEnvironmentId(activeProjectRef?.environmentId ?? null);
   const scratchWorkspaceRoot = scratchWorkspaceRootFor(scratchTargetEnvironmentId);
   const isScratchDraft =
@@ -252,7 +260,7 @@ export function DraftHeroHeadline({
     }
     pendingScratchRef.current = null;
     if (!moveDraftToProject(draftId, project)) {
-      void openProjectDraft(scopeProjectRef(project.environmentId, project.id));
+      return openProjectDraft(scopeProjectRef(project.environmentId, project.id));
     }
   };
 
@@ -407,7 +415,7 @@ export function DraftHeroHeadline({
       return false;
     }
     pendingScratchRef.current = null;
-    selectProject(project);
+    await selectProject(project);
     return true;
   };
 
@@ -458,7 +466,7 @@ export function DraftHeroHeadline({
         if (!isAdhocGroupDraft && item.value === activeProjectKey) {
           return;
         }
-        selectProject(entry.targetProject);
+        void selectProject(entry.targetProject);
       }}
     >
       <Tooltip>
@@ -472,15 +480,13 @@ export function DraftHeroHeadline({
           }
         >
           <ProjectLabel
-            name={
-              isScratchDraft ? t("No project") : (effectiveProjectTitle ?? t("Choose a project"))
-            }
+            name={isScratchDraft ? t("No project") : (displayProjectTitle ?? t("Choose a project"))}
             project={isScratchDraft ? undefined : (activeProjectGroup ?? undefined)}
             {...(isAdhocGroupDraft ? { kindOverride: "group" as const } : {})}
           />
         </TooltipTrigger>
-        {effectiveProjectTitle && !isScratchDraft ? (
-          <TooltipPopup side="top">{effectiveProjectTitle}</TooltipPopup>
+        {displayProjectTitle && !isScratchDraft ? (
+          <TooltipPopup side="top">{displayProjectTitle}</TooltipPopup>
         ) : null}
       </Tooltip>
       <ComboboxPopup
@@ -670,7 +676,7 @@ export function DraftHeroHeadline({
       onClick={openAddProject}
       className="pointer-events-auto inline min-w-0 max-w-full cursor-pointer border-muted-foreground/35 border-b border-dotted text-muted-foreground/60 transition-colors hover:border-muted-foreground/60 hover:text-muted-foreground/80 focus-visible:rounded-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
-      <DraftProjectName value={effectiveProjectTitle ?? t("Add a project")} singleLine />
+      <DraftProjectName value={displayProjectTitle ?? t("Add a project")} singleLine />
     </button>
   );
 
@@ -714,7 +720,7 @@ export function DraftHeroHeadline({
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col items-center">
       {hasResolvedProject && !isScratchDraft ? (
-        <DraftHeroProjectHeading projectName={effectiveProjectTitle ?? t("Choose a project")}>
+        <DraftHeroProjectHeading projectName={displayProjectTitle ?? t("Choose a project")}>
           {projectSelector}
         </DraftHeroProjectHeading>
       ) : (

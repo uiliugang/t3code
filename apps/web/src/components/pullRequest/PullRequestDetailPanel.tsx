@@ -455,9 +455,9 @@ export function PullRequestDetailPanel({
     tabOnPage ? (state.pageDetailTabs[guideKey] ?? null) : null,
   );
   const requestedTab = tabOnPage ? (pageTab ?? initialTab) : selectedTab;
+  const codeTabAvailable = detail === null || detail.capabilities.diff;
   const isTabAvailable = (value: PullRequestDetailTab) =>
-    (value !== "code" || detail === null || detail.capabilities.diff) &&
-    (value !== "guide" || reviewGuidesEnabled);
+    (value !== "code" || codeTabAvailable) && (value !== "guide" || reviewGuidesEnabled);
   // An unavailable tab falls back without overwriting the saved selection.
   const tab = isTabAvailable(requestedTab) ? requestedTab : "summary";
   const selectTab = (next: PullRequestDetailTab) => {
@@ -536,6 +536,13 @@ export function PullRequestDetailPanel({
       ? pullRequestEnvironment.diff({ environmentId, input: { ...reference } })
       : null,
   );
+  // Scoped to the pull request key so query updates keep tab handlers stable
+  // while a pending hover timer still targets the pull request that started it.
+  const handleTabIntent = (item: PullRequestDetailTab) => {
+    if (item !== "code") return;
+    void loadCodeTab();
+    setCodeIntentKey(pullRequestKey);
+  };
   // Each tab restores the condensed state its own scrolling left behind.
   const [condensedByTab, setCondensedByTab] = useState<
     Partial<Record<PullRequestDetailTab, boolean>>
@@ -1112,12 +1119,12 @@ export function PullRequestDetailPanel({
       return;
     }
     setHandoff(kind);
-    let cancelled = false;
+    const cancel = new AbortController();
     const toastId = toastManager.add({
       type: "loading",
       title: t("Preparing the {term} checkout...", { term: t(terminology.singular) }),
       onClose: () => {
-        cancelled = true;
+        cancel.abort();
       },
     });
     const projectRef = scopeProjectRef(
@@ -1129,7 +1136,7 @@ export function PullRequestDetailPanel({
       (session) => session,
       () => null,
     );
-    if (cancelled) {
+    if (cancel.signal.aborted) {
       setHandoff(null);
       return;
     }
@@ -1150,10 +1157,13 @@ export function PullRequestDetailPanel({
         mode,
         threadId: opened.threadId,
       }),
-      () => cancelled,
+      () => cancel.signal.aborted,
+      // A local checkout still moves the project's ref server-side, so a dismissed toast must
+      // keep the draft's send waiting for it; only a worktree checkout can be abandoned.
+      mode === "worktree" ? cancel.signal : undefined,
     );
     setHandoff(null);
-    if (cancelled) return;
+    if (cancel.signal.aborted) return;
     if (prepared._tag === "Failure") {
       toastManager.update(toastId, {
         type: "error",
@@ -1754,6 +1764,7 @@ export function PullRequestDetailPanel({
                       stacked={isStackedPullRequest}
                       pending={actionPending}
                       onUpdate={(method) => void perform("update-branch", undefined, method)}
+                      hidden={!condensed}
                       iconClassName="size-3"
                     />
                     <ArrowLeftIcon
@@ -1878,6 +1889,7 @@ export function PullRequestDetailPanel({
                     stacked={isStackedPullRequest}
                     pending={actionPending}
                     onUpdate={(method) => void perform("update-branch", undefined, method)}
+                    hidden={condensed}
                   />
                 }
                 head={
@@ -1954,11 +1966,7 @@ export function PullRequestDetailPanel({
             tabs={visibleTabs}
             value={tab}
             onValueChange={selectTab}
-            onTabIntent={(item) => {
-              if (item !== "code") return;
-              void loadCodeTab();
-              setCodeIntentKey(pullRequestKey);
-            }}
+            onTabIntent={handleTabIntent}
           >
             {tab === "summary" ? (
               showsApproveWorkflows ? (

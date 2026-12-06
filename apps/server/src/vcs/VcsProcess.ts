@@ -114,6 +114,13 @@ const checkpointGitStage = (subcommand: string, args: ReadonlyArray<string>) => 
 
 type CheckpointGitStage = ReturnType<typeof checkpointGitStage>;
 
+export const WORKSPACE_GIT_HARDENED_CONFIG_ARGS = [
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.untrackedCache=false",
+] as const;
+
 // Caller operations are diagnostic strings; only known labels may become metric attributes.
 const gitMetricOperations = new Set([
   CHECKPOINT_CAPTURE_OPERATION,

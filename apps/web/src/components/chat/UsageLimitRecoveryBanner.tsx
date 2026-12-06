@@ -86,7 +86,7 @@ export function useUsageLimitRecoveryBannerItem(
   return usageLimitRecoveryBannerItem({ ...props, resetPassed, displayPassed });
 }
 
-export function usageLimitRecoveryBannerItem(props: RecoveryProps): ComposerBannerStackItem {
+function usageLimitRecoveryBannerItem(props: RecoveryProps): ComposerBannerStackItem {
   const language = props.uiLanguage ?? getClientSettings().uiLanguage;
   const t = props.t ?? translateUi.bind(null, language);
   const { runId, errorCode, resetAt, timestampFormat } = props;

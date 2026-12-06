@@ -15,6 +15,7 @@ on:
     branches: [main]
     paths:
       - apps/mobile/**
+      - native/libghostty-vt/**
       - packages/client-runtime/**
       - packages/contracts/**
       - packages/shared/**
@@ -168,7 +169,6 @@ jobs:
           java-version: 17
 
       # Only this step's login can write to the cache; pull requests never get it.
-      # Only this login can write to the cache; pull requests never get it.
       - id: login
         name: Log in to the native client cache
         if: github.event_name != 'pull_request'

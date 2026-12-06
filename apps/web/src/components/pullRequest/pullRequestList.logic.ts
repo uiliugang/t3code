@@ -4,6 +4,7 @@ import { msg } from "gt-react";
 import { resolvePullRequestAuthorFilter } from "@t3tools/contracts";
 import type {
   EnvironmentId,
+  ProjectId,
   PullRequestListEntry,
   PullRequestListProjectError,
   PullRequestListResult,
@@ -19,6 +20,7 @@ import type {
   PullRequestRef,
   PullRequestState,
   PullRequestSummary,
+  ThreadPullRequestSnapshot,
 } from "@t3tools/contracts";
 
 import { isStalePullRequestReply } from "@t3tools/client-runtime/pull-request-reply";
@@ -74,6 +76,14 @@ const GROUP_LABELS: Record<PullRequestGroupKey, string> = {
 function normalize(value: string | null | undefined): string | null {
   const trimmed = value?.trim().toLowerCase() ?? "";
   return trimmed.length > 0 ? trimmed : null;
+}
+
+// Folding alone composes a stored "cafe\u0301" into "café", which "cafe" no longer reaches.
+function filterQueryMatcher(query: string): (value: string) => boolean {
+  const plain = query.trim().toLowerCase();
+  const folded = foldPullRequestCompletionSearch(query.trim());
+  return (value) =>
+    value.toLowerCase().includes(plain) || foldPullRequestCompletionSearch(value).includes(folded);
 }
 
 export function pullRequestLabelColor(color: string | null): string | null {
@@ -142,12 +152,9 @@ export function pullRequestAuthorChoices(
   hosted: ReadonlyArray<PullRequestActor>,
   query: string,
 ): ReadonlyArray<PullRequestAuthorFacet> {
-  const needle = normalize(query);
+  const matches = filterQueryMatcher(query);
   const loaded = facets.filter(
-    (facet) =>
-      needle === null ||
-      facet.actor.login.toLowerCase().includes(needle) ||
-      facet.actor.name?.toLowerCase().includes(needle),
+    (facet) => matches(facet.actor.login) || matches(facet.actor.name ?? ""),
   );
   const known = new Map(facets.map((facet) => [normalize(facet.actor.login), facet]));
   const seen = new Set(loaded.map((facet) => normalize(facet.actor.login)));
@@ -263,10 +270,8 @@ export function pullRequestLabelChoices(
   hosted: ReadonlyArray<PullRequestLabel>,
   query: string,
 ): ReadonlyArray<PullRequestLabelFacet> {
-  const needle = normalize(query);
-  const loaded = facets.filter(
-    (facet) => needle === null || facet.name.toLowerCase().includes(needle),
-  );
+  const matches = filterQueryMatcher(query);
+  const loaded = facets.filter((facet) => matches(facet.name));
   const known = new Map(facets.map((facet) => [normalize(facet.name), facet]));
   const seen = new Set(loaded.map((facet) => normalize(facet.name)));
   const added: PullRequestLabelFacet[] = [];
@@ -620,9 +625,13 @@ export const readPullRequestDiffStat = <Stat>(
     ? statsByRow.get(pullRequestDiffStatKey({ ...row, host: undefined }))
     : undefined);
 
+export const pullRequestProjectRefKey = (environmentId: EnvironmentId, projectId: ProjectId) =>
+  JSON.stringify([environmentId, projectId]);
+
 export interface MergedPullRequestList {
   readonly viewers: PullRequestViewers;
   readonly providers: PullRequestListResult["providers"];
+  readonly refinedProjectKeys: ReadonlySet<string>;
   readonly entries: ReadonlyArray<EnvironmentPullRequestEntry>;
   readonly errors: ReadonlyArray<EnvironmentPullRequestError>;
   readonly truncated: boolean;
@@ -641,6 +650,7 @@ export function mergePullRequestLists(
   const viewers: Record<string, string> = {};
   const truncatedEnvironments = new Set<string>();
   const providers = new Map<string, PullRequestListResult["providers"][number]>();
+  const refinedProjectKeys = new Set<string>();
   const entries = new Map<string, EnvironmentPullRequestEntry>();
   const errors: EnvironmentPullRequestError[] = [];
   const nextCursors: Record<string, PullRequestListCursors> = {};
@@ -651,6 +661,8 @@ export function mergePullRequestLists(
     }
     for (const provider of answer.providers) {
       const key = pullRequestProviderKey(provider);
+      for (const id of provider.projectIds ?? [])
+        refinedProjectKeys.add(pullRequestProjectRefKey(environmentId, id));
       const held = providers.get(key);
       providers.set(
         key,
@@ -684,6 +696,7 @@ export function mergePullRequestLists(
   return {
     viewers,
     providers: [...providers.values()],
+    refinedProjectKeys,
     entries: [...entries.values()].toSorted(comparePullRequestsByRecency),
     errors,
     truncated,
@@ -855,7 +868,7 @@ function rankByTierThenRecency<Entry extends PullRequestListEntry>(
   });
 }
 
-export function rankPullRequestsBlockedOnAuthor<Entry extends PullRequestListEntry>(
+function rankPullRequestsBlockedOnAuthor<Entry extends PullRequestListEntry>(
   entries: ReadonlyArray<Entry>,
 ): ReadonlyArray<Entry> {
   return rankByTierThenRecency(entries, (entry) => {
@@ -1160,4 +1173,26 @@ export function findProjectForRepository<
   // Azure repository names can collide across projects on the same host.
   const scoped = findScopedProject(candidates, input.scopedEnvironmentId, input.scopedProjectId);
   return scoped ?? candidates[0];
+}
+
+export const UNDATED_PULL_REQUEST_UPDATED_AT = "1970-01-01T00:00:00.000Z";
+
+// The live summary wins; null in it is an explicit clear, absent falls back to the saved snapshot.
+export function linkedPullRequestRowDetails(
+  summary: PullRequestSummary | null,
+  snapshot: ThreadPullRequestSnapshot | null,
+) {
+  return {
+    checksState: summary?.checksState !== undefined ? summary.checksState : snapshot?.checksState,
+    reviewDecision:
+      summary?.reviewDecision !== undefined ? summary.reviewDecision : snapshot?.reviewDecision,
+    author: summary?.author !== undefined ? summary.author : snapshot?.author,
+    additions: summary?.additions ?? snapshot?.additions ?? 0,
+    deletions: summary?.deletions ?? snapshot?.deletions ?? 0,
+    // Undated saved links are seeded with the epoch; keep them undated.
+    updatedAt:
+      summary !== null && summary.updatedAt !== UNDATED_PULL_REQUEST_UPDATED_AT
+        ? summary.updatedAt
+        : snapshot?.updatedAt,
+  };
 }

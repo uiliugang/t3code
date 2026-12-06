@@ -3,6 +3,7 @@ import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { translateUi, type UiTranslator } from "@t3tools/shared/uiLocale";
 import {
   DEFAULT_SERVER_SETTINGS,
+  globalIdleCompaction,
   IDLE_COMPACTION_MODES,
   PROJECT_FILE_BACKED_SETTINGS,
   type ProjectFileBackedSettingKey,
@@ -80,7 +81,7 @@ function formatValue(key: keyof ServerSettings, value: unknown, t: UiTranslator)
       : String(value);
   }
   if (typeof value === "string") {
-    if (key === "idleCompaction") {
+    if (key === "idleCompaction" || key === "compactIdleThreads") {
       const mode = IDLE_COMPACTION_MODES.find((mode) => mode.value === value);
       if (mode) return t(mode.label);
     }
@@ -117,6 +118,22 @@ function formatValue(key: keyof ServerSettings, value: unknown, t: UiTranslator)
   return t("Custom");
 }
 
+function settingValueForLayer(settings: ServerSettings, key: keyof ServerSettings): unknown {
+  return key === "idleCompaction" || key === "compactIdleThreads"
+    ? globalIdleCompaction(settings)
+    : settings[key];
+}
+
+export function isEnvironmentSettingCustomized(
+  settings: ServerSettings,
+  key: keyof ServerSettings,
+): boolean {
+  return !Equal.equals(
+    settingValueForLayer(settings, key),
+    settingValueForLayer(DEFAULT_SERVER_SETTINGS, key),
+  );
+}
+
 /** Matches resolveProjectSettings order. */
 export function settingInheritanceLayers(
   target: ScopedSettingsTarget,
@@ -124,12 +141,15 @@ export function settingInheritanceLayers(
   key: keyof ServerSettings,
   t: UiTranslator = translateUi.bind(null, "en"),
 ): readonly InheritanceLayer[] {
-  const environmentValue = environmentSettings[key];
+  const environmentValue = settingValueForLayer(environmentSettings, key);
+  const defaultValue = settingValueForLayer(DEFAULT_SERVER_SETTINGS, key);
   const source = isProjectScopedSettingKey(key) ? target.sources[key] : "environment";
   const fileBacked = isProjectFileBackedSettingKey(key);
+  // File-backed keys inherit when unset (null), not when they differ from the schema default:
+  // `defaultThreadEnvMode`'s schema default ("worktree") is not its file-backed built-in.
   const environmentSet = fileBacked
     ? environmentValue !== null
-    : !Equal.equals(environmentValue, DEFAULT_SERVER_SETTINGS[key]);
+    : !Equal.equals(environmentValue, defaultValue);
   const layers: InheritanceLayer[] = [];
   if (target.projectId !== null && isProjectScopedSettingKey(key)) {
     layers.push({
@@ -157,9 +177,7 @@ export function settingInheritanceLayers(
     });
   }
   // File-backed defaults come from the resolver, not the schema's decoded null.
-  const builtIn = fileBacked
-    ? PROJECT_FILE_BACKED_SETTINGS[key].builtIn
-    : DEFAULT_SERVER_SETTINGS[key];
+  const builtIn = fileBacked ? PROJECT_FILE_BACKED_SETTINGS[key].builtIn : defaultValue;
   layers.push({
     key: "built-in",
     label: t("Default"),
@@ -251,7 +269,7 @@ export function SettingInheritance({
         resolution: {
           winner: winningLayer?.key,
           layers: layers.map(({ key, value }) => [key, value]),
-          settings: keys.map((settingKey) => target.settings[settingKey]),
+          settings: keys.map((settingKey) => settingValueForLayer(target.settings, settingKey)),
         },
       },
     ];

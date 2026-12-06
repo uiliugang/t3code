@@ -199,7 +199,7 @@ function ItemSummary({
   return <span>{t(item.status === "available" ? "Installed" : "Not installed")}</span>;
 }
 
-export function DiscoveryItemRow({
+function DiscoveryItemRow({
   item,
   offered,
   tool,

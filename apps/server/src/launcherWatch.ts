@@ -19,7 +19,7 @@ interface LauncherWatchOptions {
  * otherwise an orphan backend keeps its ownership lock and blocks replacement launches.
  * Skip init-launched backends.
  */
-export const awaitLauncherLoss = Effect.fn("launcherWatch.awaitLauncherLoss")(function* (
+const awaitLauncherLoss = Effect.fn("launcherWatch.awaitLauncherLoss")(function* (
   options?: LauncherWatchOptions,
 ): Effect.fn.Return<void> {
   const launcherPid = options?.launcherPid ?? startupParentPid;

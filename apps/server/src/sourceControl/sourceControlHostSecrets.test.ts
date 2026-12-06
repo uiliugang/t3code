@@ -5,7 +5,6 @@ import * as Effect from "effect/Effect";
 
 import {
   SOURCE_CONTROL_HOST_SECRET_FIELDS,
-  collectSourceControlHostSecretReferences,
   invalidateSettingsSecrets,
   resolveSourceControlHostSecrets,
 } from "./sourceControlHostSecrets.ts";
@@ -77,20 +76,6 @@ it.effect("never reads credential references for retired hosts or literal tokens
     assert.deepEqual(reads, []);
   }),
 );
-
-it("collects the references held in credential fields and skips literal values", () => {
-  assert.deepEqual(collectSourceControlHostSecretReferences(hosts), [
-    source("github#token"),
-    source("tanstack#token"),
-  ]);
-  assert.deepEqual(
-    collectSourceControlHostSecretReferences({
-      bitbucket: { accessToken: "literal" },
-      github: { tokens: { "github.com": "ghp_literal" } },
-    }),
-    [],
-  );
-});
 
 it("keeps the credential fields of a removed host kind redactable", () => {
   assert.deepEqual(SOURCE_CONTROL_HOST_SECRET_FIELDS.get("tanstack-source"), ["tokens", "signIns"]);

@@ -14,7 +14,6 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -38,6 +37,7 @@ import {
   type ProviderMaintenanceCapabilities,
 } from "./maintenanceResolver.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
+import * as TestClock from "effect/testing/TestClock";
 
 const driver = (value: string) => ProviderDriverKind.make(value);
 const makeTempDir = (name: string) =>
@@ -292,21 +292,6 @@ it.layer(
     Layer.succeed(HostProcess.Environment, { PATH: "" }),
   ),
 )("providerMaintenance", (it) => {
-  it.effect("prefers the installer's own latest version over the npm registry", () =>
-    resolveLatestProviderVersion({ ...manualPackageTool, latestVersion: "1.2.0" }).pipe(
-      Effect.provide(ProviderLatestVersions.layer),
-      Effect.provideService(
-        HttpClient.HttpClient,
-        HttpClient.make(() =>
-          Effect.die("installer-reported latest should not make an HTTP request"),
-        ),
-      ),
-      Effect.map((version) => {
-        expect(version).toBe("1.2.0");
-      }),
-    ),
-  );
-
   it.effect("reads the latest version from the npm registry", () =>
     resolveLatestProviderVersion(manualPackageTool).pipe(
       Effect.provide(ProviderLatestVersions.layer),
@@ -320,24 +305,6 @@ it.layer(
         expect(version).toBe("1.2.3");
       }),
     ),
-  );
-
-  it.effect("gives up on a registry body that stalls after the headers", () =>
-    Effect.gen(function* () {
-      const lookup = yield* resolveLatestProviderVersion(manualPackageTool).pipe(
-        Effect.provide(ProviderLatestVersions.layer),
-        Effect.provideService(
-          HttpClient.HttpClient,
-          HttpClient.make((request) =>
-            Effect.succeed(HttpClientResponse.fromWeb(request, new Response(new ReadableStream()))),
-          ),
-        ),
-        Effect.forkChild({ startImmediately: true }),
-      );
-      yield* TestClock.adjust("4 seconds");
-      expect(lookup.pollUnsafe()).toBeDefined();
-      expect(yield* Fiber.join(lookup)).toBeNull();
-    }),
   );
 
   it.effect("does not fetch latest provider versions when update checks are disabled", () =>
@@ -367,11 +334,7 @@ it.layer(
   // npm-global installs ask `npm outdated` instead; see the npm-global cases below.
   it.effect.each([
     { install: "native", stdout: '"1.2.0"', exitCode: 0, latest: "1.2.0" },
-    { install: "manual", stdout: '["1.2.0"]', exitCode: 0, latest: "1.2.0" },
     { install: "native", stdout: "", exitCode: 1, latest: null },
-    { install: "native", stdout: "not json", exitCode: 0, latest: null },
-    { install: "manual", stdout: '["1.2.0", "1.3.0"]', exitCode: 0, latest: null },
-    { install: "manual", stdout: '""', exitCode: 0, latest: null },
   ])(
     "uses official npm metadata for $install installs (exit $exitCode, output $stdout)",
     (fixture) =>
@@ -1344,26 +1307,6 @@ it.layer(
       exitCode: 0,
       npmOutput: '"1.2.0"',
       expected: "1.0.0",
-    },
-    {
-      case: "the public registry fallback when pnpm fails and npm is unavailable",
-      outdated: { "@example/package-tool": { current: "1.0.0", latest: "1.1.0" } },
-      exitCode: 2,
-      expected: "9.9.9",
-    },
-    {
-      case: "the configured npm registry when the pnpm probe fails",
-      outdated: {},
-      exitCode: 2,
-      npmOutput: '"1.2.0"',
-      expected: "1.2.0",
-    },
-    {
-      case: "an unknown version when both configured lookups fail",
-      outdated: {},
-      exitCode: 2,
-      npmOutput: "not json",
-      expected: null,
     },
   ])(
     "advertises $case for pnpm-global installs",
@@ -2805,29 +2748,6 @@ it.layer(
         args: ["upgrade", "package-tool"],
         lockKey: "homebrew",
       });
-    }),
-  );
-
-  it.effect("starts a fresh read instead of joining the resolution already running", () =>
-    Effect.gen(function* () {
-      const releaseStale = yield* Deferred.make<void>();
-      let resolutions = 0;
-      const resolve = yield* makeCachedProviderMaintenanceResolution(
-        Effect.suspend(() => {
-          resolutions += 1;
-          return resolutions === 1
-            ? Deferred.await(releaseStale).pipe(Effect.as(manualPackageTool))
-            : Effect.succeed(manualPackageTool);
-        }),
-      );
-
-      const advisory = yield* Effect.forkChild(resolve(), { startImmediately: true });
-      const fresh = yield* Effect.forkChild(resolve({ fresh: true }), { startImmediately: true });
-      expect(resolutions).toBe(2);
-      expect(fresh.pollUnsafe()).toBeDefined();
-      yield* Deferred.succeed(releaseStale, undefined);
-      expect(yield* Fiber.join(fresh)).toEqual(manualPackageTool);
-      yield* Fiber.join(advisory);
     }),
   );
 

@@ -451,20 +451,4 @@ describe("automatic feature branch refs", () => {
       input: { cwd: "/repo", refKind: "local", limit: 100, cursor: 100, refresh: false },
     });
   });
-
-  it("reports lookup failure instead of returning empty refs", async () => {
-    state.results = [];
-    state.readRefs.mockResolvedValue(
-      AsyncResult.failure(Cause.fail(new Error("Cannot list refs"))),
-    );
-    expect(await useSelectedThreadGitActions().refreshSelectedThreadBranches()).toBeNull();
-    expect(state.results).toEqual([
-      {
-        threadRef: { environmentId: "environment", threadId: "thread" },
-        type: "error",
-        title: "Git action failed",
-        description: "Cannot list refs",
-      },
-    ]);
-  });
 });

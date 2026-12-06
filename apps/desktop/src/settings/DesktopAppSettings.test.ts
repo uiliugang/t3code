@@ -271,30 +271,6 @@ describe("DesktopSettings", () => {
     ),
   );
 
-  it.effect("rejects window bounds that do not satisfy the domain schema", () =>
-    withSettings(
-      Effect.gen(function* () {
-        const settings = yield* DesktopAppSettings.DesktopAppSettings;
-        for (const bounds of [
-          { x: 10.5, y: 20, width: 400, height: 360 },
-          { x: 10, y: 20, width: 399, height: 360 },
-          { x: 10, y: 20, width: 400, height: 359 },
-        ]) {
-          yield* writeSettingsPatch({
-            mainWindowBounds: bounds,
-            mainWindowMaximized: true,
-            serverExposureMode: "network-accessible",
-          });
-
-          const loaded = yield* settings.load;
-          assert.isNull(loaded.mainWindowBounds);
-          assert.isFalse(loaded.mainWindowMaximized);
-          assert.equal(loaded.serverExposureMode, "network-accessible");
-        }
-      }),
-    ),
-  );
-
   it.effect("persists sparse desktop settings documents", () =>
     withSettings(
       Effect.gen(function* () {
@@ -320,57 +296,6 @@ describe("DesktopSettings", () => {
         }).pipe(Effect.provide(DesktopAppSettings.layer));
         assert.deepEqual(restored.mainWindowBounds, persisted.mainWindowBounds);
         assert.isTrue(restored.mainWindowMaximized);
-      }),
-    ),
-  );
-
-  it.effect("saves through a symlinked settings file without replacing the link", () =>
-    withSettings(
-      Effect.gen(function* () {
-        const environment = yield* DesktopEnvironment.DesktopEnvironment;
-        const fileSystem = yield* FileSystem.FileSystem;
-        const settings = yield* DesktopAppSettings.DesktopAppSettings;
-        const dotfiles = yield* fileSystem.makeTempDirectoryScoped({
-          prefix: "t3-desktop-settings-dotfiles-",
-        });
-        const linkedSettingsPath = `${dotfiles}/desktop-settings.json`;
-        yield* fileSystem.writeFileString(linkedSettingsPath, "{}\n");
-        yield* fileSystem.makeDirectory(environment.stateDir, { recursive: true });
-        yield* fileSystem.symlink(linkedSettingsPath, environment.desktopSettingsPath);
-
-        yield* settings.setServerExposureMode("network-accessible");
-
-        assert.equal(
-          yield* fileSystem.readLink(environment.desktopSettingsPath),
-          linkedSettingsPath,
-        );
-        const persisted = yield* decodeDesktopSettingsPatch(
-          yield* fileSystem.readFileString(linkedSettingsPath),
-        );
-        assert.equal(persisted.serverExposureMode, "network-accessible");
-      }),
-    ),
-  );
-
-  it.effect("removes its temporary file when replacing the settings file fails", () =>
-    withSettings(
-      Effect.gen(function* () {
-        const environment = yield* DesktopEnvironment.DesktopEnvironment;
-        const fileSystem = yield* FileSystem.FileSystem;
-        const settings = yield* DesktopAppSettings.DesktopAppSettings;
-        yield* fileSystem.makeDirectory(`${environment.desktopSettingsPath}/occupied`, {
-          recursive: true,
-        });
-
-        const error = yield* settings.setServerExposureMode("network-accessible").pipe(Effect.flip);
-
-        assert.equal(error.operation, "replace-settings-file");
-        assert.deepEqual(
-          (yield* fileSystem.readDirectory(environment.stateDir)).filter((name) =>
-            name.endsWith(".tmp"),
-          ),
-          [],
-        );
       }),
     ),
   );

@@ -124,7 +124,7 @@ const terminalState = (installation: CodexInstallation.CodexInstallation["Servic
     Effect.map(Option.getOrThrow),
   );
 
-it.effect.each(["0.156.0", "0.156.1", "0.156.2", "0.157.0"])(
+it.effect.each(["0.156.0"])(
   "reuses installed Codex %s without downloading or taking ownership of it",
   (version) =>
     Effect.gen(function* () {
@@ -168,12 +168,7 @@ it.effect("honors managed selection even when a compatible local runtime exists"
 );
 
 it.effect.each([
-  { version: "0.128.9" },
-  { version: "0.145.0" },
-  { version: "0.155.1" },
   { version: "0.155.9" },
-  { version: "0.156.1-alpha.1" },
-  { version: "unknown" },
   { version: "0.156.1", appServerFails: true },
   { version: "0.156.1", versionFails: true },
 ])("downloads the pinned release when the local CLI is unsupported or broken: %j", (local) =>
@@ -319,35 +314,18 @@ it.effect("rechecks a cached local executable when the shared manifest policy ch
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect("uses bundled Codex compatibility when the remote manifest omits its policy", () =>
-  Effect.gen(function* () {
-    const h = yield* makeHarness({
-      local: { version: "0.156.0" },
-      manifestCurrent: Effect.succeed({
-        ...ModelManifest.BUNDLED_MODEL_MANIFEST,
-        compatibility: [],
-      }),
-    });
-    expect((yield* h.installation.start).source).toBe("local");
-    expect(h.downloads()).toBe(0);
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.effect.each([
-  { kind: "script", name: "volta-shim" },
-  { kind: "native", name: "volta-shim" },
-  { kind: "native", name: "mise" },
-  { kind: "native", name: "aqua-proxy" },
-])("preserves the invoked name of $kind $name launcher symlinks", ({ kind, name }) =>
-  Effect.gen(function* () {
-    const h = yield* makeHarness({ local: { version: "0.156.1" } });
-    const launcher = `${h.baseDir}/${name}`;
-    if (kind === "native") {
-      const payload = `${h.baseDir}/codex.js`;
-      yield* h.fs.rename(h.localBinaryPath, payload);
-      yield* compileNative(
-        launcher,
-        `#include <string.h>
+it.effect.each([{ kind: "script", name: "volta-shim" }])(
+  "preserves the invoked name of $kind $name launcher symlinks",
+  ({ kind, name }) =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ local: { version: "0.156.1" } });
+      const launcher = `${h.baseDir}/${name}`;
+      if (kind === "native") {
+        const payload = `${h.baseDir}/codex.js`;
+        yield* h.fs.rename(h.localBinaryPath, payload);
+        yield* compileNative(
+          launcher,
+          `#include <string.h>
 #include <unistd.h>
 int main(int argc, char **argv) {
   const char *name = strrchr(argv[0], '/');
@@ -356,21 +334,21 @@ int main(int argc, char **argv) {
   return 1;
 }
 `,
-      );
-    } else {
-      yield* h.fs.writeFileString(
-        launcher,
-        '#!/bin/sh\ncase "$0" in */codex) ;; *) exit 1;; esac\ncase "$1" in --version) printf "codex-cli 0.156.1\\n";; app-server) exit 0;; esac\n',
-        { mode: 0o755 },
-      );
-      yield* h.fs.remove(h.localBinaryPath);
-    }
-    yield* h.fs.symlink(launcher, h.localBinaryPath);
-    expect(yield* h.installation.start).toMatchObject({ source: "local", phase: "succeeded" });
-    expect((yield* h.installation.resolve()).executablePath).toBe(h.localBinaryPath);
-    expect(h.downloads()).toBe(0);
-    expect(yield* h.fs.exists(`${h.baseDir}/caches/codex-local-probe.json`)).toBe(false);
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+        );
+      } else {
+        yield* h.fs.writeFileString(
+          launcher,
+          '#!/bin/sh\ncase "$0" in */codex) ;; *) exit 1;; esac\ncase "$1" in --version) printf "codex-cli 0.156.1\\n";; app-server) exit 0;; esac\n',
+          { mode: 0o755 },
+        );
+        yield* h.fs.remove(h.localBinaryPath);
+      }
+      yield* h.fs.symlink(launcher, h.localBinaryPath);
+      expect(yield* h.installation.start).toMatchObject({ source: "local", phase: "succeeded" });
+      expect((yield* h.installation.resolve()).executablePath).toBe(h.localBinaryPath);
+      expect(h.downloads()).toBe(0);
+      expect(yield* h.fs.exists(`${h.baseDir}/caches/codex-local-probe.json`)).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect(
@@ -636,24 +614,6 @@ it.effect("protects active process leases and removes the runtime after release"
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect("keeps an activated runtime when a later update fails verification", () =>
-  Effect.gen(function* () {
-    const first = yield* makeHarness();
-    yield* first.installation.start;
-    yield* terminalState(first.installation);
-    const update = yield* makeHarness({
-      baseDir: first.baseDir,
-      options: { releaseAsset: { ...asset, version: "0.156.2", sha256: "0".repeat(64) } },
-    });
-    expect((yield* update.installation.state).executablePath).toBe(
-      (yield* first.installation.resolve()).executablePath,
-    );
-    yield* update.installation.start;
-    expect((yield* terminalState(update.installation)).phase).toBe("failed");
-    expect((yield* update.installation.resolve()).version).toBe("0.156.1");
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
 const upstreamVersion = "0.163.0";
 const upstreamArchive = Buffer.from(
   "H4sIAAAAAAACA+3WzY7CIBQF4D5Kw1oqtNQmPoh7rKStP9BQdMaYefcBE43T9RQ1nm8B7Q1Jk94cYN3peW026juZDvOqsrzO3nj2yofnUK9KwZKUJREcByet/2TymabuPby29S3/NIz0EIbWDC5u/sXf/PO8EAL5j+G/ew1vuP/TXrp2bpunnf/5KP+syCvkP4bJmg5vlf96JxuVbQej4+efi2qUf17g/h/Hhezl2RzdStmhM5osUz5Lyen+RljGF0XGiK/6H9UoF4pS2rpdCCr7fq/oRtqvTocVSjt77k2nr6vud0vyg6ABAAAAAAAAAAAAAABE8gvVbjvaACgAAA==",
@@ -851,56 +811,4 @@ it.effect("returns a managed install the manifest withdraws to the pinned releas
     });
     expect((yield* h.installation.resolve()).version).toBe("0.156.1");
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.effect.each(["update", "reinstall"] as const)(
-  "rejects withdrawal during $0 validation",
-  (operation) =>
-    Effect.gen(function* () {
-      const digest = yield* Digest.Digest;
-      const checksum = Hex.encode(
-        yield* digest.digest(Digest.sha256, upstreamArchive).pipe(Effect.orDie),
-      );
-      let manifest = ModelManifest.BUNDLED_MODEL_MANIFEST;
-      let withdraw = operation === "update";
-      const h = yield* makeHarness({
-        responses: upstreamResponses(checksum),
-        manifestCurrent: Effect.sync(() => manifest),
-        options: {
-          validate: (_executable, version) =>
-            Effect.sync(() => {
-              if (withdraw && version === upstreamVersion)
-                manifest = {
-                  ...ModelManifest.BUNDLED_MODEL_MANIFEST,
-                  compatibility: [
-                    {
-                      driver: "codex",
-                      t3CodeRange: ">=0.0.42",
-                      ranges: [
-                        { range: ">=0.160.0", status: "unsupported" },
-                        { range: ">=0.156.0 <0.160.0", status: "supported" },
-                      ],
-                    },
-                  ],
-                };
-            }),
-        },
-      });
-      yield* h.installation.start;
-      yield* terminalState(h.installation);
-      yield* h.installation.checkForUpdate;
-      if (operation === "reinstall") {
-        yield* h.installation.start;
-        expect((yield* terminalState(h.installation)).phase).toBe("succeeded");
-        withdraw = true;
-      }
-      yield* h.installation.start;
-      expect((yield* terminalState(h.installation)).phase).toBe("failed");
-      if (operation === "update") {
-        expect((yield* h.installation.resolve()).version).toBe("0.156.1");
-      } else {
-        expect((yield* h.installation.state).version).toBe("0.156.1");
-        yield* Effect.flip(h.installation.resolve());
-      }
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

@@ -1,17 +1,16 @@
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
-import { type ComponentProps, useState } from "react";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import { type ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 import "~/index.css";
 import { act, render } from "../../../test/render";
-import { AppRouteModal } from "../AppRouteModal";
 import { ProviderModelsSection } from "./ProviderModelsSection";
+import type { ServerProviderModel } from "@t3tools/contracts";
+import { useState } from "react";
+import { page } from "vite-plus/test/browser";
+import { AppRouteModal } from "../AppRouteModal";
 
 vi.mock("../chat/GlobalVoiceInputIndicator", () => ({ GlobalVoiceInputIndicator: () => null }));
 vi.mock(import("../../hooks/useUiTranslation"), async () => {

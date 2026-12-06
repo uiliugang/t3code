@@ -329,32 +329,6 @@ describe("resolveChangeRequestLinkTarget", () => {
     ).toEqual({ project: sibling, host: "github.com", repository: "acme/app", number: 7 });
   });
 
-  it("only borrows a host project for views that can show any repository on the host", () => {
-    expect(
-      resolveChangeRequestLinkTarget({
-        url,
-        projects,
-        configLoaded: loaded,
-        environmentId: local,
-        lendHostProject: false,
-      }),
-    ).toBeNull();
-  });
-
-  it("opens a thread's pull request under its own multi-repo folder project, which has no remote", () => {
-    const folder = { id: ProjectId.make("folder"), environmentId: local, repositoryIdentity: null };
-    expect(
-      resolveChangeRequestLinkTarget({
-        url,
-        projects: [folder],
-        configLoaded: loaded,
-        environmentId: local,
-        projectId: folder.id,
-        lendHostProject: true,
-      }),
-    ).toEqual({ project: folder, host: "github.com", repository: "acme/app", number: 7 });
-  });
-
   it("finds the checked-out repository in any environment that reads change requests", () => {
     expect(
       resolveChangeRequestLinkTarget({

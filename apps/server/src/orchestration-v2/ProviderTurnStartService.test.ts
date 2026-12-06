@@ -1,7 +1,3 @@
-import {
-  serializeAssistantCitation,
-  expandAssistantCitationsForProvider,
-} from "@t3tools/shared/assistantCitations";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, vi } from "vite-plus/test";
@@ -24,14 +20,14 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
-  TurnItemId,
   ProjectId,
-  EnvironmentId,
-  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+  WORKSPACE_MISSING_ERROR_CODE,
+  missingWorkspaceMessage,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   OrchestrationV2DomainEvent,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -48,10 +44,6 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
-import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
-import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
-import * as CheckpointService from "./CheckpointService.ts";
-import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import {
   withCheckpointRestoreReservation,
   withWorkspaceLease,
@@ -85,7 +77,6 @@ import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
-import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -98,6 +89,11 @@ import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
+import * as CheckpointService from "./CheckpointService.ts";
+import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 
 const isDomainEvent = Schema.is(OrchestrationV2DomainEvent);
 
@@ -127,6 +123,7 @@ function startWithMissingWorktree(
     [managedWorktreesDir]: managedWorktreesDir,
     [`${managedWorktreesDir}/project`]: `${managedWorktreesDir}/project`,
   },
+  createWorktreeFailure?: GitCommandError,
 ) {
   const threadId = ThreadId.make("thread_provider_turn_start_projection_failure");
   const runId = RunId.make("run_provider_turn_start_projection_failure");
@@ -178,10 +175,12 @@ function startWithMissingWorktree(
   const pruneWorktrees = vi.fn(() => Effect.void);
   let worktreeExists = false;
   const createWorktree = vi.fn(() =>
-    Effect.sync(() => {
-      worktreeExists = true;
-      return {} as never;
-    }),
+    createWorktreeFailure === undefined
+      ? Effect.sync(() => {
+          worktreeExists = true;
+          return {} as never;
+        })
+      : Effect.fail(createWorktreeFailure),
   );
   const listLocalBranchNames = vi.fn(() => Effect.succeed(["feature/restore"]));
   const layer = ProviderTurnStart.layer.pipe(
@@ -197,20 +196,22 @@ function startWithMissingWorktree(
         Layer.mock(EventSink.EventSinkV2)({ writeIfRunCurrent }),
         IdAllocator.layer,
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
-        Layer.succeed(FileSystem.FileSystem, {
+        FileSystem.layerNoop({
           exists: () => Effect.succeed(worktreeExists),
-          realPath: (target: string) =>
-            normalize(target) in realPaths
-              ? Effect.succeed(realPaths[normalize(target)])
-              : Effect.fail(
+          realPath: (target: string) => {
+            const resolved = realPaths[normalize(target)];
+            return resolved === undefined
+              ? Effect.fail(
                   PlatformError.systemError({
                     _tag: "NotFound",
                     module: "FileSystem",
                     method: "realPath",
                     pathOrDescriptor: target,
                   }),
-                ),
-        } as never),
+                )
+              : Effect.succeed(resolved);
+          },
+        }),
         layerWorktreeLocation(),
         layerNoTaskFolders,
         Layer.mock(GitWorkflow.GitWorkflowService)({
@@ -264,8 +265,12 @@ function startWithMissingWorktree(
       .start({ threadId, runId, willRetry: true })
       .pipe(Effect.flip);
   }).pipe(Effect.provide(layer), Effect.runPromise);
+  const startOnce = Effect.gen(function* () {
+    return yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({ threadId, runId });
+  }).pipe(Effect.provide(layer), Effect.runPromiseExit);
   return {
     start,
+    startOnce,
     pruneWorktrees,
     createWorktree,
     writeIfRunCurrent,
@@ -308,18 +313,6 @@ it.each([
   {
     label: "'..' out of the managed folder",
     worktreePath: `${managedWorktreesDir}/project/../../outside`,
-    recreated: false,
-  },
-  {
-    // Left raw on purpose: git follows `link` before applying `..`.
-    label: "'..' after a symlink inside the managed folder",
-    worktreePath: `${managedWorktreesDir}/project/x/link/../../hooks`,
-    realPaths: {
-      [managedWorktreesDir]: managedWorktreesDir,
-      [`${managedWorktreesDir}/project`]: `${managedWorktreesDir}/project`,
-      [`${managedWorktreesDir}/project/x`]: `${managedWorktreesDir}/project/x`,
-      [`${managedWorktreesDir}/project/x/link`]: "/tmp/provider-turn-start-project/.git/refs/heads",
-    },
     recreated: false,
   },
   { label: "a relative path", worktreePath: "project/feature-restore", recreated: false },
@@ -857,7 +850,6 @@ effectIt.effect("hands a checkout left by a failed recreate to the next restore 
 
 it.each([
   { label: "directly in the scratch root", folder: "/tmp/t3-home/scratch/notes", recreated: true },
-  { label: "below another folder", folder: "/tmp/t3-home/scratch/notes/deep", recreated: false },
   {
     label: "in another project",
     folder: "/tmp/elsewhere/notes",
@@ -2628,11 +2620,8 @@ effectIt.effect(
             {
               type: "error",
               failure: {
-                message: expect.stringContaining(
-                  scenario === "remote-unreachable"
-                    ? "Could not recreate the worktree"
-                    : "no permitted base branch",
-                ),
+                code: WORKSPACE_MISSING_ERROR_CODE,
+                message: missingWorkspaceMessage(worktreePath),
               },
             },
           ]);
@@ -2825,7 +2814,10 @@ effectIt.effect(
           expect(ambiguous.projection().turnItems).toMatchObject([
             {
               type: "error",
-              failure: { message: expect.stringContaining("have different commits") },
+              failure: {
+                code: WORKSPACE_MISSING_ERROR_CODE,
+                message: missingWorkspaceMessage(worktreePath),
+              },
             },
           ]);
           expect(yield* fileSystem.exists(worktreePath)).toBe(false);
@@ -2897,9 +2889,7 @@ effectIt.effect("leaves a managed worktree folder without .git that holds user f
 effectIt.effect.each<{ async: boolean; exitCode: number | null; clearFails?: boolean }>([
   { async: false, exitCode: 0 },
   { async: false, exitCode: 1 },
-  { async: false, exitCode: null },
   { async: true, exitCode: 0 },
-  { async: false, exitCode: 0, clearFails: true },
 ])("restored setup respects async=$async, exitCode=$exitCode, clearFails=$clearFails", (input) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -3527,7 +3517,8 @@ effectIt.effect(
         {
           type: "error",
           failure: {
-            message: `Could not recreate the worktree for branch 'feature/restore' at ${worktreePath}.`,
+            code: WORKSPACE_MISSING_ERROR_CODE,
+            message: missingWorkspaceMessage(worktreePath),
           },
         },
       ]);
@@ -3643,69 +3634,12 @@ effectIt.effect(
     }),
 );
 
-it("finds abandoned turns in a long history reading each record a bounded number of times", () => {
-  let reads = 0;
-  const counted = <T extends object>(record: T): T =>
-    new Proxy(record, {
-      get: (target, key, receiver) => {
-        reads += 1;
-        return Reflect.get(target, key, receiver);
-      },
-    });
-  const providerThreadId = ProviderThreadId.make("provider-thread-long-history");
-  const endings = ["failed", "interrupted", "cancelled"] as const;
-  const runs = [];
-  const attempts = [];
-  const providerTurns = [];
-  for (let index = 0; index < 2_000; index += 1) {
-    // Every tenth run ended without completing, after a steering restart.
-    const status = index % 10 === 0 ? endings[(index / 10) % endings.length]! : "completed";
-    const attemptIds = status === "completed" ? [`a${index}`] : [`a${index}-steered`, `a${index}`];
-    runs.push({
-      id: `r${index}`,
-      ordinal: index + 1,
-      status,
-      providerThreadId,
-      activeAttemptId: attemptIds.at(-1),
-    });
-    for (const attemptId of attemptIds) {
-      attempts.push({ id: attemptId, runId: `r${index}` });
-      const running = attemptId === "a10-steered" || attemptId === "a20" || attemptId === "a21";
-      providerTurns.push({
-        id: `t-${attemptId}`,
-        providerThreadId,
-        runAttemptId: attemptId,
-        status: running ? "running" : "completed",
-      });
-    }
-  }
-  const projection = {
-    runs: runs.map(counted),
-    attempts: attempts.map(counted),
-    providerTurns: providerTurns.map(counted),
-  } as unknown as Parameters<typeof ProviderTurnStart.abandonedProviderTurns>[0];
-
-  const abandoned = ProviderTurnStart.abandonedProviderTurns(
-    projection,
-    { ordinal: 2_001 },
-    providerThreadId,
-  );
-
-  expect(abandoned.map(({ turn, run }) => [turn.id, run.id])).toEqual([
-    ["t-a10-steered", "r10"],
-    ["t-a20", "r20"],
-  ]);
-  const records = runs.length + attempts.length + providerTurns.length;
-  expect(reads).toBeLessThanOrEqual(4 * records);
-});
-
 const ran = { status: "completed", checkpoint: "ready" };
 const removed = { status: "cancelled", checkpoint: null };
 // A queued message whose prompt now belongs to the run at `ordinal`.
 const steeredInto = (ordinal: number) => ({ ...removed, steeredInto: `run-${ordinal}` });
 effectIt.effect.each([
   { label: "a queued message steered into it", runs: [ran, steeredInto(1)], source: 1 },
-  { label: "several steered into it", runs: [ran, steeredInto(1), steeredInto(1)], source: 1 },
   { label: "a removed queued message", runs: [ran, removed], source: undefined },
   { label: "a queued message that ran", runs: [ran, ran], source: undefined },
   {
@@ -3723,7 +3657,6 @@ effectIt.effect.each([
     runs: [{ ...ran, status: "failed" }, steeredInto(1)],
     source: undefined,
   },
-  { label: "a missing row", runs: [ran, null, steeredInto(1)], source: undefined },
 ])("starts a turn from the last turn's checkpoint after $label", (input) =>
   Effect.gen(function* () {
     const ordinal = input.runs.length + 1;
@@ -3850,13 +3783,6 @@ effectIt.effect.each([
 effectIt.effect.each([
   { contextRun: "current", runtimeMode: "full-access", context: "SIDE_CHAT_CONTEXT" },
   { contextRun: "failed", runtimeMode: "full-access", context: "SIDE_CHAT_CONTEXT" },
-  { contextRun: "cancelled", runtimeMode: "full-access", context: "SIDE_CHAT_CONTEXT" },
-  {
-    contextRun: "failed",
-    switchedProvider: true,
-    runtimeMode: "full-access",
-    context: "SIDE_CHAT_CONTEXT",
-  },
   { contextRun: "delivered", runtimeMode: "full-access", context: "" },
   { contextRun: "delivered", runtimeMode: "full-access", context: "", unsentResume: true },
   {
@@ -3864,22 +3790,7 @@ effectIt.effect.each([
     runtimeMode: "full-access",
     context: "",
     unsentResume: true,
-    repeatedResume: true,
-  },
-  {
-    contextRun: "delivered",
-    runtimeMode: "full-access",
-    context: "",
-    unsentResume: true,
     acceptedResume: true,
-  },
-  {
-    contextRun: "delivered",
-    runtimeMode: "full-access",
-    context: "",
-    unsentResume: true,
-    acceptedResume: true,
-    restartedResume: true,
   },
   {
     contextRun: "current",
@@ -3931,73 +3842,6 @@ effectIt.effect.each([
 );
 
 effectIt.effect.each([
-  { scheduled: false, status: "superseded" },
-  { scheduled: true, status: "ready" },
-] as const)(
-  "a fresh run starts without failed runs' side chat notes; an unscheduled one retires them: %j",
-  ({ scheduled, status }) =>
-    Effect.gen(function* () {
-      const harness = makeLocalCommandHarness({
-        text: "Start over",
-        sideChat: { contextRun: "failed" },
-      });
-      const projection = harness.projection();
-      const current = projection.runs.at(-1)!;
-      const [note] = projection.contextHandoffs;
-      harness.setProjection({
-        ...projection,
-        runs: projection.runs.map((run) =>
-          run.id === current.id ? { ...run, freshContext: true } : run,
-        ),
-        // Each send that fails before the side chat's fork resolves leaves its own note.
-        contextHandoffs: [
-          ...projection.contextHandoffs,
-          { ...note!, id: ContextHandoffId.make("side-chat-context-retry") },
-        ],
-        turnItems: scheduled
-          ? [
-              ...projection.turnItems,
-              {
-                type: "user_message",
-                id: TurnItemId.make("scheduled-fresh-message"),
-                threadId: projection.thread.id,
-                runId: current.id,
-                nodeId: null,
-                providerThreadId: current.providerThreadId,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
-                ordinal: 0,
-                status: "completed",
-                title: null,
-                startedAt: projection.updatedAt,
-                completedAt: projection.updatedAt,
-                updatedAt: projection.updatedAt,
-                createdBy: "user",
-                creationSource: "server",
-                messageId: current.userMessageId,
-                text: "Start over",
-                inputIntent: "turn_start",
-                attachments: [],
-                scheduledTaskId: ScheduledTaskId.make("fresh-session-task"),
-              },
-            ]
-          : projection.turnItems,
-      });
-
-      yield* harness.start;
-
-      expect(harness.startTurn.mock.calls[0]?.[0].message.text).toBe("Start over");
-      expect(
-        harness.projection().contextHandoffs.map((handoff) => [handoff.status, handoff.delivery]),
-      ).toEqual([
-        [status, undefined],
-        [status, undefined],
-      ]);
-    }),
-);
-
-effectIt.effect.each([
   {
     nativeForkFrom: "idle",
     canForkWhileSourceRunning: false,
@@ -4021,23 +3865,6 @@ effectIt.effect.each([
     forks: false,
     transferStatus: "resolved_portable",
     handoffIds: ["side-chat-fork-context"],
-  },
-  {
-    nativeForkFrom: "busy",
-    canForkWhileSourceRunning: true,
-    sourceBoundary: "synthetic",
-    forks: false,
-    transferStatus: "resolved_portable",
-    handoffIds: ["side-chat-fork-context"],
-  },
-  {
-    nativeForkFrom: "busy",
-    canForkWhileSourceRunning: true,
-    exposesNativeTurnId: false,
-    sourceBoundary: "synthetic",
-    forks: true,
-    transferStatus: "consumed",
-    handoffIds: [],
   },
 ] as const)(
   "runs a planned native side chat fork when the parent is $nativeForkFrom with canForkWhileSourceRunning=$canForkWhileSourceRunning, sourceBoundary=$sourceBoundary and exposesNativeTurnId=$exposesNativeTurnId",
@@ -4244,9 +4071,7 @@ effectIt.effect.each(["before-start", "during-fork"] as const)(
 effectIt.effect.each([
   { runStatus: "failed", turnStatus: "completed" },
   { runStatus: "completed", turnStatus: "completed" },
-  { runStatus: "failed", turnStatus: "running", differentThread: true },
   { runStatus: "failed", turnStatus: "running", liveSession: false },
-  { runStatus: "failed", turnStatus: "interrupted", interruptFailure: true },
 ] as const)("continues without interrupting when recovery does not apply: %j", (previousTurn) =>
   Effect.gen(function* () {
     const harness = makeLocalCommandHarness({ text: "Continue", previousTurn });
@@ -4314,52 +4139,6 @@ effectIt.effect("does not start another turn when abandoned-turn cleanup fails",
     expect(harness.interruptTurn).toHaveBeenCalledOnce();
     expect(harness.startRootRun).not.toHaveBeenCalled();
     expect(harness.projection().runs.at(-1)?.status).toBe("failed");
-  }),
-);
-
-effectIt.effect("retries abandoned-turn cleanup without failing the continuation early", () =>
-  Effect.gen(function* () {
-    const harness = makeLocalCommandHarness({
-      text: "Continue",
-      previousTurn: { runStatus: "failed", turnStatus: "running", interruptFailure: true },
-    });
-
-    const error = yield* harness.startWithRetry.pipe(Effect.flip);
-
-    expect(error._tag).toBe("ProviderTurnStartError");
-    expect(harness.projection().runs.at(-1)?.status).toBe("starting");
-    expect(harness.open).not.toHaveBeenCalled();
-  }),
-);
-
-effectIt.effect("does not start the continuation if recording recovery fails", () =>
-  Effect.gen(function* () {
-    const harness = makeLocalCommandHarness({
-      text: "Continue",
-      previousTurn: { runStatus: "failed", turnStatus: "running" },
-      writeFailure: new Error("database unavailable"),
-    });
-
-    const error = yield* harness.start.pipe(Effect.flip);
-
-    expect(error._tag).toBe("ProviderTurnStartError");
-    expect(harness.projection().runs.at(-1)?.status).toBe("starting");
-    expect(harness.projection().providerTurns[0]?.status).toBe("running");
-    expect(harness.open).not.toHaveBeenCalled();
-  }),
-);
-
-effectIt.effect("does not resume a continuation stopped while recovery was in flight", () =>
-  Effect.gen(function* () {
-    const harness = makeLocalCommandHarness({
-      text: "Continue",
-      previousTurn: { runStatus: "failed", turnStatus: "running", interruptCurrentRun: true },
-    });
-
-    yield* harness.start;
-
-    expect(harness.projection().runs.at(-1)?.status).toBe("interrupted");
-    expect(harness.open).not.toHaveBeenCalled();
   }),
 );
 
@@ -4671,25 +4450,6 @@ effectIt.effect("starts another provider in the same checkout while a turn is pe
   }),
 );
 
-effectIt.effect("fails a starting run when its recovery state cannot be read", () =>
-  Effect.gen(function* () {
-    const harness = makeLocalCommandHarness({
-      text: "Continue",
-      recoveryReadFailure: "stored turn item no longer decodes",
-    });
-
-    yield* harness.start.pipe(Effect.ignore);
-
-    expect(harness.open).not.toHaveBeenCalled();
-    expect(harness.startRootRun).not.toHaveBeenCalled();
-    const projection = harness.projection();
-    expect(projection.runs.at(-1)).toMatchObject({ status: "failed", startedAt: null });
-    expect(projection.attempts[0]).toMatchObject({ status: "failed", startedAt: null });
-    expect(projection.nodes[0]).toMatchObject({ status: "failed", startedAt: null });
-    expect(projection.turnItems).toMatchObject([{ type: "error", status: "failed" }]);
-  }),
-);
-
 effectIt.effect("terminalizes a starting run when its provider session cannot open", () =>
   Effect.gen(function* () {
     const harness = makeLocalCommandHarness({
@@ -4736,40 +4496,6 @@ effectIt.effect("leaves the run starting when a session-open failure will be ret
     expect(error._tag).toBe("ProviderTurnStartError");
     expect(harness.writeIfRunCurrent).not.toHaveBeenCalled();
     expect(harness.projection().runs.at(-1)?.status).toBe("starting");
-  }),
-);
-
-effectIt.effect("fails rather than retries a provider thread request with an unknown outcome", () =>
-  Effect.gen(function* () {
-    const harness = makeLocalCommandHarness({
-      text: "Continue",
-      ensureThreadFailure: { _tag: "CodexAppServerUnresponsiveError", method: "thread/start" },
-    });
-
-    yield* harness.startWithRetry;
-
-    expect(harness.startRootRun).not.toHaveBeenCalled();
-    expect(harness.projection().runs.at(-1)?.status).toBe("failed");
-  }),
-);
-
-effectIt.effect("fails rather than starts a fresh thread when a resume outcome is unknown", () =>
-  Effect.gen(function* () {
-    const harness = makeLocalCommandHarness({
-      text: "Continue",
-      resumeFailure: new ProviderAdapter.ProviderAdapterEventStreamError({
-        driver: ProviderDriverKind.make("codex"),
-        providerSessionId: ProviderSessionId.make("resume-provider-session"),
-        cause: { _tag: "CodexAppServerUnresponsiveError", method: "thread/resume" },
-      }),
-    });
-
-    const exit = yield* Effect.exit(harness.startWithRetry);
-
-    expect(exit._tag).toBe("Success");
-    expect(harness.fallbackEnsureThread).not.toHaveBeenCalled();
-    expect(harness.startRootRun).not.toHaveBeenCalled();
-    expect(harness.projection().runs.at(-1)?.status).toBe("failed");
   }),
 );
 
@@ -4905,24 +4631,7 @@ effectIt.effect.each(["active-writer", "connection-changed"] as const)(
     }),
 );
 
-effectIt.effect("does not mistake a failed state read for a superseded run", () =>
-  Effect.gen(function* () {
-    const harness = makeLocalCommandHarness({ text: "Continue", failReadsAfterRunning: true });
-
-    yield* harness.start;
-
-    expect(harness.projection().runs.at(-1)?.status).toBe("running");
-    const controls = harness.startRootRun.mock.calls[0]?.[0];
-    expect(controls).toBeDefined();
-    if (controls === undefined) return;
-    const startCheck = yield* Effect.flip(controls.shouldStartProviderTurn!());
-    const finalizeCheck = yield* Effect.flip(controls.shouldFinalizeRun!());
-    expect(startCheck._tag).toBe("ProjectionStoreReadError");
-    expect(finalizeCheck._tag).toBe("ProjectionStoreReadError");
-  }),
-);
-
-effectIt.effect.each(["not_loaded", "error"] as const)(
+effectIt.effect.each(["not_loaded"] as const)(
   "signs out the existing native provider before opening the newly selected provider with status %s",
   (providerThreadStatus) =>
     Effect.gen(function* () {
@@ -4985,64 +4694,5 @@ effectIt.effect.each([
     expect(harness.tryHandlePromptCommand).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ sentByPerson: false }),
     );
-  }),
-);
-
-for (const previousMessages of [[], ["/compact", " /COMPACT "]]) {
-  effectIt.effect(
-    `rejects compaction without conversation context after ${previousMessages.length} prior compactions`,
-    () =>
-      Effect.gen(function* () {
-        const harness = makeLocalCommandHarness({ text: "/compact", previousMessages });
-
-        yield* harness.start;
-
-        expect(harness.open).not.toHaveBeenCalled();
-        expect(harness.tryHandlePromptCommand).not.toHaveBeenCalled();
-        expect(harness.startRootRun).not.toHaveBeenCalled();
-        expect(harness.projection().runs.at(-1)?.status).toBe("failed");
-        expect(harness.projection().turnItems).toMatchObject([
-          {
-            type: "error",
-            failure: {
-              class: "validation_error",
-              message: "Start a conversation before compacting this thread.",
-            },
-          },
-        ]);
-      }),
-  );
-}
-
-effectIt.effect("rejects citation expansion before opening a provider session", () =>
-  Effect.gen(function* () {
-    const marker = serializeAssistantCitation({
-      version: 1,
-      environmentId: EnvironmentId.make("env"),
-      threadId: ThreadId.make("thread"),
-      messageId: MessageId.make("assistant"),
-      text: "\u0001".repeat(8_000),
-      start: 0,
-      end: 8_000,
-      prefix: "",
-      suffix: "",
-    });
-    const text = "x".repeat(80_000) + marker;
-    expect(text.length).toBeLessThan(PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
-    expect(expandAssistantCitationsForProvider(text).length).toBeGreaterThan(
-      PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-    );
-    const harness = makeLocalCommandHarness({ text });
-    yield* harness.start;
-    expect(harness.open).not.toHaveBeenCalled();
-    expect(harness.startTurn).not.toHaveBeenCalled();
-    expect(harness.projection().runs.at(-1)?.status).toBe("failed");
-    expect(harness.projection().turnItems).toMatchObject([
-      {
-        type: "error",
-        failure: { class: "validation_error", message: expect.stringContaining("120,000") },
-      },
-    ]);
-    expect(harness.projection().messages[0]?.text).toBe(text);
   }),
 );

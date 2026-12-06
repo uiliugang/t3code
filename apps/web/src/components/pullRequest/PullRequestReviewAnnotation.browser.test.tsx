@@ -5,13 +5,14 @@ import {
   type PullRequestReviewThread,
 } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { userEvent } from "vite-plus/test/browser";
 
 import { registerCommands } from "~/shortcuts/dispatcher";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { act, render } from "../../../test/render";
-import { RightPanelSheet } from "../RightPanelSheet";
 import { ReviewThreadCard } from "./PullRequestReviewAnnotation";
+import { page } from "vite-plus/test/browser";
+import { RightPanelSheet } from "../RightPanelSheet";
 
 const thread: PullRequestReviewThread = {
   id: "thread",

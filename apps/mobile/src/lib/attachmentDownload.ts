@@ -281,6 +281,7 @@ export async function downloadAttachmentForPreview(input: {
   readonly url: string;
   readonly attachment: AttachmentFileMetadata;
   readonly signal: AbortSignal;
+  readonly allowInlineImage?: boolean;
 }): Promise<AttachmentPreviewFile | null> {
   if (input.signal.aborted) return null;
   const { File } = await import("expo-file-system");
@@ -290,8 +291,25 @@ export async function downloadAttachmentForPreview(input: {
       cached.preview.dispose();
       return null;
     }
+    const inline = input.allowInlineImage && /^data:image\/([^,]+),([^#]*)/i.exec(input.url);
     if (/^(file|content):/.test(input.url)) {
       await new File(input.url).copy(cached.file);
+    } else if (inline) {
+      const [, header = "", payload = ""] = inline;
+      cached.file.create();
+      if (/;\s*base64\s*$/i.test(header)) {
+        await cached.file.write(decodeURIComponent(payload), { encoding: "base64" });
+      } else {
+        const encoder = new TextEncoder();
+        const bytes = payload
+          .split(/(%[\da-f]{2})/i)
+          .flatMap((part) =>
+            /^%[\da-f]{2}$/i.test(part)
+              ? [Number.parseInt(part.slice(1), 16)]
+              : [...encoder.encode(part)],
+          );
+        await cached.file.write(Uint8Array.from(bytes));
+      }
     } else {
       await File.downloadFileAsync(input.url, cached.file, { signal: input.signal });
     }

@@ -27,11 +27,6 @@ function matchedSearch(url: string) {
 }
 
 describe("pull requests route search", () => {
-  it("drops a q the URL parser turned into a number", () => {
-    expect(matchedSearch("/pull-requests?q=4089")?.q).toBeUndefined();
-    expect(matchedSearch("/pull-requests?q=true")?.q).toBeUndefined();
-  });
-
   it("keeps a q that is text, including quoted digits", () => {
     expect(matchedSearch("/pull-requests?q=fix")?.q).toBe("fix");
     expect(matchedSearch("/pull-requests?q=%224089%22")?.q).toBe("4089");

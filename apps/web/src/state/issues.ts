@@ -15,6 +15,7 @@ import { Atom } from "effect/reactivity";
 import { sourceControlEnvironment } from "./sourceControl";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { environmentPresentations } from "./presentation";
 import { useServerConfigs } from "./entities";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "./query";
 
@@ -39,9 +40,13 @@ export function useLinkedIssueDetail(
   link: ThreadIssueLink | undefined,
   mountScope?: "sidebar" | "thread-details" | "linked-items" | "sidebar-tooltip",
 ) {
-  const configs = useServerConfigs();
+  const issuesSupported = useAtomValue(
+    environmentPresentations.serverConfigsAtom,
+    (configs) =>
+      link !== undefined && configs.get(environmentId)?.environment.capabilities.issues === true,
+  );
   return useEnvironmentQuery(
-    link && configs.get(environmentId)?.environment.capabilities.issues === true
+    link && issuesSupported
       ? issueEnvironment.detail({ environmentId, input: linkedIssueRef(link) }, mountScope)
       : null,
   ).data;

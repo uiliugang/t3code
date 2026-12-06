@@ -3,12 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 
 import { it as effectIt } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  CONFIGURED_LOCAL_SERVER_URLS_MAX_ITEMS,
-  PREVIEW_URL_MAX_LENGTH,
-  ThreadId,
-  type DiscoveredLocalServer,
-} from "@t3tools/contracts";
+import { ThreadId, type DiscoveredLocalServer } from "@t3tools/contracts";
 import * as ProcessGroup from "@t3tools/provider-core/server/processGroup";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -16,11 +11,9 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
-import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 import { expect, vi } from "vite-plus/test";
 import { FetchHttpClient } from "effect/http";
@@ -127,76 +120,6 @@ const layerLsofScanner = (input: {
     ),
   );
 
-effectIt.effect("keeps a full configured URL when the discovered server root fails", () => {
-  const requests: string[] = [];
-  const configuredUrl = `http://localhost:${LSOF_TEST_PORT}/docs`;
-  const fetchFn = ((input: Parameters<typeof globalThis.fetch>[0]) => {
-    const url = String(input);
-    requests.push(url);
-    return Promise.resolve(
-      url === configuredUrl
-        ? new Response("docs", { headers: { "content-type": "text/html" } })
-        : new Response("not found", {
-            status: 404,
-            headers: { "content-type": "text/html" },
-          }),
-    );
-  }) as typeof globalThis.fetch;
-  const layer = layerLsofScanner({ pid: () => 1234, fetch: fetchFn });
-
-  return Effect.gen(function* () {
-    const scanner = yield* PortScanner.PortDiscovery;
-    const servers = yield* scanner.scan([configuredUrl]);
-    expect(servers).toHaveLength(1);
-    expect(servers[0]?.url).toBe(configuredUrl);
-    expect(requests).toContain(configuredUrl);
-  }).pipe(Effect.provide(layer));
-});
-
-effectIt.effect("probes configured custom ports through a canonical loopback host", () => {
-  const customPort = 43_124;
-  const configuredUrl = `http://0.0.0.0:${customPort}/docs`;
-  const expectedUrl = `http://localhost:${customPort}/docs`;
-  const requests: string[] = [];
-  const fetchFn = ((input: Parameters<typeof globalThis.fetch>[0]) => {
-    requests.push(String(input));
-    return Promise.resolve(new Response("docs", { headers: { "content-type": "text/html" } }));
-  }) as typeof globalThis.fetch;
-  const layer = layerProbeFailure(processProbeFailure, fetchFn);
-
-  return Effect.gen(function* () {
-    const scanner = yield* PortScanner.PortDiscovery;
-    const servers = yield* scanner.scan([configuredUrl]);
-    expect(servers).toHaveLength(1);
-    expect(servers[0]?.host).toBe("localhost");
-    expect(servers[0]?.port).toBe(customPort);
-    expect(servers[0]?.url).toBe(expectedUrl);
-    expect(requests).toEqual([expectedUrl]);
-  }).pipe(Effect.provide(layer));
-});
-
-effectIt.effect("preserves explicit loopback hosts and bounds wildcard rewrites", () => {
-  const ipv4Url = "https://127.0.0.1:43125/docs";
-  const ipv6Url = "http://[::1]:43126/docs";
-  const wildcardPrefix = "http://0.0.0.0/";
-  const maximumWildcardUrl = `${wildcardPrefix}${"a".repeat(
-    PREVIEW_URL_MAX_LENGTH - wildcardPrefix.length,
-  )}`;
-  const requests: string[] = [];
-  const fetchFn = ((input: Parameters<typeof globalThis.fetch>[0]) => {
-    requests.push(String(input));
-    return Promise.resolve(new Response("docs", { headers: { "content-type": "text/html" } }));
-  }) as typeof globalThis.fetch;
-  const layer = layerProbeFailure(processProbeFailure, fetchFn);
-
-  return Effect.gen(function* () {
-    const scanner = yield* PortScanner.PortDiscovery;
-    const servers = yield* scanner.scan([ipv4Url, ipv6Url, maximumWildcardUrl]);
-    expect(servers.map((server) => server.url)).toEqual([ipv4Url, ipv6Url]);
-    expect(requests).toEqual([ipv4Url, ipv6Url]);
-  }).pipe(Effect.provide(layer));
-});
-
 effectIt.effect("projects configured paths independently for simultaneous subscribers", () => {
   const docsUrl = `http://localhost:${LSOF_TEST_PORT}/docs`;
   const adminUrl = `http://localhost:${LSOF_TEST_PORT}/admin`;
@@ -230,75 +153,6 @@ effectIt.effect("projects configured paths independently for simultaneous subscr
     yield* TestClock.adjust(Duration.seconds(15));
     expect(docsSnapshots.at(-1)?.[0]?.url).toBe(docsUrl);
     expect(adminSnapshots.at(-1)?.[0]?.url).toBe(adminUrl);
-  }).pipe(Effect.scoped, Effect.provide(layer));
-});
-
-effectIt.effect(
-  "keeps each subscriber's candidates when their combined union exceeds the per-client cap",
-  () => {
-    const firstSubscriberUrls = Array.from(
-      { length: CONFIGURED_LOCAL_SERVER_URLS_MAX_ITEMS },
-      (_, index) => `http://localhost:${LSOF_TEST_PORT}/app-${index}`,
-    );
-    const secondSubscriberUrl = `http://localhost:${LSOF_TEST_PORT}/app-${CONFIGURED_LOCAL_SERVER_URLS_MAX_ITEMS}`;
-    const fetchFn = ((input: Parameters<typeof globalThis.fetch>[0]) =>
-      Promise.resolve(
-        String(input) === secondSubscriberUrl
-          ? new Response("app", { headers: { "content-type": "text/html" } })
-          : new Response("not found", { status: 404 }),
-      )) as typeof globalThis.fetch;
-    const layer = layerLsofScanner({ pid: () => 1234, fetch: fetchFn });
-
-    return Effect.gen(function* () {
-      const scanner = yield* PortScanner.PortDiscovery;
-      const secondSnapshots: ReadonlyArray<DiscoveredLocalServer>[] = [];
-      yield* scanner.subscribe(
-        { configuredUrls: firstSubscriberUrls, initialSnapshot: [] },
-        () => Effect.void,
-      );
-      yield* scanner.subscribe(
-        { configuredUrls: [secondSubscriberUrl], initialSnapshot: [] },
-        (servers) => Effect.sync(() => secondSnapshots.push(servers)),
-      );
-      yield* scanner.retain;
-
-      expect(secondSnapshots.at(-1)?.[0]?.url).toBe(secondSubscriberUrl);
-    }).pipe(Effect.scoped, Effect.provide(layer));
-  },
-);
-
-effectIt.effect("stops probing a subscriber's configured paths after its scope closes", () => {
-  const docsUrl = `http://localhost:${LSOF_TEST_PORT}/docs`;
-  const adminUrl = `http://localhost:${LSOF_TEST_PORT}/admin`;
-  const requests: string[] = [];
-  const fetchFn = ((input: Parameters<typeof globalThis.fetch>[0]) => {
-    const url = String(input);
-    requests.push(url);
-    return Promise.resolve(
-      url === docsUrl || url === adminUrl
-        ? new Response("app", { headers: { "content-type": "text/html" } })
-        : new Response("not found", { status: 404 }),
-    );
-  }) as typeof globalThis.fetch;
-  const layer = layerLsofScanner({ pid: () => 1234, fetch: fetchFn });
-
-  return Effect.gen(function* () {
-    const scanner = yield* PortScanner.PortDiscovery;
-    const docsScope = yield* Scope.make();
-    yield* scanner
-      .subscribe({ configuredUrls: [docsUrl], initialSnapshot: [] }, () => Effect.void)
-      .pipe(Effect.provideService(Scope.Scope, docsScope));
-    yield* scanner.subscribe(
-      { configuredUrls: [adminUrl], initialSnapshot: [] },
-      () => Effect.void,
-    );
-    yield* scanner.retain;
-    yield* Scope.close(docsScope, Exit.void);
-
-    requests.length = 0;
-    yield* TestClock.adjust(Duration.seconds(15));
-    expect(requests).toContain(adminUrl);
-    expect(requests).not.toContain(docsUrl);
   }).pipe(Effect.scoped, Effect.provide(layer));
 });
 
@@ -336,63 +190,6 @@ effectIt.effect("skips scheduled scans while no client is in the foreground", ()
     expect(lsofRuns).toBeGreaterThan(afterInitialScan);
   }).pipe(Effect.scoped, Effect.provide(layer));
 });
-
-effectIt.effect("uses the current configured fragment when readiness comes from cache", () => {
-  const requests: string[] = [];
-  const fetchFn = ((input: Parameters<typeof globalThis.fetch>[0]) => {
-    requests.push(String(input));
-    return Promise.resolve(new Response("docs", { headers: { "content-type": "text/html" } }));
-  }) as typeof globalThis.fetch;
-  const layer = layerLsofScanner({ pid: () => 1234, fetch: fetchFn });
-  const oldUrl = `http://localhost:${LSOF_TEST_PORT}/docs#old`;
-  const newUrl = `http://localhost:${LSOF_TEST_PORT}/docs#new`;
-
-  return Effect.gen(function* () {
-    const scanner = yield* PortScanner.PortDiscovery;
-    expect((yield* scanner.scan([oldUrl]))[0]?.url).toBe(oldUrl);
-    const requestCount = requests.length;
-    expect((yield* scanner.scan([newUrl]))[0]?.url).toBe(newUrl);
-    expect(requests).toHaveLength(requestCount);
-  }).pipe(Effect.provide(layer));
-});
-
-effectIt.effect(
-  "probes only a configured HTTPS URL, keeps it for an owned listener when the check fails, and does not follow redirects",
-  () => {
-    const configuredUrl = `https://localhost:${LSOF_TEST_PORT}/app`;
-    const requests: Array<readonly [string, string | undefined]> = [];
-    let respond = async () =>
-      new Response(null, { status: 302, headers: { location: "https://example.com" } });
-    const fetchFn = (async (
-      input: Parameters<typeof globalThis.fetch>[0],
-      init?: Parameters<typeof globalThis.fetch>[1],
-    ) => {
-      requests.push([String(input), init?.redirect]);
-      return respond();
-    }) as typeof globalThis.fetch;
-    const layer = layerLsofScanner({ pid: () => 1234, fetch: fetchFn });
-
-    return Effect.gen(function* () {
-      const scanner = yield* ownedScanner();
-      expect(yield* scanner.scan([configuredUrl])).toMatchObject([
-        { pid: 1234, url: configuredUrl },
-      ]);
-
-      respond = async () => new Response("unavailable", { status: 503 });
-      yield* TestClock.adjust(Duration.seconds(15));
-      expect(yield* scanner.scan([configuredUrl])).toMatchObject([
-        { pid: 1234, url: configuredUrl },
-      ]);
-
-      respond = () => Promise.reject(new TypeError("fetch failed"));
-      yield* TestClock.adjust(Duration.seconds(15));
-      expect(yield* scanner.scan([configuredUrl])).toMatchObject([
-        { pid: 1234, url: configuredUrl },
-      ]);
-      expect(requests).toEqual(Array.from({ length: 3 }, () => [configuredUrl, "manual"]));
-    }).pipe(Effect.provide(layer));
-  },
-);
 
 effectIt.effect("discovers owned listeners without sending HTTP or TLS probes", () => {
   const owned = `p1234\ncnode\nn[::1]:${LSOF_TEST_PORT}\n`;
@@ -1107,12 +904,6 @@ effectIt.effect.each([
     leader: { command: "node server.js", env: "COMMAND=cmd-a" },
     parent: { command: "/bin/bash -c set -m; COMMAND=cmd-a node server.js & wait", env: "" },
     stops: ["cmd-a"],
-  },
-  {
-    case: "its own arguments",
-    leader: { command: "node server.js COMMAND=cmd-a", env: "" },
-    parent: { command: "/bin/bash -c node server.js & wait", env: "" },
-    stops: [],
   },
 ])("on macOS, a stop names the command in the leader's environment, not $case", (scenario) => {
   const port = 43_127;

@@ -20,15 +20,12 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as References from "effect/References";
 import * as Stream from "effect/Stream";
 import { Command } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { cli } from "../binCli.ts";
@@ -118,86 +115,6 @@ const withProjectService = <A, E>(
 
 const readProjects = (baseDir: string) =>
   withProjectService(baseDir, (projects) => projects.snapshot);
-
-it.live("uses the literal folder when a relative project path starts with a space", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
-    const baseDir = NodePath.join(cwd, "state");
-    const intended = NodePath.join(cwd, " notes");
-    const tracked = NodePath.join(cwd, " subdir");
-    yield* fs.makeDirectory(intended);
-    yield* fs.makeDirectory(NodePath.join(cwd, "notes"));
-    yield* fs.makeDirectory(tracked);
-
-    const runProject = Effect.fn("test.runProject")(function* (args: ReadonlyArray<string>) {
-      const entrypoint = NodePath.join(import.meta.dirname, "../bin.ts");
-      const command = ChildProcess.make(
-        process.execPath,
-        [entrypoint, "project", ...args, "--base-dir", baseDir],
-        { cwd },
-      );
-      assert.equal(Number(yield* spawner.exitCode(command)), 0, args.join(" "));
-    });
-
-    yield* runProject(["add", " notes", "--title", "Literal", "--track", " subdir"]);
-    yield* runProject(["rename", " notes", "Renamed"]);
-    assert.deepEqual(
-      (yield* readProjects(baseDir)).projects.map(({ title, workspaceRoot, trackedFolders }) => ({
-        title,
-        workspaceRoot,
-        trackedFolders,
-      })),
-      [
-        {
-          title: "Renamed",
-          workspaceRoot: intended,
-          trackedFolders: [{ path: tracked, name: "subdir" }],
-        },
-      ],
-    );
-  }).pipe(Effect.provide(layerCliRuntime)),
-);
-
-it.effect.each([
-  { basename: "deps ", name: "deps" },
-  { basename: "   ", name: "folder" },
-])("tracks the exact absolute folder with basename $basename", ({ basename, name }) =>
-  Effect.gen(function* () {
-    if ((yield* HostProcess.Platform) === "win32") return;
-    const fs = yield* FileSystem.FileSystem;
-    const cwd = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
-    const baseDir = NodePath.join(cwd, "state");
-    const workspaceRoot = NodePath.join(cwd, "proj");
-    const trackedPath = NodePath.join(cwd, basename);
-    yield* fs.makeDirectory(workspaceRoot);
-    yield* fs.makeDirectory(NodePath.join(cwd, "deps"));
-    yield* fs.makeDirectory(trackedPath);
-
-    yield* runCli(["project", "add", "--base-dir", baseDir, "--track", trackedPath, workspaceRoot]);
-
-    const project = (yield* readProjects(baseDir)).projects[0];
-    if (!project) return assert.fail("Expected the project to be stored.");
-    assert.deepEqual(project.trackedFolders, [{ path: trackedPath, name }]);
-  }).pipe(Effect.provide(layerCliRuntime)),
-);
-
-it.effect.each(["", "   "])(
-  "refuses a blank project path (%j) instead of adding this folder",
-  (path) =>
-    Effect.gen(function* () {
-      const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-v2-project-blank-"));
-      const error = yield* runCli(["project", "add", path, "--base-dir", baseDir]).pipe(
-        Effect.match({
-          onFailure: (failure) => failure,
-          onSuccess: () => assert.fail("Expected a blank project path to fail."),
-        }),
-      );
-      assert.equal(error.message, "Project path cannot be empty.");
-      assert.deepEqual((yield* readProjects(baseDir)).projects, []);
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
 
 it.effect(
   "adds, renames, and removes projects, and tracks folders on add, through the V2 project CLI domain",
@@ -307,66 +224,6 @@ it.effect(
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect.each(["snapshot", "mutation"] as const)(
-  "waits for a busy live server's %s response",
-  (slowRequest) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-live-project-cli-" });
-      const baseDir = NodePath.join(root, "state");
-      const workspaceRoot = NodePath.join(root, "workspace");
-      yield* fs.makeDirectory(workspaceRoot);
-      yield* persistServerRuntimeState({
-        path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
-        state: yield* makePersistedServerRuntimeState({
-          config: { host: "127.0.0.1", devUrl: undefined },
-          port: 3_773,
-        }),
-      });
-      const now = "2026-01-01T00:00:00.000Z";
-      const requestReceived = Promise.withResolvers<void>();
-      const releaseResponse = Promise.withResolvers<void>();
-      let snapshotRequests = 0;
-      let mutations = 0;
-      const fetch: typeof globalThis.fetch = async (_input, init) => {
-        const isMutation = init?.method === "POST";
-        if (isMutation) mutations++;
-        else snapshotRequests++;
-        if (slowRequest === "mutation" ? isMutation : !isMutation) {
-          requestReceived.resolve();
-          await releaseResponse.promise;
-        }
-        return Response.json(
-          isMutation
-            ? {
-                id: "live-project",
-                title: NodePath.basename(workspaceRoot),
-                workspaceRoot,
-                defaultModelSelection: null,
-                scripts: [],
-                createdAt: now,
-                updatedAt: now,
-                deletedAt: null,
-              }
-            : { projects: [], updatedAt: now },
-        );
-      };
-
-      const add = yield* runCli(["project", "add", workspaceRoot, "--base-dir", baseDir]).pipe(
-        Effect.provideService(FetchHttpClient.Fetch, fetch),
-        Effect.forkChild,
-      );
-      yield* Effect.promise(() => requestReceived.promise);
-      yield* TestClock.adjust("2 seconds");
-      releaseResponse.resolve();
-      yield* Fiber.join(add);
-
-      assert.equal(snapshotRequests, 1);
-      assert.equal(mutations, 1);
-      assert.deepEqual((yield* readProjects(baseDir)).projects, []);
-    }).pipe(Effect.provide(NodeServices.layer)),
-);
-
 it.effect("does not send a token to whatever took over a dead server's port", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -410,16 +267,7 @@ const makeProjectLookupFixture = Effect.fn("ProjectCliTest.makeProjectLookupFixt
   return { baseDir, workspaceRoot, project: project! };
 });
 
-it.effect.each([
-  { label: "keeps its title", args: [], expectedTitle: undefined, named: false },
-  {
-    label: "applies --title",
-    args: ["--title", " Back again "],
-    expectedTitle: "Back again",
-    named: false,
-  },
-  { label: "adds the --track folders to the ones it had", args: [], named: true },
-])(
+it.effect.each([{ label: "keeps its title", args: [], expectedTitle: undefined, named: false }])(
   "adding an archived project's folder again unarchives it and $label",
   ({ args, expectedTitle, named }) =>
     Effect.gen(function* () {

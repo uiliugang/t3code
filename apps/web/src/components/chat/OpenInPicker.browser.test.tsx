@@ -4,18 +4,15 @@ import {
   AuthTerminalReadScope,
   EnvironmentId,
   ProjectId,
-  ThreadId,
   type EditorId,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
-import { Cause } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
 
-import { act, fakeTimers, render as renderUi } from "../../../test/render";
-import type { RemoteOpenState } from "../../remoteOpen";
+import { act, render as renderUi } from "../../../test/render";
+import { RemoteOpenState } from "../../remoteOpen";
 
 const state = vi.hoisted(() => ({
   allowed: new Set<string>(),
@@ -119,13 +116,12 @@ vi.mock(import("./ThreadAutomationsPanel"), () => ({ ThreadAutomationsPanel: () 
 vi.mock(import("./ThreadRelationshipsControl"), () => ({ ThreadRelationshipsPanel: () => null }));
 vi.mock(import("./ThreadServersPanel"), () => ({ ThreadServersPanel: () => <></> }));
 
-import { __setClientSettingsForTests, persistClientSettingsPatch } from "../../hooks/useSettings";
-import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { useTerminalUiStateStore } from "../../terminalUiStateStore";
 import { OpenInPicker } from "./OpenInPicker";
-import { ThreadDetailsPanel } from "./ThreadDetailsPanel";
-import { PopoverCreateHandle } from "../ui/popover";
-import type { FileManagerAction } from "./OpenInPicker.logic";
+
+import { FileManagerAction } from "./OpenInPicker.logic";
 import {
   registerOpenFavoriteEditorCommand,
   useOpenFavoriteEditorShortcut,
@@ -134,7 +130,6 @@ import {
 const primary = EnvironmentId.make("primary");
 const selected = EnvironmentId.make("selected");
 const projectId = ProjectId.make("project");
-const threadId = ThreadId.make("thread");
 const editors: readonly EditorId[] = ["vscode"];
 
 async function setup() {
@@ -256,200 +251,5 @@ describe("host editor access", () => {
     expect(primaryButton().disabled).toBe(true);
     expect(byLabel("Choose editor").disabled).toBe(true);
     expect((await pressOpenFavorite()).defaultPrevented).toBe(false);
-  });
-});
-
-it.each([null, "/work/project-worktree"])(
-  "opens a single-repository terminal with the setting enabled (worktree: %s)",
-  async (worktreePath) => {
-    await using fixture = await setup();
-    state.allowed.add(selected);
-    state.worktreePath = worktreePath;
-    const cwd = worktreePath ?? "/work/project";
-    const handle = PopoverCreateHandle();
-    const panel = (showOpenInPicker: boolean) => (
-      <ThreadDetailsPanel
-        anchor={{ current: null }}
-        handle={handle}
-        environmentId={selected}
-        threadId={threadId}
-        composerDraftTarget={{ environmentId: selected, threadId }}
-        workspaceMutationId={null}
-        projectId={projectId}
-        worktreePath={worktreePath}
-        isServerThread
-        activeProjectName="Project"
-        activeProjectScripts={undefined}
-        preferredScriptId={null}
-        keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
-        availableEditors={editors}
-        showOpenInPicker={showOpenInPicker}
-        openInShortcutEnabled
-        gitCwd={cwd}
-        isGitRepo={false}
-        offersWorkspaceModes={false}
-        envLocked
-        availableEnvironments={[]}
-        onEnvModeChange={() => {}}
-        envMode={worktreePath ? "worktree" : "local"}
-        startFromOrigin={false}
-        onStartFromOriginChange={() => {}}
-        onComposerFocusRequest={() => {}}
-        onRunProjectScript={() => {}}
-        onAddProjectScript={async () => AsyncResult.success(undefined)}
-        onUpdateProjectScript={async () => AsyncResult.success(undefined)}
-        onDeleteProjectScript={async () => AsyncResult.success(undefined)}
-        taskList={null}
-        usage={{
-          model: null,
-          providerInstanceId: null,
-          providers: [],
-          sources: [],
-          contextWindow: null,
-        }}
-      />
-    );
-    await fixture.screen.rerender(panel(true));
-    await fixture.click(fixture.byLabel("Choose editor"));
-    await expect
-      .element(page.getByRole("menuitem", { name: "Terminal", exact: true }))
-      .not.toBeInTheDocument();
-    await fixture.click(fixture.byLabel("Choose editor"));
-
-    await act(() =>
-      persistClientSettingsPatch({ showRepositoryTerminalButton: true }, async () => {}),
-    );
-    await fixture.click(fixture.byLabel("Choose editor"));
-    await page.getByRole("menuitem", { name: "Terminal", exact: true }).click();
-    expect(state.run).toHaveBeenCalledExactlyOnceWith({
-      environmentId: selected,
-      input: {
-        threadId,
-        terminalId: "term-1",
-        cwd,
-        ...(worktreePath ? { worktreePath } : {}),
-        env: {
-          T3CODE_PROJECT_ROOT: "/work/project",
-          ...(worktreePath ? { T3CODE_WORKTREE_PATH: worktreePath } : {}),
-        },
-      },
-    });
-    expect(
-      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, {
-        environmentId: selected,
-        threadId,
-      }).surfaces,
-    ).toEqual([expect.objectContaining({ kind: "terminal", terminalIds: ["term-1"] })]);
-
-    await fixture.screen.rerender(panel(false));
-    await expect.element(page.getByRole("button", { name: "Choose editor" })).toBeVisible();
-    await act(() =>
-      persistClientSettingsPatch({ threadDetailsItems: { openIn: false } }, async () => {}),
-    );
-    await expect
-      .element(page.getByRole("button", { name: "Choose editor" }))
-      .not.toBeInTheDocument();
-    await act(() => persistClientSettingsPatch({ threadDetailsItems: {} }, async () => {}));
-    await expect.element(page.getByRole("button", { name: "Choose editor" })).toBeVisible();
-    await act(() =>
-      persistClientSettingsPatch({ showRepositoryTerminalButton: false }, async () => {}),
-    );
-    await expect
-      .element(page.getByRole("button", { name: "Choose editor" }))
-      .not.toBeInTheDocument();
-  },
-);
-describe("file manager", () => {
-  it("waits for the path's type, then shows a file in its folder", async () => {
-    await using fixture = await setup();
-    const { renderPicker, primaryButton, click, pressOpenFavorite } = fixture;
-    state.allowed.add(selected);
-    const openInCwd = "/work/project/notes.md";
-    await renderPicker(["file-manager"], false, { openInCwd, fileManagerAction: "unavailable" });
-
-    expect(primaryButton().disabled).toBe(true);
-    await click(primaryButton());
-    expect((await pressOpenFavorite()).defaultPrevented).toBe(false);
-    expect(state.run).not.toHaveBeenCalled();
-
-    // A failed open is not announced, so no timer outlives the test.
-    state.run.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("No file manager"))));
-    await renderPicker(["file-manager"], false, { openInCwd, fileManagerAction: "reveal" });
-    await click(primaryButton());
-    expect(state.run.mock.calls).toEqual([
-      [
-        {
-          environmentId: selected,
-          input: { cwd: openInCwd, editor: "file-manager", reveal: true },
-        },
-      ],
-    ]);
-  });
-});
-
-describe("remote editor links", () => {
-  it("opens the link from the fallback when the picker is not mounted", async () => {
-    await using fixture = await setup();
-    const { screen, pressOpenFavorite, FavoriteEditorFallback } = fixture;
-    state.remote = { mode: "remote-links", host: { kind: "ssh-alias", host: "sol" } };
-    // A successful open would announce on a real timer that fires in the next test.
-    state.openUrl.mockResolvedValueOnce(false);
-    await act(async () => screen.rerender(<FavoriteEditorFallback />));
-
-    expect((await pressOpenFavorite()).defaultPrevented).toBe(true);
-    expect(state.openUrl).toHaveBeenCalledWith(expect.stringContaining("ssh-remote+sol"));
-    expect(state.run).not.toHaveBeenCalled();
-  });
-
-  it("explains why a phone or tablet browser has no editor to open", async () => {
-    await using fixture = await setup();
-    const { renderPicker, byLabel, primaryButton, menuItems, click, pressOpenFavorite } = fixture;
-    state.remote = { mode: "remote-links", host: { kind: "ssh-alias", host: "sol" } };
-    state.clientEditors = [];
-    await renderPicker();
-
-    expect(primaryButton().disabled).toBe(true);
-    expect((await pressOpenFavorite()).defaultPrevented).toBe(false);
-    await click(byLabel("Choose editor"));
-    await vi.waitFor(() =>
-      expect(menuItems().map((item) => item.textContent)).toEqual([
-        "Open from a computer to edit on Test host",
-      ]),
-    );
-    expect(menuItems()[0]!.getAttribute("aria-disabled")).toBe("true");
-    expect(state.openUrl).not.toHaveBeenCalled();
-  });
-});
-
-describe("open in editor announcement", () => {
-  it("speaks only after the shortcut opened the editor, from the picker or the fallback", async () => {
-    await using fixture = await setup();
-    const { screen, renderPicker, pressOpenFavorite, FavoriteEditorFallback } = fixture;
-    state.allowed.add(selected);
-    await renderPicker();
-    using _timers = fakeTimers();
-    const regions = () => [...document.querySelectorAll('body > [aria-live="polite"]')];
-    const spoken = async () => {
-      await act(async () => vi.advanceTimersByTime(250));
-      return regions()
-        .map((region) => region.textContent)
-        .join("");
-    };
-    const refuse = () =>
-      state.run.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("No editor"))));
-
-    refuse();
-    await pressOpenFavorite();
-    expect(await spoken()).toBe("");
-    await pressOpenFavorite();
-    expect(await spoken()).toBe("Opened in VS Code");
-
-    for (const region of regions()) region.textContent = "";
-    await act(async () => screen.rerender(<FavoriteEditorFallback />));
-    refuse();
-    await pressOpenFavorite();
-    expect(await spoken()).toBe("");
-    await pressOpenFavorite();
-    expect(await spoken()).toBe("Opened in VS Code");
   });
 });

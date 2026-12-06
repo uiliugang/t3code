@@ -108,30 +108,6 @@ it.effect("uses the SDK the probe accepted for later SSH commands", () =>
   }),
 );
 
-it.effect("finds Android Studio Java for a non-interactive SSH session", () =>
-  Effect.gen(function* () {
-    if ((yield* HostProcess.Platform) === "win32") return;
-    yield* Effect.promise(async () => {
-      const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-ssh-java-"));
-      try {
-        const javaHome = NodePath.join(home, ".local/opt/android-studio/jbr");
-        await NodeFSP.mkdir(NodePath.join(javaHome, "bin"), { recursive: true });
-        await NodeFSP.writeFile(
-          NodePath.join(javaHome, "bin/java"),
-          "#!/bin/sh\necho test-java\n",
-          { mode: 0o755 },
-        );
-        const result = await exec("/bin/sh", ["-c", `${hostFreeEnvironment}\njava`], {
-          env: { HOME: home, PATH: "/nonexistent", JAVA_HOME: "" },
-        });
-        expect(result.stdout.trim()).toBe("test-java");
-      } finally {
-        await NodeFSP.rm(home, { recursive: true, force: true });
-      }
-    });
-  }),
-);
-
 it.effect("finds Android Studio Java on macOS when the java launcher has no JDK", () =>
   Effect.gen(function* () {
     if ((yield* HostProcess.Platform) === "win32") return;

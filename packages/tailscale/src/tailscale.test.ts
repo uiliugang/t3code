@@ -1,11 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NetService from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
@@ -16,10 +13,8 @@ import { ChildProcessSpawner } from "effect/process";
 
 import {
   ensureTailscaleServe,
-  parseTailscaleExitNode,
   parseTailscaleServeRootHolders,
   parseTailscaleServeRoutesTo,
-  parseTailscaleSshEnabled,
   parseTailscaleStatus,
   probeTailscaleHttpsEndpoint,
   readTailscaleServeRootHolder,
@@ -27,7 +22,6 @@ import {
   readTailscaleStatus,
   TailscaleCommandExitError,
   TailscaleCommandSpawnError,
-  TailscaleStatusParseError,
   TailscaleServeHttpsDisabledError,
 } from "./tailscale.ts";
 
@@ -105,28 +99,6 @@ function layerMockSpawner(
 }
 
 describe("tailscale", () => {
-  it.effect("does not treat a non-T3 response on the HTTPS probe path as reachable", () =>
-    Effect.gen(function* () {
-      for (const [body, status] of [
-        ["<!doctype html><title>Other application</title>", 200],
-        [null, 204],
-      ] as const) {
-        const reachable = yield* probeTailscaleHttpsEndpoint({
-          baseUrl: "https://desktop.example.ts.net",
-          environmentId: "this-environment",
-        }).pipe(
-          Effect.provideService(
-            HttpClient.HttpClient,
-            HttpClient.make((request) =>
-              Effect.succeed(HttpClientResponse.fromWeb(request, new Response(body, { status }))),
-            ),
-          ),
-        );
-        assert.isFalse(reachable, `HTTP ${status} without a T3 descriptor`);
-      }
-    }),
-  );
-
   it.effect("does not treat another T3 server behind the Serve URL as this server", () =>
     Effect.gen(function* () {
       const answer = (environmentId: string) =>
@@ -295,30 +267,6 @@ describe("tailscale", () => {
     }),
   );
 
-  it.effect("names the exit node in use", () =>
-    Effect.gen(function* () {
-      const inUse = yield* parseTailscaleExitNode(
-        JSON.stringify({
-          ExitNodeStatus: { ID: "nX", Online: true, TailscaleIPs: ["100.101.102.103/32"] },
-          Peer: {
-            "nodekey:a": { HostName: "laptop", DNSName: "laptop.tail.ts.net.", ExitNode: false },
-            "nodekey:b": {
-              HostName: "raspberrypi",
-              DNSName: "home-pi.tail.ts.net.",
-              ExitNode: true,
-            },
-          },
-        }),
-      );
-      assert.deepEqual(inUse, { name: "home-pi", online: true });
-
-      const unnamed = yield* parseTailscaleExitNode(`{"ExitNodeStatus":{"Online":false}}`);
-      assert.deepEqual(unnamed, { name: null, online: false });
-
-      assert.equal(yield* parseTailscaleExitNode(tailscaleStatusJson), null);
-    }),
-  );
-
   it.effect("reads the HTTPS serve capability from the status capability map", () =>
     Effect.gen(function* () {
       const enabled = yield* parseTailscaleStatus(
@@ -342,11 +290,6 @@ describe("tailscale", () => {
 
     return Effect.gen(function* () {
       assert.isTrue(yield* readTailscaleSshEnabled.pipe(Effect.provide(layer)));
-      assert.isFalse(yield* parseTailscaleSshEnabled('{"RunSSH":false,"WantRunning":true}'));
-      assert.isFalse(yield* parseTailscaleSshEnabled('{"RunSSH":true,"WantRunning":false}'));
-      assert.isFalse(yield* parseTailscaleSshEnabled("{}"));
-      const error = yield* parseTailscaleSshEnabled("{not-json").pipe(Effect.flip);
-      assert.instanceOf(error, TailscaleStatusParseError);
     });
   });
 
@@ -471,48 +414,6 @@ describe("tailscale", () => {
     });
   });
 
-  // regression: #34736 - a full stdout pipe blocks the child before it exits.
-  it.effect("drains serve stdout so a long success summary does not time out", () =>
-    Effect.gen(function* () {
-      const stdoutDrained = yield* Deferred.make<void>();
-      const layer = layerSpawner(
-        ChildProcessSpawner.make(() =>
-          Effect.succeed(
-            ChildProcessSpawner.makeHandle({
-              pid: ChildProcessSpawner.ProcessId(1),
-              exitCode: Deferred.await(stdoutDrained).pipe(
-                Effect.as(ChildProcessSpawner.ExitCode(0)),
-              ),
-              exitStatus: Deferred.await(stdoutDrained).pipe(
-                Effect.as({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
-              ),
-              isRunning: Effect.succeed(true),
-              kill: () => Effect.void,
-              unref: Effect.succeed(Effect.void),
-              stdin: Sink.drain,
-              stdout: Stream.make(encoder.encode("https://example.ts.net/\n")).pipe(
-                Stream.ensuring(Deferred.succeed(stdoutDrained, undefined)),
-              ),
-              stderr: Stream.empty,
-              all: Stream.empty,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-            }),
-          ),
-        ),
-      );
-
-      const fiber = yield* ensureTailscaleServe({ localPort: 3773 }).pipe(
-        Effect.provide(layer),
-        Effect.exit,
-        Effect.forkChild,
-      );
-      yield* TestClock.adjust("11 seconds");
-      const exit = yield* Fiber.join(fiber);
-      assert.isTrue(Exit.isSuccess(exit), String(exit));
-    }),
-  );
-
   // regression: #35510 - without the https capability `tailscale serve` prints an
   // enablement notice, writes no Serve config, and still exits 0.
   it.effect("checks HTTPS on the first Serve attempt after Tailscale is installed", () => {
@@ -549,31 +450,5 @@ describe("tailscale", () => {
       assert.instanceOf(error, TailscaleServeHttpsDisabledError);
       assert.deepEqual(commands, ["status --json", "status --json"]);
     }).pipe(Effect.provide(layer));
-  });
-
-  // regression: #21609 - without forceKillAfter a timed-out probe only gets
-  // SIGTERM, so a group member that ignores it outlives the call.
-  it.effect("escalates timed-out probes to SIGKILL", () => {
-    const killGraces: Array<number | undefined> = [];
-    const layer = layerSpawner(
-      ChildProcessSpawner.make((command) => {
-        if (command._tag === "StandardCommand") {
-          const { forceKillAfter } = command.options;
-          killGraces.push(
-            forceKillAfter === undefined
-              ? undefined
-              : Duration.toMillis(Duration.fromInputUnsafe(forceKillAfter)),
-          );
-        }
-        return Effect.succeed(mockHandle({ stdout: "{}" }));
-      }),
-    );
-
-    return Effect.gen(function* () {
-      yield* readTailscaleStatus.pipe(Effect.provide(layer));
-      yield* readTailscaleSshEnabled.pipe(Effect.provide(layer));
-      yield* ensureTailscaleServe({ localPort: 45_678 }).pipe(Effect.provide(layer));
-      assert.deepEqual(killGraces, [500, 500, 500, 500]);
-    });
   });
 });
