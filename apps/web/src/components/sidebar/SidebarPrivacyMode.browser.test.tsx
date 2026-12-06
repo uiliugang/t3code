@@ -44,11 +44,11 @@ function cleanup() {
 }
 
 /** Opens the ellipsis menu from the keyboard, as a keyboard-only user would. */
-async function openShortcutsMenu(name = "Sidebar shortcuts", item = "Privacy mode") {
+async function openShortcutsMenu(name = "Sidebar shortcuts", item = "Settings") {
   const trigger = page.getByRole("button", { name });
   trigger.element().focus();
   await userEvent.keyboard("{ArrowDown}");
-  await expect.element(page.getByRole("menuitemcheckbox", { name: item })).toBeVisible();
+  await expect.element(page.getByRole("menuitem", { name: item })).toBeVisible();
   return trigger;
 }
 
@@ -56,51 +56,37 @@ async function closeMenu() {
   await userEvent.keyboard("{Escape}");
 }
 
-it("keeps privacy mode inside the shortcuts menu until it is on", async () => {
+it("omits privacy mode from the shortcuts menu and shows an active exit icon when enabled", async () => {
   using _cleanup = { [Symbol.dispose]: cleanup };
   await using screen = await renderFooter();
 
-  // Off by default: no standalone eye button, only the menu item.
+  // Off by default: no standalone eye button and no entry inside the shortcuts menu.
   expect(screen.container.querySelector('button[aria-label="Turn off privacy mode"]')).toBeNull();
   const trigger = await openShortcutsMenu();
-  const item = page.getByRole("menuitemcheckbox", { name: "Privacy mode" });
-  await expect.element(item).toHaveAttribute("aria-checked", "false");
+  expect(document.querySelector('[role="menuitemcheckbox"]')).toBeNull();
+  await closeMenu();
 
-  // Keyboard on the highlighted menu item turns it on, closes the menu and shows the active icon.
-  item.element().focus();
-  await userEvent.keyboard("{Enter}");
-  await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+  // Turning privacy mode on (e.g. via the command palette) mounts the active exit icon.
+  await act(() => setPrivacyModeEnabled(true));
   const active = screen.getByRole("button", { name: "Turn off privacy mode" });
   await expect.element(active).toBeVisible();
   await expect.element(active).toHaveAttribute("aria-pressed", "true");
   // The CSS mask keys off the root attribute, not React state.
   expect(document.documentElement.dataset.privacyMode).toBe("on");
 
-  // The menu reflects the selected state while the icon is showing.
-  await openShortcutsMenu();
-  await expect
-    .element(page.getByRole("menuitemcheckbox", { name: "Privacy mode" }))
-    .toHaveAttribute("aria-checked", "true");
-  await closeMenu();
-
-  // Exiting from the icon retracts it into the menu and returns focus to the trigger.
-  await screen.getByRole("button", { name: "Turn off privacy mode" }).click();
+  // Exiting from the icon removes it and returns focus to the shortcuts menu trigger.
+  await active.click();
   expect(screen.container.querySelector('button[aria-label="Turn off privacy mode"]')).toBeNull();
   expect(document.documentElement.dataset.privacyMode).toBeUndefined();
   await expect.element(trigger).toHaveFocus();
-  await openShortcutsMenu();
-  await expect
-    .element(page.getByRole("menuitemcheckbox", { name: "Privacy mode" }))
-    .toHaveAttribute("aria-checked", "false");
 });
 
-it("localizes the menu action and the accessible exit label", async () => {
+it("localizes the accessible exit label when privacy mode is active", async () => {
   using _cleanup = { [Symbol.dispose]: cleanup };
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "zh-CN" });
   await using screen = await renderFooter();
 
-  await openShortcutsMenu("侧栏快捷入口", "隐私模式");
-  await page.getByRole("menuitemcheckbox", { name: "隐私模式" }).click();
+  await act(() => setPrivacyModeEnabled(true));
   await expect.element(screen.getByRole("button", { name: "关闭隐私模式" })).toBeVisible();
   await screen.getByRole("button", { name: "关闭隐私模式" }).click();
   expect(screen.container.querySelector('button[aria-label="关闭隐私模式"]')).toBeNull();

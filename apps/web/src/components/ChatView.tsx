@@ -3912,14 +3912,11 @@ export default function ChatView(props: ChatViewProps) {
     onToggleThreadPanel: toggleThreadPanelStable,
     onToggleRightPanel: toggleRightPanelStable,
   } satisfies PanelLayoutControlsProps;
-  // The chat header owns the pinned tools and thread-details toggle in normal flow, so the fixed
-  // window overlay keeps only the split-panel toggle (and maximize while the split is open).
+  // The chat header owns the pinned tools, thread-details toggle, and split-panel toggle in normal
+  // flow so the split toggle stays anchored beside thread details; the fixed overlay only appears
+  // while the split is open (for maximize, plus a fallback split toggle when maximized hides chat).
   const chatHeaderPanelControls = (
-    <PanelLayoutControls
-      {...panelToggleControlProps}
-      showRightPanelControl={false}
-      showTerminalControl={false}
-    />
+    <PanelLayoutControls {...panelToggleControlProps} showTerminalControl={false} />
   );
   const panelToggleControls = (
     <PanelLayoutControls
@@ -3929,7 +3926,7 @@ export default function ChatView(props: ChatViewProps) {
       showTerminalControl={false}
     />
   );
-  const panelLayoutControls = (
+  const panelLayoutControls = rightPanelOpen ? (
     <WorkspaceTitlebarControls
       showMaximizeControl={!shouldUsePlanSidebarSheet}
       rightPanelOpen={rightPanelOpen}
@@ -3937,9 +3934,9 @@ export default function ChatView(props: ChatViewProps) {
       maximized={rightPanelMaximized}
       onToggleMaximized={toggleRightPanelMaximizedStable}
     >
-      {panelToggleControls}
+      {rightPanelMaximized ? panelToggleControls : null}
     </WorkspaceTitlebarControls>
-  );
+  ) : null;
   const workspaceFileDropHandlers = makeWorkspaceFileDropHandlers({
     setDragActive: setIsWorkspaceFileDragActive,
     addFiles: addDroppedFilesToComposer,
@@ -3991,29 +3988,15 @@ export default function ChatView(props: ChatViewProps) {
               "@container/chat-header relative bg-background [[data-panel-animations=true]_&]:motion-safe:transition-[padding-left] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
               isElectron
                 ? cn(
-                    "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 pl-3 sm:pl-5",
-                    headerReservesTitlebarControls
-                      ? "pr-(--workspace-header-controls-inset)"
-                      : "pr-3",
+                    "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 pl-3 pr-3 sm:pl-5",
                     reserveTitleBarControlInset &&
                       headerReservesTitlebarControls &&
-                      "wco:pr-(--workspace-header-wco-controls-inset)",
+                      "wco:pr-(--workspace-native-controls-inset)",
                   )
-                : cn(
-                    "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 pl-(--workspace-gutter-start)",
-                    headerReservesTitlebarControls
-                      ? "pr-(--workspace-header-controls-inset)"
-                      : "pr-3",
-                  ),
+                : "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 pl-(--workspace-gutter-start) pr-3",
               COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
             )}
           >
-            {isElectron && !rightPanelControlsInPanel ? (
-              <span
-                aria-hidden
-                className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
-              />
-            ) : null}
             <ChatHeader
               activeThreadEnvironmentId={activeThread.environmentId}
               activeThreadId={activeThread.id}

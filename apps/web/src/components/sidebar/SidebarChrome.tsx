@@ -29,7 +29,7 @@ import {
 } from "lucide-react";
 import { useGT } from "gt-react";
 import type { ComponentProps, ReactNode } from "react";
-import { memo, useRef, useState } from "react";
+import { memo, useRef } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
@@ -44,15 +44,7 @@ import { issueEnvironment } from "../../state/issues";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { SidebarShortcut } from "./SidebarShortcut";
 import { useSidebarPreferences } from "./sidebarPreferences";
-import {
-  Menu,
-  MenuTrigger,
-  MenuPopup,
-  MenuItem,
-  MenuCheckboxItem,
-  MenuRadioGroup,
-  MenuRadioItem,
-} from "../ui/menu";
+import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuRadioGroup, MenuRadioItem } from "../ui/menu";
 import { NavigationHistoryControls } from "../NavigationHistoryControls";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -260,8 +252,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   const t = useUiTranslation();
   const gt = useGT();
   const privacyModeEnabled = usePrivacyModeEnabled();
-  // Selecting privacy mode closes the menu so the active icon replaces it.
-  const [shortcutsMenuOpen, setShortcutsMenuOpen] = useState(false);
   // The active privacy button disappears when the mode turns off; keep focus on the menu trigger.
   const shortcutsMenuButtonRef = useRef<HTMLButtonElement>(null);
   const [preferences, setPreferences] = useSidebarPreferences();
@@ -453,7 +443,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
           <EyeOffIcon />
         </SharedTooltipTrigger>
       ) : null}
-      <Menu onOpenChange={setShortcutsMenuOpen} open={shortcutsMenuOpen}>
+      <Menu>
         <SharedTooltipTrigger
           label={t("Sidebar shortcuts")}
           render={
@@ -471,16 +461,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
           <EllipsisIcon />
         </SharedTooltipTrigger>
         <MenuPopup align="end" side="top">
-          <MenuCheckboxItem
-            checked={privacyModeEnabled}
-            onCheckedChange={(checked) => {
-              setPrivacyModeEnabled(checked === true);
-              setShortcutsMenuOpen(false);
-            }}
-          >
-            <EyeOffIcon />
-            <span className="truncate">{t("Privacy mode")}</span>
-          </MenuCheckboxItem>
           {shortcuts.map((item) => {
             const pinned = preferences.shortcuts.includes(item.id);
             const pinLabel = pinned
