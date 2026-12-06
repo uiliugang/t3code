@@ -58,6 +58,8 @@ const makeFixture = Effect.fn("AntigravityUsageTest.makeFixture")(function* (inp
   readonly script: string;
   readonly version?: string | null;
   readonly signedIn?: boolean;
+  readonly authMethod?: "oauth-personal" | "oauth-business";
+  readonly platform?: NodeJS.Platform;
   readonly hasKeychainCredential?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
@@ -77,12 +79,13 @@ const makeFixture = Effect.fn("AntigravityUsageTest.makeFixture")(function* (inp
   yield* fs.chmod(executablePath, 0o755);
   const usage = yield* makeAntigravityUsageProbe({
     profileDirectory,
-    authMethod: "oauth-personal",
+    authMethod: input.authMethod ?? "oauth-personal",
     environment: { HOME: userHome, PATH: "/usr/bin:/bin" },
     executable: Effect.succeed({
       executablePath,
       version: input.version === undefined ? "1.5.22" : input.version,
     }),
+    ...(input.platform === undefined ? {} : { platform: input.platform }),
     ...(input.hasKeychainCredential === undefined
       ? {}
       : { hasKeychainCredential: Effect.succeed(input.hasKeychainCredential) }),
@@ -216,13 +219,16 @@ describe("Antigravity usage limits", () => {
         if (yield* HostProcess.isWindows) return;
         const fixture = yield* makeFixture({
           signedIn: false,
+          platform: "darwin",
           hasKeychainCredential: true,
           script: [
             `[ "$1 $2" = "usage --json" ] || exit 9`,
             `if [ -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" ]; then`,
             `  [ ! -e "$HOME/Library/Keychains" ] || exit 7`,
+            `  [ -n "$SSH_CONNECTION" ] || exit 6`,
             `else`,
             `  [ -L "$HOME/Library/Keychains" ] || exit 8`,
+            `  [ -z "$SSH_CONNECTION" ] || exit 5`,
             `fi`,
             `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
           ].join("\n"),
@@ -252,6 +258,29 @@ describe("Antigravity usage limits", () => {
         expect(yield* fixture.fs.exists(fixture.usageKeychainsLink)).toBe(false);
         expect(yield* fixture.fs.exists(fixture.userKeychainsDir)).toBe(true);
       }).pipe(Effect.scoped),
+    );
+
+    it.effect(
+      "reads oauth-business limits from the OS keyring on non-macOS without file storage",
+      () =>
+        Effect.gen(function* () {
+          if (yield* HostProcess.isWindows) return;
+          const fixture = yield* makeFixture({
+            signedIn: false,
+            authMethod: "oauth-business",
+            platform: "linux",
+            script: [
+              `[ "$1 $2" = "usage --json" ] || exit 9`,
+              `[ -z "$SSH_CONNECTION" ] || exit 8`,
+              `[ -z "$AGY_ACP_FORCE_FILE_STORAGE" ] || exit 7`,
+              `[ ! -e "$HOME/Library/Keychains" ] || exit 6`,
+              `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+            ].join("\n"),
+          });
+          const limits = yield* fixture.probe;
+          expect(limits.unavailable).toBeUndefined();
+          expect(limits.windows).toHaveLength(3);
+        }).pipe(Effect.scoped),
     );
   });
 });

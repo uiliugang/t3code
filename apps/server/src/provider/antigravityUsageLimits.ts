@@ -156,12 +156,13 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     AntigravityInstallationError,
     Scope.Scope
   >;
+  readonly platform?: NodeJS.Platform;
   readonly hasKeychainCredential?: Effect.Effect<boolean>;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const platform = yield* HostProcess.Platform;
+  const platform = input.platform ?? (yield* HostProcess.Platform);
   const userHome = resolveAntigravityUserHome(input.environment, yield* HostProcess.HomeDirectory);
   const caBundlePath = yield* resolveAntigravityCaBundle(platform, input.environment);
   const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "antigravity-oauth-token");
@@ -206,10 +207,22 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
     }
     const hasTokenFile = yield* fs.exists(tokenPath);
+    const useMacosKeychain = !hasTokenFile && platform === "darwin";
+    // Gemini Enterprise (`oauth-business`) signs in via the OS keyring on all platforms; on macOS,
+    // `agy` 1.5.x also keeps `oauth-personal` in the login keychain despite SSH_CONNECTION.
+    const mayUseOsKeyring = !hasTokenFile && input.authMethod === "oauth-business";
     if (!hasTokenFile) {
       yield* fs.remove(usageTokenPath, { force: true });
-      // On macOS, agy 1.5.x still persists Google sign-ins in the login keychain even under SSH_CONNECTION.
-      if (!(yield* hasKeychainCredential)) {
+      if (useMacosKeychain) {
+        if (!(yield* hasKeychainCredential)) {
+          yield* unlinkUsageKeychains;
+          return makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "unsupported",
+            message: SIGN_IN_MESSAGE,
+          });
+        }
+      } else if (!mayUseOsKeyring) {
         yield* unlinkUsageKeychains;
         return makeUnavailableUsageLimits({
           checkedAt,
@@ -229,20 +242,25 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         message: UPDATE_MESSAGE,
       });
     }
+    yield* fs.makeDirectory(usageHome, { recursive: true, mode: 0o700 });
     if (hasTokenFile) {
       yield* unlinkUsageKeychains;
       // Copy each time so the read follows the instance's current sign-in, not an older account.
       yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
       yield* fs.copyFile(tokenPath, usageTokenPath);
       yield* fs.chmod(usageTokenPath, 0o600);
-    } else {
+    } else if (useMacosKeychain) {
       // Link only Library/Keychains into usageHome so agy reads the login keychain without writing to ~/.gemini.
       yield* linkUsageKeychains;
+    } else {
+      yield* unlinkUsageKeychains;
     }
     const child = yield* spawner.spawn(
       ChildProcess.make(executable.executablePath, ["usage", "--json"], {
         cwd: usageHome,
-        env: antigravityUsageEnvironment(input.environment, usageHome, caBundlePath),
+        env: antigravityUsageEnvironment(input.environment, usageHome, caBundlePath, {
+          useFileToken: hasTokenFile,
+        }),
         extendEnv: false,
         shell: false,
         stdin: "ignore",

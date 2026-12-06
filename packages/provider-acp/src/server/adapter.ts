@@ -7617,12 +7617,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 context.contextUsage = stateEvent.usage;
                 if (!context.finalized && context.readRunningOutputTokens !== undefined) {
                   const turnOutputTokens = yield* context.readRunningOutputTokens;
+                  const normalizedOutputTokens =
+                    turnOutputTokens !== undefined && Number.isFinite(turnOutputTokens)
+                      ? Math.trunc(turnOutputTokens)
+                      : undefined;
+                  const updatedAt = DateTime.formatIso(yield* DateTime.now);
                   if (
-                    turnOutputTokens !== undefined &&
-                    turnOutputTokens > context.lastEmittedTurnOutputTokens
+                    !context.finalized &&
+                    (yield* Ref.get(activeTurn)) === context &&
+                    normalizedOutputTokens !== undefined &&
+                    normalizedOutputTokens > context.lastEmittedTurnOutputTokens
                   ) {
-                    context.lastEmittedTurnOutputTokens = turnOutputTokens;
-                    const updatedAt = DateTime.formatIso(yield* DateTime.now);
+                    context.lastEmittedTurnOutputTokens = normalizedOutputTokens;
                     yield* emitProviderEvent({
                       type: "provider_turn.updated",
                       driver,
@@ -7635,7 +7641,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                             stateEvent.usage.maxTokens === undefined
                               ? null
                               : Math.max(0, Math.trunc(stateEvent.usage.maxTokens)),
-                          turnOutputTokens: Math.trunc(turnOutputTokens),
+                          turnOutputTokens: normalizedOutputTokens,
                           updatedAt,
                         },
                       },

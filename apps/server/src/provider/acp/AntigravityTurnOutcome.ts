@@ -471,23 +471,47 @@ function genMetadataOutputTokens(bytes: Uint8Array): number {
   return Math.max(output, thinking + text);
 }
 
-const readGenMetadata = <A>(file: string, read: (database: NodeSqlite.DatabaseSync) => A) =>
+const openGenMetadataDatabase = (file: string) =>
   Effect.try({
     try: () => {
-      const database = new NodeSqlite.DatabaseSync(file, { readOnly: true });
+      const database = new NodeSqlite.DatabaseSync(file, {
+        readOnly: true,
+        allowExtension: false,
+      });
       try {
         database.exec("PRAGMA busy_timeout = 100");
-        const hasTable =
-          database
-            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gen_metadata'")
-            .get() !== undefined;
-        return hasTable ? read(database) : undefined;
-      } finally {
-        database.close();
+        return database;
+      } catch (cause) {
+        try {
+          database.close();
+        } catch {}
+        throw cause;
       }
     },
     catch: sessionLogError,
   });
+
+const withGenMetadataDatabase = <A>(
+  file: string,
+  use: (database: NodeSqlite.DatabaseSync) => Effect.Effect<A, AntigravitySessionLogError>,
+) =>
+  Effect.acquireUseRelease(
+    openGenMetadataDatabase(file),
+    (database) =>
+      Effect.try({
+        try: () =>
+          database
+            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gen_metadata'")
+            .get() !== undefined,
+        catch: sessionLogError,
+      }).pipe(Effect.flatMap((hasTable) => (hasTable ? use(database) : Effect.undefined))),
+    (database) =>
+      Effect.sync(() => {
+        try {
+          database.close();
+        } catch {}
+      }),
+  );
 
 /**
  * Tracks cumulative output tokens written to Antigravity's local `gen_metadata` table during a
@@ -504,7 +528,11 @@ export const watchAntigravityRunningOutputTokens = Effect.fn(
       const root = await antigravityProfileRoot(profileDirectory);
       if (root === undefined) return undefined;
       if ((await antigravityManagedPath(root, conversationSegments, "directory")) === undefined) {
-        return undefined;
+        const present = await NodeFSP.lstat(NodePath.join(root, ...conversationSegments)).then(
+          () => true,
+          () => false,
+        );
+        return present ? undefined : { root, identity: undefined, startIndex: -1 };
       }
       const database = await antigravityManagedPath(root, segments, "file");
       if (database === undefined) {
@@ -521,15 +549,21 @@ export const watchAntigravityRunningOutputTokens = Effect.fn(
   if (before === undefined) return empty;
   const initialIndex =
     before.startIndex ??
-    (yield* readGenMetadata(NodePath.join(before.root, ...segments), (database) => {
-      const index = database.prepare("SELECT max(idx) AS idx FROM gen_metadata").get()?.idx;
-      return typeof index === "number" ? index : -1;
-    }).pipe(
+    (yield* withGenMetadataDatabase(NodePath.join(before.root, ...segments), (database) =>
+      Effect.try({
+        try: () => {
+          const index = database.prepare("SELECT max(idx) AS idx FROM gen_metadata").get()?.idx;
+          return typeof index === "number" ? index : -1;
+        },
+        catch: sessionLogError,
+      }),
+    ).pipe(
       Effect.map((index) => index ?? -1),
       Effect.orElseSucceed(() => undefined),
     ));
   if (initialIndex === undefined) return empty;
 
+  let fileIdentity = before.identity;
   let lastIndex = initialIndex;
   let accumulatedOutputTokens = 0;
 
@@ -540,24 +574,37 @@ export const watchAntigravityRunningOutputTokens = Effect.fn(
     }).pipe(Effect.orElseSucceed(() => undefined));
     const sameFile =
       after !== undefined &&
-      (before.identity === undefined ||
-        (after.info.dev === before.identity.dev && after.info.ino === before.identity.ino));
+      (fileIdentity === undefined ||
+        (after.info.dev === fileIdentity.dev && after.info.ino === fileIdentity.ino));
     if (!sameFile) return accumulatedOutputTokens > 0 ? accumulatedOutputTokens : undefined;
-    const delta = yield* readGenMetadata(after.path, (database) => {
-      const rows = database
-        .prepare("SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC")
-        .all(lastIndex);
-      let nextIndex = lastIndex;
-      let added = 0;
-      for (const row of rows) {
-        if (typeof row["idx"] !== "number") continue;
-        nextIndex = row["idx"];
-        if (row["data"] instanceof Uint8Array) {
-          added += genMetadataOutputTokens(row["data"]);
+    fileIdentity ??= after.info;
+    // Page one row at a time (`idx` is `INTEGER PRIMARY KEY`, aliasing rowid) so multi-MB blobs do not stall the thread.
+    const delta = yield* withGenMetadataDatabase(after.path, (database) =>
+      Effect.gen(function* () {
+        const statement = yield* Effect.try({
+          try: () =>
+            database.prepare(
+              "SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC LIMIT 1",
+            ),
+          catch: sessionLogError,
+        });
+        let nextIndex = lastIndex;
+        let added = 0;
+        while (true) {
+          const row = yield* Effect.try({
+            try: () => statement.get(nextIndex),
+            catch: sessionLogError,
+          });
+          if (row === undefined || typeof row["idx"] !== "number") break;
+          nextIndex = row["idx"];
+          if (row["data"] instanceof Uint8Array) {
+            added += genMetadataOutputTokens(row["data"]);
+          }
+          yield* Effect.yieldNow;
         }
-      }
-      return { nextIndex, added };
-    }).pipe(Effect.orElseSucceed(() => undefined));
+        return { nextIndex, added };
+      }),
+    ).pipe(Effect.orElseSucceed(() => undefined));
     if (delta !== undefined) {
       lastIndex = delta.nextIndex;
       accumulatedOutputTokens += delta.added;

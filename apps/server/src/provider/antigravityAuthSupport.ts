@@ -268,11 +268,13 @@ export function antigravityUsageEnvironment(
   baseEnv: NodeJS.ProcessEnv,
   home: string,
   caBundlePath: string | undefined,
+  options: { readonly useFileToken?: boolean } = {},
 ) {
   const environment: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
     if (!removedEnvironmentKeys.has(key.toUpperCase())) environment[key] = value;
   }
+  const useFileToken = options.useFileToken ?? true;
   return {
     ...environment,
     ...(caBundlePath !== undefined &&
@@ -282,8 +284,12 @@ export function antigravityUsageEnvironment(
       : {}),
     HOME: home,
     // Keeps the CLI on the copied token file instead of the keyring entry every profile shares.
-    SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
-    AGY_ACP_FORCE_FILE_STORAGE: "1",
+    ...(useFileToken
+      ? {
+          SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
+          AGY_ACP_FORCE_FILE_STORAGE: "1",
+        }
+      : {}),
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
   };
 }

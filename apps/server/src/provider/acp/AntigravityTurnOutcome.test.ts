@@ -463,7 +463,7 @@ describe("watchAntigravityPromptOutcome", () => {
       const path = yield* Path.Path;
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-output-tokens-" });
       const conversations = path.join(root, "antigravity-acp", "conversations");
-      yield* fs.makeDirectory(conversations, { recursive: true });
+      yield* fs.makeDirectory(path.join(root, "antigravity-acp"), { recursive: true });
       const sessionId = "session-live-speed";
       const file = path.join(conversations, `${sessionId}.db`);
 
@@ -516,9 +516,10 @@ describe("watchAntigravityPromptOutcome", () => {
         }
       };
 
-      // Turn 1 starts before the DB exists.
+      // Turn 1 starts before `conversations/` or the DB exists.
       const readTurn1 = yield* watchAntigravityRunningOutputTokens(root, sessionId);
       assert.isUndefined(yield* readTurn1);
+      yield* fs.makeDirectory(conversations, { recursive: true });
       // Duplicate retry usage in field 17 must not double-count field 4.
       insertRow(0, genRow({ output: 400, thinking: 150, text: 250, retryOutput: 400 }));
       assert.equal(yield* readTurn1, 400);
