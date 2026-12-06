@@ -9,13 +9,15 @@ import {
 import * as Haptics from "expo-haptics";
 import { useGT, useMessages } from "gt-react-native";
 import { useEffectEvent, useRef, useState, type ComponentRef, type ReactNode } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Reanimated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { cn } from "../../lib/cn";
+import { ANDROID_SIZE } from "../../lib/designTokens";
 import { threadRowItemNode, type ThreadRowItemContent } from "../threads/thread-list-v2-items";
 
 const LINES = ["top", "middle", "bottom", "hidden"] as const;
@@ -205,6 +207,7 @@ export function ThreadRowLayoutLanes(props: {
       {LINES.map((line, lineIndex) => {
         const tokens = shown(line);
         const target = drag?.target?.line === line ? drag.target : null;
+        const refusesDrag = line === "hidden" && dragged?.id === "title";
         return (
           <View
             key={line}
@@ -216,6 +219,7 @@ export function ThreadRowLayoutLanes(props: {
               "flex-row gap-2.5 py-3 pl-4 pr-3.5",
               lineIndex > 0 && "border-t border-border-subtle",
               target && "bg-primary/10",
+              refusesDrag && "opacity-50",
             )}
           >
             <Text className="w-[58px] pt-1.5 text-sm text-foreground-muted">
@@ -229,7 +233,7 @@ export function ThreadRowLayoutLanes(props: {
                     : gt({ context: "empty thread row line" })`Drag an item here.`}
                 </Text>
               ) : null}
-              {tokens.map((token) => {
+              {tokens.map((token, shownIndex) => {
                 const found = findSidebarRowToken(layout, token.key);
                 const index = found?.index ?? 0;
                 const label = itemLabel(token);
@@ -249,10 +253,10 @@ export function ThreadRowLayoutLanes(props: {
                     accessibilityLabel={label}
                     accessibilityValue={lineLabels[line]}
                     accessibilityActions={[
-                      ...(line !== "hidden" && index > 0
+                      ...(line !== "hidden" && shownIndex > 0
                         ? [{ name: "earlier", label: gt`Move ${{ item: label }} earlier` }]
                         : []),
-                      ...(line !== "hidden" && index < layout[line].length - 1
+                      ...(line !== "hidden" && shownIndex < tokens.length - 1
                         ? [{ name: "later", label: gt`Move ${{ item: label }} later` }]
                         : []),
                       ...lineMoves.map((other) => ({
@@ -411,13 +415,24 @@ function LayoutChip(props: {
   readonly content: ThreadRowItemContent;
 }) {
   const gt = useGT();
+  const { smallIconSize } = useAndroidControlSizing();
   const { token, content } = props;
+  const androidChipStyle =
+    Platform.OS === "android"
+      ? { minHeight: ANDROID_SIZE.chip, paddingHorizontal: 12, paddingVertical: 4 }
+      : undefined;
   if (token.id === "spacer") {
     return (
-      <View className="h-[30px] flex-row items-center gap-1 rounded-full border border-dashed border-border px-3">
+      <View
+        className={cn(
+          "flex-row items-center gap-1 rounded-full border border-dashed border-border",
+          Platform.OS !== "android" && "h-[30px] px-3",
+        )}
+        style={androidChipStyle}
+      >
         <SymbolView
           name="arrow.left.arrow.right"
-          size={14}
+          size={Platform.OS === "android" ? smallIconSize : 14}
           tintColorClassName="accent-foreground-tertiary"
         />
         <Text className="text-sm text-foreground-muted">
@@ -427,7 +442,13 @@ function LayoutChip(props: {
     );
   }
   return (
-    <View className="h-[30px] min-w-10 items-center justify-center rounded-full bg-subtle px-3">
+    <View
+      className={cn(
+        "min-w-10 items-center justify-center rounded-full bg-subtle",
+        Platform.OS !== "android" && "h-[30px] px-3",
+      )}
+      style={androidChipStyle}
+    >
       <View
         className="flex-row items-center gap-1.5"
         style={{ maxWidth: token.id === "title" ? 170 : 150 }}
@@ -437,10 +458,14 @@ function LayoutChip(props: {
             {content.title}
           </Text>
         ) : (
-          threadRowItemNode(token, content)
+          threadRowItemNode(token, content, { alignToTitleLine: false })
         )}
         {token.form ? (
-          <SymbolView name="chevron.down" size={10} tintColorClassName="accent-foreground-muted" />
+          <SymbolView
+            name="chevron.down"
+            size={Platform.OS === "android" ? smallIconSize : 10}
+            tintColorClassName="accent-foreground-muted"
+          />
         ) : null}
       </View>
     </View>

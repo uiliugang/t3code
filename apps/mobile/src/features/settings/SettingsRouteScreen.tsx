@@ -1,8 +1,5 @@
 import type { SettingsPageTarget } from "./components/settings-page-targets";
-import {
-  navigationCustomizationAvailable,
-  overflowNavigationTabs,
-} from "../layout/workspace/navigation-tab-order";
+import { overflowNavigationTabs } from "../layout/workspace/navigation-tab-order";
 import {
   NAVIGATION_TAB_ICONS,
   WORKSPACE_TAB_LABELS,
@@ -33,7 +30,7 @@ import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection, SettingsSidebarContext } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
 
-import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
+import { useSettingsListScope } from "./components/useSettingsListScope";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { filterSettingsSections } from "./settings-search";
 import { usePaneRole } from "../../components/ui/Pane";
@@ -82,14 +79,14 @@ export function SettingsListScreen(props: {
   const gt = useGT();
   const workspace = useWorkspaceTabControls();
   const settingsQuery = useWorkspaceTabsSelector((state) => state.tabs.settings.query);
-  const environmentMenu = useSettingsEnvironmentMenu();
+  const { searchTrailing, ...scope } = useSettingsListScope();
   return (
     <SettingsSidebarContext value={props.sidebar ? { selected: props.selected } : null}>
       <View className="flex-1 bg-screen">
         <SettingsScreen
           title={gt`Settings`}
           workspaceRoot={props.sidebar}
-          menus={[environmentMenu]}
+          {...scope}
           search={
             workspace
               ? {
@@ -97,6 +94,7 @@ export function SettingsListScreen(props: {
                   onChangeText: (query) =>
                     workspace.dispatch({ type: "query", tab: "settings", query }),
                   placeholder: gt`Search settings`,
+                  trailing: searchTrailing,
                 }
               : undefined
           }
@@ -294,9 +292,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
         page("SettingsAppearance", "paintbrush", gt`Appearance`),
         page("SettingsThreadRows", "text.alignleft", gt`Thread rows`),
         page("SettingsFollowUp", "bubble.left.and.bubble.right", gt`Chat`),
-        ...(navigationCustomizationAvailable()
-          ? [page("SettingsNavigation", "line.3.horizontal", gt`Navigation tabs`)]
-          : []),
+        page("SettingsNavigation", "line.3.horizontal", gt`Navigation tabs`),
         page("SettingsKeyboard", "keyboard", gt`Keyboard`),
         page("SettingsVoice", "mic", gt`Voice`),
       ],
@@ -304,10 +300,10 @@ function useSettingsIndexSections(): SettingsListSection[] {
     {
       title: gt`Agents`,
       rows: [
-        serverPage("SettingsProviderAccounts", "person.crop.circle", "Providers"),
-        serverPage("SettingsSkills", "doc.text", "Skills"),
-        serverPage("SettingsThreads", "text.bubble", "Threads"),
-        page("SettingsScheduledTasks", "clock", "Scheduled tasks"),
+        serverPage("SettingsProviderAccounts", "person.crop.circle", gt`Providers`),
+        serverPage("SettingsSkills", "doc.text", gt`Skills`),
+        serverPage("SettingsThreads", "text.bubble", gt`Threads`),
+        page("SettingsScheduledTasks", "clock", gt`Scheduled tasks`),
       ],
     },
     {

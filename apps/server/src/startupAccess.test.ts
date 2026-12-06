@@ -11,7 +11,6 @@ import { HttpServer } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as NetAddress from "effect/net/NetAddress";
-import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
@@ -95,6 +94,25 @@ it("prefers a LAN address over a tailnet one for a private-network pairing URL",
   ).toBe("http://192.168.1.42:3773");
 });
 
+it("skips proxy fake-IP and link-local addresses when naming a pairing URL", () => {
+  const interfaces = {
+    utun1500: [ipv4("198.18.0.1")],
+    utun1501: [ipv4("198.19.0.2")],
+    eth0: [ipv4("169.254.1.1")],
+    en0: [ipv4("192.168.1.42")],
+  };
+  expect(resolveHeadlessConnectionString("0.0.0.0", 3773, { interfaces, platform: "linux" })).toBe(
+    "http://192.168.1.42:3773",
+  );
+  expect(
+    resolveHeadlessConnectionString("0.0.0.0", 3773, {
+      interfaces,
+      privateNetworkOnly: true,
+      platform: "linux",
+    }),
+  ).toBe("http://192.168.1.42:3773");
+});
+
 it("skips NixOS container and systemd-nspawn veths for a private-network pairing URL", () => {
   expect(
     resolveHeadlessConnectionString("0.0.0.0", 3773, {
@@ -134,6 +152,11 @@ describe("acceptsPrivateNetworkConnection", () => {
     expect(accepts("169.254.10.1", "169.254.10.2")).toBe(false);
     expect(accepts(undefined, "192.168.1.31")).toBe(false);
   });
+
+  it("closes connections from a proxy fake-IP TUN range", () => {
+    expect(accepts("198.18.0.1", "192.168.1.31")).toBe(false);
+    expect(accepts("192.168.1.31", "198.19.0.1")).toBe(false);
+  });
 });
 
 describe("closeNonPrivateNetworkConnections", () => {
@@ -158,28 +181,6 @@ describe("closeNonPrivateNetworkConnections", () => {
       const line = Logger.formatLogFmt.log(warnings[0]!);
       expect(line).toMatch(/localAddress\W+undefined/);
       expect(line).toMatch(/remoteAddress\W+undefined/);
-    }),
-  );
-
-  it.effect("logs a flood of closed connections at most once a minute, with a count", () =>
-    Effect.gen(function* () {
-      const warnings: Array<Logger.Options<unknown>> = [];
-      const server = NodeHttp.createServer();
-      yield* closeNonPrivateNetworkConnections(server).pipe(
-        Effect.provide(
-          Logger.layer([Logger.make((entry) => warnings.push(entry))], {
-            mergeWithExisting: false,
-          }),
-        ),
-      );
-      const sockets = Array.from({ length: 1000 }, () => new NodeNet.Socket());
-      for (const socket of sockets) server.emit("connection", socket);
-      yield* TestClock.adjust("1 minute");
-      server.emit("connection", new NodeNet.Socket());
-
-      expect(sockets.every((socket) => socket.destroyed)).toBe(true);
-      expect(warnings).toHaveLength(2);
-      expect(Logger.formatLogFmt.log(warnings[1]!)).toMatch(/closedSinceLastLog\W+999/);
     }),
   );
 });

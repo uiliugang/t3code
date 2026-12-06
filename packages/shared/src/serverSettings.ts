@@ -148,6 +148,30 @@ const TEXT_GENERATION_FALLBACK_DRIVERS = [
   "antigravity",
 ].map((driver) => ProviderDriverKind.make(driver));
 
+export function fallbackVirtualTextGenerationModelSelection(
+  settings: ServerSettings,
+  isUsable: (selection: ModelSelection) => boolean,
+): ModelSelection | null {
+  if (!settings.virtualModels?.textGenerationModelSelection) return null;
+  const resolved = resolveVirtualModel(
+    settings,
+    virtualModelReference("textGenerationModelSelection"),
+  );
+  if (resolved.virtualModelId || !isUsable(resolved)) return null;
+  if (textGeneratorForSelection(settings, resolved.instanceId) === undefined) {
+    const config = settings.providerInstances[resolved.instanceId]?.config as
+      | { customModels?: unknown; customModelsOnly?: boolean }
+      | undefined;
+    if (
+      config?.customModelsOnly === true &&
+      !readCustomModelEntries(config.customModels).some((entry) => entry.slug === resolved.model)
+    ) {
+      return null;
+    }
+  }
+  return resolved;
+}
+
 /** Configured instances come after every default instance, so they only win when no default qualifies. */
 export function fallbackTextGenerationModelSelection(
   providerInstances: ServerSettings["providerInstances"],

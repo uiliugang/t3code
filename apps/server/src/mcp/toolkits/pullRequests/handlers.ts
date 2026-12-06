@@ -19,8 +19,10 @@ import {
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as GitManager from "../../../git/GitManager.ts";
@@ -51,6 +53,7 @@ import {
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as TaskFolders from "../../../workspace/TaskFolders.ts";
 import * as WorkspaceAccess from "../../../workspace/WorkspaceAccess.ts";
+import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
 import * as McpClientInput from "../../McpClientInput.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -224,7 +227,7 @@ function pullRequestListPosition(link: ThreadPullRequestLink): string {
   );
 }
 
-export function listThreadPullRequests(
+function listThreadPullRequests(
   thread: Pick<OrchestrationV2ThreadShell, "pullRequests">,
   cursor?: string,
   states?: ReadonlyArray<PullRequestState>,
@@ -391,6 +394,9 @@ const make = Effect.gen(function* () {
   const pullRequests = yield* PullRequestService.PullRequestService;
   const git = yield* GitManager.GitManager;
   const workspaceAccess = yield* WorkspaceAccess.WorkspaceAccess;
+  const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
 
   const projects = yield* ProjectService.ProjectService;
   const random = yield* SecureRandom.SecureRandom;
@@ -438,6 +444,31 @@ const make = Effect.gen(function* () {
     pullRequests
       .addressedProject(thread.projectId, workspaceRoot)
       .pipe(Effect.mapError((cause) => new Failure({ cause })));
+
+  // A multi-repository project's folder is usually not a repository itself, so the PR opens from
+  // the one repository the thread works in there.
+  const pullRequestCwd = Effect.fn("PullRequestsToolkit.pullRequestCwd")(function* (
+    thread: OrchestrationV2ThreadShell,
+    project: OrchestrationProjectShell,
+  ) {
+    const own = thread.worktreePath ?? thread.projectWorkspaceRoot ?? project.workspaceRoot;
+    if (project.repositoryIdentity != null) return own;
+    // A repository with no remote also has no identity; its PR must not go to a nested one.
+    const ownIsRepository = yield* fileSystem
+      .exists(path.join(own, ".git"))
+      .pipe(Effect.orElseSucceed(() => false));
+    if (ownIsRepository) return own;
+    const { folders } = yield* workspaceFolders
+      .forThread({ projectId: thread.projectId, worktreePath: thread.worktreePath })
+      .pipe(Effect.mapError(forgeFailure));
+    const repositories = folders.filter((folder) => folder.isGitRepository);
+    if (repositories.length <= 1) return repositories[0]?.path ?? own;
+    return yield* new PullRequestForgeError({
+      detail: `This project's folder is not a repository and holds several (${repositories
+        .map((folder) => folder.name)
+        .join(", ")}), so pull_request_create cannot tell which one to open a PR from.`,
+    });
+  });
 
   const dispatchFailure =
     (Failure: typeof PullRequestLinkFailedError | typeof PullRequestUnlinkFailedError) =>
@@ -541,7 +572,10 @@ const make = Effect.gen(function* () {
   ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
 
   const forgeFailure = (error: { readonly message: string }) =>
-    new PullRequestForgeError({ detail: error.message, cause: error });
+    new PullRequestForgeError({
+      detail: error.message,
+      cause: error,
+    });
 
   // Layers below the target are pinned to the heads read here; the host refuses if any moved.
   const stackMergeScope = Effect.fnUntraced(function* (
@@ -1180,7 +1214,9 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(forgeFailure));
         const failure = listed.errors[0];
         if (listed.entries.length === 0 && failure !== undefined) {
-          return yield* new PullRequestForgeError({ detail: failure.message });
+          return yield* new PullRequestForgeError({
+            detail: failure.message,
+          });
         }
         return {
           pullRequests: listed.entries.map((entry) => ({
@@ -1213,10 +1249,9 @@ const make = Effect.gen(function* () {
         }
         const selected = yield* selectBoundRepository(thread, input.repositoryAlias);
         const cwd =
-          selected?.resource.checkoutRoot ??
-          thread.worktreePath ??
-          thread.projectWorkspaceRoot ??
-          project.workspaceRoot;
+          selected !== undefined
+            ? selected.resource.checkoutRoot
+            : yield* pullRequestCwd(thread, project);
         const repositoryTarget =
           selected !== undefined
             ? {

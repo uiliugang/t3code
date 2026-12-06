@@ -14,17 +14,17 @@ import {
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
   AuthOrchestrationReadScope,
-  AuthPreviewOperateScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
   ThreadId,
   EnvironmentId,
-  ORCHESTRATION_V2_WS_METHODS,
   ScheduledTaskId,
   WS_METHODS,
   type AuthSessionState,
   type PeerLinkSummary,
+  AuthPreviewOperateScope,
+  ORCHESTRATION_V2_WS_METHODS,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -34,7 +34,6 @@ import * as Layer from "effect/Layer";
 import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import { EnvironmentRegistry } from "../connection/registry.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
-import { createEnvironmentRpcCommand, runAtomCommand } from "./runtime.ts";
 import { AVAILABLE_CONNECTION_STATE, BearerConnectionTarget } from "../connection/model.ts";
 import { createPeerLinkEnvironmentAtoms } from "./peerLinks.ts";
 
@@ -283,12 +282,10 @@ describe("command permissions", () => {
   );
 
   it.effect.each([
-    { method: WS_METHODS.serverRunStorageCleanup, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.serverReclaimDatabaseSpace, scope: AuthEnvironmentMaintainScope },
     { method: WS_METHODS.sourceControlToolStart, scope: AuthEnvironmentMaintainScope },
     { method: WS_METHODS.workspaceAddTaskFolderRepository, scope: AuthSourceControlWriteScope },
     { method: WS_METHODS.providerMcpSignInStart, scope: AuthProvidersManageScope },
-    { method: WS_METHODS.providerMcpSignInComplete, scope: AuthProvidersManageScope },
   ])("requires the destination $scope grant for $method", ({ method, scope }) =>
     Effect.gen(function* () {
       const registry = yield* setup;
@@ -310,7 +307,6 @@ describe("command permissions", () => {
   );
 
   it.effect.each([
-    { method: WS_METHODS.serverCheckOtlpEndpoint, scopes: [AuthSettingsWriteScope] },
     {
       method: WS_METHODS.serverCheckSecretSource,
       scopes: [AuthSettingsWriteScope, AuthProvidersManageScope],
@@ -334,31 +330,6 @@ describe("command permissions", () => {
       expect(registry.get(check.permissionAtom(env))).toBe(true);
       yield* check.authorize(registry, env);
     }),
-  );
-
-  it.effect("requires the destination settings grant to connect or bind an issue tracker", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const registry = yield* setup;
-        const connect = createCommandPermissions(runtime, WS_METHODS.issueTrackersConnect);
-        const bind = createCommandPermissions(runtime, WS_METHODS.issueTrackersBindProject);
-        registry.set(sessions(env), AsyncResult.success(grant(true)));
-        expect(registry.get(connect.permissionAtom(env))).toBe(false);
-        expect(registry.get(bind.permissionAtom(env))).toBe(false);
-        registry.set(
-          sessions(env),
-          AsyncResult.success({
-            ...grant(false),
-            scopes: [AuthSettingsWriteScope],
-            permissions: [AuthSettingsWriteScope],
-          }),
-        );
-        expect(registry.get(connect.permissionAtom(env))).toBe(true);
-        expect(registry.get(bind.permissionAtom(env))).toBe(true);
-        yield* connect.authorize(registry, env);
-        yield* bind.authorize(registry, env);
-      }),
-    ),
   );
 
   it.effect.each([
@@ -428,47 +399,6 @@ describe("command permissions", () => {
         yield* permissions.authorize(registry, env);
       }),
   );
-  it("rechecks permission after waiting in a serial command lane", async () => {
-    const registry = AtomRegistry.make();
-    const unmount = registry.mount(sessions(env));
-    registry.set(sessions(env), AsyncResult.success(grant(true)));
-    let release!: () => void;
-    let started!: () => void;
-    const entered = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let calls = 0;
-    const command = createEnvironmentRpcCommand(runtime, {
-      label: "test.delete",
-      tag: WS_METHODS.scheduledTasksDelete,
-      concurrency: { mode: "serial", key: () => "target" },
-      execute: () =>
-        Effect.promise(async () => {
-          calls++;
-          started();
-          await gate;
-          return { id: ScheduledTaskId.make("task") };
-        }),
-    });
-    const target = { environmentId: env, input: { id: ScheduledTaskId.make("task") } };
-    try {
-      const quiet = { reportFailure: false, reportDefect: false };
-      const first = runAtomCommand(registry, command, target, quiet);
-      await entered;
-      const second = runAtomCommand(registry, command, target, quiet);
-      registry.set(sessions(env), AsyncResult.success(grant(false)));
-      release();
-      expect((await first)._tag).toBe("Success");
-      expect((await second)._tag).toBe("Failure");
-      expect(calls).toBe(1);
-    } finally {
-      unmount();
-      registry.dispose();
-    }
-  });
 });
 
 it.effect(

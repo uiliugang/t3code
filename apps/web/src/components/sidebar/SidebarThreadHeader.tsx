@@ -1,6 +1,7 @@
 import { useGT } from "gt-react";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import {
+  HistoryIcon,
   SearchIcon,
   PlusIcon,
   SquarePenIcon,
@@ -22,8 +23,17 @@ import {
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { SidebarInput, SidebarMenuButton } from "../ui/sidebar";
-import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuShortcut } from "../ui/menu";
+import {
+  Menu,
+  MenuTrigger,
+  MenuPopup,
+  MenuItem,
+  MenuItemLabel,
+  MenuSeparator,
+  MenuShortcut,
+} from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { useSearchQueryHistoryStore } from "../../searchQueryHistoryStore";
 
 export interface SidebarThreadHeaderProps {
   projectScope: ReactNode;
@@ -62,6 +72,7 @@ export function SidebarThreadHeader({
 }: SidebarThreadHeaderProps) {
   const t = useUiTranslation();
   const gt = useGT();
+  const history = useSearchQueryHistoryStore();
   const [searchOpen, setSearchOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const returnSearchFocus = useRef(false);
@@ -126,6 +137,37 @@ export function SidebarThreadHeader({
               }
               className="min-w-0 flex-1"
             />
+            {history.queries.length > 0 ? (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <Button
+                      size="icon-micro"
+                      variant="ghost-muted"
+                      aria-label={gt`Recent searches`}
+                    />
+                  }
+                >
+                  <HistoryIcon className="size-3" />
+                </MenuTrigger>
+                <MenuPopup align="end" finalFocus={searchInputRef}>
+                  {history.queries.map((query) => (
+                    <MenuItem key={query} onClick={() => onSearchQueryChange(query)}>
+                      <MenuItemLabel>{query}</MenuItemLabel>
+                    </MenuItem>
+                  ))}
+                  <MenuSeparator />
+                  <MenuItem
+                    onClick={() => {
+                      onSearchQueryChange("");
+                      history.clear();
+                    }}
+                  >
+                    <MenuItemLabel>{gt`Clear search history`}</MenuItemLabel>
+                  </MenuItem>
+                </MenuPopup>
+              </Menu>
+            ) : null}
             <Button
               type="button"
               size="icon-micro"

@@ -2,12 +2,13 @@ import { useRef, useState, type ReactNode } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react-native";
-import { Pressable, Switch, TextInput, View } from "react-native";
+import { Platform, Pressable, Switch, TextInput, View } from "react-native";
 import {
   skillFailureMessage,
   type DiscoveredSkill,
   type EnvironmentId,
   type ManagedSkill,
+  type SkillAction,
   type SkillInspect,
   type SkillInspection,
   type SkillMutation,
@@ -34,10 +35,14 @@ import {
   skillNextCheck,
   skillSourceName,
   skillSourceFailure,
+  skillUnlinkedManagedSkills,
+  skillFollowsAllLocations,
+  parseSkillInstallInput,
   type SkillFilter,
 } from "@t3tools/shared/skillsUi";
 import { useUiLanguage, useUiTranslation } from "../../lib/useUiTranslation";
 import { AppText as Text } from "../../components/ui/AppText";
+import { ROW_MIN_HEIGHT as ANDROID_ROW_MIN_HEIGHT } from "../../components/ui/listMetrics.android";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { ErrorBanner } from "../../components/ui/ErrorBanner";
 import { Notice } from "../../components/ui/Notice";
@@ -61,10 +66,12 @@ function Field({
   label,
   value,
   onChange,
+  onBlur,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
+  onBlur?: () => void;
 }) {
   return (
     <View className="gap-1">
@@ -76,6 +83,7 @@ function Field({
         autoCorrect={false}
         value={value}
         onChangeText={onChange}
+        onBlur={onBlur}
       />
     </View>
   );
@@ -321,38 +329,112 @@ function BatchBindings({
   );
 }
 
+type InstallDraft = Extract<SkillAction, { type: "install" }>;
+
 function Install({
   data,
   disabled,
   mutate,
   onClose,
   existing,
+  initialDraft,
 }: {
   data: SkillSnapshot;
   disabled: boolean;
   mutate: Mutate;
   onClose: () => void;
   existing?: ManagedSkill;
+  initialDraft?: InstallDraft | undefined;
 }) {
   const t = useUiTranslation();
+  const gt = useGT();
   const [sourceId, setSourceId] = useState(
-    existing?.sourceId ?? data.sources.find((source) => source.enabled)?.id ?? "",
+    () =>
+      existing?.sourceId ??
+      (initialDraft && data.sources.some((s) => s.id === initialDraft.sourceId && s.enabled)
+        ? initialDraft.sourceId
+        : undefined) ??
+      data.sources.find((source) => source.enabled)?.id ??
+      "",
   );
   const [locator, setLocator] = useState(
-    existing && !existing.snapshotOnly ? existing.locator : "",
+    existing && !existing.snapshotOnly ? existing.locator : (initialDraft?.locator ?? ""),
   );
-  const [name, setName] = useState(existing?.requestedSkill ?? "");
-  const [targets, setTargets] = useState(() => skillDefaultTargetIds(data.targets));
-  const [policy, setPolicy] = useState<SkillUpdatePolicy>("automatic");
+  const [name, setName] = useState(existing?.requestedSkill ?? initialDraft?.skill ?? "");
+  const [targets, setTargets] = useState(() =>
+    initialDraft ? [...initialDraft.targetIds] : skillDefaultTargetIds(data.targets),
+  );
+  const [followAll, setFollowAll] = useState(() =>
+    initialDraft?.bindingScope
+      ? initialDraft.bindingScope === "all"
+      : (initialDraft
+          ? initialDraft.targetIds.length
+          : skillDefaultTargetIds(data.targets).length) > 0,
+  );
+  const [policy, setPolicy] = useState<SkillUpdatePolicy>(initialDraft?.policy ?? "automatic");
   const [advanced, setAdvanced] = useState(false);
+  const [parsedCommand, setParsedCommand] = useState(false);
+  const source = data.sources.find((entry) => entry.id === sourceId);
+  const needsSkillInput =
+    Boolean(existing) ||
+    source?.kind === "skills" ||
+    (source?.kind === "mtskills" && locator.trim() === "mt");
+  const applyParsedInput = (rawValue: string, allowCommandRewrite: boolean) => {
+    if (existing) return false;
+    const parsed = parseSkillInstallInput(rawValue, data.sources);
+    if (parsed?.matchedCommand && allowCommandRewrite) {
+      if (parsed.sourceId) setSourceId(parsed.sourceId);
+      setLocator(parsed.locator);
+      setName(parsed.skill);
+      setParsedCommand(true);
+      return true;
+    }
+    if (
+      parsed?.sourceId &&
+      parsed.sourceId !== sourceId &&
+      /^(?:https?:\/\/|git@|\/|~\/)/.test(rawValue.trim())
+    ) {
+      setSourceId(parsed.sourceId);
+    }
+    return false;
+  };
+  const handleLocatorChange = (rawValue: string) => {
+    const isBulkInsert = rawValue.length - locator.length > 3;
+    if (applyParsedInput(rawValue, isBulkInsert)) return;
+    setParsedCommand(false);
+    setLocator(rawValue);
+  };
   return (
     <View className="gap-4 border-t border-border-subtle p-4">
       <Text className="font-semibold text-foreground">
         {t(existing ? "Connect update source" : "Install skill")}
       </Text>
       <SourcesMenu data={data} value={sourceId} onChange={setSourceId} />
-      <Field label={t("Skill location")} value={locator} onChange={setLocator} />
-      <Field label={t("Skill name (optional)")} value={name} onChange={setName} />
+      <Field
+        label={t("Skill location")}
+        value={locator}
+        onChange={handleLocatorChange}
+        onBlur={() => {
+          applyParsedInput(locator, true);
+        }}
+      />
+      {parsedCommand && (
+        <Text className="text-xs text-foreground-muted">
+          {gt`Parsed install command automatically.`}
+        </Text>
+      )}
+      {!existing && (
+        <Text className="text-xs text-foreground-muted">
+          {gt`Paste a repository, local path, or CLI command (npx skills add ..., mtskills i ...).`}
+        </Text>
+      )}
+      {needsSkillInput && (
+        <Field
+          label={t(source?.kind === "mtskills" ? "Market ID (for mt)" : "Skill name (optional)")}
+          value={name}
+          onChange={setName}
+        />
+      )}
       <Text className="text-xs text-foreground-muted">
         {t("Paths and credentials belong to the selected environment.")}
       </Text>
@@ -370,8 +452,24 @@ function Install({
             data={data}
             selected={targets}
             disabled={disabled}
-            onChange={setTargets}
+            onChange={(nextIds) => {
+              setTargets(nextIds);
+              if (nextIds.length === 0) setFollowAll(false);
+            }}
           />
+          {targets.length > 0 && (
+            <View className="flex-row items-center gap-3">
+              <Text className="min-w-0 flex-1 text-xs text-foreground-muted">
+                {gt`Automatically link to new enabled locations`}
+              </Text>
+              <Switch
+                accessibilityLabel={gt`Automatically link to new enabled locations`}
+                value={followAll}
+                disabled={disabled}
+                onValueChange={setFollowAll}
+              />
+            </View>
+          )}
           {!targets.length && (
             <Text className="text-xs text-foreground-muted">
               {t("Saved to the library only. Assign a location when you want an agent to use it.")}
@@ -390,6 +488,16 @@ function Install({
             !data.sources.find((source) => source.id === sourceId)?.enabled
           }
           onPress={() => {
+            const parsed = existing ? null : parseSkillInstallInput(locator, data.sources);
+            const effectiveSourceId =
+              parsed?.matchedCommand && parsed.sourceId ? parsed.sourceId : sourceId;
+            const effectiveSource = data.sources.find((entry) => entry.id === effectiveSourceId);
+            const effectiveLocator = (parsed?.matchedCommand ? parsed.locator : locator).trim();
+            const effectiveSkillRaw = parsed?.matchedCommand ? parsed.skill : name;
+            const effectiveNeedsSkill =
+              Boolean(existing) ||
+              effectiveSource?.kind === "skills" ||
+              (effectiveSource?.kind === "mtskills" && effectiveLocator === "mt");
             const action: SkillMutation = existing
               ? {
                   type: "origin",
@@ -400,10 +508,11 @@ function Install({
                 }
               : {
                   type: "install",
-                  sourceId,
-                  locator: locator.trim(),
-                  skill: name.trim(),
+                  sourceId: effectiveSourceId,
+                  locator: effectiveLocator,
+                  skill: effectiveNeedsSkill ? effectiveSkillRaw.trim() : "",
                   targetIds: targets,
+                  bindingScope: followAll && targets.length > 0 ? "all" : "selected",
                   ...(policy !== "automatic" ? { policy } : {}),
                 };
             void mutate(action).then((ok) => {
@@ -479,6 +588,7 @@ function Skill({
   inspect: Inspect;
 }) {
   const t = useUiTranslation();
+  const gt = useGT();
   const [expanded, setExpanded] = useState(false);
   const [choices, setChoices] = useState<string[]>([]);
   const [origin, setOrigin] = useState(false);
@@ -509,6 +619,7 @@ function Skill({
           linked: skill.bindings.filter((target) => target.status === "linked").length,
           total: skill.bindings.length,
         })}
+        {skillFollowsAllLocations(skill) ? ` · ${gt`Auto-syncs new locations`}` : ""}
       </Text>
       {skill.bindings.map((target) => (
         <Text key={target.id} selectable className="text-xs text-foreground-muted">
@@ -677,6 +788,30 @@ function Skill({
               />
             </View>
           ) : null}
+          <View className="flex-row items-center gap-3">
+            <Text className="min-w-0 flex-1 text-xs text-foreground-muted">
+              {gt`Automatically link to new enabled locations`}
+            </Text>
+            <Switch
+              accessibilityLabel={gt`Automatically link to new enabled locations`}
+              value={skillFollowsAllLocations(skill)}
+              disabled={
+                disabled ||
+                configuring ||
+                configuration?.status === "queued" ||
+                configuration?.status === "running"
+              }
+              onValueChange={async (enabled) => {
+                setConfiguring(true);
+                await mutate({
+                  type: "configure",
+                  id: skill.id,
+                  bindingScope: enabled ? "all" : "selected",
+                });
+                setConfiguring(false);
+              }}
+            />
+          </View>
           <TargetSelection
             data={data}
             selected={skillBindingTargetIds(data.targets, skill.bindings)}
@@ -924,6 +1059,11 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
   const [selecting, setSelecting] = useState(false);
   const [detailKey, setDetailKey] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
+  const [installDraft, setInstallDraft] = useState<InstallDraft | undefined>(undefined);
+  const openInstall = (draft?: InstallDraft) => {
+    setInstallDraft(draft);
+    setInstalling(true);
+  };
   const [copying, setCopying] = useState(false);
   const [batchBindings, setBatchBindings] = useState(false);
   const [previews, setPreviews] = useState<
@@ -1219,7 +1359,12 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
             icon="plus"
             accessibilityLabel={t("Install skill")}
             disabled={disabled}
-            onPress={() => setInstalling(!installing)}
+            onPress={() => {
+              if (installing) {
+                setInstalling(false);
+                setInstallDraft(undefined);
+              } else openInstall();
+            }}
           />
           {tab === "skills" && (
             <ControlPill
@@ -1284,10 +1429,19 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
           )}
         {installing && (
           <Install
+            key={
+              installDraft
+                ? `${installDraft.sourceId}:${installDraft.locator}:${installDraft.skill}`
+                : "new"
+            }
             data={data}
             disabled={disabled}
             mutate={mutate}
-            onClose={() => setInstalling(false)}
+            initialDraft={installDraft}
+            onClose={() => {
+              setInstalling(false);
+              setInstallDraft(undefined);
+            }}
           />
         )}
         {previewError && (
@@ -1314,13 +1468,7 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
                       )}
                 </Text>
                 <TargetSelection
-                  data={{
-                    ...data,
-                    targets: data.targets.filter(
-                      (target) =>
-                        target.id === "directory:shared" || skill.targetIds?.includes(target.id),
-                    ),
-                  }}
+                  data={data}
                   selected={locations[skill.path] ?? []}
                   disabled={disabled}
                   onChange={(ids) => setLocations((current) => ({ ...current, [skill.path]: ids }))}
@@ -1341,26 +1489,34 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
                     ({ skill }) => !skill.targetIds?.length || !locations[skill.path]?.length,
                   )
                 }
-                onPress={() =>
+                onPress={() => {
+                  const allEnabledIds = skillDefaultTargetIds(data.targets);
                   void mutate({
                     type: "batch",
                     operations: previews
                       .filter((item) => !item.preview.external)
-                      .map(({ skill, preview: item }) => ({
-                        type: "adopt",
-                        path: skill.path,
-                        digest: item.digest,
-                        mode: "takeover",
-                        targetIds: locations[skill.path] ?? [],
-                        ...(item.origin ? { origin: item.origin } : {}),
-                      })),
+                      .map(({ skill, preview: item }) => {
+                        const chosenIds = locations[skill.path] ?? [];
+                        const allSelected =
+                          allEnabledIds.length > 0 &&
+                          allEnabledIds.every((id) => chosenIds.includes(id));
+                        return {
+                          type: "adopt",
+                          path: skill.path,
+                          digest: item.digest,
+                          mode: "takeover",
+                          targetIds: chosenIds,
+                          bindingScope: allSelected ? "all" : "selected",
+                          ...(item.origin ? { origin: item.origin } : {}),
+                        };
+                      }),
                   }).then((ok) => {
                     if (ok) {
                       setPreviews([]);
                       setSelected([]);
                     }
-                  })
-                }
+                  });
+                }}
               />
               <ControlPill label={t("Cancel")} onPress={() => setPreviews([])} />
             </View>
@@ -1527,6 +1683,11 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
                       }
                       disabled={selecting && row.kind === "discovered" && row.skill.external}
                       className="min-w-0 flex-1 flex-row items-center gap-3 py-4"
+                      style={
+                        Platform.OS === "android"
+                          ? { minHeight: ANDROID_ROW_MIN_HEIGHT.twoLineItem }
+                          : undefined
+                      }
                       onPress={() => {
                         if (selecting) {
                           if (row.kind === "discovered" && row.skill.external) return;
@@ -1556,7 +1717,7 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
                           </Text>
                         )}
                       </View>
-                      {!selecting && (
+                      {!selecting && Platform.OS !== "android" && (
                         <SymbolView
                           name="chevron.right"
                           size={16}
@@ -1640,80 +1801,137 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
         )}
         {tab === "targets" && (
           <>
-            {skillTargetGroups(data.targets).map((group) => (
-              <View key={group.directory} className="gap-2 border-t border-border-subtle py-4">
-                <View className="flex-row flex-wrap items-center gap-3">
-                  <Text className="flex-1 text-foreground">
-                    {group.targets
-                      .map((target) =>
-                        target.id === "directory:shared" ? t("Shared skills") : target.label,
-                      )
-                      .join(" · ")}
-                  </Text>
-                  {!group.enabled && (
-                    <View
-                      className="flex-row items-center gap-1"
-                      accessibilityLabel={t("Disabled")}
-                    >
-                      <SymbolView
-                        name="slash.circle"
-                        size={16}
-                        tintColorClassName="text-foreground-muted"
+            {skillTargetGroups(data.targets).map((group) => {
+              const unlinked = group.enabled
+                ? skillUnlinkedManagedSkills(data.skills, group.directory)
+                : [];
+              const linkOperations = unlinked.length
+                ? skillBatchBindingOperations(
+                    unlinked,
+                    data.targets,
+                    [group.targets[0]!.id],
+                    "add",
+                    data.incrementalLocationChanges,
+                  )
+                : null;
+              return (
+                <View key={group.directory} className="gap-2 border-t border-border-subtle py-4">
+                  <View className="flex-row flex-wrap items-center gap-3">
+                    <Text className="flex-1 text-foreground">
+                      {group.targets
+                        .map((target) =>
+                          target.id === "directory:shared" ? t("Shared skills") : target.label,
+                        )
+                        .join(" · ")}
+                    </Text>
+                    {!group.enabled && (
+                      <View
+                        className="flex-row items-center gap-1"
+                        accessibilityLabel={t("Disabled")}
+                      >
+                        <SymbolView
+                          name="slash.circle"
+                          size={16}
+                          tintColorClassName="text-foreground-muted"
+                        />
+                        <Text className="text-xs text-foreground-muted">{t("Disabled")}</Text>
+                      </View>
+                    )}
+                    {!group.shared && !group.hasSkills && (
+                      <ControlPill
+                        label={t("Remove location")}
+                        icon="trash"
+                        accessibilityLabel={t("Remove location {name}", {
+                          name: group.targets.map((target) => target.label).join(" · "),
+                        })}
+                        disabled={disabled}
+                        onPress={() =>
+                          void mutate({ type: "target.remove", targetId: group.targets[0]!.id })
+                        }
                       />
-                      <Text className="text-xs text-foreground-muted">{t("Disabled")}</Text>
+                    )}
+                    {(group.hasSkills || !group.enabled) && (
+                      <Switch
+                        accessibilityLabel={t("Enable location {name}", {
+                          name: group.targets.map((target) => target.label).join(" · "),
+                        })}
+                        value={group.enabled}
+                        disabled={disabled}
+                        onValueChange={(enabled) =>
+                          void mutate({
+                            type: "target.configure",
+                            targetId: group.targets[0]!.id,
+                            enabled,
+                          })
+                        }
+                      />
+                    )}
+                  </View>
+                  <Text selectable className="text-xs text-foreground-muted">
+                    {group.directory}
+                  </Text>
+                  <Text className="text-xs text-foreground-muted">
+                    {t("{count} managed skills", {
+                      count: data.skills.filter((skill) =>
+                        skill.bindings.some(
+                          (binding) =>
+                            group.targets.some((target) => target.id === binding.id) ||
+                            binding.directory === group.directory,
+                        ),
+                      ).length,
+                    })}
+                  </Text>
+                  {linkOperations && linkOperations.length > 0 && (
+                    <View className="flex-row">
+                      <ControlPill
+                        label={gt`Link ${{ count: linkOperations.length }} skills`}
+                        disabled={disabled || linkOperations.length > 200}
+                        onPress={() => void mutate({ type: "batch", operations: linkOperations })}
+                      />
                     </View>
                   )}
-                  {!group.shared && !group.hasSkills && (
+                  {group.targets.length > 1 && (
+                    <Text className="text-xs text-foreground-muted">
+                      {t("This directory is shared by multiple instances.")}
+                    </Text>
+                  )}
+                </View>
+              );
+            })}
+            {Boolean(data.removedTargets?.length) && (
+              <View className="gap-2 border-t border-border-subtle py-4">
+                <Text className="text-sm font-t3-medium text-foreground">
+                  {gt`Removed locations (${{ count: skillTargetGroups(data.removedTargets ?? []).length }})`}
+                </Text>
+                {skillTargetGroups(data.removedTargets ?? []).map((group) => (
+                  <View key={group.directory} className="flex-row items-center gap-3 py-1">
+                    <View className="min-w-0 flex-1">
+                      <Text className="text-foreground">
+                        {group.targets
+                          .map((target) =>
+                            target.id === "directory:shared" ? t("Shared skills") : target.label,
+                          )
+                          .join(" · ")}
+                      </Text>
+                      <Text selectable className="text-xs text-foreground-muted">
+                        {group.directory}
+                      </Text>
+                    </View>
                     <ControlPill
-                      label={t("Remove location")}
-                      icon="trash"
-                      accessibilityLabel={t("Remove location {name}", {
-                        name: group.targets.map((target) => target.label).join(" · "),
-                      })}
+                      label={gt`Restore`}
                       disabled={disabled}
                       onPress={() =>
-                        void mutate({ type: "target.remove", targetId: group.targets[0]!.id })
-                      }
-                    />
-                  )}
-                  {(group.hasSkills || !group.enabled) && (
-                    <Switch
-                      accessibilityLabel={t("Enable location {name}", {
-                        name: group.targets.map((target) => target.label).join(" · "),
-                      })}
-                      value={group.enabled}
-                      disabled={disabled}
-                      onValueChange={(enabled) =>
                         void mutate({
                           type: "target.configure",
                           targetId: group.targets[0]!.id,
-                          enabled,
+                          enabled: true,
                         })
                       }
                     />
-                  )}
-                </View>
-                <Text selectable className="text-xs text-foreground-muted">
-                  {group.directory}
-                </Text>
-                <Text className="text-xs text-foreground-muted">
-                  {t("{count} managed skills", {
-                    count: data.skills.filter((skill) =>
-                      skill.bindings.some(
-                        (binding) =>
-                          group.targets.some((target) => target.id === binding.id) ||
-                          binding.directory === group.directory,
-                      ),
-                    ).length,
-                  })}
-                </Text>
-                {group.targets.length > 1 && (
-                  <Text className="text-xs text-foreground-muted">
-                    {t("This directory is shared by multiple instances.")}
-                  </Text>
-                )}
+                  </View>
+                ))}
               </View>
-            ))}
+            )}
             <Field label={t("Agent name")} value={label} onChange={setLabel} />
             <Field label={t("Skills directory")} value={directory} onChange={setDirectory} />
             <ControlPill
@@ -1789,11 +2007,23 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
                 </Text>
               )}
               {job.status === "failed" && (
-                <ControlPill
-                  label={t("Retry this operation")}
-                  disabled={disabled}
-                  onPress={() => void mutate(job.input)}
-                />
+                <View className="flex-row flex-wrap gap-2">
+                  {job.input.type === "install" && (
+                    <ControlPill
+                      label={gt`Edit & retry`}
+                      disabled={disabled}
+                      onPress={() => {
+                        openInstall(job.input as InstallDraft);
+                        setTab("skills");
+                      }}
+                    />
+                  )}
+                  <ControlPill
+                    label={t("Retry this operation")}
+                    disabled={disabled}
+                    onPress={() => void mutate(job.input)}
+                  />
+                </View>
               )}
               {job.input.type === "adopt" &&
                 (job.status === "queued" || job.status === "waiting") && (

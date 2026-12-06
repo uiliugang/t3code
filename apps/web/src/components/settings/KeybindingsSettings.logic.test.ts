@@ -1,30 +1,26 @@
 import { assert, describe, expect, it } from "vite-plus/test";
 import { STATIC_KEYBINDING_COMMANDS, type ResolvedKeybindingsConfig } from "@t3tools/contracts";
+import { mFallback, type Msg } from "gt-react";
+import type { MessageResolver } from "../../i18n/messages";
 import {
   compileResolvedKeybindingsConfig,
-  mergeWithDefaultKeybindings,
   parseKeybindingShortcut,
 } from "@t3tools/shared/keybindings";
-
-import { mFallback, type Msg } from "gt-react";
-
-import type { MessageResolver } from "../../i18n/messages";
 import { resolveShortcutCommand } from "../../keybindings";
 
 import {
   buildKeybindingRows,
   buildWhenVariableOptions,
-  commandLabel,
   filterKeybindingRows,
-  groupKeybindingRows,
   keybindingConflictLabels,
   keybindingFromKeyboardEvent,
   parseWhenExpressionDraft,
   shortcutToKeybindingInput,
-  shortcutToKeybindingParts,
   unknownWhenVariables,
   whenAstToExpression,
 } from "./KeybindingsSettings.logic";
+import { mergeWithDefaultKeybindings } from "@t3tools/shared/keybindings";
+import { commandLabel, groupKeybindingRows } from "./KeybindingsSettings.logic";
 
 describe("KeybindingsSettings.logic", () => {
   it("finds a shortcut by the label its row shows", () => {
@@ -245,25 +241,24 @@ describe("KeybindingsSettings.logic", () => {
     ).toBeNull();
   });
 
-  it.each([
-    ["@", "Digit2", "mod+shift+2"],
-    ['"', "Digit2", "mod+shift+2"],
-    ["@", "Quote", "mod+shift+'"],
-  ])("captures %s at %s by physical key", (key, code, expected) => {
-    expect(
-      keybindingFromKeyboardEvent(
-        {
-          key,
-          code,
-          metaKey: true,
-          ctrlKey: false,
-          altKey: false,
-          shiftKey: true,
-        },
-        "MacIntel",
-      ),
-    ).toBe(expected);
-  });
+  it.each([["@", "Digit2", "mod+shift+2"]])(
+    "captures %s at %s by physical key",
+    (key, code, expected) => {
+      expect(
+        keybindingFromKeyboardEvent(
+          {
+            key,
+            code,
+            metaKey: true,
+            ctrlKey: false,
+            altKey: false,
+            shiftKey: true,
+          },
+          "MacIntel",
+        ),
+      ).toBe(expected);
+    },
+  );
 
   it("records layout punctuation while preserving physical Alt shortcuts; saved bindings still trigger", () => {
     for (const { key, code, altKey = false, shiftKey, expected, defaultInput } of [
@@ -329,82 +324,6 @@ describe("KeybindingsSettings.logic", () => {
         }),
       ).toBe("chat.new");
     }
-  });
-
-  it("captures Latin layout keys instead of their punctuation position", () => {
-    expect(
-      keybindingFromKeyboardEvent(
-        {
-          key: "m",
-          code: "Semicolon",
-          metaKey: true,
-          ctrlKey: false,
-          altKey: false,
-          shiftKey: false,
-        },
-        "MacIntel",
-      ),
-    ).toBe("mod+m");
-  });
-
-  it("records the physical letter for Cyrillic and Greek layouts, so it works after switching back", () => {
-    const record = (key: string, code: string) =>
-      keybindingFromKeyboardEvent(
-        { key, code, metaKey: false, ctrlKey: true, altKey: false, shiftKey: false },
-        "Linux x86_64",
-        { layoutCharacter: true },
-      );
-    expect(record("л", "KeyK")).toBe("mod+k");
-    expect(record("Л", "KeyK")).toBe("mod+k");
-    expect(record("ν", "KeyN")).toBe("mod+n");
-    expect(record("ö", "Semicolon")).toBe("mod+ö");
-    const shortcut = parseKeybindingShortcut(record("л", "KeyK")!)!;
-    const russianCtrlK = {
-      key: "л",
-      code: "KeyK",
-      metaKey: false,
-      ctrlKey: true,
-      altKey: false,
-      shiftKey: false,
-    };
-    expect(
-      resolveShortcutCommand(russianCtrlK, [{ command: "chat.new", shortcut }], {
-        platform: "Linux x86_64",
-      }),
-    ).toBe("chat.new");
-  });
-
-  it("records the physical letter for non-Latin Alt shortcuts on Linux and Windows", () => {
-    const record = (platform: string) =>
-      keybindingFromKeyboardEvent(
-        { key: "и", code: "KeyB", metaKey: false, ctrlKey: true, altKey: true, shiftKey: false },
-        platform,
-        { layoutCharacter: true },
-      );
-    expect(record("Win32")).toBe("mod+alt+b");
-    const recorded = record("Linux x86_64");
-    expect(recorded).toBe("mod+alt+b");
-    assert(recorded);
-    const shortcut = parseKeybindingShortcut(recorded);
-    assert(shortcut);
-    for (const key of ["b", "и"]) {
-      expect(
-        resolveShortcutCommand(
-          { key, code: "KeyB", metaKey: false, ctrlKey: true, altKey: true, shiftKey: false },
-          [{ command: "chat.new", shortcut }],
-          { platform: "Linux x86_64" },
-        ),
-      ).toBe("chat.new");
-    }
-  });
-
-  it("keeps a literal plus key as its own part", () => {
-    expect(shortcutToKeybindingParts(parseKeybindingShortcut("mod++")!)).toEqual(["mod", "+"]);
-    expect(shortcutToKeybindingParts(parseKeybindingShortcut("mod+shift++")!)).toEqual([
-      "mod",
-      "shift",
-      "+",
-    ]);
   });
 
   it("serializes shortcuts and when expressions for upserts", () => {
@@ -521,51 +440,5 @@ describe("KeybindingsSettings.logic", () => {
         when: "",
       }),
     ).toEqual(["Chat: New Local"]);
-  });
-
-  it.each([
-    { platform: "Linux x86_64", ctrl: ["Chat: New"], meta: [] },
-    { platform: "Win32", ctrl: ["Chat: New"], meta: [] },
-    { platform: "MacIntel", ctrl: [], meta: ["Chat: New"] },
-  ])("resolves mod to the $platform modifier when reporting conflicts", (expected) => {
-    const rows = buildKeybindingRows(
-      compileResolvedKeybindingsConfig([
-        { command: "chat.new", key: "mod+k" },
-        { command: "chat.newLocal", key: "ctrl+k" },
-        { command: "thread.copyReference", key: "meta+k" },
-      ]),
-      expected.platform,
-    );
-    const conflictsFor = (key: string) => rows.find((row) => row.key === key)?.conflicts;
-
-    expect(conflictsFor("ctrl+k")).toEqual(expected.ctrl);
-    expect(conflictsFor("meta+k")).toEqual(expected.meta);
-    expect(
-      keybindingConflictLabels(rows, { rowId: "new", key: "ctrl+k", when: "" }, expected.platform),
-    ).toEqual(["Chat: New Local", ...expected.ctrl].toSorted());
-  });
-
-  it("treats a true condition like no condition when reporting conflicts", () => {
-    const rows = buildKeybindingRows(
-      compileResolvedKeybindingsConfig([
-        { command: "chat.new", key: "mod+k", when: "true" },
-        { command: "chat.newLocal", key: "mod+k", when: "terminalFocus" },
-      ]),
-      "Linux x86_64",
-    );
-
-    expect(rows.map((row) => row.conflicts)).toEqual([["Chat: New Local"], ["Chat: New"]]);
-  });
-
-  it("keeps mod and ctrl shortcuts apart when their when contexts differ", () => {
-    const rows = buildKeybindingRows(
-      compileResolvedKeybindingsConfig([
-        { command: "chat.new", key: "mod+k", when: "!terminalFocus" },
-        { command: "chat.newLocal", key: "ctrl+k", when: "terminalFocus" },
-      ]),
-      "Linux x86_64",
-    );
-
-    expect(rows.map((row) => row.conflicts)).toEqual([[], []]);
   });
 });

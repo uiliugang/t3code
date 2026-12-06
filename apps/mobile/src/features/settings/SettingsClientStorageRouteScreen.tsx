@@ -23,7 +23,7 @@ import { useSavedRemoteConnections } from "../../state/use-remote-environment-re
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
-import { formatBytes } from "../../lib/formatBytes";
+import { formatBytes } from "@t3tools/shared/formatBytes";
 import { ApplicationConfigurationSettings } from "./ConfigurationSettings";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";

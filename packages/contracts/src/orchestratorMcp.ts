@@ -28,6 +28,7 @@ import {
 } from "./scheduledTask.ts";
 import { ProviderInteractionMode, ProviderRequestKind, RuntimeMode } from "./providerPolicy.ts";
 import { PullRequestState } from "./pullRequest.ts";
+import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "./chatAttachment.ts";
 import {
   ThreadLinkedPullRequest,
   ThreadPullRequestKey,
@@ -690,11 +691,27 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
 });
 export type OrchestratorMcpProviderCapability = typeof OrchestratorMcpProviderCapability.Type;
 
+/** One file of an imported message, already uploaded here as a pending upload. */
+export const OrchestratorMcpImportedAttachment = Schema.Struct({
+  attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  type: Schema.Literals(["image", "file"]),
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
+  mimeType: TrimmedNonEmptyString.check(Schema.isMaxLength(100)),
+  sizeBytes: NonNegativeInt.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(PROVIDER_SEND_TURN_MAX_FILE_BYTES),
+  ),
+});
+export type OrchestratorMcpImportedAttachment = typeof OrchestratorMcpImportedAttachment.Type;
+
 /** One message of a conversation moved here from another environment. */
 export const OrchestratorMcpImportedMessage = Schema.Struct({
   role: Schema.Literals(["user", "assistant"]),
   text: Schema.String.check(Schema.isMaxLength(200_000)),
   createdAt: IsoDateTime,
+  attachments: Schema.optionalKey(
+    Schema.Array(OrchestratorMcpImportedAttachment).check(Schema.isMaxLength(20)),
+  ),
 });
 export type OrchestratorMcpImportedMessage = typeof OrchestratorMcpImportedMessage.Type;
 
@@ -823,6 +840,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
         driverKind: ProviderDriverKind,
         model: TrimmedNonEmptyString,
         options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+        inheritsParentModel: Schema.optional(Schema.Boolean),
       }),
     ),
   ),

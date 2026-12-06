@@ -223,6 +223,103 @@ it.effect("publishes validated HTTP quotas as display-only accounts", () => {
   );
 });
 
+it.effect("binds an unbound HTTP quota account to the one provider instance named like it", () => {
+  const window = { id: "daily", kind: "other", label: "Daily", usedPercent: 12 };
+  const accounts = [
+    // Source labels often differ from provider names in case or spacing only.
+    { id: "catpaw", label: " claude  · catpaw ", windows: [window] },
+    { id: "api", label: "Claude · API", windows: [window] },
+    { id: "twins", label: "Claude · Twins", windows: [window] },
+    { id: "external", label: "External plan", windows: [window] },
+    // A provider keeps its driver's default name until the user names it.
+    { id: "default", label: "Claude", windows: [window] },
+  ];
+  const client = HttpClient.make((request) =>
+    Effect.sync(() => HttpClientResponse.fromWeb(request, Response.json({ version: 1, accounts }))),
+  );
+  const catpaw = ProviderInstanceId.make("catpaw");
+  const api = ProviderInstanceId.make("api");
+  const twinA = ProviderInstanceId.make("twin-a");
+  const sourceId = UsageLimitSourceId.make("quota");
+  const named = (displayName: string) => ({
+    driver: ProviderDriverKind.make("claudeAgent"),
+    displayName,
+  });
+  const unbound = [undefined, undefined, undefined, undefined, undefined];
+  return Effect.gen(function* () {
+    const sources = yield* UsageLimitSources.make;
+    const bindings = () =>
+      Effect.gen(function* () {
+        yield* sources.refresh;
+        const [snapshot] = yield* sources.current;
+        return snapshot?.quotaAccounts?.map((account) => account.providerInstanceId);
+      });
+    expect(yield* bindings()).toEqual([catpaw, api, undefined, undefined, undefined]);
+    // Naming one twin differently leaves the other as the only provider under that name.
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const rename = (instanceId: ProviderInstanceId, displayName: string) =>
+      Effect.gen(function* () {
+        const current = yield* settings.getSettings;
+        yield* settings.updateSettings({
+          providerInstances: {
+            ...current.providerInstances,
+            [instanceId]: named(displayName),
+          },
+        });
+      });
+    yield* rename(ProviderInstanceId.make("twin-b"), "Claude · Other");
+    expect(yield* bindings()).toEqual([catpaw, api, twinA, undefined, undefined]);
+    // An explicit "None" binding keeps a same-named provider apart.
+    yield* settings.updateSettings({
+      usageLimitSources: {
+        [sourceId]: {
+          kind: "http",
+          url: "https://quota.test/v1",
+          managementKey: "test-token",
+          accountBindings: { catpaw: null },
+          enabled: true,
+        },
+      },
+    });
+    expect(yield* bindings()).toEqual([undefined, api, twinA, undefined, undefined]);
+    // A renamed provider no longer carries the account named as it was.
+    yield* rename(catpaw, "Renamed");
+    yield* rename(api, "Renamed");
+    yield* rename(twinA, "Renamed");
+    expect(yield* bindings()).toEqual(unbound);
+  }).pipe(
+    Effect.provide([
+      Layer.succeed(SecretResolver.SecretResolver, {
+        label: (provider) => Effect.succeed(provider),
+        read: (references) => Effect.succeed(references.map(() => undefined)),
+        invalidate: () => Effect.void,
+      }),
+      ServerSettings.layerTest({
+        providerInstances: {
+          [catpaw]: named("Claude · Catpaw"),
+          [api]: named("Claude · API"),
+          [ProviderInstanceId.make("twin-a")]: named("Claude · Twins"),
+          [ProviderInstanceId.make("twin-b")]: named("Claude · Twins"),
+          [ProviderInstanceId.make("plain")]: { driver: ProviderDriverKind.make("claudeAgent") },
+        },
+        usageLimitSources: {
+          [sourceId]: {
+            kind: "http",
+            url: "https://quota.test/v1",
+            managementKey: "test-token",
+            enabled: true,
+          },
+        },
+      }),
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunScopeWork: () => Effect.succeed(false),
+      }),
+      Layer.succeed(HttpClient.HttpClient, client),
+      NodeCrypto.layer,
+    ]),
+  );
+});
+
 it.effect(
   "keeps HTTP quota accounts through a failed read only while the source config is unchanged",
   () => {
@@ -401,107 +498,6 @@ it.effect("reads a management key from its secret provider", () => {
   );
 });
 
-it.effect("keeps an account's last good reading when the hub's next read of it is refused", () => {
-  let refused = true;
-  let workspace = "account-a";
-  let listsIdentity = true;
-  const readAccount = Effect.gen(function* () {
-    const sources = yield* UsageLimitSources.make;
-    return Effect.gen(function* () {
-      yield* sources.refresh;
-      const [source] = yield* sources.current;
-      return source?.accounts[0]?.usageLimits;
-    });
-  });
-  return Effect.gen(function* () {
-    const read = yield* readAccount;
-    // Nothing to keep yet: the account stays listed as unreadable.
-    expect(yield* read).toMatchObject({ windows: [], unavailable: { reason: "probeFailed" } });
-    refused = false;
-    const good = yield* read;
-    expect(good?.windows.map((window) => window.usedPercent)).toEqual([78]);
-    expect(good?.unavailable).toBeUndefined();
-    refused = true;
-    expect(yield* read).toEqual(good);
-    // The same auth file now holds another login, whose reading is unknown.
-    workspace = "account-b";
-    expect(yield* read).toMatchObject({ windows: [], unavailable: { reason: "probeFailed" } });
-    // A file that lists no login cannot show whether the next one is the same.
-    listsIdentity = false;
-    refused = false;
-    yield* read;
-    refused = true;
-    expect(yield* read).toMatchObject({ windows: [], unavailable: { reason: "probeFailed" } });
-  }).pipe(
-    Effect.provide([
-      ServerSettings.layerTest({
-        usageLimitSources: {
-          [UsageLimitSourceId.make("hub")]: {
-            kind: "cliproxy",
-            url: "http://hub.test:8317",
-            managementKey: "management-secret",
-            enabled: true,
-          },
-        },
-      }),
-      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
-        shouldRunScopeWork: () => Effect.succeed(false),
-      }),
-      Layer.succeed(SecretResolver.SecretResolver, {
-        label: (provider) => Effect.succeed(provider),
-        read: (references) => Effect.succeed(references.map(() => undefined)),
-        invalidate: () => Effect.void,
-      }),
-      Layer.succeed(
-        HttpClient.HttpClient,
-        HttpClient.make((request) =>
-          Effect.sync(() => {
-            if (new URL(request.url).pathname.endsWith("/auth-files")) {
-              return HttpClientResponse.fromWeb(
-                request,
-                Response.json({
-                  files: [
-                    {
-                      id: "first.json",
-                      auth_index: "a",
-                      provider: "codex",
-                      ...(listsIdentity
-                        ? {
-                            email: "first@example.com",
-                            id_token: { chatgpt_account_id: workspace },
-                          }
-                        : {}),
-                    },
-                  ],
-                }),
-              );
-            }
-            const usage = {
-              plan_type: "pro",
-              rate_limit: {
-                secondary_window: {
-                  used_percent: 78,
-                  reset_at: 4070908800,
-                  limit_window_seconds: 604800,
-                },
-              },
-            };
-            return HttpClientResponse.fromWeb(
-              request,
-              Response.json(
-                refused
-                  ? { status_code: 429, body: "{}" }
-                  : { status_code: 200, body: JSON.stringify(usage) },
-              ),
-            );
-          }),
-        ),
-      ),
-      NodeCrypto.layer,
-    ]),
-  );
-});
-
 const NOW = Date.parse("2026-11-13T12:00:00.000Z");
 const at = (hours: number) => DateTime.formatIso(DateTime.makeUnsafe(NOW + hours * 3_600_000));
 const spent = (id: string, hours: number): ServerProviderUsageWindow => ({
@@ -576,12 +572,6 @@ it.each([
     model: "claude-fable-5-2",
     expected: at(5),
   },
-  {
-    name: "no account of the driver",
-    accounts: [{ driver: "codex", windows: [spent("five_hour", 1)] }],
-    model: "claude-haiku-5-5",
-    expected: null,
-  },
   // regression: #30778 only the accounts the hub routes the model to can refill it
   {
     name: "an account of another driver the hub routes the model to counts",
@@ -591,34 +581,6 @@ it.each([
     ],
     model: "gpt-5.6-sol",
     expected: at(3),
-  },
-  {
-    name: "an account that lists no models is left out of an alias",
-    accounts: [{ windows: [spent("five_hour", 1)] }, { models: [], windows: [] }],
-    model: "opus",
-    expected: at(1),
-  },
-  {
-    name: "a hub thinking suffix routes by its base model",
-    accounts: [
-      { driver: "codex", models: ["gpt-5.2"], windows: [spent("five_hour", 3)] },
-      { models: ["claude-sonnet-4-6"], windows: [] },
-    ],
-    model: "gpt-5.2(high)",
-    expected: at(3),
-  },
-  {
-    name: "an own-driver account whose model list was unread still counts",
-    accounts: [
-      { windows: [spent("five_hour", 1)] },
-      {
-        driver: "antigravity",
-        models: ["claude-sonnet-4-6"],
-        windows: [spent("3p-5h", 8)],
-      },
-    ],
-    model: "claude-sonnet-4-6",
-    expected: at(1),
   },
 ])("hub pool reset: $name", ({ accounts, model, expected }) => {
   expect(

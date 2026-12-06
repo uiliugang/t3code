@@ -365,10 +365,26 @@ export type HeldThreadTimeline<T extends readonly unknown[]> = {
   entries: T;
 };
 
-const MAX_REMEMBERED_THREAD_TIMELINES = 16;
+const MAX_REMEMBERED_THREAD_TIMELINES = 8;
+const MAX_REMEMBERED_TIMELINE_ENTRIES = 600;
 
 let rememberedThreadTimelines = new Map<string, HeldThreadTimeline<readonly unknown[]>>();
 let rememberedThreadTimelineOrder: string[] = [];
+
+function evictOldestRememberedThreadTimeline(): void {
+  const evicted = rememberedThreadTimelineOrder.shift();
+  if (evicted !== undefined) {
+    rememberedThreadTimelines.delete(evicted);
+  }
+}
+
+function rememberedThreadTimelineEntryCount(): number {
+  let total = 0;
+  for (const held of rememberedThreadTimelines.values()) {
+    total += held.entries.length;
+  }
+  return total;
+}
 
 function rememberThreadTimelineEntries(held: HeldThreadTimeline<readonly unknown[]>): void {
   if (held.threadKey === null) {
@@ -380,11 +396,26 @@ function rememberThreadTimelineEntries(held: HeldThreadTimeline<readonly unknown
     held.threadKey,
   ];
   while (rememberedThreadTimelineOrder.length > MAX_REMEMBERED_THREAD_TIMELINES) {
-    const evicted = rememberedThreadTimelineOrder.shift();
-    if (evicted !== undefined) {
-      rememberedThreadTimelines.delete(evicted);
+    evictOldestRememberedThreadTimeline();
+  }
+  // Always keep the timeline just written, even when it alone exceeds the budget.
+  while (
+    rememberedThreadTimelineOrder.length > 1 &&
+    rememberedThreadTimelineEntryCount() > MAX_REMEMBERED_TIMELINE_ENTRIES
+  ) {
+    evictOldestRememberedThreadTimeline();
+  }
+}
+
+/** @public */
+export function trimRememberedThreadTimelines(keepThreadKey: string | null = null): void {
+  for (const threadKey of rememberedThreadTimelines.keys()) {
+    if (threadKey !== keepThreadKey) {
+      rememberedThreadTimelines.delete(threadKey);
     }
   }
+  rememberedThreadTimelineOrder =
+    keepThreadKey !== null && rememberedThreadTimelines.has(keepThreadKey) ? [keepThreadKey] : [];
 }
 
 export function rememberReadyThreadTimeline<T extends readonly unknown[]>(
@@ -1689,7 +1720,14 @@ const LIVE_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running"]
  * foreground work, so they never count as background. The provider roster is
  * not run-tied, so it drops entries naming a live run's item by native id.
  */
-export function deriveThreadPendingBackgroundTasks(projection: ThreadStructure | null) {
+export function deriveThreadPendingBackgroundTasks(
+  projection: ThreadStructure | null,
+  shell: Pick<EnvironmentThreadShell, "pendingBackgroundTasks" | "runtime"> | null = null,
+) {
+  // The shell tracks work outside the history window but suppresses the roster during a live run.
+  if (shell !== null && shell.runtime?.activeRunId == null && shell.runtime?.status !== "queued") {
+    return shell.pendingBackgroundTasks;
+  }
   if (projection === null) return [];
   const sessionError =
     projection.providerSessions.findLast(
@@ -1706,24 +1744,22 @@ export function deriveThreadPendingBackgroundTasks(projection: ThreadStructure |
   const latestRun =
     usageLimitRunPresentedAsLatest(projection.runs, projection.turnItems, sessionError) ??
     latestUnheldRun(projection.runs.filter((run) => !liveRunIds.has(run.id)));
-  return [
-    ...derivePendingBackgroundWork({
-      latestRun,
-      providerThreads: projection.providerThreads.map((thread) => ({
-        ...thread,
-        pendingBackgroundTasks: thread.pendingBackgroundTasks?.filter(
-          (task) => !foregroundTaskIds.has(task.taskId),
-        ),
-      })),
-      turnItems: projection.turnItems.filter(
-        (item) => item.runId === null || !liveRunIds.has(item.runId),
+  return derivePendingBackgroundWork({
+    latestRun,
+    providerThreads: projection.providerThreads.map((thread) => ({
+      ...thread,
+      pendingBackgroundTasks: thread.pendingBackgroundTasks?.filter(
+        (task) => !foregroundTaskIds.has(task.taskId),
       ),
-      activeProviderThreadId: projection.thread.activeProviderThreadId,
-      hasActiveRun: false,
-      runs: projection.runs,
-      pullRequests: projection.thread.pullRequests,
-    }),
-  ];
+    })),
+    turnItems: projection.turnItems.filter(
+      (item) => item.runId === null || !liveRunIds.has(item.runId),
+    ),
+    activeProviderThreadId: projection.thread.activeProviderThreadId,
+    hasActiveRun: false,
+    runs: projection.runs,
+    pullRequests: projection.thread.pullRequests,
+  });
 }
 
 /**

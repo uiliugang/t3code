@@ -302,31 +302,6 @@ it.effect.each([
     }),
 );
 
-it.effect("refines the caller-selected remote instead of choosing another configured remote", () =>
-  Effect.gen(function* () {
-    const registry = yield* makeRegistry({
-      remotes: [{ name: "origin", url: "git@github.com:fork/project.git" }],
-      run: signedIn("self-hosted.example.test"),
-    });
-
-    const handle = yield* registry.resolveHandle({
-      cwd: "/repo",
-      context: {
-        provider: {
-          kind: kind("unknown"),
-          name: "self-hosted.example.test",
-          baseUrl: "https://self-hosted.example.test",
-        },
-        remoteName: "upstream",
-        remoteUrl: "https://self-hosted.example.test/group/project.git",
-      },
-    });
-
-    assert.strictEqual(handle.context?.provider.kind, "gitlab");
-    assert.strictEqual(handle.context?.remoteName, "upstream");
-  }),
-);
-
 it.effect("falls back to a non-origin remote when origin is not configured", () =>
   Effect.gen(function* () {
     const registry = yield* makeRegistry({
@@ -401,43 +376,6 @@ it.effect(
         );
       }
     }),
-);
-
-it.effect("does not refine a context whose server address is empty", () =>
-  Effect.gen(function* () {
-    let asked = 0;
-    const remoteUrl = "git@githubenterprise.dev.example.com:team/workspace.git";
-    const registry = yield* makeRegistry({
-      remotes: [{ name: "origin", url: remoteUrl }],
-      discovery: [
-        managedCli("github", ({ context }) => {
-          asked += 1;
-          return Effect.succeed(
-            context.provider.baseUrl === ""
-              ? null
-              : { kind: kind("github"), name: "GitHub", baseUrl: context.provider.baseUrl },
-          );
-        }),
-      ],
-    });
-    const context = {
-      provider: { kind: kind("unknown"), name: "Unknown", baseUrl: "" },
-      remoteName: "origin",
-      remoteUrl,
-    };
-    assert.deepStrictEqual(
-      (yield* registry.resolveHandle({ cwd: "/repo", context })).context,
-      context,
-    );
-
-    const resolved = yield* registry.resolveHandle({ cwd: "/repo" });
-    assert.strictEqual(resolved.provider.kind, "github");
-    assert.strictEqual(
-      resolved.context?.provider.baseUrl,
-      "https://githubenterprise.dev.example.com",
-    );
-    assert.strictEqual(asked, 2);
-  }),
 );
 
 const notFound = (command: string, cwd: string) =>

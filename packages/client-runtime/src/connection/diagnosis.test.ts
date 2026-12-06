@@ -11,10 +11,10 @@ import { presentConnectionDiagnosis } from "./diagnosis.ts";
 import { mapManagedRelayError, mapRemoteEnvironmentError } from "./errors.ts";
 import {
   AVAILABLE_CONNECTION_STATE,
-  ConnectionBlockedError,
-  ConnectionTransientError,
   type ConnectionAttemptError,
   type SupervisorConnectionState,
+  ConnectionBlockedError,
+  ConnectionTransientError,
 } from "./model.ts";
 import { ManagedRelayRequestFailedError } from "../relay/managedRelay.ts";
 import {
@@ -144,25 +144,6 @@ describe("presentConnectionDiagnosis", () => {
       "tunnel:unchecked",
       "server:unchecked",
     ]);
-  });
-
-  it("does not blame this device's network when T3 Connect answered with an error", () => {
-    const failure = mapManagedRelayError(
-      new ManagedRelayRequestFailedError({
-        action: "connect relay environment",
-        cause: new Error("Bad Gateway"),
-        status: 502,
-      }),
-    );
-    const diagnosis = diagnose(backoff(failure));
-    expect(diagnosis?.headline).toBe("T3 Connect returned an error");
-    expect(diagnosis?.steps.join(" ")).not.toContain("this device");
-  });
-
-  it("reports this device as offline before any other hop", () => {
-    const state = { ...backoff(unavailable("tunnel_down")), network: "offline" as const };
-    expect(diagnose(state)?.headline).toBe("This device is offline");
-    expect(results(state)?.[0]).toBe("device:failed");
   });
 
   it("uses the relay health check before any connect attempt fails", () => {

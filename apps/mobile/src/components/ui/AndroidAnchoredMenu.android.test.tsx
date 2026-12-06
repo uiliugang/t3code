@@ -46,6 +46,7 @@ vi.mock("react-native", () => ({
     readonly accessibilityActions?: PressableProps["accessibilityActions"];
     readonly onAccessibilityAction?: PressableProps["onAccessibilityAction"];
     readonly accessibilityState?: { readonly selected?: boolean; readonly disabled?: boolean };
+    readonly focusable?: boolean;
     readonly hitSlop?: number;
     readonly onLongPress?: () => void;
     readonly onPress?: () => void;
@@ -56,6 +57,7 @@ vi.mock("react-native", () => ({
       data-label={props.accessibilityLabel}
       data-actions={JSON.stringify(props.accessibilityActions)}
       data-selected={props.accessibilityState?.selected ? "true" : undefined}
+      data-focusable={props.focusable !== undefined ? String(props.focusable) : undefined}
       data-hitslop={props.hitSlop !== undefined ? String(props.hitSlop) : undefined}
       onClick={props.onPress}
       onContextMenu={props.onLongPress}
@@ -175,6 +177,7 @@ it("lifts trigger accessibility props onto the single outer button and hides inn
   const innerButton = innerHidden?.querySelector("button");
   expect(innerButton?.getAttribute("data-role")).toBeNull();
   expect(innerButton?.getAttribute("data-label")).toBeNull();
+  expect(innerButton?.getAttribute("data-focusable")).toBe("false");
 });
 
 it("resolves missing accessibility fields past hitSlop wrappers and across sibling child arrays", () => {
@@ -330,3 +333,53 @@ it.each([false, true])(
     expect(onPress).toHaveBeenCalledOnce();
   },
 );
+
+it("reports expanded state and keeps multi-select actions open", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+  const onPressAction = vi.fn();
+
+  act(() =>
+    root.render(
+      <>
+        <AndroidAnchoredMenu
+          actions={[
+            { id: "toggle", title: "Toggle" },
+            { id: "done", title: "Done" },
+          ]}
+          keepOpen={(action) => action.id === "toggle"}
+          onPressAction={onPressAction}
+        >
+          {(open, expanded) => (
+            <Pressable accessibilityLabel="Scope" onPress={open}>
+              {expanded ? "Expanded" : "Collapsed"}
+            </Pressable>
+          )}
+        </AndroidAnchoredMenu>
+        <OverlayPortalHost />
+      </>,
+    ),
+  );
+
+  const button = (label: string) => {
+    const match = [...container.querySelectorAll("button")].find(
+      (node) => (node.getAttribute("data-label") ?? node.textContent) === label,
+    );
+    expect(match).toBeDefined();
+    return match!;
+  };
+
+  act(() => button("Scope").click());
+  expect(container.textContent).toContain("Toggle");
+  expect(container.textContent).toContain("Expanded");
+
+  act(() => button("Toggle").click());
+  expect(onPressAction).toHaveBeenCalledWith({ nativeEvent: { event: "toggle" } });
+  expect(container.textContent).toContain("Done");
+
+  act(() => button("Done").click());
+  expect(container.textContent).not.toContain("Done");
+});

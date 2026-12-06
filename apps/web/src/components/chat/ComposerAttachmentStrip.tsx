@@ -1,11 +1,12 @@
-import type { EditedImage } from "./ImageAnnotationOverlay";
-import type {
+import { EditedImage } from "./ImageAnnotationOverlay";
+import {
   ChatAttachment,
   ChatFileAttachment,
   EnvironmentId,
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { T, useGT, useMessages } from "gt-react";
 import {
   CircleAlertIcon,
@@ -16,7 +17,7 @@ import {
   PlayIcon,
   XIcon,
 } from "lucide-react";
-import type { Ref } from "react";
+import { Ref } from "react";
 
 import {
   type ComposerFileAttachment,
@@ -42,7 +43,7 @@ import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { ComposerImageThumbnail } from "./ComposerImageThumbnail";
 import { composerFloatingLayerProps } from "./composerEventScope";
-import type { PreparingComposerImage } from "./preparingComposerImages";
+import { PreparingComposerImage } from "./preparingComposerImages";
 import {
   attachVideoThumbnail,
   buildExpandedImagePreview,
@@ -390,6 +391,7 @@ export function ComposerAttachmentFileList({
 }) {
   const t = useUiTranslation();
   const messages = useMessages();
+  const locale = useFormattingLocale();
   const uploadsByImageId = useAttachmentUploadStore((state) => state.uploadsByImageId);
   return (
     <div className="mb-3 flex flex-col gap-1">
@@ -426,10 +428,10 @@ export function ComposerAttachmentFileList({
                 <ComposerAttachmentUploadProgress
                   id={file.id}
                   upload={upload}
-                  fallback={formatAttachmentSize(file.sizeBytes, messages)}
+                  fallback={formatAttachmentSize(file.sizeBytes, messages, locale)}
                 />
               ) : (
-                formatAttachmentSize(file.sizeBytes, messages)
+                formatAttachmentSize(file.sizeBytes, messages, locale)
               )}
             </span>
             {!needsReattach && upload?.status === "failed" ? (

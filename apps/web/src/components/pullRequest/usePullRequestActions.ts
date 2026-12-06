@@ -349,6 +349,7 @@ export function prepareDraftCheckout(
   projectRef: ScopedProjectRef,
   checkout: Promise<PreparedCheckout>,
   isCancelled: () => boolean = () => false,
+  signal?: AbortSignal,
 ) {
   return trackPendingDraftCheckout(
     draftId,
@@ -371,6 +372,7 @@ export function prepareDraftCheckout(
       return true;
     },
     isCancelled,
+    signal,
   );
 }
 
@@ -452,7 +454,7 @@ export function usePullRequestHandoffs({
     if (!detail || handoff !== null) return;
     setHandoff(kind);
     // Dismissing the loading toast cancels the handoff before it touches a draft.
-    let cancelled = false;
+    const cancel = new AbortController();
     // Explicit timeouts survive toast updates and would pin the result after loading.
     const toastId = toastManager.add({
       type: "loading",
@@ -467,7 +469,7 @@ export function usePullRequestHandoffs({
         )} checkout...`,
       ),
       onClose: () => {
-        cancelled = true;
+        cancel.abort();
       },
     });
     const projectRef = scopeProjectRef(environmentId, detail.projectId);
@@ -476,7 +478,7 @@ export function usePullRequestHandoffs({
       (session) => session,
       () => null,
     );
-    if (cancelled) {
+    if (cancel.signal.aborted) {
       setHandoff(null);
       return;
     }
@@ -497,10 +499,13 @@ export function usePullRequestHandoffs({
         mode,
         threadId: opened.threadId,
       }),
-      () => cancelled,
+      () => cancel.signal.aborted,
+      // A local checkout still moves the project's ref server-side, so a dismissed toast must
+      // keep the draft's send waiting for it; only a worktree checkout can be abandoned.
+      mode === "worktree" ? cancel.signal : undefined,
     );
     setHandoff(null);
-    if (cancelled) return;
+    if (cancel.signal.aborted) return;
     if (prepared._tag === "Failure") {
       toastManager.update(toastId, {
         type: "error",

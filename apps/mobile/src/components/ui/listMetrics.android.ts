@@ -1,5 +1,5 @@
-/** Material's 48dp touch target and 56dp one-line list item. */
-export const ROW_MIN_HEIGHT = { control: 48, item: 56 } as const;
+/** Material's 48dp touch target, 56dp one-line list item, and 72dp two-line list item. */
+export const ROW_MIN_HEIGHT = { control: 48, item: 56, twoLineItem: 72 } as const;
 
 /** Android sheets span the window, so a list stops at a readable width on a tablet or fold. */
 export const READABLE_WIDTH_STYLE = { width: "100%", maxWidth: 720, alignSelf: "center" } as const;

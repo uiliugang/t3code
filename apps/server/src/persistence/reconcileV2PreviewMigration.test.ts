@@ -52,6 +52,12 @@ describe("V2 preview upgrade", () => {
           [143, "PullRequestThreadIndex"],
           [144, "WorkflowRunReferenceLookup"],
           [145, "ScheduledTaskPendingOutcome"],
+          [146, "LimitRecoveryWakeIndex"],
+          [147, "SkillJobs"],
+          [148, "ScheduledRunPromptIndex"],
+          [149, "RunRestartContinuationIndex"],
+          [150, "PendingSettleScripts"],
+          [151, "CleanMessageSearchIndex"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -75,6 +81,12 @@ describe("V2 preview upgrade", () => {
             { name: "PullRequestThreadIndex" },
             { name: "WorkflowRunReferenceLookup" },
             { name: "ScheduledTaskPendingOutcome" },
+            { name: "LimitRecoveryWakeIndex" },
+            { name: "SkillJobs" },
+            { name: "ScheduledRunPromptIndex" },
+            { name: "RunRestartContinuationIndex" },
+            { name: "PendingSettleScripts" },
+            { name: "CleanMessageSearchIndex" },
           ],
         );
         assert.deepStrictEqual(
@@ -114,6 +126,12 @@ describe("V2 preview upgrade", () => {
                 [143, "PullRequestThreadIndex"],
                 [144, "WorkflowRunReferenceLookup"],
                 [145, "ScheduledTaskPendingOutcome"],
+                [146, "LimitRecoveryWakeIndex"],
+                [147, "SkillJobs"],
+                [148, "ScheduledRunPromptIndex"],
+                [149, "RunRestartContinuationIndex"],
+                [150, "PendingSettleScripts"],
+                [151, "CleanMessageSearchIndex"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -121,6 +139,12 @@ describe("V2 preview upgrade", () => {
                 [143, "PullRequestThreadIndex"],
                 [144, "WorkflowRunReferenceLookup"],
                 [145, "ScheduledTaskPendingOutcome"],
+                [146, "LimitRecoveryWakeIndex"],
+                [147, "SkillJobs"],
+                [148, "ScheduledRunPromptIndex"],
+                [149, "RunRestartContinuationIndex"],
+                [150, "PendingSettleScripts"],
+                [151, "CleanMessageSearchIndex"],
               ],
         );
         assert.deepStrictEqual(
@@ -132,6 +156,12 @@ describe("V2 preview upgrade", () => {
             { name: "PullRequestThreadIndex" },
             { name: "WorkflowRunReferenceLookup" },
             { name: "ScheduledTaskPendingOutcome" },
+            { name: "LimitRecoveryWakeIndex" },
+            { name: "SkillJobs" },
+            { name: "ScheduledRunPromptIndex" },
+            { name: "RunRestartContinuationIndex" },
+            { name: "PendingSettleScripts" },
+            { name: "CleanMessageSearchIndex" },
           ],
         );
         assert.deepStrictEqual(
@@ -244,6 +274,12 @@ describe("V2 preview upgrade", () => {
         [143, "PullRequestThreadIndex"],
         [144, "WorkflowRunReferenceLookup"],
         [145, "ScheduledTaskPendingOutcome"],
+        [146, "LimitRecoveryWakeIndex"],
+        [147, "SkillJobs"],
+        [148, "ScheduledRunPromptIndex"],
+        [149, "RunRestartContinuationIndex"],
+        [150, "PendingSettleScripts"],
+        [151, "CleanMessageSearchIndex"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -417,6 +453,12 @@ describe("V2 preview upgrade", () => {
         [143, "PullRequestThreadIndex"],
         [144, "WorkflowRunReferenceLookup"],
         [145, "ScheduledTaskPendingOutcome"],
+        [146, "LimitRecoveryWakeIndex"],
+        [147, "SkillJobs"],
+        [148, "ScheduledRunPromptIndex"],
+        [149, "RunRestartContinuationIndex"],
+        [150, "PendingSettleScripts"],
+        [151, "CleanMessageSearchIndex"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

@@ -77,7 +77,7 @@ Restart `vp run dev --share` and open its printed pairing URL once per browser p
 
 ## Checks
 
-- `vp run check:changed` — CI's fast checks for your branch (format, lint, knip, affected typechecks, nearby tests, and React Compiler coverage).
+- `vp run check:changed` — CI's fast checks for your branch (format, lint, knip, i18n catalogs, affected typechecks, nearby tests, and React Compiler coverage).
 - Checks run one at a time across worktrees sharing a Git directory. Waiting for the lock does not count toward step timeouts. Within a check, tests use the full worker budget and do not overlap typechecks.
 - Locally, run all Chromium tests for a change in one `vp run test:browser:local <files>` command so concurrent worktrees share the browser lock.
 - Focused iteration: `vp test run <files>`, `vp lint <files>`, `vp run --filter <pkg> typecheck`, `vp run knip:check`, `vp run lint:mobile`.

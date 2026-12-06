@@ -1,7 +1,7 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { useAtomValue } from "@effect/atom-react";
 import type { ProjectId, PullRequestAction, PullRequestSummary } from "@t3tools/contracts";
-import { msg, useMessages } from "gt-react";
+import { msg, select, useGT, useMessages } from "gt-react";
 import { createContext, use, type ReactNode } from "react";
 import type { ChangeRequestTerminology } from "@t3tools/client-runtime/source-control-clients";
 
@@ -82,6 +82,7 @@ export function PullRequestSpeedActions<Entry extends PullRequestSpeedActionEntr
       );
     },
   });
+  const gt = useGT();
   const actions = pullRequestQuickActions(entry, hostActions);
   const busy = actionPending || closing || sweeping;
   if (actions.length === 0) return null;
@@ -97,6 +98,17 @@ export function PullRequestSpeedActions<Entry extends PullRequestSpeedActionEntr
       {actions.map((action) => {
         const label = resolve(ACTIONS[action].label);
         const Icon = ACTIONS[action].Icon;
+        const stackTooltip =
+          action === "merge" && entry.stack !== undefined
+            ? gt`Open this ${select(
+                { term: changeRequestTermKind(terminology) },
+                {
+                  mr: "merge request",
+                  cr: "change request",
+                  other: "pull request",
+                },
+              )} to merge its stack`
+            : undefined;
         return (
           <SharedTooltipTrigger
             key={action}
@@ -104,9 +116,11 @@ export function PullRequestSpeedActions<Entry extends PullRequestSpeedActionEntr
               <Button
                 variant={action === "close" ? "destructive-outline" : "outline"}
                 size="xs"
-                disabled={!canWrite || busy || (action === "merge" && entry.stack !== undefined)}
+                disabled={!canWrite || busy}
+                aria-disabled={stackTooltip !== undefined || undefined}
+                aria-description={stackTooltip}
                 aria-label={resolve(ACTIONS[action].numbered({ number: entry.number }))}
-                onClick={() => void perform(action)}
+                onClick={stackTooltip === undefined ? () => void perform(action) : undefined}
                 onPointerDown={(event) => {
                   if (action !== "close" || !event.isPrimary || event.button !== 0) return;
                   event.stopPropagation();
@@ -115,18 +129,10 @@ export function PullRequestSpeedActions<Entry extends PullRequestSpeedActionEntr
               />
             }
             label={
-              action === "merge" && entry.stack
-                ? t("Open this {term} to merge its stack", {
-                    term:
-                      changeRequestTermKind(terminology) === "mr"
-                        ? t("merge request")
-                        : changeRequestTermKind(terminology) === "cr"
-                          ? t("change request")
-                          : t("pull request"),
-                  })
-                : action === "close" && onCloseSweepStart
-                  ? t("Close immediately, or drag across rows to close several")
-                  : resolve(ACTIONS[action].immediate)
+              stackTooltip ??
+              (action === "close" && onCloseSweepStart
+                ? gt`Close immediately, or drag across rows to close several`
+                : resolve(ACTIONS[action].immediate))
             }
           >
             {busy ? <Spinner size="xs" /> : <Icon aria-hidden className="size-3" />}

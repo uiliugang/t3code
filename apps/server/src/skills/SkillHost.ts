@@ -1,18 +1,27 @@
-import { ProviderInstanceId, SkillManagerError, type SkillTarget } from "@t3tools/contracts";
+import {
+  ProviderInstanceId,
+  resolveProviderInstanceEnabled,
+  SkillManagerError,
+  type SkillTarget,
+} from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { codexConnectionMode } from "@t3tools/shared/codexByok";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
+import { antigravityUserSkillDirectories } from "../provider/Drivers/AntigravitySkills.ts";
 
 export class SkillHost extends Context.Service<
   SkillHost,
@@ -30,19 +39,54 @@ const decodeHome = Schema.decodeUnknownEffect(
   Schema.Struct({ homePath: Schema.optionalKey(Schema.String) }),
 );
 const isSkillManagerError = Schema.is(SkillManagerError);
+const PROVIDER_TARGET_LABELS: ReadonlyMap<string, string> = new Map([
+  ["codex", "Codex"],
+  ["claudeAgent", "Claude Code"],
+  ["cursor", "Cursor"],
+  ["grok", "Grok"],
+  ["opencode", "OpenCode"],
+  ["antigravity", "Antigravity"],
+]);
+const providerTargetLabel = (driver: string, id: string): string =>
+  PROVIDER_TARGET_LABELS.get(driver) ?? id;
 const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const sql = yield* SqlClient.SqlClient;
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const home = yield* HostProcess.HomeDirectory;
   const environment = yield* HostProcess.Environment;
   const secrets = yield* SecretResolver.SecretResolver;
+  // Optional: the registry is absent in unit tests and builds without provider hydration.
+  const instanceRegistry = yield* Effect.serviceOption(
+    ProviderInstanceRegistry.ProviderInstanceRegistry,
+  );
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const targets = Effect.gen(function* () {
     const current = yield* settings.getSettings;
     const result: SkillTarget[] = [];
+    // Drivers declare where their instance reads skills; live instances are authoritative.
+    const liveInstances = Option.match(instanceRegistry, {
+      onNone: () => undefined,
+      onSome: (registry) => registry.listInstances,
+    });
+    const resolvedLive = liveInstances === undefined ? [] : yield* liveInstances;
+    const covered = new Set<string>();
+    for (const instance of resolvedLive) {
+      covered.add(instance.instanceId);
+      if (!instance.enabled || instance.skillTarget === undefined) continue;
+      result.push({
+        id: instance.instanceId,
+        label:
+          instance.displayName || providerTargetLabel(instance.driverKind, instance.instanceId),
+        directory: path.resolve(instance.skillTarget.directory),
+        providerInstanceId: ProviderInstanceId.make(instance.instanceId),
+      });
+    }
     for (const [id, instance] of Object.entries(deriveProviderInstanceConfigMap(current))) {
+      // Live instances already reported their target; only unresolved enabled ones fall back.
+      if (covered.has(id) || !resolveProviderInstanceEnabled(instance)) continue;
       const config = yield* decodeHome(instance.config ?? {}).pipe(
         Effect.orElseSucceed(() => ({}) as { homePath?: string }),
       );
@@ -95,23 +139,13 @@ const make = Effect.gen(function* () {
           );
           break;
         case "antigravity":
-          directory = path.join(userHome, ".gemini", "antigravity", "skills");
+          directory = antigravityUserSkillDirectories(path, path.join(userHome, ".gemini"))[0];
           break;
       }
       if (directory)
         result.push({
           id,
-          label:
-            instance.displayName ||
-            new Map([
-              ["codex", "Codex"],
-              ["claudeAgent", "Claude Code"],
-              ["cursor", "Cursor"],
-              ["grok", "Grok"],
-              ["opencode", "OpenCode"],
-              ["antigravity", "Antigravity"],
-            ]).get(instance.driver) ||
-            id,
+          label: instance.displayName || providerTargetLabel(instance.driver, id),
           directory: path.resolve(directory),
           providerInstanceId: ProviderInstanceId.make(id),
         });
@@ -121,11 +155,12 @@ const make = Effect.gen(function* () {
       label: "Shared skills",
       directory: path.join(home, ".agents", "skills"),
     });
-    result.push({
-      id: "directory:codebuddy",
-      label: "CodeBuddy",
-      directory: path.join(home, ".codebuddy", "skills"),
-    });
+    if (yield* fs.exists(path.join(home, ".codebuddy")))
+      result.push({
+        id: "directory:codebuddy",
+        label: "CodeBuddy",
+        directory: path.join(home, ".codebuddy", "skills"),
+      });
     return result;
   }).pipe(
     Effect.mapError((cause) =>

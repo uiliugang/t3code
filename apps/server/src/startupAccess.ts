@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 
 import {
   formatHostForUrl,
+  isBenchmarkIpv4Host,
   isPrivateNetworkHost,
   isSharedAddressSpaceHost,
   isWildcardHost,
@@ -66,7 +67,12 @@ export const isVirtualInterface = (name: string, platform: NodeJS.Platform): boo
  */
 export const isPrivateNetworkAddress = (address: string): boolean => {
   const ipv4 = address.replace(/^::ffff:/i, "");
-  return NodeNet.isIPv4(ipv4) && !ipv4.startsWith("169.254.") && isPrivateNetworkHost(ipv4);
+  return (
+    NodeNet.isIPv4(ipv4) &&
+    !ipv4.startsWith("169.254.") &&
+    !isBenchmarkIpv4Host(ipv4) &&
+    isPrivateNetworkHost(ipv4)
+  );
 };
 
 /**
@@ -163,6 +169,8 @@ const resolveHeadlessConnectionHost = (
     (entry) =>
       !entry.internal &&
       isIpv4Family(entry.family) &&
+      !isBenchmarkIpv4Host(entry.address) &&
+      !entry.address.startsWith("169.254.") &&
       (!privateNetworkOnly || isPrivateNetworkAddress(entry.address)),
   );
   // A tailnet or other CGNAT address reaches fewer devices than the LAN one.

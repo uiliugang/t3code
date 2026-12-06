@@ -1014,7 +1014,11 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
                   : action.title,
               disabled: action.disabled,
               icon:
-                action.id === "save" ? ("square.and.arrow.up" as const) : ("doc.on.doc" as const),
+                action.id === "save"
+                  ? ("square.and.arrow.up" as const)
+                  : action.id === "save-to-library"
+                    ? ("tray.and.arrow.down" as const)
+                    : ("doc.on.doc" as const),
               inline: false,
               onPress: action.run,
             }))

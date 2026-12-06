@@ -17,6 +17,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import {
   EnvironmentId,
   ForwardCompatibleNullable,
+  CliArgsString,
   ForwardCompatibleOptional,
   OmittedWhenNull,
   NonNegativeInt,
@@ -765,7 +766,7 @@ export const CodexSettings = makeProviderSettingsSchema(
         },
       }),
     ),
-    launchArgs: TrimmedString.pipe(
+    launchArgs: CliArgsString.pipe(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
         title: "Launch arguments",
@@ -1476,6 +1477,10 @@ export const PromptSuggestionPreference = Schema.Struct({
 });
 export type PromptSuggestionPreference = typeof PromptSuggestionPreference.Type;
 
+export const SubagentDelegationMode = Schema.Literals(["mcp", "native"]);
+export type SubagentDelegationMode = typeof SubagentDelegationMode.Type;
+const DEFAULT_SUBAGENT_DELEGATION_MODE: SubagentDelegationMode = "mcp";
+
 export const NativeSubagentPolicy = Schema.Struct({
   mode: Schema.Literals(["inherit", "override"]).pipe(
     Schema.withDecodingDefault(Effect.succeed("inherit" as const)),
@@ -1500,6 +1505,54 @@ export function delegationProfileSlug(profile: { readonly name: string; readonly
   );
 }
 
+export const DelegationProfileTier = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  slug: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+  description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+  /** Omit to inherit the parent agent's provider, model, and options. */
+  modelSelection: Schema.optionalKey(PhysicalModelSelection),
+  prompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32000))),
+});
+export type DelegationProfileTier = typeof DelegationProfileTier.Type;
+
+const DelegationProfileTiers = Schema.Array(DelegationProfileTier).check(
+  Schema.makeFilter((tiers) => {
+    const slugs = tiers.map((tier) => tier.slug.trim().toLowerCase());
+    return (
+      new Set(tiers.map((tier) => tier.id)).size === tiers.length &&
+      new Set(slugs).size === slugs.length
+    );
+  }),
+);
+
+const DEFAULT_DELEGATION_TIER_ID = "default";
+const DEFAULT_DELEGATION_TIER_SLUG = "default";
+
+function defaultProviderDelegationProfileId(instanceId: ProviderInstanceId): string {
+  return `provider:${instanceId}`;
+}
+
+export function createDefaultProviderDelegationProfile(input: {
+  readonly instanceId: ProviderInstanceId;
+  readonly name?: string;
+}): DelegationProfile {
+  return {
+    id: defaultProviderDelegationProfileId(input.instanceId),
+    name: (input.name?.trim() || input.instanceId).slice(0, 80),
+    providerInstanceId: input.instanceId,
+    capabilities: { queuedDelegate: false, mcpDelegate: true },
+    tiers: [
+      {
+        id: DEFAULT_DELEGATION_TIER_ID,
+        slug: DEFAULT_DELEGATION_TIER_SLUG,
+        name: "Default",
+        description: "General-purpose subagent inheriting the parent agent model.",
+      },
+    ],
+  };
+}
+
 const DelegationProfile = Schema.Struct({
   slug: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(80))),
   description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
@@ -1512,20 +1565,31 @@ const DelegationProfile = Schema.Struct({
   prompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32000))),
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
-  modelSelection: PhysicalModelSelection,
+  /** Omit to inherit the parent agent's model (or when using provider-scoped `tiers`). */
+  modelSelection: Schema.optionalKey(PhysicalModelSelection),
+  /** Binds this profile's subagent tiers to threads running on this provider instance. */
+  providerInstanceId: Schema.optionalKey(ProviderInstanceId),
+  tiers: Schema.optionalKey(DelegationProfileTiers),
 });
 const DelegationProfiles = Schema.Array(DelegationProfile).check(
   Schema.makeFilter((profiles) => {
     const slugs = profiles.flatMap((profile) => (profile.slug ? [profile.slug.toLowerCase()] : []));
+    const providerIds = profiles.flatMap((profile) =>
+      profile.providerInstanceId ? [profile.providerInstanceId] : [],
+    );
     return (
       new Set(profiles.map((profile) => profile.id)).size === profiles.length &&
-      new Set(slugs).size === slugs.length
+      new Set(slugs).size === slugs.length &&
+      new Set(providerIds).size === providerIds.length
     );
   }),
 );
 export type DelegationProfile = typeof DelegationProfile.Type;
 
 export const ServerSettings = Schema.Struct({
+  subagentDelegationMode: SubagentDelegationMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SUBAGENT_DELEGATION_MODE)),
+  ),
   nativeSubagentDefaults: Schema.Record(ProviderInstanceId, NativeSubagentPolicy).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -1630,6 +1694,10 @@ export const ServerSettings = Schema.Struct({
   ).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Fold once so restarts cannot undo later UI resets. */
   projectSettingsFolded: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Rename old default provider names once so users can choose them again. */
+  providerDisplayNamesMigrated: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
 
   localDeviceIdleMinutes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
     Schema.withDecodingDefault(Effect.succeed(10)),
@@ -1686,6 +1754,8 @@ export const ServerSettings = Schema.Struct({
   /** Beta: Claude and Codex predict the next prompt after completed turns. Codex follows a change at once; open Claude threads after they restart. */
   promptSuggestionsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   promptSuggestionPreference: Schema.optionalKey(PromptSuggestionPreference),
+  /** Beta: agents reach HTTP MCP servers T3 signed in to through T3, which adds the sign-in. */
+  mcpGatewayEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   sidebarAutoSettleKeepPullRequests: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -2130,6 +2200,7 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  subagentDelegationMode: Schema.optionalKey(SubagentDelegationMode),
   nativeSubagentDefaults: Schema.optionalKey(
     Schema.Record(ProviderInstanceId, Schema.NullOr(NativeSubagentPolicy)),
   ),
@@ -2281,6 +2352,7 @@ export const ServerSettingsPatch = Schema.Struct({
       }),
     ),
   ),
+  mcpGatewayEnabled: Schema.optionalKey(Schema.Boolean),
   backgroundActivity: Schema.optionalKey(
     Schema.Struct({
       schemaVersion: Schema.optionalKey(Schema.Literal(1)),

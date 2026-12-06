@@ -69,6 +69,8 @@ type DraftCheckoutOutcome =
 
 interface PendingDraftCheckout {
   readonly outcome: Promise<DraftCheckoutOutcome>;
+  /** Derived once so repeated reads hand a waiting send the same promise. */
+  readonly workspaceDefault: Promise<boolean | "moved">;
   readonly stopWatching: () => void;
 }
 
@@ -101,6 +103,7 @@ export function trackPendingDraftCheckout<T>(
   checkout: Promise<T>,
   apply: (value: T) => boolean,
   isCancelled: () => boolean,
+  signal?: AbortSignal,
 ): Promise<{ readonly value: T; readonly applied: boolean }> {
   const get = () => useComposerDraftStore.getState().getDraftSession(draftId);
   const initial = get();
@@ -150,22 +153,35 @@ export function trackPendingDraftCheckout<T>(
     )
     .finally(() => {
       stopWatching();
+      if (signal !== undefined) signal.removeEventListener("abort", onAbort);
       if (pendingCheckouts.get(draftId) === pending) pendingCheckouts.delete(draftId);
     });
+  const pendingOutcome = Promise.race([outcome, invalidated]);
   const pending: PendingDraftCheckout = {
-    outcome: Promise.race([outcome, invalidated]),
+    outcome: pendingOutcome,
+    workspaceDefault: pendingOutcome.then((settled) =>
+      settled.status === "moved" ? "moved" : settled.status === "ready",
+    ),
     stopWatching,
   };
+  // A dismissed handoff frees a send waiting on this checkout now, rather than after a server
+  // checkout nobody will use finishes.
+  const onAbort = () => {
+    stopWatching();
+    if (pendingCheckouts.get(draftId) === pending) pendingCheckouts.delete(draftId);
+    invalidate({ status: "stale" });
+  };
   pendingCheckouts.set(draftId, pending);
+  if (signal !== undefined) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
   return prepared;
 }
 
 export function readPendingWorkspaceDefault(draftId: DraftId): Promise<boolean | "moved"> | null {
-  const checkout = readPendingDraftCheckout(draftId);
-  if (checkout)
-    return checkout.then((outcome) =>
-      outcome.status === "moved" ? "moved" : outcome.status === "ready",
-    );
+  const checkout = pendingCheckouts.get(draftId);
+  if (checkout) return checkout.workspaceDefault;
   const pending = pendingDefaults.get(draftId);
   if (!pending) return null;
   const draft = useComposerDraftStore.getState().getDraftSession(draftId);

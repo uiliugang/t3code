@@ -38,6 +38,7 @@ export const serverEnvironment = createServerEnvironmentAtoms(connectionAtomRunt
   hostPressure: true,
   usageLimitsCommand: true,
   updateSshServer: updateServerOverSsh,
+  modelCapabilityProfiles: true,
 });
 export const environmentUpdateStatesAtom = environmentAtomList(
   "web-environment-update-states",

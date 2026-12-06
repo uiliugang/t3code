@@ -8,7 +8,6 @@ import {
 import { DEFAULT_CLIENT_SETTINGS, EnvironmentId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
 
 vi.mock(import("~/state/session"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -24,6 +23,7 @@ import { render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import type { EnvironmentPresentation } from "~/state/environments";
 import { EnvironmentRoutesList } from "./EnvironmentRoutesList";
+import { userEvent } from "vite-plus/test/browser";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 

@@ -23,6 +23,8 @@ import { MenuPopup } from "./MenuPopup";
 
 const SCREEN_MARGIN = 12;
 const ANCHOR_GAP = 6;
+// Material 3 extra-small shape for popup menus.
+const MENU_CORNER_RADIUS = 4;
 
 // Freeze both snapshots at opening so keyboard and screen reflows cannot flip menu direction.
 type AnchorSnapshot = {
@@ -50,16 +52,20 @@ export type AndroidAnchoredMenuProps = {
   readonly hitSlop?: PressableProps["hitSlop"];
   readonly className?: string;
   readonly style?: StyleProp<ViewStyle>;
-  readonly children: ReactNode | ((open: () => void) => ReactNode);
+  /** Keeps the menu open for actions that update their own selection, such as a multi-select. */
+  readonly keepOpen?: (action: MenuAction) => boolean;
+  readonly children: ReactNode | ((open: () => void, expanded: boolean) => ReactNode);
 };
 
 type TriggerAccessibilityProps = {
   readonly accessible?: boolean;
+  readonly accessibilityElementsHidden?: boolean;
   readonly accessibilityRole?: AccessibilityProps["accessibilityRole"];
   readonly accessibilityLabel?: AccessibilityProps["accessibilityLabel"];
   readonly accessibilityHint?: AccessibilityProps["accessibilityHint"];
   readonly accessibilityState?: AccessibilityProps["accessibilityState"];
   readonly importantForAccessibility?: AccessibilityProps["importantForAccessibility"];
+  readonly focusable?: boolean;
   readonly hitSlop?: PressableProps["hitSlop"];
   readonly disabled?: boolean;
   readonly children?: ReactNode;
@@ -88,10 +94,12 @@ function stripTriggerAccessibility(node: ReactNode, depth = 0): ReactNode {
   ) {
     return cloneElement(element, {
       accessible: false,
+      accessibilityElementsHidden: true,
       accessibilityRole: undefined,
       accessibilityLabel: undefined,
       accessibilityHint: undefined,
       accessibilityState: undefined,
+      focusable: false,
       importantForAccessibility: "no-hide-descendants",
     });
   }
@@ -264,7 +272,7 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
       setPath((current) => [...current, { id: action.id, title: action.title }]);
       return;
     }
-    close();
+    if (!(props.keepOpen?.(action) ?? false)) close();
     if (action.id !== undefined) {
       props.onPressAction?.({
         nativeEvent: { event: action.id },
@@ -289,7 +297,7 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
           className={props.className}
           style={props.style}
         >
-          {props.children(open)}
+          {props.children(open, anchor !== null)}
         </View>
       ) : (
         <Pressable
@@ -342,7 +350,7 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
                 style={{
                   left,
                   width: menuWidth,
-                  borderRadius: 4 * scale,
+                  borderRadius: MENU_CORNER_RADIUS * scale,
                   ...verticalPlacement,
                 }}
               >

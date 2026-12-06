@@ -21,6 +21,9 @@ import { forkParked } from "../serverActivation.ts";
 
 // Bound each reclaim pass to one minute of churn.
 const RECLAIM_PAGES_PER_PASS = 1024;
+// Concurrent writes can refill pages the pass already counted, so re-read the freelist in chunks
+// instead of once: 16 PRAGMAs per pass, and a pass stops as soon as no free page remains.
+const RECLAIM_FREELIST_CHECK_STRIDE = 64;
 const COMPACTION_INTERVAL = Duration.hours(6);
 // A gated pass must retry soon after the host frees up, not skip a whole six-hour interval.
 const COMPACTION_DEFERRED_RETRY_INTERVAL = Duration.minutes(10);
@@ -130,12 +133,24 @@ const make = Effect.gen(function* () {
     let page = 0;
     return Effect.gen(function* () {
       if (!(yield* readLayout).incrementalVacuum) return 0;
-      // The driver steps once per statement; incremental_vacuum frees one page per step. Yield between pages.
-      for (; page < RECLAIM_PAGES_PER_PASS; page++) {
-        const free = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
-        if ((free[0]?.freelist_count ?? 0) === 0) break;
+      // The driver steps once per statement; incremental_vacuum frees one page per step. Yield
+      // between pages, and re-read the freelist per chunk so writes that reuse free pages stop it.
+      let remainingInChunk = 0;
+      while (page < RECLAIM_PAGES_PER_PASS) {
+        if (remainingInChunk === 0) {
+          const free = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
+          const freeCount = free[0]?.freelist_count ?? 0;
+          if (freeCount === 0) break;
+          remainingInChunk = Math.min(
+            freeCount,
+            RECLAIM_FREELIST_CHECK_STRIDE,
+            RECLAIM_PAGES_PER_PASS - page,
+          );
+        }
         yield* sql`PRAGMA incremental_vacuum(1)`;
         yield* Effect.yieldNow;
+        page += 1;
+        remainingInChunk -= 1;
       }
       return page;
     }).pipe(

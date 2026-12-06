@@ -16,6 +16,7 @@ import {
 import Animated, { FadeIn, useReducedMotion } from "react-native-reanimated";
 
 import { cn } from "../lib/cn";
+import { ANDROID_SHAPE } from "../lib/designTokens";
 import { AppText as Text } from "./ui/AppText";
 import { SymbolView } from "./ui/AppSymbol";
 import { useAndroidControlSizing } from "./ui/useAndroidControlSizing";
@@ -24,6 +25,25 @@ const COMPOSER_TOOLBAR_GAP = 8;
 const COMPOSER_TOOLBAR_FADE_WIDTH = 18;
 const COMPOSER_TOOLBAR_SCROLL_EPSILON = 4;
 const INLINE_CONTROL_LABEL_ENTERING = FadeIn.duration(160);
+export function resolveComposerInlineControlMetrics(
+  platform: string,
+  size: "regular" | "large" | undefined,
+  sizing: { readonly scale: number; readonly smallIconSize: number },
+) {
+  if (platform === "android") {
+    return {
+      iconSize: Math.round(20 * sizing.scale),
+      chevronSize: sizing.smallIconSize,
+      borderRadius: ANDROID_SHAPE.medium,
+    };
+  }
+  return {
+    iconSize: size === "large" ? 20 : sizing.smallIconSize,
+    chevronSize: Math.round((size === "large" ? 12 : 10) * sizing.scale),
+    borderRadius: undefined,
+  };
+}
+
 export function ComposerInlineControl(props: {
   readonly size?: "regular" | "large";
   readonly accessibilityHint?: string;
@@ -47,11 +67,15 @@ export function ComposerInlineControl(props: {
   readonly chevronDirection?: "down" | "right";
   readonly showChevron?: boolean;
 }) {
-  const { scale, smallIconSize } = useAndroidControlSizing();
+  const { scale, smallIconSize, buttonSize } = useAndroidControlSizing();
   const reducedMotion = useReducedMotion();
   // Keep the picker anchored to its parent while the editor changes height.
   const animatesLabel = props.iconOnly !== undefined;
-  const iconSize = props.size === "large" ? 20 : smallIconSize;
+  const { iconSize, chevronSize, borderRadius } = resolveComposerInlineControlMetrics(
+    Platform.OS,
+    props.size,
+    { scale, smallIconSize },
+  );
   return (
     <Animated.View
       style={{
@@ -66,10 +90,14 @@ export function ComposerInlineControl(props: {
         accessibilityState={
           props.static ? undefined : { disabled: props.disabled, selected: props.selected }
         }
-        className="h-[44px] flex-row items-center gap-2 rounded-xl px-2 active:bg-subtle android:h-[48px] android:min-w-[48px]"
+        className="h-[44px] flex-row items-center gap-2 rounded-xl px-2 active:bg-subtle"
         disabled={props.disabled || props.static}
         onPress={props.onPress}
-        style={{ opacity: props.disabled ? 0.45 : 1 }}
+        style={{
+          opacity: props.disabled ? 0.45 : 1,
+          ...(Platform.OS === "android" ? { height: buttonSize, minWidth: buttonSize } : null),
+          ...(borderRadius !== undefined ? { borderRadius } : null),
+        }}
       >
         {props.renderIcon ? (
           <View
@@ -124,7 +152,7 @@ export function ComposerInlineControl(props: {
         {props.showChevron === false ? null : (
           <SymbolView
             name={props.chevronDirection === "right" ? "chevron.right" : "chevron.down"}
-            size={Math.round((props.size === "large" ? 12 : 10) * scale)}
+            size={chevronSize}
             tintColorClassName={
               props.emphasized || props.selected ? "accent-icon" : "accent-icon-muted"
             }
@@ -294,7 +322,7 @@ export function ComposerActionButton(props: {
   readonly onLongPress?: PressableProps["onLongPress"];
   readonly onTouchStart?: PressableProps["onTouchStart"];
 }) {
-  const { scale, smallIconSize } = useAndroidControlSizing();
+  const { scale, smallIconSize, buttonSize } = useAndroidControlSizing();
   const circleSize = Math.round((props.size === "large" ? 44 : 30) * scale);
   const fadeIcon = props.disabled === true && props.variant !== "danger";
   return (
@@ -303,7 +331,16 @@ export function ComposerActionButton(props: {
       accessibilityRole="button"
       accessibilityState={{ disabled: props.disabled }}
       className="size-[44px] shrink-0 items-center justify-center active:opacity-70"
-      style={props.size === "large" ? { width: 62 } : undefined}
+      style={
+        Platform.OS === "android"
+          ? {
+              width: props.size === "large" ? Math.max(62, buttonSize) : buttonSize,
+              height: buttonSize,
+            }
+          : props.size === "large"
+            ? { width: 62 }
+            : undefined
+      }
       disabled={props.disabled}
       onPress={props.onPress}
       onLongPress={props.onLongPress}

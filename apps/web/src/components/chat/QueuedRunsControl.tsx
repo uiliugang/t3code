@@ -157,7 +157,8 @@ export function QueuedRunsControl({
   const queued = workflow?.queuedRuns ?? [];
   const activeRun = workflow?.activeRun ?? null;
   const delegationProfiles = (config?.settings.delegationProfiles ?? []).filter(
-    (profile) => profile.capabilities?.queuedDelegate !== false,
+    (profile) =>
+      profile.providerInstanceId === undefined && profile.capabilities?.queuedDelegate !== false,
   );
   const supportsDelegation =
     canDelegate && config?.environment.capabilities.queuedRunDelegation === true;
@@ -304,8 +305,13 @@ export function QueuedRunsControl({
     steerNext(repeat) {
       const next = queued[0];
       if (!next || !canSendRun(next.run.freshContext === true)) return false;
-      // Keep the chord while Stop settles, or the composer takes it as a line break.
-      if (!canSendRun(next.run.freshContext === true, next.stopBlocksPromotion)) return true;
+      // Keep the chord while Stop settles or the message is being edited, or the composer takes it as a line break.
+      if (
+        next.run.id === props.editingRunId ||
+        !canSendRun(next.run.freshContext === true, next.stopBlocksPromotion)
+      ) {
+        return true;
+      }
       if (!repeat && busyRunId === null) void sendQueuedMessage(next.run.id);
       return true;
     },
@@ -538,7 +544,9 @@ export function QueuedRunsControl({
                               <span className="flex max-w-64 flex-col pe-4 whitespace-normal wrap-anywhere">
                                 <span>{profile.name}</span>
                                 <span className="text-xs text-muted-foreground">
-                                  {delegationLabel(profile.modelSelection)}
+                                  {delegationLabel(
+                                    profile.modelSelection ?? projection.thread.modelSelection,
+                                  )}
                                 </span>
                               </span>
                               <MenuRadioItemIndicator />

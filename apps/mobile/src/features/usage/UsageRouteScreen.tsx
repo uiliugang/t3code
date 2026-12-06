@@ -1,5 +1,7 @@
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { AndroidHeaderIconButton } from "../../components/ui/AndroidScreenHeader.android";
+import { AndroidScopeFilters } from "../../components/ui/AndroidScopeFilters.android";
 import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { EnvironmentId, USAGE_CONTRACT_VERSION, type UsageProviderKind } from "@t3tools/contracts";
@@ -37,7 +39,7 @@ import {
   type Msg,
 } from "gt-react-native";
 import { use, useRef, useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -45,8 +47,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { AppText as Text } from "../../components/ui/AppText";
+import {
+  findAppBarMenuItem,
+  menuActionsFromAppBarItems,
+} from "../../components/ui/menuActionItems";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
+import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { cn } from "../../lib/cn";
+import { useFormattingLocale } from "../../i18n/formattingLocale";
 import type { MessageResolver } from "../../i18n/messages";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
@@ -108,6 +116,8 @@ function UsageScreen(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const t = useUiTranslation();
+  const selectTab = useSelectWorkspaceTab();
   const viewOptions = VIEW_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
   const windowOptions = WINDOW_OPTIONS.map((option) => ({
     ...option,
@@ -221,6 +231,7 @@ function UsageScreen(props: {
   };
   const providers = <ProviderSection merged={merged} metric={metric} compact={wide} />;
   const showEnvironmentFilter = environments.length > 0 || selectedEnvironmentIds !== null;
+  const allEnvironmentsLabel = gt`All environments`;
   const environmentMenu = {
     title: gt`Filter usage environments`,
     icon:
@@ -230,7 +241,7 @@ function UsageScreen(props: {
     items: [
       {
         id: "all",
-        title: gt`All environments`,
+        title: allEnvironmentsLabel,
         selected: selectedEnvironmentIds === null,
         onPress: () => setSelectedEnvironmentIds(null),
       },
@@ -247,10 +258,34 @@ function UsageScreen(props: {
       })),
     ],
   };
+  const environmentLabel =
+    selectedEnvironmentIds === null
+      ? allEnvironmentsLabel
+      : selectedEnvironments.length > 1
+        ? t("{count} selected", { count: selectedEnvironments.length })
+        : (selectedEnvironments[0]?.label ?? t("No environment selected"));
+  const androidEnvironmentChipLabel =
+    selectedEnvironmentIds === null ? gt`Environment` : environmentLabel;
+  const inlineEnvironmentFilter = Platform.OS === "android";
 
   return (
     <SettingsScreen
       title={gt({ context: "screen title" })`Usage`}
+      titleContent={
+        inlineEnvironmentFilter ? (
+          <AndroidScopeFilters
+            pill
+            environment={{
+              title: environmentMenu.title,
+              label: androidEnvironmentChipLabel,
+              accessibilityValue: environmentLabel,
+              active: selectedEnvironmentIds !== null,
+              actions: menuActionsFromAppBarItems(environmentMenu.items),
+            }}
+            onSelect={(id) => findAppBarMenuItem(environmentMenu.items, id)?.onPress()}
+          />
+        ) : undefined
+      }
       actions={
         showingLimits || canReadDiagnostics
           ? [
@@ -263,7 +298,16 @@ function UsageScreen(props: {
             ]
           : undefined
       }
-      menus={showEnvironmentFilter ? [environmentMenu] : undefined}
+      trailing={
+        Platform.OS === "android" && props.workspace ? (
+          <AndroidHeaderIconButton
+            accessibilityLabel={gt`Settings`}
+            icon="gearshape"
+            onPress={() => selectTab("settings")}
+          />
+        ) : undefined
+      }
+      menus={!inlineEnvironmentFilter && showEnvironmentFilter ? [environmentMenu] : undefined}
       workspaceRoot={props.workspace}
     >
       {headerOnly ? null : (
@@ -562,13 +606,16 @@ function UsageSummary(props: { readonly merged: MergedUsage; readonly metric: Us
   const t = useUiTranslation();
   const { merged, metric } = props;
   const gt = useGT();
+  const locale = useFormattingLocale();
   return (
     <View className="gap-0.5">
       <Text className="text-sm text-foreground-muted">
         {metric === "cost" ? t("Raw token cost") : t("Processed tokens")}
       </Text>
       <Text className="text-4xl font-t3-bold tabular-nums text-foreground">
-        {metric === "cost" ? `${formatUsd(merged.costUsd)}*` : formatTokens(merged.totalTokens)}
+        {metric === "cost"
+          ? `${formatUsd(merged.costUsd, locale)}*`
+          : formatTokens(merged.totalTokens)}
       </Text>
       <Text className="text-sm text-foreground-muted">
         {metric === "cost"
@@ -576,8 +623,8 @@ function UsageSummary(props: { readonly merged: MergedUsage; readonly metric: Us
           : gt`${plural(
               { count: merged.sessions },
               {
-                one: part`Across ${{ sessions: formatCount(merged.sessions) }} session`,
-                other: part`Across ${{ sessions: formatCount(merged.sessions) }} sessions`,
+                one: part`Across ${{ sessions: formatCount(merged.sessions, locale) }} session`,
+                other: part`Across ${{ sessions: formatCount(merged.sessions, locale) }} sessions`,
               },
             )}`}
       </Text>
@@ -595,6 +642,7 @@ function ProviderSection(props: {
   const { merged, metric } = props;
   const colors = useProviderColors();
   const gt = useGT();
+  const locale = useFormattingLocale();
   if (merged.providers.length === 0) return null;
 
   // Hermes lacks toSorted.
@@ -636,7 +684,7 @@ function ProviderSection(props: {
                 }
               >
                 {metric === "cost"
-                  ? formatUsd(provider.costUsd)
+                  ? formatUsd(provider.costUsd, locale)
                   : formatTokens(provider.totalTokens)}
               </Text>
             </View>
@@ -651,14 +699,14 @@ function ProviderSection(props: {
             )}
             <Text className="text-sm text-foreground-muted">
               {metric === "cost"
-                ? gt`${{ share: formatPercent(share) }} of cost · ${{ tokens: formatTokens(provider.totalTokens) }} ${plural(
+                ? gt`${{ share: formatPercent(share, undefined, locale) }} of cost · ${{ tokens: formatTokens(provider.totalTokens) }} ${plural(
                     { n: Math.round(provider.totalTokens) },
                     {
                       one: "token",
                       other: "tokens",
                     },
                   )}`
-                : gt`${{ share: formatPercent(share) }} of tokens · ${{ cost: formatUsd(provider.costUsd) }}`}
+                : gt`${{ share: formatPercent(share, undefined, locale) }} of tokens · ${{ cost: formatUsd(provider.costUsd, locale) }}`}
             </Text>
           </View>
         );
@@ -675,6 +723,7 @@ function TotalsSection(props: {
   const t = useUiTranslation();
   const { merged } = props;
   const gt = useGT();
+  const locale = useFormattingLocale();
   const activePeriods = (props.isPast24Hours ? merged.hourly : merged.daily).filter(
     (period) => period.totalTokens > 0,
   ).length;
@@ -698,7 +747,7 @@ function TotalsSection(props: {
         <MetricCell
           columns={props.columns}
           label={gt`Cache savings`}
-          value={formatUsd(merged.costQuality.cacheSavingsUsd)}
+          value={formatUsd(merged.costQuality.cacheSavingsUsd, locale)}
           detail={
             merged.costUsd > 0
               ? gt`${{ ratio: (merged.costQuality.cacheSavingsUsd / merged.costUsd).toFixed(1) }}x the raw cost`
@@ -711,7 +760,7 @@ function TotalsSection(props: {
           columns={props.columns}
           label={gt`Cached input`}
           value={formatTokens(merged.cachedInputTokens)}
-          detail={gt`${{ share: formatPercent(cachedShare) }} of observed input`}
+          detail={gt`${{ share: formatPercent(cachedShare, undefined, locale) }} of observed input`}
         />
         <MetricCell
           columns={props.columns}
@@ -734,24 +783,10 @@ function TotalsSection(props: {
         <MetricCell
           columns={props.columns}
           label={gt({ context: "share of usage records with no known price" })`Unpriced`}
-          value={formatPercent(merged.costQuality.unpricedShare)}
+          value={formatPercent(merged.costQuality.unpricedShare, undefined, locale)}
           detail={gt({
             context: "detail under a percentage of usage records that have no known price",
           })`of records, excluded from cost`}
-        />
-        <MetricCell
-          columns={props.columns}
-          label={t("Output")}
-          value={formatTokens(merged.outputTokens)}
-          detail={t("incl. {value} reasoning", {
-            value: String(formatTokens(merged.reasoningTokens)),
-          })}
-        />
-        <MetricCell
-          columns={props.columns}
-          label={t("Unpriced")}
-          value={formatPercent(merged.costQuality.unpricedShare)}
-          detail={t("of records, excluded from cost")}
         />
         {merged.outputTokensPerSecond === undefined ? null : (
           <MetricCell
@@ -772,6 +807,7 @@ function CostSection(props: { readonly merged: MergedUsage; readonly wide: boole
   const { categoryCost, speedCost } = props.merged;
   const colors = useUsageMixColors();
   const gt = useGT();
+  const locale = useFormattingLocale();
   const byType = [
     { label: t("Input"), value: categoryCost.input, color: colors.input },
     { label: t("Cache read"), value: categoryCost.cacheRead, color: colors.cacheRead },
@@ -809,7 +845,7 @@ function CostSection(props: { readonly merged: MergedUsage; readonly wide: boole
             <ShareBar
               label={t("By speed")}
               segments={bySpeed}
-              aside={gt`${{ cost: formatUsd(speedCost.premium) }} premium`}
+              aside={gt`${{ cost: formatUsd(speedCost.premium, locale) }} premium`}
             />
           </View>
         ) : null}
@@ -823,6 +859,7 @@ function ShareBar(props: {
   readonly segments: readonly { label: string; value: number; color: string }[];
   readonly aside?: string;
 }) {
+  const locale = useFormattingLocale();
   const visible = props.segments.filter((segment) => segment.value > 0);
   if (visible.length === 0) return null;
 
@@ -848,7 +885,9 @@ function ShareBar(props: {
           <View key={segment.label} className="flex-row items-center gap-1.5">
             <View className="size-2 rounded-sm" style={{ backgroundColor: segment.color }} />
             <Text className="text-sm text-foreground-muted">{segment.label}</Text>
-            <Text className="text-sm tabular-nums text-foreground">{formatUsd(segment.value)}</Text>
+            <Text className="text-sm tabular-nums text-foreground">
+              {formatUsd(segment.value, locale)}
+            </Text>
           </View>
         ))}
       </View>
@@ -882,6 +921,7 @@ function ModelsSection(props: {
   const { merged, metric } = props;
   const colors = useProviderColors();
   const gt = useGT();
+  const locale = useFormattingLocale();
   if (merged.models.length === 0) return null;
 
   // Hermes lacks toSorted.
@@ -894,62 +934,57 @@ function ModelsSection(props: {
   return (
     <SettingsSection title={t("By model")}>
       <View className="flex-row flex-wrap">
-        {ordered.map((model, index) => (
-          <View
-            key={`${model.provider}:${model.model}`}
-            className={cn(
-              "flex-row items-center gap-3 p-4",
-              index >= props.columns && "border-t border-border-subtle",
-              index % props.columns === 1 && "border-l border-border-subtle",
-            )}
-            style={{ width: `${100 / props.columns}%` }}
-          >
+        {ordered.map((model, index) => {
+          const unpriced = isModelCostUnknown(model);
+          const tokenAmount = gt`${{ tokens: formatTokens(model.totalTokens) }} ${plural(
+            { n: Math.round(model.totalTokens) },
+            { one: "token", other: "tokens" },
+          )}`;
+          const detail =
+            metric === "tokens"
+              ? gt`${{ tokenAmount }} · ${{ share: formatPercent(model.tokenShare, undefined, locale) }} of tokens`
+              : unpriced
+                ? tokenAmount
+                : gt`${{ tokenAmount }} · ${{ share: formatPercent(model.costShare, undefined, locale) }} of cost`;
+          return (
             <View
-              className="size-2.5 shrink-0 rounded-full"
-              style={{ backgroundColor: colors[model.provider] }}
-            />
-            <View className="min-w-0 flex-1 gap-0.5">
-              <Text className="text-base text-foreground" numberOfLines={1}>
-                {model.model}
-              </Text>
-              <Text className="text-sm text-foreground-muted">
-                {metric === "tokens"
-                  ? isModelCostUnknown(model)
-                    ? gt`${{ share: formatPercent(model.tokenShare) }} of tokens · no known rates`
-                    : gt`${{ share: formatPercent(model.tokenShare) }} of tokens · ${{ cost: formatUsd(model.costUsd) }}`
-                  : isModelCostUnknown(model)
-                    ? gt`no known rates · ${{ tokens: formatTokens(model.totalTokens) }} ${plural(
-                        { n: Math.round(model.totalTokens) },
-                        {
-                          one: "token",
-                          other: "tokens",
-                        },
-                      )}`
-                    : gt`${{ share: formatPercent(model.costShare) }} of cost · ${{ tokens: formatTokens(model.totalTokens) }} ${plural(
-                        { n: Math.round(model.totalTokens) },
-                        {
-                          one: "token",
-                          other: "tokens",
-                        },
-                      )}`}
-              </Text>
-              {model.outputTokensPerSecond === undefined ? null : (
-                <Text className="text-sm tabular-nums text-foreground-muted">
-                  {t("{rate} tokens/s", {
-                    rate: Math.round(model.outputTokensPerSecond * 10) / 10,
-                  })}
-                </Text>
+              key={`${model.provider}:${model.model}`}
+              className={cn(
+                "flex-row items-start gap-3 p-4",
+                index >= props.columns && "border-t border-border-subtle",
+                index % props.columns === 1 && "border-l border-border-subtle",
               )}
+              style={{ width: `${100 / props.columns}%` }}
+            >
+              <View
+                className="mt-2 size-2.5 shrink-0 rounded-full"
+                style={{ backgroundColor: colors[model.provider] }}
+              />
+              <View className="min-w-0 flex-1 gap-1">
+                <View className="flex-row items-baseline justify-between gap-3">
+                  <Text className="min-w-0 flex-1 text-base text-foreground" numberOfLines={1}>
+                    {model.model}
+                  </Text>
+                  <Text className="shrink-0 text-right text-base tabular-nums text-foreground">
+                    {unpriced ? t("Unpriced") : formatUsd(model.costUsd, locale)}
+                  </Text>
+                </View>
+                <View className="flex-row items-baseline justify-between gap-3">
+                  <Text className="min-w-0 flex-1 text-sm text-foreground-muted" numberOfLines={1}>
+                    {detail}
+                  </Text>
+                  {model.outputTokensPerSecond === undefined ? null : (
+                    <Text className="shrink-0 text-right text-sm tabular-nums text-foreground-muted">
+                      {t("{rate} tokens/s", {
+                        rate: Math.round(model.outputTokensPerSecond * 10) / 10,
+                      })}
+                    </Text>
+                  )}
+                </View>
+              </View>
             </View>
-            <Text className="text-base tabular-nums text-foreground">
-              {metric === "tokens"
-                ? formatTokens(model.totalTokens)
-                : isModelCostUnknown(model)
-                  ? t("Unpriced")
-                  : formatUsd(model.costUsd)}
-            </Text>
-          </View>
-        ))}
+          );
+        })}
       </View>
     </SettingsSection>
   );

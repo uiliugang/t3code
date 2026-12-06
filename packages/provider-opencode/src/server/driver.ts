@@ -96,7 +96,7 @@ const DRIVER_KIND = ProviderDriverKind.make("opencode");
 
 // A loopback server runs on this environment, but can outlive its CLI installation.
 // Its reported version may therefore differ from the installed executable after an update.
-export function isLocalOpenCodeServerUrl(serverUrl: string): boolean {
+function isLocalOpenCodeServerUrl(serverUrl: string): boolean {
   const url = URL.parse(serverUrl.trim());
   if (url?.protocol !== "http:" && url?.protocol !== "https:") return false;
   return (
@@ -293,6 +293,8 @@ export const OpenCodeDriver: ProviderDriver<
     const digest = yield* Digest.Digest;
     const host = yield* ProviderHost.ProviderHost;
     const processEnv = yield* mergeProviderInstanceEnvironment(environment);
+    const userHome = processEnv.HOME || (yield* HostProcess.HomeDirectory);
+    const xdgConfigHome = processEnv.XDG_CONFIG_HOME || pathService.join(userHome, ".config");
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
       instanceId,
@@ -839,6 +841,10 @@ export const OpenCodeDriver: ProviderDriver<
       displayName,
       accentColor,
       enabled,
+      skillTarget: {
+        directory: pathService.resolve(xdgConfigHome, "opencode", "skills"),
+        readsSharedDirectory: true,
+      },
       snapshot,
       // A scan never installs OpenCode: without an offline probe result it fails and keeps the
       // last inventory rather than guessing 1.x.

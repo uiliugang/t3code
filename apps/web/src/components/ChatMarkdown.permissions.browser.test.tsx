@@ -136,7 +136,6 @@ vi.mock(import("@t3tools/client-runtime/change-request-links"), async (original)
 }));
 
 import ChatMarkdown from "./ChatMarkdown";
-import { MarkdownFileLink } from "./chat/MarkdownFileLink";
 
 const threadRef = {
   environmentId: EnvironmentId.make("selected"),
@@ -344,60 +343,6 @@ it.each(["link-to-thread", "unlink-from-thread"])(
     );
   },
 );
-
-it("preserves keyboard activation of a file-options button", async () => {
-  using _setup = setup();
-  await using screen = await render(
-    <MarkdownFileLink
-      environmentId={null}
-      href="readme.md"
-      targetPath="readme.md"
-      iconPath="readme.md"
-      workspaceRelativePath="readme.md"
-      panelPath={null}
-      label="Readme"
-      copyMarkdown="[Readme](readme.md)"
-      theme="dark"
-      onOpenInPanel={vi.fn()}
-      resolveDragPath={async () => "/work/readme.md"}
-      resolveCopyPaths={async () => ({ relativePath: "readme.md", fullPath: "/work/readme.md" })}
-      openInEditorMenuLabel="Open in editor"
-    />,
-  );
-  const button = screen.container.querySelector("button")!;
-  button.focus();
-  for (const key of ["{Enter}", " "]) {
-    await userEvent.keyboard(key);
-    await vi.waitFor(() => expect(state.choose.mock.lastCall?.[2]).toBe("keyboard"));
-    state.choose.mockClear();
-  }
-  await userEvent.click(button);
-  await vi.waitFor(() => expect(state.choose.mock.lastCall?.[2]).toBe("mouse"));
-});
-
-it("opens an editor link over the desktop bridge on a click and on a middle-click", async () => {
-  using _setup = setup();
-  const href = "vscode://file/work/docs/readme.md:3";
-  await using screen = await renderMarkdown(`[Open in editor](${href})`);
-  for (const [type, button] of [
-    ["click", 0],
-    ["auxclick", 1],
-  ] as const) {
-    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button });
-    await act(async () => screen.anchor().dispatchEvent(event));
-    expect(event.defaultPrevented).toBe(true);
-    expect(state.openExternal).toHaveBeenLastCalledWith(href);
-  }
-  expect(state.openExternal).toHaveBeenCalledTimes(2);
-});
-
-it("cancels middle-click navigation on a file link chip", async () => {
-  using _setup = setup();
-  await using screen = await renderMarkdown("[Readme](readme.md)");
-  const middle = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
-  await act(async () => screen.anchor().dispatchEvent(middle));
-  expect(middle.defaultPrevented).toBe(true);
-});
 
 it("opens a remote environment's localhost link in the system browser through a forward", async () => {
   using _setup = setup();

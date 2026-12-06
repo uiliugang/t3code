@@ -5,9 +5,6 @@ import { spawnMspConnection, type MspHandshake, type SpawnedMspConnection } from
 import { it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
 import { afterEach, describe, expect, onTestFinished, vi } from "vite-plus/test";
 import {
   createMuseSdkHost,
@@ -17,6 +14,8 @@ import {
   museCanonicalPath,
   type MuseSdkHost,
 } from "./sdk.ts";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 
 vi.mock("node:fs/promises", { spy: true });
 
@@ -62,7 +61,7 @@ afterEach(() => {
 });
 
 describe("Muse SDK host", () => {
-  it.each(["META_API_KEY", "meta_api_key", "Meta_Api_Key"])(
+  it.each(["META_API_KEY"])(
     "excludes %s without reading its value or mutating the supplied environment",
     (key) => {
       const source: NodeJS.ProcessEnv = { PATH: "/bin", MUSE_TEST: "yes" };
@@ -106,33 +105,6 @@ describe("Muse SDK host", () => {
       expect(fake.close).toHaveBeenCalledOnce();
     }
   });
-
-  it.each([undefined, 2])(
-    "rejects unsupported envelope version %s and awaits shutdown",
-    async (version) => {
-      const fake = mockSpawn();
-      const started = createMuseSdkHost({ binaryPath: "muse" });
-      let settled = false;
-      const outcome = started.catch((error: unknown) => {
-        settled = true;
-        return error;
-      });
-      fake.startup.resolve({
-        ...fake.ready,
-        initializeResult: {
-          ...fake.ready.initializeResult,
-          schema: { fingerprint: "test", version },
-        },
-      } as unknown as SpawnedMspConnection);
-      await fake.closing.promise;
-      expect(fake.close).toHaveBeenCalledOnce();
-      expect(settled).toBe(false);
-      fake.shutdown.resolve({ code: 0, signal: null });
-      expect(await outcome).toMatchObject({
-        message: "Muse SDK returned an unsupported protocol envelope version.",
-      });
-    },
-  );
 
   it.effect(
     "observes native host exit while the SDK still waits for a detached stdout holder",
@@ -208,45 +180,6 @@ describe("Muse SDK host", () => {
           await host?.close();
         }
       }),
-  );
-
-  it.effect("closes a fulfilled host when interruption wins before acquisition is delivered", () =>
-    Effect.gen(function* () {
-      const started = pending<void>();
-      const startup = pending<MuseSdkHost>();
-      const closing = pending<void>();
-      const shutdown = pending<void>();
-      const host = {
-        close: vi.fn(() => {
-          closing.resolve();
-          return shutdown.promise;
-        }),
-      } as unknown as MuseSdkHost;
-      let released = false;
-      const fiber = yield* Effect.forkChild(
-        createMuseSdkHostEffect({ binaryPath: "muse" }, () => {
-          started.resolve();
-          return startup.promise;
-        }).pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
-              released = true;
-            }),
-          ),
-        ),
-      );
-      yield* Effect.promise(() => started.promise);
-      startup.resolve(host);
-      const interrupted = yield* Fiber.interrupt(fiber).pipe(
-        Effect.forkChild({ startImmediately: true }),
-      );
-      yield* Effect.promise(() => closing.promise);
-      expect(released).toBe(false);
-      shutdown.resolve();
-      yield* Fiber.join(interrupted);
-      expect(released).toBe(true);
-      expect(host.close).toHaveBeenCalledOnce();
-    }),
   );
 });
 

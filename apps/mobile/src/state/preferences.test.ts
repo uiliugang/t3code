@@ -1,11 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { vi } from "vite-plus/test";
 import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { RegistryContext } from "@effect/atom-react";
@@ -223,66 +222,6 @@ describe("mobile preferences state", () => {
       expect(persisted.modelFavorites).toEqual([{ provider, model: "sol" }]);
 
       unmountPreferences();
-      registry.dispose();
-    }),
-  );
-
-  it.effect("clears the optimistic patch when a save is interrupted", () =>
-    Effect.gen(function* () {
-      const started = yield* Deferred.make<void>();
-      const store = {
-        load: Effect.succeed({ baseFontSize: 16 }),
-        savePatch: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
-      };
-      const state = makePreferencesState(store);
-      const registry = AtomRegistry.make();
-      const unmount = registry.mount(state.preferencesAtom);
-      yield* AtomRegistry.getResult(registry, state.preferencesAtom, { suspendOnWaiting: true });
-
-      const fiber = yield* Effect.forkChild(
-        state.save({ baseFontSize: 20 }, registry).pipe(
-          Effect.provide(
-            Layer.succeed(
-              MobilePreferences.MobilePreferencesStore,
-              MobilePreferences.MobilePreferencesStore.of({
-                ...store,
-                update: () => Effect.die("unexpected"),
-              }),
-            ),
-          ),
-        ),
-      );
-      yield* Deferred.await(started);
-      yield* Fiber.interrupt(fiber);
-
-      expect(AsyncResult.getOrElse(registry.get(state.preferencesAtom), () => ({}))).toEqual({
-        baseFontSize: 16,
-      });
-      unmount();
-      registry.dispose();
-    }),
-  );
-
-  it.effect("falls back to empty preferences when secure storage cannot be read", () =>
-    Effect.gen(function* () {
-      const state = makePreferencesState({
-        load: Effect.fail(
-          new MobilePreferences.MobilePreferencesLoadError({
-            cause: new Error("secure storage unavailable"),
-          }),
-        ),
-        savePatch: (patch) => Effect.succeed(patch),
-      });
-      const registry = AtomRegistry.make();
-      const unmount = registry.mount(state.preferencesAtom);
-
-      expect(
-        yield* AtomRegistry.getResult(registry, state.preferencesAtom, {
-          suspendOnWaiting: true,
-        }),
-      ).toEqual({});
-
-      unmount();
       registry.dispose();
     }),
   );

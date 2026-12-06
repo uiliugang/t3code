@@ -5,13 +5,33 @@ import {
   settingsNavigationState,
   settingsOpenIn,
 } from "../../settings/settings-navigation";
+import { visibleNavigationTabs } from "./navigation-tab-order";
 import type { WorkspaceTab } from "./workspace-tabs-state";
 import { rememberedSettingsPage, workspaceSelectionsIn } from "./workspace-tab-navigation";
 
-/** Settings joins the two list tabs as a top-level Android destination. */
+/** Settings joins the list tabs in the wide Android navigation rail. */
 export type AndroidWorkspaceNavigationTab = WorkspaceTab | "settings";
 
 const WORKSPACE_ROUTES = new Set(["Home", "Thread", "PullRequest", "Issue"]);
+
+/** Wide rails keep Settings pinned at the end; compact bars and floating pills stay at 4 tabs. */
+export function androidWorkspaceNavigationTabs(
+  order: readonly unknown[] | undefined,
+  hidden: readonly unknown[] | undefined,
+  rail: boolean,
+): readonly AndroidWorkspaceNavigationTab[] {
+  return rail
+    ? [...visibleNavigationTabs(order, hidden, 5), "settings"]
+    : visibleNavigationTabs(order, hidden, 4);
+}
+
+/** Clear native selection when the active destination (such as Settings) is not in the bar. */
+export function androidWorkspaceSelectedTab(
+  tabs: readonly AndroidWorkspaceNavigationTab[],
+  selected: AndroidWorkspaceNavigationTab,
+): AndroidWorkspaceNavigationTab | "" {
+  return tabs.includes(selected) ? selected : "";
+}
 
 /** The Settings tab resets over Home alone so stale chat and PR history is dropped. */
 export function androidWorkspaceTabNavigationState(

@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { AppBarProps } from "../../../components/ui/AppBar.types";
 import { AppBar } from "../../../components/ui/AppBar";
 import { ScreenContent as SettingsScreenContent } from "../../../components/ui/ScreenContent";
+import { useAdaptiveWorkspaceLayout } from "../../layout/adaptive-workspace-context";
 import { useWorkspaceTabControls } from "../../layout/workspace/WorkspaceTabsContext";
 import { useDeviceType } from "../../../native/native-layout-metrics";
 import { useCompactWorkspaceTabs } from "../../layout/workspace/useSystemWorkspaceTabBar";
@@ -21,7 +22,7 @@ export { SettingsScreenContent };
 export function SettingsScreen(
   props: Pick<
     AppBarProps,
-    "title" | "actions" | "refresh" | "trailing" | "search" | "menus" | "guardBack"
+    "title" | "titleContent" | "actions" | "refresh" | "trailing" | "search" | "menus" | "guardBack"
   > & {
     readonly children: ReactNode;
     readonly workspaceRoot?: boolean;
@@ -29,15 +30,22 @@ export function SettingsScreen(
 ) {
   const route = useRoute();
   const workspace = useWorkspaceTabControls();
+  const { layout } = useAdaptiveWorkspaceLayout();
   const insets = useSafeAreaInsets();
   const deviceType = useDeviceType();
   const compactTabs = useCompactWorkspaceTabs();
   const back = useSettingsPageBack();
   const cover = deviceType === "duo-folded";
-  // Opened as a workspace tab, the Settings list has nothing to go back to.
-  const workspaceRoot = props.workspaceRoot || (workspace !== null && route.name === "Settings");
+  const compactAndroidSettingsRoot =
+    Platform.OS === "android" && !layout.usesSplitView && route.name === "Settings";
+  // Opened as a workspace tab, the Settings list has nothing to go back to; on compact Android
+  // Settings opens from the overflow menu so it shows an up arrow back to the workspace.
+  const workspaceRoot =
+    props.workspaceRoot ||
+    (workspace !== null && route.name === "Settings" && !compactAndroidSettingsRoot);
 
-  const surfaceClassName = workspaceRoot || cover ? "bg-screen" : "bg-sheet";
+  const surfaceClassName =
+    workspaceRoot || compactAndroidSettingsRoot || cover ? "bg-screen" : "bg-sheet";
   const iosBottomInset =
     deviceType === "pad" || compactTabs
       ? 80
@@ -49,6 +57,7 @@ export function SettingsScreen(
     <View collapsable={false} className={`flex-1 ${surfaceClassName}`}>
       <AppBar
         title={props.title}
+        titleContent={props.titleContent}
         actions={props.actions}
         refresh={props.refresh}
         search={props.search}

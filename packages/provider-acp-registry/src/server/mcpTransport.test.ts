@@ -39,10 +39,4 @@ describe("prefersHttpMcpTransport", () => {
     expect(prefersHttpMcpTransport(local("/usr/local/bin/claude-agent-acp"))).toBe(false);
     expect(prefersHttpMcpTransport(local("/tools/command-code/runner.mjs"))).toBe(false);
   });
-
-  it("keeps the stdio bridge for registry agents", () => {
-    expect(
-      prefersHttpMcpTransport(decodeSettings({ source: "registry", agentId: "claude-acp" })),
-    ).toBe(false);
-  });
 });

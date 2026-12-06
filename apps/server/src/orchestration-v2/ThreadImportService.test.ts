@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   type CommandId,
@@ -10,10 +11,14 @@ import {
   threadMoveMessageId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
+import { createPendingAttachmentId, resolveAttachmentPathById } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import { OrchestratorDispatchError } from "./Orchestrator.ts";
@@ -94,6 +99,10 @@ const layerFor = (dispatched: Ref.Ref<ReadonlyArray<CommandId>>, rejectContinuat
     ),
     Layer.provide(EventSink.layer),
     Layer.provideMerge(stores),
+    // Imports claim attachments and spend their pending uploads.
+    Layer.provide(DocumentText.layer),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-thread-import-" })),
+    Layer.provideMerge(NodeServices.layer),
     Layer.provide(NodeCrypto.layer),
   );
 
@@ -148,6 +157,61 @@ it.effect("an import writes the conversation as imported history, once", () =>
       assert.notEqual(again.threadId, first.threadId);
       assert.isNull(again.runId);
       assert.equal((yield* Ref.get(dispatched)).length, 2);
+    }).pipe(Effect.provide(layerFor(dispatched)));
+  }),
+);
+
+it.effect("an import claims a pending upload as the imported thread's own attachment", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    yield* Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const pendingId = createPendingAttachmentId("txt");
+      yield* fileSystem.makeDirectory(config.attachmentsDir, { recursive: true });
+      const pendingPath = `${config.attachmentsDir}/${pendingId}.txt`;
+      yield* fileSystem.writeFileString(pendingPath, "hello");
+      assert.equal(
+        resolveAttachmentPathById({
+          attachmentsDir: config.attachmentsDir,
+          attachmentId: pendingId,
+        }),
+        pendingPath,
+      );
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+
+      const first = yield* imports.importThread({
+        ...request,
+        messages: [
+          {
+            role: "user",
+            text: "See the attached notes.",
+            createdAt: "2026-10-06T10:02:00.000Z",
+            attachments: [
+              {
+                attachmentId: pendingId,
+                type: "file",
+                name: "notes.txt",
+                mimeType: "text/plain",
+                sizeBytes: 5,
+              },
+            ],
+          },
+        ],
+      });
+      const projection = yield* projections.getThreadProjection(first.threadId);
+      const attachment = projection.messages[0]?.attachments[0];
+      assert.isDefined(attachment);
+      assert.notEqual(attachment!.id, pendingId);
+      const claimedPath = resolveAttachmentPathById({
+        attachmentsDir: config.attachmentsDir,
+        attachmentId: attachment!.id,
+      });
+      assert.isNotNull(claimedPath);
+      assert.equal(yield* fileSystem.readFileString(claimedPath!), "hello");
+      // The pending upload is spent once the thread owns its copy.
+      assert.isFalse(yield* fileSystem.exists(pendingPath!));
     }).pipe(Effect.provide(layerFor(dispatched)));
   }),
 );

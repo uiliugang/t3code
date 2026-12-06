@@ -26,7 +26,7 @@ import {
   connectionRoutes,
   entryWithRoutes,
   hasRelayRoute,
-  isOrdinaryConnectRoute,
+  isRelayEncryptionRestrictedRoute,
   routeEntry,
   routeHttpBaseUrl,
   routeKeepsItsHost,
@@ -356,11 +356,13 @@ export const make = Effect.gen(function* () {
       }
     }
     // Routes learned through T3 Connect must not bypass its encryption policy.
+    // A real LAN address is not part of that policy: it stays on the local
+    // network instead of traversing the relay tunnel.
     const routedEntry =
       noise?.openRelay && hasRelayRoute(entry)
         ? entryWithRoutes(
             entry,
-            connectionRoutes(entry).filter((route) => !isOrdinaryConnectRoute(route)),
+            connectionRoutes(entry).filter((route) => !isRelayEncryptionRestrictedRoute(route)),
           )
         : entry;
     return yield* connectOverRoutes(
@@ -413,7 +415,7 @@ export const make = Effect.gen(function* () {
       if (pin._tag === "Failure" || pin.success !== null) return "unchecked" as const;
       if (
         noise.openRelay &&
-        (route.target._tag === "RelayConnectionTarget" || isOrdinaryConnectRoute(route))
+        (route.target._tag === "RelayConnectionTarget" || isRelayEncryptionRestrictedRoute(route))
       )
         return "unchecked" as const;
     }

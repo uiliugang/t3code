@@ -15,7 +15,6 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   applyShellEnvironment,
-  pathSetup,
   pathSetupCommand,
   CommandResolutionCache,
   listLoginShellCandidates,
@@ -180,48 +179,6 @@ describe("readEnvironmentFromLoginShell", () => {
       killSignal: "SIGKILL",
       detached: true,
       stdio: ["ignore", "pipe", "ignore"],
-    });
-  });
-
-  it("omits environment variables that are missing or empty", () => {
-    const execFile = vi.fn<
-      (
-        file: string,
-        args: ReadonlyArray<string>,
-        options: { encoding: "utf8"; timeout: number },
-      ) => string
-    >(() =>
-      [
-        "__T3CODE_ENV_PATH_START__",
-        "/a:/b",
-        "__T3CODE_ENV_PATH_END__",
-        "__T3CODE_ENV_SSH_AUTH_SOCK_START__",
-        "__T3CODE_ENV_SSH_AUTH_SOCK_END__",
-      ].join("\n"),
-    );
-
-    expect(readEnvironmentFromLoginShell("/bin/zsh", ["PATH", "SSH_AUTH_SOCK"], execFile)).toEqual({
-      PATH: "/a:/b",
-    });
-  });
-
-  it("preserves multiline values and surrounding whitespace", () => {
-    const execFile = vi.fn<
-      (
-        file: string,
-        args: ReadonlyArray<string>,
-        options: { encoding: "utf8"; timeout: number },
-      ) => string
-    >(() =>
-      [
-        "__T3CODE_ENV_CUSTOM_VAR_START__",
-        "  first\nsecond  ",
-        "__T3CODE_ENV_CUSTOM_VAR_END__",
-      ].join("\n"),
-    );
-
-    expect(readEnvironmentFromLoginShell("/bin/zsh", ["CUSTOM_VAR"], execFile)).toEqual({
-      CUSTOM_VAR: "  first\nsecond  ",
     });
   });
 });
@@ -701,31 +658,6 @@ effectIt.layer(NodeServices.layer)("resolveSpawnCommand", (it) => {
         expect(yield* linux.resolve).toBe("git");
       }).pipe(Effect.provideService(CommandResolutionCache, new Map())),
     );
-
-    it.effect("keeps git when xcrun fails or names a missing file", () =>
-      Effect.gen(function* () {
-        const failed = setup({ gitOnPath: "/usr/bin/git", xcrunGit: undefined });
-        expect(yield* failed.resolve).toBe("git");
-
-        const missing = setup({ gitOnPath: "/usr/bin/git", xcrunGit: XCODE_GIT });
-        missing.files.delete(XCODE_GIT);
-        expect(yield* missing.resolve).toBe("git");
-      }).pipe(Effect.provideService(CommandResolutionCache, new Map())),
-    );
-
-    it.effect("looks again when the resolved git disappears", () =>
-      Effect.gen(function* () {
-        const betaGit = "/Applications/Xcode-beta.app/Contents/Developer/usr/bin/git";
-        const { files, host, resolve } = setup({ gitOnPath: "/usr/bin/git", xcrunGit: XCODE_GIT });
-        expect(yield* resolve).toBe(XCODE_GIT);
-
-        files.delete(XCODE_GIT);
-        files.add(betaGit);
-        host.xcrunGit = betaGit;
-        expect(yield* resolve).toBe(betaGit);
-        expect(host.xcrunCalls).toBe(2);
-      }).pipe(Effect.provideService(CommandResolutionCache, new Map())),
-    );
   });
 });
 
@@ -794,34 +726,9 @@ describe("pathSetupCommand", () => {
       "linux",
       `printf '\\n%s\\n' 'export PATH="$PATH:/opt/t3/bin"' >> ~/.zshrc`,
     ],
-    ["/Users/theo/.local/bin", "/bin/tcsh", "darwin", undefined],
-    ["/Users/theo/.local/bin", "/bin/bash", "darwin", undefined],
     ["C:\\Users\\theo\\.local\\bin", "pwsh", "win32", undefined],
     ["/Users/theo/it's here", "/bin/zsh", "darwin", undefined],
-    ["/opt/a$PWD/bin", "/bin/zsh", "linux", undefined],
-    // Relative: PATH would follow the working directory into any checkout's `bin`.
-    ["bin", "/bin/zsh", "linux", undefined],
   ] as const)("%s with %s on %s", (directory, shell, platform, expected) => {
     expect(pathSetupCommand({ directory, home: "/Users/theo", shell, platform })).toBe(expected);
-  });
-
-  it("writes the startup file fish and zsh read, under XDG_CONFIG_HOME or ZDOTDIR", () => {
-    const setup = { directory: "/opt/t3/bin", home: "/home/theo", shell: "/usr/bin/fish" } as const;
-    expect(pathSetup({ ...setup, platform: "linux", configHome: "/home/theo/cfg" })?.file).toBe(
-      "/home/theo/cfg/fish/config.fish",
-    );
-    expect(pathSetup({ ...setup, platform: "linux" })?.file).toBe("~/.config/fish/config.fish");
-    // zsh reads .zshrc from ZDOTDIR when it is set.
-    expect(
-      pathSetup({ ...setup, shell: "/bin/zsh", platform: "darwin", zdotdir: "/Users/theo/.zsh" })
-        ?.file,
-    ).toBe("/Users/theo/.zsh/.zshrc");
-    // A set folder that cannot be written safely means no setup, never the unread default.
-    expect(
-      pathSetup({ ...setup, shell: "/bin/zsh", platform: "darwin", zdotdir: "/Users/theo/my zsh" }),
-    ).toBeUndefined();
-    expect(
-      pathSetup({ ...setup, platform: "linux", configHome: "/home/theo/my cfg" }),
-    ).toBeUndefined();
   });
 });

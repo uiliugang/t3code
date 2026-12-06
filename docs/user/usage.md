@@ -77,6 +77,6 @@ Open **Settings → Providers → Usage providers → Add HTTP source** with a G
 }
 ```
 
-`kind` is `session`, `weekly`, `monthly`, or `other`. Setting `providerInstanceId` binds the quota windows to that instance's thread details card.
+`kind` is `session`, `weekly`, `monthly`, or `other`. Setting `providerInstanceId` binds the quota windows to that instance. An account without one belongs to the provider whose name matches its `label`. To choose a different provider, or none, edit the source's **Account bindings**.
 
 If an account asks you to sign in again, choose **Sign in to …** under the account in **Usage → Limits**. Complete sign-in in the built-in browser; limits refresh automatically and the window closes when usage is available. This works on web, desktop, and mobile, including remote environments. The source must have its login website configured in `cookieDomains`; otherwise update the source credentials and refresh manually. Other accounts can still report their quotas while that account is unavailable.

@@ -235,6 +235,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Accepts `t3_thread_import`, for threads handed off here from a linked environment. */
   threadImport: Schema.optionalKey(Schema.Boolean),
   threadImportProjectSubpath: Schema.optionalKey(Schema.Boolean),
+  /** An imported conversation may carry attachments, uploaded first with `t3_attachment_prepare_upload`. */
+  threadImportAttachments: Schema.optionalKey(Schema.Boolean),
   /** Mints pairing codes that approve one agent sign-in at a set level (`AUTO-…`). */
   mcpApprovalCodes: Schema.optionalKey(Schema.Boolean),
   peerLinkPairingCodes: Schema.optionalKey(Schema.Boolean),

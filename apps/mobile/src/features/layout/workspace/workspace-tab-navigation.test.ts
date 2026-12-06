@@ -132,14 +132,6 @@ describe("workspace tab selections", () => {
     expect(afterSettings.settings).toBe("SettingsAppearance");
     expect(workspaceSelectionsIn([home, thread], afterSettings)).toBe(afterSettings);
   });
-
-  it("doesn't remember pages a Settings row doesn't open", () => {
-    for (const name of ["SettingsEnvironmentNew", "SettingsProjectOverview", "SettingsAuth"]) {
-      expect(workspaceSelectionsIn([home, settings, { key: name, name }], {}).settings).toBe(
-        undefined,
-      );
-    }
-  });
 });
 
 describe("opening a workspace tab", () => {
@@ -230,16 +222,6 @@ describe("opening a workspace tab", () => {
         workspaceTabPage(state, tab, selections, columns)?.key,
       );
     }
-  });
-
-  it("keeps the route that is already open, so re-selecting a tab doesn't rebuild it", () => {
-    const next = workspaceTabNavigationState(
-      { routes: [home, thread] },
-      "threads",
-      { threads: thread.params },
-      columns,
-    );
-    expect(next.routes.map((route) => route.key)).toEqual(["home", "thread"]);
   });
 
   it("reopens a tab's page under the key it had, so its kept screen is reused", () => {

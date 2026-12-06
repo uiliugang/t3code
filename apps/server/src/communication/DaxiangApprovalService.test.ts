@@ -370,6 +370,8 @@ it.effect.each(["unsupported launcher", "broken patched copy"])(
           Effect.provideService(ExternalLauncher.ExternalLauncher, {
             resolveAvailableEditors: () => Effect.succeed([]),
             resolveFileManagerRevealKind: () => Effect.undefined,
+            resolveSettledAvailableEditors: () => Effect.succeed([]),
+            resolveSettledFileManagerRevealKind: () => Effect.undefined,
             launchBrowser: (url) =>
               Effect.sync(() => {
                 opened.push(url);

@@ -3310,7 +3310,13 @@ const zhCN: Readonly<Record<string, string>> = {
   "Loading archived threads": "正在加载已归档会话",
   "Could not load archived threads": "无法加载已归档会话",
   "No archived threads": "没有已归档会话",
+  "Back to threads": "返回会话列表",
+  "Clear archived search": "清除已归档搜索",
+  "Close archived search": "关闭已归档搜索",
+  "No archived threads match your filters": "没有符合筛选条件的已归档会话",
+  "Show all archived threads": "显示全部已归档会话",
   Unarchive: "取消归档",
+  "Delete {title}": "删除 {title}",
   "Failed to unarchive thread": "取消会话归档失败",
   "Failed to delete thread": "删除会话失败",
   "Archived thread action failed": "已归档会话操作失败",
@@ -6711,6 +6717,9 @@ const zhCN: Readonly<Record<string, string>> = {
   "Issue state, {state}": "需求状态：{state}",
   "Open {key} on {tracker}": "在 {tracker} 打开 {key}",
   "You cannot comment here.": "无法在此评论。",
+  "The pasted image has not finished copying. Paste again in a moment.":
+    "粘贴的图片尚未复制完成，请稍后重试粘贴。",
+  "This sheet has values beyond the previewed columns.": "该工作表在预览列范围之外仍有数据。",
 };
 
 export function hasUiTranslation(message: string): boolean {

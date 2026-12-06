@@ -20,6 +20,7 @@ import {
   resolveServerBackgroundActivitySettings,
 } from "@t3tools/shared/backgroundActivitySettings";
 import { translateUi, type UiTranslator } from "@t3tools/shared/uiLocale";
+import { virtualModelReference } from "@t3tools/shared/virtualModels";
 import * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
 import { msg } from "gt-react";
@@ -195,6 +196,28 @@ export function getChangedBrowserSettingLabels(
   ];
 }
 
+export function defaultTextGenerationModelSelection(
+  settings: Pick<ServerSettings, "virtualModels">,
+): ServerSettings["textGenerationModelSelection"] {
+  return settings.virtualModels?.textGenerationModelSelection !== undefined
+    ? virtualModelReference("textGenerationModelSelection")
+    : DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection;
+}
+
+export function textGenerationResetOnProviderDisable(input: {
+  readonly settings: Pick<ServerSettings, "textGenerationModelSelection" | "virtualModels">;
+  readonly resolvedInstanceId: ProviderInstanceId;
+  readonly disabledInstanceId: ProviderInstanceId;
+}): ServerSettings["textGenerationModelSelection"] | undefined {
+  if (
+    input.settings.textGenerationModelSelection.virtualModelId ||
+    input.resolvedInstanceId !== input.disabledInstanceId
+  ) {
+    return undefined;
+  }
+  return defaultTextGenerationModelSelection(input.settings);
+}
+
 export function getChangedUnifiedSettingLabels(
   input: {
     readonly settings: UnifiedSettings;
@@ -208,7 +231,7 @@ export function getChangedUnifiedSettingLabels(
   const { settings, theme, followSystem, hasThemeHalves } = input;
   const isTextGenerationModelDirty = !Equal.equals(
     settings.textGenerationModelSelection ?? null,
-    DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection ?? null,
+    defaultTextGenerationModelSelection(settings),
   );
   const isBackgroundActivityDirty = hasChangedBackgroundActivitySettings(settings);
 

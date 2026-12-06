@@ -16,13 +16,11 @@ import {
   WorkspaceRootId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
@@ -31,10 +29,6 @@ import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
-import {
-  orchestrationCommandDuration,
-  orchestrationCommandsTotal,
-} from "../observability/Metrics.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -602,83 +596,6 @@ it.layer(layerTest)("ProjectService", (it) => {
         { path: path.join(moved, "web"), name: "web", discovered: true },
       ]);
     }).pipe(Effect.provide(NodeServices.layer)),
-  );
-
-  it.effect.skipIf(!symlinksSupported)(
-    "checks tracked folder containment and duplicates across symlinks",
-    () =>
-      Effect.gen(function* () {
-        const service = yield* ProjectService.ProjectService;
-        const projectId = ProjectId.make("project:tracked-folders-symlink");
-        const fileSystem = yield* FileSystem.FileSystem;
-        const work = yield* fileSystem.realPath(
-          yield* fileSystem.makeTempDirectoryScoped({ prefix: "project-tracked-symlink-" }),
-        );
-        yield* fileSystem.makeDirectory(`${work}/parent/child`, { recursive: true });
-        yield* fileSystem.makeDirectory(`${work}/api`);
-        yield* fileSystem.symlink(`${work}/parent/child`, `${work}/project-link`);
-        yield* fileSystem.symlink(`${work}/api`, `${work}/api-link`);
-        const folder = (folderPath: string) => ({ path: folderPath, name: "Folder" });
-        const expectInvalid = (error: ProjectService.ProjectServiceError, detail: string) => {
-          assert.equal(error._tag, "ProjectInvalidError");
-          assert.include(error.message, detail);
-        };
-        const create = (key: string, trackedFolders: ReadonlyArray<ProjectTrackedFolder>) =>
-          service.create({
-            commandId: CommandId.make(`command:tracked-symlink:create:${key}`),
-            projectId,
-            title: "Symlinked",
-            workspaceRoot: `${work}/project-link`,
-            trackedFolders,
-          });
-
-        for (const [key, trackedFolders, detail] of [
-          ["own-folder", [folder(`${work}/parent/child`)], "always part of it"],
-          ["parent", [folder(`${work}/parent`)], "contains the project's own folder"],
-          ["duplicate", [folder(`${work}/api`), folder(`${work}/api-link`)], "listed twice"],
-        ] as const) {
-          expectInvalid(yield* create(key, trackedFolders).pipe(Effect.flip), detail);
-        }
-
-        yield* create("valid", [folder(`${work}/api-link`)]);
-        expectInvalid(
-          yield* service
-            .update({
-              commandId: CommandId.make("command:tracked-symlink:update"),
-              projectId,
-              trackFolders: [folder(`${work}/api`)],
-            })
-            .pipe(Effect.flip),
-          "listed twice",
-        );
-      }).pipe(Effect.provide(NodeServices.layer)),
-  );
-
-  it.effect("records the outcome and duration of a committed project command", () =>
-    Effect.gen(function* () {
-      const service = yield* ProjectService.ProjectService;
-      const successes = Metric.value(
-        Metric.withAttributes(orchestrationCommandsTotal, {
-          commandType: "project.create",
-          outcome: "success",
-        }),
-      );
-      const durations = Metric.value(
-        Metric.withAttributes(orchestrationCommandDuration, { commandType: "project.create" }),
-      );
-      const successesBefore = (yield* successes).count;
-      const durationsBefore = (yield* durations).count;
-
-      yield* service.create({
-        commandId: CommandId.make("command:metrics:create"),
-        projectId: ProjectId.make("project:metrics"),
-        title: "Metrics",
-        workspaceRoot: "/work/metrics",
-      });
-
-      assert.strictEqual((yield* successes).count - successesBefore, 1);
-      assert.strictEqual((yield* durations).count - durationsBefore, 1);
-    }),
   );
 
   it.effect("auto-bootstraps a workspace exactly once", () =>

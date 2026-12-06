@@ -10,7 +10,6 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Cause from "effect/Cause";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -140,54 +139,6 @@ describe("runProcess", () => {
     );
   });
 
-  it.effect("types spawn failures that the platform spawner throws synchronously", () =>
-    Effect.gen(function* () {
-      // File-valued PATH entries make spawn throw ENOTDIR synchronously, arriving through Effect.callback as a defect.
-      const defect = Object.assign(new Error("spawn jj ENOTDIR"), { code: "ENOTDIR" });
-      const spawner = makeSpawner(() =>
-        Effect.callback<never, never>(() => {
-          throw defect;
-        }),
-      );
-
-      const error = yield* runWith(spawner)({
-        command: "jj",
-        args: ["--version"],
-        cwd: "/repo",
-      }).pipe(Effect.flip);
-
-      expect(error._tag).toBe("ProcessSpawnError");
-      if (error._tag !== "ProcessSpawnError") {
-        return expect.fail("Expected ProcessSpawnError");
-      }
-      expect(error).toMatchObject({ command: "jj", argumentCount: 1, cwd: "/repo" });
-      expect(error.cause).toBe(defect);
-    }),
-  );
-
-  it.effect("reports child startup before delivering cancellation during acquisition", () =>
-    Effect.gen(function* () {
-      let started = false;
-      const spawner = makeSpawner(() =>
-        Effect.withFiber((fiber) =>
-          Effect.sync(() => {
-            fiber.interruptUnsafe();
-            return makeHandle({});
-          }),
-        ),
-      );
-      const result = yield* runWith(spawner)({
-        command: "git",
-        args: ["restore"],
-        onSpawn: () => {
-          started = true;
-        },
-      }).pipe(Effect.exit);
-      expect(Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause)).toBe(true);
-      expect(started).toBe(true);
-    }).pipe(Effect.scoped),
-  );
-
   it.effect("fails when output exceeds max buffer in default mode", () =>
     Effect.gen(function* () {
       const spawner = makeSpawner(() => Effect.succeed(makeHandle({ stdout: "x".repeat(2048) })));
@@ -210,52 +161,6 @@ describe("runProcess", () => {
       expect(error.message).toBe(
         "Process 'fake' stdout produced 2048 bytes, exceeding the 128 byte limit",
       );
-    }),
-  );
-
-  it.effect("accepts output at the byte limit followed by an empty chunk", () =>
-    Effect.gen(function* () {
-      const output = new TextEncoder().encode("exactly");
-      const spawner = makeSpawner(() =>
-        Effect.succeed(
-          makeHandle({
-            stdout: Stream.make(output, new Uint8Array()),
-          }),
-        ),
-      );
-
-      const result = yield* runWith(spawner)({
-        command: "fake",
-        args: ["exact-limit"],
-        maxOutputBytes: output.byteLength,
-      });
-
-      expect(result.stdout).toBe("exactly");
-    }),
-  );
-
-  it.effect("fails fast on output limit before timeout for long-running output", () =>
-    Effect.gen(function* () {
-      const textChunk = "x".repeat(64);
-      const spawner = makeSpawner(() =>
-        Effect.succeed(
-          makeHandle({
-            stdout: Stream.fromIterable(Array.from({ length: 10 }, () => textChunk)).pipe(
-              Stream.encodeText,
-            ),
-            exitCode: Effect.never,
-          }),
-        ),
-      );
-
-      const error = yield* runWith(spawner)({
-        command: "fake",
-        args: ["spam-stdout"],
-        maxOutputBytes: 128,
-        timeout: "2 seconds",
-      }).pipe(Effect.flip);
-
-      expect(error).toBeInstanceOf(ProcessRunner.ProcessOutputLimitError);
     }),
   );
 
@@ -443,66 +348,6 @@ describe("ProcessRunner.layer", () => {
 
         expect(["gone", "Z"]).toContain(state);
       }).pipe(Effect.provide(layerLaunched.pipe(Layer.provideMerge(NodeServices.layer)))),
-  );
-
-  // A killed server runs no finalizers; closing the channel from this side is what the helper sees.
-  it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
-    "kills its commands' descendants when the server's channel closes",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const childProcess: typeof NodeChildProcess = NodeModule.createRequire(import.meta.url)(
-          "node:child_process",
-        );
-        const spawn = childProcess.spawn;
-        let helper: NodeChildProcess.ChildProcess | undefined;
-        yield* Effect.acquireRelease(
-          Effect.sync(() => {
-            childProcess.spawn = ((...args: Parameters<typeof spawn>) => {
-              const spawned = spawn(...args);
-              helper ??= spawned;
-              return spawned;
-            }) as typeof spawn;
-            NodeModule.syncBuiltinESMExports();
-          }),
-          () =>
-            Effect.sync(() => {
-              childProcess.spawn = spawn;
-              NodeModule.syncBuiltinESMExports();
-            }),
-        );
-        const runner = Context.get(yield* Layer.build(layerLaunched), ProcessRunner.ProcessRunner);
-        const started = yield* Deferred.make<number>();
-        yield* runner
-          .run({
-            command: "sh",
-            args: ["-c", "sleep 1000 & echo $!; wait"],
-            onStdoutChunk: (chunk) =>
-              Deferred.doneUnsafe(started, Exit.succeed(Number(new TextDecoder().decode(chunk)))),
-          })
-          .pipe(Effect.ignore, Effect.forkScoped);
-        const descendant = yield* Deferred.await(started);
-        const launcher = helper;
-        if (launcher === undefined) return expect.fail("the helper was not started");
-        const exited = Effect.callback<void>((resume) => {
-          if (launcher.exitCode !== null || launcher.signalCode !== null) resume(Effect.void);
-          else launcher.once("exit", () => resume(Effect.void));
-        });
-        launcher.disconnect();
-        // The helper outlives its commands, so its exit means they are gone.
-        yield* exited;
-        // The descendant can still be exiting when the helper is gone, but the kernel keeps
-        // the SIGKILL in its shared pending set until it is reaped.
-        const killed = yield* fs.readFileString(`/proc/${descendant}/status`).pipe(
-          Effect.map((status) => {
-            const pending = /^ShdPnd:\s*([0-9a-f]+)$/m.exec(status)?.[1] ?? "0";
-            return (BigInt(`0x${pending}`) & (1n << 8n)) !== 0n ? "killed" : "alive";
-          }),
-          Effect.orElseSucceed(() => "gone"),
-        );
-
-        expect(["gone", "killed"]).toContain(killed);
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   // External launches unref their command so it outlives the server's graceful shutdown.

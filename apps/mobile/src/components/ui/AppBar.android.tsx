@@ -55,7 +55,8 @@ export function AppBar(barProps: AppBarProps) {
 function SearchableAppBar(props: AppBarProps & { readonly search: AppBarSearch }) {
   const { search } = props;
   const [searchOpen, setSearchOpen] = useState(false);
-  const inputRef = useRef<TextInputInstance>(null);
+  const localInputRef = useRef<TextInputInstance>(null);
+  const inputRef = search.inputRef ?? localInputRef;
   const inline = search.mode === "inline";
   const controlled = search.active !== undefined;
   const searching =
@@ -117,6 +118,8 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
         }
         value={search.value}
         onChangeText={search.onChangeText}
+        onSubmit={search.onSubmit}
+        onClear={search.onClear}
         autoFocus={!inline}
       />
     ) : null;
@@ -130,12 +133,14 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
         title={props.title}
         titleContent={props.titleContent}
         actions={inlineWorkspaceActions}
+        trailing={props.trailing}
         search={
           search
             ? {
                 accessibilityLabel: searchLabel,
                 active: searching,
                 field: searchField,
+                trailing: search.trailing,
                 onOpen: openSearch,
                 onClose: closeSearch,
               }
@@ -204,7 +209,6 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
         ) : undefined)
       }
       embedded={props.sheet}
-      hideBottomBorder={props.hideBottomBorder}
       actions={
         search && !inline
           ? [
@@ -248,14 +252,9 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
       {options}
       {searching ? (
         <View
-          className="border-b border-header-border bg-header"
+          className="bg-header"
           // Match Material TopAppBar's 4dp icon inset so buttons stay where the bar drew them.
-          style={{
-            paddingTop,
-            paddingBottom,
-            paddingHorizontal: 4,
-            borderBottomWidth: props.hideBottomBorder ? 0 : undefined,
-          }}
+          style={{ paddingTop, paddingBottom, paddingHorizontal: 4 }}
         >
           <View className="flex-row items-center gap-1" style={{ height }}>
             {inline ? (
@@ -280,6 +279,7 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
               />
             )}
             {searchField}
+            {search.trailing}
             {inline
               ? props.menus?.map((menu) => <AndroidHeaderMenuButton key={menu.title} menu={menu} />)
               : null}

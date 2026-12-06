@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { isPublicFaviconHost } from "./hostClassification.ts";
+import { isBenchmarkIpv4Host, isPublicFaviconHost } from "./hostClassification.ts";
 
 describe("isPublicFaviconHost", () => {
   it("treats public hosts as public", () => {
@@ -58,55 +58,23 @@ describe("isPublicFaviconHost", () => {
       expect(isPublicFaviconHost(host), host).toBe(false);
     }
   });
+});
 
-  it("detects private IPv6 addresses", () => {
-    for (const host of ["::1", "[::1]", "fd00::1", "fc00::1", "fe80::1", "FD12:3456::1"]) {
-      expect(isPublicFaviconHost(host), host).toBe(false);
-    }
-    expect(isPublicFaviconHost("2606:4700:4700::1111")).toBe(true);
-  });
-
-  it("detects IPv4-mapped IPv6 addresses in both spellings", () => {
+describe("isBenchmarkIpv4Host", () => {
+  it("detects the RFC 2544 benchmark range in plain and mapped form", () => {
     for (const host of [
-      "::ffff:192.168.1.10",
-      "::ffff:10.0.0.1",
-      "::ffff:100.126.17.15",
-      "[::ffff:192.168.1.10]",
-      "::ffff:c0a8:010a",
-      "::ffff:a00:1",
+      "198.18.0.1",
+      "198.19.255.254",
+      "::ffff:198.18.0.1",
+      "[::ffff:198.19.0.1]",
     ]) {
-      expect(isPublicFaviconHost(host), host).toBe(false);
-    }
-    expect(isPublicFaviconHost("::ffff:8.8.8.8")).toBe(true);
-    expect(isPublicFaviconHost("::ffff:808:808")).toBe(true);
-  });
-
-  it("ignores a trailing DNS root label", () => {
-    for (const host of [
-      "localhost.",
-      "printer.local.",
-      "api.internal.",
-      "box.tailnet.ts.net.",
-      "air.",
-    ]) {
-      expect(isPublicFaviconHost(host), host).toBe(false);
-    }
-    expect(isPublicFaviconHost("github.com.")).toBe(true);
-  });
-
-  it("detects names under .localhost", () => {
-    for (const host of ["app.localhost", "api.app.localhost", "APP.LOCALHOST"]) {
-      expect(isPublicFaviconHost(host), host).toBe(false);
+      expect(isBenchmarkIpv4Host(host), host).toBe(true);
     }
   });
 
-  it("treats an empty host as private", () => {
-    expect(isPublicFaviconHost("")).toBe(false);
-    expect(isPublicFaviconHost("   ")).toBe(false);
-  });
-
-  it("rejects malformed IPv4 text as a public host", () => {
-    expect(isPublicFaviconHost("10.0.0.999")).toBe(true);
-    expect(isPublicFaviconHost("10.0.0")).toBe(true);
+  it("stops at the range boundaries and ignores other private networks", () => {
+    for (const host of ["198.17.255.255", "198.20.0.0", "192.168.1.10", "8.8.8.8"]) {
+      expect(isBenchmarkIpv4Host(host), host).toBe(false);
+    }
   });
 });

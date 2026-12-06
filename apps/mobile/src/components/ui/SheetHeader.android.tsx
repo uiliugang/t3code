@@ -60,7 +60,6 @@ export function SheetHeader(props: SheetHeaderProps) {
           />
         }
         trailing={trailing}
-        hideBottomBorder
       />
     </>
   );

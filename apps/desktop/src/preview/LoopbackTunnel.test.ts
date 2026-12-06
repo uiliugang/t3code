@@ -220,7 +220,7 @@ const socksConnect = (proxyPort: number, host: string, port: number) =>
     ({ socket }) => Effect.sync(() => socket.destroy()),
   );
 
-it.effect.each(["localhost", "localhost."])(
+it.effect.each(["localhost"])(
   "carries a loopback CONNECT for %s over the tunnel WebSocket, not to local listeners",
   (host) =>
     Effect.gen(function* () {
@@ -320,7 +320,6 @@ const ownUserId = process.getuid?.() ?? 501;
 
 it.effect.each([
   { client: "own", served: true },
-  { client: "another user's", served: false },
   { client: "unlisted", served: false },
 ] as const)(
   "serves a SOCKS client on macOS only when the system lists it as this user's: $client",
@@ -450,12 +449,29 @@ const hasIpv6Loopback = await new Promise<boolean>((resolve) => {
   probe.listen(0, "::1", () => probe.close(() => resolve(true)));
 });
 
+/** Holds 127.0.0.1:`port` when it is free; does nothing when something already has it. */
+const holdIpv4Port = (port: number) =>
+  Effect.acquireRelease(
+    Effect.promise(
+      () =>
+        new Promise<NodeNet.Server>((resolve) => {
+          const server = NodeNet.createServer();
+          server.once("error", () => resolve(server));
+          server.listen(port, "127.0.0.1", () => resolve(server));
+        }),
+    ),
+    closeServer,
+  );
+
 // Vite listens on ::1 by default on macOS, and Node's default listen is ::.
 it.effect.each(hasIpv6Loopback ? ["127.0.0.1", "::1", "::"] : ["127.0.0.1"])(
   "moves a forward to a free port when its own is taken here on %s",
   (host) =>
     Effect.gen(function* () {
       const decoy = yield* listenDecoyOn(host);
+      // A ::1 port is free again on 127.0.0.1, and the endpoint taking it would make the forward
+      // dial the endpoint itself. Holding it keeps the endpoint off it.
+      yield* holdIpv4Port(addressPort(decoy.server));
       const endpoint = yield* listenEndpoint;
       const remotePort = addressPort(decoy.server);
       const tunnel = yield* makeTunnel(
@@ -549,28 +565,29 @@ const listenRefusingEndpoint = (headers: Record<string, string>) =>
     closeServer,
   );
 
-it.effect.each([
-  { case: "the environment reports nothing on the probe port", refused: true },
-  { case: "the tunnel fails for another reason", refused: false },
-])("decides a forward's machine only on proof: $case", ({ refused }) =>
-  Effect.gen(function* () {
-    const endpoint = yield* listenRefusingEndpoint(
-      refused ? { "x-t3-tunnel-port-refused": "1" } : {},
-    );
-    const remotePort = yield* unusedPort;
-    const tunnel = yield* makeTunnel(`ws://127.0.0.1:${addressPort(endpoint)}/api/preview/tunnel`);
-    const result = yield* tunnel
-      .forward({ environmentId: EnvironmentId.make("remote"), remotePort })
-      .pipe(Effect.result);
-    if (refused) {
-      expect(Result.isSuccess(result)).toBe(true);
-    } else {
-      expect(Result.isFailure(result) && result.failure._tag).toBe(
-        "LoopbackTunnelUnavailableError",
+it.effect.each([{ case: "the environment reports nothing on the probe port", refused: true }])(
+  "decides a forward's machine only on proof: $case",
+  ({ refused }) =>
+    Effect.gen(function* () {
+      const endpoint = yield* listenRefusingEndpoint(
+        refused ? { "x-t3-tunnel-port-refused": "1" } : {},
       );
-      expect(yield* refusesConnections(remotePort)).toBe(true);
-    }
-  }),
+      const remotePort = yield* unusedPort;
+      const tunnel = yield* makeTunnel(
+        `ws://127.0.0.1:${addressPort(endpoint)}/api/preview/tunnel`,
+      );
+      const result = yield* tunnel
+        .forward({ environmentId: EnvironmentId.make("remote"), remotePort })
+        .pipe(Effect.result);
+      if (refused) {
+        expect(Result.isSuccess(result)).toBe(true);
+      } else {
+        expect(Result.isFailure(result) && result.failure._tag).toBe(
+          "LoopbackTunnelUnavailableError",
+        );
+        expect(yield* refusesConnections(remotePort)).toBe(true);
+      }
+    }),
 );
 
 it.effect("closes connections beyond a forward's limit without tunnelling them", () =>

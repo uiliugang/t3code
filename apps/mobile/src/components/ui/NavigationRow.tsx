@@ -1,10 +1,11 @@
 import type { ComponentProps, ReactNode } from "react";
-import { Platform, Pressable, View } from "react-native";
+import { Platform, Pressable, type PressableStateCallbackType, View } from "react-native";
 
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
 import { cn } from "../../lib/cn";
 import { AppText } from "./AppText";
 import { SymbolView } from "./AppSymbol";
+import { ROW_MIN_HEIGHT as ANDROID_ROW_MIN_HEIGHT } from "./listMetrics.android";
 import { useAndroidControlSizing } from "./useAndroidControlSizing";
 
 export function NavigationRow({
@@ -16,6 +17,7 @@ export function NavigationRow({
   leading,
   trailing,
   className,
+  style,
   ...props
 }: Omit<ComponentProps<typeof Pressable>, "children"> & {
   readonly title: string;
@@ -28,6 +30,17 @@ export function NavigationRow({
 }) {
   const { themeVariables } = useAppearancePreferences();
   const { smallIconSize } = useAndroidControlSizing();
+  const androidMinHeight = subtitle
+    ? ANDROID_ROW_MIN_HEIGHT.twoLineItem
+    : ANDROID_ROW_MIN_HEIGHT.item;
+  const resolvedStyle =
+    Platform.OS !== "android"
+      ? style
+      : typeof style === "function"
+        ? (state: PressableStateCallbackType) => [{ minHeight: androidMinHeight }, style(state)]
+        : style
+          ? [{ minHeight: androidMinHeight }, style]
+          : { minHeight: androidMinHeight };
   return (
     <Pressable
       accessibilityRole="button"
@@ -41,6 +54,7 @@ export function NavigationRow({
         props.disabled && "opacity-45",
         className,
       )}
+      style={resolvedStyle}
     >
       {leading ? <View className="size-6 items-center justify-center">{leading}</View> : null}
       <View className="min-w-0 flex-1 gap-1">
@@ -59,7 +73,7 @@ export function NavigationRow({
       </View>
       {trailing !== undefined ? (
         trailing
-      ) : !props.disabled ? (
+      ) : !props.disabled && Platform.OS !== "android" ? (
         <SymbolView name="chevron.right" size={smallIconSize} tintColorClassName="accent-chevron" />
       ) : null}
     </Pressable>

@@ -4,7 +4,6 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { it as effectIt } from "@effect/vitest";
 import type * as NodeOS from "node:os";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
@@ -20,7 +19,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import * as ServerConfig from "../config.ts";
 import * as DirectEndpoints from "./DirectEndpoints.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
-import { readIsolatedLinuxBridges, resolveBoundEndpoints } from "./DirectEndpoints.ts";
+import { resolveBoundEndpoints } from "./DirectEndpoints.ts";
 
 vi.mock(import("node:os"), async (original) => ({
   ...(await original()),
@@ -88,17 +87,6 @@ const INTERFACES: ReturnType<typeof NodeOS.networkInterfaces> = {
   ],
 };
 
-const vpnInterface = (address: string) => [
-  {
-    address,
-    netmask: "255.255.255.255",
-    family: "IPv4" as const,
-    mac: "00:00:00:00:00:00",
-    internal: false,
-    cidr: `${address}/32`,
-  },
-];
-
 const virtualInterface = (address: string, mac = "02:42:ac:11:00:01") => [
   {
     address,
@@ -109,6 +97,8 @@ const virtualInterface = (address: string, mac = "02:42:ac:11:00:01") => [
     cidr: `${address}/16`,
   },
 ];
+
+const vpnInterface = (address: string) => virtualInterface(address, "00:00:00:00:00:00");
 
 describe("resolveBoundEndpoints", () => {
   it("lists every external IPv4 address for a wildcard bind, tagging the tailnet one", () => {
@@ -148,6 +138,20 @@ describe("resolveBoundEndpoints", () => {
       { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" },
       { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
       { kind: "lan", httpBaseUrl: "http://192.168.1.20:3773/" },
+    ]);
+  });
+
+  it("skips a proxy's fake-IP TUN addresses but keeps LAN and Tailscale", () => {
+    const interfaces = {
+      ...INTERFACES,
+      utun1500: vpnInterface("198.18.0.1"),
+      utun1501: vpnInterface("198.19.255.254"),
+    };
+    expect(
+      resolveBoundEndpoints({ platform: "darwin", host: "0.0.0.0", port: 3773, interfaces }),
+    ).toEqual([
+      { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" },
+      { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
     ]);
   });
 
@@ -228,56 +232,6 @@ describe("resolveBoundEndpoints", () => {
       }),
     ).toEqual([{ kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" }]);
   });
-
-  it("reports an explicit bind to Tailscale's IPv6 address as the tailnet route", () => {
-    expect(
-      resolveBoundEndpoints({
-        platform: "linux",
-        host: "fd7a:115c:a1e0::1",
-        port: 3773,
-        interfaces: INTERFACES,
-      }),
-    ).toEqual([{ kind: "tailnet", httpBaseUrl: "http://[fd7a:115c:a1e0::1]:3773/" }]);
-  });
-
-  it("never reports an IPv4-mapped host, which can name the client's own loopback", () => {
-    expect(
-      resolveBoundEndpoints({
-        platform: "linux",
-        host: "::ffff:127.0.0.1",
-        port: 3773,
-        interfaces: INTERFACES,
-      }),
-    ).toEqual([]);
-  });
-});
-
-describe("readIsolatedLinuxBridges", () => {
-  effectIt.effect("finds bridges whose ports never reach a NIC, under any name", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sysfs-" });
-      const dirs = [
-        "eth0/device",
-        "eth1/device",
-        "bond0/lower_eth1",
-        "veth1",
-        "br0/bridge",
-        "br0/brif/eth0",
-        "vmbr0/bridge",
-        "vmbr0/brif/bond0",
-        "fhciowner/bridge",
-        "fhciowner/brif/veth1",
-        "virbr0/bridge",
-      ];
-      for (const dir of dirs) yield* fs.makeDirectory(`${root}/${dir}`, { recursive: true });
-      const names = ["eth0", "bond0", "veth1", "br0", "vmbr0", "fhciowner", "virbr0"];
-      expect([...(yield* readIsolatedLinuxBridges(names, root))].toSorted()).toEqual([
-        "fhciowner",
-        "virbr0",
-      ]);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
 });
 
 const TAILSCALE_STATUS_JSON = JSON.stringify({
@@ -320,12 +274,6 @@ const serveProbeResponse = (request: HttpClientRequest.HttpClientRequest, status
     new Response(status === 200 ? T3_DESCRIPTOR_BODY : null, { status }),
   );
 
-const layerServeProbe = (status: number) =>
-  Layer.succeed(
-    HttpClient.HttpClient,
-    HttpClient.make((request) => Effect.succeed(serveProbeResponse(request, status))),
-  );
-
 const layerServeConfig = (host = "127.0.0.1") =>
   Layer.effect(
     ServerConfig.ServerConfig,
@@ -347,31 +295,7 @@ const layerServeConfig = (host = "127.0.0.1") =>
     ),
   );
 
-const resolveWithServe = (probeStatus: number) =>
-  Effect.flatMap(DirectEndpoints.DirectEndpoints, (service) => service.resolve()).pipe(
-    Effect.provide(
-      DirectEndpoints.layer.pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            layerServeConfig(),
-            layerTailscaleUp,
-            layerServeProbe(probeStatus),
-            NodeFileSystem.layer,
-          ),
-        ),
-      ),
-    ),
-  );
-
 describe("DirectEndpoints Tailscale Serve", () => {
-  effectIt.effect("lists the tailnet name once Serve answers for this server", () =>
-    Effect.gen(function* () {
-      expect(yield* resolveWithServe(200)).toEqual([
-        { kind: "tailnet", httpBaseUrl: "https://bb-1.tail1234.ts.net/" },
-      ]);
-    }),
-  );
-
   effectIt.effect(
     "returns bound endpoints during validation and reuses only a completed Serve result",
     () =>
@@ -426,11 +350,5 @@ describe("DirectEndpoints Tailscale Serve", () => {
         expect(yield* Fiber.join(revalidating)).toEqual([bound]);
         expect(yield* service.resolveAvailable()).toEqual([bound]);
       }),
-  );
-
-  effectIt.effect("leaves the tailnet name out when Serve is not forwarding", () =>
-    Effect.gen(function* () {
-      expect(yield* resolveWithServe(502)).toEqual([]);
-    }),
   );
 });

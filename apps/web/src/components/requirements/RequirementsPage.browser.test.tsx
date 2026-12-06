@@ -121,6 +121,16 @@ vi.mock(import("~/state/issues"), async (original) => {
   );
   return {
     ...actual,
+    useIssueFilterCandidates: () => ({
+      labels: [
+        { name: "bug", color: "d73a4a", description: null },
+        { name: "docs", color: "0075ca", description: null },
+      ],
+      assignees: [],
+      error: null,
+      isPending: false,
+      truncated: false,
+    }),
     issueEnvironment: {
       ...actual.issueEnvironment,
       list: (({ environmentId }: { environmentId: string }) => list(environmentId)) as never,
@@ -1230,4 +1240,28 @@ it("ignores right-panel shortcuts while a menu or context menu is open", async (
     );
   });
   await expect.element(screen.getByTestId("tracker-detail:42")).not.toBeInTheDocument();
+});
+
+it("opens and filters the Labels submenu without missing Menu.FilterProvider", async () => {
+  using fixture = setup({ unifiedOnes: true });
+  const updateSearch = vi.fn();
+  await using screen = await render(fixture.board({ labels: ["bug"] }, updateSearch));
+
+  await screen.getByRole("button", { name: "Filters" }).click();
+  await openFilterSubmenu("Labels (1)");
+
+  const labelsSearch = page.getByPlaceholder("Search labels");
+  await expect.element(labelsSearch).toBeVisible();
+  await expect.element(labelsSearch).toHaveFocus();
+  await userEvent.keyboard("docs");
+  await expect.element(page.getByRole("menuitemcheckbox", { name: /docs/ })).toBeVisible();
+  await expect.element(page.getByRole("menuitemcheckbox", { name: /bug/ })).not.toBeInTheDocument();
+  await userEvent.keyboard("{ArrowDown}{Enter}");
+  await vi.waitFor(() => {
+    expect(updateSearch).toHaveBeenLastCalledWith({ labels: ["bug", "docs"] });
+  });
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(page.getByRole("menuitem", { name: "Labels (1)", exact: true }))
+    .toHaveFocus();
 });

@@ -15,8 +15,9 @@ import {
   sortableKeyboardCoordinates,
 } from "@dnd-kit/sortable";
 import {
-  ArrowLeftIcon,
+  ArchiveIcon,
   ChartNoAxesColumnIcon,
+  CheckIcon,
   ClipboardListIcon,
   SettingsIcon,
   EllipsisIcon,
@@ -32,6 +33,7 @@ import { memo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { cn } from "../../lib/utils";
 import { setPrivacyModeEnabled, usePrivacyModeEnabled } from "../../privacy/privacyMode";
 import { useConnectedEnvironmentIds, usePullRequestsSupported } from "../../state/environments";
@@ -68,7 +70,6 @@ import {
   useSidebarMobile,
 } from "../ui/sidebar";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
-import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
@@ -249,7 +250,13 @@ export function SidebarBrandWidthProbe({
   );
 }
 
-const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
+  archivedActive = false,
+  onToggleArchived,
+}: {
+  archivedActive?: boolean;
+  onToggleArchived?: (() => void) | undefined;
+}) {
   const t = useUiTranslation();
   const gt = useGT();
   const privacyModeEnabled = usePrivacyModeEnabled();
@@ -266,11 +273,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     }),
   );
   const navigate = useNavigate();
-  const navigateToMainApp = useNavigateToMainApp();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const pathname = useLocation({ select: (location) => location.pathname });
-  const isOnUtilityPage = isSidebarUtilityPage(pathname);
   const pullRequestsSupported = usePullRequestsSupported();
+  const [hiddenEntries] = useHiddenNavigationEntries();
   const environmentIds = useConnectedEnvironmentIds();
   const closeMobileSidebar = () => {
     if (isMobile) {
@@ -296,11 +302,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({ to: "/usage" });
   };
 
-  const handleBackClick = () => {
-    closeMobileSidebar();
-    void navigateToMainApp();
-  };
-
   const shortcuts = [
     {
       id: "settings",
@@ -309,7 +310,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       current: pathname.startsWith("/settings"),
       onClick: handleSettingsClick,
     },
-    ...(pullRequestsSupported
+    ...(pullRequestsSupported && !hiddenEntries.includes("pullRequests")
       ? [
           {
             id: "pullRequests" as const,
@@ -320,39 +321,55 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           },
         ]
       : []),
+    ...(!hiddenEntries.includes("issues")
+      ? [
+          {
+            id: "requirements" as const,
+            icon: <ClipboardListIcon />,
+            label: t("Requirements board"),
+            current: pathname === "/requirements" || pathname === "/issues",
+            onClick: () => {
+              closeMobileSidebar();
+              void navigate({ to: "/requirements" });
+            },
+            onIntent: () => {
+              void prefetchRequirementIssues(
+                appAtomRegistry,
+                sourceControlEnvironment.issues,
+                environmentIds,
+                undefined,
+                (id) =>
+                  isMeituanServiceEnabled(
+                    appAtomRegistry.get(serverEnvironment.settingsValueAtom(id)),
+                    "requirements",
+                  ),
+                (id) =>
+                  appAtomRegistry.get(serverEnvironment.configValueAtom(id))
+                    ?.requirementIssueTrackers
+                    ? issueEnvironment.list
+                    : undefined,
+              );
+            },
+          },
+        ]
+      : []),
+    ...(!hiddenEntries.includes("usage")
+      ? [
+          {
+            id: "usage" as const,
+            icon: <ChartNoAxesColumnIcon />,
+            label: t("Usage"),
+            current: pathname === "/usage",
+            onClick: handleUsageClick,
+          },
+        ]
+      : []),
     {
-      id: "requirements",
-      icon: <ClipboardListIcon />,
-      label: t("Requirements board"),
-      current: pathname === "/requirements" || pathname === "/issues",
-      onClick: () => {
-        closeMobileSidebar();
-        void navigate({ to: "/requirements" });
-      },
-      onIntent: () => {
-        void prefetchRequirementIssues(
-          appAtomRegistry,
-          sourceControlEnvironment.issues,
-          environmentIds,
-          undefined,
-          (id) =>
-            isMeituanServiceEnabled(
-              appAtomRegistry.get(serverEnvironment.settingsValueAtom(id)),
-              "requirements",
-            ),
-          (id) =>
-            appAtomRegistry.get(serverEnvironment.configValueAtom(id))?.requirementIssueTrackers
-              ? issueEnvironment.list
-              : undefined,
-        );
-      },
-    },
-    {
-      id: "usage",
-      icon: <ChartNoAxesColumnIcon />,
-      label: t("Usage"),
-      current: pathname === "/usage",
-      onClick: handleUsageClick,
+      id: "archived",
+      icon: <ArchiveIcon />,
+      label: t("Archived"),
+      current: archivedActive,
+      onClick: () => onToggleArchived?.(),
     },
   ] as const;
   const pinnedShortcuts = preferences.shortcuts.flatMap(
@@ -471,9 +488,16 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               : gt`Pin ${{ name: item.label }}`;
             return (
               <div key={item.id} className="flex items-center gap-1">
-                <MenuItem className="min-w-0 flex-1" onClick={item.onClick}>
+                <MenuItem
+                  className="min-w-0 flex-1"
+                  aria-current={item.id === "archived" && item.current ? "true" : undefined}
+                  onClick={item.onClick}
+                >
                   {item.icon}
                   <span className="truncate">{item.label}</span>
+                  {item.id === "archived" && item.current ? (
+                    <CheckIcon aria-hidden className="ml-auto shrink-0" />
+                  ) : null}
                 </MenuItem>
                 <SharedTooltipTrigger
                   label={pinLabel}
@@ -499,16 +523,17 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           })}
         </MenuPopup>
       </Menu>
-      {isOnUtilityPage ? (
-        <SidebarMenuButton size="icon" aria-label={t("Back")} onClick={handleBackClick}>
-          <ArrowLeftIcon />
-        </SidebarMenuButton>
-      ) : null}
     </div>
   );
 });
 
-export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
+export const SidebarChromeFooter = memo(function SidebarChromeFooter({
+  archivedActive,
+  onToggleArchived,
+}: {
+  archivedActive?: boolean;
+  onToggleArchived?: (() => void) | undefined;
+}) {
   return (
     <SidebarFooter>
       {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
@@ -518,7 +543,10 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
         <SidebarUpdateArchitectureWarning />
         <SidebarThreadUndoNotice inSidebar />
       </div>
-      <SidebarUtilityMenu />
+      <SidebarUtilityMenu
+        archivedActive={archivedActive ?? false}
+        onToggleArchived={onToggleArchived}
+      />
     </SidebarFooter>
   );
 });

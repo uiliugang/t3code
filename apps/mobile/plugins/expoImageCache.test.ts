@@ -24,7 +24,7 @@ it("generates a complete cached splash image while another theme is still writin
   );
   const options = { projectRoot, cacheType: NodePath.basename(projectRoot) };
   const image = {
-    src: NodeURL.fileURLToPath(new URL("../assets/android-splash-icon-prod.png", import.meta.url)),
+    src: NodeURL.fileURLToPath(new URL("../assets/android-icon-foreground.png", import.meta.url)),
     width: 288,
     height: 288,
     resizeMode: "contain",

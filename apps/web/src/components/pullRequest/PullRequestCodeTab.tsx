@@ -165,6 +165,7 @@ import {
 } from "./pullRequestReviewStore";
 
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { TooltipPath } from "../ui/tooltip";
 
 interface ReviewAnnotationGroup {
   readonly threads: ReadonlyArray<PullRequestReviewThread>;
@@ -1998,7 +1999,7 @@ function PullRequestCodeTab({
                   <div key={path}>
                     <SharedTooltipTrigger
                       render={<p className="truncate px-3 text-xs text-muted-foreground">{path}</p>}
-                      label={path}
+                      label={<TooltipPath>{path}</TooltipPath>}
                     />
                     <div className="mt-1 space-y-2">
                       {threads.map((thread) => (

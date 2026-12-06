@@ -302,7 +302,7 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
           ))}
         </View>
       ) : null}
-      {handoff.state === "pending" ? (
+      {handoff.state === "pending" || handoff.state === "departing" ? (
         <Button
           label={gt`Keep it here`}
           size="compact"

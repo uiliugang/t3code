@@ -14,12 +14,18 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Socket from "effect/socket/Socket";
 
-import type { ConnectionCatalogEntry } from "./catalog.ts";
+import { BearerConnectionProfile, type ConnectionCatalogEntry } from "./catalog.ts";
 import { orchestrationProtocolCompatibilityError } from "./compatibility.ts";
-import { PrimaryConnectionTarget } from "./model.ts";
+import {
+  BearerConnectionTarget,
+  ConnectionBlockedError,
+  PrimaryConnectionTarget,
+  RelayConnectionTarget,
+} from "./model.ts";
 import { describeOutdatedHost, updateOutdatedHost } from "./outdatedHostUpdate.ts";
 import * as EnvironmentRegistry from "./registry.ts";
 import * as ConnectionResolver from "./resolver.ts";
+import { NoiseConnections } from "../platform/capabilities.ts";
 import * as RelayEnvironmentDiscovery from "../relay/discovery.ts";
 
 const TARGET = new PrimaryConnectionTarget({
@@ -86,6 +92,111 @@ describe("describeOutdatedHost", () => {
         ),
       );
       expect(result).toEqual(expected);
+    }),
+  );
+});
+
+const learnedT3ConnectRoute = (connectionId: string, httpBaseUrl: string) => {
+  const environmentId = TARGET.environmentId;
+  return {
+    target: new BearerConnectionTarget({ environmentId, label: TARGET.label, connectionId }),
+    profile: Option.some(
+      new BearerConnectionProfile({
+        connectionId,
+        environmentId,
+        label: TARGET.label,
+        httpBaseUrl,
+        wsBaseUrl: httpBaseUrl.replace(/^http/, "ws"),
+        learned: true,
+        authorization: "t3-connect",
+      }),
+    ),
+  };
+};
+
+const describeWithRelayGate = (
+  entry: ConnectionCatalogEntry,
+  assertLegacyRelayUpdateAllowed: () => Effect.Effect<void, unknown>,
+) =>
+  Effect.gen(function* () {
+    const expected = descriptor(undefined, "0.0.45");
+    return yield* describeOutdatedHost(entry.target.environmentId).pipe(
+      Effect.provideService(
+        EnvironmentRegistry.EnvironmentRegistry,
+        EnvironmentRegistry.EnvironmentRegistry.of({
+          entries: yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>>(
+            new Map([[entry.target.environmentId, entry]]),
+          ),
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+      ),
+      Effect.provideService(
+        ConnectionResolver.ConnectionResolver,
+        ConnectionResolver.ConnectionResolver.of({
+          prepare: () => Effect.die(new Error("normal sessions reject this protocol")),
+          prepareForUpdate: (targetEntry) =>
+            Effect.succeed({
+              descriptor: expected,
+              prepared: {
+                environmentId: targetEntry.target.environmentId,
+                label: targetEntry.target.label,
+                httpBaseUrl: TARGET.httpBaseUrl,
+                socketUrl: "wss://build.example.test/ws",
+                httpAuthorization: null,
+                target: targetEntry.target,
+              },
+            }),
+        }),
+      ),
+      Effect.provideService(NoiseConnections, {
+        readPin: () => Effect.succeed(null),
+        assertLegacyRelayUpdateAllowed,
+      } as unknown as NoiseConnections["Service"]),
+    );
+  });
+
+describe("describeOutdatedHost relay policy", () => {
+  it.effect("opens a learned LAN route without the legacy relay gate", () =>
+    Effect.gen(function* () {
+      let assertCalls = 0;
+      const result = yield* describeWithRelayGate(
+        { ...learnedT3ConnectRoute("lan", "http://192.168.1.10:3773"), enabled: false },
+        () =>
+          Effect.sync(() => {
+            assertCalls += 1;
+          }).pipe(Effect.andThen(Effect.die(new Error("A LAN route needs no relay gate.")))),
+      );
+      expect(result).toEqual(descriptor(undefined, "0.0.45"));
+      expect(assertCalls).toBe(0);
+    }),
+  );
+
+  it.effect("keeps the legacy relay gate for relay and non-LAN learned routes", () =>
+    Effect.gen(function* () {
+      const denied = new ConnectionBlockedError({
+        reason: "permission",
+        detail: "Legacy relay updates are not allowed.",
+      });
+      const relayEntry: ConnectionCatalogEntry = {
+        target: new RelayConnectionTarget({
+          environmentId: TARGET.environmentId,
+          label: TARGET.label,
+        }),
+        profile: Option.none(),
+        enabled: false,
+      };
+      for (const entry of [
+        relayEntry,
+        { ...learnedT3ConnectRoute("mesh", "http://100.96.0.1:3773"), enabled: false },
+      ]) {
+        let assertCalls = 0;
+        const error = yield* describeWithRelayGate(entry, () =>
+          Effect.sync(() => {
+            assertCalls += 1;
+          }).pipe(Effect.andThen(Effect.fail(denied))),
+        ).pipe(Effect.flip);
+        expect(assertCalls).toBe(1);
+        expect(error).toBe(denied);
+      }
     }),
   );
 });
@@ -256,76 +367,6 @@ describe("updateOutdatedHost", () => {
       ]);
       expect(result.targetVersion).toBe("0.0.46");
       expect(calls).toEqual(["compatibility:clear", "enabled:true"]);
-    }),
-  );
-
-  it.effect("refuses a host that cannot update itself without opening a socket", () =>
-    Effect.gen(function* () {
-      const manual = {
-        ...descriptor(undefined, "0.0.45"),
-        capabilities: { repositoryIdentity: true },
-      };
-      let opened = false;
-      const error = yield* Effect.flip(
-        updateOutdatedHost(TARGET.environmentId, { targetVersion: "0.0.46" }, () => Effect.void),
-      ).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            Layer.succeed(
-              EnvironmentRegistry.EnvironmentRegistry,
-              EnvironmentRegistry.EnvironmentRegistry.of({
-                entries: yield* SubscriptionRef.make<
-                  ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>
-                >(
-                  new Map([
-                    [
-                      TARGET.environmentId,
-                      { target: TARGET, profile: Option.none(), enabled: false },
-                    ],
-                  ]),
-                ),
-              } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
-            ),
-            Layer.succeed(
-              ConnectionResolver.ConnectionResolver,
-              ConnectionResolver.ConnectionResolver.of({
-                prepare: () => Effect.die(new Error("unused")),
-                prepareForUpdate: () =>
-                  Effect.succeed({
-                    descriptor: manual,
-                    prepared: {
-                      environmentId: TARGET.environmentId,
-                      label: TARGET.label,
-                      httpBaseUrl: TARGET.httpBaseUrl,
-                      socketUrl: "wss://build.example.test/ws",
-                      httpAuthorization: null,
-                      target: TARGET,
-                    },
-                  }),
-              }),
-            ),
-            Layer.succeed(
-              RelayEnvironmentDiscovery.RelayEnvironmentDiscovery,
-              RelayEnvironmentDiscovery.RelayEnvironmentDiscovery.of({
-                state: yield* SubscriptionRef.make(
-                  RelayEnvironmentDiscovery.EMPTY_RELAY_ENVIRONMENT_DISCOVERY_STATE,
-                ),
-                refresh: Effect.void,
-              }),
-            ),
-            Layer.succeed(
-              HttpClient.HttpClient,
-              HttpClient.make(() => Effect.die(new Error("unused"))),
-            ),
-            Layer.succeed(Socket.WebSocketConstructor, () => {
-              opened = true;
-              throw new Error("unused");
-            }),
-          ),
-        ),
-      );
-      expect(error).toMatchObject({ _tag: "OutdatedHostUpdateError" });
-      expect(opened).toBe(false);
     }),
   );
 

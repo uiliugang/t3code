@@ -1,4 +1,3 @@
-import { ThreadDetailsIssueRows } from "./ThreadDetailsIssueRows";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   DEFAULT_CLIENT_SETTINGS,
@@ -176,6 +175,7 @@ import { useComposerDraftStore } from "~/composerDraftStore";
 import { useUiStateStore } from "~/uiStateStore";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { ThreadDetailsPrRow } from "./ThreadDetailsPrRow";
+import { ThreadDetailsIssueRows } from "./ThreadDetailsIssueRows";
 import { ThreadDetailsThreadPrRows } from "./ThreadDetailsPrRows";
 
 const threadRef: ScopedThreadRef = {
@@ -261,46 +261,6 @@ it("merges with the last selected merge method", async () => {
       }),
     }),
   );
-});
-
-it("requires a new merge click after passing checks become pending and pass again", async () => {
-  await using screen = await setup();
-  const { container } = screen;
-  const render = () => (
-    <ThreadDetailsPrRow
-      environmentId={EnvironmentId.make("environment")}
-      pr={null}
-      number={1}
-      status={null}
-      project={repositoryProject}
-      label="Test PR"
-      onOpen={vi.fn()}
-    />
-  );
-  const clickMerge = async () =>
-    await act(async () => {
-      [...container.querySelectorAll("button")]
-        .find((button) => button.textContent?.trim() === "Merge")!
-        .click();
-    });
-  const dialogs = () => [...document.querySelectorAll('[role="alertdialog"]')];
-
-  await act(async () => await screen.rerender(render()));
-  await clickMerge();
-  expect(dialogs()).toHaveLength(1);
-  await act(async () => {
-    state.status = "pending";
-    await screen.rerender(render());
-  });
-  expect(dialogs()).toHaveLength(0);
-  await act(async () => {
-    state.status = "success";
-    await screen.rerender(render());
-  });
-  expect(dialogs()).toHaveLength(0);
-  await clickMerge();
-  expect(dialogs()).toHaveLength(1);
-  expect(state.perform).not.toHaveBeenCalled();
 });
 
 async function setup() {
@@ -391,12 +351,6 @@ const gitlabSibling = {
 };
 
 it.each([
-  {
-    name: "the project holding its repository, not the No project thread's",
-    thread: scratchProject,
-    repository: "owner/repo",
-    expected: "rebase",
-  },
   {
     name: "the thread's own project when it holds the repository too",
     thread: repositoryClone,

@@ -818,6 +818,10 @@ type ThreadSettingsCatalogItem =
   | {
       readonly kind: "options";
       readonly key: "options";
+    }
+  | {
+      readonly kind: "catalog";
+      readonly key: "catalog";
     };
 
 function ThreadSettingsModelListRow(props: {
@@ -1087,11 +1091,9 @@ function buildThreadSettingsCatalogItems(
 
 function ThreadSettingsOptionsItem(props: {
   readonly animationsReady: boolean;
-  readonly bottomInset: number;
   readonly onOpenSubmenu: (submenu: ThreadSettingsSubmenuPage) => void;
 }) {
   const t = useUiTranslation();
-  const insets = useSafeAreaInsets();
   const gt = useGT();
   const m = useMessages();
   const session = useThreadSettingsSession();
@@ -1103,7 +1105,7 @@ function ThreadSettingsOptionsItem(props: {
     : null;
 
   return (
-    <View style={{ paddingBottom: insets.bottom + props.bottomInset + 12 }}>
+    <View className="pb-2">
       <ChatGptSharingStatus provider={selectedProvider} />
       <Text className="px-5 pb-2 pt-2 text-sm font-t3-medium text-foreground-muted">
         {t("Options")}
@@ -1173,7 +1175,17 @@ function ThreadSettingsOptionsItem(props: {
           )}
         </Animated.View>
       </Animated.View>
+    </View>
+  );
+}
 
+function ThreadSettingsCatalogFooterItem(props: { readonly bottomInset: number }) {
+  const t = useUiTranslation();
+  const insets = useSafeAreaInsets();
+  const session = useThreadSettingsSession();
+
+  return (
+    <View style={{ paddingBottom: insets.bottom + props.bottomInset + 12 }}>
       <Text className="px-5 pb-2 pt-7 text-sm font-t3-medium text-foreground-muted">
         {t("Catalog")}
       </Text>
@@ -1254,8 +1266,9 @@ function ThreadSettingsMainContent(props: {
     session.providerFilter !== null ||
     session.searchQuery.trim().length > 0;
   const listItems = [
-    ...(catalogItems.length === 0 ? ([{ kind: "empty", key: "empty" }] as const) : catalogItems),
     { kind: "options", key: "options" },
+    ...(catalogItems.length === 0 ? ([{ kind: "empty", key: "empty" }] as const) : catalogItems),
+    { kind: "catalog", key: "catalog" },
   ] satisfies ReadonlyArray<ThreadSettingsCatalogItem>;
   // Rows recycle without an entering fade: keyed fades remounted every row scrolled into view and
   // showed it half transparent. The list's item layout animation still moves rows on filter changes.
@@ -1298,13 +1311,15 @@ function ThreadSettingsMainContent(props: {
         </View>
       );
     }
-    return (
-      <ThreadSettingsOptionsItem
-        animationsReady={animationsReady}
-        bottomInset={props.bottomInset}
-        onOpenSubmenu={props.onOpenSubmenu}
-      />
-    );
+    if (item.kind === "options") {
+      return (
+        <ThreadSettingsOptionsItem
+          animationsReady={animationsReady}
+          onOpenSubmenu={props.onOpenSubmenu}
+        />
+      );
+    }
+    return <ThreadSettingsCatalogFooterItem bottomInset={props.bottomInset} />;
   };
 
   return (

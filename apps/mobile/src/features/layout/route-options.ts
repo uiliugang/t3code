@@ -1,5 +1,6 @@
 import { Platform } from "react-native";
 
+import { ANDROID_SHAPE } from "../../lib/designTokens";
 import { GLASS_HEADER_OPTIONS, type AppScreenOptions } from "../../native/glass-header-options";
 import { formSheetDetents } from "../../native/sheet-surface";
 
@@ -119,7 +120,7 @@ export function sheetRoute(options: SheetRouteOptions): AppScreenOptions {
     sheetGrabberVisible: true,
     sheetAllowedDetents:
       Platform.OS === "android" && options.androidFit ? "fitToContents" : sheetDetents(options),
-    ...(Platform.OS === "android" ? { sheetCornerRadius: 28 } : undefined),
+    ...(Platform.OS === "android" ? { sheetCornerRadius: ANDROID_SHAPE.extraLarge } : undefined),
     ...(options.spansRail ? { nativeContentInsetHorizontally: false } : undefined),
   } as AppScreenOptions;
 }

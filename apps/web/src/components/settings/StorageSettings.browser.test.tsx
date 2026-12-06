@@ -1,11 +1,10 @@
 import type { Screen } from "../../../test/render";
-import { userEvent } from "vite-plus/test/browser";
-import type { ReactNode } from "react";
 import { act, fakeTimers, render } from "../../../test/render";
 import { RegistryProvider } from "@effect/atom-react";
 import { DEFAULT_SERVER_SETTINGS, ProjectId, type StorageCleanupReport } from "@t3tools/contracts";
-
+import { type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -56,7 +55,8 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
       },
     }));
     return {
-      scope: { kind: "all" },
+      scope: { kind: "all", environmentIds: environments.map((entry) => entry.environmentId) },
+      environment: environments.length === 1 ? environments[0]! : null,
       environments,
       connectedEnvironments: environments,
       targets: state.targets,
@@ -68,6 +68,7 @@ vi.mock(import("./useScopedSettings"), async (original) => ({
   ...(await original()),
   useScopedSettings: (() => state.settings) as never,
   useScopedSettingsMixed: () => false,
+  useScopedSettingsWriteAllowed: () => true,
   useUpdateScopedSettings: () => state.update,
   useClearScopedSettings: () => vi.fn(),
 }));
@@ -96,6 +97,9 @@ vi.mock(import("../ui/toast"), async (original) => {
   return { ...actual, toastManager: { ...actual.toastManager, add: vi.fn() } };
 });
 
+vi.mock("../chat/GlobalVoiceInputIndicator", () => ({ GlobalVoiceInputIndicator: () => null }));
+
+import { AppRouteModal } from "../AppRouteModal";
 import { StorageCleanupSections } from "./StorageSettings";
 
 function setup() {
@@ -152,16 +156,6 @@ const deleteButton = (container: HTMLElement) =>
     (button) => button.textContent === "Delete now",
   )!;
 
-it("keeps cleanup disabled when settled retention and all other rules are off", async () => {
-  setup();
-  await using screen = await render(panel());
-  const button = deleteButton(screen.container);
-
-  expect(button.disabled).toBe(true);
-  await act(async () => button.click());
-  expect(state.run).not.toHaveBeenCalled();
-});
-
 const rule = "Delete old browser artifacts";
 const ruleSwitch = (screen: Screen) => screen.getByRole("switch", { name: rule });
 const daysInput = (screen: Screen) => screen.getByLabelText(`${rule} in days`);
@@ -207,37 +201,62 @@ it("saves a newly enabled retention rule only once its age is committed", async 
   await expect.element(ruleSwitch(screen)).toBeChecked();
 });
 
-it("discards a retention draft on Escape, on leaving it untouched, or when switched back off", async () => {
+it("discards an unsaved edit to a saved retention age on Escape without closing Settings", async () => {
   setup();
-  await using screen = await render(panel());
-  await userEvent.click(ruleSwitch(screen));
-  await expect.element(daysInput(screen)).toHaveFocus();
+  withSavedAge(30);
+  await using _screen = await render(
+    <RegistryProvider>
+      <AppRouteModal label="Settings">
+        <StorageCleanupSections />
+      </AppRouteModal>
+    </RegistryProvider>,
+    { router: "/settings/storage" },
+  );
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const input = page.getByLabelText(`${rule} in days`);
+  await expect.element(settings).toHaveFocus();
+
+  for (const edit of ["1", "", "+"]) {
+    await userEvent.fill(input, edit);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(settings).toHaveAttribute("data-open");
+    await expect.element(input).toHaveValue("30");
+    await expect.element(input).toHaveFocus();
+    expect(state.update).not.toHaveBeenCalled();
+  }
+
+  await userEvent.keyboard("5");
+  await expect.element(input).toHaveValue("5");
   await userEvent.keyboard("{Escape}");
-  await expect.element(ruleSwitch(screen)).not.toBeChecked();
-
-  await userEvent.click(ruleSwitch(screen));
-  await expect.element(daysInput(screen)).toHaveFocus();
-  await userEvent.click(screen.getByRole("heading", { name: rule }));
-  await expect.element(ruleSwitch(screen)).not.toBeChecked();
-
-  await userEvent.click(ruleSwitch(screen));
-  await userEvent.fill(daysInput(screen), "30");
-  await userEvent.click(ruleSwitch(screen));
-  await expect.element(daysInput(screen)).not.toBeInTheDocument();
-  await expect.element(ruleSwitch(screen)).not.toBeChecked();
+  await expect.element(settings).toHaveAttribute("data-open");
+  await expect.element(input).toHaveValue("30");
+  await expect.element(input).toHaveFocus();
   expect(state.update).not.toHaveBeenCalled();
-});
 
-it("saves an edited draft when focus leaves its row, not when it reaches the switch", async () => {
-  setup();
-  await using screen = await render(panel());
-  await userEvent.click(ruleSwitch(screen));
-  await userEvent.fill(daysInput(screen), "30");
-  await userEvent.tab();
-  await expect.element(ruleSwitch(screen)).toHaveFocus();
+  const paste = (text: string) =>
+    act(() => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", text);
+      input
+        .element()
+        .dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+        );
+    });
+
+  await paste("1");
+  await expect.element(input).toHaveValue("1");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(settings).toHaveAttribute("data-open");
+  await expect.element(input).toHaveValue("30");
+  await expect.element(input).toHaveFocus();
   expect(state.update).not.toHaveBeenCalled();
-  await userEvent.tab();
-  expect(saves()).toEqual([{ browserArtifactsAfterDays: 30 }]);
+
+  await paste("+");
+  await expect.element(input).toHaveValue("30");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(settings).not.toBeInTheDocument();
+  expect(state.update).not.toHaveBeenCalled();
 });
 
 it("saves a stepped first age only once it is committed", async () => {

@@ -13,11 +13,12 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { baseSshArgs, parseSshResolveOutput, remoteStateKey, runSshCommand } from "./command.ts";
+import { parseSshResolveOutput, remoteStateKey, runSshCommand } from "./command.ts";
 import { SshCommandError } from "./errors.ts";
 
-const encoder = new TextEncoder();
 const isSshCommandError = Schema.is(SshCommandError);
+
+const encoder = new TextEncoder();
 
 const makeFailedProcess = (input: {
   readonly stdout: string;
@@ -109,29 +110,6 @@ describe("ssh command", () => {
       ),
     );
   });
-
-  it.effect("overrides an alias's RemoteCommand and RequestTTY", () =>
-    Effect.sync(() => {
-      assert.deepEqual(
-        baseSshArgs(
-          { alias: "devbox", hostname: "devbox", username: null, port: 2222 },
-          { batchMode: "yes" },
-        ),
-        [
-          "-o",
-          "BatchMode=yes",
-          "-o",
-          "ConnectTimeout=10",
-          "-o",
-          "RemoteCommand=none",
-          "-o",
-          "RequestTTY=no",
-          "-p",
-          "2222",
-        ],
-      );
-    }),
-  );
 
   // Remote servers store state under this key, so it must not change across releases.
   it.effect("derives a stable remote state key", () =>

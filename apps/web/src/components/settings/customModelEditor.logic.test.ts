@@ -1,15 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderDriverKind, type ModelCapabilities } from "@t3tools/contracts";
 
+import {
+  definitionFromDraft,
+  draftFromDefinition,
+  type CustomModelDraft,
+} from "./customModelEditor.logic";
+import { ProviderDriverKind } from "@t3tools/contracts";
+import type { ModelCapabilities } from "@t3tools/contracts";
 import {
   DESCRIPTOR_PRESETS_BY_KIND,
   descriptorFromPreset,
-  resolveDescriptorPreset,
-  definitionFromDraft,
   descriptorsFromCapabilities,
-  draftFromDefinition,
+  resolveDescriptorPreset,
   validateDraft,
-  type CustomModelDraft,
 } from "./customModelEditor.logic";
 
 const draft = (overrides: Partial<CustomModelDraft>): CustomModelDraft => ({

@@ -156,6 +156,12 @@ import Migration0142 from "./Migrations/142_WorkflowRunTagIndex.ts";
 import Migration0143 from "./Migrations/143_PullRequestThreadIndex.ts";
 import Migration0144 from "./Migrations/144_WorkflowRunReferenceLookup.ts";
 import Migration0145 from "./Migrations/145_ScheduledTaskPendingOutcome.ts";
+import Migration0146 from "./Migrations/146_LimitRecoveryWakeIndex.ts";
+import Migration0147 from "./Migrations/147_SkillJobs.ts";
+import Migration0148 from "./Migrations/148_ScheduledRunPromptIndex.ts";
+import Migration0149 from "./Migrations/149_RunRestartContinuationIndex.ts";
+import Migration0150 from "./Migrations/150_PendingSettleScripts.ts";
+import Migration0151 from "./Migrations/151_CleanMessageSearchIndex.ts";
 
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
@@ -306,6 +312,12 @@ const migrationEntries = [
   [143, "PullRequestThreadIndex", Migration0143],
   [144, "WorkflowRunReferenceLookup", Migration0144],
   [145, "ScheduledTaskPendingOutcome", Migration0145],
+  [146, "LimitRecoveryWakeIndex", Migration0146],
+  [147, "SkillJobs", Migration0147],
+  [148, "ScheduledRunPromptIndex", Migration0148],
+  [149, "RunRestartContinuationIndex", Migration0149],
+  [150, "PendingSettleScripts", Migration0150],
+  [151, "CleanMessageSearchIndex", Migration0151],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

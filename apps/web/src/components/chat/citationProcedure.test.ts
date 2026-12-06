@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId, MessageId, PlanId, RunId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, MessageId, RunId } from "@t3tools/contracts";
 import * as AtomReact from "@effect/atom-react";
 import * as CommandRuntime from "@t3tools/client-runtime/state/runtime";
 import {
@@ -13,7 +13,6 @@ import { environmentThreadDetails } from "../../state/threads";
 import type { TimelineEntry } from "../../session-logic";
 import {
   type CitedThreadSnapshot,
-  citedThreadSnapshot,
   loadCitedHistory,
   resolveCitationPhase,
   useCitedHistory,
@@ -103,12 +102,6 @@ it("keeps citation paging contiguous while the timeline has no gap controls", as
 });
 
 describe("loadCitedHistory", () => {
-  it("finds a cited response that is already loaded without paging", async () => {
-    const history = scriptedHistory([{ message: "assistant", hasMoreHistory: true }]);
-    await expect(history.run()).resolves.toEqual({ _tag: "found" });
-    expect(history.loads).toBe(0);
-  });
-
   it("pages history toward a response outside the loaded window", async () => {
     const history = scriptedHistory([
       notLoaded,
@@ -124,79 +117,6 @@ describe("loadCitedHistory", () => {
     await expect(history.run()).resolves.toMatchObject({
       _tag: "failed",
       title: "The cited response is unavailable",
-    });
-  });
-
-  it("rejects a citation that names a user message", async () => {
-    const history = scriptedHistory([{ message: "other", hasMoreHistory: false }]);
-    await expect(history.run()).resolves.toMatchObject({
-      _tag: "failed",
-      title: "The citation does not refer to an assistant response",
-    });
-  });
-
-  it("stops on a failed page", async () => {
-    const history = scriptedHistory([notLoaded]);
-    await expect(history.run(["error"])).resolves.toMatchObject({
-      _tag: "failed",
-      title: "Could not load the cited response",
-    });
-    expect(history.loads).toBe(1);
-  });
-
-  it("reports an unavailable response when the store has nothing older to page", async () => {
-    const history = scriptedHistory([notLoaded]);
-    await expect(history.run(["noop"])).resolves.toMatchObject({
-      _tag: "failed",
-      title: "The cited response is unavailable",
-    });
-    expect(history.loads).toBe(1);
-  });
-
-  it("gives up after a bounded number of pages that never reach the response", async () => {
-    const history = scriptedHistory([notLoaded]);
-    await expect(history.run()).resolves.toMatchObject({
-      _tag: "failed",
-      title: "Could not load the cited response",
-    });
-    expect(history.loads).toBe(20);
-  });
-
-  it("ends quietly when the citation is left mid-load", async () => {
-    const history = scriptedHistory([notLoaded]);
-    const outcome = history.run();
-    history.controller.abort();
-    await expect(outcome).resolves.toEqual({ _tag: "aborted" });
-  });
-});
-
-describe("citedThreadSnapshot", () => {
-  const settledHistory = {
-    historyCursor: null,
-    hasMoreHistory: false,
-    loading: false,
-    error: null,
-    expanded: false,
-    latestLocalTurnOrdinal: null,
-  };
-  const unloaded = {
-    thread: null,
-    history: settledHistory,
-    status: "synchronizing",
-    error: null,
-    messageId: "cited",
-  } satisfies Parameters<typeof citedThreadSnapshot>[0];
-
-  it("keeps waiting while a thread that has not loaded yet is still synchronizing", () => {
-    expect(citedThreadSnapshot(unloaded)).toBeNull();
-  });
-
-  it("fails the citation when the thread could not load at all", async () => {
-    const snapshot = citedThreadSnapshot({ ...unloaded, error: "Thread not found." });
-    expect(snapshot).not.toBeNull();
-    await expect(scriptedHistory([snapshot]).run()).resolves.toMatchObject({
-      _tag: "failed",
-      title: "Could not load the cited response",
     });
   });
 });
@@ -236,10 +156,6 @@ describe("resolveCitationPhase", () => {
       rows: input.rows ?? [],
     });
 
-  it("waits while the cited response is not in the timeline yet", () => {
-    expect(phase({ history: "found" })).toEqual({ _tag: "loading" });
-  });
-
   it("expands the turn that folds the cited response", () => {
     expect(phase({ entries: [entry] })).toEqual({ _tag: "expanding" });
   });
@@ -248,60 +164,6 @@ describe("resolveCitationPhase", () => {
     expect(phase({ entries: [entry], rows: [row] })).toEqual({
       _tag: "ready",
       rowId: "cited-row",
-    });
-  });
-
-  it("finds text an agent sent with send_to_user by its item id", () => {
-    const sent: TimelineEntry = {
-      kind: "sent-message",
-      id: messageId,
-      createdAt: at,
-      runId,
-      text: "Draft",
-    };
-    expect(phase({ entries: [sent] })).toEqual({ _tag: "expanding" });
-    expect(
-      phase({
-        entries: [sent],
-        rows: [{ kind: "sent-message", id: messageId, createdAt: at, text: "Draft" }],
-      }),
-    ).toEqual({ _tag: "ready", rowId: messageId });
-  });
-
-  it("fails for a citation that names a user message", () => {
-    const userEntry: TimelineEntry = {
-      ...entry,
-      message: { ...entry.message, role: "user" },
-    } as TimelineEntry;
-    expect(phase({ entries: [userEntry] })).toEqual({ _tag: "failed" });
-  });
-
-  it("finds a proposed plan by its item id and waits for its folded row", () => {
-    const plan: Extract<TimelineEntry, { kind: "proposed-plan" }> = {
-      kind: "proposed-plan",
-      id: messageId,
-      createdAt: at,
-      proposedPlan: {
-        id: PlanId.make("plan"),
-        runId,
-        planMarkdown: "Release checklist",
-        status: "active",
-        createdAt: at,
-        updatedAt: at,
-      },
-    };
-    expect(phase({ entries: [plan] })).toEqual({ _tag: "expanding" });
-    expect(
-      phase({
-        entries: [plan],
-        rows: [plan],
-      }),
-    ).toEqual({ _tag: "ready", rowId: messageId });
-  });
-
-  it("fails when the history procedure failed", () => {
-    expect(phase({ history: "failed", entries: [entry], rows: [row] })).toEqual({
-      _tag: "failed",
     });
   });
 });

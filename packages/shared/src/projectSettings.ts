@@ -22,7 +22,10 @@ import {
 } from "@t3tools/contracts";
 import { readCustomModelEntries } from "./model.ts";
 import { isWindowsAbsolutePath, normalizeProjectPathForComparison } from "./path.ts";
-import { fallbackTextGenerationModelSelection } from "./serverSettings.ts";
+import {
+  fallbackTextGenerationModelSelection,
+  fallbackVirtualTextGenerationModelSelection,
+} from "./serverSettings.ts";
 import { resolveVirtualModel } from "./virtualModels.ts";
 
 export type ProjectSettingSource = "environment" | "project" | "t3.json";
@@ -191,12 +194,19 @@ function resolveProjectOverrides(
     !textGeneration.virtualModelId &&
     !resolveTextGenerationSelectionEnabled(settings, projectId, textGeneration.instanceId)
   ) {
-    const fallback = fallbackTextGenerationModelSelection(
-      settings.providerInstances,
-      (instanceId) => resolveProjectProviderInstanceEnabled(settings, projectId, instanceId),
-      { defaultModelSelection: resolveVirtualModel(scoped, scoped.defaultModelSelection) },
+    const virtualDefault = fallbackVirtualTextGenerationModelSelection(scoped, (selection) =>
+      resolveTextGenerationSelectionEnabled(settings, projectId, selection.instanceId),
     );
-    if (fallback !== null) effective.textGenerationModelSelection = fallback;
+    if (virtualDefault !== null) {
+      effective.textGenerationModelSelection = virtualDefault;
+    } else {
+      const fallback = fallbackTextGenerationModelSelection(
+        settings.providerInstances,
+        (instanceId) => resolveProjectProviderInstanceEnabled(settings, projectId, instanceId),
+        { defaultModelSelection: resolveVirtualModel(scoped, scoped.defaultModelSelection) },
+      );
+      if (fallback !== null) effective.textGenerationModelSelection = fallback;
+    }
   }
   return { settings: effective as ServerSettings, sources, overrides };
 }

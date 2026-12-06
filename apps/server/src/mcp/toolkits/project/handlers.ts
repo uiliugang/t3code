@@ -17,6 +17,10 @@ import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import {
+  PENDING_ATTACHMENT_THREAD_SEGMENT,
+  parseThreadSegmentFromAttachmentId,
+} from "../../../attachmentStore.ts";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
@@ -51,6 +55,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import { newCommandId, readCaller, resolveProjectId, unavailable } from "../../threadAccess.ts";
+import { resolveImportedModelSelection } from "./importModelSelection.ts";
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
@@ -74,11 +79,14 @@ function worktreeCheckHint(
     | ThreadLaunch.ThreadLaunchBranchExistsError
     | ThreadLaunch.ThreadLaunchBranchConflictError
     | ThreadLaunch.ThreadLaunchNotRepositoryError
+    | ThreadLaunch.ThreadLaunchRepositoryUnusableError
     | TaskFolderError,
   strategy: { readonly startFromOrigin?: boolean | undefined },
 ) {
   if (error._tag === "TaskFolderError")
     return "Pass `repositories` paths from the project's tracked Git folders.";
+  if (error._tag === "ThreadLaunchRepositoryUnusableError")
+    return `Fix the repository's Git configuration, or use workspaceStrategy: {type: "root"}.`;
   if (error._tag === "ThreadLaunchNotRepositoryError")
     return `Use workspaceStrategy: {type: "root"}, or pass the projectId of a Git repository.`;
   if (error._tag === "ThreadLaunchBranchExistsError")
@@ -106,13 +114,13 @@ const projectWorktreePath = Effect.fn("mcp.assertProjectWorktree")(function* (
 ) {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const fileSystem = yield* FileSystem.FileSystem;
-  const real = (path: string) => fileSystem.realPath(path).pipe(Effect.orElseSucceed(() => path));
+  const real = (path: string) => fileSystem.realPath(path).pipe(Effect.orElseSucceed(() => null));
   const registered = yield* git
     .listWorktreePaths(workspaceRoot)
     .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
   const requested = yield* real(worktreePath);
   for (const candidate of registered) {
-    if ((yield* real(candidate)) === requested) return candidate;
+    if (requested !== null && (yield* real(candidate)) === requested) return candidate;
   }
   return yield* new OrchestratorMcpFailure({
     code: "invalid_request",
@@ -576,7 +584,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
     (input, { runtimeMode, interactionMode, linkOrigin }) =>
       Effect.gen(function* () {
         // The receiving half of a move, which only arrives over a link.
-        if ((yield* McpInvocationContext.McpInvocationContext).client?.linked !== true)
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (scope.client?.linked !== true)
           return yield* new OrchestratorMcpFailure({
             code: "capability_denied",
             message: "Only a linked environment moving a thread here can import one.",
@@ -585,6 +594,22 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message: "Every message needs a createdAt that is a date.",
+          });
+        // An imported attachment must be a pending upload of this move; claiming anything else
+        // would let a linked environment reference another thread's files.
+        if (
+          input.messages.some((message) =>
+            (message.attachments ?? []).some(
+              (attachment) =>
+                parseThreadSegmentFromAttachmentId(attachment.attachmentId) !==
+                PENDING_ATTACHMENT_THREAD_SEGMENT,
+            ),
+          )
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "Imported attachments must be pending uploads from t3_attachment_prepare_upload.",
           });
         const projects = yield* access;
         const project = yield* projects
@@ -606,27 +631,60 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             : yield* projectWorktreePath(project.workspaceRoot, input.worktreePath);
         const cwd = worktreePath ?? project.workspaceRoot;
         const registry = yield* ProviderRegistry.ProviderRegistry;
-        const { instanceId, options } = input.modelSelection;
+        // Settings may be absent in a minimal test harness; the move still resolves on the
+        // provider flags alone, so a failed read must not fail the import.
+        const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.undefined,
+              onSome: (service) => service.getSettings.pipe(Effect.orElseSucceed(() => undefined)),
+            }),
+          ),
+        );
+        const projectSettings =
+          settings === undefined
+            ? undefined
+            : resolveProjectSettings(settings, input.projectId, project);
+        const now = DateTime.toEpochMillis(yield* DateTime.now);
+        // The source machine's instance or model may not exist here, so map the selection onto
+        // one of this machine's providers before anything reads it.
+        const resolveSelection = (candidates: ReadonlyArray<ServerProvider>) =>
+          resolveImportedModelSelection({
+            requested: input.modelSelection,
+            providers: OrchestrationMcp.withWorkspaceModels(candidates, cwd),
+            ...(settings === undefined ? {} : { settings }),
+            ...(projectSettings === undefined ? {} : { projectSettings }),
+            projectId: input.projectId,
+            now,
+          });
         let providers = yield* registry.getProviders;
-        const workspaceSnapshot = providers
-          .find((candidate) => candidate.instanceId === instanceId)
-          ?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
-        if (runtimeMode !== "full-access" && options?.length && workspaceSnapshot === undefined) {
-          const scanCwd = yield* projects.workspaceScanDirectory(cwd);
-          providers = yield* registry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd });
+        let resolvedModelSelection = resolveSelection(providers).modelSelection;
+        if (runtimeMode !== "full-access" && resolvedModelSelection.options?.length) {
+          const workspaceSnapshot = providers
+            .find((candidate) => candidate.instanceId === resolvedModelSelection.instanceId)
+            ?.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd);
+          if (workspaceSnapshot === undefined) {
+            const scanCwd = yield* projects.workspaceScanDirectory(cwd);
+            providers = yield* registry.refreshWorkspaceSnapshot({
+              instanceId: resolvedModelSelection.instanceId,
+              cwd,
+              scanCwd,
+            });
+            resolvedModelSelection = resolveSelection(providers).modelSelection;
+          }
         }
         const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
-          (candidate) => candidate.instanceId === instanceId,
+          (candidate) => candidate.instanceId === resolvedModelSelection.instanceId,
         );
         yield* refuseAgentModePick({
           callerRuntimeMode: runtimeMode,
-          picked: input.modelSelection.options,
+          picked: resolvedModelSelection.options,
           descriptors: providerOptionDescriptors(provider),
           held: undefined,
         });
         // A mode this provider does not offer steps down, so the thread shows what it runs in.
         const offeredMode = yield* resolveRuntimeMode(runtimeMode, undefined, {
-          modelSelection: input.modelSelection,
+          modelSelection: resolvedModelSelection,
           supportedRuntimeModes: provider?.supportedRuntimeModes,
         });
         const imports = yield* ThreadImportService.ThreadImportService;
@@ -639,10 +697,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 project,
                 handoffId: input.source.handoffId,
                 bundle,
+                uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
               });
         return yield* imports
           .importThread({
             ...input,
+            modelSelection: resolvedModelSelection,
             ...(worktreePath === undefined ? {} : { worktreePath }),
             runtimeMode: offeredMode,
             interactionMode,
@@ -656,7 +716,8 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 : new OrchestratorMcpFailure({
                     code:
                       error._tag === "ThreadImportProjectMismatchError" ||
-                      error._tag === "ThreadImportOtherLinkError"
+                      error._tag === "ThreadImportOtherLinkError" ||
+                      error._tag === "ThreadImportAttachmentError"
                         ? "invalid_request"
                         : "orchestration_error",
                     message: error.message,

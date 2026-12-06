@@ -15,6 +15,9 @@ import { applyAppearanceFontVariables, TYPOGRAPHY_ADVANCED_STORAGE_KEY } from ".
 import { startElectronBrowserHost } from "./browser/ElectronBrowserHost";
 import { startBrowserProfileReporting } from "./browser/BrowserProfileReporter";
 import { startPreviewTitleRecording } from "./browserHistoryStore";
+import { trimRememberedThreadTimelines } from "./components/ChatView.logic";
+import { clearHighlightedCodeCache } from "./components/chat/MarkdownCodeBlock";
+import { clearMarkdownRenderCache } from "./components/chat/markdownRenderer";
 import { retainThreadOverlaysForThread } from "./components/chat/threadOverlayRetention";
 import { resolveWindowTitleThreadStatus } from "./components/Sidebar.logic";
 import { startBackgroundThreadAnnouncements } from "./components/BackgroundThreadAnnouncer";
@@ -50,6 +53,7 @@ import {
 import { syncBrowserChromeTheme } from "./hooks/useTheme";
 import { startThreadVisitedMigration } from "./hooks/useThreadVisitedMigration";
 import { installDesktopPasteAsText } from "./lib/desktopPasteAsText";
+import { startRendererMemoryLifecycle } from "./lib/rendererMemoryLifecycle";
 import {
   syncDocumentElectronPlatformClasses,
   syncDocumentWindowControlsOverlayClass,
@@ -308,6 +312,18 @@ export function startAppServices(): AppRouter {
   installCommandPaletteCommands(router);
   registerOpenFavoriteEditorCommand();
   startThreadOverlayRetention(router);
+  // Hidden windows keep painting; pause their animations and drop caches a minute in.
+  startRendererMemoryLifecycle({
+    getActiveThreadKey: () => {
+      const threadRef = readOpenThreadRef(router);
+      return threadRef === null ? null : scopedThreadKey(threadRef);
+    },
+    trimCallbacks: {
+      trimRememberedThreadTimelines,
+      clearHighlightedCodeCache,
+      clearMarkdownRenderCache,
+    },
+  });
   // Drafts promote as their server threads arrive, wherever the user is.
   subscribeDraftThreadPromotion({
     registry: appAtomRegistry,
