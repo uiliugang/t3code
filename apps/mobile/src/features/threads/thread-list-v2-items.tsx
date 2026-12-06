@@ -21,13 +21,15 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../../state/ser
 import { threadArrangementOpenAtom } from "../../state/thread-order";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { DEFAULT_BOT_NAME, effectiveBotName } from "@t3tools/contracts";
 import {
-  buildMobileFirstMateSupervisionPatch,
-  isMobileFirstMateSupervisionEligible,
-  isMobileThreadSupervisedByFirstMate,
-} from "../home/firstMate.logic";
+  botNativeIosSfSymbol,
+  buildMobileBotSupervisionPatch,
+  isMobileBotSupervisionEligible,
+  isMobileThreadSupervisedByBot,
+} from "../bot/bot.logic";
 
-function useFirstMateSupervisionState(
+function useBotSupervisionState(
   environmentId: EnvironmentId | null,
   threadId: EnvironmentThreadShell["id"],
   archivedAt: string | null,
@@ -39,14 +41,30 @@ function useFirstMateSupervisionState(
     const settings = configs.get(environmentId)?.settings;
     if (
       !settings ||
-      !isMobileFirstMateSupervisionEligible(
+      !isMobileBotSupervisionEligible(
         { id: threadId, archivedAt, lineage: { relationshipToParent, sideChat } },
         settings,
       )
     ) {
       return null;
     }
-    return isMobileThreadSupervisedByFirstMate(threadId, settings) ? "supervised" : "paused";
+    return isMobileThreadSupervisedByBot(threadId, settings) ? "supervised" : "paused";
+  });
+}
+
+function useBotDisplayName(environmentId: EnvironmentId | null): string {
+  return useAtomValue(environmentServerConfigsAtom, (configs) => {
+    if (environmentId === null) return DEFAULT_BOT_NAME;
+    const settings = configs.get(environmentId)?.settings;
+    return effectiveBotName(settings?.botName);
+  });
+}
+
+function useBotMenuIcon(environmentId: EnvironmentId | null): string {
+  return useAtomValue(environmentServerConfigsAtom, (configs) => {
+    if (environmentId === null) return "cat";
+    const settings = configs.get(environmentId)?.settings;
+    return botNativeIosSfSymbol(settings?.botIcon);
   });
 }
 import { useVisibleSecondClock } from "./use-visible-second-clock";
@@ -1139,16 +1157,18 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
   });
-  const canUpdateFirstMateSettings = useAtomValue(
+  const canUpdateBotSettings = useAtomValue(
     serverEnvironment.updateSettings.permissionAtom(props.preview ? null : thread.environmentId),
   );
-  const firstMateSupervisionState = useFirstMateSupervisionState(
+  const botSupervisionState = useBotSupervisionState(
     props.preview ? null : thread.environmentId,
     thread.id,
     thread.archivedAt,
     thread.lineage.relationshipToParent,
     thread.lineage.sideChat,
   );
+  const botName = useBotDisplayName(props.preview ? null : thread.environmentId);
+  const botMenuIcon = useBotMenuIcon(props.preview ? null : thread.environmentId);
   const handleAcknowledgeWoke = useCallback(() => {
     if (props.preview || props.wokeAt === null) return;
     void visitThread({
@@ -1327,26 +1347,26 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         : [],
     [props.autoSettleOptOutSupported, thread.autoSettleDisabledAt, t],
   );
-  const firstMateMenuItems = useMemo<MenuAction[]>(
+  const botMenuItems = useMemo<MenuAction[]>(
     () =>
-      firstMateSupervisionState === null
+      botSupervisionState === null
         ? []
         : [
-            firstMateSupervisionState === "supervised"
+            botSupervisionState === "supervised"
               ? ({
-                  id: "first-mate:pause",
-                  title: t("Pause First Mate supervision"),
+                  id: "bot:pause",
+                  title: t("Pause {name} supervision", { name: botName }),
                   image: "eye.slash",
-                  attributes: { disabled: !canUpdateFirstMateSettings },
+                  attributes: { disabled: !canUpdateBotSettings },
                 } satisfies MenuAction)
               : ({
-                  id: "first-mate:resume",
-                  title: t("Resume First Mate supervision"),
-                  image: "safari",
-                  attributes: { disabled: !canUpdateFirstMateSettings },
+                  id: "bot:resume",
+                  title: t("Resume {name} supervision", { name: botName }),
+                  image: botMenuIcon,
+                  attributes: { disabled: !canUpdateBotSettings },
                 } satisfies MenuAction),
           ],
-    [canUpdateFirstMateSettings, firstMateSupervisionState, t],
+    [botMenuIcon, botName, botSupervisionState, canUpdateBotSettings, t],
   );
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
   const titleMenuItems = useMemo<MenuAction[]>(
@@ -1441,7 +1461,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           secondary: [
             ...titleMenuItems,
             ...autoSettleMenuItems,
-            ...firstMateMenuItems,
+            ...botMenuItems,
             localized(LEGACY_MENU_ACTIONS[0]!),
             localized(SNOOZED_MENU_ACTIONS[1]!),
           ],
@@ -1456,7 +1476,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           direct: [...direct, localized(LEGACY_MENU_ACTIONS[0]!)],
           reorder: reorderMenuItems,
           pin: pinMenuItems,
-          secondary: [...titleMenuItems, ...firstMateMenuItems, localized(LEGACY_MENU_ACTIONS[1]!)],
+          secondary: [...titleMenuItems, ...botMenuItems, localized(LEGACY_MENU_ACTIONS[1]!)],
         },
         m,
       );
@@ -1473,7 +1493,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           secondary: [
             ...titleMenuItems,
             ...autoSettleMenuItems,
-            ...firstMateMenuItems,
+            ...botMenuItems,
             localized(LEGACY_MENU_ACTIONS[0]!),
             localized(SLIM_MENU_ACTIONS[1]!),
           ],
@@ -1503,7 +1523,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         secondary: [
           ...titleMenuItems,
           ...autoSettleMenuItems,
-          ...firstMateMenuItems,
+          ...botMenuItems,
           localized(LEGACY_MENU_ACTIONS[0]!),
           localized(CARD_MENU_ACTIONS[1]!),
         ],
@@ -1512,7 +1532,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     );
   }, [
     autoSettleMenuItems,
-    firstMateMenuItems,
+    botMenuItems,
     canShareWithGuest,
     canContinueElsewhere,
     canMoveWorkspace,
@@ -1539,7 +1559,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event === "unpin") handleUnpin();
       if (nativeEvent.event === "auto-settle:enabled") handleSetAutoSettle(true);
       if (nativeEvent.event === "auto-settle:disabled") handleSetAutoSettle(false);
-      if (nativeEvent.event === "first-mate:pause" || nativeEvent.event === "first-mate:resume") {
+      if (nativeEvent.event === "bot:pause" || nativeEvent.event === "bot:resume") {
         const settings = appAtomRegistry
           .get(environmentServerConfigsAtom)
           .get(thread.environmentId)?.settings;
@@ -1547,10 +1567,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           void updateServerSettings({
             environmentId: thread.environmentId,
             input: {
-              patch: buildMobileFirstMateSupervisionPatch(
+              patch: buildMobileBotSupervisionPatch(
                 settings,
                 thread.id,
-                nativeEvent.event === "first-mate:pause" ? "pause" : "resume",
+                nativeEvent.event === "bot:pause" ? "pause" : "resume",
               ),
             },
           });

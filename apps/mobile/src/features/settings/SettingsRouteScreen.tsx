@@ -1,3 +1,4 @@
+import { effectiveBotName } from "@t3tools/contracts";
 import type { SettingsPageTarget } from "./components/settings-page-targets";
 import { overflowNavigationTabs } from "../layout/workspace/navigation-tab-order";
 import {
@@ -6,6 +7,8 @@ import {
   useNavigationTabOrder,
   useHiddenNavigationTabs,
 } from "../layout/workspace/navigation-tabs";
+import { botSymbolName } from "../bot/bot.logic";
+import { useActiveBotIcon, useActiveBotName } from "../../state/bot";
 import { currentWorkspaceSelections } from "../layout/workspace/workspace-selection-store";
 import { rememberedSettingsPage } from "../layout/workspace/workspace-tab-navigation";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
@@ -283,6 +286,9 @@ function useSettingsIndexSections(): SettingsListSection[] {
   ): SettingsListRow => ({ id: target, icon, label, target, ...extra });
   const serverPage = (target: SettingsPageTarget, icon: SettingsListRow["icon"], label: string) =>
     page(target, icon, label, { disabled: noServerTargets });
+  const botTarget = selectedTargets.find(
+    (target) => target.serverConfig.settings.botEnabled === true,
+  );
   // The same pages and groups as Settings on web, minus what mobile has no setting for.
   return [
     {
@@ -300,6 +306,15 @@ function useSettingsIndexSections(): SettingsListSection[] {
     {
       title: gt`Agents`,
       rows: [
+        ...(botTarget
+          ? [
+              serverPage(
+                "SettingsBot",
+                botSymbolName(botTarget.serverConfig.settings.botIcon),
+                effectiveBotName(botTarget.serverConfig.settings.botName),
+              ),
+            ]
+          : []),
         serverPage("SettingsProviderAccounts", "person.crop.circle", gt`Providers`),
         serverPage("SettingsSkills", "doc.text", gt`Skills`),
         serverPage("SettingsThreads", "text.bubble", gt`Threads`),
@@ -334,14 +349,16 @@ function useOverflowRows(): SettingsListRow[] {
   const m = useMessages();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
+  const botName = useActiveBotName();
+  const botIcon = useActiveBotIcon();
   const { layout } = useAdaptiveWorkspaceLayout();
   const tabs =
     Platform.OS === "android" && layout.usesSplitView ? [] : overflowNavigationTabs(order, hidden);
   const selectTab = useSelectWorkspaceTab();
   return tabs.map((tab) => ({
     id: tab,
-    icon: NAVIGATION_TAB_ICONS[tab],
-    label: m(WORKSPACE_TAB_LABELS[tab]),
+    icon: tab === "bot" ? botSymbolName(botIcon) : NAVIGATION_TAB_ICONS[tab],
+    label: tab === "bot" ? botName : m(WORKSPACE_TAB_LABELS[tab]),
     onPress: () => selectTab(tab),
   }));
 }

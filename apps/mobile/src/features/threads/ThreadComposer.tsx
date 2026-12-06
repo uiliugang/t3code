@@ -15,6 +15,7 @@ import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/at
 import { pastedTextDisposition, replaceTextSelection } from "@t3tools/client-runtime/text-paste";
 import {
   AuthOrchestrationOperateScope,
+  effectiveBotName,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type EnvironmentId,
@@ -461,6 +462,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     undefined,
     props.selectedThread.projectId,
   );
+  const botMention =
+    props.serverConfig?.settings.botEnabled === true
+      ? {
+          threadId: props.serverConfig.settings.botThreadId,
+          name: effectiveBotName(props.serverConfig.settings.botName),
+          icon: props.serverConfig.settings.botIcon,
+        }
+      : null;
   const composerMenu = useComposerCommandMenu({
     projects,
     draftMessage: draftMessage,
@@ -489,6 +498,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     modelProviders: props.serverConfig?.providers,
     ...(props.onFreshSession === undefined ? {} : { onFreshSession: props.onFreshSession }),
     offersSideChat: props.offersSideChat === true,
+    bot: botMention,
   });
   const voiceInput = useVoiceInputController({
     ownerKey: composerDraftKey,

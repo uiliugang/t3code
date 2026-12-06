@@ -11,6 +11,8 @@ import {
   useNavigationTabOrder,
   useHiddenNavigationTabs,
 } from "./navigation-tabs";
+import { useActiveBotIcon, useActiveBotName } from "../../../state/bot";
+import { botNativeIosSfSymbol } from "../../bot/bot.logic";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useFloatingWorkspaceTabs } from "./useSystemWorkspaceTabBar";
@@ -22,6 +24,7 @@ const NativeSidebarTabBar = requireNativeView<
   ViewProps & {
     tabs: readonly string[];
     labels: Readonly<Record<string, string>>;
+    botSymbol?: string;
     selectedTab: string;
     selectedColor: string;
     unselectedColor: string;
@@ -47,6 +50,9 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
   const { width: windowWidth } = useWindowDimensions();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
+  const botName = useActiveBotName();
+  const botIcon = useActiveBotIcon();
+  const botSymbol = botNativeIosSfSymbol(botIcon);
   const tabs = [...visibleNavigationTabs(order, hidden), "settings" as const];
   const selectTab = useSelectWorkspaceTab();
   const { colors, colorScheme } = useControlTheme();
@@ -64,7 +70,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
           ? nativeSidebarColumnWidth(layout)
           : windowWidth;
   // UIKit loses accessible names when updating nil-titled items in place.
-  const tabBarKey = tabs.join(":");
+  const tabBarKey = `${tabs.join(":")}:${botName}:${botSymbol}`;
   return (
     <View
       pointerEvents="box-none"
@@ -81,6 +87,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         tabs={tabs}
         labels={{
           threads: resolve(WORKSPACE_TAB_LABELS.threads),
+          bot: botName,
           requirements: resolve(WORKSPACE_TAB_LABELS.requirements),
           pullRequests: resolve(WORKSPACE_TAB_LABELS.pullRequests),
           issues: t("Issues"),
@@ -88,6 +95,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
           settings: t("Settings"),
           newThread: t("New chat"),
         }}
+        botSymbol={botSymbol}
         selectedTab={selectedNavigationTab(
           order,
           workspace.state.selectedTab,

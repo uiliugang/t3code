@@ -42,6 +42,7 @@ public final class T3NativeControlsModule: Module {
       Events("onSelectionChange", "onCompose")
       Prop("tabs") { (view: T3SidebarTabBarView, value: [String]) in view.tabs = value }
       Prop("labels") { (view: T3SidebarTabBarView, value: [String: String]) in view.labels = value }
+      Prop("botSymbol") { (view: T3SidebarTabBarView, value: String) in view.botSymbol = value }
       Prop("selectedTab") { (view: T3SidebarTabBarView, value: String) in view.selectedTab = value }
       Prop("selectedColor") { (view: T3SidebarTabBarView, value: UIColor) in view.selectedColor = value }
       Prop("unselectedColor") { (view: T3SidebarTabBarView, value: UIColor) in view.unselectedColor = value }

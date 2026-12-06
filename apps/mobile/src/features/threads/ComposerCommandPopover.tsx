@@ -3,6 +3,7 @@ import {
   type ProviderSkillSourceKind,
 } from "@t3tools/client-runtime/providerSkills";
 import type {
+  BotIconId,
   EnvironmentId,
   EnvironmentMachineKind,
   PullRequestContextMetadata,
@@ -27,6 +28,7 @@ import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
 import type { ModelOption } from "../../lib/modelOptions";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
+import { botSymbolName } from "../bot/bot.logic";
 export type ComposerCommandItem =
   | {
       readonly id: string;
@@ -49,6 +51,8 @@ export type ComposerCommandItem =
       readonly thread: ScopedThreadRef;
       readonly label: string;
       readonly description: string;
+      readonly isBot?: boolean;
+      readonly botIcon?: BotIconId;
     }
   | {
       readonly id: string;
@@ -135,7 +139,7 @@ function itemIcon(item: ComposerCommandItem): AppSymbolName | null {
     case "model":
       return null;
     case "thread":
-      return "text.bubble";
+      return item.isBot ? botSymbolName(item.botIcon) : "text.bubble";
     case "environment":
       return ENVIRONMENT_MACHINE_SYMBOLS[item.machine];
   }

@@ -116,7 +116,6 @@ import {
 } from "../layout/workspace/WorkspaceTabsContext";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { deriveHomeEmptyState } from "./home-empty-state";
-import { HomeFirstMateBanner, type HomeFirstMateEntry } from "./HomeFirstMateBanner";
 
 interface HomeScreenProps {
   /** Whether this list is the one on screen; see `useHomeRouteVisible`. */
@@ -125,7 +124,6 @@ interface HomeScreenProps {
   readonly noticeClearance: number;
   readonly projects: ReadonlyArray<EnvironmentProject>;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
-  readonly firstMate?: HomeFirstMateEntry | null;
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly catalogState: WorkspaceState;
   readonly savedConnectionsById: Readonly<Record<string, SavedRemoteConnection>>;
@@ -517,19 +515,6 @@ export function HomeScreen(props: HomeScreenProps) {
     props.threads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
     threadListV2Layout.settledCount > 0;
-  const showFirstMateBanner = props.firstMate != null && !hasSearchQuery;
-  const firstMateSelected =
-    props.firstMate != null &&
-    props.firstMate.threadId !== null &&
-    scopedThreadKey(props.firstMate.environmentId, props.firstMate.threadId) === selectedThreadKey;
-  const firstMateBanner =
-    showFirstMateBanner && props.firstMate ? (
-      <HomeFirstMateBanner
-        entry={props.firstMate}
-        pane={sidebarSurface ? "sidebar" : "screen"}
-        selected={firstMateSelected}
-      />
-    ) : null;
   const listPaddingBottom = Math.max(
     props.noticeClearance,
     Platform.OS === "ios"
@@ -757,7 +742,7 @@ export function HomeScreen(props: HomeScreenProps) {
         gt`this environment`);
   const emptyState = deriveHomeEmptyState(props.catalogState, props.projects.length, m);
 
-  if (!hasAnyThreads && !showFirstMateBanner) {
+  if (!hasAnyThreads) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
@@ -812,15 +797,7 @@ export function HomeScreen(props: HomeScreenProps) {
     );
   }
 
-  const listHeader =
-    Platform.OS === "ios" ? (
-      firstMateBanner
-    ) : (
-      <>
-        <HomeTopContentSpacer />
-        {firstMateBanner}
-      </>
-    );
+  const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
 
   const v2ListEmpty =
     hasSearchQuery && threadSearch.isPending ? (
@@ -873,19 +850,6 @@ export function HomeScreen(props: HomeScreenProps) {
   if (Platform.OS === "android" && threadListV2Items.length === 0) {
     return (
       <ScreenContent surface="screen">
-        {firstMateBanner ? (
-          <View
-            style={{
-              paddingLeft:
-                (contentSideInsets?.left ?? 0) + (sidebarSurface ? 8 : 0) + androidListGutter,
-              paddingRight:
-                (contentSideInsets?.right ?? 0) + (sidebarSurface ? 8 : 0) + androidListGutter,
-            }}
-          >
-            <HomeTopContentSpacer />
-            {firstMateBanner}
-          </View>
-        ) : null}
         <View
           className="flex-1 items-center justify-center px-4"
           style={{ paddingBottom: insets.bottom }}

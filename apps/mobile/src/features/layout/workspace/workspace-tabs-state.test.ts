@@ -18,6 +18,8 @@ import {
 
 describe("workspace root navigation", () => {
   it("pairs Settings, chats and pull requests with a detail column, and keeps Usage one page", () => {
+    expect(workspaceUsesColumns("bot")).toBe(false);
+    expect(workspaceUsesColumns("bot", true)).toBe(true);
     expect(workspaceUsesColumns("usage")).toBe(false);
     expect(workspaceUsesColumns("requirements")).toBe(false);
     expect(workspaceUsesColumns("workflows")).toBe(false);
@@ -34,6 +36,7 @@ describe("workspace root navigation", () => {
   it("keeps the registered defaults while customization is unavailable", () => {
     expect(resolveWorkspaceTabOrder(undefined)).toEqual([
       "threads",
+      "bot",
       "requirements",
       "pullRequests",
       "usage",
@@ -41,6 +44,13 @@ describe("workspace root navigation", () => {
     expect(resolveWorkspaceTabOrder(["home", "usage", "issues", "threads"])).toEqual(
       resolveWorkspaceTabOrder(undefined),
     );
+    expect(resolveWorkspaceTabOrder(["home", "usage", "issues", "threads"], true)).toEqual([
+      "usage",
+      "threads",
+      "bot",
+      "requirements",
+      "pullRequests",
+    ]);
   });
 
   it("retains separate queries and positions across tabs, and cancels only the current search", () => {

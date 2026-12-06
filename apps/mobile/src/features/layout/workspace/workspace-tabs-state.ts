@@ -6,8 +6,14 @@ import {
   type NavigationTab,
 } from "./navigation-tab-order";
 
-export function resolveWorkspaceTabOrder(saved: readonly unknown[] | undefined) {
-  return navigationCustomizationAvailable()
+export function resolveWorkspaceTabOrder(
+  saved: readonly unknown[] | undefined,
+  botEnabled = false,
+) {
+  const registeredSections = botEnabled
+    ? NAVIGATION_TAB_ORDER.length
+    : NAVIGATION_TAB_ORDER.length - 1;
+  return navigationCustomizationAvailable(registeredSections)
     ? resolveNavigationTabOrder(saved)
     : NAVIGATION_TAB_ORDER;
 }
@@ -19,7 +25,10 @@ export type WorkspaceSearchMode = "resting" | "active" | "expanded";
 
 /** Settings, Chats, pull requests and issues pair a list with a detail column; the others are one page. */
 export function workspaceUsesColumns(tab: WorkspaceTab, settingsOpen = false) {
-  return settingsOpen || (tab !== "usage" && tab !== "requirements" && tab !== "workflows");
+  return (
+    settingsOpen ||
+    (tab !== "bot" && tab !== "usage" && tab !== "requirements" && tab !== "workflows")
+  );
 }
 
 export interface WorkspaceTabState {
@@ -68,6 +77,7 @@ export function initialWorkspaceTabsState(
     selectionRevision: 0,
     tabs: {
       threads: emptyTab(),
+      bot: emptyTab(),
       requirements: emptyTab(),
       pullRequests: emptyTab(),
       issues: emptyTab(),
@@ -99,7 +109,8 @@ export function workspaceTabsReducer(
           selectionRevision: state.selectionRevision + 1,
         };
   const tab = action.tab ?? state.selectedTab;
-  if (tab === "usage" || tab === "requirements" || tab === "workflows") return state;
+  if (tab === "bot" || tab === "usage" || tab === "requirements" || tab === "workflows")
+    return state;
   const current = state.tabs[tab];
   let next: WorkspaceTabState;
   switch (action.type) {

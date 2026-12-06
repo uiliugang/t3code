@@ -61,7 +61,10 @@ export function WorkspaceToolbar(props: {
   const tab = workspace.state.tabs[selectedTab];
   const searchLabel = m(
     SEARCH_LABELS[
-      selectedTab === "usage" || selectedTab === "requirements" || selectedTab === "workflows"
+      selectedTab === "bot" ||
+      selectedTab === "usage" ||
+      selectedTab === "requirements" ||
+      selectedTab === "workflows"
         ? "threads"
         : selectedTab
     ],
