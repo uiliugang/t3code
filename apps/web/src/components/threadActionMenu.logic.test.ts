@@ -1,7 +1,11 @@
-import { ThreadId } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildFirstMateSupervisionPatch, isThreadSupervisedByFirstMate } from "../lib/firstMate";
+import {
+  buildFirstMateSupervisionPatch,
+  filterNonFirstMateProjects,
+  isThreadSupervisedByFirstMate,
+} from "../lib/firstMate";
 import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
 
 const baseState: ThreadActionMenuState = {
@@ -163,5 +167,47 @@ describe("buildThreadActionMenuItems", () => {
     expect(isThreadSupervisedByFirstMate(threadA, { ...optInSettings, ...pausedOptIn })).toBe(
       false,
     );
+  });
+
+  it("excludes standalone First Mate projects from new-thread project lists", () => {
+    const envId = EnvironmentId.make("env:local");
+    const fmProjectId = ProjectId.make("proj:first-mate");
+    const appProjectId = ProjectId.make("proj:app");
+    const fmThreadId = ThreadId.make("first-mate:1");
+    const appThreadId = ThreadId.make("thread:app:1");
+    const serverConfigs = new Map([
+      [
+        envId,
+        {
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            firstMateEnabled: true,
+            firstMateThreadId: fmThreadId,
+          },
+        },
+      ],
+    ]);
+    const filtered = filterNonFirstMateProjects(
+      [
+        {
+          environmentId: envId,
+          id: fmProjectId,
+          title: "First Mate",
+          workspaceRoot: "/Users/dev/.t3/first-mate",
+        },
+        {
+          environmentId: envId,
+          id: appProjectId,
+          title: "server",
+          workspaceRoot: "/Users/dev/code/server",
+        },
+      ],
+      [
+        { environmentId: envId, id: fmThreadId, projectId: fmProjectId, archivedAt: null },
+        { environmentId: envId, id: appThreadId, projectId: appProjectId, archivedAt: null },
+      ],
+      serverConfigs,
+    );
+    expect(filtered.map((project) => project.id)).toEqual([appProjectId]);
   });
 });

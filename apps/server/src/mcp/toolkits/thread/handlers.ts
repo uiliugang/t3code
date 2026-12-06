@@ -483,6 +483,22 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         const targetThreadId = projection.thread.id;
         const settingsService = yield* ServerSettings.ServerSettingsService;
         const current = yield* settingsService.getSettings.pipe(Effect.mapError(unavailable));
+        if (targetThreadId === current.firstMateThreadId) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "First Mate cannot supervise its own coordinator thread.",
+          });
+        }
+        if (
+          projection.thread.lineage.relationshipToParent === "subagent" ||
+          projection.thread.lineage.sideChat === true
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "First Mate only supervises top-level threads, not subagent or side-chat threads.",
+          });
+        }
         const nextWatched =
           input.action === "watch"
             ? current.firstMateWatchedThreadIds.includes(targetThreadId)

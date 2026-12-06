@@ -63,6 +63,7 @@ import { useRetryEnvironment } from "../connection/useRetryEnvironment";
 import { useOpenCommandPalette } from "../keyboard/HardwareKeyboardCommandProvider";
 import { homeAddProjectTarget, homeListFilterEnvironments } from "./home-list-filter-menu";
 import {
+  filterMobileNonFirstMateProjects,
   isMobileFirstMateThread,
   summarizeMobileFirstMateStatus,
   type HomeFirstMateEntry,
@@ -193,6 +194,10 @@ export function HomeRouteScreen() {
   const visibleThreads = threads.filter(
     (thread) => !isMobileFirstMateThread(thread, serverConfigs),
   );
+  const visibleProjects = useMemo(
+    () => filterMobileNonFirstMateProjects(projects, threads, serverConfigs),
+    [projects, serverConfigs, threads],
+  );
   const firstMateStatus =
     firstMateTarget === null
       ? null
@@ -252,13 +257,13 @@ export function HomeRouteScreen() {
     () =>
       buildHomeProjectScopes(
         {
-          projects,
+          projects: visibleProjects,
           environmentId: selectedEnvironmentId,
           projectGroupingMode: listOptions.projectGroupingMode,
         },
         m,
       ),
-    [listOptions.projectGroupingMode, projects, selectedEnvironmentId, m],
+    [listOptions.projectGroupingMode, visibleProjects, selectedEnvironmentId, m],
   );
   const projectFilterOptions = useMemo(
     () =>
@@ -280,11 +285,11 @@ export function HomeRouteScreen() {
   const { selectedProjectKeys, projectGroupingMode } = listOptions;
   const { selectedProjectScopes, hiddenProjectKeys } = useMemo(
     () =>
-      resolveHomeProjectFilterSelection(projectScopes, projects, {
+      resolveHomeProjectFilterSelection(projectScopes, visibleProjects, {
         selectedProjectKeys,
         projectGroupingMode,
       }),
-    [projectScopes, projects, selectedProjectKeys, projectGroupingMode],
+    [projectScopes, visibleProjects, selectedProjectKeys, projectGroupingMode],
   );
   const permittedProjectEnvironments = useEnvironmentsWithScope(
     environments,
@@ -410,7 +415,7 @@ export function HomeRouteScreen() {
           onStartNewTask={startNewTask}
           pendingTasks={pendingTasks}
           projectGroupingMode={listOptions.projectGroupingMode}
-          projects={projects}
+          projects={visibleProjects}
           projectSortOrder={listOptions.projectSortOrder}
           savedConnectionsById={savedConnectionsById}
           searchQuery={searchQuery}

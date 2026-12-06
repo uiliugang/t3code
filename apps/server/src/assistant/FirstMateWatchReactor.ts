@@ -8,6 +8,7 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -178,10 +179,12 @@ const make = Effect.gen(function* () {
       })
       .pipe(
         Effect.catchCause((cause) =>
-          Effect.logWarning("dispatching First Mate wake failed", {
-            firstMateThreadId,
-            cause,
-          }),
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("dispatching First Mate wake failed", {
+                firstMateThreadId,
+                cause,
+              }),
         ),
       );
   });
@@ -250,7 +253,11 @@ const make = Effect.gen(function* () {
     if (!flushScheduled) {
       flushScheduled = true;
       yield* flushWakes().pipe(
-        Effect.catchCause((cause) => Effect.logWarning("First Mate wake flush failed", { cause })),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("First Mate wake flush failed", { cause }),
+        ),
         Effect.forkIn(scope),
       );
     }
@@ -263,7 +270,9 @@ const make = Effect.gen(function* () {
       yield* forkParked(
         Stream.runForEach(milestones, (event) => handleMilestone(event, scope)).pipe(
           Effect.catchCause((cause) =>
-            Effect.logWarning("First Mate milestone watch stream failed", { cause }),
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("First Mate milestone watch stream failed", { cause }),
           ),
         ),
       );
@@ -280,7 +289,9 @@ const make = Effect.gen(function* () {
           }),
         ).pipe(
           Effect.catchCause((cause) =>
-            Effect.logWarning("First Mate domain event stream failed", { cause }),
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("First Mate domain event stream failed", { cause }),
           ),
         ),
       );

@@ -164,7 +164,6 @@ const make = Effect.gen(function* () {
   const firstMateWorkspaceRoot = path.resolve(config.baseDir, FIRST_MATE_FOLDER);
   const agentsPath = path.join(firstMateWorkspaceRoot, "AGENTS.md");
 
-  const discoveredWatchedPrKeys = new Set<string>();
   const autoAttachedWatches = new Set<string>();
   const alertedStaleRuns = new Set<string>();
   let lastCharterFlags: CharterFlags | null = null;
@@ -317,10 +316,8 @@ const make = Effect.gen(function* () {
                   ),
                 );
                 if (alreadyWatched) {
-                  discoveredWatchedPrKeys.add(prKey);
                   continue;
                 }
-                if (discoveredWatchedPrKeys.has(prKey)) continue;
 
                 const matchingBranchThread = activeThreads
                   .filter(
@@ -337,7 +334,6 @@ const make = Effect.gen(function* () {
                 if (matchingBranchThread !== undefined) {
                   const attachKey = `${matchingBranchThread.id}:${prKey}`;
                   if (autoAttachedWatches.has(attachKey)) continue;
-                  autoAttachedWatches.add(attachKey);
                   yield* pullRequestWatches
                     .setWatching({
                       threadId: matchingBranchThread.id,
@@ -345,21 +341,36 @@ const make = Effect.gen(function* () {
                       target: { url: pr.url },
                       watching: true,
                     })
-                    .pipe(Effect.ignore);
+                    .pipe(
+                      Effect.tap(() =>
+                        Effect.sync(() => {
+                          autoAttachedWatches.add(attachKey);
+                        }),
+                      ),
+                      Effect.ignore,
+                    );
                   continue;
                 }
 
                 const orphanAttachKey = `${firstMateThreadId}:${prKey}`;
                 if (autoAttachedWatches.has(orphanAttachKey)) continue;
-                autoAttachedWatches.add(orphanAttachKey);
-                yield* pullRequestWatches
+                const attached = yield* pullRequestWatches
                   .setWatching({
                     threadId: firstMateThreadId,
                     projectId: project.id,
                     target: { url: pr.url },
                     watching: true,
                   })
-                  .pipe(Effect.ignore);
+                  .pipe(
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        autoAttachedWatches.add(orphanAttachKey);
+                      }),
+                    ),
+                    Effect.as(true),
+                    Effect.orElseSucceed(() => false),
+                  );
+                if (!attached) continue;
 
                 const issues = actionableIssuesForPullRequest(pr);
                 if (issues.length > 0) {

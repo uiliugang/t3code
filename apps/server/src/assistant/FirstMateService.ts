@@ -49,20 +49,53 @@ export class FirstMateService extends Context.Service<
   }
 >()("t3/assistant/FirstMateService") {}
 
+function isSelectionReady(
+  settings: ServerSettings,
+  providers: ReadonlyArray<ServerProvider>,
+  projectId: ProjectId,
+  selection: ModelSelection | null,
+): selection is ModelSelection {
+  if (selection === null) return false;
+  const provider = providers.find((entry) => entry.instanceId === selection.instanceId);
+  if (provider === undefined || !provider.enabled || provider.status !== "ready") {
+    return false;
+  }
+  return resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId);
+}
+
 function pickFallbackSelection(
   settings: ServerSettings,
   providers: ReadonlyArray<ServerProvider>,
   projectId: ProjectId,
+  requireReady: boolean,
 ): ModelSelection | null {
+  let replayCandidate: ModelSelection | null = null;
   for (const provider of providers) {
-    if (!provider.enabled || provider.status !== "ready") continue;
+    if (!provider.enabled) continue;
+    if (requireReady && provider.status !== "ready") continue;
     if (!resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId)) continue;
     const model = provider.models[0];
-    if (model !== undefined) {
-      return { instanceId: provider.instanceId, model: model.slug };
+    if (model === undefined) continue;
+    const candidate: ModelSelection = { instanceId: provider.instanceId, model: model.slug };
+    if (String(provider.instanceId).includes("replay")) {
+      replayCandidate ??= candidate;
+      continue;
     }
+    return candidate;
   }
-  return null;
+  return replayCandidate;
+}
+
+function isSelectionEnabledForProject(
+  settings: ServerSettings,
+  providers: ReadonlyArray<ServerProvider>,
+  projectId: ProjectId,
+  selection: ModelSelection | null,
+): selection is ModelSelection {
+  if (selection === null) return false;
+  const provider = providers.find((entry) => entry.instanceId === selection.instanceId);
+  if (provider === undefined || !provider.enabled) return false;
+  return resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId);
 }
 
 function resolveRuntimeModeForProvider(
@@ -153,11 +186,25 @@ const make = Effect.gen(function* () {
         ],
         timeoutMs: 10_000,
       });
+      const userName = yield* git
+        .readConfigValue(workspaceRoot, "user.name")
+        .pipe(Effect.orElseSucceed(() => null));
+      const userEmail = yield* git
+        .readConfigValue(workspaceRoot, "user.email")
+        .pipe(Effect.orElseSucceed(() => null));
       yield* git
         .execute({
           operation: "FirstMateService.commit",
           cwd: workspaceRoot,
-          args: ["commit", "--message", "Initial First Mate workspace"],
+          args: [
+            "-c",
+            "commit.gpgsign=false",
+            ...(userName === null ? ["-c", "user.name=First Mate"] : []),
+            ...(userEmail === null ? ["-c", "user.email=first-mate@t3.local"] : []),
+            "commit",
+            "--message",
+            "Initial First Mate workspace",
+          ],
           allowNonZeroExit: true,
           timeoutMs: 30_000,
         })
@@ -306,15 +353,20 @@ const make = Effect.gen(function* () {
           const providers = yield* providerRegistry.getProviders;
           const { settings: projectSettings } = resolveProjectSettings(settings, projectId);
           const now = DateTime.toEpochMillis(yield* DateTime.now);
-          const modelSelection =
-            resolveNewThreadModelSelection({
-              defaultSelection: projectSettings.defaultModelSelection,
-              fallbackSelection: projectSettings.fallbackModelSelection,
-              providers,
-              settings: projectSettings,
-              projectId,
-              now,
-            }).selection ?? pickFallbackSelection(settings, providers, projectId);
+          const resolvedSelection = resolveNewThreadModelSelection({
+            defaultSelection: projectSettings.defaultModelSelection,
+            fallbackSelection: projectSettings.fallbackModelSelection,
+            providers,
+            settings: projectSettings,
+            projectId,
+            now,
+          }).selection;
+          const modelSelection = isSelectionReady(settings, providers, projectId, resolvedSelection)
+            ? resolvedSelection
+            : (pickFallbackSelection(settings, providers, projectId, true) ??
+              (isSelectionEnabledForProject(settings, providers, projectId, resolvedSelection)
+                ? resolvedSelection
+                : pickFallbackSelection(settings, providers, projectId, false)));
           if (modelSelection === null) {
             return yield* new FirstMateEnsureError({ reason: "unavailable" });
           }

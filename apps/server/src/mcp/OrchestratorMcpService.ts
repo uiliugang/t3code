@@ -3470,7 +3470,7 @@ const make = Effect.gen(function* () {
             baseRef: branchAtBase ? currentBranch : base.commitSha,
             startFromOrigin: false,
           };
-        } else {
+        } else if (input.isolation !== "worktree") {
           workspaceStrategy = { type: "root" };
         }
       } else if (

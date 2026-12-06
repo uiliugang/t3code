@@ -213,6 +213,8 @@ describe("FirstMateService", () => {
         const gitCalls: Array<ReadonlyArray<string>> = [];
         let createdProjectId: ProjectId | null = null;
         let projectIconUpdates = 0;
+        let launchedInstanceId: ProviderInstanceId | null = null;
+        const readyFallbackInstanceId = ProviderInstanceId.make("claudeAgent");
 
         const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
           getSettings: Ref.get(settingsRef),
@@ -239,7 +241,8 @@ describe("FirstMateService", () => {
           Layer.provide(settingsLayer),
           Layer.provide(
             Layer.mock(GitVcsDriver.GitVcsDriver)({
-              readConfigValue: () => Effect.succeed("main"),
+              readConfigValue: (_cwd, key) =>
+                Effect.succeed(key === "init.defaultBranch" ? "main" : null),
               execute: ({ cwd, args }) =>
                 Effect.gen(function* () {
                   gitCalls.push(args);
@@ -298,6 +301,7 @@ describe("FirstMateService", () => {
               launch: (input) =>
                 Effect.sync(() => {
                   const threadId = input.threadId!;
+                  launchedInstanceId = input.modelSelection.instanceId;
                   const shell = makeThreadShell({
                     id: threadId,
                     projectId: input.projectId,
@@ -314,7 +318,10 @@ describe("FirstMateService", () => {
           ),
           Layer.provide(
             Layer.mock(ProviderRegistry.ProviderRegistry)({
-              getProviders: Effect.succeed([makeProvider()]),
+              getProviders: Effect.succeed([
+                { ...makeProvider(CODEX_INSTANCE_ID), status: "error", installed: false },
+                makeProvider(readyFallbackInstanceId),
+              ]),
             }),
           ),
           Layer.provide(NodeCrypto.layer),
@@ -325,7 +332,16 @@ describe("FirstMateService", () => {
           const first = yield* service.ensure({});
           assert.isTrue(first.created);
           assert.equal(projectIconUpdates, 1);
+          assert.equal(launchedInstanceId, readyFallbackInstanceId);
           assert.isTrue(gitCalls.some((args) => args[0] === "init"));
+          assert.isTrue(
+            gitCalls.some(
+              (args) =>
+                args.includes("commit") &&
+                args.includes("commit.gpgsign=false") &&
+                args.includes("user.name=First Mate"),
+            ),
+          );
           assert.isTrue(
             dispatched.some(
               (cmd) =>
@@ -783,8 +799,24 @@ describe("FirstMateSweeper", () => {
           firstMateAutoRemediate: true,
         };
         const settingsChanges = yield* Queue.unbounded<ServerSettingsType>();
+        const charterWrites = yield* Queue.unbounded<string>();
+        let trackCharterWrites = false;
+        const notifyingFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          writeFileString: (targetPath, content, options) =>
+            fileSystem
+              .writeFileString(targetPath, content, options)
+              .pipe(
+                Effect.tap(() =>
+                  trackCharterWrites && targetPath === agentsPath
+                    ? Queue.offer(charterWrites, content)
+                    : Effect.void,
+                ),
+              ),
+        });
 
         const layer = FirstMateSweeper.layer.pipe(
+          Layer.provide(notifyingFsLayer),
           Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
           Layer.provide(
             Layer.mock(ServerSettings.ServerSettingsService)({
@@ -825,15 +857,14 @@ describe("FirstMateSweeper", () => {
           // Once AGENTS.md exists, toggling supervision / auto-remediate rewrites it immediately.
           yield* fileSystem.makeDirectory(firstMateDir, { recursive: true });
           yield* fileSystem.writeFileString(agentsPath, "initial");
+          trackCharterWrites = true;
 
           yield* Queue.offer(settingsChanges, {
             ...initialSettings,
             firstMateGlobalSupervision: false,
             firstMateAutoRemediate: false,
           });
-          yield* TestClock.adjust(0);
-
-          const updated = yield* fileSystem.readFileString(agentsPath);
+          const updated = yield* Queue.take(charterWrites);
           assert.include(updated, "Global supervision is **off**");
           assert.include(updated, "Auto-remediation is **disabled**");
 
@@ -842,9 +873,7 @@ describe("FirstMateSweeper", () => {
             firstMateGlobalSupervision: true,
             firstMateAutoRemediate: true,
           });
-          yield* TestClock.adjust(0);
-
-          const restored = yield* fileSystem.readFileString(agentsPath);
+          const restored = yield* Queue.take(charterWrites);
           assert.include(restored, "Global supervision is **enabled**");
           assert.include(restored, "Auto-remediation is **enabled**");
         }).pipe(Effect.provide(layer));

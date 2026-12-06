@@ -97,6 +97,32 @@ export function isFirstMateStandaloneProject(
   );
 }
 
+export function filterNonFirstMateProjects<
+  P extends Pick<EnvironmentProject, "environmentId" | "id" | "title" | "workspaceRoot">,
+>(
+  projects: readonly P[],
+  threads: readonly Pick<
+    EnvironmentThreadShell,
+    "environmentId" | "id" | "projectId" | "archivedAt"
+  >[],
+  serverConfigs: ReadonlyMap<EnvironmentId, { readonly settings: ServerSettings }>,
+): P[] {
+  const firstMateProjectKeys = collectFirstMateProjectKeys(threads, serverConfigs);
+  const nonFirstMateProjectKeys = new Set<string>();
+  for (const thread of threads) {
+    if (thread.archivedAt === null && !isFirstMateThread(thread, serverConfigs)) {
+      nonFirstMateProjectKeys.add(
+        scopedProjectKey({ environmentId: thread.environmentId, projectId: thread.projectId }),
+      );
+    }
+  }
+  return projects.filter((project) => {
+    const key = scopedProjectKey({ environmentId: project.environmentId, projectId: project.id });
+    if (nonFirstMateProjectKeys.has(key)) return true;
+    return !isFirstMateStandaloneProject(project, serverConfigs, firstMateProjectKeys);
+  });
+}
+
 export function isFirstMateSupervisionEligible(
   thread: Pick<EnvironmentThreadShell, "id" | "archivedAt" | "lineage">,
   settings: Pick<ServerSettings, "firstMateEnabled" | "firstMateThreadId">,

@@ -3406,6 +3406,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       )
     : null;
 
+  const visibleScopeGroupsCount = scopeGroups.filter(
+    (group) => !hiddenFirstMateProjectGroupKeys.has(group.projectKey),
+  ).length;
+  const visibleProjectGroupsCount = projectGroups.filter(
+    (group) => !hiddenFirstMateProjectGroupKeys.has(group.projectKey),
+  ).length;
   const currentProjectRef = resolveThreadActionProjectRef({
     ...newThreadContext,
     activeThread: newThreadContext.activeThread ?? undefined,
@@ -3434,8 +3440,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (
       shouldCreateNewThreadInCurrentProject(
         event?.shiftKey ?? false,
-        scopeGroups.length,
-        projectGroups.length,
+        visibleScopeGroupsCount,
+        visibleProjectGroupsCount,
       )
     ) {
       if (isMobile) setOpenMobile(false);
@@ -3457,7 +3463,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const newThreadShortcutLabel =
     shortcutLabelForCommand(keybindings, "chat.new") ??
     (environmentFilterId === null &&
-    shouldCreateNewThreadInCurrentProject(false, scopeGroups.length, projectGroups.length)
+    shouldCreateNewThreadInCurrentProject(false, visibleScopeGroupsCount, visibleProjectGroupsCount)
       ? shortcutLabelForCommand(keybindings, "chat.newLocal")
       : undefined);
   return (

@@ -1,4 +1,7 @@
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import type { EnvironmentId, ServerSettings, ThreadId } from "@t3tools/contracts";
 import { part, plural, useGT } from "gt-react-native";
@@ -9,10 +12,14 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { cn } from "../../lib/cn";
+import { scopedProjectKey } from "../../lib/scopedEntities";
 import {
   THREAD_LIST_V2_ROW_DIVIDER_CLASS_NAME,
   selectedThreadRowColors,
 } from "../threads/thread-list-v2-row-appearance";
+
+const FIRST_MATE_PROJECT_TITLE = "First Mate";
+const FIRST_MATE_WORKSPACE_ROOT_PATTERN = /(?:^|[/\\])first-mate[/\\]?$/i;
 
 export interface HomeFirstMateStatus {
   readonly firstMateThread: EnvironmentThreadShell | null;
@@ -38,6 +45,38 @@ export function isMobileFirstMateThread(
   if (thread.archivedAt !== null) return false;
   const settings = serverConfigs.get(thread.environmentId)?.settings;
   return settings?.firstMateEnabled === true && settings.firstMateThreadId === thread.id;
+}
+
+export function filterMobileNonFirstMateProjects<
+  P extends Pick<EnvironmentProject, "environmentId" | "id" | "title" | "workspaceRoot">,
+>(
+  projects: readonly P[],
+  threads: readonly Pick<
+    EnvironmentThreadShell,
+    "environmentId" | "id" | "projectId" | "archivedAt"
+  >[],
+  serverConfigs: ReadonlyMap<EnvironmentId, { readonly settings: ServerSettings }>,
+): P[] {
+  const firstMateProjectKeys = new Set<string>();
+  const nonFirstMateProjectKeys = new Set<string>();
+  for (const thread of threads) {
+    if (isMobileFirstMateThread(thread, serverConfigs)) {
+      firstMateProjectKeys.add(scopedProjectKey(thread.environmentId, thread.projectId));
+    } else if (thread.archivedAt === null) {
+      nonFirstMateProjectKeys.add(scopedProjectKey(thread.environmentId, thread.projectId));
+    }
+  }
+  return projects.filter((project) => {
+    const key = scopedProjectKey(project.environmentId, project.id);
+    if (nonFirstMateProjectKeys.has(key)) return true;
+    const settings = serverConfigs.get(project.environmentId)?.settings;
+    if (settings?.firstMateEnabled !== true) return true;
+    if (firstMateProjectKeys.has(key)) return false;
+    return !(
+      project.title === FIRST_MATE_PROJECT_TITLE &&
+      FIRST_MATE_WORKSPACE_ROOT_PATTERN.test(project.workspaceRoot)
+    );
+  });
 }
 
 export function summarizeMobileFirstMateStatus(input: {

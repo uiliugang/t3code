@@ -114,7 +114,7 @@ import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
 import { copyThreadReference } from "../lib/copyThreadReference";
-import { resolveFirstMateTarget } from "../lib/firstMate";
+import { filterNonFirstMateProjects, resolveFirstMateTarget } from "../lib/firstMate";
 import { moveDraftToProject } from "../lib/moveDraftToProject";
 import {
   queueWorkspaceFocusFromPalette,
@@ -551,8 +551,10 @@ function OpenCommandPaletteDialog(props: {
   const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
     useHandleNewThread();
   const paletteRouteTarget = useThreadRouteTarget();
-  const projects = useProjects();
+  const rawProjects = useProjects();
+  const visibleThreadShells = useVisibleThreadShells();
   const serverConfigs = useServerConfigs();
+  const projects = filterNonFirstMateProjects(rawProjects, visibleThreadShells, serverConfigs);
   const firstMateTarget = resolveFirstMateTarget({
     connectedEnvironmentIds,
     serverConfigs,
@@ -600,7 +602,7 @@ function OpenCommandPaletteDialog(props: {
     await copyThreadReference(activeThreadReferenceCopyTarget);
   };
   // Exclude subagents, delegated tasks, side chats, workflow steps, and departed copies so opening a project lands on a top-level thread.
-  const threads = filterSearchableThreads(useVisibleThreadShells());
+  const threads = filterSearchableThreads(visibleThreadShells);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const providersByEnvironment = useEnvironmentProviders();
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
