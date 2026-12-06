@@ -325,14 +325,16 @@ const make = Effect.gen(function* () {
                 );
             }
             const providers = yield* providerRegistry.getProviders;
-            if (
-              !isSelectionEnabledForProject(
-                settings,
-                providers,
-                existing.projectId,
-                existing.modelSelection,
-              )
-            ) {
+            const currentSelectionHealthy =
+              settings.botModelSelection === null
+                ? isSelectionReady(settings, providers, existing.projectId, existing.modelSelection)
+                : isSelectionEnabledForProject(
+                    settings,
+                    providers,
+                    existing.projectId,
+                    existing.modelSelection,
+                  );
+            if (!currentSelectionHealthy) {
               const nextSelection = resolveBotModelSelection({
                 settings,
                 providers,

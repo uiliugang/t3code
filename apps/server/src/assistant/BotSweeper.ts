@@ -253,8 +253,7 @@ const make = Effect.gen(function* () {
 
     if (
       settings.botEnabled &&
-      settings.botThreadId === null &&
-      (prevSnapshot === null || !prevSnapshot.botEnabled || prevSnapshot.botThreadId !== null)
+      (prevSnapshot === null || !prevSnapshot.botEnabled || settings.botThreadId === null)
     ) {
       yield* botService.ensure({}).pipe(Effect.ignore);
     }

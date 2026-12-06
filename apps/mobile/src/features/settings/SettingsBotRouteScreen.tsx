@@ -97,7 +97,7 @@ function BotNameField(props: {
       editable={!props.disabled}
       maxLength={80}
       returnKeyType="done"
-      className="min-h-11 rounded-xl border border-border px-3 py-2 text-base text-foreground"
+      className="min-h-14 rounded-xl border border-border px-3 py-2.5 text-base text-foreground"
       onChangeText={(text) => {
         draft.current = { text, over: props.value };
       }}

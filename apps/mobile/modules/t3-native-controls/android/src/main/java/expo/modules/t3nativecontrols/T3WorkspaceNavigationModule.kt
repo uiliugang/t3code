@@ -455,20 +455,13 @@ class T3WorkspaceNavigationView(
   private fun expandedTabTitle(tab: String) =
     expandedTabTitles[tab] ?: if (tab == "pullRequests") "Pull requests" else tabTitle(tab)
 
+  private fun botIconDrawable() = BOT_ICON_DRAWABLES[botIcon] ?: R.drawable.t3_bot_cat
+
   @Composable
   private fun tabIconPainter(tab: String) = painterResource(
     when (tab) {
       "threads" -> R.drawable.t3_chats
-      "bot" -> when (botIcon) {
-        "dog" -> R.drawable.t3_bot_dog
-        "rabbit" -> R.drawable.t3_bot_rabbit
-        "bird" -> R.drawable.t3_bot_bird
-        "squirrel" -> R.drawable.t3_bot_squirrel
-        "turtle" -> R.drawable.t3_bot_turtle
-        "fish" -> R.drawable.t3_bot_fish
-        "bot" -> R.drawable.t3_bot_robot
-        else -> R.drawable.t3_bot_cat
-      }
+      "bot" -> botIconDrawable()
       "requirements" -> R.drawable.t3_requirements
       "pullRequests" -> R.drawable.t3_pull_requests
       "issues" -> R.drawable.t3_issues
@@ -479,6 +472,16 @@ class T3WorkspaceNavigationView(
   )
 
   private companion object {
+    val BOT_ICON_DRAWABLES = mapOf(
+      "dog" to R.drawable.t3_bot_dog,
+      "rabbit" to R.drawable.t3_bot_rabbit,
+      "bird" to R.drawable.t3_bot_bird,
+      "squirrel" to R.drawable.t3_bot_squirrel,
+      "turtle" to R.drawable.t3_bot_turtle,
+      "fish" to R.drawable.t3_bot_fish,
+      "bot" to R.drawable.t3_bot_robot,
+    )
+
     // Material's 80dp compact rail, minus 8dp: still a 48dp touch target with 12dp margins.
     val RAIL_WIDTH = 72.dp
     val EXPANDED_RAIL_WIDTH = 240.dp
