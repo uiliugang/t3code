@@ -23,7 +23,7 @@ import {
   type NoiseDirectEndpointProbe,
   type NoiseEndpointOverride,
 } from "../platform/capabilities.ts";
-import { ConnectionTransientError } from "./model.ts";
+import { ConnectionTransientError, RelayConnectionTarget } from "./model.ts";
 import { isHostCredentialRefusal } from "./errors.ts";
 import * as ConnectionResolver from "./resolver.ts";
 import {
@@ -350,7 +350,10 @@ export const make = Effect.gen(function* () {
       if (key !== null) {
         // A pin belongs to the environment, including every alternate route in its catalog entry.
         const connected = yield* connectNoise(
-          target,
+          new RelayConnectionTarget({
+            environmentId: target.environmentId,
+            label: target.label,
+          }),
           noise
             .open(target.environmentId, key)
             .pipe(Effect.map((connection) => ({ key, connection }))),

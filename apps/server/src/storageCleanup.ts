@@ -2613,57 +2613,43 @@ const make = Effect.gen(function* () {
     return { waiting, kept };
   });
 
-  // A deleted thread's base provider log is never rotated, so only its tombstone marks it as expired.
-  const deletedThreadProviderLogs = Effect.fn("StorageCleanup.deletedThreadProviderLogs")(
-    function* (logsRoot: string) {
-      const rows = yield* sql<{ threadId: string; deleted: number }>`
-        SELECT thread_id AS "threadId", deleted_at IS NOT NULL AS deleted
-        FROM orchestration_v2_projection_threads
-      `.pipe(NodeSqliteClient.readOnly);
-      const relative = (threadId: string) =>
-        path.relative(logsRoot, providerThreadLogPath(config.providerEventLogPath, threadId));
-      // Thread ids that normalize to the same file name keep it while any of them is live.
-      const live = new Set(rows.filter((row) => !row.deleted).map((row) => relative(row.threadId)));
-      return new Set(
-        rows
-          .filter((row) => row.deleted)
-          .map((row) => relative(row.threadId))
-          .filter((file) => !live.has(file)),
-      );
-    },
-  );
-
-  // A deleted thread's terminal histories are never rotated either, so its tombstone expires them.
-  const deletedThreadTerminalLogs = Effect.fn("StorageCleanup.deletedThreadTerminalLogs")(
-    function* () {
-      const rows = yield* sql<{ threadId: string; deleted: number }>`
-        SELECT thread_id AS "threadId", deleted_at IS NOT NULL AS deleted
-        FROM orchestration_v2_projection_threads
-      `.pipe(NodeSqliteClient.readOnly);
-      const live = rows.filter((row) => !row.deleted).map((row) => row.threadId);
-      const deleted = rows.filter((row) => row.deleted).map((row) => row.threadId);
-      // Thread ids that normalize to the same file name keep it while any of them is live.
-      const liveParts = new Set(live.flatMap(terminalHistoryThreadParts));
-      const liveLegacy = new Set(
-        live
-          .filter(hasLegacyTerminalHistoryName)
-          .map((threadId) => `${legacyTerminalThreadPart(threadId)}.log`),
-      );
-      return {
-        parts: [
-          ...new Set(
-            deleted.flatMap(terminalHistoryThreadParts).filter((part) => !liveParts.has(part)),
-          ),
-        ],
-        legacy: new Set(
-          deleted
-            .filter(hasLegacyTerminalHistoryName)
-            .map((threadId) => `${legacyTerminalThreadPart(threadId)}.log`)
-            .filter((name) => !liveLegacy.has(name)),
+  // Deleted thread logs are never rotated, so only tombstones expire them; live rows always win.
+  const deletedThreadLogs = Effect.fn("StorageCleanup.deletedThreadLogs")(function* (
+    logsRoot: string,
+  ) {
+    const rows = yield* sql<{ threadId: string; deleted: number }>`
+      SELECT thread_id AS "threadId", deleted_at IS NOT NULL AS deleted
+      FROM orchestration_v2_projection_threads
+    `.pipe(NodeSqliteClient.readOnly);
+    const live = rows.filter((row) => !row.deleted).map((row) => row.threadId);
+    const deleted = rows.filter((row) => row.deleted).map((row) => row.threadId);
+    const relative = (threadId: string) =>
+      path.relative(logsRoot, providerThreadLogPath(config.providerEventLogPath, threadId));
+    // Thread ids that normalize to the same file name keep it while any of them is live.
+    const liveProviders = new Set(live.map(relative));
+    const liveParts = new Set(live.flatMap(terminalHistoryThreadParts));
+    const liveLegacy = new Set(
+      live
+        .filter(hasLegacyTerminalHistoryName)
+        .map((threadId) => `${legacyTerminalThreadPart(threadId)}.log`),
+    );
+    return {
+      providers: new Set(deleted.map(relative).filter((file) => !liveProviders.has(file))),
+      terminalParts: [
+        ...new Set(
+          deleted.flatMap(terminalHistoryThreadParts).filter((part) => !liveParts.has(part)),
         ),
-      };
-    },
-  );
+      ],
+      terminalLegacy: new Set(
+        deleted
+          .filter(hasLegacyTerminalHistoryName)
+          .map((threadId) => `${legacyTerminalThreadPart(threadId)}.log`)
+          .filter((name) => !liveLegacy.has(name)),
+      ),
+      liveParts,
+      liveLegacy,
+    };
+  });
 
   // Terminals the manager still tracks keep their history even when their thread is deleted.
   const liveTerminalLogNames = Effect.fn("StorageCleanup.liveTerminalLogNames")(function* () {
@@ -2691,14 +2677,19 @@ const make = Effect.gen(function* () {
     removed: { files: number; bytes: number },
   ) {
     if (days === null || !(yield* fs.exists(root))) return removed;
-    const deletedThreadLogs = rotatedLogs ? yield* deletedThreadProviderLogs(root) : new Set();
+    const expired = rotatedLogs
+      ? yield* deletedThreadLogs(root)
+      : {
+          providers: new Set<string>(),
+          terminalParts: [] as string[],
+          terminalLegacy: new Set<string>(),
+          liveParts: new Set<string>(),
+          liveLegacy: new Set<string>(),
+        };
     // A symlinked parent (a linked T3 home) is fine; a symlinked folder is not.
     const realRoot = yield* fs.realPath(root);
     const realParent = yield* fs.realPath(path.dirname(root));
     if (realRoot !== path.join(realParent, path.basename(root))) return removed;
-    const deletedTerminalLogs = rotatedLogs
-      ? yield* deletedThreadTerminalLogs()
-      : { parts: [] as string[], legacy: new Set<string>() };
     const liveTerminalLogs = rotatedLogs ? yield* liveTerminalLogNames() : new Set<string>();
     const terminalRoot = path.join(
       realRoot,
@@ -2706,11 +2697,13 @@ const make = Effect.gen(function* () {
     );
     const terminalRootKey = pathKey(terminalRoot);
     const terminalRootInScope = inside(realRoot, terminalRoot);
+    // Base64Url includes `_`, so a deleted id can prefix-match a live thread's file name.
+    const isLiveThreadLog = (name: string) =>
+      expired.liveLegacy.has(name) ||
+      [...expired.liveParts].some((part) => name === `${part}.log` || name.startsWith(`${part}_`));
     const isDeletedTerminalLog = (name: string) =>
-      deletedTerminalLogs.legacy.has(name) ||
-      deletedTerminalLogs.parts.some(
-        (part) => name === `${part}.log` || name.startsWith(`${part}_`),
-      );
+      expired.terminalLegacy.has(name) ||
+      expired.terminalParts.some((part) => name === `${part}.log` || name.startsWith(`${part}_`));
     const visit = Effect.fn("StorageCleanup.visitFiles")(function* (
       directory: string,
     ): Effect.fn.Return<void, PlatformError | ServerSettingsError> {
@@ -2726,10 +2719,11 @@ const make = Effect.gen(function* () {
           stat.type === "File" &&
           (!rotatedLogs ||
             /\.(?:log|ndjson)\.\d+$/.test(name) ||
-            deletedThreadLogs.has(path.relative(realRoot, target)) ||
+            expired.providers.has(path.relative(realRoot, target)) ||
             (terminalRootInScope &&
               pathKey(directory) === terminalRootKey &&
               !liveTerminalLogs.has(name) &&
+              !isLiveThreadLog(name) &&
               isDeletedTerminalLog(name)))
         ) {
           const modified = Option.getOrNull(stat.mtime);

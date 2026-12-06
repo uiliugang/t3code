@@ -6190,19 +6190,26 @@ describe("storage cleanup reports and local file policies", () => {
         disable();
         enableFiles();
         const liveThread = shell({ id: ThreadId.make("live-thread") });
+        // Base64Url of "abcdp?1" extends that of "abcdp", so the deleted id must not shadow it.
+        const lookalikeLive = shell({ id: ThreadId.make("abcdp?1") });
         const deletedThread = shell({
           id: ThreadId.make("deleted-thread"),
           deletedAt: at(-DAY_MS),
         });
-        setThreads([liveThread]);
+        const lookalikeDeleted = shell({
+          id: ThreadId.make("abcdp"),
+          deletedAt: at(-DAY_MS),
+        });
+        setThreads([liveThread, lookalikeLive]);
         const openThread = shell({
           id: ThreadId.make("deleted-but-open"),
           deletedAt: at(-DAY_MS),
         });
-        setDeletedThreads([deletedThread, openThread]);
+        setDeletedThreads([deletedThread, openThread, lookalikeDeleted]);
         const livePart = `terminal_${Base64Url.encode(liveThread.id)}`;
         const deletedPart = `terminal_${Base64Url.encode(deletedThread.id)}`;
         const protectedPart = `terminal_${Base64Url.encode(openThread.id)}`;
+        const lookalikeLivePart = `terminal_${Base64Url.encode(lookalikeLive.id)}`;
         yield* setTerminals([
           {
             threadId: openThread.id,
@@ -6225,6 +6232,7 @@ describe("storage cleanup reports and local file policies", () => {
           freshDeleted: `${dir}/${deletedPart}_${Base64Url.encode("term-3")}.log`,
           expiredLive: `${dir}/${livePart}_${Base64Url.encode("term-2")}.log`,
           expiredOpen: `${dir}/${protectedPart}_${Base64Url.encode("term-2")}.log`,
+          expiredLookalike: `${dir}/${lookalikeLivePart}.log`,
         };
         for (const [name, file] of Object.entries(files)) {
           yield* fs.writeFileString(file, name);
@@ -6239,6 +6247,7 @@ describe("storage cleanup reports and local file policies", () => {
         expect(yield* fs.exists(files.freshDeleted)).toBe(true);
         expect(yield* fs.exists(files.expiredLive)).toBe(true);
         expect(yield* fs.exists(files.expiredOpen)).toBe(true);
+        expect(yield* fs.exists(files.expiredLookalike)).toBe(true);
       }),
     ),
   );

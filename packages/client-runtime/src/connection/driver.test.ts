@@ -186,6 +186,47 @@ describe("ConnectionDriver", () => {
       }),
     );
 
+    it.effect("keeps a pinned key on a relay target instead of the catalog route", () =>
+      Effect.gen(function* () {
+        const pinned = new Uint8Array(32).fill(5);
+        const endpoints: Array<NoiseEndpointOverride | undefined> = [];
+        const driver = yield* ConnectionDriver.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(NoiseConnections, {
+                readPin: () => Effect.succeed(pinned),
+                open: (
+                  _environmentId: EnvironmentId,
+                  _key: Uint8Array,
+                  _mode?: "rpc" | "media",
+                  endpoint?: NoiseEndpointOverride,
+                ) =>
+                  Effect.sync(() => {
+                    endpoints.push(endpoint);
+                    return {
+                      socket: {} as never,
+                      authSessionState: {} as never,
+                    } as ApprovedNoiseConnection;
+                  }),
+              } as unknown as NoiseConnections["Service"]),
+              Layer.mock(ConnectionResolver.ConnectionResolver)({}),
+              Layer.mock(RpcSession.RpcSessionFactory)({
+                connect: () => Effect.succeed(session),
+              }),
+              Layer.mock(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization)({
+                rememberCheckedDescriptor: () => Effect.void,
+              }),
+              FetchHttpClient.layer,
+            ),
+          ),
+        );
+        const lease = yield* driver.connect(ENTRY, () => Effect.void).pipe(Effect.scoped);
+        expect(lease.prepared.target._tag).toBe("RelayConnectionTarget");
+        expect(lease.prepared.target.label).toBe(ENTRY.target.label);
+        expect(endpoints).toEqual([undefined]);
+      }),
+    );
+
     it.effect("probes a learned LAN host key without redeeming a credential", () =>
       Effect.gen(function* () {
         const learned = learnedRoute("lan", "http://192.168.0.1:3773");

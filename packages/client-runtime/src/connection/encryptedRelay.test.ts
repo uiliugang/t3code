@@ -104,7 +104,7 @@ it.effect("probes a direct endpoint without minting and opens Noise against its 
       Effect.provide(layer.pipe(Layer.provide(dependencies))),
     );
     const httpBaseUrl = "http://192.168.0.9:3773";
-    const endpoint = { httpBaseUrl, wsBaseUrl: "wss://192.168.0.9:3773" };
+    const endpoint = { httpBaseUrl, wsBaseUrl: "ws://192.168.0.9:3773" };
     const probe = () => noise.probeDirectEndpoint!(environmentId, httpBaseUrl);
 
     website.mockImplementation(async () => new Response(null, { status: 404 }));
@@ -114,20 +114,35 @@ it.effect("probes a direct endpoint without minting and opens Noise against its 
     website.mockImplementation(async () => new Response(otherPublicLink));
     expect(yield* probe()).toBe("refused");
     savedKey = null;
-    website.mockImplementation(async () => new Response(null, { status: 404 }));
+    website.mockClear();
+    website.mockImplementation(async () => new Response(publicLink));
     expect(yield* probe()).toBe("unprepared");
     compatibility = true;
     expect(yield* probe()).toBe("compatibility");
+    expect(website).not.toHaveBeenCalled();
+    website.mockImplementation(async () => new Response(null, { status: 404 }));
+    compatibility = false;
+    expect(yield* probe()).toBe("unprepared");
     expect(mintCalls).toBe(0);
 
+    // An unpinned plain HTTP address never discovers a key, so openRelay mints nothing.
+    expect(yield* Effect.flip(noise.openRelay!(environmentId, endpoint))).toMatchObject({
+      reason: "configuration",
+    });
+    compatibility = true;
+    expect(yield* noise.openRelay!(environmentId, endpoint).pipe(Effect.scoped)).toBeNull();
+    expect(mintCalls).toBe(0);
+    expect(savedKey).toBeNull();
+
     savedKey = Base64Url.encode(key);
+    compatibility = false;
     website.mockClear();
     mintCalls = 0;
     expect(yield* Effect.flip(noise.openRelay!(environmentId, endpoint))).toMatchObject({
       reason: "approval-pending",
     });
     expect(mintCalls).toBe(1);
-    expect(wsUrl).toBe("wss://192.168.0.9:3773" + CONNECT_NOISE_PATH);
+    expect(wsUrl).toBe("ws://192.168.0.9:3773" + CONNECT_NOISE_PATH);
     expect(website).not.toHaveBeenCalled();
   }),
 );
