@@ -58,17 +58,27 @@ function sameThreadKeys(left: ReadonlySet<string>, right: ReadonlySet<string>): 
   return true;
 }
 
-const localDraftThreadKeysAtom = Atom.make((get) => {
-  get.addFinalizer(
-    useComposerDraftStore.subscribe((state, previous) => {
-      if (state.draftThreadsByThreadKey !== previous.draftThreadsByThreadKey) get.refreshSelf();
-    }),
-  );
+function readLocalDraftThreadKeys(
+  drafts: ReturnType<typeof useComposerDraftStore.getState>["draftThreadsByThreadKey"],
+): ReadonlySet<string> {
   const keys = new Set<string>();
-  for (const draft of Object.values(useComposerDraftStore.getState().draftThreadsByThreadKey)) {
+  for (const draft of Object.values(drafts)) {
     keys.add(scopedThreadKey({ environmentId: draft.environmentId, threadId: draft.threadId }));
   }
   return keys;
+}
+
+const localDraftThreadKeysAtom = Atom.make((get) => {
+  // Push via setSelf instead of refreshSelf: re-subscribing inside Zustand's Set.forEach
+  // notification pass re-enters the same update in an infinite loop.
+  get.addFinalizer(
+    useComposerDraftStore.subscribe((state, previous) => {
+      if (state.draftThreadsByThreadKey !== previous.draftThreadsByThreadKey) {
+        get.setSelf(readLocalDraftThreadKeys(state.draftThreadsByThreadKey));
+      }
+    }),
+  );
+  return readLocalDraftThreadKeys(useComposerDraftStore.getState().draftThreadsByThreadKey);
 }).pipe(Atom.withEquality(sameThreadKeys));
 
 const isLocalDraftThreadAtom = (ref: ScopedThreadRef) =>
