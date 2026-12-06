@@ -32,6 +32,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -155,6 +156,14 @@ function formatStaleRunWake(
   ].join("\n");
 }
 
+function sameOptionalModelSelection(
+  left: ModelSelection | null,
+  right: ModelSelection | null,
+): boolean {
+  if (left === null && right === null) return true;
+  return left !== null && right !== null && modelSelectionsEqual(left, right);
+}
+
 function charterFlagsEqual(left: CharterFlags, right: CharterFlags): boolean {
   return (
     left.botName === right.botName &&
@@ -178,6 +187,7 @@ const make = Effect.gen(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const botService = yield* BotService.BotService;
+  const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const random = yield* SecureRandom.SecureRandom;
 
   const autoAttachedWatches = new Set<string>();
@@ -280,14 +290,12 @@ const make = Effect.gen(function* () {
     if (settings.botThreadId !== null) {
       const botThreadId = settings.botThreadId;
       const nameChanged = prevSnapshot !== null && prevSnapshot.botName !== nextBotName;
-      const modelSelection = settings.botModelSelection;
-      const modelChanged =
-        modelSelection !== null &&
-        (prevSnapshot === null ||
-          prevSnapshot.botModelSelection === null ||
-          !modelSelectionsEqual(prevSnapshot.botModelSelection, modelSelection));
+      const modelSettingChanged =
+        prevSnapshot !== null
+          ? !sameOptionalModelSelection(prevSnapshot.botModelSelection, settings.botModelSelection)
+          : settings.botModelSelection !== null;
 
-      if (nameChanged || modelChanged) {
+      if (nameChanged || modelSettingChanged) {
         const botShell = yield* projections
           .getThreadShell(botThreadId)
           .pipe(Effect.orElseSucceed(() => null));
@@ -316,33 +324,47 @@ const make = Effect.gen(function* () {
             }
           }
 
-          if (
-            modelChanged &&
-            modelSelection !== null &&
-            (botShell === null || !modelSelectionsEqual(botShell.modelSelection, modelSelection))
-          ) {
-            const commandType =
-              botShell !== null
-                ? modelSelectionCommandType(botShell.providerInstanceId, modelSelection)
-                : ("thread.model-selection.set" as const);
-            const uuid = yield* random.uuidV4().pipe(Effect.orDie);
-            yield* engine
-              .dispatch({
-                type: commandType,
-                commandId: CommandId.make(`server:bot-model:${botThreadId}:${uuid}`),
-                threadId: botThreadId,
-                modelSelection,
-              })
-              .pipe(
-                Effect.catchCause((cause) =>
-                  Cause.hasInterruptsOnly(cause)
-                    ? Effect.interrupt
-                    : Effect.logWarning("Bot live model sync failed", {
-                        botThreadId,
-                        cause,
-                      }),
-                ),
-              );
+          if (modelSettingChanged) {
+            let targetModelSelection = settings.botModelSelection;
+            if (targetModelSelection === null && botShell !== null) {
+              const registry = providerRegistry;
+              if (Option.isSome(registry)) {
+                targetModelSelection = BotService.resolveBotModelSelection({
+                  settings,
+                  providers: yield* registry.value.getProviders,
+                  projectId: botShell.projectId,
+                  now: DateTime.toEpochMillis(yield* DateTime.now),
+                });
+              }
+            }
+            if (
+              targetModelSelection !== null &&
+              (botShell === null ||
+                !modelSelectionsEqual(botShell.modelSelection, targetModelSelection))
+            ) {
+              const commandType =
+                botShell !== null
+                  ? modelSelectionCommandType(botShell.providerInstanceId, targetModelSelection)
+                  : ("thread.model-selection.set" as const);
+              const uuid = yield* random.uuidV4().pipe(Effect.orDie);
+              yield* engine
+                .dispatch({
+                  type: commandType,
+                  commandId: CommandId.make(`server:bot-model:${botThreadId}:${uuid}`),
+                  threadId: botThreadId,
+                  modelSelection: targetModelSelection,
+                })
+                .pipe(
+                  Effect.catchCause((cause) =>
+                    Cause.hasInterruptsOnly(cause)
+                      ? Effect.interrupt
+                      : Effect.logWarning("Bot live model sync failed", {
+                          botThreadId,
+                          cause,
+                        }),
+                  ),
+                );
+            }
           }
         }
       }

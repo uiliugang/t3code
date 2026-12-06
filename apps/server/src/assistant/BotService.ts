@@ -91,6 +91,43 @@ function isSelectionEnabledForProject(
   return resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId);
 }
 
+/** Resolves the model a Bot thread should use: explicit selection first, then the same
+ * ready/enabled/automatic-default fallback chain used when launching a new thread. */
+export function resolveBotModelSelection(input: {
+  readonly settings: ServerSettings;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly projectId: ProjectId;
+  readonly now: number;
+}): ModelSelection | null {
+  const { settings, providers, projectId, now } = input;
+  const { settings: projectSettings } = resolveProjectSettings(settings, projectId);
+  const preferredBotSelection = settings.botModelSelection;
+  const resolvedSelection = resolveNewThreadModelSelection({
+    defaultSelection: projectSettings.defaultModelSelection,
+    fallbackSelection: projectSettings.fallbackModelSelection,
+    providers,
+    settings: projectSettings,
+    projectId,
+    now,
+  }).selection;
+  return (
+    (isSelectionReady(settings, providers, projectId, preferredBotSelection)
+      ? preferredBotSelection
+      : null) ??
+    (isSelectionReady(settings, providers, projectId, resolvedSelection)
+      ? resolvedSelection
+      : null) ??
+    pickFallbackSelection(settings, providers, projectId, true) ??
+    (isSelectionEnabledForProject(settings, providers, projectId, preferredBotSelection)
+      ? preferredBotSelection
+      : null) ??
+    (isSelectionEnabledForProject(settings, providers, projectId, resolvedSelection)
+      ? resolvedSelection
+      : null) ??
+    pickFallbackSelection(settings, providers, projectId, false)
+  );
+}
+
 function resolveRuntimeModeForProvider(
   preferred: RuntimeMode,
   providers: ReadonlyArray<ServerProvider>,
@@ -301,31 +338,12 @@ const make = Effect.gen(function* () {
 
         const providers = yield* providerRegistry.getProviders;
         const { settings: projectSettings } = resolveProjectSettings(settings, projectId);
-        const now = DateTime.toEpochMillis(yield* DateTime.now);
-        const preferredBotSelection = settings.botModelSelection;
-        const resolvedSelection = resolveNewThreadModelSelection({
-          defaultSelection: projectSettings.defaultModelSelection,
-          fallbackSelection: projectSettings.fallbackModelSelection,
+        const modelSelection = resolveBotModelSelection({
+          settings,
           providers,
-          settings: projectSettings,
           projectId,
-          now,
-        }).selection;
-        const modelSelection =
-          (isSelectionReady(settings, providers, projectId, preferredBotSelection)
-            ? preferredBotSelection
-            : null) ??
-          (isSelectionReady(settings, providers, projectId, resolvedSelection)
-            ? resolvedSelection
-            : null) ??
-          pickFallbackSelection(settings, providers, projectId, true) ??
-          (isSelectionEnabledForProject(settings, providers, projectId, preferredBotSelection)
-            ? preferredBotSelection
-            : null) ??
-          (isSelectionEnabledForProject(settings, providers, projectId, resolvedSelection)
-            ? resolvedSelection
-            : null) ??
-          pickFallbackSelection(settings, providers, projectId, false);
+          now: DateTime.toEpochMillis(yield* DateTime.now),
+        });
         if (modelSelection === null) {
           return yield* new BotEnsureError({ reason: "unavailable" });
         }

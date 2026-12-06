@@ -52,6 +52,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { parse as parseYaml } from "yaml";
 
+import { BOT_FOLDER } from "./assistant/botCharter.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as GitManager from "./git/GitManager.ts";
@@ -892,8 +893,13 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.orElseSucceed(() => undefined));
       }
     }
-    if (scratchRoot !== null)
-      for (const folder of yield* directories(scratchRoot, null)) yield* report(folder, true);
+    if (scratchRoot !== null) {
+      const botFolderKey = pathKey(path.join(scratchRoot, BOT_FOLDER));
+      for (const folder of yield* directories(scratchRoot, null)) {
+        if (pathKey(folder) === botFolderKey) continue;
+        yield* report(folder, true);
+      }
+    }
 
     // Discovery runs git probes, so the measurement budget starts after it.
     const measurementDeadline = (yield* Clock.currentTimeMillis) + 30_000;
@@ -1347,6 +1353,9 @@ const make = Effect.gen(function* () {
       const realParent = yield* fs.realPath(path.dirname(folder));
       if ((yield* fs.realPath(folder)) !== path.join(realParent, path.basename(folder)))
         return "folder is a symbolic link";
+      // The Bot keeps persistent MEMORY.md and AGENTS.md here; never delete its workspace.
+      if (scratchRoot !== null && pathKey(folder) === pathKey(path.join(scratchRoot, BOT_FOLDER)))
+        return "bot workspace";
       // Every file here is untracked, and only "tracked-changes" lets cleanup delete those.
       if (rules.worktreeKeepWhen !== "tracked-changes") {
         const file = (yield* fs.readDirectory(folder)).find((name) => name !== "node_modules");
