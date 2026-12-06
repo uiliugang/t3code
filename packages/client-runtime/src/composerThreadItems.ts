@@ -1,5 +1,6 @@
 import {
   isListedThreadLineage,
+  type BotIconId,
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ScopedThreadRef,
@@ -107,6 +108,8 @@ export interface ComposerThreadItem {
   readonly thread: ScopedThreadRef;
   readonly label: string;
   readonly description: string;
+  readonly isBot?: boolean;
+  readonly botIcon?: BotIconId;
 }
 
 /**
@@ -126,6 +129,12 @@ export function matchComposerThreadItems(
     query: string;
     /** Recency is measured against this time. */
     now: number;
+    /** Active Bot on `environmentId`, surfaced first under its custom name or `@bot`. */
+    bot?: {
+      readonly threadId: ThreadId | null;
+      readonly name: string;
+      readonly icon?: BotIconId;
+    } | null;
   },
   resolve: M = mFallback,
 ): ComposerThreadItem[] {
@@ -137,6 +146,7 @@ export function matchComposerThreadItems(
     shell.environmentId === input.environmentId &&
     shell.lineage.parentThreadId === input.excludeThreadId &&
     shell.latestUserMessageAt !== null;
+  const botThreadId = input.bot?.threadId ?? null;
   const candidates = input.shells.filter(
     (shell) =>
       (shell.environmentId === input.environmentId ||
@@ -147,41 +157,71 @@ export function matchComposerThreadItems(
       shell.delegatedFrom == null &&
       (isListedThreadLineage(shell.lineage) || isOwnSideChat(shell)),
   );
-  return rankSearchItems(candidates, (shell, options) =>
-    scoreThreadSearch(query, threadSearchSubject(shell, null), input.now, {
-      ...options,
-      picks: false,
-    }),
+  const toItem = (shell: ComposerThreadCandidate, isBot: boolean): ComposerThreadItem => {
+    const machine =
+      shell.environmentId === input.environmentId
+        ? (input.environmentLabel ?? resolve(msg("Local machine")))
+        : input.linkedEnvironments.get(shell.environmentId);
+    const activityTimestamp = resolveThreadActivityTimestamp(shell) ?? shell.createdAt;
+    const timestamp =
+      Date.parse(shell.updatedAt) > Date.parse(activityTimestamp)
+        ? shell.updatedAt
+        : activityTimestamp;
+    const time = relativeTime(timestamp, toServerClock(shell.environmentId, input.now), resolve);
+    const timestampLabel =
+      Date.parse(timestamp) > Date.parse(shell.createdAt)
+        ? resolve(msg`Last active ${{ time }}`)
+        : resolve(msg`Created ${{ time }}`);
+    return {
+      id: `thread:${shell.environmentId}:${shell.id}`,
+      type: "thread",
+      thread: { environmentId: shell.environmentId, threadId: shell.id },
+      label: isBot && input.bot ? input.bot.name : shell.title,
+      description: [
+        machine,
+        ...(isBot ? [resolve(msg("Bot"))] : []),
+        ...(isOwnSideChat(shell) ? [resolve(msg("Side chat"))] : []),
+        threadStatusLabel(shell, resolve),
+        timestampLabel,
+      ].join(" · "),
+      ...(isBot
+        ? {
+            isBot: true,
+            ...(input.bot?.icon ? { botIcon: input.bot.icon } : {}),
+          }
+        : {}),
+    };
+  };
+  const botShell =
+    botThreadId === null
+      ? undefined
+      : candidates.find(
+          (shell) => shell.environmentId === input.environmentId && shell.id === botThreadId,
+        );
+  const botMatches =
+    botShell !== undefined &&
+    input.bot != null &&
+    (foldSearchQuery(input.bot.name).includes(query) ||
+      "bot".includes(query) ||
+      scoreThreadSearch(query, threadSearchSubject(botShell, null), input.now, { picks: false }) !==
+        null);
+  const ranked = rankSearchItems(
+    botMatches
+      ? candidates.filter(
+          (shell) => !(shell.environmentId === input.environmentId && shell.id === botThreadId),
+        )
+      : candidates,
+    (shell, options) =>
+      scoreThreadSearch(query, threadSearchSubject(shell, null), input.now, {
+        ...options,
+        picks: false,
+      }),
   )
-    .slice(0, COMPOSER_THREAD_RESULT_LIMIT)
-    .map(({ item: shell }) => {
-      const machine =
-        shell.environmentId === input.environmentId
-          ? (input.environmentLabel ?? resolve(msg("Local machine")))
-          : input.linkedEnvironments.get(shell.environmentId);
-      const activityTimestamp = resolveThreadActivityTimestamp(shell) ?? shell.createdAt;
-      const timestamp =
-        Date.parse(shell.updatedAt) > Date.parse(activityTimestamp)
-          ? shell.updatedAt
-          : activityTimestamp;
-      const time = relativeTime(timestamp, toServerClock(shell.environmentId, input.now), resolve);
-      const timestampLabel =
-        Date.parse(timestamp) > Date.parse(shell.createdAt)
-          ? resolve(msg`Last active ${{ time }}`)
-          : resolve(msg`Created ${{ time }}`);
-      return {
-        id: `thread:${shell.environmentId}:${shell.id}`,
-        type: "thread",
-        thread: { environmentId: shell.environmentId, threadId: shell.id },
-        label: shell.title,
-        description: [
-          machine,
-          ...(isOwnSideChat(shell) ? [resolve(msg("Side chat"))] : []),
-          threadStatusLabel(shell, resolve),
-          timestampLabel,
-        ].join(" · "),
-      };
-    });
+    .slice(0, botMatches ? COMPOSER_THREAD_RESULT_LIMIT - 1 : COMPOSER_THREAD_RESULT_LIMIT)
+    .map(({ item: shell }) =>
+      toItem(shell, shell.environmentId === input.environmentId && shell.id === botThreadId),
+    );
+  return botMatches && botShell ? [toItem(botShell, true), ...ranked] : ranked;
 }
 
 export interface ComposerEnvironmentCandidate {

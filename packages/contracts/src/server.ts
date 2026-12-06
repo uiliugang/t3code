@@ -608,33 +608,33 @@ export class ServerPrepareTriageError extends Schema.TaggedError<
   }
 }
 
-export const FirstMateEnsureInput = Schema.Struct({
+export const BotEnsureInput = Schema.Struct({
   prompt: Schema.optional(TrimmedNonEmptyString),
 });
-export type FirstMateEnsureInput = typeof FirstMateEnsureInput.Type;
+export type BotEnsureInput = typeof BotEnsureInput.Type;
 
-export const FirstMateEnsureResult = Schema.Struct({
+export const BotEnsureResult = Schema.Struct({
   projectId: ProjectId,
   threadId: ThreadId,
   created: Schema.Boolean,
 });
-export type FirstMateEnsureResult = typeof FirstMateEnsureResult.Type;
+export type BotEnsureResult = typeof BotEnsureResult.Type;
 
-export class FirstMateEnsureError extends Schema.TaggedError<
-  FirstMateEnsureError,
+export class BotEnsureError extends Schema.TaggedError<
+  BotEnsureError,
   { readonly brand: unique symbol }
->()("FirstMateEnsureError", {
+>()("BotEnsureError", {
   reason: Schema.Literals(["disabled", "unavailable", "launch_failed"]),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
     switch (this.reason) {
       case "disabled":
-        return "First Mate is disabled in server settings.";
+        return "Bot is disabled in server settings.";
       case "unavailable":
-        return "No enabled provider or model is available to start First Mate.";
+        return "No enabled provider or model is available to start Bot.";
       case "launch_failed":
-        return "Could not prepare or launch the First Mate session.";
+        return "Could not prepare or launch the Bot session.";
     }
   }
 }
