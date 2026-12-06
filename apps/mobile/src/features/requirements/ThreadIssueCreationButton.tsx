@@ -6,6 +6,7 @@ import {
   type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { use } from "react";
 import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -13,6 +14,7 @@ import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { sourceControlEnvironment } from "../../state/sourceControl";
+import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 
 export function ThreadIssueCreationButton({
   environmentId,
@@ -25,6 +27,7 @@ export function ThreadIssueCreationButton({
 }) {
   const t = useUiTranslation();
   const navigation = useNavigation();
+  const closeInspectorSheet = use(InspectorSheetContext);
   const config = useEnvironmentServerConfig(environmentId);
   const allowed = useAtomValue(sourceControlEnvironment.createIssue.permissionAtom(environmentId));
   const sources = useEnvironmentQuery(
@@ -45,17 +48,23 @@ export function ThreadIssueCreationButton({
         disabled={!allowed || !defaultSource}
         onPress={() => {
           if (!defaultSource) return;
-          navigation.dispatch(
-            StackActions.push("IssueCreate", {
-              environmentId,
-              projectId,
-              provider: defaultSource.provider,
-              scope: options.length === 1 ? defaultSource.scope : undefined,
-              host: options.length === 1 ? defaultSource.host : undefined,
-              threadId,
-              autoFillFromThread: true,
-            }),
-          );
+          const openCreate = () =>
+            navigation.dispatch(
+              StackActions.push("IssueCreate", {
+                environmentId,
+                projectId,
+                provider: defaultSource.provider,
+                scope: options.length === 1 ? defaultSource.scope : undefined,
+                host: options.length === 1 ? defaultSource.host : undefined,
+                threadId,
+                autoFillFromThread: true,
+              }),
+            );
+          if (closeInspectorSheet) {
+            closeInspectorSheet(openCreate);
+          } else {
+            openCreate();
+          }
         }}
       />
       {sources.error ? <Text className="text-danger">{sources.error}</Text> : null}
