@@ -567,6 +567,241 @@ describe("BotService", () => {
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "skips a ready provider's model slug that is missing from its catalog and launches a listed model",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-missing-model-",
+        });
+        const settingsRef = yield* Ref.make<ServerSettingsType>({
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botModelSelection: null,
+          defaultModelSelection: {
+            instanceId: CODEX_INSTANCE_ID,
+            model: "gpt-6.1-sol",
+          },
+        });
+        const staleSelection = { instanceId: CODEX_INSTANCE_ID, model: "gpt-6.1-sol" };
+        let launchedInput: ThreadLaunchService.ThreadLaunchInput | null = null;
+
+        const layer = BotService.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.mock(ServerSettings.ServerSettingsService)({
+              getSettings: Ref.get(settingsRef),
+              updateSettings: (patch) =>
+                Ref.updateAndGet(settingsRef, (current) => applyBotSettingsPatch(current, patch)),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              scratchRoot: Effect.succeedNone,
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectService.ProjectService)({
+              bootstrap: (input) =>
+                Effect.succeed({ project: { id: input.projectId } as never, created: true }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: () => Effect.succeed(null),
+              dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+              launch: (input) =>
+                Effect.sync(() => {
+                  launchedInput = input;
+                  return {
+                    threadId: input.threadId!,
+                    resumed: false,
+                    projection: {
+                      thread: makeThreadShell({
+                        id: input.threadId!,
+                        projectId: input.projectId,
+                        title: input.title,
+                      }),
+                      runs: [],
+                    } as never,
+                  };
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([makeProvider(CODEX_INSTANCE_ID, "gpt-5.4")]),
+            }),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        const baseSettings = yield* Ref.get(settingsRef);
+        const codexProviders = [makeProvider(CODEX_INSTANCE_ID, "gpt-5.4")];
+        assert.deepEqual(
+          BotService.resolveBotModelSelection({
+            settings: baseSettings,
+            providers: codexProviders,
+            projectId: ProjectId.make("project:scratch"),
+            now: DateTime.toEpochMillis(NOW_UTC),
+          }),
+          { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+        );
+
+        const replayInstanceId = ProviderInstanceId.make("devReplay");
+        const replaySettings: ServerSettingsType = {
+          ...baseSettings,
+          providerInstances: {
+            ...baseSettings.providerInstances,
+            [replayInstanceId]: { driver: ProviderDriverKind.make("acpRegistry"), enabled: true },
+          },
+        };
+        const replayOnlyProviders = [
+          { ...makeProvider(CODEX_INSTANCE_ID, "gpt-5.4"), status: "error" as const },
+          makeProvider(replayInstanceId, "showcase"),
+        ];
+        assert.deepEqual(
+          BotService.resolveBotModelSelection({
+            settings: replaySettings,
+            providers: replayOnlyProviders,
+            projectId: ProjectId.make("project:scratch"),
+            now: DateTime.toEpochMillis(NOW_UTC),
+          }),
+          { instanceId: replayInstanceId, model: "showcase" },
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* BotService.BotService;
+          const result = yield* service.ensure({});
+          assert.isTrue(result.created);
+          assert.deepEqual(launchedInput?.modelSelection, {
+            instanceId: CODEX_INSTANCE_ID,
+            model: "gpt-5.4",
+          });
+          assert.notDeepEqual(launchedInput?.modelSelection, staleSelection);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("self-heals a reused Bot session stuck on a model the provider no longer lists", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-self-heal-" });
+      const scratchRootDir = path.join(baseDir, "scratch");
+      const projectId = ProjectId.make("project:scratch");
+      const botThreadId = ThreadId.make("bot:stale-model");
+      const settingsRef = yield* Ref.make<ServerSettingsType>({
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botModelSelection: null,
+        defaultModelSelection: {
+          instanceId: CODEX_INSTANCE_ID,
+          model: "gpt-6.1-sol",
+        },
+      });
+      const threads = new Map<ThreadId, OrchestrationV2ThreadShell>();
+      threads.set(
+        botThreadId,
+        makeThreadShell({
+          id: botThreadId,
+          projectId,
+          title: "Bot",
+          providerInstanceId: CODEX_INSTANCE_ID,
+          modelSlug: "gpt-6.1-sol",
+          autoSettleDisabledAt: NOW_UTC,
+        }),
+      );
+      const dispatched: Array<OrchestrationV2Command> = [];
+
+      const layer = BotService.layer.pipe(
+        Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+        Layer.provide(
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Ref.get(settingsRef),
+            updateSettings: (patch) =>
+              Ref.updateAndGet(settingsRef, (current) => applyBotSettingsPatch(current, patch)),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            scratchRoot: Effect.succeedSome(scratchRootDir),
+            ensureScratchProject: Effect.succeed({ projectId }),
+          }),
+        ),
+        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+        Layer.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: (threadId) => Effect.succeed(threads.get(threadId) ?? null),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                dispatched.push(command as OrchestrationV2Command);
+                const existing = "threadId" in command ? threads.get(command.threadId) : undefined;
+                if (
+                  existing !== undefined &&
+                  (command.type === "thread.model-selection.set" ||
+                    command.type === "provider.switch")
+                ) {
+                  threads.set(command.threadId, {
+                    ...existing,
+                    providerInstanceId: command.modelSelection.instanceId,
+                    modelSelection: command.modelSelection,
+                  });
+                }
+                return { sequence: dispatched.length, storedEvents: [] } as never;
+              }),
+          }),
+        ),
+        Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
+        Layer.provide(
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed([makeProvider(CODEX_INSTANCE_ID, "gpt-5.4")]),
+          }),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const service = yield* BotService.BotService;
+        const first = yield* service.ensure({});
+        assert.isFalse(first.created);
+        assert.equal(first.threadId, botThreadId);
+        const healCommands = dispatched.filter(
+          (command) =>
+            command.type === "thread.model-selection.set" || command.type === "provider.switch",
+        );
+        assert.lengthOf(healCommands, 1);
+        const healCommand = healCommands[0]!;
+        assert.equal(healCommand.type, "thread.model-selection.set");
+        if (healCommand.type === "thread.model-selection.set") {
+          assert.equal(healCommand.threadId, botThreadId);
+          assert.deepEqual(healCommand.modelSelection, {
+            instanceId: CODEX_INSTANCE_ID,
+            model: "gpt-5.4",
+          });
+        }
+
+        const second = yield* service.ensure({});
+        assert.isFalse(second.created);
+        assert.lengthOf(
+          dispatched.filter(
+            (command) =>
+              command.type === "thread.model-selection.set" || command.type === "provider.switch",
+          ),
+          1,
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
 
 describe("BotWatchReactor", () => {

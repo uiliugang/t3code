@@ -14,6 +14,7 @@ import {
   effectiveBotName,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts";
+import { modelSelectionCommandType, modelSelectionsEqual } from "@t3tools/shared/model";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
@@ -42,6 +43,10 @@ export class BotService extends Context.Service<
   }
 >()("t3/assistant/BotService") {}
 
+function providerHasModel(provider: ServerProvider, selection: ModelSelection): boolean {
+  return provider.models.some((entry) => entry.slug === selection.model);
+}
+
 function isSelectionReady(
   settings: ServerSettings,
   providers: ReadonlyArray<ServerProvider>,
@@ -50,7 +55,12 @@ function isSelectionReady(
 ): selection is ModelSelection {
   if (selection === null) return false;
   const provider = providers.find((entry) => entry.instanceId === selection.instanceId);
-  if (provider === undefined || !provider.enabled || provider.status !== "ready") {
+  if (
+    provider === undefined ||
+    !provider.enabled ||
+    provider.status !== "ready" ||
+    !providerHasModel(provider, selection)
+  ) {
     return false;
   }
   return resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId);
@@ -87,7 +97,9 @@ function isSelectionEnabledForProject(
 ): selection is ModelSelection {
   if (selection === null) return false;
   const provider = providers.find((entry) => entry.instanceId === selection.instanceId);
-  if (provider === undefined || !provider.enabled) return false;
+  if (provider === undefined || !provider.enabled || !providerHasModel(provider, selection)) {
+    return false;
+  }
   return resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId);
 }
 
@@ -311,6 +323,40 @@ const make = Effect.gen(function* () {
                     (cause) => new BotEnsureError({ reason: "launch_failed", cause }),
                   ),
                 );
+            }
+            const providers = yield* providerRegistry.getProviders;
+            if (
+              !isSelectionEnabledForProject(
+                settings,
+                providers,
+                existing.projectId,
+                existing.modelSelection,
+              )
+            ) {
+              const nextSelection = resolveBotModelSelection({
+                settings,
+                providers,
+                projectId: existing.projectId,
+                now: DateTime.toEpochMillis(yield* DateTime.now),
+              });
+              if (
+                nextSelection !== null &&
+                !modelSelectionsEqual(existing.modelSelection, nextSelection)
+              ) {
+                const id = yield* uuid();
+                yield* threadManagement
+                  .dispatch({
+                    type: modelSelectionCommandType(existing.providerInstanceId, nextSelection),
+                    commandId: CommandId.make(`bot-model:${id}`),
+                    threadId: existing.id,
+                    modelSelection: nextSelection,
+                  })
+                  .pipe(
+                    Effect.mapError(
+                      (cause) => new BotEnsureError({ reason: "launch_failed", cause }),
+                    ),
+                  );
+              }
             }
             if (input.prompt !== undefined) {
               const id = yield* uuid();
