@@ -1,4 +1,11 @@
+import { useAtomValue } from "@effect/atom-react";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { formatProjectDisplayName } from "@t3tools/shared/projectPresentation";
+import { Atom } from "effect/reactivity";
 import { useProjectPresentation } from "../../lib/useProjectPresentation";
 import { uuidv4 } from "../../lib/uuid";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
@@ -7,17 +14,20 @@ import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { useMemo, useState } from "react";
 import { Keyboard, Platform } from "react-native";
-import { useGT, useMessages } from "gt-react-native";
+import { msg, useGT, useMessages } from "gt-react-native";
 
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
+import * as Dialog from "../../components/ui/Dialog";
 import { useThreadSearchHistory } from "./useThreadSearchHistory";
 
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useProjects } from "../../state/entities";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useLaunchingThreads, usePendingNewTasks } from "../../state/use-pending-new-tasks";
 import { useWorkspaceState } from "../../state/workspace";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
@@ -52,6 +62,13 @@ import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { useRetryEnvironment } from "../connection/useRetryEnvironment";
 import { useOpenCommandPalette } from "../keyboard/HardwareKeyboardCommandProvider";
 import { homeAddProjectTarget, homeListFilterEnvironments } from "./home-list-filter-menu";
+import {
+  isMobileFirstMateThread,
+  summarizeMobileFirstMateStatus,
+  type HomeFirstMateEntry,
+} from "./HomeFirstMateBanner";
+
+const FIRST_MATE_UNAVAILABLE_PERMISSION_ATOM = Atom.make(false);
 
 export function HomeRouteScreen() {
   const { capitalizeProjectNames } = useProjectPresentation();
@@ -143,12 +160,94 @@ export function HomeRouteScreen() {
     () => new Set(environments.map((environment) => environment.environmentId)),
     [environments],
   );
+  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
+  const ensureFirstMate = useAtomCommand(serverEnvironment.ensureFirstMate, {
+    reportFailure: false,
+  });
+  const [openingFirstMate, setOpeningFirstMate] = useState(false);
   const {
     options: listOptions,
     setSelectedEnvironmentId,
     setSelectedProjectKeys,
   } = useHomeListOptions(availableEnvironmentIds);
   const selectedEnvironmentId = listOptions.selectedEnvironmentId;
+  const firstMateTarget = (() => {
+    const candidates =
+      selectedEnvironmentId === null
+        ? environments
+        : environments.filter((environment) => environment.environmentId === selectedEnvironmentId);
+    for (const environment of candidates) {
+      if (environment.connectionState !== "connected") continue;
+      const settings = serverConfigs.get(environment.environmentId)?.settings;
+      if (settings?.firstMateEnabled === true) {
+        return { environmentId: environment.environmentId, settings };
+      }
+    }
+    return null;
+  })();
+  const canEnsureFirstMate = useAtomValue(
+    firstMateTarget === null
+      ? FIRST_MATE_UNAVAILABLE_PERMISSION_ATOM
+      : serverEnvironment.ensureFirstMate.permissionAtom(firstMateTarget.environmentId),
+  );
+  const visibleThreads = threads.filter(
+    (thread) => !isMobileFirstMateThread(thread, serverConfigs),
+  );
+  const firstMateStatus =
+    firstMateTarget === null
+      ? null
+      : summarizeMobileFirstMateStatus({
+          environmentId: firstMateTarget.environmentId,
+          settings: firstMateTarget.settings,
+          threads,
+        });
+  const handleOpenFirstMate = () => {
+    if (firstMateTarget === null || !canEnsureFirstMate || openingFirstMate) return;
+    const loadedThread = firstMateStatus?.firstMateThread ?? null;
+    if (
+      loadedThread !== null &&
+      loadedThread.archivedAt === null &&
+      loadedThread.settledOverride !== "settled"
+    ) {
+      selectThreadRoute({
+        environmentId: String(firstMateTarget.environmentId),
+        threadId: String(loadedThread.id),
+      });
+      return;
+    }
+    setOpeningFirstMate(true);
+    void ensureFirstMate({
+      environmentId: firstMateTarget.environmentId,
+      input: {},
+    }).then((result) => {
+      setOpeningFirstMate(false);
+      if (result._tag === "Success") {
+        selectThreadRoute({
+          environmentId: String(firstMateTarget.environmentId),
+          threadId: String(result.value.threadId),
+        });
+        return;
+      }
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        Dialog.alert(
+          m(msg("Could not open First Mate")),
+          errorDisplayMessage(error, m) ?? m(msg("An error occurred.")),
+        );
+      }
+    });
+  };
+  const firstMateEntry: HomeFirstMateEntry | null =
+    firstMateTarget !== null && firstMateStatus !== null
+      ? {
+          environmentId: firstMateTarget.environmentId,
+          threadId: firstMateTarget.settings.firstMateThreadId,
+          status: firstMateStatus,
+          disabled: !canEnsureFirstMate || openingFirstMate,
+          opening: openingFirstMate,
+          onPress: handleOpenFirstMate,
+        }
+      : null;
   const projectScopes = useMemo(
     () =>
       buildHomeProjectScopes(
@@ -166,7 +265,7 @@ export function HomeRouteScreen() {
       pickableProjectGroups(
         sortHomeProjectScopes({
           scopes: projectScopes,
-          threads,
+          threads: visibleThreads,
           pendingTasks: [],
           projectSortOrder: "updated_at",
         }),
@@ -176,7 +275,7 @@ export function HomeRouteScreen() {
           ? gt`No project`
           : formatProjectDisplayName(scope.title, capitalizeProjectNames),
       })),
-    [capitalizeProjectNames, gt, projectScopes, threads],
+    [capitalizeProjectNames, gt, projectScopes, visibleThreads],
   );
   const { selectedProjectKeys, projectGroupingMode } = listOptions;
   const { selectedProjectScopes, hiddenProjectKeys } = useMemo(
@@ -317,7 +416,8 @@ export function HomeRouteScreen() {
           searchQuery={searchQuery}
           selectedEnvironmentId={selectedEnvironmentId}
           selectedProjectScopes={selectedProjectScopes}
-          threads={threads}
+          threads={visibleThreads}
+          firstMate={firstMateEntry}
           visible={visible}
           noticeClearance={noticeClearance}
         />

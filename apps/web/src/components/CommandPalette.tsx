@@ -72,6 +72,7 @@ import {
   ClipboardListIcon,
   CheckIcon,
   ChevronRightIcon,
+  CompassIcon,
   CornerLeftUpIcon,
   FileSearchIcon,
   FolderGit2Icon,
@@ -107,11 +108,13 @@ import {
 } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
 import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { resolveFirstMateTarget } from "../lib/firstMate";
 import { moveDraftToProject } from "../lib/moveDraftToProject";
 import {
   queueWorkspaceFocusFromPalette,
@@ -142,6 +145,7 @@ import { useNewProject } from "../hooks/useNewProject";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { reportProjectFailure, useProjectPin } from "../hooks/useProjectGroupUpdate";
 import {
+  useConnectedEnvironmentIds,
   useEnvironmentProviders,
   useEnvironments,
   usePrimaryEnvironmentId,
@@ -300,6 +304,7 @@ import { ProjectFolderImportDialog } from "./ProjectFolderImportDialog";
 
 const ADD_PROJECT_ENTRY_GROUP = "add-project";
 const NEW_THREAD_IN_GROUP = "projects";
+const FIRST_MATE_UNAVAILABLE_PERMISSION_ATOM = Atom.make(false);
 const latestProjectOpen = new Map<DraftId | null, symbol>();
 
 /** The submenu an open intent starts in; its groups resolve while rendering. */
@@ -537,12 +542,28 @@ function OpenCommandPaletteDialog(props: {
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
+  const ensureFirstMate = useAtomCommand(serverEnvironment.ensureFirstMate, {
+    reportFailure: false,
+  });
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const settingsSearchItems = useCommandPaletteSettingsItems(deferredQuery.trim().length > 0);
   const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
     useHandleNewThread();
   const paletteRouteTarget = useThreadRouteTarget();
   const projects = useProjects();
+  const serverConfigs = useServerConfigs();
+  const firstMateTarget = resolveFirstMateTarget({
+    connectedEnvironmentIds,
+    serverConfigs,
+    preferredEnvironmentId:
+      activeThread?.environmentId ?? activeDraftThread?.environmentId ?? primaryEnvironmentId,
+  });
+  const canEnsureFirstMate = useAtomValue(
+    firstMateTarget === null
+      ? FIRST_MATE_UNAVAILABLE_PERMISSION_ATOM
+      : serverEnvironment.ensureFirstMate.permissionAtom(firstMateTarget.environmentId),
+  );
   const referenceThreadRef =
     pathname === "/pull-requests"
       ? environments.some((environment) => environment.serverConfig !== null)
@@ -553,7 +574,7 @@ function OpenCommandPaletteDialog(props: {
         : null;
   const openPanelPullRequestUrl = useOpenPanelPullRequestUrl(referenceThreadRef);
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
-  const activeThreadServerConfig = useServerConfigs().get(
+  const activeThreadServerConfig = serverConfigs.get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
   const canShareActiveThreadWithGuest = useAtomValue(
@@ -1970,6 +1991,51 @@ function OpenCommandPaletteDialog(props: {
       );
     },
   });
+
+  if (firstMateTarget !== null && canEnsureFirstMate) {
+    actionItems.push({
+      kind: "action",
+      value: "action:first-mate",
+      searchTerms: [
+        "first mate",
+        "assistant",
+        "coordinator",
+        "bot",
+        "captain",
+        "fleet",
+        "主控",
+        "助理",
+        "大副",
+      ],
+      title: gt`Open First Mate`,
+      icon: <CompassIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        const result = await ensureFirstMate({
+          environmentId: firstMateTarget.environmentId,
+          input: {},
+        });
+        if (result._tag === "Success") {
+          await navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(
+              scopeThreadRef(firstMateTarget.environmentId, result.value.threadId),
+            ),
+          });
+          return;
+        }
+        if (!isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: m(msg("Could not open First Mate")),
+              description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
+            }),
+          );
+        }
+      },
+    });
+  }
 
   if (workflowsReachable) {
     actionItems.push({

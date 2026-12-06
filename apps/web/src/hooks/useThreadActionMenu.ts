@@ -12,6 +12,7 @@ import {
 import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
   AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
   type ScopedThreadRef,
   type ThreadId,
   type ContextMenuSource,
@@ -30,16 +31,24 @@ import {
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import {
+  buildFirstMateSupervisionPatch,
+  isFirstMateSupervisionEligible,
+  isThreadSupervisedByFirstMate,
+} from "../lib/firstMate";
 import { m } from "../i18n/messages";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { openThreadWorkspaceDialog, readCanMoveThreadWorkspace } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
+import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
+import { useAtomCommand } from "../state/use-atom-command";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentServerConfigLoaded,
+  readEnvironmentServerSettings,
   readEnvironmentSupportsAutoSettleOptOut,
   readThreadShell,
   useProjects,
@@ -104,6 +113,9 @@ export function useThreadActionMenu(input: {
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
+  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: false,
+  });
   const handleNewThread = useNewThreadHandler();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
@@ -139,6 +151,14 @@ export function useThreadActionMenu(input: {
     };
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
+    const envServerSettings = readEnvironmentServerSettings(threadRef.environmentId);
+    const firstMateSupervision =
+      envServerSettings !== null && isFirstMateSupervisionEligible(thread, envServerSettings)
+        ? {
+            isSupervised: isThreadSupervisedByFirstMate(thread.id, envServerSettings),
+            canManage: readEnvironmentScope(threadRef.environmentId, AuthSettingsWriteScope),
+          }
+        : null;
     const items = buildThreadActionMenuItems(
       {
         canContinueElsewhere:
@@ -166,6 +186,7 @@ export function useThreadActionMenu(input: {
           threadCanStartHandoff(thread.handoff) &&
           readCanMoveThreadWorkspace(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+        firstMateSupervision,
       },
       t,
     );
@@ -269,6 +290,30 @@ export function useThreadActionMenu(input: {
             setThreadAutoSettle(threadRef, action === "auto-settle:enabled"),
           );
           return;
+        case "first-mate:pause":
+        case "first-mate:resume": {
+          if (envServerSettings === null) return;
+          if (!readEnvironmentScope(threadRef.environmentId, AuthSettingsWriteScope)) {
+            failureToast(
+              m(msg("Thread action unavailable")),
+              new Error(m(msg("This connection cannot change server settings."))),
+            );
+            return;
+          }
+          await reportFailure(m(msg("Failed to update First Mate supervision")), () =>
+            updateServerSettings({
+              environmentId: threadRef.environmentId,
+              input: {
+                patch: buildFirstMateSupervisionPatch(
+                  envServerSettings,
+                  thread.id,
+                  action === "first-mate:pause" ? "pause" : "resume",
+                ),
+              },
+            }),
+          );
+          return;
+        }
         case "rename":
           onStartRename?.();
           return;

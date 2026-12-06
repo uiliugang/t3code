@@ -17,6 +17,8 @@ export type ThreadActionMenuId =
   | "auto-settle"
   | "auto-settle:enabled"
   | "auto-settle:disabled"
+  | "first-mate:pause"
+  | "first-mate:resume"
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
@@ -132,6 +134,12 @@ export interface ThreadActionMenuState {
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** First Mate supervision state for eligible top-level non-archived threads. */
+  readonly firstMateSupervision?: {
+    readonly isSupervised: boolean;
+    /** Updating supervision writes server settings; omit to fall back to `canOperate`. */
+    readonly canManage?: boolean;
+  } | null;
 }
 
 /** Local navigation, read markers, and copying remain available to read-only clients. */
@@ -142,6 +150,8 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "project-settings",
     "mark-unread",
     "share-guest",
+    "first-mate:pause",
+    "first-mate:resume",
     "copy",
     "copy-path",
     "copy-branch",
@@ -298,6 +308,29 @@ export function buildThreadActionMenuItems(
               },
             ],
           },
+        ]
+      : []),
+    ...(state.firstMateSupervision
+      ? [
+          state.firstMateSupervision.isSupervised
+            ? {
+                id: "first-mate:pause" as const,
+                label: t("Pause First Mate supervision"),
+                icon: "eye-off",
+                disabled:
+                  state.firstMateSupervision.canManage === undefined
+                    ? !state.canOperate
+                    : !state.firstMateSupervision.canManage,
+              }
+            : {
+                id: "first-mate:resume" as const,
+                label: t("Resume First Mate supervision"),
+                icon: "compass",
+                disabled:
+                  state.firstMateSupervision.canManage === undefined
+                    ? !state.canOperate
+                    : !state.firstMateSupervision.canManage,
+              },
         ]
       : []),
     {
