@@ -5,9 +5,15 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  BOT_ACTIVITY_WINDOWS,
+  BOT_ENTRY_PLACEMENTS,
   BOT_ICON_IDS,
+  DEFAULT_BOT_ACTIVITY_WINDOW,
+  DEFAULT_BOT_ENTRY_PLACEMENT,
   DEFAULT_BOT_NAME,
   effectiveBotName,
+  type BotActivityWindow,
+  type BotEntryPlacement,
   type BotIconId,
   type EnvironmentId,
   type ModelSelection,
@@ -58,6 +64,14 @@ import { useSearchableSetting } from "./settingsSearch";
 
 function isBotIconId(value: string): value is BotIconId {
   return (BOT_ICON_IDS as readonly string[]).includes(value);
+}
+
+function isBotEntryPlacement(value: string | null): value is BotEntryPlacement {
+  return value !== null && (BOT_ENTRY_PLACEMENTS as readonly string[]).includes(value);
+}
+
+function isBotActivityWindow(value: string | null): value is BotActivityWindow {
+  return value !== null && (BOT_ACTIVITY_WINDOWS as readonly string[]).includes(value);
 }
 
 export function BotSettingsPanel() {
@@ -322,6 +336,99 @@ function BotAgentSettingsSection({
 
         <SettingsRow
           serverScoped
+          {...searchableSetting("bot-entry-placement")}
+          title={gt`Entry position`}
+          settingKeys={["botEntryPlacement"]}
+          description={gt`Where the shortcut to ${{ name: botDisplayName }} appears.`}
+          resetAction={
+            settings.botEntryPlacement !== DEFAULT_BOT_ENTRY_PLACEMENT ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset entry position to default`}
+                onClick={() =>
+                  void patchSettings({ botEntryPlacement: DEFAULT_BOT_ENTRY_PLACEMENT })
+                }
+              />
+            ) : null
+          }
+          control={
+            <div className="w-full sm:w-64">
+              <Select
+                value={settings.botEntryPlacement}
+                disabled={saving || !permitted}
+                onValueChange={(value) => {
+                  if (!isBotEntryPlacement(value) || value === settings.botEntryPlacement) return;
+                  void patchSettings({ botEntryPlacement: value });
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Entry position`}>
+                  <SelectValue>
+                    {settings.botEntryPlacement === "composer_top"
+                      ? gt`Above chat composer`
+                      : gt`Bottom of left sidebar`}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="sidebar_footer">{gt`Bottom of left sidebar`}</SelectItem>
+                  <SelectItem value="composer_top">{gt`Above chat composer`}</SelectItem>
+                </SelectPopup>
+              </Select>
+            </div>
+          }
+        />
+
+        <SettingsRow
+          serverScoped
+          {...searchableSetting("bot-activity-window")}
+          title={gt`Subagent and side chat history`}
+          settingKeys={["botActivityWindow"]}
+          description={gt`How far back ${{ name: botDisplayName }}'s panel shows finished subagents and side chats. Running work always stays visible.`}
+          resetAction={
+            settings.botActivityWindow !== DEFAULT_BOT_ACTIVITY_WINDOW ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset history range to default`}
+                onClick={() =>
+                  void patchSettings({ botActivityWindow: DEFAULT_BOT_ACTIVITY_WINDOW })
+                }
+              />
+            ) : null
+          }
+          control={
+            <div className="w-full sm:w-64">
+              <Select
+                value={settings.botActivityWindow}
+                disabled={saving || !permitted}
+                onValueChange={(value) => {
+                  if (!isBotActivityWindow(value) || value === settings.botActivityWindow) return;
+                  void patchSettings({ botActivityWindow: value });
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Subagent and side chat history`}>
+                  <SelectValue>
+                    {settings.botActivityWindow === "1h"
+                      ? gt`Last hour`
+                      : settings.botActivityWindow === "6h"
+                        ? gt`Last 6 hours`
+                        : settings.botActivityWindow === "7d"
+                          ? gt`Last 7 days`
+                          : settings.botActivityWindow === "all"
+                            ? gt`All history`
+                            : gt`Last 24 hours`}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="1h">{gt`Last hour`}</SelectItem>
+                  <SelectItem value="6h">{gt`Last 6 hours`}</SelectItem>
+                  <SelectItem value="24h">{gt`Last 24 hours`}</SelectItem>
+                  <SelectItem value="7d">{gt`Last 7 days`}</SelectItem>
+                  <SelectItem value="all">{gt`All history`}</SelectItem>
+                </SelectPopup>
+              </Select>
+            </div>
+          }
+        />
+
+        <SettingsRow
+          serverScoped
           {...searchableSetting("bot-model")}
           title={gt`Model`}
           settingKeys={["botModelSelection"]}
@@ -521,6 +628,9 @@ function BotAgentSettingsSection({
         environmentId={environmentId}
         botName={botDisplayName}
         botThreadId={settings.botThreadId}
+        botWechatEnabled={settings.botWechatEnabled}
+        disabled={saving || !permitted}
+        onToggleWechatEnabled={(checked) => void patchSettings({ botWechatEnabled: checked })}
       />
     </>
   );
@@ -530,10 +640,16 @@ function BotWechatSettingsSection({
   environmentId,
   botName,
   botThreadId,
+  botWechatEnabled,
+  disabled,
+  onToggleWechatEnabled,
 }: {
   readonly environmentId: EnvironmentId;
   readonly botName: string;
   readonly botThreadId: ThreadId | null;
+  readonly botWechatEnabled: boolean;
+  readonly disabled: boolean;
+  readonly onToggleWechatEnabled: (checked: boolean) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -543,7 +659,9 @@ function BotWechatSettingsSection({
   );
   const canEnsureBot = useAtomValue(serverEnvironment.ensureBot.permissionAtom(environmentId));
   const query = useEnvironmentQuery(
-    canMutateWechat ? serverEnvironment.wechat({ environmentId, input: {} }) : null,
+    canMutateWechat && botWechatEnabled
+      ? serverEnvironment.wechat({ environmentId, input: {} })
+      : null,
   );
   const mutateWechat = useAtomCommand(serverEnvironment.mutateWechat, { reportFailure: false });
   const ensureBot = useAtomCommand(serverEnvironment.ensureBot, { reportFailure: false });
@@ -629,26 +747,41 @@ function BotWechatSettingsSection({
   return (
     <SettingsSection id="bot-wechat" title={gt`WeChat`}>
       <SettingsRow
-        title={gt`WeChat`}
-        description={status}
+        title={gt`Enable WeChat connection`}
+        description={gt`Let ${{ name: botName }} chat and send updates through WeChat. Connect it once, then manage the binding below.`}
+        settingKeys={["botWechatEnabled"]}
         control={
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {isPaired && !isBoundToBot ? (
-              <Button
-                size="sm"
-                disabled={!canMutateWechat || binding}
-                onClick={() => void bindToBot()}
-              >
-                {binding ? <Spinner /> : null}
-                {gt`Bind WeChat to ${{ name: botName }}`}
-              </Button>
-            ) : null}
-            <Button size="sm" variant="outline" onClick={openWechatSettings}>
-              {isPaired ? gt`Manage WeChat` : gt`Connect WeChat`}
-            </Button>
-          </div>
+          <Switch
+            checked={botWechatEnabled}
+            disabled={disabled}
+            onCheckedChange={(checked) => onToggleWechatEnabled(Boolean(checked))}
+            aria-label={gt`Enable WeChat connection`}
+          />
         }
       />
+      {botWechatEnabled ? (
+        <SettingsRow
+          title={gt`WeChat`}
+          description={status}
+          control={
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {isPaired && !isBoundToBot ? (
+                <Button
+                  size="sm"
+                  disabled={!canMutateWechat || binding}
+                  onClick={() => void bindToBot()}
+                >
+                  {binding ? <Spinner /> : null}
+                  {gt`Bind WeChat to ${{ name: botName }}`}
+                </Button>
+              ) : null}
+              <Button size="sm" variant="outline" onClick={openWechatSettings}>
+                {isPaired ? gt`Manage WeChat` : gt`Connect WeChat`}
+              </Button>
+            </div>
+          }
+        />
+      ) : null}
     </SettingsSection>
   );
 }

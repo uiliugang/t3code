@@ -329,7 +329,9 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
       current: pathname.startsWith("/settings"),
       onClick: handleSettingsClick,
     },
-    ...(botTarget !== null && !hiddenEntries.includes("bot")
+    ...(botTarget !== null &&
+    botTarget.settings.botEntryPlacement === "sidebar_footer" &&
+    !hiddenEntries.includes("bot")
       ? [
           {
             id: "bot" as const,

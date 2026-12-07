@@ -30,9 +30,11 @@ import {
   resolveLatestMergeBackRun,
 } from "@t3tools/client-runtime/state/thread-workflows";
 import {
+  isBotActivityWithinWindow,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   NodeId,
+  type BotActivityWindow,
   type EnvironmentId,
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2RemoteTaskChild,
@@ -540,8 +542,11 @@ export function ThreadRelationshipsPanel(props: {
   readonly threadId: ThreadId;
   readonly showLineage: boolean;
   readonly showSideChats: boolean;
+  readonly isBotThread?: boolean;
+  readonly botActivityWindow?: BotActivityWindow;
 }) {
   const t = useUiTranslation();
+  const gt = useGT();
   const m = useMessages();
   const ref = scopeThreadRef(props.environmentId, props.threadId);
   const projection = useQuietThreadProjection(ref)?.projection ?? null;
@@ -586,8 +591,10 @@ export function ThreadRelationshipsPanel(props: {
   const detachErrorToastId = useRef<string | null>(null);
   const [stoppingId, setStoppingId] = useState<string | null>(null);
   const [expandedPreviousKey, setExpandedPreviousKey] = useState<string | null>(null);
+  const [showAllBotHistoryKey, setShowAllBotHistoryKey] = useState<string | null>(null);
   const threadScopeKey = scopedThreadKey(ref);
   const previousExpanded = expandedPreviousKey === threadScopeKey;
+  const showAllBotHistory = showAllBotHistoryKey === threadScopeKey;
   // Derive graphs after hooks to preserve their compiler cache.
   const providers = providersByEnvironment.get(props.environmentId);
   const derivedProviderEntries = deriveProviderInstanceEntries(providers ?? []);
@@ -736,18 +743,63 @@ export function ThreadRelationshipsPanel(props: {
       })),
     ({ remote }) => (isFinishedAgentStatus(remote.status) ? "remotePrevious" : "remoteActive"),
   );
+  // On the Bot page, finished history older than the configured window folds away behind one
+  // button; running and pending rows always stay, and the button can be undone in either direction.
+  const botHistoryWindow = props.isBotThread === true ? props.botActivityWindow : undefined;
+  const botHistoryFiltered =
+    botHistoryWindow !== undefined && botHistoryWindow !== "all" && !showAllBotHistory;
+  let filteredOutCount = 0;
+  const relationshipTimestamp = (threadId: ThreadId): string | null | undefined => {
+    const subagent = subagentsByThreadId.get(threadId);
+    const thread = graph.nodes.get(threadId)?.thread;
+    return (
+      subagent?.completedAt ??
+      (thread?.updatedAt !== undefined ? DateTime.formatIso(thread.updatedAt) : undefined) ??
+      subagent?.startedAt ??
+      (thread?.createdAt !== undefined ? DateTime.formatIso(thread.createdAt) : undefined)
+    );
+  };
+  const remoteTimestamp = (remote: RemoteSubagent): string | null | undefined =>
+    remote.completedAt != null
+      ? DateTime.formatIso(remote.completedAt)
+      : remote.startedAt != null
+        ? DateTime.formatIso(remote.startedAt)
+        : undefined;
+  const withinBotHistoryWindow = (timestampIso: string | null | undefined): boolean => {
+    if (!botHistoryFiltered || botHistoryWindow === undefined) return true;
+    const within = isBotActivityWithinWindow(timestampIso, botHistoryWindow);
+    if (!within) filteredOutCount += 1;
+    return within;
+  };
+  const keepFinishedRow = (row: LineageRow): boolean =>
+    "remote" in row
+      ? withinBotHistoryWindow(remoteTimestamp(row.remote))
+      : withinBotHistoryWindow(relationshipTimestamp(row.threadId));
+  const filteredPrevious = previous.filter(keepFinishedRow);
+  const filteredRemotePrevious = remotePrevious.filter(keepFinishedRow);
+  const filteredSideChats = sideChats.filter(
+    (row) =>
+      !isFinishedAgentStatus(threadRelationshipRowStatus(graph, row)) || keepFinishedRow(row),
+  );
+  const filteredRelated = related.filter(
+    (row) =>
+      !(
+        !isParentThreadRelationship(row.edge, props.threadId) &&
+        isFinishedAgentStatus(threadRelationshipRowStatus(graph, row))
+      ) || keepFinishedRow(row),
+  );
   const groups: ReadonlyArray<{
     id: string;
     label: string | null;
     rows: ReadonlyArray<LineageRow>;
     expanded: boolean;
   }> = [
-    { id: "related", label: null, rows: related, expanded: true },
+    { id: "related", label: null, rows: filteredRelated, expanded: true },
     { id: "active", label: null, rows: [...active, ...remoteActive], expanded: true },
     {
       id: "previous",
       label: t("Previous agents"),
-      rows: [...previous, ...remotePrevious],
+      rows: [...filteredPrevious, ...filteredRemotePrevious],
       expanded: previousExpanded,
     },
   ];
@@ -763,17 +815,22 @@ export function ThreadRelationshipsPanel(props: {
 
   const lineageVisible =
     props.showLineage &&
-    (related.length > 0 ||
+    (filteredRelated.length > 0 ||
       active.length > 0 ||
-      previous.length > 0 ||
+      filteredPrevious.length > 0 ||
       runningCount > 0 ||
       remoteActive.length > 0 ||
-      remotePrevious.length > 0 ||
+      filteredRemotePrevious.length > 0 ||
       delegatedFrom !== undefined);
-  const sideChatsVisible = props.showSideChats && sideChats.length > 0;
-  const runningSideChats = sideChats.filter(({ edge }) => edge.status === "running").length;
+  const sideChatsVisible = props.showSideChats && filteredSideChats.length > 0;
+  const historyToggleVisible =
+    props.isBotThread === true &&
+    props.botActivityWindow !== undefined &&
+    props.botActivityWindow !== "all" &&
+    (showAllBotHistory || filteredOutCount > 0);
+  const runningSideChats = filteredSideChats.filter(({ edge }) => edge.status === "running").length;
 
-  if (!lineageVisible && !sideChatsVisible) {
+  if (!lineageVisible && !sideChatsVisible && !historyToggleVisible) {
     return null;
   }
 
@@ -1157,7 +1214,7 @@ export function ThreadRelationshipsPanel(props: {
           showHeading={
             runningCount > 0 ||
             canDetach ||
-            related.length > 0 ||
+            filteredRelated.length > 0 ||
             active.length > 0 ||
             remoteActive.length > 0 ||
             delegatedFrom !== undefined
@@ -1243,12 +1300,25 @@ export function ThreadRelationshipsPanel(props: {
           <ThreadLineageGroup
             key={`${scopedThreadKey(ref)}:side-chats`}
             label={null}
-            rows={sideChats}
+            rows={filteredSideChats}
             expanded
           >
             {(visibleRows) => visibleRows.map(renderRelationshipRow)}
           </ThreadLineageGroup>
         </ThreadDetailsSection>
+      ) : null}
+      {historyToggleVisible ? (
+        <div className="px-2.5 pb-2">
+          <button
+            type="button"
+            onClick={() => setShowAllBotHistoryKey(showAllBotHistory ? null : threadScopeKey)}
+            className="flex h-8 w-full cursor-pointer items-center justify-center rounded-lg text-sm font-medium text-muted-foreground/70 hover:bg-black/[0.055] hover:text-foreground/80 dark:hover:bg-white/[0.075]"
+          >
+            {showAllBotHistory
+              ? gt`Follow time window`
+              : gt`Show ${{ count: filteredOutCount }} older`}
+          </button>
+        </div>
       ) : null}
     </TooltipProvider>
   );

@@ -1,5 +1,4 @@
 import { T } from "gt-react";
-import { BotTopbarButton } from "./bot/BotTopbarButton";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
 import { isElectron } from "../env";
@@ -21,9 +20,6 @@ export function NoActiveThreadState() {
               </span>
             </div>
           )}
-          <div className="ml-auto flex shrink-0 items-center [-webkit-app-region:no-drag]">
-            <BotTopbarButton />
-          </div>
         </WorkspacePageHeader>
 
         <Empty className="flex-1">

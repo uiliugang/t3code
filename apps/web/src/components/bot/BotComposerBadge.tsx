@@ -1,4 +1,4 @@
-import { effectiveBotName, type EnvironmentId } from "@t3tools/contracts";
+import { effectiveBotName } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
 import { memo } from "react";
@@ -7,14 +7,13 @@ import { resolveBotIndicatorState, resolveBotTarget, summarizeBotStatus } from "
 import { useServerConfigs, useVisibleThreadShells } from "../../state/entities";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../../state/environments";
 import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
-import { Button } from "../ui/button";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { cn } from "../../lib/utils";
+import { ComposerBanner } from "../chat/ComposerBanner";
 import { BotPetIcon } from "./BotPetIcon";
 
-export const BotTopbarButton = memo(function BotTopbarButton({
-  preferredEnvironmentId,
-}: {
-  readonly preferredEnvironmentId?: EnvironmentId | null | undefined;
+export const BotComposerBadge = memo(function BotComposerBadge(props: {
+  /** Whether the stash badge already claims the left side of the shoulder row. */
+  readonly hasLeadingShoulder: boolean;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -28,9 +27,9 @@ export const BotTopbarButton = memo(function BotTopbarButton({
   const target = resolveBotTarget({
     connectedEnvironmentIds,
     serverConfigs,
-    preferredEnvironmentId: preferredEnvironmentId ?? primaryEnvironmentId,
+    preferredEnvironmentId: primaryEnvironmentId,
   });
-  if (target === null) return null;
+  if (target === null || target.settings.botEntryPlacement !== "composer_top") return null;
 
   const status = summarizeBotStatus({
     environmentId: target.environmentId,
@@ -61,19 +60,22 @@ export const BotTopbarButton = memo(function BotTopbarButton({
       : name;
 
   return (
-    <SharedTooltipTrigger
-      render={<span className="flex shrink-0" />}
-      label={tooltipLabel}
-      side="bottom"
+    <ComposerBanner.Root
+      density="comfortable"
+      width="content"
+      data-composer-shoulder-tab
+      className={cn(!props.hasLeadingShoulder && "ml-auto")}
     >
-      <Button
-        type="button"
-        variant={isOnBotPage ? "secondary" : "ghost"}
-        size="icon-sm"
-        className="shrink-0 [-webkit-app-region:no-drag]"
+      <ComposerBanner.Row
+        render={<button type="button" />}
+        data-testid="bot-composer-badge"
         aria-label={tooltipLabel}
         aria-pressed={isOnBotPage}
-        data-testid="bot-topbar-button"
+        className={cn(
+          "transition-colors duration-200",
+          isOnBotPage ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+        )}
+        onPointerDown={(event) => event.preventDefault()}
         onClick={() => {
           if (isOnBotPage) {
             void navigateToMainApp();
@@ -82,8 +84,18 @@ export const BotTopbarButton = memo(function BotTopbarButton({
           }
         }}
       >
-        <BotPetIcon icon={target.settings.botIcon} status={indicator} />
-      </Button>
-    </SharedTooltipTrigger>
+        <ComposerBanner.Icon>
+          <BotPetIcon icon={target.settings.botIcon} status={indicator} />
+        </ComposerBanner.Icon>
+        <ComposerBanner.Content>
+          {isOnBotPage ? gt`Return from ${{ name }}` : name}
+        </ComposerBanner.Content>
+        {!isOnBotPage && statusText !== null ? (
+          <ComposerBanner.Actions>
+            <span className="px-1 text-2xs text-muted-foreground">{statusText}</span>
+          </ComposerBanner.Actions>
+        ) : null}
+      </ComposerBanner.Row>
+    </ComposerBanner.Root>
   );
 });

@@ -173,10 +173,26 @@ describe("searchSettings", () => {
         hasThreadAutoSettlement: false,
         hasBotEnvironment: enabled,
       });
-      for (const query of ["bot name", "pet icon", "custom instructions"]) {
+      for (const query of [
+        "bot name",
+        "pet icon",
+        "custom instructions",
+        "entry position",
+        "subagent history",
+        "wechat connection",
+      ]) {
         const tos = searchSettings(query, searchItems).map((item) => item.to);
         expect(tos.includes("/settings/bot"), query).toBe(enabled);
         expect(tos.includes("/settings/agents"), query).toBe(false);
+      }
+      if (enabled) {
+        for (const [id, query] of [
+          ["bot-entry-placement", "bot entry placement"],
+          ["bot-activity-window", "bot subagent history"],
+          ["bot-wechat", "bot wechat connection"],
+        ] as const) {
+          expect(searchSettings(query, searchItems).map((item) => item.id)).toContain(id);
+        }
       }
       expect(navPaths.includes("/settings/bot")).toBe(enabled);
       if (enabled) {

@@ -279,8 +279,6 @@ import { useNowMinute } from "../hooks/useNowMinute";
 import { usePanelAnimationSettings, usePanelPresence } from "../panelAnimations";
 import { filterNonBotProjects } from "../lib/bot";
 import { BotPetIcon } from "./bot/BotPetIcon";
-import { BotTopbarButton } from "./bot/BotTopbarButton";
-import { BotWechatControl } from "./bot/BotWechatControl";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useWorktreeRepositoryChoices } from "../hooks/useWorktreeRepositoryChoices";
@@ -1322,7 +1320,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   const canReuseTerminal = activeThreadKnownSessionsRaw !== null;
   const previewPanelOpen = activeRightPanelKind === "preview" && browserAvailable;
-  const rightPanelOpen = botPage ? false : rightPanelState.isOpen;
+  const rightPanelOpen = rightPanelState.isOpen;
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
     usePanelAnimationSettings();
   const rightPanelPresenceValue = {
@@ -3947,7 +3945,7 @@ export default function ChatView(props: ChatViewProps) {
     threadPanelPresentation,
     threadPanelPopoverHandle,
     threadPanelShortcutLabel: shortcutLabelForCommand(keybindings, "threadPanel.toggle"),
-    rightPanelAvailable: activeProject !== null,
+    rightPanelAvailable: activeProject !== null || botPage,
     rightPanelOpen,
     rightPanelShortcutLabel: shortcutLabelForCommand(keybindings, "rightPanel.toggle"),
     onToggleTerminal: toggleTerminalVisibilityStable,
@@ -3966,7 +3964,6 @@ export default function ChatView(props: ChatViewProps) {
       shortcuts={undefined}
       showThreadPanelControl={false}
       showTerminalControl={false}
-      showBotControl={false}
     />
   );
   const panelLayoutControls = rightPanelOpen ? (
@@ -3980,6 +3977,17 @@ export default function ChatView(props: ChatViewProps) {
       {rightPanelMaximized ? panelToggleControls : null}
     </WorkspaceTitlebarControls>
   ) : null;
+  // The Bot page has no git, files, terminal, or pull requests, so its split panel offers only
+  // side chats beside the conversation.
+  const botHeaderPanelControls = (
+    <PanelLayoutControls
+      {...panelToggleControlProps}
+      shortcuts={panelToggleControlProps.shortcuts.filter(
+        (shortcut) => shortcut.id === "side-chat",
+      )}
+      rightPanelAvailable
+    />
+  );
   const workspaceFileDropHandlers = makeWorkspaceFileDropHandlers({
     setDragActive: setIsWorkspaceFileDragActive,
     addFiles: addDroppedFilesToComposer,
@@ -4007,7 +4015,7 @@ export default function ChatView(props: ChatViewProps) {
           state={deviceState}
         />
       )}
-      {!rightPanelControlsInPanel && !embedded && !botPage ? panelLayoutControls : null}
+      {!rightPanelControlsInPanel && !embedded ? panelLayoutControls : null}
       <div
         className={cn(
           "flex min-h-0 min-w-0 flex-col overflow-x-hidden",
@@ -4061,11 +4069,6 @@ export default function ChatView(props: ChatViewProps) {
                   {botHeaderAddon}
                 </div>
                 <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
-                  <BotWechatControl
-                    environmentId={environmentId}
-                    botThreadId={threadId}
-                    botName={botDisplayName}
-                  />
                   {threadFindEnabled ? (
                     <SharedTooltipTrigger
                       render={<span className="flex shrink-0" />}
@@ -4102,7 +4105,7 @@ export default function ChatView(props: ChatViewProps) {
                       <SlidersHorizontalIcon className="size-4" />
                     </Button>
                   </SharedTooltipTrigger>
-                  <BotTopbarButton preferredEnvironmentId={environmentId} />
+                  {botHeaderPanelControls}
                 </div>
               </div>
             ) : (
@@ -4487,6 +4490,7 @@ export default function ChatView(props: ChatViewProps) {
                                 routeKind={routeKind}
                                 routeThreadRef={routeThreadRef}
                                 draftId={draftId}
+                                hideBotBadge={embedded}
                                 activeThreadId={activeThreadId}
                                 activeThread={activeThread}
                                 activeThreadShell={activeThreadShell}
@@ -4759,16 +4763,19 @@ export default function ChatView(props: ChatViewProps) {
               />
             ) : null}
 
-            {embedded || botPage ? null : (
+            {embedded ? null : (
               <>
-                <BranchRestoreConfirmHost
-                  threadKey={activeThreadKey}
-                  threadBranch={localCheckoutBranchMismatch?.threadBranch ?? ""}
-                  canWriteSourceControl={canWriteSourceControl}
-                  onConfirm={handleSwitchCheckoutToThreadStable}
-                />
+                {botPage ? null : (
+                  <BranchRestoreConfirmHost
+                    threadKey={activeThreadKey}
+                    threadBranch={localCheckoutBranchMismatch?.threadBranch ?? ""}
+                    canWriteSourceControl={canWriteSourceControl}
+                    onConfirm={handleSwitchCheckoutToThreadStable}
+                  />
+                )}
 
                 <ThreadDetailsPanel
+                  isBotThread={botPage || isActiveBot}
                   {...(!showComposerContextStrip && inlineDetailsPanelOpen
                     ? { branchToolbarRef }
                     : {})}
@@ -4844,22 +4851,24 @@ export default function ChatView(props: ChatViewProps) {
                   taskList={threadDetailsVisibility.tasks ? detailsTaskList : null}
                 />
 
-                <PullRequestThreadDialogHost
-                  threadKey={activeThreadKey}
-                  environmentId={detailsEnvironmentId}
-                  threadId={detailsThreadId}
-                  cwd={activeProject?.workspaceRoot ?? null}
-                  {...(boundWorkspace && pullRequestSourceRepository
-                    ? {
-                        repositoryTarget: {
-                          threadId: activeThread.id,
-                          workspaceRevisionId: boundWorkspace.id,
-                          resourceId: pullRequestSourceRepository.id,
-                        },
-                      }
-                    : {})}
-                  onPrepared={handlePreparedPullRequestThreadStable}
-                />
+                {botPage ? null : (
+                  <PullRequestThreadDialogHost
+                    threadKey={activeThreadKey}
+                    environmentId={detailsEnvironmentId}
+                    threadId={detailsThreadId}
+                    cwd={activeProject?.workspaceRoot ?? null}
+                    {...(boundWorkspace && pullRequestSourceRepository
+                      ? {
+                          repositoryTarget: {
+                            threadId: activeThread.id,
+                            workspaceRevisionId: boundWorkspace.id,
+                            resourceId: pullRequestSourceRepository.id,
+                          },
+                        }
+                      : {})}
+                    onPrepared={handlePreparedPullRequestThreadStable}
+                  />
+                )}
               </>
             )}
           </ThreadFindCanvas>
@@ -4940,11 +4949,11 @@ export default function ChatView(props: ChatViewProps) {
           onAddDevice={addDeviceSurfaceStable}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
-          terminalAvailable={activeProject !== null && canOperateTerminal}
-          diffAvailable={diffAvailable}
-          filesAvailable={activeProject !== null}
-          pullRequestAvailable={pullRequestSurfaceAvailable}
-          pullRequestsAvailable={linkedItemsSurfaceAvailable}
+          terminalAvailable={!botPage && activeProject !== null && canOperateTerminal}
+          diffAvailable={!botPage && diffAvailable}
+          filesAvailable={!botPage && activeProject !== null}
+          pullRequestAvailable={!botPage && pullRequestSurfaceAvailable}
+          pullRequestsAvailable={!botPage && linkedItemsSurfaceAvailable}
           deviceAvailable={activeThreadRef !== null}
           sideChatAvailable={sideChat.available}
           sideChatDisabledReason={sideChatDisabledReason}

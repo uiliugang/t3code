@@ -25,7 +25,6 @@ import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
-import { BotTopbarButton } from "../bot/BotTopbarButton";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuShortcut, MenuTrigger } from "../ui/menu";
 import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
@@ -84,7 +83,6 @@ export interface PanelLayoutControlsProps {
   showThreadPanelControl?: boolean;
   showTerminalControl?: boolean;
   showRightPanelControl?: boolean;
-  showBotControl?: boolean;
   terminalAvailable: boolean;
   terminalOpen: boolean;
   terminalShortcutLabel: string | null;
@@ -114,7 +112,6 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   showThreadPanelControl = true,
   showTerminalControl = true,
   showRightPanelControl = true,
-  showBotControl = true,
   terminalAvailable,
   terminalOpen,
   terminalShortcutLabel,
@@ -346,7 +343,6 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
           </Toggle>
         </SharedTooltipTrigger>
       ) : null}
-      {showBotControl ? <BotTopbarButton /> : null}
     </div>
   );
 });
