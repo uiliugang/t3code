@@ -416,6 +416,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       ...limited,
       linkedEnvironments,
       workflows,
+      botThreadId,
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),

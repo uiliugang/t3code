@@ -1601,6 +1601,44 @@ export const BotIconId = Schema.Literals(BOT_ICON_IDS);
 export type BotIconId = typeof BotIconId.Type;
 export const DEFAULT_BOT_ICON: BotIconId = "cat";
 
+export const BOT_ENTRY_PLACEMENTS = ["sidebar_footer", "composer_top"] as const;
+export const BotEntryPlacement = Schema.Literals(BOT_ENTRY_PLACEMENTS);
+export type BotEntryPlacement = typeof BotEntryPlacement.Type;
+export const DEFAULT_BOT_ENTRY_PLACEMENT: BotEntryPlacement = "sidebar_footer";
+
+export const BOT_ACTIVITY_WINDOWS = ["1h", "6h", "24h", "7d", "all"] as const;
+export const BotActivityWindow = Schema.Literals(BOT_ACTIVITY_WINDOWS);
+export type BotActivityWindow = typeof BotActivityWindow.Type;
+export const DEFAULT_BOT_ACTIVITY_WINDOW: BotActivityWindow = "24h";
+
+export function botActivityWindowDurationMs(window: BotActivityWindow): number | null {
+  switch (window) {
+    case "1h":
+      return 60 * 60 * 1_000;
+    case "6h":
+      return 6 * 60 * 60 * 1_000;
+    case "24h":
+      return 24 * 60 * 60 * 1_000;
+    case "7d":
+      return 7 * 24 * 60 * 60 * 1_000;
+    case "all":
+      return null;
+  }
+}
+
+export function isBotActivityWithinWindow(
+  timestampIso: string | null | undefined,
+  window: BotActivityWindow,
+  nowMs: number = Date.now(),
+): boolean {
+  const durationMs = botActivityWindowDurationMs(window);
+  if (durationMs === null) return true;
+  if (!timestampIso) return true;
+  const parsedMs = Date.parse(timestampIso);
+  if (Number.isNaN(parsedMs)) return true;
+  return nowMs - parsedMs <= durationMs;
+}
+
 export function effectiveBotName(name: string | null | undefined): string {
   const trimmed = name?.trim();
   return trimmed && trimmed.length > 0 ? trimmed : DEFAULT_BOT_NAME;
@@ -1957,6 +1995,13 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_NAME)),
   ),
   botIcon: BotIconId.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_ICON))),
+  botEntryPlacement: BotEntryPlacement.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_ENTRY_PLACEMENT)),
+  ),
+  botActivityWindow: BotActivityWindow.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_BOT_ACTIVITY_WINDOW)),
+  ),
+  botWechatEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   botModelSelection: Schema.NullOr(PhysicalModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2511,6 +2556,9 @@ export const ServerSettingsPatch = Schema.Struct({
   botThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   botName: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(80))),
   botIcon: Schema.optionalKey(BotIconId),
+  botEntryPlacement: Schema.optionalKey(BotEntryPlacement),
+  botActivityWindow: Schema.optionalKey(BotActivityWindow),
+  botWechatEnabled: Schema.optionalKey(Schema.Boolean),
   botModelSelection: Schema.optionalKey(Schema.NullOr(PhysicalModelSelection)),
   botGlobalSupervision: Schema.optionalKey(Schema.Boolean),
   botAutoRemediate: Schema.optionalKey(Schema.Boolean),

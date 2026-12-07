@@ -279,7 +279,8 @@ const ThreadWatchTool = Tool.make("t3_thread_watch", {
   dependencies: [...commandTool.dependencies, ServerSettings.ServerSettingsService],
 })
   .annotate(Tool.Title, "Manage Bot thread watch list")
-  .annotate(Tool.Destructive, false);
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.botCallersOnly);
 
 const ThreadBotStatusTool = Tool.make("t3_bot_status", {
   ...commandTool,
@@ -332,7 +333,8 @@ const ThreadBotStatusTool = Tool.make("t3_bot_status", {
 })
   .annotate(Tool.Title, "Get Bot fleet status")
   .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false);
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.botCallersOnly);
 
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,

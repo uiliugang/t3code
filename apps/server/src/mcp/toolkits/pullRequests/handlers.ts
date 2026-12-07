@@ -490,7 +490,6 @@ const make = Effect.gen(function* () {
     return yield* watches
       .setWatching({
         threadId,
-        ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
         target: input,
         watching,
         until: input.until,
@@ -684,30 +683,14 @@ const make = Effect.gen(function* () {
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
   const locate = Effect.fn("PullRequestsToolkit.locate")(function* (input: ThreadPullRequestInput) {
     const thread = yield* requireThread(PullRequestForgeError, undefined);
-    const isCrossProject = input.projectId !== undefined && input.projectId !== thread.projectId;
-    const checkoutRoot = isCrossProject
-      ? undefined
-      : ((input.number === undefined && input.url === undefined
-          ? boundRepository(thread)?.resource.checkoutRoot
-          : undefined) ?? thread.projectWorkspaceRoot);
-    const initialProject = yield* pullRequests
-      .addressedProject(input.projectId ?? thread.projectId, checkoutRoot)
+    const checkoutRoot =
+      (input.number === undefined ? boundRepository(thread)?.resource.checkoutRoot : undefined) ??
+      thread.projectWorkspaceRoot;
+    let project = yield* pullRequests
+      .addressedProject(thread.projectId, checkoutRoot)
       .pipe(Effect.mapError((cause) => new PullRequestForgeError({ cause })));
-    if (initialProject === undefined && input.projectId !== undefined) {
-      return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
-    }
-    let project = initialProject;
     let target: ResolvedTarget;
-    if (input.url !== undefined) {
-      const known = yield* projects
-        .listShells()
-        .pipe(Effect.mapError((cause) => new PullRequestForgeError({ cause })));
-      target = yield* resolveTarget({ url: input.url }, project);
-      project = projectForPullRequest(known, target, project) ?? project;
-      if (project === undefined) {
-        return yield* new PullRequestProjectNotFoundError({ repository: target.repository });
-      }
-    } else if (input.number !== undefined) {
+    if (input.number !== undefined) {
       const targetProject =
         input.repository === undefined && project !== undefined
           ? projectForPullRequestListing(project)
@@ -1269,15 +1252,34 @@ const make = Effect.gen(function* () {
     pull_request_list: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestForgeError, undefined);
-        const selected =
-          input.repositoryAlias === undefined
-            ? undefined
-            : yield* selectBoundRepository(thread, input.repositoryAlias);
-        const targetProjectId = input.projectId ?? thread.projectId;
-        const workspaceRoot =
-          input.projectId !== undefined && input.projectId !== thread.projectId
-            ? undefined
-            : (selected?.resource.checkoutRoot ?? thread.projectWorkspaceRoot);
+        let targetProjectId = thread.projectId;
+        let workspaceRoot = thread.projectWorkspaceRoot;
+        if (input.repositoryAlias !== undefined) {
+          if (thread.workspace !== undefined) {
+            const selected = yield* selectBoundRepository(thread, input.repositoryAlias);
+            workspaceRoot = selected.resource.checkoutRoot;
+          } else {
+            const aliasLower = input.repositoryAlias.toLowerCase();
+            const known = yield* projects
+              .listShells()
+              .pipe(Effect.mapError((cause) => new PullRequestForgeError({ cause })));
+            const matchedProject = known.find(
+              (candidate) =>
+                candidate.id === input.repositoryAlias ||
+                candidate.title.toLowerCase() === aliasLower ||
+                ownPullRequestRepositories(candidate.repositoryIdentity).some(
+                  ({ key }) => key.repository.toLowerCase() === aliasLower,
+                ),
+            );
+            if (matchedProject !== undefined) {
+              targetProjectId = matchedProject.id;
+              workspaceRoot = undefined;
+            } else {
+              const selected = yield* selectBoundRepository(thread, input.repositoryAlias);
+              workspaceRoot = selected.resource.checkoutRoot;
+            }
+          }
+        }
         const listed = yield* pullRequests
           .list(
             {
