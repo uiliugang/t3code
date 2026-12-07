@@ -409,8 +409,18 @@ export function SettingsBotRouteScreen({
       ? null
       : (resolveMobileSettingsTargets([activeEnvironment], null)[0] ?? null);
 
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [activityPickerOpen, setActivityPickerOpen] = useState(false);
+  // Each picker remembers the environment it was opened for. When the page moves to another
+  // environment (a switch, or the current one disconnecting and falling back to another), the
+  // picker closes instead of silently retargeting its next write. Resetting during render keeps
+  // this in step with `activeEnvironmentId` without a state-sync effect.
+  const [modelPickerEnvId, setModelPickerEnvId] = useState<EnvironmentId | null>(null);
+  const [activityPickerEnvId, setActivityPickerEnvId] = useState<EnvironmentId | null>(null);
+  if (modelPickerEnvId !== null && modelPickerEnvId !== activeEnvironmentId) {
+    setModelPickerEnvId(null);
+  }
+  if (activityPickerEnvId !== null && activityPickerEnvId !== activeEnvironmentId) {
+    setActivityPickerEnvId(null);
+  }
   const [pendingEnvironments, setPendingEnvironments] = useState<ReadonlySet<EnvironmentId>>(
     () => new Set(),
   );
@@ -447,8 +457,8 @@ export function SettingsBotRouteScreen({
 
   const selectEnvironment = (environmentId: EnvironmentId) => {
     setManualSelection({ forRouteEnvironmentId: routeEnvironmentId, environmentId });
-    setModelPickerOpen(false);
-    setActivityPickerOpen(false);
+    setModelPickerEnvId(null);
+    setActivityPickerEnvId(null);
   };
 
   const canWriteSettings =
@@ -595,7 +605,7 @@ export function SettingsBotRouteScreen({
                 label={gt`Model`}
                 description={currentModelLabel}
                 disabled={disabledFor("botModelSelection")}
-                onPress={() => setModelPickerOpen(true)}
+                onPress={() => setModelPickerEnvId(scopedTarget.environment.environmentId)}
               />
             </SettingsSection>
 
@@ -630,7 +640,7 @@ export function SettingsBotRouteScreen({
                 label={gt`History window`}
                 description={m(BOT_ACTIVITY_WINDOW_LABELS[scopedTarget.settings.botActivityWindow])}
                 disabled={disabledFor("botActivityWindow")}
-                onPress={() => setActivityPickerOpen(true)}
+                onPress={() => setActivityPickerEnvId(scopedTarget.environment.environmentId)}
               />
             </SettingsSection>
 
@@ -680,18 +690,23 @@ export function SettingsBotRouteScreen({
           </>
         )}
       </ScrollView>
-      {modelPickerOpen && activeEnvironment !== null && referenceServerConfig !== null ? (
+      {modelPickerEnvId !== null &&
+      modelPickerEnvId === activeEnvironmentId &&
+      activeEnvironment !== null &&
+      referenceServerConfig !== null ? (
         <BotModelPickerSheet
           serverConfig={referenceServerConfig}
           selectedModel={currentModel}
           onSelect={(botModelSelection) => writeToTarget(activeEnvironment, { botModelSelection })}
-          onClose={() => setModelPickerOpen(false)}
+          onClose={() => setModelPickerEnvId(null)}
         />
       ) : null}
-      {activityPickerOpen && activeEnvironment !== null && scopedTarget !== null ? (
+      {activityPickerEnvId !== null &&
+      activityPickerEnvId === activeEnvironmentId &&
+      scopedTarget !== null ? (
         <Sheet
           title={gt`Subagent & background history`}
-          onClose={() => setActivityPickerOpen(false)}
+          onClose={() => setActivityPickerEnvId(null)}
         >
           <View className="px-5 pb-6 pt-2">
             {BOT_ACTIVITY_WINDOWS.map((window, index) => (
@@ -703,7 +718,7 @@ export function SettingsBotRouteScreen({
                 isLast={index === BOT_ACTIVITY_WINDOWS.length - 1}
                 onPress={() => {
                   writeToTarget(activeEnvironment, { botActivityWindow: window });
-                  setActivityPickerOpen(false);
+                  setActivityPickerEnvId(null);
                 }}
               />
             ))}

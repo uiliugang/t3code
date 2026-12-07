@@ -128,7 +128,9 @@ vi.mock("../../components/ui/SelectionRow", () => ({
   ),
 }));
 vi.mock("../../components/ui/Sheet", () => ({
-  Sheet: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Sheet: ({ title, children }: { title?: string; children?: ReactNode }) => (
+    <div data-sheet-title={title}>{children}</div>
+  ),
 }));
 vi.mock("../../lib/cn", () => ({ cn: (...values: unknown[]) => values.filter(Boolean).join(" ") }));
 vi.mock("../../lib/modelOptions", () => ({ buildModelOptions: () => [] }));
@@ -284,6 +286,14 @@ const iconButton = (label: string) =>
   container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 const nameInput = () =>
   container.querySelector<HTMLInputElement>('input[aria-label="Assistant name"]');
+const listRowButton = (label: string) =>
+  [...container.querySelectorAll<HTMLButtonElement>('[data-row="list"]')].find((button) =>
+    button.textContent?.trim().startsWith(label),
+  );
+const sheetTitles = () =>
+  [...container.querySelectorAll<HTMLElement>("[data-sheet-title]")].map(
+    (element) => element.dataset.sheetTitle,
+  );
 const writes = () => mocks.writeSettings.mock.calls.map((call) => call[1]);
 const typeInto = async (input: HTMLInputElement, value: string) =>
   act(async () => {
@@ -436,6 +446,31 @@ describe("SettingsBotRouteScreen", () => {
 
     expect(text("settings-title")).toBe("Beta");
     expect(text("settings-subtitle")).toBe("Machine B");
+  });
+
+  it("closes Machine A's open sheets when it disconnects and keeps them closed on reconnect", () => {
+    mocks.availableTargets = [machineA, machineB];
+    mocks.selectedTargets = [machineA, machineB];
+    renderScreen("a");
+
+    act(() => listRowButton("Model")!.click());
+    act(() => listRowButton("History window")!.click());
+    expect(sheetTitles()).toEqual(["Model", "Subagent & background history"]);
+
+    // Machine A disconnects: the page falls back to B, so the still-open sheets must not stay
+    // mounted and silently retarget the next write onto B.
+    mocks.availableTargets = [machineB];
+    mocks.selectedTargets = [machineB];
+    renderScreen("a");
+    expect(text("settings-title")).toBe("Beta");
+    expect(sheetTitles()).toEqual([]);
+
+    // Machine A reconnects: a sheet the user saw close does not pop back open.
+    mocks.availableTargets = [machineA, machineB];
+    mocks.selectedTargets = [machineA, machineB];
+    renderScreen("a");
+    expect(text("settings-title")).toBe("Alpha");
+    expect(sheetTitles()).toEqual([]);
   });
 
   it("shows an empty state when no environment is connected", () => {
