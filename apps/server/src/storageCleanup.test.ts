@@ -382,6 +382,11 @@ const cleanupFixture = (
     let outboxStatus: string | null = null;
     let scheduledThreadIds: string[] = [];
     let branchPullRequests: Record<string, GitManager.GitBranchPullRequest> = {};
+    const branchPullRequestCalls: Array<{
+      readonly branch: string;
+      readonly options: Parameters<GitManager.GitManager["Service"]["branchPullRequest"]>[1];
+    }> = [];
+    const backgroundGitWorkFlags: Array<boolean> = [];
     let fullStatusCalls = 0;
     let statusCommands = 0;
     let gitInspections = 0;
@@ -487,6 +492,7 @@ const cleanupFixture = (
           }).pipe(Effect.andThen(git.resolvePrimaryRemoteName(cwd))),
         execute: (input) =>
           Effect.gen(function* () {
+            backgroundGitWorkFlags.push(yield* GitVcsDriver.BackgroundGitWork);
             gitInspections++;
             if (input.operation === "StorageCleanup.listRemotes") remoteListCalls++;
             if (input.operation === "StorageCleanup.integratedBranch") integratedBranchChecks++;
@@ -648,8 +654,14 @@ const cleanupFixture = (
       ),
       Effect.provideService(GitManager.GitManager, {
         invalidateStatus: () => Effect.void,
-        branchPullRequest: (input: { branch: string }) =>
-          Effect.sync(() => branchPullRequests[input.branch] ?? null),
+        branchPullRequest: (
+          input: { branch: string },
+          options?: Parameters<GitManager.GitManager["Service"]["branchPullRequest"]>[1],
+        ) =>
+          Effect.sync(() => {
+            branchPullRequestCalls.push({ branch: input.branch, options });
+            return branchPullRequests[input.branch] ?? null;
+          }),
       } as unknown as GitManager.GitManager["Service"]),
       Effect.provideService(TerminalManager.TerminalManager, {
         listMetadata: Effect.sync(() => terminals),
@@ -696,6 +708,18 @@ const cleanupFixture = (
           Effect.andThen(
             Effect.suspend(
               () => terminalListener?.({ type: "snapshot", terminals: next }) ?? Effect.void,
+            ),
+          ),
+        ),
+      closeTerminal: (threadId: ThreadId, terminalId: string) =>
+        Effect.sync(() => {
+          terminals = terminals.filter(
+            (terminal) => !(terminal.threadId === threadId && terminal.terminalId === terminalId),
+          );
+        }).pipe(
+          Effect.andThen(
+            Effect.suspend(
+              () => terminalListener?.({ type: "remove", threadId, terminalId }) ?? Effect.void,
             ),
           ),
         ),
@@ -750,6 +774,14 @@ const cleanupFixture = (
       sessionLiveChecks: () => sessionLiveChecks,
       setBranchPullRequests: (next: typeof branchPullRequests) => {
         branchPullRequests = next;
+      },
+      branchPullRequestCalls: () => [...branchPullRequestCalls],
+      clearBranchPullRequestCalls: () => {
+        branchPullRequestCalls.length = 0;
+      },
+      backgroundGitWorkFlags: () => [...backgroundGitWorkFlags],
+      clearBackgroundGitWorkFlags: () => {
+        backgroundGitWorkFlags.length = 0;
       },
       threadBranches: () => threads.map((thread) => thread.branch),
       setOnLiveCheck: (hook: Effect.Effect<void>) => {
@@ -6456,4 +6488,212 @@ it.effect(
         expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
       }),
     ),
+);
+
+it.effect(
+  "does not re-sweep on unrelated session stops or terminal exits when nothing is waiting",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture(
+          { ...disabledCleanup, worktreeOnMerge: true, worktreeUnchanged: true },
+          { autoDeleteMergedBranches: true },
+        );
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/unmerged.txt`, "wip\n");
+        yield* fixture.command(fixture.worktree, ["add", "unmerged.txt"]);
+        yield* fixture.command(fixture.worktree, ["commit", "-m", "unmerged"]);
+        fixture.setThreads([
+          shell({ branch: "feature", worktreePath: fixture.worktree, settledAt: at(-DAY_MS) }),
+        ]);
+
+        const release = yield* Deferred.make<void>();
+        const delivered = yield* Deferred.make<void>();
+        const stopped: OrchestrationV2DomainEvent = {
+          id: EventId.make("event:unrelated-session-stop"),
+          type: "provider-session.updated",
+          threadId: ThreadId.make("thread-1"),
+          occurredAt: at(0),
+          payload: {
+            id: ProviderSessionId.make("session-1"),
+            driver: ProviderDriverKind.make("codex"),
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            status: "stopped",
+            cwd: fixture.worktree,
+            model: null,
+            capabilities: CodexProviderCapabilitiesV2,
+            createdAt: at(-DAY_MS),
+            updatedAt: at(0),
+            lastError: null,
+          },
+        };
+        yield* fixture.activate(
+          Stream.fromEffect(Deferred.await(release)).pipe(
+            Stream.flatMap(() => Stream.make(stopped)),
+            Stream.concat(
+              Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+            ),
+          ),
+        );
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+
+        expect(fixture.backgroundGitWorkFlags().length).toBeGreaterThan(0);
+        expect(fixture.backgroundGitWorkFlags().every(Boolean)).toBe(true);
+        expect(
+          fixture.branchPullRequestCalls().every((call) => call.options?.refresh !== true),
+        ).toBe(true);
+
+        const readsAfterStartup = fixture.snapshotReads();
+        yield* Deferred.succeed(release, undefined);
+        yield* Deferred.await(delivered);
+        yield* fixture.service.drain;
+        expect(fixture.snapshotReads()).toBe(readsAfterStartup);
+
+        yield* fixture.setTerminals([
+          {
+            threadId: ThreadId.make("thread-1"),
+            terminalId: "term-unrelated",
+            cwd: fixture.repo,
+            worktreePath: null,
+            status: "running",
+            pid: 1,
+            exitCode: null,
+            exitSignal: null,
+            hasRunningSubprocess: false,
+            label: "Terminal",
+            updatedAt: DateTime.formatIso(at(0)),
+          },
+        ]);
+        yield* fixture.closeTerminal(ThreadId.make("thread-1"), "term-unrelated");
+        yield* fixture.service.drain;
+        expect(fixture.snapshotReads()).toBe(readsAfterStartup);
+
+        fixture.clearBranchPullRequestCalls();
+        fixture.clearBackgroundGitWorkFlags();
+        yield* fixture.service.runNow;
+        expect(fixture.backgroundGitWorkFlags().some((flag) => !flag)).toBe(true);
+        expect(fixture.branchPullRequestCalls().some((call) => call.options?.freshGitState)).toBe(
+          true,
+        );
+      }),
+    ),
+);
+
+it.effect("skips local status inspection for unmerged workspace checkouts", () =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...disabledCleanup,
+        worktreeOnMerge: true,
+        worktreeUnchanged: true,
+      });
+      yield* fixture.command(fixture.repo, ["remote", "add", "origin", fixture.repo]);
+      yield* fixture.fs.writeFileString(`${fixture.worktree}/unmerged.txt`, "wip\n");
+      yield* fixture.command(fixture.worktree, ["add", "unmerged.txt"]);
+      yield* fixture.command(fixture.worktree, ["commit", "-m", "unmerged"]);
+      const second = `${fixture.config.worktreesDir}/second`;
+      yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
+      const base = workspaceFixture();
+      const workspace = {
+        ...base,
+        projectId: ProjectId.make("project-1"),
+        resources: base.resources.map((resource, index) => ({
+          ...resource,
+          checkoutRoot: index === 0 ? fixture.worktree : second,
+        })),
+        bindings: base.bindings.map((binding, index) => ({
+          ...binding,
+          sourcePathAtBind: fixture.repo,
+          executionPath: index === 0 ? fixture.worktree : second,
+          launchBranch: index === 0 ? "feature" : "second",
+        })),
+      };
+      fixture.setThreads([
+        shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          workspace,
+          status: "completed",
+          settledAt: at(-2 * DAY_MS),
+        }),
+      ]);
+
+      const report = yield* fixture.service.runNow;
+      expect(report.counts.removed).toBe(0);
+      expect(fixture.statusCommands()).toBe(0);
+    }),
+  ),
+);
+
+it.effect("retries an occupancy-blocked workspace group when its terminal closes", () =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...disabledCleanup,
+        worktreeSettledAfterDays: 1,
+      });
+      const second = `${fixture.config.worktreesDir}/second`;
+      yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
+      const base = workspaceFixture();
+      const workspace = {
+        ...base,
+        projectId: ProjectId.make("project-1"),
+        resources: base.resources.map((resource, index) => ({
+          ...resource,
+          checkoutRoot: index === 0 ? fixture.worktree : second,
+        })),
+        bindings: base.bindings.map((binding, index) => ({
+          ...binding,
+          sourcePathAtBind: fixture.repo,
+          executionPath: index === 0 ? fixture.worktree : second,
+          launchBranch: index === 0 ? "feature" : "second",
+        })),
+      };
+      fixture.setThreads([
+        shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          workspace,
+          status: "completed",
+          settledAt: at(-2 * DAY_MS),
+        }),
+      ]);
+      yield* fixture.setTerminals([
+        {
+          threadId: ThreadId.make("thread-1"),
+          terminalId: "term-workspace",
+          cwd: second,
+          worktreePath: second,
+          status: "running",
+          pid: 1,
+          exitCode: null,
+          exitSignal: null,
+          hasRunningSubprocess: false,
+          label: "Terminal",
+          updatedAt: DateTime.formatIso(at(0)),
+        },
+      ]);
+      yield* fixture.activate(Stream.empty);
+      const [initial] = yield* fixture.service.reports.pipe(
+        Stream.filter((report) => report !== null),
+        Stream.take(1),
+        Stream.runCollect,
+      );
+      yield* fixture.service.drain;
+      expect(initial?.counts.removed).toBe(0);
+      expect(fixture.workspaceRemovals()).toBe(0);
+
+      // Closing the blocking terminal immediately schedules a retry sweep that removes the group.
+      yield* fixture.closeTerminal(ThreadId.make("thread-1"), "term-workspace");
+      yield* fixture.service.drain;
+      expect(fixture.workspaceRemovals()).toBe(1);
+    }),
+  ),
 );

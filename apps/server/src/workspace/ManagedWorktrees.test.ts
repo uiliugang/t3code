@@ -1275,12 +1275,17 @@ it.live(
     Effect.gen(function* () {
       const context = yield* fixture();
       const { git, resolver } = context;
+      let inspectCalls = 0;
+      let verifyCalls = 0;
       let verifyRepoCalls = 0;
       let resolveHeadCalls = 0;
       yield* Effect.gen(function* () {
         const service = yield* ManagedWorktrees.ManagedWorktrees;
         const [initial] = yield* service.list({});
         assert.equal(initial?.status, "ready");
+        // Each present checkout is inspected once without re-running resolver.verify on the same path.
+        assert.equal(inspectCalls, initial!.resources.length);
+        assert.equal(verifyCalls, 0);
         const removed = yield* service.remove({ targets: [initial!], deleteIgnoredFiles: true });
         assert.equal(removed[0]!.outcome, "removed");
         verifyRepoCalls = 0;
@@ -1295,6 +1300,14 @@ it.live(
         Effect.provide(context.layer),
         Effect.provideService(WorkspaceRepositoryResolver.WorkspaceRepositoryResolver, {
           ...resolver,
+          inspect: (cwd) =>
+            Effect.sync(() => {
+              inspectCalls += 1;
+            }).pipe(Effect.andThen(resolver.inspect(cwd))),
+          verify: (identity) =>
+            Effect.sync(() => {
+              verifyCalls += 1;
+            }).pipe(Effect.andThen(resolver.verify(identity))),
           verifyRepository: (identity) =>
             Effect.sync(() => {
               verifyRepoCalls += 1;
