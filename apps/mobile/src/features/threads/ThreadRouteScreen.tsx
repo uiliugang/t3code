@@ -193,6 +193,7 @@ function ThreadRouteFallbackLayout(props: {
                 : {})}
             actions={botTab.actions}
             menus={botTab.menus}
+            onBackToList={goBack}
             hideBottomBorder
           />
         ) : (
@@ -643,6 +644,7 @@ function ThreadRouteContent(
 
   const gt = useGT();
   const m = useMessages();
+  const goBack = useWorkspaceBackNavigation();
   const { layout, showInspector, toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
   const { connectionState } = useRemoteConnectionStatus();
   const { onReconnectEnvironment } = useRemoteConnections();
@@ -1467,6 +1469,7 @@ function ThreadRouteContent(
               subtitle={threadStatusLabel ?? props.botTab.subtitle ?? undefined}
               actions={props.botTab.actions}
               menus={props.botTab.menus}
+              onBackToList={goBack}
               hideBottomBorder
             />
           ) : (

@@ -22,6 +22,7 @@ import { View } from "react-native";
 import { LoadingScreen } from "../../components/LoadingScreen";
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
+import type { AppSymbolName } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
@@ -33,9 +34,19 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { ThreadSelectionOverrideContext } from "../../state/use-thread-selection";
 import { useWorkspaceState } from "../../state/workspace";
 import { useQuietThreadShell } from "../../state/entities";
+import { useAndroidWorkspaceBack } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import { ThreadRouteScreen, type BotTabChromeProps } from "../threads/ThreadRouteScreen";
+import { mobileWechatHeader, type MobileWechatStatus } from "./bot.logic";
 
 const FALSE_PERMISSION_ATOM = Atom.make(false);
+
+const WECHAT_STATUS_ICONS: Readonly<Record<MobileWechatStatus, AppSymbolName>> = {
+  paused: "pause",
+  "not-bound": "link",
+  connected: "checkmark.circle.fill",
+  "awaiting-activation": "clock",
+  offline: "exclamationmark.triangle",
+};
 
 interface BotEnvironmentTarget {
   readonly environmentId: EnvironmentId;
@@ -43,10 +54,11 @@ interface BotEnvironmentTarget {
   readonly settings: ServerSettings;
 }
 
-export function BotTabScreen() {
+export function BotRouteScreen() {
   const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation();
+  const goBack = useAndroidWorkspaceBack();
   const tabActivity = use(NativeWorkspaceTabActivityContext);
   const headerOnly = tabActivity?.headerOnly === true;
   const tabActive = tabActivity?.active ?? true;
@@ -76,6 +88,7 @@ export function BotTabScreen() {
 
   const activeEnvironmentId = activeTarget?.environmentId ?? null;
   const botName = activeTarget ? effectiveBotName(activeTarget.settings.botName) : DEFAULT_BOT_NAME;
+  const wechatEnabled = activeTarget?.settings.botWechatEnabled === true;
 
   const canEnsureBot = useAtomValue(
     activeEnvironmentId === null
@@ -91,7 +104,7 @@ export function BotTabScreen() {
   const ensureBot = useAtomCommand(serverEnvironment.ensureBot, { reportFailure: false });
   const mutateWechat = useAtomCommand(serverEnvironment.mutateWechat, { reportFailure: false });
   const wechatQuery = useEnvironmentQuery(
-    activeEnvironmentId !== null && canMutateWechat && !headerOnly
+    activeEnvironmentId !== null && wechatEnabled && canMutateWechat && !headerOnly
       ? serverEnvironment.wechat({ environmentId: activeEnvironmentId, input: {} })
       : null,
   );
@@ -244,37 +257,105 @@ export function BotTabScreen() {
     }
   };
 
+  const handleToggleWechat = async () => {
+    if (activeEnvironmentId === null || wechatState === null || wechatBusy || !canMutateWechat) {
+      return;
+    }
+    setWechatBusy(true);
+    const result = await mutateWechat({
+      environmentId: activeEnvironmentId,
+      input: { type: "enabled", enabled: !wechatState.enabled },
+    });
+    setWechatBusy(false);
+    if (result._tag !== "Success" && !isAtomCommandInterrupted(result)) {
+      Dialog.alert(
+        gt`Could not update WeChat`,
+        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
+      );
+    }
+  };
+
   const handleOpenSettings = () => {
     navigation.dispatch(StackActions.push("SettingsBot"));
   };
 
-  const menus: AppBarMenu[] =
-    botTargets.length > 1 && activeTarget !== null
-      ? [
-          {
-            title: activeTarget.label,
-            icon: "server.rack",
-            items: botTargets.map((target) => ({
-              id: target.environmentId,
-              title: target.label,
-              subtitle: effectiveBotName(target.settings.botName),
-              selected: target.environmentId === activeTarget.environmentId,
-              onPress: () => setSelectedEnvironmentId(target.environmentId),
-            })),
-          },
-        ]
-      : [];
+  const wechatHeader = mobileWechatHeader({
+    wechatEnabled,
+    canMutateWechat,
+    boundToBot: wechatBoundToBot,
+    state: wechatState,
+  });
+  const wechatStatus = (status: MobileWechatStatus): string => {
+    switch (status) {
+      case "paused":
+        return gt`WeChat paused`;
+      case "not-bound":
+        return gt`WeChat not bound`;
+      case "connected":
+        return gt`WeChat connected`;
+      case "awaiting-activation":
+        return gt`WeChat awaiting activation`;
+      case "offline":
+        return gt`WeChat offline`;
+    }
+  };
+  const wechatStatusLabel =
+    wechatHeader.kind === "status" ? wechatStatus(wechatHeader.status) : null;
+
+  const menus: AppBarMenu[] = [];
+  if (botTargets.length > 1 && activeTarget !== null) {
+    menus.push({
+      title: activeTarget.label,
+      icon: "server.rack",
+      items: botTargets.map((target) => ({
+        id: target.environmentId,
+        title: target.label,
+        subtitle: effectiveBotName(target.settings.botName),
+        selected: target.environmentId === activeTarget.environmentId,
+        onPress: () => setSelectedEnvironmentId(target.environmentId),
+      })),
+    });
+  }
+  if (wechatHeader.kind === "status" && wechatState !== null && activeEnvironmentId !== null) {
+    menus.push({
+      title: gt`WeChat`,
+      icon: WECHAT_STATUS_ICONS[wechatHeader.status],
+      status: wechatStatus(wechatHeader.status),
+      items: [
+        ...(!wechatBoundToBot
+          ? [
+              {
+                id: "bind",
+                title: gt`Bind WeChat to ${{ name: botName }}`,
+                onPress: () => void handleWechatPress(),
+              },
+            ]
+          : []),
+        {
+          id: "enabled",
+          title: wechatState.enabled ? gt`Pause WeChat` : gt`Resume WeChat`,
+          onPress: () => void handleToggleWechat(),
+        },
+        {
+          id: "manage",
+          title: gt`Manage WeChat`,
+          onPress: () =>
+            navigation.dispatch(
+              StackActions.push("SettingsSharingAccess", {
+                environmentId: activeEnvironmentId,
+              }),
+            ),
+        },
+      ],
+    });
+  }
 
   const actions: AppBarAction[] = [
-    ...(activeEnvironmentId !== null
+    ...(wechatHeader.kind === "connect" && activeEnvironmentId !== null
       ? [
           {
-            accessibilityLabel: wechatBoundToBot
-              ? gt`WeChat bound to ${{ name: botName }}`
-              : gt`Bind WeChat to ${{ name: botName }}`,
+            accessibilityLabel: gt`Connect WeChat`,
             icon: "qrcode.viewfinder" as const,
-            selected: wechatBoundToBot,
-            loading: wechatBusy,
             separateBackground: false,
             onPress: () => void handleWechatPress(),
           },
@@ -288,9 +369,13 @@ export function BotTabScreen() {
     },
   ];
 
+  const subtitleParts = [
+    botTargets.length > 1 ? (activeTarget?.label ?? null) : null,
+    wechatStatusLabel,
+  ].filter((part): part is string => part !== null);
   const botChrome: BotTabChromeProps = {
     title: botName,
-    subtitle: botTargets.length > 1 ? (activeTarget?.label ?? null) : null,
+    subtitle: subtitleParts.length > 0 ? subtitleParts.join(" · ") : null,
     actions,
     menus,
   };
@@ -303,6 +388,7 @@ export function BotTabScreen() {
           subtitle={botChrome.subtitle}
           actions={botChrome.actions}
           menus={botChrome.menus}
+          onBackToList={goBack}
           hideBottomBorder
         />
       </View>
@@ -312,7 +398,12 @@ export function BotTabScreen() {
   if (activeTarget === null || activeEnvironmentId === null) {
     return (
       <View className="flex-1 bg-screen">
-        <AppBar title={botChrome.title} actions={botChrome.actions} hideBottomBorder />
+        <AppBar
+          title={botChrome.title}
+          actions={botChrome.actions}
+          onBackToList={goBack}
+          hideBottomBorder
+        />
         <ScreenContent surface="screen">
           <View className="flex-1 items-center justify-center px-8">
             <EmptyState
@@ -343,6 +434,7 @@ export function BotTabScreen() {
           subtitle={botChrome.subtitle}
           actions={botChrome.actions}
           menus={botChrome.menus}
+          onBackToList={goBack}
           hideBottomBorder
         />
         <ScreenContent surface="screen">

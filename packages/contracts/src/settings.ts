@@ -1629,6 +1629,7 @@ export function botActivityWindowDurationMs(window: BotActivityWindow): number |
 export function isBotActivityWithinWindow(
   timestampIso: string | null | undefined,
   window: BotActivityWindow,
+  // @effect-diagnostics-next-line globalDate:off -- Wall-clock activity window check shared by web and mobile clients.
   nowMs: number = Date.now(),
 ): boolean {
   const durationMs = botActivityWindowDurationMs(window);

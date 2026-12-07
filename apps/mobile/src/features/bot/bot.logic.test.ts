@@ -1,6 +1,6 @@
 import type { EnvironmentId, ProjectId, ServerSettings, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { filterMobileNonBotProjects, isMobileBotThread } from "./bot.logic";
+import { filterMobileNonBotProjects, isMobileBotThread, mobileWechatHeader } from "./bot.logic";
 
 const ENVIRONMENT_ID = "env-1" as EnvironmentId;
 
@@ -28,6 +28,105 @@ function project(id: string, workspaceRoot: string) {
     workspaceRoot,
   };
 }
+
+describe("mobileWechatHeader", () => {
+  const state = (
+    overrides: Partial<NonNullable<Parameters<typeof mobileWechatHeader>[0]["state"]>> = {},
+  ) => ({
+    botId: "wechat-bot",
+    enabled: true,
+    activated: true,
+    status: "connected" as const,
+    ...overrides,
+  });
+
+  it("hides WeChat when the setting or the permission is off", () => {
+    expect(
+      mobileWechatHeader({
+        wechatEnabled: false,
+        canMutateWechat: true,
+        boundToBot: true,
+        state: state(),
+      }),
+    ).toEqual({ kind: "hidden" });
+    expect(
+      mobileWechatHeader({
+        wechatEnabled: true,
+        canMutateWechat: false,
+        boundToBot: true,
+        state: state(),
+      }),
+    ).toEqual({ kind: "hidden" });
+  });
+
+  it("offers pairing until WeChat has a bot id", () => {
+    expect(
+      mobileWechatHeader({
+        wechatEnabled: true,
+        canMutateWechat: true,
+        boundToBot: false,
+        state: null,
+      }),
+    ).toEqual({ kind: "connect" });
+    expect(
+      mobileWechatHeader({
+        wechatEnabled: true,
+        canMutateWechat: true,
+        boundToBot: false,
+        state: state({ botId: null }),
+      }),
+    ).toEqual({ kind: "connect" });
+  });
+
+  it("reports paused before the binding state", () => {
+    expect(
+      mobileWechatHeader({
+        wechatEnabled: true,
+        canMutateWechat: true,
+        boundToBot: false,
+        state: state({ enabled: false }),
+      }),
+    ).toEqual({ kind: "status", status: "paused" });
+  });
+
+  it("reports a connected WeChat that is not bound to this bot", () => {
+    expect(
+      mobileWechatHeader({
+        wechatEnabled: true,
+        canMutateWechat: true,
+        boundToBot: false,
+        state: state(),
+      }),
+    ).toEqual({ kind: "status", status: "not-bound" });
+  });
+
+  it("reports connected, awaiting activation and offline states", () => {
+    expect(
+      mobileWechatHeader({
+        wechatEnabled: true,
+        canMutateWechat: true,
+        boundToBot: true,
+        state: state(),
+      }),
+    ).toEqual({ kind: "status", status: "connected" });
+    expect(
+      mobileWechatHeader({
+        wechatEnabled: true,
+        canMutateWechat: true,
+        boundToBot: true,
+        state: state({ activated: false, status: "scanned" }),
+      }),
+    ).toEqual({ kind: "status", status: "awaiting-activation" });
+    expect(
+      mobileWechatHeader({
+        wechatEnabled: true,
+        canMutateWechat: true,
+        boundToBot: true,
+        state: state({ status: "offline" }),
+      }),
+    ).toEqual({ kind: "status", status: "offline" });
+  });
+});
 
 describe("isMobileBotThread", () => {
   it("hides the configured bot thread even when the bot switch is off", () => {

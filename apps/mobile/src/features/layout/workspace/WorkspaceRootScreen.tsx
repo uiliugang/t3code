@@ -219,7 +219,7 @@ function WorkspaceRootContent() {
             <PullRequestsScreen />
           ) : state.selectedTab === "issues" ? (
             <IssuesScreen />
-          ) : (
+          ) : state.selectedTab === "bot" ? null : (
             <WorkspaceExtraTab tab={state.selectedTab} />
           )}
         </SafeAreaInsetsContext>

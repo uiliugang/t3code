@@ -6,10 +6,12 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthSettingsWriteScope,
+  BOT_ACTIVITY_WINDOWS,
   BOT_ICON_IDS,
   DEFAULT_BOT_ICON,
   DEFAULT_BOT_NAME,
   effectiveBotName,
+  type BotActivityWindow,
   type BotIconId,
   type EnvironmentId,
   type ModelSelection,
@@ -71,6 +73,14 @@ const BOT_ICON_LABELS: Readonly<Record<BotIconId, string | Msg>> = {
 
 /** Two fixed rows of four keep the picker from wrapping under Android's Yoga layout. */
 const BOT_ICON_ROWS = [BOT_ICON_IDS.slice(0, 4), BOT_ICON_IDS.slice(4, 8)] as const;
+
+const BOT_ACTIVITY_WINDOW_LABELS: Readonly<Record<BotActivityWindow, string | Msg>> = {
+  "1h": msg`Last hour`,
+  "6h": msg`Last 6 hours`,
+  "24h": msg`Last 24 hours`,
+  "7d": msg`Last 7 days`,
+  all: msg`All history`,
+};
 
 function BotNameField(props: {
   readonly value: string | null;
@@ -156,6 +166,9 @@ function BotWechatBindingSection(props: {
   readonly environmentId: EnvironmentId;
   readonly botName: string;
   readonly botThreadId: ThreadId | null;
+  readonly wechatEnabled: boolean | null;
+  readonly switchDisabled: boolean;
+  readonly onEnabledChange: (value: boolean) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -167,7 +180,7 @@ function BotWechatBindingSection(props: {
     serverEnvironment.ensureBot.permissionAtom(props.environmentId),
   );
   const query = useEnvironmentQuery(
-    canMutateWechat
+    canMutateWechat && props.wechatEnabled === true
       ? serverEnvironment.wechat({ environmentId: props.environmentId, input: {} })
       : null,
   );
@@ -230,34 +243,44 @@ function BotWechatBindingSection(props: {
 
   return (
     <SettingsSection title={gt`WeChat`}>
-      <View className="gap-3 p-4">
-        <Text className="text-sm text-foreground-muted">
-          {!canMutateWechat
-            ? gt`Access management permission required to configure WeChat.`
-            : !state
-              ? gt`Checking WeChat connection…`
-              : !isPaired
-                ? gt`Connect WeChat to chat with ${{ name: props.botName }} and receive updates remotely.`
-                : isBoundToBot
-                  ? gt`WeChat is bound to ${{ name: props.botName }}. Messages and summaries will be delivered there.`
-                  : gt`WeChat is connected. Bind it directly to ${{ name: props.botName }} to chat from WeChat.`}
-        </Text>
-        <View className="flex-row flex-wrap gap-2">
-          {isPaired && !isBoundToBot ? (
+      <SettingsSwitchRow
+        icon="bubble.left.and.bubble.right"
+        label={gt`Enable WeChat connection`}
+        subtitle={gt`Connect WeChat to chat with ${{ name: props.botName }} and receive updates remotely.`}
+        value={props.wechatEnabled}
+        disabled={props.switchDisabled}
+        onValueChange={props.onEnabledChange}
+      />
+      {props.wechatEnabled === true ? (
+        <View className="gap-3 p-4">
+          <Text className="text-sm text-foreground-muted">
+            {!canMutateWechat
+              ? gt`Access management permission required to configure WeChat.`
+              : !state
+                ? gt`Checking WeChat connection…`
+                : !isPaired
+                  ? gt`Connect WeChat to chat with ${{ name: props.botName }} and receive updates remotely.`
+                  : isBoundToBot
+                    ? gt`WeChat is bound to ${{ name: props.botName }}. Messages and summaries will be delivered there.`
+                    : gt`WeChat is connected. Bind it directly to ${{ name: props.botName }} to chat from WeChat.`}
+          </Text>
+          <View className="flex-row flex-wrap gap-2">
+            {isPaired && !isBoundToBot ? (
+              <Button
+                label={gt`Bind WeChat to ${{ name: props.botName }}`}
+                loading={binding}
+                disabled={!canMutateWechat}
+                onPress={() => void handleBindToBot()}
+              />
+            ) : null}
             <Button
-              label={gt`Bind WeChat to ${{ name: props.botName }}`}
-              loading={binding}
-              disabled={!canMutateWechat}
-              onPress={() => void handleBindToBot()}
+              label={isPaired ? gt`Manage WeChat` : gt`Connect WeChat`}
+              tone={isPaired && !isBoundToBot ? "secondary" : "primary"}
+              onPress={openWechatSettings}
             />
-          ) : null}
-          <Button
-            label={isPaired ? gt`Manage WeChat` : gt`Connect WeChat`}
-            tone={isPaired && !isBoundToBot ? "secondary" : "primary"}
-            onPress={openWechatSettings}
-          />
+          </View>
         </View>
-      </View>
+      ) : null}
     </SettingsSection>
   );
 }
@@ -340,6 +363,7 @@ export function SettingsBotRouteScreen() {
     readonly ScopedMobileSettingsTarget[] | null
   >(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [activityPickerOpen, setActivityPickerOpen] = useState(false);
 
   const canWriteSettings =
     targets.length > 0 &&
@@ -415,6 +439,7 @@ export function SettingsBotRouteScreen() {
   };
   const disabledFor = (key: string) => disabled || managed(key) !== undefined;
   const selectedIcon = uniform("botIcon");
+  const activityWindow = uniform("botActivityWindow");
   const displayBotName = effectiveBotName(reference?.settings.botName);
 
   return (
@@ -533,6 +558,23 @@ export function SettingsBotRouteScreen() {
               />
             </SettingsSection>
 
+            <SettingsSection
+              title={gt`Subagent & background history`}
+              footer={managed("botActivityWindow")}
+            >
+              <ListRow
+                icon="clock"
+                label={gt`History window`}
+                description={
+                  activityWindow === null
+                    ? t("Mixed")
+                    : m(BOT_ACTIVITY_WINDOW_LABELS[activityWindow])
+                }
+                disabled={disabledFor("botActivityWindow")}
+                onPress={() => setActivityPickerOpen(true)}
+              />
+            </SettingsSection>
+
             <SettingsSection title={gt`Automation`}>
               <SettingsSwitchRow
                 icon="wrench.and.screwdriver"
@@ -565,6 +607,9 @@ export function SettingsBotRouteScreen() {
               environmentId={reference.environment.environmentId}
               botName={displayBotName}
               botThreadId={reference.settings.botThreadId}
+              wechatEnabled={uniform("botWechatEnabled")}
+              switchDisabled={disabledFor("botWechatEnabled")}
+              onEnabledChange={(botWechatEnabled) => write({ botWechatEnabled })}
             />
           </>
         )}
@@ -577,6 +622,28 @@ export function SettingsBotRouteScreen() {
           onSelect={(botModelSelection) => write({ botModelSelection })}
           onClose={() => setModelPickerOpen(false)}
         />
+      ) : null}
+      {activityPickerOpen ? (
+        <Sheet
+          title={gt`Subagent & background history`}
+          onClose={() => setActivityPickerOpen(false)}
+        >
+          <View className="px-5 pb-6 pt-2">
+            {BOT_ACTIVITY_WINDOWS.map((window, index) => (
+              <SelectionRow
+                key={window}
+                title={m(BOT_ACTIVITY_WINDOW_LABELS[window])}
+                selected={activityWindow === window}
+                isFirst={index === 0}
+                isLast={index === BOT_ACTIVITY_WINDOWS.length - 1}
+                onPress={() => {
+                  write({ botActivityWindow: window });
+                  setActivityPickerOpen(false);
+                }}
+              />
+            ))}
+          </View>
+        </Sheet>
       ) : null}
     </SettingsScreen>
   );

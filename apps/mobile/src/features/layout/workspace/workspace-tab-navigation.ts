@@ -285,6 +285,12 @@ export function workspaceTabNavigationState<
   },
 ) {
   const overlays = options.overlays ?? [];
+  if (tab === "bot") {
+    const home = state.routes.find((route) => route.name === "Home") ?? { name: "Home" };
+    const existingBot = state.routes.find((route) => route.name === "Bot");
+    const routes = [keyed(home), keyedPage(existingBot ?? { name: "Bot" }), ...overlays];
+    return { ...state, index: routes.length - 1, routes };
+  }
   if (tab === "settings") {
     const page = options.columns ? rememberedSettingsPage(selections) : undefined;
     const settings = settingsNavigationState(

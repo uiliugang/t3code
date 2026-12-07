@@ -249,7 +249,10 @@ export function WorkspaceNativeTabs(props: {
             setProvenance(nativeEvent.provenance);
             if (nativeEvent.actionOrigin === "programmaticJs") return;
             const tab = workspaceTabForNativeSlot(primaryTabs, nativeEvent.selectedScreenKey);
-            if (tab) selectTab(tab);
+            if (!tab) return;
+            selectTab(tab);
+            // Bot opens full-screen, so point UIKit back at Home's list tab underneath it.
+            if (tab === "bot") setProvenance((current) => current + 1);
           }}
         >
           {NATIVE_WORKSPACE_TAB_SLOTS.map((slot, index) => {

@@ -598,13 +598,7 @@ function ThreadDetailBody(
   const [sendingWithKeyboard, setSendingWithKeyboard] = useState(false);
   if (sendingWithKeyboard && !isKeyboardVisible) setSendingWithKeyboard(false);
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
-  const workspaceTabs = useWorkspaceTabs();
-  const baseComposerBottomInset = useComposerBottomInset();
-  const botTabBottomInset =
-    props.botTab && Platform.OS === "ios" && workspaceTabs
-      ? Math.max(0, workspaceTabs.bottomClearance - 16)
-      : 0;
-  const composerBottomInset = Math.max(baseComposerBottomInset, botTabBottomInset);
+  const composerBottomInset = useComposerBottomInset();
   const composerKeyboardOffset = composerBottomInset;
   const contentPresentationKind = props.contentPresentation.kind;
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
@@ -1877,7 +1871,7 @@ function ThreadDetailBody(
                         canOperateThread={props.canOperateThread}
                       />
                     )}
-                    {props.draftMode || props.botTab ? null : (
+                    {props.draftMode ? null : (
                       <ThreadSideChatsRow
                         environmentId={props.environmentId}
                         threadId={props.selectedThread.id}
@@ -2095,7 +2089,6 @@ function ThreadDetailBody(
                           : {})}
                         offersSideChat={
                           props.offersSideChat &&
-                          !props.botTab &&
                           !props.draftMode &&
                           props.canOperateThread &&
                           props.queuedRunEdit === null &&

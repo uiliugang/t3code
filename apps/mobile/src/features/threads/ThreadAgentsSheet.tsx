@@ -10,6 +10,7 @@ import {
   type ThreadTurnSubagents,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import {
+  isBotActivityWithinWindow,
   isOrchestrationV2WorkActive,
   type EnvironmentId,
   type OrchestrationV2Subagent,
@@ -28,6 +29,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { AppText as Text } from "../../components/ui/AppText";
+import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails } from "../../state/threads";
 import { SubagentRow } from "./SubagentRow";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
@@ -63,18 +65,31 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
   const insets = useSafeAreaInsets();
 
   const messages = useMessages();
+  const settings = useAtomValue(serverEnvironment.settingsValueAtom(target.environmentId));
   const turn = useThreadTurnSubagents(target);
   const subagents = turn?.subagents ?? [];
+  const isBot = settings?.botThreadId === target.threadId || target.threadId.startsWith("bot:");
+  const activityWindow = settings?.botActivityWindow;
+  const visibleSubagents = useMemo(() => {
+    if (!isBot || activityWindow === undefined || activityWindow === "all") return subagents;
+    return subagents.filter((subagent) => {
+      if (isOrchestrationV2WorkActive(subagent.status)) return true;
+      const timestamp = subagent.completedAt ?? subagent.startedAt;
+      return isBotActivityWithinWindow(
+        timestamp === null ? null : DateTime.formatIso(timestamp),
+        activityWindow,
+      );
+    });
+  }, [activityWindow, isBot, subagents]);
   const hasLiveAgent = (turn?.liveCount ?? 0) > 0;
   const workflowGroups = useMemo(
     () =>
       new Map(
-        deriveWorkflowGroups(projectedSubagentsToRuntime(subagents), messages).map((group) => [
-          group.workflow.id,
-          group,
-        ]),
+        deriveWorkflowGroups(projectedSubagentsToRuntime(visibleSubagents), messages).map(
+          (group) => [group.workflow.id, group],
+        ),
       ),
-    [messages, subagents],
+    [messages, visibleSubagents],
   );
 
   const openChildThread = (child: SubagentThreadTarget, title: string | null = null) => {
@@ -109,12 +124,12 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
       contentContainerClassName="px-5 pb-6"
       contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
     >
-      {subagents.length === 0 ? (
+      {visibleSubagents.length === 0 ? (
         <Text className="pt-6 text-center text-sm text-foreground-muted">
           {t("No agents in this turn.")}
         </Text>
       ) : (
-        orderAgentsSheetRows(subagents).map((subagent) => {
+        orderAgentsSheetRows(visibleSubagents).map((subagent) => {
           const group = workflowGroups.get(subagent.id);
           return group === undefined ? (
             <View key={subagent.id} className="border-b border-border">

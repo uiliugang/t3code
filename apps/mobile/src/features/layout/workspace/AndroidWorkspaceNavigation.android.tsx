@@ -113,15 +113,20 @@ export function AndroidWorkspaceNavigation(props: {
   const tabs = androidWorkspaceNavigationTabs(order, hidden, rail, floating);
   const { containerColor, indicatorColor, selectedColor, unselectedColor } =
     androidWorkspaceNavigationColors(colors, rail, floating);
+  const rootNavigationState = rootNavigationRef.getRootState();
+  const rootTopRouteName = rootNavigationState?.routes[rootNavigationState.index]?.name;
+  // The Bot page is a full-screen route, so the rail highlights it while it is on top.
   const selectedTab = androidWorkspaceSelectedTab(
     tabs,
-    selectedNavigationTab(
-      order,
-      workspace.state.selectedTab,
-      root?.settingsOpen ?? false,
-      hidden,
-      rail || !floating ? 5 : 4,
-    ),
+    rail && rootTopRouteName === "Bot"
+      ? "bot"
+      : selectedNavigationTab(
+          order,
+          workspace.state.selectedTab,
+          root?.settingsOpen ?? false,
+          hidden,
+          rail || !floating ? 5 : 4,
+        ),
   );
   // FloatingWorkspaceTabs starts the bar at the left inset, so a cutout narrows the room.
   const barWidth =
@@ -177,7 +182,8 @@ export function AndroidWorkspaceNavigation(props: {
         onTabSelected={(event) => {
           Keyboard.dismiss();
           const tab = event.nativeEvent.tab;
-          if (tab !== "settings") workspace.dispatch({ type: "select", tab });
+          // Bot is a full-screen route over the list, so Home keeps its list tab for Back.
+          if (tab !== "settings" && tab !== "bot") workspace.dispatch({ type: "select", tab });
           // Reset the root stack even when a nested settings navigator has focus.
           // The provider renders inside the root stack's layout, so the container's root state is
           // that stack's current state.
@@ -186,6 +192,7 @@ export function AndroidWorkspaceNavigation(props: {
           // still re-renders every screen that reads focus.
           const alreadyHome =
             tab !== "settings" &&
+            tab !== "bot" &&
             rootState?.routes.length === 1 &&
             rootState.routes[0]?.name === "Home";
           if (root && rootState && !alreadyHome) {

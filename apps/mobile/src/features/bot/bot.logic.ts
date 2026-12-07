@@ -9,6 +9,7 @@ import {
   type EnvironmentId,
   type ServerSettings,
   type ThreadId,
+  type WechatState,
 } from "@t3tools/contracts";
 
 import { scopedProjectKey } from "../../lib/scopedEntities";
@@ -43,6 +44,40 @@ export function botSymbolName(icon: BotIconId | null | undefined): BotSymbolName
 export function botNativeIosSfSymbol(icon: BotIconId | null | undefined): string {
   const symbol = botSymbolName(icon);
   return symbol === "robot" ? "cpu" : symbol;
+}
+
+export type MobileWechatStatus =
+  | "paused"
+  | "not-bound"
+  | "connected"
+  | "awaiting-activation"
+  | "offline";
+
+/** What the Bot app bar shows for WeChat: nothing, a pairing entry, or the connection state. */
+export type MobileWechatHeader =
+  | { readonly kind: "hidden" }
+  | { readonly kind: "connect" }
+  | { readonly kind: "status"; readonly status: MobileWechatStatus };
+
+export function mobileWechatHeader(input: {
+  readonly wechatEnabled: boolean;
+  readonly canMutateWechat: boolean;
+  readonly boundToBot: boolean;
+  readonly state:
+    | Pick<WechatState, "botId" | "enabled" | "activated" | "status">
+    | null
+    | undefined;
+}): MobileWechatHeader {
+  if (!input.wechatEnabled || !input.canMutateWechat) return { kind: "hidden" };
+  const state = input.state;
+  if (!state?.botId) return { kind: "connect" };
+  if (!state.enabled) return { kind: "status", status: "paused" };
+  if (!input.boundToBot) return { kind: "status", status: "not-bound" };
+  if (state.status === "connected" && state.activated) {
+    return { kind: "status", status: "connected" };
+  }
+  if (!state.activated) return { kind: "status", status: "awaiting-activation" };
+  return { kind: "status", status: "offline" };
 }
 
 export interface MobileBotStatus {
