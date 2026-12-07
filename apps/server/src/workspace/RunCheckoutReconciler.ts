@@ -2,7 +2,6 @@ import type { OrchestrationV2CheckpointScope, RunId, ThreadId } from "@t3tools/c
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as WorkspaceCheckout from "./WorkspaceCheckout.ts";
@@ -50,7 +49,10 @@ const make = Effect.gen(function* () {
           (expected.workspace?.id ?? null) !== (scope.workspace?.id ?? null)
         )
           return [];
-        const original = scope.workspace ? null : yield* resolver.inspect(scope.cwd);
+        // A cwd outside Git has nothing to reconcile; skipping it silently avoids a WARN and
+        // failure span on every root run in a plain workspace.
+        const original = scope.workspace ? null : yield* resolver.inspectIfRepository(scope.cwd);
+        if (original === null && !scope.workspace) return [];
         const targets = scope.workspace
           ? scope.workspace.resources.map((resource) => ({
               resourceId: resource.id,
@@ -67,10 +69,11 @@ const make = Effect.gen(function* () {
               },
             ];
         if (!scope.workspace) {
-          const bound = yield* resolver.inspect(
+          const bound = yield* resolver.inspectIfRepository(
             expected.worktreePath ?? expected.projectWorkspaceRoot ?? scope.cwd,
           );
           if (
+            bound === null ||
             bound.gitDir !== targets[0]!.identity.gitDir ||
             !sameDirectoryIdentity(
               bound.gitDirIdentity,
@@ -124,44 +127,44 @@ const make = Effect.gen(function* () {
           }
           if (!rootCommand) continue;
           for (const change of gitCheckoutChanges(item.input, item.cwd ?? scope.cwd, path)) {
-            const from = yield* resolver.inspect(change.cwd).pipe(Effect.option);
-            if (Option.isNone(from)) continue;
+            const from = yield* resolver
+              .inspectIfRepository(change.cwd)
+              .pipe(Effect.orElseSucceed(() => null));
+            if (from === null) continue;
             const candidates = targets.filter(
               (target) =>
-                target.identity.commonDir === from.value.commonDir &&
+                target.identity.commonDir === from.commonDir &&
                 sameDirectoryIdentity(
                   target.identity.commonDirIdentity,
-                  from.value.commonDirIdentity,
+                  from.commonDirIdentity,
                   platform,
                 ),
             );
             const exact = candidates.filter((target) =>
               [target.identity, target.currentIdentity].some(
                 (identity) =>
-                  identity.gitDir === from.value.gitDir &&
-                  sameDirectoryIdentity(
-                    identity.gitDirIdentity,
-                    from.value.gitDirIdentity,
-                    platform,
-                  ),
+                  identity.gitDir === from.gitDir &&
+                  sameDirectoryIdentity(identity.gitDirIdentity, from.gitDirIdentity, platform),
               ),
             );
             const target =
               exact.length === 1 ? exact[0] : candidates.length === 1 ? candidates[0] : undefined;
             if (!target) continue;
-            const to = yield* resolver.inspect(change.checkoutPath).pipe(Effect.option);
+            const to = yield* resolver
+              .inspectIfRepository(change.checkoutPath)
+              .pipe(Effect.orElseSucceed(() => null));
             if (
-              Option.isNone(to) ||
-              to.value.commonDir !== target.identity.commonDir ||
+              to === null ||
+              to.commonDir !== target.identity.commonDir ||
               !sameDirectoryIdentity(
-                to.value.commonDirIdentity,
+                to.commonDirIdentity,
                 target.identity.commonDirIdentity,
                 platform,
               )
             )
               continue;
-            target.checkoutPath = to.value.checkoutRoot;
-            target.currentIdentity = to.value;
+            target.checkoutPath = to.checkoutRoot;
+            target.currentIdentity = to;
           }
         }
         const refreshed: Array<string> = [];
