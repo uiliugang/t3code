@@ -18,6 +18,7 @@ import {
   effectiveBotName,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+  threadRequiresMultipleRoots,
   type EnvironmentId,
   type MessageId,
   type ModelSelection,
@@ -374,12 +375,17 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       states: uploadStates,
     });
   const currentModelSelection = props.selectedThread.modelSelection;
+  const requireMultipleRoots = threadRequiresMultipleRoots(
+    props.selectedThread,
+    project?.workspaceConfig,
+  );
   const modelUnavailable =
     props.connectionState === "connected" &&
     isModelSelectionUnavailable(
       props.serverConfig,
       currentModelSelection,
       props.selectedThread.projectId,
+      requireMultipleRoots,
     );
   const selectedProviderStatus = (() => {
     if (!props.serverConfig) return null;
@@ -678,6 +684,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     currentModelSelection,
     lockedProviderInstanceId,
     props.selectedThread.projectId,
+    false,
+    requireMultipleRoots,
   );
   const currentModelOption =
     modelOptions.find(

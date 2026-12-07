@@ -202,6 +202,7 @@ export function isModelSelectionUnavailable(
   config: T3ServerConfig | null | undefined,
   selection: ModelSelection | null | undefined,
   projectId: ProjectId | null,
+  requireMultipleRoots = false,
 ): boolean {
   if (!config || !selection) {
     return false;
@@ -209,6 +210,9 @@ export function isModelSelectionUnavailable(
   const provider = config.providers.find(
     (candidate) => candidate.instanceId === selection.instanceId,
   );
+  if (requireMultipleRoots && provider?.supportsMultipleRoots === false) {
+    return true;
+  }
   if (isDisabledForProject(config, provider, selection.instanceId, projectId)) {
     return true;
   }
@@ -231,10 +235,17 @@ export function describeUnavailableModelSelection(
   config: T3ServerConfig | null | undefined,
   selection: ModelSelection,
   projectId: ProjectId | null,
+  requireMultipleRoots = false,
 ): { readonly title: string; readonly detail: string } {
   const provider = config?.providers.find(
     (candidate) => candidate.instanceId === selection.instanceId,
   );
+  if (requireMultipleRoots && provider?.supportsMultipleRoots === false) {
+    return {
+      title: m(msg("Provider does not support this workspace")),
+      detail: m(msg("This provider does not support multi-repository workspaces.")),
+    };
+  }
   const driver = selectionDriver(config, selection.instanceId);
   if (isDriverDisallowed(config, driver)) {
     const label = providerDisplayLabel({
@@ -272,6 +283,7 @@ export function resolveSelectableModelSelection(
   config: T3ServerConfig | null | undefined,
   selection: ModelSelection | null,
   projectId: ProjectId | null,
+  requireMultipleRoots = false,
 ): ModelSelection | null {
   if (!selection || !config) {
     return selection;
@@ -279,6 +291,9 @@ export function resolveSelectableModelSelection(
   const provider = config.providers.find(
     (candidate) => candidate.instanceId === selection.instanceId,
   );
+  if (requireMultipleRoots && provider?.supportsMultipleRoots === false) {
+    return null;
+  }
   const driver =
     provider?.driver ?? config.settings?.providerInstances[selection.instanceId]?.driver;
   if (driver === "antigravity" || provider?.customModelsOnly) {
@@ -296,8 +311,14 @@ export function resolveDefaultableModelSelection(
   config: T3ServerConfig | null | undefined,
   selection: ModelSelection | null,
   projectId: ProjectId | null,
+  requireMultipleRoots = false,
 ): ModelSelection | null {
-  const usable = resolveSelectableModelSelection(config, selection, projectId);
+  const usable = resolveSelectableModelSelection(
+    config,
+    selection,
+    projectId,
+    requireMultipleRoots,
+  );
   if (!usable || !config) {
     return usable;
   }
@@ -348,6 +369,7 @@ export function buildModelOptions(
   providerInstanceId: ModelSelection["instanceId"] | undefined,
   projectId: ProjectId | null,
   includeHidden = false,
+  requireMultipleRoots = false,
 ): ReadonlyArray<ModelOption> {
   if (!config) {
     return computeModelOptions(
@@ -356,6 +378,7 @@ export function buildModelOptions(
       providerInstanceId,
       projectId,
       includeHidden,
+      requireMultipleRoots,
     );
   }
   let byArguments = modelOptionsCache.get(config);
@@ -368,6 +391,7 @@ export function buildModelOptions(
     providerInstanceId ?? null,
     projectId,
     includeHidden,
+    requireMultipleRoots,
   ]);
   let options = byArguments.get(key);
   if (!options) {
@@ -377,6 +401,7 @@ export function buildModelOptions(
       providerInstanceId,
       projectId,
       includeHidden,
+      requireMultipleRoots,
     );
     byArguments.set(key, options);
   }
@@ -389,6 +414,7 @@ function computeModelOptions(
   providerInstanceId: ModelSelection["instanceId"] | undefined,
   projectId: ProjectId | null,
   includeHidden: boolean,
+  requireMultipleRoots: boolean,
 ): ReadonlyArray<ModelOption> {
   const options = new Map<string, ModelOption>();
   const lockedProvider = config?.providers.find(
@@ -448,6 +474,7 @@ function computeModelOptions(
       !matchesLockedProvider(provider) ||
       isDriverDisallowed(config, provider.driver) ||
       !isProviderEnabledForProject(config, provider, projectId) ||
+      (requireMultipleRoots && provider.supportsMultipleRoots === false) ||
       !provider.installed ||
       provider.auth.status === "unauthenticated" ||
       (provider.driver === "antigravity" && provider.availability === "unavailable")
@@ -557,6 +584,7 @@ function computeModelOptions(
         isDefault: false,
         isLegacy: model?.isLegacy === true,
         ...(isModelSelectionUnavailable(config, fallbackModelSelection, projectId) ||
+        (requireMultipleRoots && provider?.supportsMultipleRoots === false) ||
         (provider !== undefined && !isProviderEnabledForProject(config, provider, projectId)) ||
         provider?.updateRequiredModels?.some((gated) => gated.slug === fallbackModelSelection.model)
           ? { isUnavailable: true }

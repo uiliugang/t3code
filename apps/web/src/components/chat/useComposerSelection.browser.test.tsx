@@ -80,8 +80,12 @@ function Picker(props: {
   runtime: Parameters<typeof useComposerSelection>[0]["activeRuntime"];
   model?: string;
   draftTarget?: Parameters<typeof useComposerSelection>[0]["composerDraftTarget"];
+  providers?: ReadonlyArray<ServerProvider>;
+  requiresMultipleRoots?: boolean;
+  instanceId?: ProviderInstanceId;
 }) {
-  const { onProviderModelSelectStable } = useComposerSelection({
+  const instanceId = props.instanceId ?? cursor;
+  const { getModelDisabledReason, onProviderModelSelectStable } = useComposerSelection({
     environmentId,
     composerDraftTarget: props.draftTarget ?? scopeThreadRef(environmentId, props.thread.id),
     draftThread: null,
@@ -89,11 +93,12 @@ function Picker(props: {
     activeRuntime: props.runtime,
     activeProjectSettings: { settings: { newWorktreesStartFromOrigin: false } },
     settings: DEFAULT_UNIFIED_SETTINGS,
-    providerStatuses: providers,
+    providerStatuses: props.providers ?? providers,
     lockedProvider: null,
     supportsProviderSwitchingViaHandoff: true,
     multipleModelSelections: null,
     runtimeMode: "full-access",
+    requiresMultipleRoots: props.requiresMultipleRoots ?? false,
     isLocalDraftThread: false,
     canOverrideServerThreadEnvMode: false,
     setPendingServerThreadEnvModeEntry: () => {},
@@ -101,12 +106,17 @@ function Picker(props: {
     scheduleComposerFocus: () => {},
   });
   return (
-    <button
-      type="button"
-      onClick={() => onProviderModelSelectStable(cursor, props.model ?? stored.model)}
-    >
-      Pick the model
-    </button>
+    <>
+      <button
+        type="button"
+        onClick={() => onProviderModelSelectStable(instanceId, props.model ?? stored.model)}
+      >
+        Pick the model
+      </button>
+      <span data-testid="model-disabled-reason">
+        {getModelDisabledReason(instanceId, props.model ?? stored.model) ?? ""}
+      </span>
+    </>
   );
 }
 
@@ -151,4 +161,144 @@ it("keeps a queued edit's model pick in its own draft", async () => {
   );
   expect(store.getComposerDraft(threadRef)).toBeNull();
   expect(setModelSelection).not.toHaveBeenCalled();
+});
+
+function provider(
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+  model: string,
+  supportsMultipleRoots?: boolean,
+): ServerProvider {
+  return {
+    instanceId,
+    driver,
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    models: [{ slug: model, name: model, isCustom: false, capabilities: {} }],
+    slashCommands: [],
+    skills: [],
+    ...(supportsMultipleRoots === undefined ? {} : { supportsMultipleRoots }),
+  };
+}
+
+const claudeInstance = ProviderInstanceId.make("claude");
+const unsupportedInstance = ProviderInstanceId.make("pi");
+const legacyInstance = ProviderInstanceId.make("codex");
+const multiRootProviders: ReadonlyArray<ServerProvider> = [
+  provider(cursor, ProviderDriverKind.make("cursor"), "auto-smart", true),
+  provider(claudeInstance, ProviderDriverKind.make("claudeAgent"), "claude-opus-5-5", true),
+  provider(unsupportedInstance, ProviderDriverKind.make("pi"), "pi-model", false),
+  provider(legacyInstance, ProviderDriverKind.make("codex"), "gpt-6"),
+];
+
+it("disables a provider that cannot open a multi-root workspace", async () => {
+  const thread = cursorThread("thread-multi-root-disabled");
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <Picker
+        thread={thread}
+        runtime={null}
+        providers={multiRootProviders}
+        requiresMultipleRoots
+        instanceId={unsupportedInstance}
+        model="pi-model"
+      />
+    </AppAtomRegistryProvider>,
+  );
+  expect(screen.getByTestId("model-disabled-reason").element().textContent).toBe(
+    "This provider does not support multi-repository workspaces.",
+  );
+});
+
+it("leaves a supported provider enabled in a multi-root workspace", async () => {
+  const thread = cursorThread("thread-multi-root-supported");
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <Picker
+        thread={thread}
+        runtime={null}
+        providers={multiRootProviders}
+        requiresMultipleRoots
+        instanceId={claudeInstance}
+        model="claude-opus-5-5"
+      />
+    </AppAtomRegistryProvider>,
+  );
+  expect(screen.getByTestId("model-disabled-reason").element().textContent).toBe("");
+});
+
+it("blocks picking an unsupported provider", async () => {
+  const { setModelSelection } = setup();
+  const thread = cursorThread("thread-multi-root-blocked");
+  const threadRef = scopeThreadRef(environmentId, thread.id);
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <Picker
+        thread={thread}
+        runtime={null}
+        providers={multiRootProviders}
+        requiresMultipleRoots
+        instanceId={unsupportedInstance}
+        model="pi-model"
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await screen.getByRole("button", { name: "Pick the model" }).click();
+  expect(useComposerDraftStore.getState().getComposerDraft(threadRef)).toBeNull();
+  expect(setModelSelection).not.toHaveBeenCalled();
+});
+
+it("allows picking a supported provider in a multi-root workspace", async () => {
+  const thread = cursorThread("thread-multi-root-allowed");
+  const threadRef = scopeThreadRef(environmentId, thread.id);
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <Picker
+        thread={thread}
+        runtime={null}
+        providers={multiRootProviders}
+        requiresMultipleRoots
+        instanceId={claudeInstance}
+        model="claude-opus-5-5"
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await screen.getByRole("button", { name: "Pick the model" }).click();
+  await vi.waitFor(() =>
+    expect(
+      useComposerDraftStore.getState().getComposerDraft(threadRef)?.modelSelectionByProvider[
+        claudeInstance
+      ]?.model,
+    ).toBe("claude-opus-5-5"),
+  );
+});
+
+it("keeps a provider without a multiple-roots capability selectable", async () => {
+  const thread = cursorThread("thread-multi-root-legacy");
+  const threadRef = scopeThreadRef(environmentId, thread.id);
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <Picker
+        thread={thread}
+        runtime={null}
+        providers={multiRootProviders}
+        requiresMultipleRoots
+        instanceId={legacyInstance}
+        model="gpt-6"
+      />
+    </AppAtomRegistryProvider>,
+  );
+  expect(screen.getByTestId("model-disabled-reason").element().textContent).toBe("");
+  await screen.getByRole("button", { name: "Pick the model" }).click();
+  await vi.waitFor(() =>
+    expect(
+      useComposerDraftStore.getState().getComposerDraft(threadRef)?.modelSelectionByProvider[
+        legacyInstance
+      ]?.model,
+    ).toBe("gpt-6"),
+  );
 });

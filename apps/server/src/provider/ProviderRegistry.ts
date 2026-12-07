@@ -440,14 +440,21 @@ const haveProvidersChanged = (
   nextProviders: ReadonlyArray<ServerProvider>,
 ): boolean => !Equal.equals(previousProviders, nextProviders);
 
-const readSupportsReadOnly = (instance: ProviderInstance): Effect.Effect<boolean | undefined> =>
+const readAdapterCapabilities = (
+  instance: ProviderInstance,
+): Effect.Effect<
+  { readonly supportsReadOnly: boolean; readonly supportsMultipleRoots: boolean } | undefined
+> =>
   Effect.suspend(() => {
     const adapter = instance.orchestrationAdapter;
     if (typeof adapter?.getCapabilities !== "function") {
       return Effect.undefined;
     }
     return adapter.getCapabilities().pipe(
-      Effect.map((capabilities) => capabilities.runtimePolicy.supportsReadOnly === true),
+      Effect.map((capabilities) => ({
+        supportsReadOnly: capabilities.runtimePolicy.supportsReadOnly === true,
+        supportsMultipleRoots: capabilities.workspace?.multipleRoots === true,
+      })),
       Effect.orElseSucceed(() => undefined),
     );
   });
@@ -470,14 +477,20 @@ const correlateSnapshotWithSource = (
       ),
     );
   }
-  if (snapshot.supportsReadOnly !== undefined || source.supportsReadOnly === undefined) {
-    return Effect.succeed(snapshot);
-  }
-  return source.supportsReadOnly.pipe(
-    Effect.map((supportsReadOnly) =>
-      supportsReadOnly === undefined ? snapshot : { ...snapshot, supportsReadOnly },
-    ),
-  );
+  return Effect.gen(function* () {
+    const needsReadOnly = snapshot.supportsReadOnly === undefined;
+    const needsMultipleRoots = snapshot.supportsMultipleRoots === undefined;
+    if ((!needsReadOnly && !needsMultipleRoots) || source.adapterCapabilities === undefined) {
+      return snapshot;
+    }
+    const capabilities = yield* source.adapterCapabilities;
+    if (capabilities === undefined) return snapshot;
+    return {
+      ...snapshot,
+      ...(needsReadOnly ? { supportsReadOnly: capabilities.supportsReadOnly } : {}),
+      ...(needsMultipleRoots ? { supportsMultipleRoots: capabilities.supportsMultipleRoots } : {}),
+    };
+  });
 };
 
 const snapshotInstanceKey = (provider: ServerProvider): ProviderInstanceId => {
@@ -491,7 +504,7 @@ const buildSnapshotSource = (instance: ProviderInstance): ProviderSnapshotSource
   getSnapshot: instance.snapshot.getSnapshot,
   refresh: instance.snapshot.refresh,
   streamChanges: instance.snapshot.streamChanges,
-  supportsReadOnly: readSupportsReadOnly(instance),
+  adapterCapabilities: readAdapterCapabilities(instance),
 });
 
 export const layer = Layer.effect(

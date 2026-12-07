@@ -315,8 +315,14 @@ export const layerFromProjectStore: Layer.Layer<
                       ),
                     )
               : undefined;
+          if (workspace.bindings.length > 1 && capabilities?.workspace?.multipleRoots !== true) {
+            return yield* new RuntimePolicyResolveError({
+              projectId: input.thread.projectId,
+              providerInstanceId: input.modelSelection.instanceId,
+              cause: "This provider does not support multi-repository workspaces.",
+            });
+          }
           if (
-            (workspace.bindings.length > 1 && capabilities?.workspace?.multipleRoots !== true) ||
             workspace.bindings.some((binding) => binding.accessIntent === "read_only") ||
             !workspace.bindings.some((binding) => binding.rootId === workspace.primaryRootId)
           ) {

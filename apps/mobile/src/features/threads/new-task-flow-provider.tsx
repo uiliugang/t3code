@@ -24,6 +24,7 @@ import {
   MessageId,
   repositoryGroupingKeyOf,
   ThreadId,
+  workspaceConfigRequiresMultipleRoots,
 } from "@t3tools/contracts";
 import { threadContextsOutsideEnvironment } from "@t3tools/shared/composerContextReferences";
 import { isTriagePrompt, replaceTriagePlaybookLink } from "@t3tools/shared/triagePrompt";
@@ -481,12 +482,16 @@ export function NewTaskFlowProvider(
     managedPolicy,
   );
 
+  const requireMultipleRoots = workspaceConfigRequiresMultipleRoots(
+    selectedProject?.workspaceConfig,
+  );
   // Antigravity keeps unavailable selections so sign-out or a catalog change
   // cannot switch the user's model.
   const draftModelSelection = resolveSelectableModelSelection(
     selectedEnvironmentServerConfig,
     selectedProjectDraft.modelSelection ?? null,
     selectedProject?.id ?? null,
+    requireMultipleRoots,
   );
   const configuredModel = resolveVirtualModel(
     projectSettings.settings,
@@ -498,17 +503,21 @@ export function NewTaskFlowProvider(
         selectedEnvironmentServerConfig,
         configuredModel,
         selectedProject?.id ?? null,
+        requireMultipleRoots,
       );
   const stickyModelSelection = resolveDefaultableModelSelection(
     selectedEnvironmentServerConfig,
     storedStickyModelSelection,
     selectedProject?.id ?? null,
+    requireMultipleRoots,
   );
   const modelOptions = buildModelOptions(
     selectedEnvironmentServerConfig,
     draftModelSelection ?? projectDefaultModelSelection ?? stickyModelSelection,
     undefined,
     selectedProject?.id ?? null,
+    false,
+    requireMultipleRoots,
   );
 
   const selectedDefaultModel = resolveNewTaskModelSelection({

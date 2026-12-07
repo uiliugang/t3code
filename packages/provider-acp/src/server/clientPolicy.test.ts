@@ -1,6 +1,14 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import {
+  ExecutionResourceId,
+  ProjectId,
+  RepositoryStoreId,
+  WorkspaceRevisionId,
+  WorkspaceRootId,
+  type ThreadWorkspaceRevision,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -14,6 +22,55 @@ import {
   makeAcpClientPolicyGrants,
   type AcpRuntimePolicy,
 } from "./clientPolicy.ts";
+
+function workspaceRevision(input: {
+  readonly primary: string;
+  readonly bound: string;
+  readonly boundAccessIntent?: "write" | "read_only";
+}): ThreadWorkspaceRevision {
+  const resource = (name: string, checkoutRoot: string) => ({
+    id: ExecutionResourceId.make(`resource:${name}`),
+    storeId: RepositoryStoreId.make(`store:${name}`),
+    name,
+    checkoutRoot,
+    ownership: "managed" as const,
+    generation: 1,
+    identity: {
+      checkoutRoot,
+      gitDir: `${checkoutRoot}/.git`,
+      commonDir: `${checkoutRoot}/.git`,
+      gitDirIdentity: `inode:${name}`,
+      commonDirIdentity: `common-inode:${name}`,
+    },
+  });
+  const binding = (name: string, executionPath: string, accessIntent: "write" | "read_only") => ({
+    rootId: WorkspaceRootId.make(name),
+    alias: name,
+    description: name,
+    accessIntent,
+    resourceId: ExecutionResourceId.make(`resource:${name}`),
+    relativeSubpath: "",
+    sourcePathAtBind: executionPath,
+    executionPath,
+    launchBaseRef: "main",
+    launchBaseCommit: "abc123",
+    launchBranch: "main",
+  });
+  return {
+    id: WorkspaceRevisionId.make("workspace:client-policy"),
+    projectId: ProjectId.make("project:client-policy"),
+    sourceProjectVersion: 1,
+    previousRevisionId: null,
+    primaryRootId: WorkspaceRootId.make("primary"),
+    mode: "existing",
+    createdAt: "2026-10-28T00:00:00Z",
+    resources: [resource("primary", input.primary), resource("bound", input.bound)],
+    bindings: [
+      binding("primary", input.primary, "write"),
+      binding("bound", input.bound, input.boundAccessIntent ?? "write"),
+    ],
+  };
+}
 
 function permissionRequest(
   kind: NonNullable<EffectAcpSchema.RequestPermissionRequest["toolCall"]["kind"]>,
@@ -327,6 +384,51 @@ describe("acpPermissionDisposition", () => {
         ),
         "allow",
         "non-existent descendants of a real in-root ancestor remain writable",
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("treats the thread's write-bound repositories as writable roots", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceCwd = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-acp-policy-cwd-",
+      });
+      const boundRepo = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-acp-policy-bound-",
+      });
+      const outside = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-acp-policy-outside-",
+      });
+      const workspace = workspaceRevision({ primary: workspaceCwd, bound: boundRepo });
+      const policy: AcpRuntimePolicy = {
+        runtimeMode: "auto-accept-edits",
+        cwd: workspaceCwd,
+        workspace,
+      };
+      const edit = (target: string) =>
+        acpPermissionDisposition(policy, permissionRequest("edit", [{ path: target }]));
+
+      assert.equal(edit(path.join(workspaceCwd, "src", "a.ts")), "allow");
+      assert.equal(edit(path.join(boundRepo, "generated.ts")), "allow");
+      assert.equal(edit(path.join(outside, "file.ts")), "ask");
+
+      // A read-only binding stays outside the writable roots.
+      const readOnlyBound: AcpRuntimePolicy = {
+        ...policy,
+        workspace: workspaceRevision({
+          primary: workspaceCwd,
+          bound: outside,
+          boundAccessIntent: "read_only",
+        }),
+      };
+      assert.equal(
+        acpPermissionDisposition(
+          readOnlyBound,
+          permissionRequest("edit", [{ path: path.join(outside, "file.ts") }]),
+        ),
+        "ask",
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );

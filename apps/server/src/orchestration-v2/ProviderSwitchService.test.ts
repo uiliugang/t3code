@@ -5,6 +5,8 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   ThreadId,
+  WorkspaceRootId,
+  type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -16,9 +18,12 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { acpSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import * as ProviderSwitch from "./ProviderSwitchService.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { workspaceFixture } from "./testkit/workspaceFixtures.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const currentInstanceId = ProviderInstanceId.make("codex_primary");
+const singleRootInstanceId = ProviderInstanceId.make("codex_single_root");
+const multiRootInstanceId = ProviderInstanceId.make("codex_multi_root");
 const currentSessionId = ProviderSessionId.make("session_primary");
 const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
 const capabilitiesWithoutModelSwitch = {
@@ -27,6 +32,10 @@ const capabilitiesWithoutModelSwitch = {
     ...CodexProviderCapabilitiesV2.sessions,
     supportsModelSwitchInSession: false,
   },
+};
+const singleRootCapabilities = {
+  ...capabilitiesWithoutModelSwitch,
+  workspace: { multipleRoots: false, readOnlyRoots: false },
 };
 
 function projection(): OrchestrationV2ThreadProjection {
@@ -52,6 +61,38 @@ function projection(): OrchestrationV2ThreadProjection {
   } as unknown as OrchestrationV2ThreadProjection;
 }
 
+function multiRootProjection(): OrchestrationV2ThreadProjection {
+  const base = projection();
+  return {
+    ...base,
+    thread: { ...base.thread, workspace: workspaceFixture() },
+  } as OrchestrationV2ThreadProjection;
+}
+
+function configOnlyMultiRootProjection(): OrchestrationV2ThreadProjection {
+  const base = projection();
+  const root = (name: string) => ({
+    id: WorkspaceRootId.make(name),
+    alias: name,
+    sourcePath: `/repos/${name}`,
+    description: "",
+    defaultSelected: true,
+    accessIntent: "write" as const,
+  });
+  return {
+    ...base,
+    thread: {
+      ...base.thread,
+      workspace: undefined,
+      workspaceConfiguration: {
+        version: 1,
+        primaryRootId: WorkspaceRootId.make("frontend"),
+        roots: [root("frontend"), root("backend")],
+      },
+    },
+  } as OrchestrationV2ThreadProjection;
+}
+
 function deadSessionRecord(
   id: string,
   status: "stopped" | "error",
@@ -69,13 +110,17 @@ function layerTest(
   metadata: Readonly<Record<string, { continuationKey: string }>>,
   planSelectionTransition: ProviderAdapter.ProviderAdapterV2["Service"]["planSelectionTransition"] = () =>
     Effect.succeed({ type: "restart_session" }),
+  capabilitiesFor: (
+    instanceId: ProviderInstanceId,
+  ) => Effect.Effect<OrchestrationV2ProviderCapabilities> = () =>
+    Effect.succeed(capabilitiesWithoutModelSwitch),
 ) {
   const adapter = (
     instanceId: ProviderInstanceId,
   ): ProviderAdapter.ProviderAdapterV2["Service"] => ({
     instanceId,
     driver,
-    getCapabilities: () => Effect.succeed(capabilitiesWithoutModelSwitch),
+    getCapabilities: () => capabilitiesFor(instanceId),
     planSelectionTransition,
     openSession: () => Effect.die("ProviderSwitchService tests do not open sessions."),
   });
@@ -93,12 +138,14 @@ function layerTest(
         ? Effect.fail(
             new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
           )
-        : Effect.succeed({
-            driver,
-            continuationKey: value.continuationKey,
-            enabled: true,
-            capabilities: capabilitiesWithoutModelSwitch,
-          });
+        : capabilitiesFor(instanceId).pipe(
+            Effect.map((capabilities) => ({
+              driver,
+              continuationKey: value.continuationKey,
+              enabled: true,
+              capabilities,
+            })),
+          );
     },
   });
   return ProviderSwitch.layer.pipe(Layer.provide(layerRegistry));
@@ -319,4 +366,101 @@ it.effect(
         ),
       ),
     ),
+);
+
+it.effect(
+  "rejects switching a multi-repository thread to a provider without multi-root support",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
+      const error = yield* service
+        .plan({
+          projection: multiRootProjection(),
+          targetModelSelection: { instanceId: singleRootInstanceId, model: "gpt-5.1-codex" },
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(error, ProviderSwitch.ProviderSwitchPlanError);
+      assert.include(
+        JSON.stringify(error),
+        "This provider does not support multi-repository workspaces.",
+      );
+    }).pipe(
+      Effect.provide(
+        layerTest(
+          {
+            [currentInstanceId]: { continuationKey: "codex:account:primary" },
+            [singleRootInstanceId]: { continuationKey: "codex:account:primary" },
+          },
+          undefined,
+          (instanceId) =>
+            Effect.succeed(
+              instanceId === singleRootInstanceId
+                ? singleRootCapabilities
+                : capabilitiesWithoutModelSwitch,
+            ),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "rejects switching a config-only multi-root thread to a provider without multi-root support",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
+      const error = yield* service
+        .plan({
+          projection: configOnlyMultiRootProjection(),
+          targetModelSelection: { instanceId: singleRootInstanceId, model: "gpt-5.1-codex" },
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(error, ProviderSwitch.ProviderSwitchPlanError);
+      assert.include(
+        JSON.stringify(error),
+        "This provider does not support multi-repository workspaces.",
+      );
+    }).pipe(
+      Effect.provide(
+        layerTest(
+          {
+            [currentInstanceId]: { continuationKey: "codex:account:primary" },
+            [singleRootInstanceId]: { continuationKey: "codex:account:primary" },
+          },
+          undefined,
+          (instanceId) =>
+            Effect.succeed(
+              instanceId === singleRootInstanceId
+                ? singleRootCapabilities
+                : capabilitiesWithoutModelSwitch,
+            ),
+        ),
+      ),
+    ),
+);
+
+it.effect("switches a multi-repository thread off a provider that cannot enforce it", () =>
+  Effect.gen(function* () {
+    const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
+    const result = yield* service.plan({
+      projection: multiRootProjection(),
+      targetModelSelection: { instanceId: multiRootInstanceId, model: "gpt-5.1-codex" },
+    });
+    assert.notEqual(result.transition.type, "reject");
+  }).pipe(
+    Effect.provide(
+      layerTest(
+        {
+          [currentInstanceId]: { continuationKey: "codex:account:primary" },
+          [multiRootInstanceId]: { continuationKey: "codex:account:primary" },
+        },
+        undefined,
+        (instanceId) =>
+          Effect.succeed(
+            instanceId === currentInstanceId
+              ? singleRootCapabilities
+              : capabilitiesWithoutModelSwitch,
+          ),
+      ),
+    ),
+  ),
 );

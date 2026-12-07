@@ -1617,7 +1617,7 @@ it.effect(
       const rejected = yield* orchestrator.dispatch(command).pipe(Effect.flip);
       assert.equal(rejected._tag, "OrchestratorDispatchError");
       if (rejected._tag === "OrchestratorDispatchError") {
-        assert.include(String(rejected.cause), "workspace configuration");
+        assert.include(String(rejected.cause), "multi-repository workspaces");
       }
       const parent = yield* orchestrator.getThreadProjection(command.threadId);
       assert.equal(parent.runs.find((run) => run.id === command.runId)?.status, "queued");

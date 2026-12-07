@@ -3,6 +3,7 @@ import {
   OrchestrationV2ThreadProjection,
   ProviderSessionId,
   ThreadId,
+  threadRequiresMultipleRoots,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Context from "effect/Context";
@@ -117,6 +118,18 @@ export const layer: Layer.Layer<
           // workspace of whichever thread opened it, not a move of this thread.
           const workspace =
             projection.thread.worktreePath ?? currentSession?.cwd ?? "<unresolved-workspace>";
+          // Only the target decides: a thread stuck on an unsupported provider can still switch away.
+          const targetLacksMultipleRoots =
+            Option.isSome(targetInstance) &&
+            threadRequiresMultipleRoots(projection.thread) &&
+            targetInstance.value.capabilities.workspace?.multipleRoots !== true;
+          if (targetLacksMultipleRoots) {
+            return yield* new ProviderSwitchPlanError({
+              threadId: projection.thread.id,
+              targetProviderInstanceId: targetModelSelection.instanceId,
+              cause: "This provider does not support multi-repository workspaces.",
+            });
+          }
           const transition =
             Option.isNone(targetInstance) || Option.isNone(targetAdapter)
               ? ({

@@ -10942,8 +10942,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const workspace = parentProjection.thread.workspace;
         if (
           workspace !== undefined &&
-          ((workspace.bindings.length > 1 && capabilities.workspace?.multipleRoots !== true) ||
-            workspace.bindings.some((binding) => binding.accessIntent === "read_only") ||
+          workspace.bindings.length > 1 &&
+          capabilities.workspace?.multipleRoots !== true
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "This provider does not support multi-repository workspaces.",
+          });
+        }
+        if (
+          workspace !== undefined &&
+          (workspace.bindings.some((binding) => binding.accessIntent === "read_only") ||
             !workspace.bindings.some((binding) => binding.rootId === workspace.primaryRootId))
         ) {
           return yield* new OrchestratorDispatchError({

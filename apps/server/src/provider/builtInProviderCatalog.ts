@@ -9,5 +9,8 @@ export type ProviderSnapshotSource = {
   readonly getSnapshot: ManagedServerProvider["getSnapshot"];
   readonly refresh: ManagedServerProvider["refresh"];
   readonly streamChanges: Stream.Stream<ServerProvider>;
-  readonly supportsReadOnly?: Effect.Effect<boolean | undefined>;
+  /** Read once per snapshot publish so one `getCapabilities()` call covers every derived flag. */
+  readonly adapterCapabilities?: Effect.Effect<
+    { readonly supportsReadOnly: boolean; readonly supportsMultipleRoots: boolean } | undefined
+  >;
 };

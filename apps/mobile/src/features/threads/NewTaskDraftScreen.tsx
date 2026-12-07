@@ -40,6 +40,7 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   resolveEnvironmentMachineKind,
+  workspaceConfigRequiresMultipleRoots,
 } from "@t3tools/contracts";
 
 import { ComposerEditor, type ComposerEditorHandle } from "../../components/ComposerEditor";
@@ -652,18 +653,23 @@ export function NewTaskDraftScreen(props: {
     ) {
       return null;
     }
+    const requireMultipleRoots = workspaceConfigRequiresMultipleRoots(
+      selectedProject.workspaceConfig,
+    );
     if (
       environmentConnected &&
       isModelSelectionUnavailable(
         selectedEnvironmentServerConfig,
         modelSelection,
         selectedProject.id,
+        requireMultipleRoots,
       )
     ) {
       const { title, detail } = describeUnavailableModelSelection(
         selectedEnvironmentServerConfig,
         modelSelection,
         selectedProject.id,
+        requireMultipleRoots,
       );
       Dialog.alert(t(title), t(detail));
       return null;
