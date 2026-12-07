@@ -77,6 +77,7 @@ const reactTests = [
   "src/native/V5StackHeader.ios.test.tsx",
   "src/native/createV5StackNavigator.ios.test.tsx",
   "src/native/useRetryingImageSource.test.tsx",
+  "src/native/EnrichedMarkdownText.test.tsx",
   "src/state/queries.debounce.test.tsx",
   "src/state/use-vcs-action-state.test.tsx",
   "src/features/terminal/useTerminalExitNavigation.test.tsx",
