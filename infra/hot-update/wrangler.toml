@@ -1,0 +1,10 @@
+name = "t3code-hot-update"
+main = "worker.ts"
+compatibility_date = "2026-01-01"
+
+routes = [{ pattern = "ota.uiliugang.site", custom_domain = true }]
+
+[vars]
+GITHUB_REPO = "uiliugang/t3code"
+LIVE_TAG = "hot-update-live"
+CACHE_TTL_SECONDS = "60"
