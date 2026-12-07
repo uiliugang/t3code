@@ -338,6 +338,11 @@ export type SkillSnapshot = typeof SkillSnapshot.Type;
 export const SkillInspect = Schema.Union([
   Schema.Struct({ type: Schema.Literal("adopt"), path: Schema.String }),
   Schema.Struct({ type: Schema.Literal("diff"), id: SkillKey }),
+  Schema.Struct({
+    type: Schema.Literal("view"),
+    source: SkillCopySource,
+    file: Schema.optionalKey(Schema.String),
+  }),
 ]);
 export type SkillInspect = typeof SkillInspect.Type;
 export const SkillInspection = Schema.Struct({
@@ -345,6 +350,7 @@ export const SkillInspection = Schema.Struct({
   description: Schema.String,
   digest: SkillKey,
   candidateDigest: Schema.NullOr(SkillKey),
+  directory: Schema.optionalKey(Schema.String),
   origin: Schema.optionalKey(SkillOrigin),
   external: Schema.Boolean,
   files: Schema.Array(

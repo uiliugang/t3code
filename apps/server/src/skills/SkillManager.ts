@@ -571,6 +571,7 @@ const make = Effect.gen(function* () {
           description: data.description,
           digest: data.digest,
           candidateDigest: null,
+          directory: description.identity,
           ...(description.origin ? { origin: description.origin } : {}),
           external: description.external,
           files: data.files.map((file) => ({
@@ -582,7 +583,57 @@ const make = Effect.gen(function* () {
           truncated: data.truncated,
         };
       }
+      if (input.type === "view") {
+        let directory: string;
+        let external = false;
+        let origin: SkillOrigin | undefined;
+        if ("id" in input.source) {
+          const skill = yield* get(input.source.id);
+          if (!skill.activeDigest)
+            return yield* new SkillManagerError({ operation: "inspect", reason: "not-found" });
+          directory = yield* fs.realPath(activePath(skill.id));
+        } else {
+          const description = withCopiedOrigin(
+            yield* discovery.describe(input.source.path),
+            yield* Ref.get(state),
+          );
+          directory = description.identity;
+          external = description.external;
+          origin = description.origin;
+        }
+        const data = yield* packages.inspect(directory);
+        if (input.file && !data.files.some((entry) => entry.path === input.file))
+          return yield* new SkillManagerError({ operation: "inspect", reason: "not-found" });
+        const requestedFile =
+          input.file ??
+          (data.files.some((entry) => entry.path === "SKILL.md")
+            ? "SKILL.md"
+            : data.files[0]?.path);
+        const selected = requestedFile
+          ? yield* packages.readFileText(directory, requestedFile)
+          : undefined;
+        return {
+          name: data.name,
+          description: data.description,
+          digest: data.digest,
+          candidateDigest: null,
+          directory,
+          ...(origin ? { origin } : {}),
+          external,
+          files: data.files.map((file) => ({
+            path: file.path,
+            status: "unchanged" as const,
+            before: "",
+            after:
+              file.path === requestedFile ? (selected?.text ?? "") : input.file ? "" : file.text,
+          })),
+          truncated: selected ? selected.truncated : data.truncated,
+        };
+      }
       const skill = yield* get(input.id);
+      const directory = skill.activeDigest
+        ? yield* fs.realPath(activePath(skill.id)).pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
       const current = skill.activeDigest
         ? yield* packages.inspect(activePath(skill.id))
         : undefined;
@@ -603,6 +654,7 @@ const make = Effect.gen(function* () {
         description: skill.description,
         digest: current?.digest ?? candidate?.digest ?? skill.id,
         candidateDigest,
+        ...(directory ? { directory } : {}),
         external: false,
         truncated: Boolean(current?.truncated || candidate?.truncated),
         files: [...new Set([...before.keys(), ...after.keys()])].toSorted().map((file) => ({
