@@ -368,6 +368,12 @@ export function makeAntigravityAcpAdapterFlavor(
       : {
           watchPromptOutcome: (sessionId, turnStart) =>
             watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
+          outcomeRetry: {
+            maxAttempts: 3,
+            maxTotalAttempts: 6,
+            baseDelay: "2 seconds",
+            maxDelay: "8 seconds",
+          },
           watchRunningOutputTokens: (sessionId) =>
             watchAntigravityRunningOutputTokens(profileDirectory, sessionId),
           subagentsOutlivingPrompt: ({ sessionId, nativeTaskIds, childSessionIds }) =>
