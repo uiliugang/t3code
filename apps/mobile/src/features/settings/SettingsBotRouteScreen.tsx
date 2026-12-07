@@ -85,7 +85,8 @@ const BOT_ACTIVITY_WINDOW_LABELS: Readonly<Record<BotActivityWindow, string | Ms
 /**
  * Picks the one connected environment this page edits. A manual switch in the page wins, then the
  * environment the page was pushed for, then a single Settings filter selection, then the first
- * environment with Bot enabled (as Web does), and finally the first connected environment.
+ * Bot-enabled environment inside the Settings filter (the row the list showed), then the first
+ * Bot-enabled environment overall (as Web does), and finally the first connected environment.
  */
 export function resolveBotSettingsTarget(input: {
   readonly availableTargets: readonly SettingsTarget[];
@@ -107,6 +108,12 @@ export function resolveBotSettingsTarget(input: {
   const filtered =
     filterSelectedTargets.length === 1 ? byId(filterSelectedTargets[0]?.environmentId) : undefined;
   if (filtered !== undefined) return filtered;
+  // Stay inside the Settings filter: the list row showed the first Bot-enabled environment there,
+  // so jumping to a global one would open a different environment than the tapped row.
+  const filteredBotEnabled = filterSelectedTargets
+    .map((target) => byId(target.environmentId))
+    .find((target) => target?.serverConfig.settings.botEnabled === true);
+  if (filteredBotEnabled !== undefined) return filteredBotEnabled;
   return (
     availableTargets.find((target) => target.serverConfig.settings.botEnabled === true) ??
     availableTargets[0] ??
@@ -501,7 +508,7 @@ export function SettingsBotRouteScreen({
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
-        {scopedTarget === null || activeEnvironment === null ? (
+        {scopedTarget === null ? (
           <Text className="px-2 text-base text-foreground-muted">
             {gt`Connect an environment first.`}
           </Text>
@@ -512,10 +519,10 @@ export function SettingsBotRouteScreen({
                 <View className="gap-1.5">
                   <Text className="text-sm font-t3-medium text-foreground-muted">{gt`Name`}</Text>
                   <BotNameField
-                    key={activeEnvironment.environmentId}
+                    key={scopedTarget.environment.environmentId}
                     value={scopedTarget.settings.botName}
                     disabled={disabledFor("botName")}
-                    onChange={(botName) => writeToTarget(activeEnvironment, { botName })}
+                    onChange={(botName) => writeToTarget(scopedTarget.environment, { botName })}
                   />
                 </View>
                 <View className="gap-2 pt-1">
@@ -535,7 +542,9 @@ export function SettingsBotRouteScreen({
                               accessibilityLabel={label}
                               accessibilityState={{ selected, disabled: disabledFor("botIcon") }}
                               disabled={disabledFor("botIcon")}
-                              onPress={() => writeToTarget(activeEnvironment, { botIcon: iconId })}
+                              onPress={() =>
+                                writeToTarget(scopedTarget.environment, { botIcon: iconId })
+                              }
                               className={cn(
                                 "flex-1 items-center justify-center gap-1.5 rounded-2xl border px-2 py-2.5",
                                 selected
@@ -596,7 +605,9 @@ export function SettingsBotRouteScreen({
                 description={gt`Automatically supervise all active top-level threads unless paused per thread.`}
                 selected={scopedTarget.settings.botGlobalSupervision === true}
                 disabled={disabledFor("botGlobalSupervision")}
-                onPress={() => writeToTarget(activeEnvironment, { botGlobalSupervision: true })}
+                onPress={() =>
+                  writeToTarget(scopedTarget.environment, { botGlobalSupervision: true })
+                }
               />
               <ListChoiceRow
                 label={gt`Only threads I @-mention`}
@@ -604,7 +615,9 @@ export function SettingsBotRouteScreen({
                 selected={scopedTarget.settings.botGlobalSupervision === false}
                 separated
                 disabled={disabledFor("botGlobalSupervision")}
-                onPress={() => writeToTarget(activeEnvironment, { botGlobalSupervision: false })}
+                onPress={() =>
+                  writeToTarget(scopedTarget.environment, { botGlobalSupervision: false })
+                }
               />
             </SettingsSection>
 
@@ -632,7 +645,7 @@ export function SettingsBotRouteScreen({
                 value={scopedTarget.settings.botAutoRemediate}
                 disabled={disabledFor("botAutoRemediate")}
                 onValueChange={(value) =>
-                  writeToTarget(activeEnvironment, { botAutoRemediate: value })
+                  writeToTarget(scopedTarget.environment, { botAutoRemediate: value })
                 }
               />
             </SettingsSection>
@@ -643,31 +656,31 @@ export function SettingsBotRouteScreen({
             >
               <View className="p-4">
                 <BotCustomInstructionsField
-                  key={activeEnvironment.environmentId}
+                  key={scopedTarget.environment.environmentId}
                   value={scopedTarget.settings.botCustomInstructions}
                   disabled={disabledFor("botCustomInstructions")}
                   onChange={(botCustomInstructions) =>
-                    writeToTarget(activeEnvironment, { botCustomInstructions })
+                    writeToTarget(scopedTarget.environment, { botCustomInstructions })
                   }
                 />
               </View>
             </SettingsSection>
 
             <BotWechatBindingSection
-              key={activeEnvironment.environmentId}
-              environmentId={activeEnvironment.environmentId}
+              key={scopedTarget.environment.environmentId}
+              environmentId={scopedTarget.environment.environmentId}
               botName={displayBotName}
               botThreadId={scopedTarget.settings.botThreadId}
               wechatEnabled={scopedTarget.settings.botWechatEnabled}
               switchDisabled={disabledFor("botWechatEnabled")}
               onEnabledChange={(botWechatEnabled) =>
-                writeToTarget(activeEnvironment, { botWechatEnabled })
+                writeToTarget(scopedTarget.environment, { botWechatEnabled })
               }
             />
           </>
         )}
       </ScrollView>
-      {modelPickerOpen && referenceServerConfig !== null ? (
+      {modelPickerOpen && activeEnvironment !== null && referenceServerConfig !== null ? (
         <BotModelPickerSheet
           serverConfig={referenceServerConfig}
           selectedModel={currentModel}
@@ -675,7 +688,7 @@ export function SettingsBotRouteScreen({
           onClose={() => setModelPickerOpen(false)}
         />
       ) : null}
-      {activityPickerOpen ? (
+      {activityPickerOpen && activeEnvironment !== null && scopedTarget !== null ? (
         <Sheet
           title={gt`Subagent & background history`}
           onClose={() => setActivityPickerOpen(false)}
@@ -685,7 +698,7 @@ export function SettingsBotRouteScreen({
               <SelectionRow
                 key={window}
                 title={m(BOT_ACTIVITY_WINDOW_LABELS[window])}
-                selected={scopedTarget?.settings.botActivityWindow === window}
+                selected={scopedTarget.settings.botActivityWindow === window}
                 isFirst={index === 0}
                 isLast={index === BOT_ACTIVITY_WINDOWS.length - 1}
                 onPress={() => {

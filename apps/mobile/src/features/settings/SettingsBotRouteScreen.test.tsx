@@ -10,7 +10,15 @@ const { Children, mocks } = vi.hoisted(() => ({
   mocks: {
     availableTargets: [] as SettingsTarget[],
     selectedTargets: [] as SettingsTarget[],
-    writeSettings: vi.fn(async () => undefined),
+    writeSettings: vi.fn(
+      async (
+        _targets: unknown,
+        _writes: readonly {
+          readonly environmentId: EnvironmentId;
+          readonly patch: Record<string, unknown>;
+        }[],
+      ) => undefined,
+    ),
     toggleEnvironment: vi.fn(),
     selectAll: vi.fn(),
   },
@@ -58,20 +66,22 @@ vi.mock("../../components/ui/AppText", () => ({
   AppTextInput: ({
     accessibilityLabel,
     defaultValue,
-    placeholder,
     editable,
+    onChangeText,
+    onEndEditing,
   }: {
     accessibilityLabel?: string;
     defaultValue?: string;
-    placeholder?: string;
     editable?: boolean;
+    onChangeText?: (value: string) => void;
+    onEndEditing?: () => void;
   }) => (
     <input
       aria-label={accessibilityLabel}
       defaultValue={defaultValue}
-      placeholder={placeholder}
       disabled={editable === false}
-      readOnly
+      onChange={(event) => onChangeText?.(event.currentTarget.value)}
+      onBlur={() => onEndEditing?.()}
     />
   ),
 }));
@@ -270,6 +280,18 @@ const buttonByLabel = (label: string) =>
   [...container.querySelectorAll<HTMLButtonElement>("button")].find(
     (button) => button.textContent?.trim() === label,
   );
+const iconButton = (label: string) =>
+  container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+const nameInput = () =>
+  container.querySelector<HTMLInputElement>('input[aria-label="Assistant name"]');
+const writes = () => mocks.writeSettings.mock.calls.map((call) => call[1]);
+const typeInto = async (input: HTMLInputElement, value: string) =>
+  act(async () => {
+    // React tracks the last value it saw, so go through the native setter before dispatching.
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setValue?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 
 describe("resolveBotSettingsTarget", () => {
   it("prefers a manual choice, then the route, then a single filter selection, then Bot-enabled", () => {
@@ -305,6 +327,28 @@ describe("resolveBotSettingsTarget", () => {
         routeEnvironmentId: id("b"),
       }),
     ).toBeNull();
+  });
+
+  it("picks the first Bot-enabled environment over the first connected one", () => {
+    expect(
+      resolveBotSettingsTarget({
+        availableTargets: [machineC, machineB],
+        filterSelectedTargets: [],
+        selectedEnvironmentId: undefined,
+        routeEnvironmentId: undefined,
+      })?.environmentId,
+    ).toBe(id("b"));
+  });
+
+  it("keeps the environment the multi-select filter showed instead of the first connected one", () => {
+    expect(
+      resolveBotSettingsTarget({
+        availableTargets: [machineA, machineB, machineC],
+        filterSelectedTargets: [machineB, machineC],
+        selectedEnvironmentId: undefined,
+        routeEnvironmentId: undefined,
+      })?.environmentId,
+    ).toBe(id("b"));
   });
 });
 
@@ -399,5 +443,53 @@ describe("SettingsBotRouteScreen", () => {
 
     expect(container.textContent).toContain("Connect an environment first.");
     expect(menuButtons()).toEqual([]);
+  });
+
+  it("writes each change only to the environment on screen", async () => {
+    mocks.availableTargets = [machineA, machineB];
+    mocks.selectedTargets = [machineA, machineB];
+    renderScreen("a");
+
+    await act(async () => iconButton("Dog")!.click());
+    expect(writes()).toEqual([[{ environmentId: id("a"), patch: { botIcon: "dog" } }]]);
+
+    await act(async () => buttonByLabel("Machine B")!.click());
+    await act(async () => iconButton("Fish")!.click());
+    expect(writes()).toHaveLength(2);
+    expect(writes()[1]).toEqual([{ environmentId: id("b"), patch: { botIcon: "fish" } }]);
+  });
+
+  it("queues a second change on the same environment without crossing machines", async () => {
+    mocks.availableTargets = [machineA, machineB];
+    mocks.selectedTargets = [machineA, machineB];
+    let resolveFirst: () => void = () => {};
+    mocks.writeSettings.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolveFirst = () => resolve(undefined);
+        }),
+    );
+    renderScreen("a");
+
+    const input = nameInput();
+    expect(input).not.toBeNull();
+    await typeInto(input!, "Renamed");
+
+    await act(async () => iconButton("Dog")!.click());
+    expect(writes()).toHaveLength(1);
+
+    // Leaving while Machine A still writes saves the unfinished name edit onto Machine A. It has
+    // to queue behind the first write instead of being lost or sent early.
+    await act(async () => buttonByLabel("Machine B")!.click());
+    expect(writes()).toHaveLength(1);
+
+    // Machine B stays usable while Machine A's write is pending.
+    await act(async () => iconButton("Fish")!.click());
+    expect(writes()).toHaveLength(2);
+    expect(writes()[1]!.map((write) => write.environmentId)).toEqual([id("b")]);
+
+    await act(async () => resolveFirst());
+    expect(writes()).toHaveLength(3);
+    expect(writes()[2]).toEqual([{ environmentId: id("a"), patch: { botName: "Renamed" } }]);
   });
 });
