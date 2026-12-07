@@ -276,7 +276,11 @@ export function BotRouteScreen() {
   };
 
   const handleOpenSettings = () => {
-    navigation.dispatch(StackActions.push("SettingsBot"));
+    navigation.dispatch(
+      StackActions.push("SettingsBot", {
+        environmentId: activeEnvironmentId ?? undefined,
+      }),
+    );
   };
 
   const wechatHeader = mobileWechatHeader({

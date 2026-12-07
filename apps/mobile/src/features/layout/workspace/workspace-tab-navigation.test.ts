@@ -5,6 +5,7 @@ import {
   restoreSettingsLinkState,
   settingsLinkAction,
   settingsOpenIn,
+  settingsScopeOpenIn,
 } from "../../settings/settings-navigation";
 import { workspaceFileLinking } from "../../../lib/appLinking";
 import { selectedPullRequestKeyOf } from "../../pull-requests/pullRequestSelection";
@@ -147,6 +148,28 @@ describe("opening a workspace tab", () => {
     expect(scopeOpen([home, settings, projects, importFolders])).toBe(true);
     expect(scopeOpen([home, settings, projects, thread])).toBe(false);
     expect(scopeOpen([home, importFolders])).toBe(false);
+  });
+
+  it("keeps the Settings scope while any Settings page is on top", () => {
+    const bot = { name: "Bot" };
+    const projects = { name: "SettingsProjectOverview" };
+    const importFolders = { name: "AddProjectFolders" };
+    const scopeRoutes = (routes: readonly { name: string }[]) =>
+      routes.filter((route) => !isWorkspaceOverlayRoute(route.name));
+
+    expect(settingsScopeOpenIn([home, bot, { name: "SettingsBot" }])).toBe(true);
+    expect(settingsScopeOpenIn([home, bot, { name: "SettingsEnvironmentMaintenance" }])).toBe(true);
+    expect(settingsScopeOpenIn(scopeRoutes([home, settings, projects, importFolders]))).toBe(true);
+    expect(settingsScopeOpenIn([home, bot])).toBe(false);
+    expect(settingsScopeOpenIn([home])).toBe(false);
+  });
+
+  it("leaves settingsOpenIn requiring the Settings list underneath", () => {
+    expect(settingsOpenIn([home, settings, { name: "SettingsProjectOverview" }])).toBe(true);
+    expect(settingsOpenIn([home, { name: "Bot" }, { name: "SettingsBot" }])).toBe(false);
+    expect(
+      settingsOpenIn([home, { name: "Bot" }, { name: "SettingsEnvironmentMaintenance" }]),
+    ).toBe(false);
   });
 
   it("opens Android Settings beside its default page only in a wide window", () => {

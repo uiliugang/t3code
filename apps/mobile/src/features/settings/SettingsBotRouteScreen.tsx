@@ -8,7 +8,6 @@ import {
   AuthSettingsWriteScope,
   BOT_ACTIVITY_WINDOWS,
   BOT_ICON_IDS,
-  DEFAULT_BOT_ICON,
   DEFAULT_BOT_NAME,
   effectiveBotName,
   type BotActivityWindow,
@@ -16,18 +15,18 @@ import {
   type EnvironmentId,
   type ModelSelection,
   type ServerConfig as T3ServerConfig,
-  type ServerSettings,
   type ServerSettingsPatch,
   type ThreadId,
 } from "@t3tools/contracts";
 import { LegendList } from "@legendapp/list/react-native";
-import { useNavigation } from "@react-navigation/native";
+import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import type { AppBarMenu } from "../../components/ui/AppBar.types";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
@@ -37,7 +36,6 @@ import { SelectionRow } from "../../components/ui/SelectionRow";
 import { Sheet } from "../../components/ui/Sheet";
 import { cn } from "../../lib/cn";
 import { buildModelOptions } from "../../lib/modelOptions";
-import { useUiTranslation } from "../../lib/useUiTranslation";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
@@ -46,17 +44,14 @@ import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/sess
 import { useAtomCommand } from "../../state/use-atom-command";
 import { BotPetIcon } from "../bot/BotPetIcon";
 import { useAppearancePreferences } from "./appearance/AppearancePreferencesProvider";
-import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
-import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
+import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import {
   managedSettingReason,
   planMobileScopedSettingsPatch,
   resolveMobileSettingsTargets,
-  uniformMobileSetting,
-  type ScopedMobileSettingsTarget,
 } from "./settings-scoped-server";
 import { useSettingsWriter } from "./useSettingsWriter";
 
@@ -87,13 +82,52 @@ const BOT_ACTIVITY_WINDOW_LABELS: Readonly<Record<BotActivityWindow, string | Ms
   all: msg`All history`,
 };
 
+/**
+ * Picks the one connected environment this page edits. A manual switch in the page wins, then the
+ * environment the page was pushed for, then a single Settings filter selection, then the first
+ * Bot-enabled environment inside the Settings filter (the row the list showed), then the first
+ * Bot-enabled environment overall (as Web does), and finally the first connected environment.
+ */
+export function resolveBotSettingsTarget(input: {
+  readonly availableTargets: readonly SettingsTarget[];
+  readonly filterSelectedTargets: readonly SettingsTarget[];
+  readonly selectedEnvironmentId: EnvironmentId | undefined;
+  readonly routeEnvironmentId: EnvironmentId | undefined;
+}): SettingsTarget | null {
+  const { availableTargets, filterSelectedTargets, selectedEnvironmentId, routeEnvironmentId } =
+    input;
+  const byId = (environmentId: EnvironmentId | undefined) =>
+    environmentId === undefined
+      ? undefined
+      : availableTargets.find((target) => target.environmentId === environmentId);
+
+  const manuallySelected = byId(selectedEnvironmentId);
+  if (manuallySelected !== undefined) return manuallySelected;
+  const routed = byId(routeEnvironmentId);
+  if (routed !== undefined) return routed;
+  const filtered =
+    filterSelectedTargets.length === 1 ? byId(filterSelectedTargets[0]?.environmentId) : undefined;
+  if (filtered !== undefined) return filtered;
+  // Stay inside the Settings filter: the list row showed the first Bot-enabled environment there,
+  // so jumping to a global one would open a different environment than the tapped row.
+  const filteredBotEnabled = filterSelectedTargets
+    .map((target) => byId(target.environmentId))
+    .find((target) => target?.serverConfig.settings.botEnabled === true);
+  if (filteredBotEnabled !== undefined) return filteredBotEnabled;
+  return (
+    availableTargets.find((target) => target.serverConfig.settings.botEnabled === true) ??
+    availableTargets[0] ??
+    null
+  );
+}
+
 function BotNameField(props: {
-  readonly value: string | null;
+  readonly value: string;
   readonly disabled: boolean;
   readonly onChange: (value: string) => void;
 }) {
   const gt = useGT();
-  const draft = useRef<{ text: string; over: string | null } | null>(null);
+  const draft = useRef<{ text: string; over: string } | null>(null);
   const save = useEffectEvent(() => {
     const edit = draft.current;
     draft.current = null;
@@ -105,10 +139,10 @@ function BotNameField(props: {
   useEffect(() => () => save(), []);
   return (
     <AppTextInput
-      key={props.value ?? "__mixed__"}
+      key={props.value}
       accessibilityLabel={gt`Assistant name`}
-      defaultValue={props.value ?? ""}
-      placeholder={props.value === null ? gt`Mixed` : DEFAULT_BOT_NAME}
+      defaultValue={props.value}
+      placeholder={DEFAULT_BOT_NAME}
       editable={!props.disabled}
       maxLength={80}
       returnKeyType="done"
@@ -123,12 +157,12 @@ function BotNameField(props: {
 }
 
 function BotCustomInstructionsField(props: {
-  readonly value: string | null;
+  readonly value: string;
   readonly disabled: boolean;
   readonly onChange: (value: string) => void;
 }) {
   const gt = useGT();
-  const draft = useRef<{ text: string; over: string | null } | null>(null);
+  const draft = useRef<{ text: string; over: string } | null>(null);
   const save = useEffectEvent(() => {
     const edit = draft.current;
     draft.current = null;
@@ -139,14 +173,10 @@ function BotCustomInstructionsField(props: {
   useEffect(() => () => save(), []);
   return (
     <AppTextInput
-      key={props.value ?? "__mixed__"}
+      key={props.value}
       accessibilityLabel={gt`Custom instructions`}
-      defaultValue={props.value ?? ""}
-      placeholder={
-        props.value === null
-          ? gt`Mixed`
-          : gt`Add personality, preferences, or standing instructions…`
-      }
+      defaultValue={props.value}
+      placeholder={gt`Add personality, preferences, or standing instructions…`}
       editable={!props.disabled}
       multiline
       numberOfLines={4}
@@ -171,7 +201,7 @@ function BotWechatBindingSection(props: {
   readonly environmentId: EnvironmentId;
   readonly botName: string;
   readonly botThreadId: ThreadId | null;
-  readonly wechatEnabled: boolean | null;
+  readonly wechatEnabled: boolean;
   readonly switchDisabled: boolean;
   readonly onEnabledChange: (value: boolean) => void;
 }) {
@@ -185,7 +215,7 @@ function BotWechatBindingSection(props: {
     serverEnvironment.ensureBot.permissionAtom(props.environmentId),
   );
   const query = useEnvironmentQuery(
-    canMutateWechat && props.wechatEnabled === true
+    canMutateWechat && props.wechatEnabled
       ? serverEnvironment.wechat({ environmentId: props.environmentId, input: {} })
       : null,
   );
@@ -256,7 +286,7 @@ function BotWechatBindingSection(props: {
         disabled={props.switchDisabled}
         onValueChange={props.onEnabledChange}
       />
-      {props.wechatEnabled === true ? (
+      {props.wechatEnabled ? (
         <View className="gap-3 p-4">
           <Text className="text-sm text-foreground-muted">
             {!canMutateWechat
@@ -293,7 +323,6 @@ function BotWechatBindingSection(props: {
 function BotModelPickerSheet(props: {
   readonly serverConfig: T3ServerConfig;
   readonly selectedModel: ModelSelection | null;
-  readonly mixed: boolean;
   readonly onSelect: (selection: ModelSelection | null) => void;
   readonly onClose: () => void;
 }) {
@@ -325,7 +354,7 @@ function BotModelPickerSheet(props: {
             <SelectionRow
               title={gt`Automatic`}
               subtitle={gt`Use the environment's default ready model`}
-              selected={!props.mixed && props.selectedModel === null}
+              selected={props.selectedModel === null}
               onPress={() => {
                 props.onSelect(null);
                 props.onClose();
@@ -335,9 +364,7 @@ function BotModelPickerSheet(props: {
             <SelectionRow
               title={row.option.label}
               subtitle={row.option.providerLabel}
-              selected={
-                !props.mixed && sameModelSelection(props.selectedModel, row.option.selection)
-              }
+              selected={sameModelSelection(props.selectedModel, row.option.selection)}
               onPress={() => {
                 props.onSelect(row.option.selection);
                 props.onClose();
@@ -350,51 +377,111 @@ function BotModelPickerSheet(props: {
   );
 }
 
-export function SettingsBotRouteScreen() {
+export function SettingsBotRouteScreen({
+  route,
+}: StaticScreenProps<{ readonly environmentId?: EnvironmentId } | undefined>) {
   const gt = useGT();
   const m = useMessages();
-  const t = useUiTranslation();
   const insets = useSafeAreaInsets();
   const { themeVariables } = useAppearancePreferences();
-  const environmentMenu = useSettingsEnvironmentMenu();
-  const { selectedTargets } = useSettingsEnvironmentFilter();
-  const writableEnvironments = useEnvironmentsWithScope(selectedTargets, AuthSettingsWriteScope);
-  const targets = resolveMobileSettingsTargets(selectedTargets, null);
-  const [pendingWrites, setPendingWrites] = useState(0);
-  const writeInFlight = useRef(false);
-  const queuedPatch = useRef<{ key: string; patch: ServerSettingsPatch } | null>(null);
-  const targetsKey = targets.map((target) => target.environment.environmentId).join(",");
-  const [pendingTargets, setPendingTargets] = useState<
-    readonly ScopedMobileSettingsTarget[] | null
-  >(null);
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [activityPickerOpen, setActivityPickerOpen] = useState(false);
+  const { availableTargets, selectedTargets } = useSettingsEnvironmentFilter();
+  const writableEnvironments = useEnvironmentsWithScope(availableTargets, AuthSettingsWriteScope);
+
+  const routeEnvironmentId = route.params?.environmentId;
+  // A manual switch belongs to the route it was made on, so a new route parameter drops it.
+  const [manualSelection, setManualSelection] = useState<{
+    readonly forRouteEnvironmentId: EnvironmentId | undefined;
+    readonly environmentId: EnvironmentId;
+  } | null>(null);
+  const selectedEnvironmentId =
+    manualSelection !== null && manualSelection.forRouteEnvironmentId === routeEnvironmentId
+      ? manualSelection.environmentId
+      : undefined;
+  const activeEnvironment = resolveBotSettingsTarget({
+    availableTargets,
+    filterSelectedTargets: selectedTargets,
+    selectedEnvironmentId,
+    routeEnvironmentId,
+  });
+  const activeEnvironmentId = activeEnvironment?.environmentId ?? null;
+  const scopedTarget =
+    activeEnvironment === null
+      ? null
+      : (resolveMobileSettingsTargets([activeEnvironment], null)[0] ?? null);
+
+  // Each picker remembers the environment it was opened for. When the page moves to another
+  // environment (a switch, or the current one disconnecting and falling back to another), the
+  // picker closes instead of silently retargeting its next write. Resetting during render keeps
+  // this in step with `activeEnvironmentId` without a state-sync effect.
+  const [modelPickerEnvId, setModelPickerEnvId] = useState<EnvironmentId | null>(null);
+  const [activityPickerEnvId, setActivityPickerEnvId] = useState<EnvironmentId | null>(null);
+  if (modelPickerEnvId !== null && modelPickerEnvId !== activeEnvironmentId) {
+    setModelPickerEnvId(null);
+  }
+  if (activityPickerEnvId !== null && activityPickerEnvId !== activeEnvironmentId) {
+    setActivityPickerEnvId(null);
+  }
+  const [pendingEnvironments, setPendingEnvironments] = useState<ReadonlySet<EnvironmentId>>(
+    () => new Set(),
+  );
+  const inFlightEnvironments = useRef<Set<EnvironmentId>>(new Set());
+  const queuedPatches = useRef<Map<EnvironmentId, ServerSettingsPatch>>(new Map());
+  const writeSettings = useSettingsWriter();
+
+  const writeToTarget = (target: SettingsTarget | null, patch: ServerSettingsPatch) => {
+    if (target === null) return;
+    const environmentId = target.environmentId;
+    if (inFlightEnvironments.current.has(environmentId)) {
+      const queued = queuedPatches.current.get(environmentId);
+      queuedPatches.current.set(environmentId, { ...queued, ...patch });
+      return;
+    }
+    if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) return;
+    const scoped = resolveMobileSettingsTargets([target], null);
+    const writes = planMobileScopedSettingsPatch(scoped, false, patch);
+    if (writes.length === 0) return;
+    inFlightEnvironments.current.add(environmentId);
+    setPendingEnvironments((current) => new Set(current).add(environmentId));
+    void writeSettings(scoped, writes).finally(() => {
+      inFlightEnvironments.current.delete(environmentId);
+      setPendingEnvironments((current) => {
+        const next = new Set(current);
+        next.delete(environmentId);
+        return next;
+      });
+      const queued = queuedPatches.current.get(environmentId);
+      queuedPatches.current.delete(environmentId);
+      if (queued !== undefined) writeToTarget(target, queued);
+    });
+  };
+
+  const selectEnvironment = (environmentId: EnvironmentId) => {
+    setManualSelection({ forRouteEnvironmentId: routeEnvironmentId, environmentId });
+    setModelPickerEnvId(null);
+    setActivityPickerEnvId(null);
+  };
 
   const canWriteSettings =
-    targets.length > 0 &&
-    targets.every((target) => writableEnvironments.has(target.environment.environmentId));
-  const displayTargets = pendingWrites > 0 && pendingTargets !== null ? pendingTargets : targets;
-  const hasConnectedSelection = targets.length > 0;
-  const reference = displayTargets[0] ?? null;
+    activeEnvironment !== null && writableEnvironments.has(activeEnvironment.environmentId);
+  const pendingForActive =
+    activeEnvironmentId !== null && pendingEnvironments.has(activeEnvironmentId);
+  const disabled = !canWriteSettings || pendingForActive;
+  const managed = (...keys: string[]) =>
+    scopedTarget === null ? undefined : managedSettingReason([scopedTarget], keys, m);
+  const managedSubtitle = (key: string, subtitle: string) => {
+    const reason = managed(key);
+    return reason === undefined ? subtitle : gt`${{ subtitle }} ${{ reason }}`;
+  };
+  const disabledFor = (key: string) => disabled || managed(key) !== undefined;
 
-  const uniform = <K extends keyof ServerSettings>(key: K) =>
-    uniformMobileSetting(displayTargets, key);
-  const modelMixed =
-    reference === null ||
-    displayTargets.some(
-      (entry) =>
-        !sameModelSelection(entry.settings.botModelSelection, reference.settings.botModelSelection),
-    );
-  const currentModel = modelMixed ? null : (reference?.settings.botModelSelection ?? null);
-  const referenceServerConfig = useEnvironmentServerConfig(
-    reference?.environment.environmentId ?? null,
-  );
+  const displayBotName = effectiveBotName(scopedTarget?.settings.botName);
+  const currentModel = scopedTarget?.settings.botModelSelection ?? null;
+  const referenceServerConfig = useEnvironmentServerConfig(activeEnvironmentId);
   const modelOptions = referenceServerConfig
     ? buildModelOptions(referenceServerConfig, currentModel, undefined, null)
     : [];
-  const currentModelLabel = modelMixed
-    ? t("Mixed")
-    : currentModel === null
+  const currentModelLabel =
+    currentModel === null
       ? gt`Automatic`
       : (() => {
           const match = modelOptions.find((option) =>
@@ -403,52 +490,27 @@ export function SettingsBotRouteScreen() {
           return match ? `${match.label} · ${match.providerLabel}` : currentModel.model;
         })();
 
-  const writeSettings = useSettingsWriter();
-  const write = (patch: ServerSettingsPatch) => {
-    if (writeInFlight.current) {
-      const queued = queuedPatch.current;
-      queuedPatch.current = {
-        key: targetsKey,
-        patch: queued?.key === targetsKey ? { ...queued.patch, ...patch } : patch,
-      };
-      return;
-    }
-    if (
-      !hasConnectedSelection ||
-      !targets.every((target) =>
-        readEnvironmentScope(target.environment.environmentId, AuthSettingsWriteScope),
-      )
-    ) {
-      return;
-    }
-    const writes = planMobileScopedSettingsPatch(targets, false, patch);
-    if (writes.length === 0) return;
-    writeInFlight.current = true;
-    setPendingTargets(targets);
-    setPendingWrites((count) => count + 1);
-    void writeSettings(targets, writes).finally(() => {
-      writeInFlight.current = false;
-      setPendingTargets(null);
-      setPendingWrites((count) => count - 1);
-      const queued = queuedPatch.current;
-      queuedPatch.current = null;
-      if (queued?.key === targetsKey) write({ ...patch, ...queued.patch });
-    });
-  };
-
-  const disabled = !canWriteSettings || pendingWrites > 0 || !hasConnectedSelection;
-  const managed = (...keys: string[]) => managedSettingReason(targets, keys, m);
-  const managedSubtitle = (key: string, subtitle: string) => {
-    const reason = managed(key);
-    return reason === undefined ? subtitle : gt`${{ subtitle }} ${{ reason }}`;
-  };
-  const disabledFor = (key: string) => disabled || managed(key) !== undefined;
-  const selectedIcon = uniform("botIcon");
-  const activityWindow = uniform("botActivityWindow");
-  const displayBotName = effectiveBotName(reference?.settings.botName);
+  const environmentMenu: AppBarMenu | null =
+    availableTargets.length > 1 && activeEnvironment !== null
+      ? {
+          title: gt`Environments`,
+          icon: "server.rack",
+          items: availableTargets.map((entry) => ({
+            id: entry.environmentId,
+            title: entry.label,
+            subtitle: effectiveBotName(entry.serverConfig.settings.botName),
+            selected: entry.environmentId === activeEnvironment.environmentId,
+            onPress: () => selectEnvironment(entry.environmentId),
+          })),
+        }
+      : null;
 
   return (
-    <SettingsScreen title={displayBotName} menus={[environmentMenu]}>
+    <SettingsScreen
+      title={displayBotName}
+      subtitle={activeEnvironment?.label ?? null}
+      menus={environmentMenu === null ? undefined : [environmentMenu]}
+    >
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
@@ -456,9 +518,9 @@ export function SettingsBotRouteScreen() {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
-        {!hasConnectedSelection || reference === null ? (
+        {scopedTarget === null ? (
           <Text className="px-2 text-base text-foreground-muted">
-            {gt`Use the filter above to select a connected environment.`}
+            {gt`Connect an environment first.`}
           </Text>
         ) : (
           <>
@@ -467,10 +529,10 @@ export function SettingsBotRouteScreen() {
                 <View className="gap-1.5">
                   <Text className="text-sm font-t3-medium text-foreground-muted">{gt`Name`}</Text>
                   <BotNameField
-                    key={targetsKey}
-                    value={uniform("botName")}
+                    key={scopedTarget.environment.environmentId}
+                    value={scopedTarget.settings.botName}
                     disabled={disabledFor("botName")}
-                    onChange={(botName) => write({ botName })}
+                    onChange={(botName) => writeToTarget(scopedTarget.environment, { botName })}
                   />
                 </View>
                 <View className="gap-2 pt-1">
@@ -481,7 +543,7 @@ export function SettingsBotRouteScreen() {
                     {BOT_ICON_ROWS.map((row) => (
                       <View key={row[0]} className="flex-row gap-2">
                         {row.map((iconId) => {
-                          const selected = selectedIcon === iconId;
+                          const selected = scopedTarget.settings.botIcon === iconId;
                           const label = m(BOT_ICON_LABELS[iconId]);
                           return (
                             <Pressable
@@ -490,7 +552,9 @@ export function SettingsBotRouteScreen() {
                               accessibilityLabel={label}
                               accessibilityState={{ selected, disabled: disabledFor("botIcon") }}
                               disabled={disabledFor("botIcon")}
-                              onPress={() => write({ botIcon: iconId })}
+                              onPress={() =>
+                                writeToTarget(scopedTarget.environment, { botIcon: iconId })
+                              }
                               className={cn(
                                 "flex-1 items-center justify-center gap-1.5 rounded-2xl border px-2 py-2.5",
                                 selected
@@ -533,7 +597,7 @@ export function SettingsBotRouteScreen() {
               <ListRow
                 leading={
                   <BotPetIcon
-                    icon={selectedIcon ?? DEFAULT_BOT_ICON}
+                    icon={scopedTarget.settings.botIcon}
                     size={20}
                     color={themeVariables["--color-icon"]}
                   />
@@ -541,7 +605,7 @@ export function SettingsBotRouteScreen() {
                 label={gt`Model`}
                 description={currentModelLabel}
                 disabled={disabledFor("botModelSelection")}
-                onPress={() => setModelPickerOpen(true)}
+                onPress={() => setModelPickerEnvId(scopedTarget.environment.environmentId)}
               />
             </SettingsSection>
 
@@ -549,17 +613,21 @@ export function SettingsBotRouteScreen() {
               <ListChoiceRow
                 label={gt`Supervise all active threads`}
                 description={gt`Automatically supervise all active top-level threads unless paused per thread.`}
-                selected={uniform("botGlobalSupervision") === true}
+                selected={scopedTarget.settings.botGlobalSupervision === true}
                 disabled={disabledFor("botGlobalSupervision")}
-                onPress={() => write({ botGlobalSupervision: true })}
+                onPress={() =>
+                  writeToTarget(scopedTarget.environment, { botGlobalSupervision: true })
+                }
               />
               <ListChoiceRow
                 label={gt`Only threads I @-mention`}
                 description={gt`Only supervise threads where you @-mention this assistant or resume supervision manually.`}
-                selected={uniform("botGlobalSupervision") === false}
+                selected={scopedTarget.settings.botGlobalSupervision === false}
                 separated
                 disabled={disabledFor("botGlobalSupervision")}
-                onPress={() => write({ botGlobalSupervision: false })}
+                onPress={() =>
+                  writeToTarget(scopedTarget.environment, { botGlobalSupervision: false })
+                }
               />
             </SettingsSection>
 
@@ -570,13 +638,9 @@ export function SettingsBotRouteScreen() {
               <ListRow
                 icon="clock"
                 label={gt`History window`}
-                description={
-                  activityWindow === null
-                    ? t("Mixed")
-                    : m(BOT_ACTIVITY_WINDOW_LABELS[activityWindow])
-                }
+                description={m(BOT_ACTIVITY_WINDOW_LABELS[scopedTarget.settings.botActivityWindow])}
                 disabled={disabledFor("botActivityWindow")}
-                onPress={() => setActivityPickerOpen(true)}
+                onPress={() => setActivityPickerEnvId(scopedTarget.environment.environmentId)}
               />
             </SettingsSection>
 
@@ -588,9 +652,11 @@ export function SettingsBotRouteScreen() {
                   "botAutoRemediate",
                   gt`Wake coding threads to fix failing checks or review feedback before reporting back.`,
                 )}
-                value={uniform("botAutoRemediate")}
+                value={scopedTarget.settings.botAutoRemediate}
                 disabled={disabledFor("botAutoRemediate")}
-                onValueChange={(value) => write({ botAutoRemediate: value })}
+                onValueChange={(value) =>
+                  writeToTarget(scopedTarget.environment, { botAutoRemediate: value })
+                }
               />
             </SettingsSection>
 
@@ -600,50 +666,59 @@ export function SettingsBotRouteScreen() {
             >
               <View className="p-4">
                 <BotCustomInstructionsField
-                  key={targetsKey}
-                  value={uniform("botCustomInstructions")}
+                  key={scopedTarget.environment.environmentId}
+                  value={scopedTarget.settings.botCustomInstructions}
                   disabled={disabledFor("botCustomInstructions")}
-                  onChange={(botCustomInstructions) => write({ botCustomInstructions })}
+                  onChange={(botCustomInstructions) =>
+                    writeToTarget(scopedTarget.environment, { botCustomInstructions })
+                  }
                 />
               </View>
             </SettingsSection>
 
             <BotWechatBindingSection
-              environmentId={reference.environment.environmentId}
+              key={scopedTarget.environment.environmentId}
+              environmentId={scopedTarget.environment.environmentId}
               botName={displayBotName}
-              botThreadId={reference.settings.botThreadId}
-              wechatEnabled={uniform("botWechatEnabled")}
+              botThreadId={scopedTarget.settings.botThreadId}
+              wechatEnabled={scopedTarget.settings.botWechatEnabled}
               switchDisabled={disabledFor("botWechatEnabled")}
-              onEnabledChange={(botWechatEnabled) => write({ botWechatEnabled })}
+              onEnabledChange={(botWechatEnabled) =>
+                writeToTarget(scopedTarget.environment, { botWechatEnabled })
+              }
             />
           </>
         )}
       </ScrollView>
-      {modelPickerOpen && referenceServerConfig !== null ? (
+      {modelPickerEnvId !== null &&
+      modelPickerEnvId === activeEnvironmentId &&
+      activeEnvironment !== null &&
+      referenceServerConfig !== null ? (
         <BotModelPickerSheet
           serverConfig={referenceServerConfig}
           selectedModel={currentModel}
-          mixed={modelMixed}
-          onSelect={(botModelSelection) => write({ botModelSelection })}
-          onClose={() => setModelPickerOpen(false)}
+          onSelect={(botModelSelection) => writeToTarget(activeEnvironment, { botModelSelection })}
+          onClose={() => setModelPickerEnvId(null)}
         />
       ) : null}
-      {activityPickerOpen ? (
+      {activityPickerEnvId !== null &&
+      activityPickerEnvId === activeEnvironmentId &&
+      scopedTarget !== null ? (
         <Sheet
           title={gt`Subagent & background history`}
-          onClose={() => setActivityPickerOpen(false)}
+          onClose={() => setActivityPickerEnvId(null)}
         >
           <View className="px-5 pb-6 pt-2">
             {BOT_ACTIVITY_WINDOWS.map((window, index) => (
               <SelectionRow
                 key={window}
                 title={m(BOT_ACTIVITY_WINDOW_LABELS[window])}
-                selected={activityWindow === window}
+                selected={scopedTarget.settings.botActivityWindow === window}
                 isFirst={index === 0}
                 isLast={index === BOT_ACTIVITY_WINDOWS.length - 1}
                 onPress={() => {
-                  write({ botActivityWindow: window });
-                  setActivityPickerOpen(false);
+                  writeToTarget(activeEnvironment, { botActivityWindow: window });
+                  setActivityPickerEnvId(null);
                 }}
               />
             ))}

@@ -38,6 +38,16 @@ export function settingsOpenIn(workspaceRoutes: readonly { readonly name: string
 }
 
 /**
+ * Whether any Settings page is currently on top of the workspace stack, including Settings pages
+ * pushed directly from another tab without the `Settings` root list underneath.
+ */
+export function settingsScopeOpenIn(
+  workspaceRoutes: readonly { readonly name: string }[],
+): boolean {
+  return isSettingsRoute(workspaceRoutes.at(-1)?.name ?? "");
+}
+
+/**
  * A `settings/...` link names only its page, so put the Settings tab's route under it. A bare
  * `settings` link opens `page` beside the list when the window has columns.
  */
