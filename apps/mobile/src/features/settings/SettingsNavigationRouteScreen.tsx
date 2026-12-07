@@ -11,6 +11,9 @@ import {
   toggleNavigationTabVisibility,
   resolveHiddenNavigationTabs,
 } from "../layout/workspace/navigation-tab-order";
+import { botSymbolName } from "../bot/bot.logic";
+import { BotPetIcon } from "../bot/BotPetIcon";
+import { useActiveBotEnabled, useActiveBotIcon, useActiveBotName } from "../../state/bot";
 import { AppText as Text } from "../../components/ui/AppText";
 import { IconButton } from "../../components/ui/IconButton";
 import { Button } from "../../components/ui/Button";
@@ -28,6 +31,7 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { resolveWorkspaceTabOrder } from "../layout/workspace/workspace-tabs-state";
 import { useUiTranslation } from "../../lib/useUiTranslation";
+import { useAppearancePreferences } from "./appearance/AppearancePreferencesProvider";
 
 export function SettingsNavigationRouteScreen() {
   const t = useUiTranslation();
@@ -35,16 +39,29 @@ export function SettingsNavigationRouteScreen() {
   const m = useMessages();
   const insets = useSafeAreaInsets();
   const order = useNavigationTabOrder();
+  const botEnabled = useActiveBotEnabled();
+  const botName = useActiveBotName();
+  const botIcon = useActiveBotIcon();
   const { layout } = useAdaptiveWorkspaceLayout();
-  const capacity = Platform.OS === "android" && layout.usesSplitView ? 5 : 4;
+  const { androidNavigationStyle, themeVariables } = useAppearancePreferences();
+  // The Material bottom bar and the split-view rail both hold all five primary tabs.
+  const capacity =
+    Platform.OS === "android" && (layout.usesSplitView || androidNavigationStyle === "material")
+      ? 5
+      : 4;
   const enabled = useEnabledNavigationTabs();
   const preferences = useAtomValue(mobilePreferencesAtom);
   const hidden = resolveHiddenNavigationTabs(
     AsyncResult.isSuccess(preferences) ? preferences.value.hiddenNavigationTabs : undefined,
   );
-  const customizable = navigationCustomizationAvailable();
+  const availableTabs = botEnabled ? order : order.filter((tab) => tab !== "bot");
+  const customizable = navigationCustomizationAvailable(availableTabs.length);
   const ready = AsyncResult.isSuccess(preferences) && !preferences.waiting;
   const save = useAtomCommand(saveMobilePreferences);
+  const tabLabel = (tab: (typeof availableTabs)[number]) =>
+    tab === "bot" ? botName : m(WORKSPACE_TAB_LABELS[tab]);
+  const tabIcon = (tab: (typeof availableTabs)[number]) =>
+    tab === "bot" ? botSymbolName(botIcon) : NAVIGATION_TAB_ICONS[tab];
   return (
     <SettingsScreen title={t("Navigation tabs")}>
       <ScreenScrollView
@@ -60,7 +77,7 @@ export function SettingsNavigationRouteScreen() {
           )}
         </Text>
         <SettingsSection title={customizable ? gt`Tab order` : gt`Navigation entries`}>
-          {order
+          {availableTabs
             .filter(
               (tab) =>
                 customizable ||
@@ -69,13 +86,13 @@ export function SettingsNavigationRouteScreen() {
             )
             .map((tab, index) => (
               <View key={tab} className="flex-row items-center gap-3 px-4 py-3">
-                <SymbolView
-                  name={NAVIGATION_TAB_ICONS[tab]}
-                  size={22}
-                  tintColorClassName="accent-icon"
-                />
+                {tab === "bot" ? (
+                  <BotPetIcon icon={botIcon} size={22} color={themeVariables["--color-icon"]} />
+                ) : (
+                  <SymbolView name={tabIcon(tab)} size={22} tintColorClassName="accent-icon" />
+                )}
                 <View className="flex-1">
-                  <Text>{m(WORKSPACE_TAB_LABELS[tab])}</Text>
+                  <Text>{tabLabel(tab)}</Text>
                   <Text className="text-xs text-foreground-muted">
                     {hidden.includes(tab)
                       ? gt({ context: "navigation tab visibility status" })`Hidden`
@@ -90,8 +107,8 @@ export function SettingsNavigationRouteScreen() {
                   icon={hidden.includes(tab) ? "eye.slash" : "eye"}
                   accessibilityLabel={
                     hidden.includes(tab)
-                      ? gt`Show ${{ tab: m(WORKSPACE_TAB_LABELS[tab]) }}`
-                      : gt`Hide ${{ tab: m(WORKSPACE_TAB_LABELS[tab]) }}`
+                      ? gt`Show ${{ tab: tabLabel(tab) }}`
+                      : gt`Hide ${{ tab: tabLabel(tab) }}`
                   }
                   disabled={!ready}
                   onPress={() => {
@@ -109,13 +126,13 @@ export function SettingsNavigationRouteScreen() {
                   <>
                     <IconButton
                       icon="arrow.up"
-                      accessibilityLabel={gt`Move ${{ tab: m(WORKSPACE_TAB_LABELS[tab]) }} up`}
+                      accessibilityLabel={gt`Move ${{ tab: tabLabel(tab) }} up`}
                       disabled={!ready || index === 0}
                       onPress={() => {
                         void save({
                           transform: (current) => ({
                             navigationTabOrder: moveNavigationTab(
-                              resolveWorkspaceTabOrder(current.navigationTabOrder),
+                              resolveWorkspaceTabOrder(current.navigationTabOrder, botEnabled),
                               tab,
                               index - 1,
                             ),
@@ -125,13 +142,13 @@ export function SettingsNavigationRouteScreen() {
                     />
                     <IconButton
                       icon="arrow.down"
-                      accessibilityLabel={gt`Move ${{ tab: m(WORKSPACE_TAB_LABELS[tab]) }} down`}
-                      disabled={!ready || index === order.length - 1}
+                      accessibilityLabel={gt`Move ${{ tab: tabLabel(tab) }} down`}
+                      disabled={!ready || index === availableTabs.length - 1}
                       onPress={() => {
                         void save({
                           transform: (current) => ({
                             navigationTabOrder: moveNavigationTab(
-                              resolveWorkspaceTabOrder(current.navigationTabOrder),
+                              resolveWorkspaceTabOrder(current.navigationTabOrder, botEnabled),
                               tab,
                               index + 1,
                             ),
@@ -151,7 +168,7 @@ export function SettingsNavigationRouteScreen() {
           onPress={() => {
             void save({
               navigationTabOrder: [],
-              hiddenNavigationTabs: [],
+              hiddenNavigationTabs: undefined,
               sharedSlotTab: undefined,
             });
           }}

@@ -8,6 +8,8 @@ import { CalendarClockIcon, PencilIcon, PlayIcon, Settings2Icon } from "lucide-r
 import { useState } from "react";
 import {
   AuthOrchestrationOperateScope,
+  isBotActivityWithinWindow,
+  type BotActivityWindow,
   type EnvironmentId,
   type ScheduledTask,
   type ThreadId,
@@ -74,6 +76,8 @@ function taskScheduleLine(
 export function ThreadAutomationsPanel(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly isBotThread?: boolean;
+  readonly botActivityWindow?: BotActivityWindow;
 }) {
   const t = useUiTranslation();
   const canOperate = useAtomValue(
@@ -94,9 +98,20 @@ export function ThreadAutomationsPanel(props: {
   const m = useMessages();
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
 
-  const boundTasks = (tasksQuery.data?.tasks ?? []).filter(
-    (task) => task.threadId === props.threadId,
-  );
+  const boundTasks = (tasksQuery.data?.tasks ?? [])
+    .filter((task) => task.threadId === props.threadId)
+    .filter(
+      (task) =>
+        !(
+          props.isBotThread &&
+          props.botActivityWindow !== undefined &&
+          props.botActivityWindow !== "all" &&
+          !task.enabled &&
+          task.nextRunAt === null &&
+          task.lastRunStatus !== "running" &&
+          !isBotActivityWithinWindow(task.lastRunAt ?? task.updatedAt, props.botActivityWindow)
+        ),
+    );
 
   if (tasksQuery.error === null && boundTasks.length === 0) return null;
 

@@ -1,6 +1,8 @@
 import {
   CommandId,
+  ProjectId,
   ThreadId,
+  type OrchestrationProjectShell,
   type OrchestrationV2ThreadShell,
   type PullRequestChecksState,
   type PullRequestUnavailableError,
@@ -14,7 +16,9 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "./PullRequestService.ts";
+import { ownPullRequestRepositories, pullRequestSyncKey } from "./pullRequestSyncKey.ts";
 import {
   resolveTarget,
   type PullRequestTarget,
@@ -59,6 +63,7 @@ export class PullRequestWatchService extends Context.Service<
   {
     readonly setWatching: (input: {
       readonly threadId: ThreadId;
+      readonly projectId?: ProjectId | undefined;
       readonly target: PullRequestTarget;
       readonly watching: boolean;
       readonly until?: PullRequestWatchUntil | undefined;
@@ -80,8 +85,25 @@ export class PullRequestWatchService extends Context.Service<
   }
 >()("t3/pullRequest/PullRequestWatchService") {}
 
+function isProjectPullRequest(
+  project: OrchestrationProjectShell,
+  target: { readonly host: string; readonly repository: string },
+): boolean {
+  const own = pullRequestSyncKey(
+    { projectId: project.id, host: target.host, repository: target.repository, number: 1 },
+    project.repositoryIdentity,
+  );
+  return (
+    own !== null &&
+    ownPullRequestRepositories(project.repositoryIdentity).some(
+      ({ key }) => own.host === key.host && own.repository === key.repository,
+    )
+  );
+}
+
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
+  const projects = yield* ProjectService.ProjectService;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const random = yield* SecureRandom.SecureRandom;
   // Calls are ordered as they arrive. A start must not register its watch after a later stop
@@ -108,6 +130,7 @@ const make = Effect.gen(function* () {
   // Keep the registration span stable across the service extraction.
   const setWatching = Effect.fn("PullRequestsToolkit.setWatching")(function* (input: {
     readonly threadId: ThreadId;
+    readonly projectId?: ProjectId | undefined;
     readonly target: PullRequestTarget;
     readonly watching: boolean;
     readonly until?: PullRequestWatchUntil | undefined;
@@ -128,10 +151,35 @@ const make = Effect.gen(function* () {
       }),
     );
     const thread = yield* requireThread(input.threadId);
-    const project = yield* pullRequests
-      .addressedProject(thread.projectId)
+    const initialProjectId = input.projectId ?? thread.projectId;
+    const initialProject = yield* pullRequests
+      .addressedProject(initialProjectId)
       .pipe(Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })));
-    const target = yield* resolveTarget(input.target, project);
+    let target: ResolvedTarget;
+    let forgeProjectId: ProjectId = initialProject?.id ?? initialProjectId;
+    if (input.projectId !== undefined || initialProject?.repositoryIdentity != null) {
+      target = yield* resolveTarget(input.target, initialProject);
+    } else {
+      const known = yield* projects
+        .listShells()
+        .pipe(Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })));
+      const urlProject =
+        input.target.url === undefined &&
+        input.target.host !== undefined &&
+        input.target.repository !== undefined
+          ? (known.find((candidate) =>
+              isProjectPullRequest(candidate, {
+                host: input.target.host!,
+                repository: input.target.repository!,
+              }),
+            ) ?? initialProject)
+          : initialProject;
+      target = yield* resolveTarget(input.target, urlProject);
+      const matched = known.find((candidate) => isProjectPullRequest(candidate, target));
+      if (matched !== undefined) {
+        forgeProjectId = matched.id;
+      }
+    }
     const callKey = `${thread.id}\u0000${threadPullRequestKeyOf(target)}`;
     if (!watching) stoppedBy.set(callKey, Math.max(stoppedBy.get(callKey) ?? 0, call));
     const watchedLink = (shell: OrchestrationV2ThreadShell) =>
@@ -159,7 +207,7 @@ const make = Effect.gen(function* () {
       const read = yield* pullRequests
         .summary(
           {
-            projectId: thread.projectId,
+            projectId: forgeProjectId,
             host: target.host,
             target: target.target,
             repository: target.repository,

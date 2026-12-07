@@ -2,13 +2,15 @@ import {
   resolveProviderSkillSourceKind,
   type ProviderSkillSourceKind,
 } from "@t3tools/client-runtime/providerSkills";
-import type {
-  EnvironmentId,
-  EnvironmentMachineKind,
-  PullRequestContextMetadata,
-  ScopedThreadRef,
-  ServerProviderSkill,
-  ServerProviderSlashCommand,
+import {
+  DEFAULT_BOT_ICON,
+  type BotIconId,
+  type EnvironmentId,
+  type EnvironmentMachineKind,
+  type PullRequestContextMetadata,
+  type ScopedThreadRef,
+  type ServerProviderSkill,
+  type ServerProviderSlashCommand,
 } from "@t3tools/contracts";
 import type { ComposerTriggerKind } from "@t3tools/shared/composerTrigger";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
@@ -27,6 +29,9 @@ import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
 import type { ModelOption } from "../../lib/modelOptions";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
+import { botSymbolName } from "../bot/bot.logic";
+import { BotPetIcon } from "../bot/BotPetIcon";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 export type ComposerCommandItem =
   | {
       readonly id: string;
@@ -49,6 +54,8 @@ export type ComposerCommandItem =
       readonly thread: ScopedThreadRef;
       readonly label: string;
       readonly description: string;
+      readonly isBot?: boolean;
+      readonly botIcon?: BotIconId;
     }
   | {
       readonly id: string;
@@ -135,7 +142,7 @@ function itemIcon(item: ComposerCommandItem): AppSymbolName | null {
     case "model":
       return null;
     case "thread":
-      return "text.bubble";
+      return item.isBot ? botSymbolName(item.botIcon) : "text.bubble";
     case "environment":
       return ENVIRONMENT_MACHINE_SYMBOLS[item.machine];
   }
@@ -191,6 +198,7 @@ const CommandRow = memo(function CommandRow(props: {
   readonly isSlashSkill: boolean;
 }) {
   const gt = useGT();
+  const { themeVariables } = useAppearancePreferences();
 
   const iconName = itemIcon(props.item);
 
@@ -208,6 +216,12 @@ const CommandRow = memo(function CommandRow(props: {
           iconUrl={props.item.option.providerIconUrl}
           provider={props.item.option.providerDriver}
           size={16}
+        />
+      ) : props.item.type === "thread" && props.item.isBot ? (
+        <BotPetIcon
+          icon={props.item.botIcon ?? DEFAULT_BOT_ICON}
+          size={16}
+          color={themeVariables["--color-icon-subtle"]}
         />
       ) : iconName ? (
         <SymbolView

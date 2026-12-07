@@ -608,6 +608,37 @@ export class ServerPrepareTriageError extends Schema.TaggedError<
   }
 }
 
+export const BotEnsureInput = Schema.Struct({
+  prompt: Schema.optional(TrimmedNonEmptyString),
+});
+export type BotEnsureInput = typeof BotEnsureInput.Type;
+
+export const BotEnsureResult = Schema.Struct({
+  projectId: ProjectId,
+  threadId: ThreadId,
+  created: Schema.Boolean,
+});
+export type BotEnsureResult = typeof BotEnsureResult.Type;
+
+export class BotEnsureError extends Schema.TaggedError<
+  BotEnsureError,
+  { readonly brand: unique symbol }
+>()("BotEnsureError", {
+  reason: Schema.Literals(["disabled", "unavailable", "launch_failed"]),
+  cause: Schema.optional(Schema.Defect()),
+}) {
+  override get message(): string {
+    switch (this.reason) {
+      case "disabled":
+        return "Bot is disabled in server settings.";
+      case "unavailable":
+        return "No enabled provider or model is available to start Bot.";
+      case "launch_failed":
+        return "Could not prepare or launch the Bot session.";
+    }
+  }
+}
+
 export const ServerTraceDiagnosticsErrorKind = Schema.Literals([
   "trace-file-not-found",
   "trace-file-read-failed",

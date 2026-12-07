@@ -2,7 +2,7 @@ import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAuth } from "@clerk/react";
 import { Link } from "@tanstack/react-router";
-import { useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import {
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
@@ -37,6 +37,7 @@ export function LabsSettingsPanel() {
       <SettingsSection id="beta" title={gt`Beta`}>
         {/* Clerk is only mounted when this build has T3 Connect. */}
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
+        <BotBetaRow />
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
         <McpGatewayRow />
@@ -108,6 +109,42 @@ function GuestLinksRow() {
           checked={settings.guestSharingEnabled}
           onCheckedChange={(checked) => updateSettings({ guestSharingEnabled: Boolean(checked) })}
           aria-label={t("Guest links")}
+        />
+      }
+    />
+  );
+}
+
+function BotBetaRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("bot-beta")}
+      settingKeys={["botEnabled"]}
+      description={
+        settings.botEnabled ? (
+          <T>
+            Coordinate projects, threads, and pull requests through a customizable persistent
+            assistant.{" "}
+            <Link to="/settings/bot" className="underline underline-offset-2">
+              Configure name, icon, model, and supervision
+            </Link>
+            .
+          </T>
+        ) : (
+          gt`Coordinate projects, threads, and pull requests through a customizable persistent assistant. Turning it off pauses event-driven fleet supervision.`
+        )
+      }
+      control={
+        <ScopedSwitch
+          settingKeys={["botEnabled"]}
+          checked={settings.botEnabled}
+          onCheckedChange={(checked) => updateSettings({ botEnabled: Boolean(checked) })}
+          aria-label={gt`Bot`}
         />
       }
     />

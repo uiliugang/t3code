@@ -8,7 +8,7 @@ import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import { threadPullRequestLinkMode } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 
-import { isMeituanServiceEnabled } from "@t3tools/contracts";
+import { effectiveBotName, isMeituanServiceEnabled } from "@t3tools/contracts";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -108,11 +108,14 @@ import {
 } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
 import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { filterNonBotProjects, resolveBotTarget } from "../lib/bot";
+import { BotPetIcon } from "./bot/BotPetIcon";
 import { moveDraftToProject } from "../lib/moveDraftToProject";
 import {
   queueWorkspaceFocusFromPalette,
@@ -144,6 +147,7 @@ import { useNewProject } from "../hooks/useNewProject";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { reportProjectFailure, useProjectPin } from "../hooks/useProjectGroupUpdate";
 import {
+  useConnectedEnvironmentIds,
   useEnvironmentProviders,
   useEnvironments,
   usePrimaryEnvironmentId,
@@ -302,6 +306,7 @@ import { ProjectFolderImportDialog } from "./ProjectFolderImportDialog";
 
 const ADD_PROJECT_ENTRY_GROUP = "add-project";
 const NEW_THREAD_IN_GROUP = "projects";
+const BOT_UNAVAILABLE_PERMISSION_ATOM = Atom.make(false);
 const latestProjectOpen = new Map<DraftId | null, symbol>();
 
 /** The submenu an open intent starts in; its groups resolve while rendering. */
@@ -540,12 +545,27 @@ function OpenCommandPaletteDialog(props: {
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const settingsSearchItems = useCommandPaletteSettingsItems(deferredQuery.trim().length > 0);
   const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
     useHandleNewThread();
   const paletteRouteTarget = useThreadRouteTarget();
-  const projects = useProjects();
+  const rawProjects = useProjects();
+  const visibleThreadShells = useVisibleThreadShells();
+  const serverConfigs = useServerConfigs();
+  const projects = filterNonBotProjects(rawProjects, visibleThreadShells, serverConfigs);
+  const botTarget = resolveBotTarget({
+    connectedEnvironmentIds,
+    serverConfigs,
+    preferredEnvironmentId:
+      activeThread?.environmentId ?? activeDraftThread?.environmentId ?? primaryEnvironmentId,
+  });
+  const canEnsureBot = useAtomValue(
+    botTarget === null
+      ? BOT_UNAVAILABLE_PERMISSION_ATOM
+      : serverEnvironment.ensureBot.permissionAtom(botTarget.environmentId),
+  );
   const referenceThreadRef =
     pathname === "/pull-requests"
       ? environments.some((environment) => environment.serverConfig !== null)
@@ -556,7 +576,7 @@ function OpenCommandPaletteDialog(props: {
         : null;
   const openPanelPullRequestUrl = useOpenPanelPullRequestUrl(referenceThreadRef);
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
-  const activeThreadServerConfig = useServerConfigs().get(
+  const activeThreadServerConfig = serverConfigs.get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
   const canShareActiveThreadWithGuest = useAtomValue(
@@ -582,7 +602,7 @@ function OpenCommandPaletteDialog(props: {
     await copyThreadReference(activeThreadReferenceCopyTarget);
   };
   // Exclude subagents, delegated tasks, side chats, workflow steps, and departed copies so opening a project lands on a top-level thread.
-  const threads = filterSearchableThreads(useVisibleThreadShells());
+  const threads = filterSearchableThreads(visibleThreadShells);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const providersByEnvironment = useEnvironmentProviders();
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
@@ -1987,6 +2007,31 @@ function OpenCommandPaletteDialog(props: {
       );
     },
   });
+
+  if (botTarget !== null && canEnsureBot) {
+    const botName = effectiveBotName(botTarget.settings.botName);
+    actionItems.push({
+      kind: "action",
+      value: "action:bot",
+      searchTerms: [
+        botName,
+        "bot",
+        "assistant",
+        "coordinator",
+        "pet",
+        "fleet",
+        "主控",
+        "助理",
+        "宠物",
+        "哈基米",
+      ],
+      title: gt`Open ${{ name: botName }}`,
+      icon: <BotPetIcon icon={botTarget.settings.botIcon} iconClassName={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/bot" });
+      },
+    });
+  }
 
   if (workflowsReachable) {
     actionItems.push({

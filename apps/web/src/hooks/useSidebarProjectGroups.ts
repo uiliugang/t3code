@@ -10,9 +10,15 @@ import {
   getProjectOrderKey,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
+import { filterNonBotProjects } from "../lib/bot";
 import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
 import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../state/environments";
-import { useDelegatedUnderParent, useProjects, useQuietThreadShells } from "../state/entities";
+import {
+  useDelegatedUnderParent,
+  useProjects,
+  useQuietThreadShells,
+  useServerConfigs,
+} from "../state/entities";
 import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
 import { useClientSettings } from "./useSettings";
 
@@ -21,6 +27,10 @@ export function useSidebarProjectGroupViews(environmentId: EnvironmentId | null 
   // Activity order lags a running thread's streaming ticks until its next
   // real change; reading every tick re-rendered the whole sidebar with it.
   const threads = useQuietThreadShells();
+  const serverConfigs = useServerConfigs();
+  // Bot's fallback workspace can sit inside a real repository. Drop it before grouping, or the
+  // two projects merge under one repository name instead of the repository keeping its own.
+  const sidebarProjects = filterNonBotProjects(projects, threads, serverConfigs);
   const delegatedUnderParent = useDelegatedUnderParent();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const sortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
@@ -29,7 +39,7 @@ export function useSidebarProjectGroupViews(environmentId: EnvironmentId | null 
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const resolve = useMessages();
   const orderedProjects = orderItemsByPreferredIds({
-    items: projects,
+    items: sidebarProjects,
     preferredIds: projectOrder,
     getId: getProjectOrderKey,
     getPreferenceIds: (project) => [
@@ -40,10 +50,10 @@ export function useSidebarProjectGroupViews(environmentId: EnvironmentId | null 
   const labels = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
-  const buildGroups = (projects: typeof ordered) =>
+  const buildGroups = (visibleProjects: typeof ordered) =>
     buildSidebarProjectSnapshots(
       {
-        projects,
+        projects: visibleProjects,
         groupScratchProjects: true,
         settings: groupingSettings,
         primaryEnvironmentId,
@@ -51,7 +61,7 @@ export function useSidebarProjectGroupViews(environmentId: EnvironmentId | null 
       },
       resolve,
     );
-  const ordered = sortOrder === "manual" ? orderedProjects : projects;
+  const ordered = sortOrder === "manual" ? orderedProjects : sidebarProjects;
   const allGroups = buildGroups(ordered);
   const allGroupsByKey = new Map(allGroups.map((group) => [group.projectKey, group] as const));
   const visibleGroups =

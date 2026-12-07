@@ -12,17 +12,21 @@ import { rememberedSettingsPage, workspaceSelectionsIn } from "./workspace-tab-n
 /** Settings joins the list tabs in the wide Android navigation rail. */
 export type AndroidWorkspaceNavigationTab = WorkspaceTab | "settings";
 
-const WORKSPACE_ROUTES = new Set(["Home", "Thread", "PullRequest", "Issue"]);
+const WORKSPACE_ROUTES = new Set(["Home", "Thread", "Bot", "PullRequest", "Issue"]);
 
-/** Wide rails keep Settings pinned at the end; compact bars and floating pills stay at 4 tabs. */
+/**
+ * Wide rails keep Settings pinned at the end. The Material bottom bar fits five destinations, so
+ * it shows every primary tab (Settings lives in the top-right menu). One UI's floating pill keeps
+ * four tabs because its separate new-thread button takes the remaining width.
+ */
 export function androidWorkspaceNavigationTabs(
   order: readonly unknown[] | undefined,
   hidden: readonly unknown[] | undefined,
   rail: boolean,
+  floating = false,
 ): readonly AndroidWorkspaceNavigationTab[] {
-  return rail
-    ? [...visibleNavigationTabs(order, hidden, 5), "settings"]
-    : visibleNavigationTabs(order, hidden, 4);
+  if (rail) return [...visibleNavigationTabs(order, hidden, 5), "settings"];
+  return visibleNavigationTabs(order, hidden, floating ? 4 : 5);
 }
 
 /** Clear native selection when the active destination (such as Settings) is not in the bar. */
@@ -40,6 +44,14 @@ export function androidWorkspaceTabNavigationState(
   columns = false,
 ) {
   const home = androidWorkspaceNavigationState(state);
+  if (tab === "bot") {
+    const existingBot = state.routes.find((route) => route.name === "Bot");
+    return {
+      ...home,
+      index: 1,
+      routes: [...home.routes, existingBot ?? { key: "Bot-workspace", name: "Bot" }],
+    };
+  }
   if (tab !== "settings") return home;
   const page = columns
     ? rememberedSettingsPage(workspaceSelectionsIn(state.routes, {}))

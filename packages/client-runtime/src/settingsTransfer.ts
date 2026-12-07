@@ -180,6 +180,19 @@ const applicationServerSettingsTransferPolicy = {
   usageHistoryRetentionDays: "local",
   usagePriceOverrides: "portable",
   usageModelAliases: "portable",
+  botEnabled: "local",
+  botThreadId: "local",
+  botName: "portable",
+  botIcon: "portable",
+  botEntryPlacement: "portable",
+  botActivityWindow: "portable",
+  botWechatEnabled: "local",
+  botModelSelection: "local",
+  botGlobalSupervision: "portable",
+  botAutoRemediate: "portable",
+  botCustomInstructions: "portable",
+  botExcludedThreadIds: "local",
+  botWatchedThreadIds: "local",
 } satisfies Record<keyof typeof ClientServerSettingsPatch.Type, "portable" | "local">;
 
 type PortableServerSetting = {

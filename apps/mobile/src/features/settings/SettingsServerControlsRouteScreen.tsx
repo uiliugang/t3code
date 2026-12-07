@@ -7,6 +7,7 @@ import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScroll
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import {
   DEFAULT_SERVER_SETTINGS,
+  effectiveBotName,
   type ResponseStreamingMode,
   type ServerSettings,
   type ServerSettingsPatch,
@@ -49,6 +50,7 @@ import { useUiTranslation } from "../../lib/useUiTranslation";
 import { mergedWorktreeCleanupState } from "@t3tools/shared/projectSettings";
 import { ManagedWorktreesSection } from "./ManagedWorktreesSection";
 import { SourceControlToolsSection } from "./components/SourceControlToolsSection";
+import { botSymbolName } from "../bot/bot.logic";
 
 function RemoteBranchDisplayDaysField(props: {
   value: number | null;
@@ -768,6 +770,32 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                       onValueChange={(value) => write({ keepAwakeWhileAgentsWork: value })}
                     />
                   </View>
+                </SettingsSection>
+                <SettingsSection title={gt`Bot`}>
+                  <SettingsSwitchRow
+                    icon={botSymbolName(reference.settings.botIcon)}
+                    label={gt`Bot`}
+                    subtitle={managedSubtitle(
+                      "botEnabled",
+                      projectSelected
+                        ? gt`Environment-wide setting. Select All projects to change it.`
+                        : gt`Coordinate projects, threads, and pull requests through a single persistent assistant.`,
+                    )}
+                    value={uniform("botEnabled")}
+                    disabled={disabledFor("botEnabled")}
+                    onValueChange={(value) => write({ botEnabled: value })}
+                  />
+                  {displayTargets.some((target) => target.settings.botEnabled === true) ? (
+                    <View className="border-t border-border-subtle">
+                      <SettingsRow
+                        icon={botSymbolName(reference.settings.botIcon)}
+                        label={gt`Configure in Agents`}
+                        value={effectiveBotName(reference.settings.botName)}
+                        valuePosition="trailing"
+                        target="SettingsBot"
+                      />
+                    </View>
+                  ) : null}
                 </SettingsSection>
               </>
             ) : null}

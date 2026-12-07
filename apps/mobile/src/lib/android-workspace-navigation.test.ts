@@ -185,8 +185,8 @@ describe("Android Settings tab", () => {
   });
 
   it("keeps Settings in the wide rail, omits it from compact bars, and clears selection when absent", () => {
-    const railTabs = androidWorkspaceNavigationTabs(undefined, undefined, true);
-    const barTabs = androidWorkspaceNavigationTabs(undefined, undefined, false);
+    const railTabs = androidWorkspaceNavigationTabs(undefined, ["bot"], true);
+    const barTabs = androidWorkspaceNavigationTabs(undefined, ["bot"], false);
 
     expect(railTabs).toEqual(["threads", "requirements", "pullRequests", "usage", "settings"]);
     expect(barTabs).toEqual(["threads", "requirements", "pullRequests", "usage"]);
@@ -194,5 +194,20 @@ describe("Android Settings tab", () => {
     expect(androidWorkspaceSelectedTab(barTabs, "threads")).toBe("threads");
     expect(androidWorkspaceSelectedTab(barTabs, "settings")).toBe("");
     expect(androidWorkspaceSelectedTab(barTabs, "issues")).toBe("");
+
+    expect(androidWorkspaceNavigationTabs(undefined, ["usage"], false)).toEqual([
+      "threads",
+      "bot",
+      "requirements",
+      "pullRequests",
+    ]);
+    expect(androidWorkspaceNavigationTabs(undefined, [], true)).toEqual([
+      "threads",
+      "bot",
+      "requirements",
+      "pullRequests",
+      "usage",
+      "settings",
+    ]);
   });
 });

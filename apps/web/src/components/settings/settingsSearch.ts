@@ -30,6 +30,7 @@ export type SettingsPath =
   | "/settings/keybindings"
   | "/settings/providers"
   | "/settings/agents"
+  | "/settings/bot"
   | "/settings/skills"
   | "/settings/tools"
   | "/settings/threads"
@@ -68,6 +69,8 @@ export interface SettingsSearchItem {
   readonly secretProvidersOnly?: boolean;
   /** Shown only where the Labs MCP gateway is on. */
   readonly mcpGatewayOnly?: boolean;
+  /** Shown only where some environment has the assistant (Bot) on. */
+  readonly botOnly?: boolean;
   readonly cloudOnly?: boolean;
   readonly environmentOnly?: boolean;
   readonly providerSettingsOnly?: boolean;
@@ -97,6 +100,7 @@ export interface SettingsSearchAvailability {
   readonly hasPrimaryEnvironment?: boolean;
   readonly hasSecretProvidersEnvironment?: boolean;
   readonly hasMcpGatewayEnvironment?: boolean;
+  readonly hasBotEnvironment?: boolean;
 }
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
@@ -110,6 +114,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/keybindings": msg("Keybindings"),
   "/settings/providers": msg("Providers"),
   "/settings/agents": msg("Subagents"),
+  "/settings/bot": msg("Bot"),
   "/settings/skills": "Skills",
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
@@ -158,6 +163,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   {
     heading: msg("Agents"),
     paths: [
+      "/settings/bot",
       "/settings/providers",
       "/settings/agents",
       "/settings/skills",
@@ -190,15 +196,17 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
 ];
 
 /**
- * Sidebar groups. Secrets shows only when some environment's server enables secret providers, and
- * Tools only when some environment has the Labs MCP gateway on.
+ * Sidebar groups. Bot shows only when some environment has the assistant on, Secrets only when
+ * some environment's server enables secret providers, and Tools only when some environment has
+ * the Labs MCP gateway on.
  */
 export function settingsNavGroups(
   hasSecretProvidersEnvironment: boolean,
   hasMcpGatewayEnvironment: boolean,
+  hasBotEnvironment: boolean,
 ) {
   return NAV_GROUPS_BY_AVAILABILITY[
-    `${hasSecretProvidersEnvironment ? 1 : 0}${hasMcpGatewayEnvironment ? 1 : 0}`
+    `${hasBotEnvironment ? 1 : 0}${hasSecretProvidersEnvironment ? 1 : 0}${hasMcpGatewayEnvironment ? 1 : 0}`
   ]!;
 }
 
@@ -208,12 +216,29 @@ const navGroupsWithout = (hidden: ReadonlySet<string>) =>
     paths: group.paths.filter((path) => !hidden.has(path)),
   }));
 
+const navGroupsFor = (
+  bot: boolean,
+  secretProviders: boolean,
+  mcpGateway: boolean,
+): ReturnType<typeof navGroupsWithout> =>
+  navGroupsWithout(
+    new Set([
+      ...(bot ? [] : ["/settings/bot"]),
+      ...(secretProviders ? [] : ["/settings/secrets"]),
+      ...(mcpGateway ? [] : ["/settings/tools"]),
+    ]),
+  );
+
 /** Built once per combination, so the sidebar gets a stable list. */
 const NAV_GROUPS_BY_AVAILABILITY: Readonly<Record<string, ReturnType<typeof navGroupsWithout>>> = {
-  "11": navGroupsWithout(new Set()),
-  "10": navGroupsWithout(new Set(["/settings/tools"])),
-  "01": navGroupsWithout(new Set(["/settings/secrets"])),
-  "00": navGroupsWithout(new Set(["/settings/secrets", "/settings/tools"])),
+  "000": navGroupsFor(false, false, false),
+  "001": navGroupsFor(false, false, true),
+  "010": navGroupsFor(false, true, false),
+  "011": navGroupsFor(false, true, true),
+  "100": navGroupsFor(true, false, false),
+  "101": navGroupsFor(true, false, true),
+  "110": navGroupsFor(true, true, false),
+  "111": navGroupsFor(true, true, true),
 };
 
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
@@ -679,6 +704,112 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     scope: "environment",
     searchTerms: [msg("beta workflow durable runs automation steps schedule webhook folder")],
+  },
+  {
+    id: "bot-beta",
+    title: msg("Bot"),
+    to: "/settings/labs",
+    scope: "environment",
+    searchTerms: [
+      msg("beta bot assistant pet coordinator supervise fleet pull requests threads"),
+      "主控 助理 宠物 哈基米 全局托管 自动修复",
+    ],
+  },
+  {
+    id: "bot-name",
+    title: msg("Bot name"),
+    to: "/settings/bot",
+    targetId: "bot",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [msg("bot name nickname display mention"), "名字 昵称 哈基米 宠物"],
+  },
+  {
+    id: "bot-icon",
+    title: msg("Pet icon"),
+    to: "/settings/bot",
+    targetId: "bot",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [
+      msg("bot icon pet cat dog rabbit bird squirrel turtle fish robot"),
+      "图标 宠物 猫 狗 兔 鸟 松鼠 龟 鱼 机器人",
+    ],
+  },
+  {
+    id: "bot-entry-placement",
+    title: msg("Entry position"),
+    to: "/settings/bot",
+    targetId: "bot-entry-placement",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [
+      msg("bot entry position placement sidebar footer composer top above chat"),
+      "入口位置 侧边栏下方 对话框上方 底部",
+    ],
+  },
+  {
+    id: "bot-activity-window",
+    title: msg("Subagent and side chat history"),
+    to: "/settings/bot",
+    targetId: "bot-activity-window",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [
+      msg("bot subagent side chat history time range window last hour day week all"),
+      "子代理 子对话 历史 时间范围 默认展示",
+    ],
+  },
+  {
+    id: "bot-wechat",
+    title: msg("Enable WeChat connection"),
+    to: "/settings/bot",
+    targetId: "bot-wechat",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [msg("bot wechat connection enable toggle remote chat"), "微信 连接 启用 开关"],
+  },
+  {
+    id: "bot-model",
+    title: msg("Bot model"),
+    to: "/settings/bot",
+    targetId: "bot",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [msg("bot model provider effort automatic default"), "模型 专属模型"],
+  },
+  {
+    id: "bot-supervision-scope",
+    title: msg("Supervision scope"),
+    to: "/settings/bot",
+    targetId: "bot",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [
+      msg("bot global supervision watch all threads mention pause"),
+      "全局托管 监管范围 监听 线程 提及",
+    ],
+  },
+  {
+    id: "bot-auto-remediate",
+    title: msg("Automatically fix issues before reporting"),
+    to: "/settings/bot",
+    targetId: "bot",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [
+      msg("bot auto remediate fix ci checks merge conflicts review"),
+      "自动修复 唤醒 汇报",
+    ],
+  },
+  {
+    id: "bot-custom-instructions",
+    title: msg("Custom instructions"),
+    to: "/settings/bot",
+    targetId: "bot",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [msg("bot custom instructions persona agents.md prompt"), "自定义指令 人设 规范"],
   },
   {
     id: "workflow-skipped-runs",
@@ -1749,6 +1880,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/keybindings": null,
   "/settings/providers": null,
   "/settings/agents": null,
+  "/settings/bot": null,
   "/settings/skills": "environment",
   "/settings/threads": null,
   "/settings/browser": null,
@@ -1905,7 +2037,8 @@ export function filterAvailableSettingsSearchItems(
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
-      (!item.mcpGatewayOnly || availability.hasMcpGatewayEnvironment === true),
+      (!item.mcpGatewayOnly || availability.hasMcpGatewayEnvironment === true) &&
+      (!item.botOnly || availability.hasBotEnvironment === true),
   );
 }
 

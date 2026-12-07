@@ -1,5 +1,12 @@
+import { DEFAULT_SERVER_SETTINGS, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  buildBotSupervisionPatch,
+  filterNonBotProjects,
+  isBotThread,
+  isThreadSupervisedByBot,
+} from "../lib/bot";
 import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
 
 const baseState: ThreadActionMenuState = {
@@ -76,5 +83,255 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.find((item) => item.id === "archive")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "turn-into-project")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
+  });
+
+  it("exposes pause and resume Bot supervision actions with custom name and respects manage permission", () => {
+    const pauseItems = buildThreadActionMenuItems({
+      ...baseState,
+      botSupervision: { isSupervised: true, botName: "哈基米", canManage: true },
+    });
+    expect(pauseItems.find((item) => item.id === "bot:pause")).toMatchObject({
+      id: "bot:pause",
+      label: "Pause 哈基米 supervision",
+      icon: "eye-off",
+      disabled: false,
+    });
+    expect(pauseItems.find((item) => item.id === "bot:resume")).toBeUndefined();
+
+    const resumeItems = buildThreadActionMenuItems({
+      ...baseState,
+      botSupervision: { isSupervised: false, canManage: false },
+    });
+    expect(resumeItems.find((item) => item.id === "bot:resume")).toMatchObject({
+      id: "bot:resume",
+      label: "Resume Bot supervision",
+      icon: "compass",
+      disabled: true,
+    });
+    expect(resumeItems.find((item) => item.id === "bot:pause")).toBeUndefined();
+  });
+
+  it("computes pause and resume supervision patches for global and opt-in modes", () => {
+    const threadA = ThreadId.make("thread-a");
+    const threadB = ThreadId.make("thread-b");
+
+    const globalSettings = {
+      botGlobalSupervision: true,
+      botExcludedThreadIds: [],
+      botWatchedThreadIds: [threadA, threadB],
+    };
+    const pausedGlobal = buildBotSupervisionPatch(globalSettings, threadA, "pause");
+    expect(pausedGlobal).toEqual({
+      botExcludedThreadIds: [threadA],
+      botWatchedThreadIds: [threadB],
+    });
+    expect(isThreadSupervisedByBot(threadA, { ...globalSettings, ...pausedGlobal })).toBe(false);
+
+    const resumedGlobal = buildBotSupervisionPatch(
+      { ...globalSettings, ...pausedGlobal },
+      threadA,
+      "resume",
+    );
+    expect(resumedGlobal).toEqual({
+      botExcludedThreadIds: [],
+      botWatchedThreadIds: [threadB, threadA],
+    });
+    expect(isThreadSupervisedByBot(threadA, { ...globalSettings, ...resumedGlobal })).toBe(true);
+
+    const optInSettings = {
+      botGlobalSupervision: false,
+      botExcludedThreadIds: [threadA],
+      botWatchedThreadIds: [threadB],
+    };
+    const resumedOptIn = buildBotSupervisionPatch(optInSettings, threadA, "resume");
+    expect(resumedOptIn).toEqual({
+      botExcludedThreadIds: [],
+      botWatchedThreadIds: [threadB, threadA],
+    });
+    expect(isThreadSupervisedByBot(threadA, { ...optInSettings, ...resumedOptIn })).toBe(true);
+
+    const pausedOptIn = buildBotSupervisionPatch(
+      { ...optInSettings, ...resumedOptIn },
+      threadA,
+      "pause",
+    );
+    expect(pausedOptIn).toEqual({
+      botExcludedThreadIds: [],
+      botWatchedThreadIds: [threadB],
+    });
+    expect(isThreadSupervisedByBot(threadA, { ...optInSettings, ...pausedOptIn })).toBe(false);
+  });
+
+  it("excludes standalone Bot projects from new-thread project lists, including a Bot-only scratch container", () => {
+    const envId = EnvironmentId.make("env:local");
+    const scratchProjectId = ProjectId.make("proj:scratch");
+    const legacyBotProjectId = ProjectId.make("proj:bot");
+    const appProjectId = ProjectId.make("proj:app");
+    const botThreadId = ThreadId.make("bot:1");
+    const appThreadId = ThreadId.make("thread:app:1");
+    const serverConfigs = new Map([
+      [
+        envId,
+        {
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+          },
+        },
+      ],
+    ]);
+    const filtered = filterNonBotProjects(
+      [
+        {
+          environmentId: envId,
+          id: scratchProjectId,
+          title: "No project",
+          workspaceRoot: "/Users/dev/.t3/scratch",
+          isScratch: true,
+        },
+        {
+          environmentId: envId,
+          id: legacyBotProjectId,
+          title: "Bot",
+          workspaceRoot: "/Users/dev/.t3/bot",
+        },
+        {
+          environmentId: envId,
+          id: appProjectId,
+          title: "server",
+          workspaceRoot: "/Users/dev/code/server",
+        },
+      ],
+      [
+        { environmentId: envId, id: botThreadId, projectId: scratchProjectId, archivedAt: null },
+        { environmentId: envId, id: appThreadId, projectId: appProjectId, archivedAt: null },
+      ],
+      serverConfigs,
+    );
+    expect(filtered.map((project) => project.id)).toEqual([appProjectId]);
+  });
+
+  it("hides a stored Bot thread and its project after the assistant is turned off", () => {
+    const envId = EnvironmentId.make("env:local");
+    const botProjectId = ProjectId.make("proj:bot");
+    const appProjectId = ProjectId.make("proj:app");
+    const botThreadId = ThreadId.make("thread:bot:stored");
+    const appThreadId = ThreadId.make("thread:app:1");
+    const serverConfigs = new Map([
+      [
+        envId,
+        {
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: false,
+            botThreadId,
+          },
+        },
+      ],
+    ]);
+    expect(
+      isBotThread({ environmentId: envId, id: botThreadId, archivedAt: null }, serverConfigs),
+    ).toBe(true);
+    expect(
+      isBotThread(
+        { environmentId: envId, id: ThreadId.make("bot:legacy"), archivedAt: null },
+        serverConfigs,
+      ),
+    ).toBe(true);
+    const filtered = filterNonBotProjects(
+      [
+        {
+          environmentId: envId,
+          id: botProjectId,
+          title: "哈基米",
+          workspaceRoot: "/Users/dev/repo/.t3/bot",
+        },
+        {
+          environmentId: envId,
+          id: appProjectId,
+          title: "t3code",
+          workspaceRoot: "/Users/dev/repo",
+        },
+      ],
+      [
+        { environmentId: envId, id: botThreadId, projectId: botProjectId, archivedAt: null },
+        { environmentId: envId, id: appThreadId, projectId: appProjectId, archivedAt: null },
+      ],
+      serverConfigs,
+    );
+    expect(filtered.map((project) => project.id)).toEqual([appProjectId]);
+  });
+
+  it("filters a renamed .t3/bot fallback project with no Bot thread", () => {
+    const envId = EnvironmentId.make("env:local");
+    const botProjectId = ProjectId.make("proj:bot");
+    const serverConfigs = new Map([
+      [
+        envId,
+        {
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: false,
+            botThreadId: null,
+          },
+        },
+      ],
+    ]);
+    expect(
+      filterNonBotProjects(
+        [
+          {
+            environmentId: envId,
+            id: botProjectId,
+            title: "哈基米",
+            workspaceRoot: "/Users/dev/repo/.t3/bot",
+          },
+        ],
+        [],
+        serverConfigs,
+      ),
+    ).toEqual([]);
+  });
+
+  it("keeps the scratch container when an ordinary thread also lives in it", () => {
+    const envId = EnvironmentId.make("env:local");
+    const scratchProjectId = ProjectId.make("proj:scratch");
+    const botThreadId = ThreadId.make("bot:1");
+    const scratchThreadId = ThreadId.make("thread:scratch:1");
+    const serverConfigs = new Map([
+      [
+        envId,
+        {
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+          },
+        },
+      ],
+    ]);
+    const filtered = filterNonBotProjects(
+      [
+        {
+          environmentId: envId,
+          id: scratchProjectId,
+          title: "No project",
+          workspaceRoot: "/Users/dev/.t3/scratch",
+          isScratch: true,
+        },
+      ],
+      [
+        { environmentId: envId, id: botThreadId, projectId: scratchProjectId, archivedAt: null },
+        {
+          environmentId: envId,
+          id: scratchThreadId,
+          projectId: scratchProjectId,
+          archivedAt: null,
+        },
+      ],
+      serverConfigs,
+    );
+    expect(filtered.map((project) => project.id)).toEqual([scratchProjectId]);
   });
 });

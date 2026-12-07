@@ -31,6 +31,7 @@ import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
 
 import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
+import { filterMobileNonBotProjects } from "../bot/bot.logic";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
@@ -253,10 +254,15 @@ export function NewTaskFlowProvider(
     routeDraftId?: string;
   }>,
 ) {
-  const projects = useProjects();
+  const rawProjects = useProjects();
   const messages = useMessages();
   const t = useUiTranslation();
   const threads = useThreadShells();
+  const serverConfigs = useServerConfigs();
+  const projects = React.useMemo(
+    () => filterMobileNonBotProjects(rawProjects, threads, serverConfigs),
+    [rawProjects, serverConfigs, threads],
+  );
   const { savedConnectionsById } = useSavedRemoteConnections();
   const groupingSettings = useMobileProjectGroupingSettings();
 
@@ -343,7 +349,7 @@ export function NewTaskFlowProvider(
   const stampedProject =
     draftStamp === undefined
       ? undefined
-      : projects.find(
+      : rawProjects.find(
           (project) =>
             project.environmentId === draftStamp.environmentId &&
             project.id === draftStamp.projectId,
@@ -376,7 +382,6 @@ export function NewTaskFlowProvider(
   const modelSelectionNow = useNowMinuteMs();
   const projectDefaults = useNewTaskProjectDefaults(selectedProject);
   const isScratchDraft = projectDefaults.isScratch;
-  const serverConfigs = useServerConfigs();
   const { connectedEnvironments } = useRemoteConnectionStatus();
   const selectedProjectDraftKey = selectedProject ? activeDraftKey : null;
   const activePendingKey =

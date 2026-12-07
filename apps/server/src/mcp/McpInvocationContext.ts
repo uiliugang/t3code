@@ -168,6 +168,8 @@ export interface McpInvocationScope {
   readonly forge?: boolean;
   /** Set from `t3-tool-exposure` when an ACP client defers optional T3 MCP tools. */
   readonly toolExposure?: McpToolExposureMode | undefined;
+  /** Active Bot thread when Bot is enabled here; `/mcp` reads it per request (`null` when off). */
+  readonly botThreadId?: ThreadId | null | undefined;
 }
 
 /**
@@ -261,6 +263,15 @@ export const hiddenWithoutForge = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.forge !== false;
+};
+
+/** `McpSchema.EnabledWhen` for Bot fleet tools: offered only to the Bot thread (or outside clients while Bot is on), so coding threads pay zero context. */
+export const botCallersOnly = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  if (scope === undefined || scope.botThreadId === undefined) return true;
+  if (scope.botThreadId === null) return false;
+  return scope.thread === undefined || scope.thread.threadId === scope.botThreadId;
 };
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"

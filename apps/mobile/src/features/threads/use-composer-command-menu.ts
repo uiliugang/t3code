@@ -1,6 +1,7 @@
 import { threadPullRequestKeyOf } from "@t3tools/client-runtime/thread-pull-requests";
 import * as Dialog from "../../components/ui/Dialog";
 import type {
+  BotIconId,
   EnvironmentId,
   ProjectId,
   ServerProvider,
@@ -285,6 +286,7 @@ export function useComposerCommandMenu({
   modelProviders,
   onFreshSession,
   offersSideChat = false,
+  bot = null,
 }: {
   readonly draftMessage: string;
   readonly ownerKey: string | null;
@@ -314,6 +316,11 @@ export function useComposerCommandMenu({
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   readonly onFreshSession?: () => void;
   readonly offersSideChat?: boolean;
+  readonly bot?: {
+    readonly threadId: ThreadId | null;
+    readonly name: string;
+    readonly icon?: BotIconId;
+  } | null;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -546,6 +553,7 @@ export function useComposerCommandMenu({
               excludeThreadId: currentThreadId,
               query: trigger.query,
               now,
+              bot,
             },
             messages,
           )

@@ -1,5 +1,6 @@
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { WORKSPACE_TAB_LABELS, useEnabledNavigationTabs } from "./navigation-tabs";
+import { useActiveBotName } from "../../../state/bot";
 import { WorkspaceExtraTab } from "./WorkspaceExtraTab";
 import { WorkspaceSettingsList } from "../../settings/SettingsRouteScreen";
 import { WorkspaceSectionToolbar } from "./WorkspaceSectionToolbar";
@@ -68,10 +69,13 @@ function WorkspaceRootTitle(props: {
   const { state, settingsOpen } = useWorkspaceTabs()!;
   const maxWidth = Math.max(0, props.columnWidth - (use(HeaderItemsWidthContext) ?? 160));
   const enabled = useEnabledNavigationTabs();
+  const botName = useActiveBotName();
   const tabTitle = settingsOpen
     ? gt`Settings`
     : enabled.length
-      ? m(TAB_TITLES[state.selectedTab])
+      ? state.selectedTab === "bot"
+        ? botName
+        : m(TAB_TITLES[state.selectedTab])
       : gt({ context: "screen title when every navigation tab is hidden" })`Navigation`;
   return (
     <View
@@ -115,6 +119,7 @@ function WorkspaceRootContent() {
   const systemTabBar = useSystemWorkspaceTabBar();
   const compactTabs = useCompactWorkspaceTabs();
   const enabled = useEnabledNavigationTabs();
+  const botName = useActiveBotName();
   const sidebarTabs = useSidebarWorkspaceTabs();
   const sidebarPicker = sidebarTabs === "picker" || (deviceType === "pad" && layout.usesSplitView);
   const sidebarNavigation =
@@ -169,6 +174,7 @@ function WorkspaceRootContent() {
           optionsVersion={[
             settingsOpen,
             state.selectedTab,
+            state.selectedTab === "bot" ? botName : undefined,
             width,
             sidebarNavigation,
             enabled.length,
@@ -178,7 +184,9 @@ function WorkspaceRootContent() {
             title: settingsOpen
               ? gt`Settings`
               : enabled.length
-                ? m(TAB_TITLES[state.selectedTab])
+                ? state.selectedTab === "bot"
+                  ? botName
+                  : m(TAB_TITLES[state.selectedTab])
                 : gt({ context: "screen title when every navigation tab is hidden" })`Navigation`,
             headerShown: true,
             headerTransparent: NATIVE_LIQUID_GLASS_SUPPORTED,
@@ -211,7 +219,7 @@ function WorkspaceRootContent() {
             <PullRequestsScreen />
           ) : state.selectedTab === "issues" ? (
             <IssuesScreen />
-          ) : (
+          ) : state.selectedTab === "bot" ? null : (
             <WorkspaceExtraTab tab={state.selectedTab} />
           )}
         </SafeAreaInsetsContext>

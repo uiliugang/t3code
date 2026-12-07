@@ -566,6 +566,27 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           }),
         );
         const thread = result.projection.thread;
+        if (scope.thread !== undefined) {
+          const settingsService = yield* ServerSettings.ServerSettingsService;
+          yield* settingsService.getSettings.pipe(
+            Effect.flatMap((settings) => {
+              if (!settings.botEnabled || settings.botThreadId !== scope.thread?.threadId) {
+                return Effect.void;
+              }
+              const nextWatched = settings.botWatchedThreadIds.includes(thread.id)
+                ? settings.botWatchedThreadIds
+                : [...settings.botWatchedThreadIds, thread.id];
+              const nextExcluded = settings.botExcludedThreadIds.filter((id) => id !== thread.id);
+              return settingsService
+                .updateSettings({
+                  botWatchedThreadIds: nextWatched,
+                  botExcludedThreadIds: nextExcluded,
+                })
+                .pipe(Effect.asVoid);
+            }),
+            Effect.ignore,
+          );
+        }
         const run = result.projection.runs.find((run) => run.userMessageId === messageId);
         return {
           threadId: thread.id,

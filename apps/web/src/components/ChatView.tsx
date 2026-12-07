@@ -5,6 +5,8 @@ import {
   Files,
   FileDiff,
   Link,
+  SearchIcon,
+  SlidersHorizontalIcon,
   Smartphone,
   MessagesSquare,
 } from "lucide-react";
@@ -90,6 +92,7 @@ import {
   AuthSourceControlWriteScope,
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
+  effectiveBotName,
   missingWorkspacePath,
   WORKSPACE_MISSING_ERROR_CODE,
   type AssistantCitation,
@@ -155,6 +158,7 @@ import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy"
 import { useAtomValue } from "@effect/atom-react";
 import {
   type CSSProperties,
+  type ReactNode,
   type MouseEvent as ReactMouseEvent,
   type SetStateAction,
   use,
@@ -273,6 +277,9 @@ import {
 } from "../hooks/useSettings";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { usePanelAnimationSettings, usePanelPresence } from "../panelAnimations";
+import { filterNonBotProjects } from "../lib/bot";
+import { BotPetIcon } from "./bot/BotPetIcon";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useWorktreeRepositoryChoices } from "../hooks/useWorktreeRepositoryChoices";
 import { useRememberedWorktreeRepositories } from "../worktreeRepositoryChoiceStore";
@@ -306,7 +313,11 @@ import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query"
 import { filesystemEnvironment } from "../state/filesystem";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import { useEnvironmentScope } from "~/state/session";
-import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
+import {
+  environmentServerConfigsAtom,
+  primaryServerKeybindingsAtom,
+  serverEnvironment,
+} from "../state/server";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { environmentThreadDetails, threadEnvironment } from "../state/threads";
 import {
@@ -322,6 +333,8 @@ import {
   usePrimaryEnvironment,
 } from "../state/environments";
 import {
+  readProjects,
+  readThreadShells,
   resolveThreadDetailRef,
   useEnvironmentSupportsServerBrowser,
   useProject,
@@ -495,6 +508,9 @@ type ChatViewProps =
       forceExpandedMobileComposer?: boolean;
       /** A side chat in its parent's right panel; the parent keeps the keyboard and workspace UI. */
       embedded?: SideChatParentPanel;
+      /** Dedicated clean `/bot` page mode: hides right panels, branch controls, and renders Bot header utilities. */
+      botPage?: boolean;
+      botHeaderAddon?: ReactNode;
       routeKind: "server";
       draftId?: never;
     }
@@ -505,6 +521,8 @@ type ChatViewProps =
       reserveTitleBarControlInset?: boolean;
       forceExpandedMobileComposer?: boolean;
       embedded?: never;
+      botPage?: never;
+      botHeaderAddon?: never;
       routeKind: "draft";
       draftId: DraftId;
     };
@@ -586,6 +604,8 @@ export default function ChatView(props: ChatViewProps) {
     reserveTitleBarControlInset = true,
     forceExpandedMobileComposer = false,
     embedded: parentPanel,
+    botPage = false,
+    botHeaderAddon,
   } = props;
   const embedded = parentPanel !== undefined;
   const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
@@ -743,6 +763,7 @@ export default function ChatView(props: ChatViewProps) {
     return ids;
   })();
   const settings = useEnvironmentSettings(environmentId);
+  const botDisplayName = effectiveBotName(settings.botName);
   const clientSettingsHydrated = useClientSettingsHydrated();
   const timestampFormat = settings.timestampFormat;
   const navigate = useNavigate();
@@ -1394,7 +1415,25 @@ export default function ChatView(props: ChatViewProps) {
     !isServerThread && (draftFallback || draftDefaultModelSelection)
       ? (draftModelResolution?.selection ?? null)
       : activeProjectSettings.settings.defaultModelSelection;
+  const isActiveBot =
+    isServerThread &&
+    activeThreadShell?.archivedAt === null &&
+    settings.botEnabled === true &&
+    settings.botThreadId === activeThread?.id;
   const handleNewThreadInActiveProject = () => {
+    if (isActiveBot) {
+      const candidates = filterNonBotProjects(
+        readProjects(),
+        readThreadShells(),
+        appAtomRegistry.get(environmentServerConfigsAtom),
+      );
+      const fallbackProject = candidates.find((project) => !project.isScratch) ?? candidates[0];
+      startNewThreadForProject(
+        fallbackProject ? scopeProjectRef(fallbackProject.environmentId, fallbackProject.id) : null,
+        handleNewThread,
+      );
+      return;
+    }
     startNewThreadForProject(activeProjectRef, handleNewThread);
   };
   const handleNewThreadInActiveProjectStable = useStableCallback(handleNewThreadInActiveProject);
@@ -2345,6 +2384,7 @@ export default function ChatView(props: ChatViewProps) {
     (!showComposerEnvironmentIndicator || threadDetailsVisibility.environment);
   const showComposerContextStrip =
     !embedded &&
+    !botPage &&
     shouldShowComposerContextStrip({
       isDraftHeroState,
       persistInActiveThreads: settings.persistComposerContextStrip,
@@ -2393,8 +2433,8 @@ export default function ChatView(props: ChatViewProps) {
     : linkedThreadPullRequestKey;
   const activeRunningTurnId = activeRuntime?.activeRunId ?? null;
   useProactivePanels({
-    threadRef: isServerThread && !embedded ? activeThreadRef : null,
-    enabled: settings.proactivePanelsEnabled && !shouldUsePlanSidebarSheet && !embedded,
+    threadRef: isServerThread && !embedded && !botPage ? activeThreadRef : null,
+    enabled: settings.proactivePanelsEnabled && !shouldUsePlanSidebarSheet && !embedded && !botPage,
     settingsHydrated: clientSettingsHydrated,
     threadDetailLoading,
     runningTurnId: activeRunningTurnId,
@@ -3905,7 +3945,7 @@ export default function ChatView(props: ChatViewProps) {
     threadPanelPresentation,
     threadPanelPopoverHandle,
     threadPanelShortcutLabel: shortcutLabelForCommand(keybindings, "threadPanel.toggle"),
-    rightPanelAvailable: activeProject !== null,
+    rightPanelAvailable: activeProject !== null || botPage,
     rightPanelOpen,
     rightPanelShortcutLabel: shortcutLabelForCommand(keybindings, "rightPanel.toggle"),
     onToggleTerminal: toggleTerminalVisibilityStable,
@@ -3937,6 +3977,17 @@ export default function ChatView(props: ChatViewProps) {
       {rightPanelMaximized ? panelToggleControls : null}
     </WorkspaceTitlebarControls>
   ) : null;
+  // The Bot page has no git, files, terminal, or pull requests, so its split panel offers only
+  // side chats beside the conversation.
+  const botHeaderPanelControls = (
+    <PanelLayoutControls
+      {...panelToggleControlProps}
+      shortcuts={panelToggleControlProps.shortcuts.filter(
+        (shortcut) => shortcut.id === "side-chat",
+      )}
+      rightPanelAvailable
+    />
+  );
   const workspaceFileDropHandlers = makeWorkspaceFileDropHandlers({
     setDragActive: setIsWorkspaceFileDragActive,
     addFiles: addDroppedFilesToComposer,
@@ -3997,24 +4048,90 @@ export default function ChatView(props: ChatViewProps) {
               COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
             )}
           >
-            <ChatHeader
-              activeThreadEnvironmentId={activeThread.environmentId}
-              activeThreadId={activeThread.id}
-              isServerThread={isServerThread}
-              activeThreadTitle={activeThread.title}
-              activeThreadLinkOrigin={activeThreadShell?.linkOrigin?.label ?? null}
-              activeProject={activeProject ?? null}
-              activeProjectNameOverride={isAdhocGroupDraft ? draftThread?.groupTitle : undefined}
-              activeProjectIsGroupOverride={isAdhocGroupDraft}
-              parentThreadLink={headerParentThreadLink}
-              onOpenThread={onOpenRelatedThreadStable}
-              onNewThreadInProject={handleNewThreadInActiveProjectStable}
-              {...(activeDraftLogicalProjectKey
-                ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
-                : {})}
-              {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
-            />
-            {chatHeaderPanelControls}
+            {botPage ? (
+              <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-2">
+                  <BotPetIcon
+                    icon={settings.botIcon}
+                    status={
+                      activePendingApproval !== null ||
+                      activePendingUserInput !== null ||
+                      activeThreadShell?.hasPendingUserInput === true
+                        ? "attention"
+                        : isWorking
+                          ? "working"
+                          : "idle"
+                    }
+                  />
+                  <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">
+                    {botDisplayName}
+                  </h2>
+                  {botHeaderAddon}
+                </div>
+                <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+                  {threadFindEnabled ? (
+                    <SharedTooltipTrigger
+                      render={<span className="flex shrink-0" />}
+                      label={t("Find in thread")}
+                      side="bottom"
+                    >
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="shrink-0 [-webkit-app-region:no-drag]"
+                        aria-label={t("Find in thread")}
+                        onClick={() => openThreadFindStable(routeThreadRef)}
+                      >
+                        <SearchIcon className="size-4" />
+                      </Button>
+                    </SharedTooltipTrigger>
+                  ) : null}
+                  <SharedTooltipTrigger
+                    render={<span className="flex shrink-0" />}
+                    label={gt`${{ name: botDisplayName }} settings`}
+                    side="bottom"
+                  >
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className="shrink-0 [-webkit-app-region:no-drag]"
+                      aria-label={gt`${{ name: botDisplayName }} settings`}
+                      onClick={() => {
+                        void navigate({ to: "/settings/bot" });
+                      }}
+                    >
+                      <SlidersHorizontalIcon className="size-4" />
+                    </Button>
+                  </SharedTooltipTrigger>
+                  {botHeaderPanelControls}
+                </div>
+              </div>
+            ) : (
+              <>
+                <ChatHeader
+                  activeThreadEnvironmentId={activeThread.environmentId}
+                  activeThreadId={activeThread.id}
+                  isServerThread={isServerThread}
+                  activeThreadTitle={activeThread.title}
+                  activeThreadLinkOrigin={activeThreadShell?.linkOrigin?.label ?? null}
+                  activeProject={isActiveBot ? null : (activeProject ?? null)}
+                  activeProjectNameOverride={
+                    isAdhocGroupDraft ? draftThread?.groupTitle : undefined
+                  }
+                  activeProjectIsGroupOverride={isAdhocGroupDraft}
+                  parentThreadLink={headerParentThreadLink}
+                  onOpenThread={onOpenRelatedThreadStable}
+                  onNewThreadInProject={handleNewThreadInActiveProjectStable}
+                  {...(activeDraftLogicalProjectKey
+                    ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
+                    : {})}
+                  {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+                />
+                {chatHeaderPanelControls}
+              </>
+            )}
           </header>
         )}
 
@@ -4373,6 +4490,7 @@ export default function ChatView(props: ChatViewProps) {
                                 routeKind={routeKind}
                                 routeThreadRef={routeThreadRef}
                                 draftId={draftId}
+                                hideBotBadge={embedded}
                                 activeThreadId={activeThreadId}
                                 activeThread={activeThread}
                                 activeThreadShell={activeThreadShell}
@@ -4647,14 +4765,17 @@ export default function ChatView(props: ChatViewProps) {
 
             {embedded ? null : (
               <>
-                <BranchRestoreConfirmHost
-                  threadKey={activeThreadKey}
-                  threadBranch={localCheckoutBranchMismatch?.threadBranch ?? ""}
-                  canWriteSourceControl={canWriteSourceControl}
-                  onConfirm={handleSwitchCheckoutToThreadStable}
-                />
+                {botPage ? null : (
+                  <BranchRestoreConfirmHost
+                    threadKey={activeThreadKey}
+                    threadBranch={localCheckoutBranchMismatch?.threadBranch ?? ""}
+                    canWriteSourceControl={canWriteSourceControl}
+                    onConfirm={handleSwitchCheckoutToThreadStable}
+                  />
+                )}
 
                 <ThreadDetailsPanel
+                  isBotThread={botPage || isActiveBot}
                   {...(!showComposerContextStrip && inlineDetailsPanelOpen
                     ? { branchToolbarRef }
                     : {})}
@@ -4730,28 +4851,30 @@ export default function ChatView(props: ChatViewProps) {
                   taskList={threadDetailsVisibility.tasks ? detailsTaskList : null}
                 />
 
-                <PullRequestThreadDialogHost
-                  threadKey={activeThreadKey}
-                  environmentId={detailsEnvironmentId}
-                  threadId={detailsThreadId}
-                  cwd={activeProject?.workspaceRoot ?? null}
-                  {...(boundWorkspace && pullRequestSourceRepository
-                    ? {
-                        repositoryTarget: {
-                          threadId: activeThread.id,
-                          workspaceRevisionId: boundWorkspace.id,
-                          resourceId: pullRequestSourceRepository.id,
-                        },
-                      }
-                    : {})}
-                  onPrepared={handlePreparedPullRequestThreadStable}
-                />
+                {botPage ? null : (
+                  <PullRequestThreadDialogHost
+                    threadKey={activeThreadKey}
+                    environmentId={detailsEnvironmentId}
+                    threadId={detailsThreadId}
+                    cwd={activeProject?.workspaceRoot ?? null}
+                    {...(boundWorkspace && pullRequestSourceRepository
+                      ? {
+                          repositoryTarget: {
+                            threadId: activeThread.id,
+                            workspaceRevisionId: boundWorkspace.id,
+                            resourceId: pullRequestSourceRepository.id,
+                          },
+                        }
+                      : {})}
+                    onPrepared={handlePreparedPullRequestThreadStable}
+                  />
+                )}
               </>
             )}
           </ThreadFindCanvas>
         </div>
 
-        {embedded ? null : (
+        {embedded || botPage ? null : (
           <ChatTerminalDrawers
             activeThreadKey={activeThreadKey}
             activeTerminalOpen={Boolean(terminalUiState.terminalOpen)}
@@ -4765,7 +4888,7 @@ export default function ChatView(props: ChatViewProps) {
             onAddTerminalContext={addTerminalContextToDraftStable}
           />
         )}
-        {activeThreadRef && !embedded ? (
+        {activeThreadRef && !embedded && !botPage ? (
           <RightPanelTerminalReconciler threadRef={activeThreadRef} />
         ) : null}
       </div>
@@ -4826,11 +4949,11 @@ export default function ChatView(props: ChatViewProps) {
           onAddDevice={addDeviceSurfaceStable}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
-          terminalAvailable={activeProject !== null && canOperateTerminal}
-          diffAvailable={diffAvailable}
-          filesAvailable={activeProject !== null}
-          pullRequestAvailable={pullRequestSurfaceAvailable}
-          pullRequestsAvailable={linkedItemsSurfaceAvailable}
+          terminalAvailable={!botPage && activeProject !== null && canOperateTerminal}
+          diffAvailable={!botPage && diffAvailable}
+          filesAvailable={!botPage && activeProject !== null}
+          pullRequestAvailable={!botPage && pullRequestSurfaceAvailable}
+          pullRequestsAvailable={!botPage && linkedItemsSurfaceAvailable}
           deviceAvailable={activeThreadRef !== null}
           sideChatAvailable={sideChat.available}
           sideChatDisabledReason={sideChatDisabledReason}

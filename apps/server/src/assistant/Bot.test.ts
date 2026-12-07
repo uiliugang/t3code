@@ -1,0 +1,2133 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  EventId,
+  GitRefName,
+  IsoDateTime,
+  MessageId,
+  MilestoneId,
+  NodeId,
+  NonNegativeInt,
+  PositiveInt,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  RuntimeRequestId,
+  SourceControlProviderKind,
+  ThreadId,
+  TrimmedNonEmptyString,
+  type MilestoneEvent,
+  type OrchestrationProjectShell,
+  type OrchestrationV2Command,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2PendingBackgroundTask,
+  type OrchestrationV2PendingRuntimeRequestSummary,
+  type OrchestrationV2ShellThreadStatus,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
+  type PullRequestListEntry,
+  type ServerProvider,
+  type ServerSettings as ServerSettingsType,
+  type ThreadPullRequestLink,
+} from "@t3tools/contracts";
+import {
+  formatComposerContextReference,
+  threadContextRecord,
+} from "@t3tools/shared/composerContextReferences";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import { McpSchema, McpServer } from "effect/ai";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as BotService from "./BotService.ts";
+import * as BotSweeper from "./BotSweeper.ts";
+import * as BotWatchReactor from "./BotWatchReactor.ts";
+
+const CODEX_INSTANCE_ID = ProviderInstanceId.make("codex");
+const CLAUDE_INSTANCE_ID = ProviderInstanceId.make("claudeAgent");
+const CODEX_DRIVER = ProviderDriverKind.make("codex");
+const ENV_ID = EnvironmentId.make("env:bot-test");
+const NOW_UTC = DateTime.makeUnsafe("2026-08-20T00:00:00.000Z");
+const NOW_ISO = IsoDateTime.make("2026-08-20T00:00:00.000Z");
+
+function makeProvider(
+  instanceId: ProviderInstanceId = CODEX_INSTANCE_ID,
+  modelSlug = "gpt-5.4",
+): ServerProvider {
+  return {
+    instanceId,
+    driver: CODEX_DRIVER,
+    displayName: String(instanceId),
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: NOW_ISO,
+    models: [{ slug: modelSlug, name: modelSlug, isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+    supportedRuntimeModes: ["auto", "full-access", "approval-required"],
+  };
+}
+
+function makeThreadShell(input: {
+  readonly id: ThreadId;
+  readonly projectId: ProjectId;
+  readonly title: string;
+  readonly archivedAt?: DateTime.Utc | null;
+  readonly deletedAt?: DateTime.Utc | null;
+  readonly settledOverride?: "active" | "settled" | null;
+  readonly autoSettleDisabledAt?: DateTime.Utc | null;
+  readonly relationshipToParent?: "root" | "subagent" | "fork";
+  readonly sideChat?: boolean;
+  readonly branch?: string | null;
+  readonly worktreePath?: string | null;
+  readonly status?: OrchestrationV2ShellThreadStatus;
+  readonly activeRunId?: RunId | null;
+  readonly latestRunId?: RunId | null;
+  readonly pendingRuntimeRequest?: OrchestrationV2PendingRuntimeRequestSummary | null;
+  readonly pendingBackgroundTasks?: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+  readonly blockedOnThreadWait?: boolean;
+  readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink>;
+  readonly updatedAt?: DateTime.Utc;
+  readonly providerInstanceId?: ProviderInstanceId;
+  readonly modelSlug?: string;
+}): OrchestrationV2ThreadShell {
+  const providerInstanceId = input.providerInstanceId ?? CODEX_INSTANCE_ID;
+  return {
+    id: input.id,
+    projectId: input.projectId,
+    title: input.title,
+    providerInstanceId,
+    modelSelection: { instanceId: providerInstanceId, model: input.modelSlug ?? "gpt-5.4" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: input.branch ?? null,
+    worktreePath: input.worktreePath ?? null,
+    activeProviderThreadId: null,
+    lineage: {
+      rootThreadId: input.id,
+      parentThreadId: null,
+      parentNodeId: null,
+      relationshipToParent: input.relationshipToParent ?? "root",
+      ...(input.sideChat ? { sideChat: true } : {}),
+    },
+    status: input.status ?? "idle",
+    activeRunId: input.activeRunId ?? null,
+    latestRunId: input.latestRunId ?? input.activeRunId ?? null,
+    pendingRuntimeRequest: input.pendingRuntimeRequest ?? null,
+    pendingBackgroundTasks: input.pendingBackgroundTasks ?? [],
+    ...(input.blockedOnThreadWait ? { blockedOnThreadWait: true } : {}),
+    ...(input.pullRequests !== undefined ? { pullRequests: input.pullRequests } : {}),
+    createdBy: "user",
+    creationSource: "server",
+    createdAt: input.updatedAt ?? NOW_UTC,
+    updatedAt: input.updatedAt ?? NOW_UTC,
+    archivedAt: input.archivedAt ?? null,
+    deletedAt: input.deletedAt ?? null,
+    settledOverride: input.settledOverride ?? null,
+    autoSettleDisabledAt: input.autoSettleDisabledAt ?? null,
+  } as unknown as OrchestrationV2ThreadShell;
+}
+
+function makeUserMessageEvent(input: {
+  readonly id: MessageId;
+  readonly threadId: ThreadId;
+  readonly text: string;
+  readonly context?: Extract<
+    OrchestrationV2DomainEvent,
+    { readonly type: "message.updated" }
+  >["payload"]["context"];
+}): OrchestrationV2DomainEvent {
+  return {
+    id: EventId.make(`evt:${input.id}`),
+    type: "message.updated",
+    threadId: input.threadId,
+    occurredAt: NOW_UTC,
+    payload: {
+      id: input.id,
+      threadId: input.threadId,
+      runId: null,
+      nodeId: null,
+      role: "user",
+      text: input.text,
+      ...(input.context !== undefined ? { context: input.context } : {}),
+      attachments: [],
+      streaming: false,
+      createdBy: "user",
+      creationSource: "web",
+      createdAt: NOW_UTC,
+      updatedAt: NOW_UTC,
+    },
+  } satisfies OrchestrationV2DomainEvent;
+}
+
+function applyBotSettingsPatch(
+  current: ServerSettingsType,
+  patch: Partial<
+    Pick<
+      ServerSettingsType,
+      | "botEnabled"
+      | "botThreadId"
+      | "botName"
+      | "botIcon"
+      | "botModelSelection"
+      | "botGlobalSupervision"
+      | "botAutoRemediate"
+      | "botCustomInstructions"
+      | "botExcludedThreadIds"
+      | "botWatchedThreadIds"
+    >
+  >,
+): ServerSettingsType {
+  return {
+    ...current,
+    ...(patch.botEnabled !== undefined ? { botEnabled: patch.botEnabled } : {}),
+    ...(patch.botThreadId !== undefined ? { botThreadId: patch.botThreadId } : {}),
+    ...(patch.botName !== undefined ? { botName: patch.botName } : {}),
+    ...(patch.botIcon !== undefined ? { botIcon: patch.botIcon } : {}),
+    ...(patch.botModelSelection !== undefined
+      ? { botModelSelection: patch.botModelSelection }
+      : {}),
+    ...(patch.botGlobalSupervision !== undefined
+      ? { botGlobalSupervision: patch.botGlobalSupervision }
+      : {}),
+    ...(patch.botAutoRemediate !== undefined ? { botAutoRemediate: patch.botAutoRemediate } : {}),
+    ...(patch.botCustomInstructions !== undefined
+      ? { botCustomInstructions: patch.botCustomInstructions }
+      : {}),
+    ...(patch.botExcludedThreadIds !== undefined
+      ? { botExcludedThreadIds: patch.botExcludedThreadIds }
+      : {}),
+    ...(patch.botWatchedThreadIds !== undefined
+      ? { botWatchedThreadIds: patch.botWatchedThreadIds }
+      : {}),
+  };
+}
+
+describe("BotService", () => {
+  it.effect("returns disabled error when botEnabled is false", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-disabled-" });
+
+      const layer = BotService.layer.pipe(
+        Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+        Layer.provide(ServerSettings.layerTest({ botEnabled: false })),
+        Layer.provide(
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            scratchRoot: Effect.succeedNone,
+          }),
+        ),
+        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+        Layer.provide(Layer.mock(ThreadManagementService.ThreadManagementService)({})),
+        Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
+        Layer.provide(
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed([makeProvider()]),
+          }),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      const exit = yield* BotService.BotService.pipe(
+        Effect.flatMap((service) => service.ensure({})),
+        Effect.result,
+        Effect.provide(layer),
+      );
+      assert.isTrue(Result.isFailure(exit));
+      if (Result.isFailure(exit)) {
+        assert.equal(exit.failure._tag, "BotEnsureError");
+        assert.equal(exit.failure.reason, "disabled");
+      }
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "provisions scratch-project Bot session without .git, honors botModelSelection & custom botName, and syncs title/AGENTS.md on reuse",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-scratch-" });
+        const scratchRootDir = path.join(baseDir, "scratch");
+        const scratchProjectId = ProjectId.make("project:scratch");
+        const settingsRef = yield* Ref.make<ServerSettingsType>({
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botName: "哈基米",
+          botModelSelection: { instanceId: CLAUDE_INSTANCE_ID, model: "claude-sonnet-4-6" },
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+          botCustomInstructions: "Always respond concisely in Chinese.",
+        });
+        const threads = new Map<ThreadId, OrchestrationV2ThreadShell>();
+        const dispatched: Array<OrchestrationV2Command> = [];
+        const sentPrompts: Array<{ readonly threadId: ThreadId; readonly text: string }> = [];
+        let launchedInput: ThreadLaunchService.ThreadLaunchInput | null = null;
+        let scratchProjectEnsures = 0;
+
+        const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Ref.get(settingsRef),
+          updateSettings: (patch) =>
+            Ref.updateAndGet(settingsRef, (current) => applyBotSettingsPatch(current, patch)),
+        });
+
+        const layer = BotService.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(settingsLayer),
+          Layer.provide(
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              scratchRoot: Effect.succeedSome(scratchRootDir),
+              ensureScratchProject: Effect.sync(() => {
+                scratchProjectEnsures += 1;
+                return { projectId: scratchProjectId };
+              }),
+            }),
+          ),
+          Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+          Layer.provide(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: (threadId) => Effect.succeed(threads.get(threadId) ?? null),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  dispatched.push(command as OrchestrationV2Command);
+                  const existing =
+                    "threadId" in command ? threads.get(command.threadId) : undefined;
+                  if (command.type === "thread.auto-settle.set" && existing !== undefined) {
+                    threads.set(command.threadId, {
+                      ...existing,
+                      autoSettleDisabledAt: command.enabled ? null : NOW_UTC,
+                    });
+                  }
+                  if (
+                    command.type === "thread.metadata.update" &&
+                    command.title !== undefined &&
+                    existing !== undefined
+                  ) {
+                    threads.set(command.threadId, {
+                      ...existing,
+                      title: command.title,
+                    });
+                  }
+                  return { sequence: dispatched.length, storedEvents: [] } as never;
+                }),
+              sendToThread: (input) =>
+                Effect.sync(() => {
+                  sentPrompts.push({ threadId: input.threadId, text: input.text });
+                  return {} as never;
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+              launch: (input) =>
+                Effect.sync(() => {
+                  launchedInput = input;
+                  const threadId = input.threadId!;
+                  const shell = makeThreadShell({
+                    id: threadId,
+                    projectId: input.projectId,
+                    title: input.title,
+                    worktreePath:
+                      input.workspaceStrategy.type === "existing_worktree"
+                        ? input.workspaceStrategy.worktreePath
+                        : null,
+                    providerInstanceId: input.modelSelection.instanceId,
+                    modelSlug: input.modelSelection.model,
+                  });
+                  threads.set(threadId, shell);
+                  return {
+                    threadId,
+                    resumed: false,
+                    projection: { thread: shell, runs: [] } as never,
+                  };
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([
+                makeProvider(CODEX_INSTANCE_ID, "gpt-5.4"),
+                makeProvider(CLAUDE_INSTANCE_ID, "claude-sonnet-4-6"),
+              ]),
+            }),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* BotService.BotService;
+          const first = yield* service.ensure({});
+          assert.isTrue(first.created);
+          assert.equal(first.projectId, scratchProjectId);
+          assert.isTrue(String(first.threadId).startsWith("bot:"));
+          assert.equal(scratchProjectEnsures, 1);
+
+          const expectedWorkspaceDir = path.join(scratchRootDir, "bot");
+          assert.equal(launchedInput?.title, "哈基米");
+          assert.isTrue(launchedInput?.titleRenamed);
+          assert.deepEqual(launchedInput?.modelSelection, {
+            instanceId: CLAUDE_INSTANCE_ID,
+            model: "claude-sonnet-4-6",
+          });
+          assert.deepEqual(launchedInput?.workspaceStrategy, {
+            type: "existing_worktree",
+            worktreePath: expectedWorkspaceDir,
+          });
+          assert.isFalse(yield* fileSystem.exists(path.join(expectedWorkspaceDir, ".git")));
+          assert.isTrue(
+            dispatched.some(
+              (cmd) =>
+                cmd.type === "thread.auto-settle.set" &&
+                cmd.threadId === first.threadId &&
+                cmd.enabled === false,
+            ),
+          );
+          assert.equal((yield* Ref.get(settingsRef)).botThreadId, first.threadId);
+
+          const agentsMd = yield* fileSystem.readFileString(
+            path.join(expectedWorkspaceDir, "AGENTS.md"),
+          );
+          const memoryPath = path.join(expectedWorkspaceDir, "MEMORY.md");
+          const starterMemory = yield* fileSystem.readFileString(memoryPath);
+          assert.include(agentsMd, "You are **哈基米**, the user's primary coordinator bot");
+          assert.include(agentsMd, "t3_bot_status");
+          assert.include(agentsMd, "## User Custom Instructions");
+          assert.include(agentsMd, "Always respond concisely in Chinese.");
+          assert.include(starterMemory, "# 哈基米 Memory");
+
+          // User edits MEMORY.md, renames Bot, and disables auto-remediate.
+          yield* fileSystem.writeFileString(memoryPath, "# Custom Notes\nKeep this!\n");
+          yield* Ref.update(settingsRef, (current) => ({
+            ...current,
+            botName: "小助手",
+            botAutoRemediate: false,
+            botCustomInstructions: "Only summarize diffs.",
+          }));
+
+          const second = yield* service.ensure({ prompt: "Check fleet status" });
+          assert.isFalse(second.created);
+          assert.equal(second.threadId, first.threadId);
+          assert.equal(second.projectId, first.projectId);
+          assert.deepEqual(sentPrompts, [{ threadId: first.threadId, text: "Check fleet status" }]);
+          assert.isTrue(
+            dispatched.some(
+              (cmd) =>
+                cmd.type === "thread.metadata.update" &&
+                cmd.threadId === first.threadId &&
+                cmd.title === "小助手",
+            ),
+          );
+
+          const refreshedAgentsMd = yield* fileSystem.readFileString(
+            path.join(expectedWorkspaceDir, "AGENTS.md"),
+          );
+          const preservedMemory = yield* fileSystem.readFileString(memoryPath);
+          assert.include(refreshedAgentsMd, "You are **小助手**");
+          assert.include(refreshedAgentsMd, "Auto-remediation is **disabled**");
+          assert.include(refreshedAgentsMd, "Only summarize diffs.");
+          assert.equal(preservedMemory, "# Custom Notes\nKeep this!\n");
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "falls back to ready provider when botModelSelection provider is unavailable and uses root fallback when scratchRoot is none",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-fallback-" });
+        const settingsRef = yield* Ref.make<ServerSettingsType>({
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botModelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+        });
+        let bootstrappedRoot: string | null = null;
+        let launchedInput: ThreadLaunchService.ThreadLaunchInput | null = null;
+
+        const layer = BotService.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.mock(ServerSettings.ServerSettingsService)({
+              getSettings: Ref.get(settingsRef),
+              updateSettings: (patch) =>
+                Ref.updateAndGet(settingsRef, (current) => applyBotSettingsPatch(current, patch)),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              scratchRoot: Effect.succeedNone,
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectService.ProjectService)({
+              bootstrap: (input) =>
+                Effect.sync(() => {
+                  bootstrappedRoot = input.workspaceRoot;
+                  return { project: { id: input.projectId } as never, created: true };
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: () => Effect.succeed(null),
+              dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+              launch: (input) =>
+                Effect.sync(() => {
+                  launchedInput = input;
+                  return {
+                    threadId: input.threadId!,
+                    resumed: false,
+                    projection: {
+                      thread: makeThreadShell({
+                        id: input.threadId!,
+                        projectId: input.projectId,
+                        title: input.title,
+                      }),
+                      runs: [],
+                    } as never,
+                  };
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([
+                { ...makeProvider(CODEX_INSTANCE_ID), status: "error", installed: false },
+                makeProvider(CLAUDE_INSTANCE_ID, "claude-sonnet-4-6"),
+              ]),
+            }),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* BotService.BotService;
+          const result = yield* service.ensure({});
+          assert.isTrue(result.created);
+          assert.equal(bootstrappedRoot, path.resolve(baseDir, "bot"));
+          assert.deepEqual(launchedInput?.workspaceStrategy, { type: "root" });
+          assert.equal(launchedInput?.title, "Bot");
+          assert.deepEqual(launchedInput?.modelSelection, {
+            instanceId: CLAUDE_INSTANCE_ID,
+            model: "claude-sonnet-4-6",
+          });
+          assert.isFalse(yield* fileSystem.exists(path.resolve(baseDir, "bot", ".git")));
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "skips a ready provider's model slug that is missing from its catalog and launches a listed model",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-missing-model-",
+        });
+        const settingsRef = yield* Ref.make<ServerSettingsType>({
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botModelSelection: null,
+          defaultModelSelection: {
+            instanceId: CODEX_INSTANCE_ID,
+            model: "gpt-6.1-sol",
+          },
+        });
+        const staleSelection = { instanceId: CODEX_INSTANCE_ID, model: "gpt-6.1-sol" };
+        let launchedInput: ThreadLaunchService.ThreadLaunchInput | null = null;
+
+        const layer = BotService.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.mock(ServerSettings.ServerSettingsService)({
+              getSettings: Ref.get(settingsRef),
+              updateSettings: (patch) =>
+                Ref.updateAndGet(settingsRef, (current) => applyBotSettingsPatch(current, patch)),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              scratchRoot: Effect.succeedNone,
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectService.ProjectService)({
+              bootstrap: (input) =>
+                Effect.succeed({ project: { id: input.projectId } as never, created: true }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: () => Effect.succeed(null),
+              dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+              launch: (input) =>
+                Effect.sync(() => {
+                  launchedInput = input;
+                  return {
+                    threadId: input.threadId!,
+                    resumed: false,
+                    projection: {
+                      thread: makeThreadShell({
+                        id: input.threadId!,
+                        projectId: input.projectId,
+                        title: input.title,
+                      }),
+                      runs: [],
+                    } as never,
+                  };
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([makeProvider(CODEX_INSTANCE_ID, "gpt-5.4")]),
+            }),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        const baseSettings = yield* Ref.get(settingsRef);
+        const codexProviders = [makeProvider(CODEX_INSTANCE_ID, "gpt-5.4")];
+        assert.deepEqual(
+          BotService.resolveBotModelSelection({
+            settings: baseSettings,
+            providers: codexProviders,
+            projectId: ProjectId.make("project:scratch"),
+            now: DateTime.toEpochMillis(NOW_UTC),
+          }),
+          { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+        );
+
+        const replayInstanceId = ProviderInstanceId.make("devReplay");
+        const replaySettings: ServerSettingsType = {
+          ...baseSettings,
+          providerInstances: {
+            ...baseSettings.providerInstances,
+            [replayInstanceId]: { driver: ProviderDriverKind.make("acpRegistry"), enabled: true },
+          },
+        };
+        const replayOnlyProviders = [
+          { ...makeProvider(CODEX_INSTANCE_ID, "gpt-5.4"), status: "error" as const },
+          makeProvider(replayInstanceId, "showcase"),
+        ];
+        assert.deepEqual(
+          BotService.resolveBotModelSelection({
+            settings: replaySettings,
+            providers: replayOnlyProviders,
+            projectId: ProjectId.make("project:scratch"),
+            now: DateTime.toEpochMillis(NOW_UTC),
+          }),
+          { instanceId: replayInstanceId, model: "showcase" },
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* BotService.BotService;
+          const result = yield* service.ensure({});
+          assert.isTrue(result.created);
+          assert.deepEqual(launchedInput?.modelSelection, {
+            instanceId: CODEX_INSTANCE_ID,
+            model: "gpt-5.4",
+          });
+          assert.notDeepEqual(launchedInput?.modelSelection, staleSelection);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("self-heals a reused Bot session stuck on a model the provider no longer lists", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-self-heal-" });
+      const scratchRootDir = path.join(baseDir, "scratch");
+      const projectId = ProjectId.make("project:scratch");
+      const botThreadId = ThreadId.make("bot:stale-model");
+      const settingsRef = yield* Ref.make<ServerSettingsType>({
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botModelSelection: null,
+        defaultModelSelection: {
+          instanceId: CODEX_INSTANCE_ID,
+          model: "gpt-6.1-sol",
+        },
+      });
+      const threads = new Map<ThreadId, OrchestrationV2ThreadShell>();
+      threads.set(
+        botThreadId,
+        makeThreadShell({
+          id: botThreadId,
+          projectId,
+          title: "Bot",
+          providerInstanceId: CODEX_INSTANCE_ID,
+          modelSlug: "gpt-6.1-sol",
+          autoSettleDisabledAt: NOW_UTC,
+        }),
+      );
+      const dispatched: Array<OrchestrationV2Command> = [];
+
+      const layer = BotService.layer.pipe(
+        Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+        Layer.provide(
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Ref.get(settingsRef),
+            updateSettings: (patch) =>
+              Ref.updateAndGet(settingsRef, (current) => applyBotSettingsPatch(current, patch)),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            scratchRoot: Effect.succeedSome(scratchRootDir),
+            ensureScratchProject: Effect.succeed({ projectId }),
+          }),
+        ),
+        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+        Layer.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: (threadId) => Effect.succeed(threads.get(threadId) ?? null),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                dispatched.push(command as OrchestrationV2Command);
+                const existing = "threadId" in command ? threads.get(command.threadId) : undefined;
+                if (
+                  existing !== undefined &&
+                  (command.type === "thread.model-selection.set" ||
+                    command.type === "provider.switch")
+                ) {
+                  threads.set(command.threadId, {
+                    ...existing,
+                    providerInstanceId: command.modelSelection.instanceId,
+                    modelSelection: command.modelSelection,
+                  });
+                }
+                return { sequence: dispatched.length, storedEvents: [] } as never;
+              }),
+          }),
+        ),
+        Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
+        Layer.provide(
+          Layer.mock(ProviderRegistry.ProviderRegistry)({
+            getProviders: Effect.succeed([makeProvider(CODEX_INSTANCE_ID, "gpt-5.4")]),
+          }),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const service = yield* BotService.BotService;
+        const first = yield* service.ensure({});
+        assert.isFalse(first.created);
+        assert.equal(first.threadId, botThreadId);
+        const healCommands = dispatched.filter(
+          (command) =>
+            command.type === "thread.model-selection.set" || command.type === "provider.switch",
+        );
+        assert.lengthOf(healCommands, 1);
+        const healCommand = healCommands[0]!;
+        assert.equal(healCommand.type, "thread.model-selection.set");
+        if (healCommand.type === "thread.model-selection.set") {
+          assert.equal(healCommand.threadId, botThreadId);
+          assert.deepEqual(healCommand.modelSelection, {
+            instanceId: CODEX_INSTANCE_ID,
+            model: "gpt-5.4",
+          });
+        }
+
+        const second = yield* service.ensure({});
+        assert.isFalse(second.created);
+        assert.lengthOf(
+          dispatched.filter(
+            (command) =>
+              command.type === "thread.model-selection.set" || command.type === "provider.switch",
+          ),
+          1,
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("BotWatchReactor", () => {
+  it.effect(
+    "coalesces supervised wakes via TestClock, ignores self/subagents/excluded threads, and enforces 3-wake anti-loop cap",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("thread:bot");
+        const workerThreadId = ThreadId.make("thread:worker-1");
+        const excludedThreadId = ThreadId.make("thread:excluded-1");
+        const subagentThreadId = ThreadId.make("thread:subagent-1");
+        const projectId = ProjectId.make("project:app");
+
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Bot" })],
+          [workerThreadId, makeThreadShell({ id: workerThreadId, projectId, title: "Fix CI" })],
+          [excludedThreadId, makeThreadShell({ id: excludedThreadId, projectId, title: "Muted" })],
+          [
+            subagentThreadId,
+            makeThreadShell({
+              id: subagentThreadId,
+              projectId,
+              title: "Scout",
+              relationshipToParent: "subagent",
+            }),
+          ],
+        ]);
+
+        const wakes =
+          yield* Queue.unbounded<
+            Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>
+          >();
+        const domainEventQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+
+        const layer = BotWatchReactor.layer.pipe(
+          Layer.provideMerge(MilestoneHub.layer),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.fromQueue(domainEventQueue),
+              dispatch: (command) =>
+                command.type === "message.dispatch"
+                  ? Queue.offer(wakes, command).pipe(
+                      Effect.as({ sequence: 1, storedEvents: [] } as never),
+                    )
+                  : Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+            }),
+          ),
+          Layer.provide(
+            ServerSettings.layerTest({
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: true,
+              botExcludedThreadIds: [excludedThreadId],
+              botWatchedThreadIds: [],
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(ENV_ID),
+            }),
+          ),
+          Layer.provide(Layer.mock(BotService.BotService)({})),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        let milestoneSeq = 0;
+        const nextId = () => MilestoneId.make(`milestone:${++milestoneSeq}`);
+
+        const runSettled = (
+          threadId: ThreadId,
+          outcome: "completed" | "failed",
+          isSubagentChild = false,
+        ): MilestoneEvent => ({
+          id: nextId(),
+          type: "thread.run_settled",
+          occurredAt: NOW_ISO,
+          projectId,
+          threadId,
+          parentThreadId: null,
+          actor: { type: "agent" },
+          isSubagentChild,
+          runId: RunId.make(`run:${milestoneSeq}`),
+          outcome,
+        });
+
+        const needsInput = (
+          threadId: ThreadId,
+          kind: "user_input" | "approval",
+        ): MilestoneEvent => ({
+          id: nextId(),
+          type: "thread.needs_input",
+          occurredAt: NOW_ISO,
+          projectId,
+          threadId,
+          parentThreadId: null,
+          actor: { type: "agent" },
+          isSubagentChild: false,
+          requestId: RuntimeRequestId.make(`req:${milestoneSeq}`),
+          kind,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+
+          const advanceCoalesce = Effect.gen(function* () {
+            yield* TestClock.adjust(0);
+            yield* TestClock.adjust("2 seconds");
+          });
+
+          // Ignored events: self, subagent child flag, subagent thread shell, excluded thread.
+          yield* hub.publish(runSettled(botThreadId, "completed"));
+          yield* hub.publish(runSettled(workerThreadId, "completed", true));
+          yield* hub.publish(runSettled(subagentThreadId, "completed"));
+          yield* hub.publish(runSettled(excludedThreadId, "completed"));
+
+          // Two supervised events within the 2-second coalesce window.
+          yield* hub.publish(runSettled(workerThreadId, "completed"));
+          yield* hub.publish(needsInput(workerThreadId, "approval"));
+
+          yield* advanceCoalesce;
+          const firstWake = yield* Queue.take(wakes);
+          assert.equal(firstWake.threadId, botThreadId);
+          assert.equal(firstWake.dispatchMode.type, "queue_after_active");
+          assert.equal(firstWake.notification?.source.kind, "monitor");
+          assert.include(
+            firstWake.text,
+            formatThreadLink({ environmentId: ENV_ID, threadId: workerThreadId }, "Fix CI"),
+          );
+          assert.include(firstWake.text, "Run completed");
+          assert.include(firstWake.text, "Waiting for human approval");
+          assert.notInclude(firstWake.text, excludedThreadId);
+          assert.notInclude(firstWake.text, subagentThreadId);
+          assert.equal(yield* Queue.size(wakes), 0);
+
+          // Anti-loop cap: 3 normal failure wakes, 4th escalates, 5th is suppressed.
+          for (let attempt = 1; attempt <= 3; attempt += 1) {
+            yield* hub.publish(runSettled(workerThreadId, "failed"));
+            yield* advanceCoalesce;
+            const wake = yield* Queue.take(wakes);
+            assert.equal(wake.notification?.outcome, "failed");
+            assert.notInclude(wake.text, "retry limit reached");
+          }
+
+          yield* hub.publish(runSettled(workerThreadId, "failed"));
+          yield* advanceCoalesce;
+          const escalation = yield* Queue.take(wakes);
+          assert.include(escalation.text, "auto-remediation retry limit reached");
+
+          // 5th consecutive failure is suppressed.
+          yield* hub.publish(runSettled(workerThreadId, "failed"));
+          yield* advanceCoalesce;
+          assert.equal(yield* Queue.size(wakes), 0);
+
+          // User message resets the failure counter.
+          yield* Queue.offer(
+            domainEventQueue,
+            makeUserMessageEvent({
+              id: MessageId.make("msg:user-reset"),
+              threadId: workerThreadId,
+              text: "Try a different approach",
+            }),
+          );
+          yield* TestClock.adjust(0);
+
+          yield* hub.publish(runSettled(workerThreadId, "failed"));
+          yield* advanceCoalesce;
+          const postReset = yield* Queue.take(wakes);
+          assert.notInclude(postReset.text, "retry limit reached");
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect(
+    "auto-watches and wakes Bot on @哈基米, @Bot, or thread context mention even when botGlobalSupervision is false",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:coord-1");
+        const codingThreadId = ThreadId.make("thread:coding-1");
+        const contextThreadId = ThreadId.make("thread:coding-2");
+        const projectId = ProjectId.make("project:app");
+
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "哈基米" })],
+          [
+            codingThreadId,
+            makeThreadShell({ id: codingThreadId, projectId, title: "Fix auth bug" }),
+          ],
+          [
+            contextThreadId,
+            makeThreadShell({ id: contextThreadId, projectId, title: "PR review" }),
+          ],
+        ]);
+
+        const settingsRef = yield* Ref.make<ServerSettingsType>({
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId: null,
+          botName: "哈基米",
+          botGlobalSupervision: false,
+          botWatchedThreadIds: [],
+          botExcludedThreadIds: [codingThreadId],
+        });
+
+        let ensureCalls = 0;
+        const wakes =
+          yield* Queue.unbounded<
+            Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>
+          >();
+        const domainEventQueue = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+
+        const layer = BotWatchReactor.layer.pipe(
+          Layer.provideMerge(MilestoneHub.layer),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.fromQueue(domainEventQueue),
+              dispatch: (command) =>
+                command.type === "message.dispatch"
+                  ? Queue.offer(wakes, command).pipe(
+                      Effect.as({ sequence: 1, storedEvents: [] } as never),
+                    )
+                  : Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ServerSettings.ServerSettingsService)({
+              getSettings: Ref.get(settingsRef),
+              updateSettings: (patch) =>
+                Ref.updateAndGet(settingsRef, (current) => applyBotSettingsPatch(current, patch)),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(ENV_ID),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(BotService.BotService)({
+              ensure: () =>
+                Effect.gen(function* () {
+                  ensureCalls += 1;
+                  yield* Ref.update(settingsRef, (current) => ({
+                    ...current,
+                    botThreadId,
+                  }));
+                  return { projectId, threadId: botThreadId, created: true };
+                }),
+            }),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+
+          // False positives: email address and inline code must NOT wake Bot.
+          yield* Queue.offer(
+            domainEventQueue,
+            makeUserMessageEvent({
+              id: MessageId.make("msg:email"),
+              threadId: codingThreadId,
+              text: "Reach out to dev@bot.example or run `@bot` in bash",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          assert.equal(ensureCalls, 0);
+          assert.equal(yield* Queue.size(wakes), 0);
+
+          // CJK @哈基米 mention ensures Bot, moves thread from excluded -> watched, and wakes Bot.
+          yield* Queue.offer(
+            domainEventQueue,
+            makeUserMessageEvent({
+              id: MessageId.make("msg:cjk-mention"),
+              threadId: codingThreadId,
+              text: "请@哈基米帮我检查一下 CI 失败原因",
+            }),
+          );
+          const firstWake = yield* Queue.take(wakes);
+          assert.equal(ensureCalls, 1);
+          assert.equal(firstWake.threadId, botThreadId);
+          assert.include(firstWake.text, "[哈基米 Mentioned]");
+          assert.include(
+            firstWake.text,
+            formatThreadLink({ environmentId: ENV_ID, threadId: codingThreadId }, "Fix auth bug"),
+          );
+          assert.include(firstWake.text, "请@哈基米帮我检查一下 CI 失败原因");
+          const afterFirst = yield* Ref.get(settingsRef);
+          assert.include(afterFirst.botWatchedThreadIds, codingThreadId);
+          assert.notInclude(afterFirst.botExcludedThreadIds, codingThreadId);
+
+          // Composer thread context chip mention also auto-watches and wakes Bot.
+          const botContext = threadContextRecord(
+            { environmentId: ENV_ID, threadId: botThreadId },
+            "哈基米",
+          );
+          const chipRef = formatComposerContextReference(botContext);
+          yield* Queue.offer(
+            domainEventQueue,
+            makeUserMessageEvent({
+              id: MessageId.make("msg:chip-mention"),
+              threadId: contextThreadId,
+              text: `${chipRef} please review the failing test`,
+              context: { version: 1, records: [botContext] },
+            }),
+          );
+          const secondWake = yield* Queue.take(wakes);
+          assert.equal(secondWake.threadId, botThreadId);
+          assert.include(secondWake.text, "[哈基米 Mentioned]");
+          assert.include(
+            secondWake.text,
+            formatThreadLink({ environmentId: ENV_ID, threadId: contextThreadId }, "PR review"),
+          );
+          const afterSecond = yield* Ref.get(settingsRef);
+          assert.include(afterSecond.botWatchedThreadIds, contextThreadId);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+});
+
+describe("Cross-project delegate_task", () => {
+  it.effect(
+    "dispatches delegated_task.request targeting another project with root workspace strategy",
+    () =>
+      Effect.gen(function* () {
+        const botProjectId = ProjectId.make("project:scratch");
+        const targetProjectId = ProjectId.make("project:target-app");
+        const parentThreadId = ThreadId.make("bot:coord");
+        const parentRunId = RunId.make("run:parent");
+        const parentNodeId = NodeId.make("node:parent");
+        const childThreadId = ThreadId.make("thread:child-target");
+        const childRunId = RunId.make("run:child-target");
+
+        const dispatched: Array<OrchestrationV2Command> = [];
+        const preparedRuns: Array<{ readonly threadId: ThreadId; readonly runId: RunId }> = [];
+
+        const parentProjection = {
+          thread: makeThreadShell({
+            id: parentThreadId,
+            projectId: botProjectId,
+            title: "Bot",
+            worktreePath: "/tmp/scratch/bot",
+          }),
+          runs: [
+            {
+              id: parentRunId,
+              threadId: parentThreadId,
+              status: "running",
+              rootNodeId: parentNodeId,
+              providerInstanceId: CODEX_INSTANCE_ID,
+              ordinal: 1,
+            },
+          ],
+          subagents: [],
+          contextTransfers: [],
+          messages: [],
+          runtimeRequests: [],
+          providerThreads: [],
+          providerTurns: [],
+          turnItems: [],
+          nodes: [],
+        } as unknown as OrchestrationV2ThreadProjection;
+
+        const childProjection = {
+          thread: makeThreadShell({
+            id: childThreadId,
+            projectId: targetProjectId,
+            title: "Inspect build status",
+            relationshipToParent: "subagent",
+          }),
+          runs: [
+            {
+              id: childRunId,
+              threadId: childThreadId,
+              status: "preparing",
+              delegatedTaskId: NodeId.make("node:task-1"),
+              providerInstanceId: CODEX_INSTANCE_ID,
+              ordinal: 1,
+            },
+          ],
+          subagents: [],
+          contextTransfers: [],
+          messages: [],
+          runtimeRequests: [],
+          providerThreads: [],
+          providerTurns: [],
+          turnItems: [],
+          nodes: [],
+        } as unknown as OrchestrationV2ThreadProjection;
+
+        const scope: McpInvocationScope = {
+          environmentId: ENV_ID,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 0,
+          requestNamespace: "bot-mcp",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "sess:1",
+            providerInstanceId: CODEX_INSTANCE_ID,
+          },
+          client: undefined,
+        };
+
+        const layer = OrchestratorMcpService.layer.pipe(
+          Layer.provide(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadRecords: (threadId) =>
+                Effect.succeed(threadId === childThreadId ? childProjection : parentProjection),
+              hasReceipt: () => Effect.succeed(false),
+              isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  dispatched.push(command as OrchestrationV2Command);
+                  const task: OrchestrationV2Subagent = {
+                    id: NodeId.make("node:task-1"),
+                    threadId: parentThreadId,
+                    runId: parentRunId,
+                    parentNodeId,
+                    origin: "app_owned",
+                    createdBy: "agent",
+                    driver: CODEX_DRIVER,
+                    providerInstanceId: CODEX_INSTANCE_ID,
+                    providerThreadId: null,
+                    childThreadId,
+                    nativeTaskRef: null,
+                    prompt: "Inspect build status",
+                    title: "Inspect build status",
+                    model: "gpt-5.4",
+                    modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+                    status: "running",
+                    result: null,
+                    startedAt: NOW_UTC,
+                    completedAt: null,
+                    updatedAt: NOW_UTC,
+                  };
+                  (parentProjection.subagents as Array<OrchestrationV2Subagent>).push(task);
+                  return {
+                    sequence: 1,
+                    storedEvents: [
+                      { event: { type: "subagent.updated", payload: task } },
+                      {
+                        event: {
+                          type: "run.created",
+                          threadId: childThreadId,
+                          payload: {
+                            id: childRunId,
+                            workspacePreparation: { type: "root" },
+                          },
+                        },
+                      },
+                    ],
+                  } as never;
+                }),
+            }),
+          ),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([makeProvider()]),
+              refreshInstance: () => Effect.succeed([makeProvider()]),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+              list: () => Effect.succeed([CODEX_INSTANCE_ID]),
+              get: () => Effect.succeed({ instanceId: CODEX_INSTANCE_ID } as never),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectService.ProjectService)({
+              getById: (id) =>
+                Effect.succeed(
+                  id === targetProjectId
+                    ? Option.some({
+                        id: targetProjectId,
+                        title: "Target App",
+                        workspaceRoot: "/tmp/target-app",
+                      } as never)
+                    : Option.none(),
+                ),
+              workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+              prepareRun: (input) =>
+                Effect.sync(() => {
+                  preparedRuns.push({ threadId: input.threadId, runId: input.runId });
+                }),
+            }),
+          ),
+          Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+          Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+          Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
+          Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const result = yield* mcp.delegateTask(scope, {
+            task: "Inspect build status",
+            target: { projectId: targetProjectId },
+            mode: "async",
+            clientRequestId: "cross-project-scout",
+          });
+          assert.equal(result.childThreadId, childThreadId);
+          const req = dispatched[0];
+          assert.isDefined(req);
+          assert.equal(req?.type, "delegated_task.request");
+          if (req?.type === "delegated_task.request") {
+            assert.equal(req.projectId, targetProjectId);
+            assert.deepEqual(req.workspaceStrategy, { type: "root" });
+          }
+          assert.deepEqual(preparedRuns, [{ threadId: childThreadId, runId: childRunId }]);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+});
+
+describe("BotSweeper", () => {
+  it.effect(
+    "auto-ensures Bot on startup/enable and syncs AGENTS.md, title, and model selection live",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-charter-sync-",
+        });
+        const scratchRootDir = path.join(baseDir, "scratch");
+        const botDir = path.join(scratchRootDir, "bot");
+        const agentsPath = path.join(botDir, "AGENTS.md");
+        const botThreadId = ThreadId.make("bot:sync-1");
+        const projectId = ProjectId.make("project:scratch");
+
+        const initialSettings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId: null,
+          botName: "Bot",
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+          botCustomInstructions: "",
+        };
+        const botShell = makeThreadShell({
+          id: botThreadId,
+          projectId,
+          title: "Bot",
+          providerInstanceId: CODEX_INSTANCE_ID,
+          modelSlug: "gpt-5.4",
+        });
+
+        const settingsChanges = yield* Queue.unbounded<ServerSettingsType>();
+        const charterWrites = yield* Queue.unbounded<string>();
+        const commands = yield* Queue.unbounded<OrchestrationV2Command>();
+        const ensures = yield* Queue.unbounded<number>();
+        let ensureCount = 0;
+        let trackCharterWrites = false;
+
+        const notifyingFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          writeFileString: (targetPath, content, options) =>
+            fileSystem
+              .writeFileString(targetPath, content, options)
+              .pipe(
+                Effect.tap(() =>
+                  trackCharterWrites && targetPath === agentsPath
+                    ? Queue.offer(charterWrites, content)
+                    : Effect.void,
+                ),
+              ),
+        });
+
+        const layer = BotSweeper.layer.pipe(
+          Layer.provide(notifyingFsLayer),
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              scratchRoot: Effect.succeedSome(scratchRootDir),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(BotService.BotService)({
+              ensure: () =>
+                Effect.gen(function* () {
+                  ensureCount += 1;
+                  yield* Queue.offer(ensures, ensureCount);
+                  return { projectId, threadId: botThreadId, created: true };
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ServerSettings.ServerSettingsService)({
+              getSettings: Effect.succeed(initialSettings),
+              streamChanges: Stream.fromQueue(settingsChanges),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+              shouldRunHostWork: Effect.succeed(false),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (id) => Effect.succeed(id === botThreadId ? botShell : null),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([makeProvider(CLAUDE_INSTANCE_ID, "claude-sonnet-4-6")]),
+            }),
+          ),
+          Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+          Layer.provide(Layer.mock(PullRequestService.PullRequestService)({})),
+          Layer.provide(Layer.mock(PullRequestWatchService.PullRequestWatchService)({})),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              dispatch: (command) =>
+                Queue.offer(commands, command as OrchestrationV2Command).pipe(
+                  Effect.as({ sequence: 1, storedEvents: [] } as never),
+                ),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(ENV_ID),
+            }),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* BotSweeper.BotSweeper;
+          yield* sweeper.start();
+
+          // Startup auto-ensure runs when botEnabled is true and botThreadId is null.
+          assert.equal(yield* Queue.take(ensures), 1);
+
+          // Before AGENTS.md exists, settings changes must not create it.
+          yield* Queue.offer(settingsChanges, {
+            ...initialSettings,
+            botThreadId,
+            botAutoRemediate: false,
+          });
+          yield* TestClock.adjust(0);
+          assert.isFalse(yield* fileSystem.exists(agentsPath));
+
+          // Once AGENTS.md exists, changing botName, custom instructions, and model syncs live.
+          yield* fileSystem.makeDirectory(botDir, { recursive: true });
+          yield* fileSystem.writeFileString(agentsPath, "initial");
+          trackCharterWrites = true;
+
+          yield* Queue.offer(settingsChanges, {
+            ...initialSettings,
+            botThreadId,
+            botName: "哈基米",
+            botGlobalSupervision: false,
+            botAutoRemediate: false,
+            botCustomInstructions: "Use bullet lists for status reports.",
+            botModelSelection: { instanceId: CLAUDE_INSTANCE_ID, model: "claude-sonnet-4-6" },
+          });
+
+          const updatedCharter = yield* Queue.take(charterWrites);
+          assert.include(updatedCharter, "You are **哈基米**");
+          assert.include(updatedCharter, "Global supervision is **off**");
+          assert.include(updatedCharter, "Auto-remediation is **disabled**");
+          assert.include(updatedCharter, "## User Custom Instructions");
+          assert.include(updatedCharter, "Use bullet lists for status reports.");
+
+          const firstCmd = yield* Queue.take(commands);
+          const secondCmd = yield* Queue.take(commands);
+          assert.equal(firstCmd.type, "thread.metadata.update");
+          if (firstCmd.type === "thread.metadata.update") {
+            assert.equal(firstCmd.threadId, botThreadId);
+            assert.equal(firstCmd.title, "哈基米");
+          }
+          assert.equal(secondCmd.type, "provider.switch");
+          if (secondCmd.type === "provider.switch") {
+            assert.equal(secondCmd.threadId, botThreadId);
+            assert.deepEqual(secondCmd.modelSelection, {
+              instanceId: CLAUDE_INSTANCE_ID,
+              model: "claude-sonnet-4-6",
+            });
+          }
+
+          // Resetting to Automatic (null) must resolve and push the default model live.
+          yield* Queue.offer(settingsChanges, {
+            ...initialSettings,
+            botThreadId,
+            botName: "哈基米",
+            botGlobalSupervision: false,
+            botAutoRemediate: false,
+            botCustomInstructions: "Use bullet lists for status reports.",
+            botModelSelection: null,
+          });
+          const resetCmd = yield* Queue.take(commands);
+          assert.equal(resetCmd.type, "provider.switch");
+          if (resetCmd.type === "provider.switch") {
+            assert.equal(resetCmd.threadId, botThreadId);
+            assert.deepEqual(resetCmd.modelSelection, {
+              instanceId: CLAUDE_INSTANCE_ID,
+              model: "claude-sonnet-4-6",
+            });
+          }
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "discovers authored open PRs, attaches watches to matching branch or Bot once, and wakes on failing orphan PR",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-sweep-",
+        });
+        const botThreadId = ThreadId.make("thread:bot");
+        const branchThreadId = ThreadId.make("thread:branch-worker");
+        const alreadyWatchedThreadId = ThreadId.make("thread:already-watching");
+        const projectId = ProjectId.make("project:app");
+
+        const botShell = makeThreadShell({
+          id: botThreadId,
+          projectId: ProjectId.make("project:scratch"),
+          title: "Bot",
+        });
+        const branchShell = makeThreadShell({
+          id: branchThreadId,
+          projectId,
+          title: "Feature branch work",
+          branch: "feat/matching-branch",
+        });
+        const alreadyWatchedShell = makeThreadShell({
+          id: alreadyWatchedThreadId,
+          projectId,
+          title: "Already watched PR",
+          pullRequests: [
+            {
+              host: TrimmedNonEmptyString.make("github.com"),
+              repository: TrimmedNonEmptyString.make("acme/app"),
+              number: PositiveInt.make(103),
+              url: TrimmedNonEmptyString.make("https://github.com/acme/app/pull/103"),
+              source: "agent",
+              linkedAt: NOW_ISO,
+              snapshot: null,
+              stack: null,
+              watch: {
+                startedAt: NOW_ISO,
+                headSha: null,
+                failedChecks: [],
+                passed: false,
+                passedChecks: [],
+                remarksThrough: NOW_ISO,
+                remarkIds: [],
+                conflicting: false,
+                wakes: NonNegativeInt.make(0),
+              },
+            },
+          ],
+        });
+
+        const makePr = (overrides: {
+          readonly number: number;
+          readonly title: string;
+          readonly headBranch: string;
+          readonly isDraft?: boolean;
+          readonly checksState?: "passing" | "failing" | "pending";
+        }): PullRequestListEntry => ({
+          provider: SourceControlProviderKind.make("github"),
+          host: TrimmedNonEmptyString.make("github.com"),
+          projectId,
+          projectTitle: TrimmedNonEmptyString.make("App"),
+          repository: TrimmedNonEmptyString.make("acme/app"),
+          number: PositiveInt.make(overrides.number),
+          title: TrimmedNonEmptyString.make(overrides.title),
+          url: TrimmedNonEmptyString.make(`https://github.com/acme/app/pull/${overrides.number}`),
+          author: null,
+          headBranch: GitRefName.make(overrides.headBranch),
+          baseBranch: GitRefName.make("main"),
+          state: "open",
+          isDraft: overrides.isDraft ?? false,
+          mergeability: "mergeable",
+          additions: NonNegativeInt.make(10),
+          deletions: NonNegativeInt.make(2),
+          createdAt: NOW_ISO,
+          updatedAt: NOW_ISO,
+          viewerReviewRequested: false,
+          labels: [],
+          ...(overrides.checksState !== undefined ? { checksState: overrides.checksState } : {}),
+        });
+
+        const watchCalls: Array<{ readonly threadId: ThreadId; readonly url: string }> = [];
+        const wakes =
+          yield* Queue.unbounded<
+            Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>
+          >();
+
+        const appProject = {
+          id: projectId,
+          title: "App",
+          workspaceRoot: "/tmp/acme-app",
+          repositoryIdentity: {
+            provider: "github",
+            host: "github.com",
+            owner: "acme",
+            name: "app",
+          },
+        } as unknown as OrchestrationProjectShell;
+
+        const layer = BotSweeper.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              scratchRoot: Effect.succeedNone,
+            }),
+          ),
+          Layer.provide(Layer.mock(BotService.BotService)({})),
+          Layer.provide(
+            ServerSettings.layerTest({
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: true,
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+              shouldRunHostWork: Effect.succeed(true),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (id) => Effect.succeed(id === botThreadId ? botShell : null),
+              getShellSnapshot: () =>
+                Effect.succeed({
+                  schemaVersion: 1,
+                  snapshotSequence: 1,
+                  threads: [botShell, branchShell, alreadyWatchedShell],
+                  archivedThreads: [],
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectService.ProjectService)({
+              listShells: () => Effect.succeed([appProject]),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(PullRequestService.PullRequestService)({
+              withSharedProjectReads: (effect) => effect,
+              list: () =>
+                Effect.succeed({
+                  viewers: {},
+                  providers: [],
+                  entries: [
+                    makePr({
+                      number: 101,
+                      title: "Matching branch PR",
+                      headBranch: "feat/matching-branch",
+                      checksState: "pending",
+                    }),
+                    makePr({
+                      number: 102,
+                      title: "Orphan failing PR",
+                      headBranch: "fix/orphan-ci",
+                      checksState: "failing",
+                    }),
+                    makePr({
+                      number: 103,
+                      title: "Already watched PR",
+                      headBranch: "feat/watched",
+                      checksState: "failing",
+                    }),
+                    makePr({
+                      number: 104,
+                      title: "Draft PR",
+                      headBranch: "wip/draft",
+                      isDraft: true,
+                      checksState: "failing",
+                    }),
+                  ],
+                  errors: [],
+                  truncated: false,
+                  nextCursors: {},
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(PullRequestWatchService.PullRequestWatchService)({
+              setWatching: (input) =>
+                Effect.sync(() => {
+                  watchCalls.push({
+                    threadId: input.threadId,
+                    url: input.target.url ?? "",
+                  });
+                  return { watching: true, wasWatching: false } as never;
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              dispatch: (command) =>
+                command.type === "message.dispatch"
+                  ? Queue.offer(wakes, command).pipe(
+                      Effect.as({ sequence: 1, storedEvents: [] } as never),
+                    )
+                  : Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(ENV_ID),
+            }),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* BotSweeper.BotSweeper;
+          yield* sweeper.start();
+
+          yield* TestClock.adjust("10 minutes");
+
+          assert.deepEqual(watchCalls, [
+            { threadId: branchThreadId, url: "https://github.com/acme/app/pull/101" },
+            { threadId: botThreadId, url: "https://github.com/acme/app/pull/102" },
+          ]);
+
+          const wake = yield* Queue.take(wakes);
+          assert.equal(wake.threadId, botThreadId);
+          assert.equal(wake.dispatchMode.type, "queue_after_active");
+          assert.equal(wake.notification?.source.kind, "monitor");
+          assert.equal(wake.notification?.outcome, "failed");
+          assert.include(wake.text, "acme/app#102");
+          assert.include(wake.text, "CI checks failing");
+          assert.notInclude(wake.text, "acme/app#101");
+          assert.notInclude(wake.text, "acme/app#103");
+          assert.notInclude(wake.text, "acme/app#104");
+
+          // Subsequent sweeps must not re-attach or re-wake already processed PRs.
+          yield* TestClock.adjust("10 minutes");
+          assert.equal(watchCalls.length, 2);
+          assert.equal(yield* Queue.size(wakes), 0);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "alerts Bot once after 20 minutes for stuck running supervised threads and ignores waiting threads",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-stale-watchdog-",
+        });
+        const botThreadId = ThreadId.make("thread:bot");
+        const stuckThreadId = ThreadId.make("thread:stuck-run");
+        const approvalThreadId = ThreadId.make("thread:waiting-approval");
+        const subagentParentThreadId = ThreadId.make("thread:waiting-subagent");
+        const projectId = ProjectId.make("project:app");
+        const startUtc = yield* DateTime.now;
+
+        const botShell = makeThreadShell({
+          id: botThreadId,
+          projectId,
+          title: "Bot",
+          updatedAt: startUtc,
+        });
+        const stuckShell = makeThreadShell({
+          id: stuckThreadId,
+          projectId,
+          title: "Stuck migration",
+          status: "running",
+          activeRunId: RunId.make("run:stuck-1"),
+          updatedAt: startUtc,
+        });
+        const waitingApprovalShell = makeThreadShell({
+          id: approvalThreadId,
+          projectId,
+          title: "Needs approval",
+          status: "running",
+          activeRunId: RunId.make("run:approval-1"),
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("req:approval-1"),
+            kind: "command",
+            createdAt: startUtc,
+          },
+          updatedAt: startUtc,
+        });
+        const waitingSubagentShell = makeThreadShell({
+          id: subagentParentThreadId,
+          projectId,
+          title: "Waiting on scout",
+          status: "running",
+          activeRunId: RunId.make("run:parent-1"),
+          pendingBackgroundTasks: [
+            {
+              kind: "subagent",
+              taskId: "task:scout-1",
+              description: "Scout child",
+            },
+          ],
+          updatedAt: startUtc,
+        });
+
+        const wakes =
+          yield* Queue.unbounded<
+            Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>
+          >();
+
+        const layer = BotSweeper.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              scratchRoot: Effect.succeedNone,
+            }),
+          ),
+          Layer.provide(Layer.mock(BotService.BotService)({})),
+          Layer.provide(
+            ServerSettings.layerTest({
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: true,
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+              shouldRunHostWork: Effect.succeed(true),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (id) => Effect.succeed(id === botThreadId ? botShell : null),
+              getShellSnapshot: () =>
+                Effect.succeed({
+                  schemaVersion: 1,
+                  snapshotSequence: 1,
+                  threads: [botShell, stuckShell, waitingApprovalShell, waitingSubagentShell],
+                  archivedThreads: [],
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectService.ProjectService)({
+              listShells: () => Effect.succeed([]),
+            }),
+          ),
+          Layer.provide(Layer.mock(PullRequestService.PullRequestService)({})),
+          Layer.provide(Layer.mock(PullRequestWatchService.PullRequestWatchService)({})),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              dispatch: (command) =>
+                command.type === "message.dispatch"
+                  ? Queue.offer(wakes, command).pipe(
+                      Effect.as({ sequence: 1, storedEvents: [] } as never),
+                    )
+                  : Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(ENV_ID),
+            }),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* BotSweeper.BotSweeper;
+          yield* sweeper.start();
+
+          // At 15 minutes, nothing is stale yet.
+          yield* TestClock.adjust("5 minutes");
+          yield* TestClock.adjust("5 minutes");
+          yield* TestClock.adjust("5 minutes");
+          assert.equal(yield* Queue.size(wakes), 0);
+
+          // At 20 minutes, only the genuinely stuck thread wakes Bot.
+          yield* TestClock.adjust("5 minutes");
+          const wake = yield* Queue.take(wakes);
+          assert.equal(wake.threadId, botThreadId);
+          assert.equal(wake.dispatchMode.type, "queue_after_active");
+          assert.equal(wake.notification?.source.kind, "monitor");
+          assert.equal(wake.notification?.outcome, "updated");
+          assert.include(
+            wake.text,
+            formatThreadLink({ environmentId: ENV_ID, threadId: stuckThreadId }, "Stuck migration"),
+          );
+          assert.notInclude(wake.text, approvalThreadId);
+          assert.notInclude(wake.text, subagentParentThreadId);
+
+          // Subsequent 5-minute tick must not alert again for the same stalled run.
+          yield* TestClock.adjust("5 minutes");
+          assert.equal(yield* Queue.size(wakes), 0);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("t3_bot_status MCP tool", () => {
+  it.effect("returns prioritized supervised threads and truncated MEMORY.md snapshot", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-status-" });
+      const botDir = path.join(baseDir, "scratch", "bot");
+      const memoryPath = path.join(botDir, "MEMORY.md");
+      yield* fileSystem.makeDirectory(botDir, { recursive: true });
+      const longMemory = `# Memory\n${"a".repeat(9_000)}`;
+      yield* fileSystem.writeFileString(memoryPath, longMemory);
+
+      const botThreadId = ThreadId.make("bot:status-1");
+      const projectId = ProjectId.make("project:app");
+      const approvalThreadId = ThreadId.make("thread:approval");
+      const runningThreadId = ThreadId.make("thread:running");
+      const failedThreadId = ThreadId.make("thread:failed");
+      const prThreadId = ThreadId.make("thread:pr-watch");
+      const excludedThreadId = ThreadId.make("thread:excluded");
+      const subagentThreadId = ThreadId.make("thread:subagent");
+
+      const shells: ReadonlyArray<OrchestrationV2ThreadShell> = [
+        makeThreadShell({
+          id: botThreadId,
+          projectId,
+          title: "哈基米",
+          worktreePath: botDir,
+        }),
+        makeThreadShell({
+          id: prThreadId,
+          projectId,
+          title: "Watching PR",
+          status: "completed",
+          branch: "feat/pr-watch",
+          pullRequests: [
+            {
+              host: TrimmedNonEmptyString.make("github.com"),
+              repository: TrimmedNonEmptyString.make("acme/app"),
+              number: PositiveInt.make(42),
+              url: TrimmedNonEmptyString.make("https://github.com/acme/app/pull/42"),
+              source: "agent",
+              linkedAt: NOW_ISO,
+              snapshot: null,
+              stack: null,
+              watch: {
+                startedAt: NOW_ISO,
+                headSha: null,
+                failedChecks: [],
+                passed: false,
+                passedChecks: [],
+                remarksThrough: NOW_ISO,
+                remarkIds: [],
+                conflicting: false,
+                wakes: NonNegativeInt.make(0),
+              },
+            },
+          ],
+        }),
+        makeThreadShell({
+          id: failedThreadId,
+          projectId,
+          title: "Failed build",
+          status: "failed",
+        }),
+        makeThreadShell({
+          id: runningThreadId,
+          projectId,
+          title: "Active refactor",
+          status: "running",
+        }),
+        makeThreadShell({
+          id: approvalThreadId,
+          projectId,
+          title: "Awaiting command approval",
+          status: "running",
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("req:1"),
+            kind: "command",
+            createdAt: NOW_UTC,
+          },
+        }),
+        makeThreadShell({ id: excludedThreadId, projectId, title: "Muted thread" }),
+        makeThreadShell({
+          id: subagentThreadId,
+          projectId,
+          title: "Hidden scout",
+          relationshipToParent: "subagent",
+        }),
+      ];
+
+      const scope: McpInvocationScope = {
+        environmentId: ENV_ID,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+        requestNamespace: "bot-status-test",
+        thread: {
+          threadId: botThreadId,
+          providerSessionId: "sess:bot",
+          providerInstanceId: CODEX_INSTANCE_ID,
+        },
+        client: undefined,
+      };
+      const mcpClient = McpSchema.McpServerClient.of({
+        clientId: 1,
+        protocolVersion: "2025-06-18",
+        clientCapabilities: {},
+        clientInfo: { name: "bot-test", version: "1" },
+        initializePayload: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "bot-test", version: "1" },
+        },
+        getClient: Effect.die("unused"),
+      });
+
+      const layer = McpHttpServer.layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+        Layer.provide(
+          ServerSettings.layerTest({
+            botEnabled: true,
+            botName: "哈基米",
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+            botExcludedThreadIds: [excludedThreadId],
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getShellSnapshot: () =>
+              Effect.succeed({
+                schemaVersion: 1,
+                snapshotSequence: 1,
+                threads: shells,
+                archivedThreads: [],
+              }),
+          }),
+        ),
+        Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
+        Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+        Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+        Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+        Layer.provide(
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const result = yield* server
+          .callTool({ name: "t3_bot_status", arguments: {} })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, mcpClient),
+          );
+
+        assert.notEqual(result.isError, true);
+        const content = result.content[0];
+        assert.equal(content?.type, "text");
+        const parsed = JSON.parse(content?.type === "text" ? content.text : "{}") as {
+          readonly enabled: boolean;
+          readonly botName: string;
+          readonly botThreadId: string | null;
+          readonly globalSupervision: boolean;
+          readonly autoRemediate: boolean;
+          readonly excludedThreadIds: ReadonlyArray<string>;
+          readonly supervisedThreads: ReadonlyArray<{
+            readonly threadId: string;
+            readonly hasPendingApprovals: boolean;
+            readonly hasPendingUserInput: boolean;
+            readonly watchedPullRequests: ReadonlyArray<{
+              readonly repository: string;
+              readonly number: number;
+              readonly url: string;
+            }>;
+          }>;
+          readonly memory: {
+            readonly path: string;
+            readonly exists: boolean;
+            readonly content: string | null;
+          };
+        };
+
+        assert.isTrue(parsed.enabled);
+        assert.equal(parsed.botName, "哈基米");
+        assert.equal(parsed.botThreadId, botThreadId);
+        assert.isTrue(parsed.globalSupervision);
+        assert.isTrue(parsed.autoRemediate);
+        assert.deepEqual(parsed.excludedThreadIds, [excludedThreadId]);
+        assert.deepEqual(
+          parsed.supervisedThreads.map((entry) => entry.threadId),
+          [approvalThreadId, runningThreadId, failedThreadId, prThreadId],
+        );
+        assert.isTrue(parsed.supervisedThreads[0]?.hasPendingApprovals);
+        assert.isFalse(parsed.supervisedThreads[0]?.hasPendingUserInput);
+        assert.deepEqual(parsed.supervisedThreads[3]?.watchedPullRequests, [
+          {
+            repository: "acme/app",
+            number: 42,
+            url: "https://github.com/acme/app/pull/42",
+          },
+        ]);
+        assert.equal(parsed.memory.path, memoryPath);
+        assert.isTrue(parsed.memory.exists);
+        assert.equal(parsed.memory.content?.length, 8_192);
+        assert.isTrue(parsed.memory.content?.startsWith("# Memory\n"));
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});

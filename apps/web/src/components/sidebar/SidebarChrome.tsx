@@ -1,5 +1,5 @@
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { isMeituanServiceEnabled, type EnvironmentId } from "@t3tools/contracts";
+import { effectiveBotName, isMeituanServiceEnabled, type EnvironmentId } from "@t3tools/contracts";
 import {
   DndContext,
   PointerSensor,
@@ -36,7 +36,14 @@ import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { cn } from "../../lib/utils";
 import { setPrivacyModeEnabled, usePrivacyModeEnabled } from "../../privacy/privacyMode";
-import { useConnectedEnvironmentIds, usePullRequestsSupported } from "../../state/environments";
+import {
+  useConnectedEnvironmentIds,
+  usePrimaryEnvironmentId,
+  usePullRequestsSupported,
+} from "../../state/environments";
+import { useServerConfigs, useVisibleThreadShells } from "../../state/entities";
+import { resolveBotIndicatorState, resolveBotTarget, summarizeBotStatus } from "../../lib/bot";
+import { BotPetIcon } from "../bot/BotPetIcon";
 import { prefetchRequirementIssues } from "@t3tools/client-runtime/state/requirement-board";
 import { serverEnvironment } from "../../state/server";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -268,10 +275,32 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   const pullRequestsSupported = usePullRequestsSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
   const environmentIds = useConnectedEnvironmentIds();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const serverConfigs = useServerConfigs();
+  const visibleThreads = useVisibleThreadShells();
+  const botTarget = resolveBotTarget({
+    connectedEnvironmentIds: environmentIds,
+    serverConfigs,
+    preferredEnvironmentId: preferences.environmentId ?? primaryEnvironmentId,
+  });
+  const botIndicator =
+    botTarget !== null
+      ? resolveBotIndicatorState(
+          summarizeBotStatus({
+            environmentId: botTarget.environmentId,
+            settings: botTarget.settings,
+            threads: visibleThreads,
+          }),
+        )
+      : "idle";
   const closeMobileSidebar = () => {
     if (isMobile) {
       setOpenMobile(false);
     }
+  };
+  const handleBotClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/bot" });
   };
   const handlePullRequestsClick = () => {
     closeMobileSidebar();
@@ -300,6 +329,19 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
       current: pathname.startsWith("/settings"),
       onClick: handleSettingsClick,
     },
+    ...(botTarget !== null &&
+    botTarget.settings.botEntryPlacement === "sidebar_footer" &&
+    !hiddenEntries.includes("bot")
+      ? [
+          {
+            id: "bot" as const,
+            icon: <BotPetIcon icon={botTarget.settings.botIcon} status={botIndicator} />,
+            label: effectiveBotName(botTarget.settings.botName),
+            current: pathname === "/bot",
+            onClick: handleBotClick,
+          },
+        ]
+      : []),
     ...(pullRequestsSupported && !hiddenEntries.includes("pullRequests")
       ? [
           {

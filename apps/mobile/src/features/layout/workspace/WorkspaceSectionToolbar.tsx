@@ -9,6 +9,8 @@ import {
   useNavigationTabOrder,
   useHiddenNavigationTabs,
 } from "./navigation-tabs";
+import { useActiveBotIcon, useActiveBotName } from "../../../state/bot";
+import { botSymbolName } from "../../bot/bot.logic";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useCompactWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
@@ -23,6 +25,8 @@ export function WorkspaceTabToolbarButtons() {
   const m = useMessages();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
+  const botName = useActiveBotName();
+  const botIcon = useActiveBotIcon();
   const workspace = useWorkspaceTabs()!;
   const selectTab = useSelectWorkspaceTab();
   const selected = selectedNavigationTab(
@@ -39,13 +43,15 @@ export function WorkspaceTabToolbarButtons() {
         <Toolbar.Button
           key={tab}
           identifier={`workspace-tab-${tab}`}
-          accessibilityLabel={m(WORKSPACE_TAB_LABELS[tab])}
+          accessibilityLabel={tab === "bot" ? botName : m(WORKSPACE_TAB_LABELS[tab])}
           icon={
-            tab === "pullRequests"
-              ? { type: "image", source: PULL_REQUEST_ICON, tinted: true }
-              : tab === "issues"
-                ? { type: "image", source: ISSUE_ICON, tinted: true }
-                : NAVIGATION_TAB_ICONS[tab]
+            tab === "bot"
+              ? botSymbolName(botIcon)
+              : tab === "pullRequests"
+                ? { type: "image", source: PULL_REQUEST_ICON, tinted: true }
+                : tab === "issues"
+                  ? { type: "image", source: ISSUE_ICON, tinted: true }
+                  : NAVIGATION_TAB_ICONS[tab]
           }
           tintColor={selected === tab ? selectedColor : unselectedColor}
           onPress={() => selectTab(tab)}

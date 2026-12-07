@@ -33,10 +33,13 @@ import {
   XIcon,
 } from "lucide-react";
 import { resolveEventKeys } from "@t3tools/shared/keybindings";
+import { effectiveBotName } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 
 import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { BotPetIcon } from "../bot/BotPetIcon";
+import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { cn } from "../../lib/utils";
 import { MeituanHelmetIcon } from "../Icons";
 import { Button } from "../ui/button";
@@ -62,6 +65,7 @@ import {
 } from "./settingsSearch";
 import {
   useAvailableSettingsSearchItems,
+  useHasBotEnvironment,
   useHasMcpGatewayEnvironment,
   useHasSecretProvidersEnvironment,
 } from "./useAvailableSettingsSearchItems";
@@ -93,6 +97,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/keybindings": KeyboardIcon,
   "/settings/providers": BotIcon,
   "/settings/agents": NetworkIcon,
+  "/settings/bot": BotIcon,
   "/settings/skills": BookOpenIcon,
   "/settings/tools": PlugIcon,
   "/settings/threads": MessagesSquareIcon,
@@ -142,9 +147,23 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const [activeResultIndex, setActiveResultIndex] = useState(0);
   const [scrollActiveResult, setScrollActiveResult] = useState(true);
   const searchableItems = useAvailableSettingsSearchItems();
+  const settingsScope = useOptionalSettingsScope();
+  const selectedBotSettings = settingsScope?.environment?.serverConfig?.settings;
+  const botSettings =
+    (selectedBotSettings?.botEnabled === true ? selectedBotSettings : null) ??
+    settingsScope?.connectedEnvironments.find(
+      (environment) => environment.serverConfig?.settings.botEnabled === true,
+    )?.serverConfig?.settings ??
+    null;
+  const botDisplayName = botSettings ? effectiveBotName(botSettings.botName) : null;
+  const sectionLabel = (to: SettingsPath) =>
+    to === "/settings/bot" && botDisplayName !== null
+      ? botDisplayName
+      : SETTINGS_SECTION_LABELS[to];
   const navGroups = settingsNavGroups(
     useHasSecretProvidersEnvironment(),
     useHasMcpGatewayEnvironment(),
+    useHasBotEnvironment(),
   );
   const results = searchSettings(query, searchableItems, m);
   const isSearching = query.trim().length > 0;
@@ -382,7 +401,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                         }
                         description={
                           <span className="truncate text-2xs text-sidebar-muted-foreground/75">
-                            {t(m(SETTINGS_SECTION_LABELS[item.to]))}
+                            {t(m(sectionLabel(item.to)))}
                           </span>
                         }
                       />
@@ -425,9 +444,11 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                           {group.paths.map((to) => {
                             const Icon = SETTINGS_SECTION_ICONS[to];
                             const navLabel =
-                              to === "/settings/source-control"
-                                ? SETTINGS_SECTION_LABELS[to]
-                                : SETTINGS_NAV_LABELS[to];
+                              to === "/settings/bot"
+                                ? (botDisplayName ?? SETTINGS_NAV_LABELS[to])
+                                : to === "/settings/source-control"
+                                  ? SETTINGS_SECTION_LABELS[to]
+                                  : SETTINGS_NAV_LABELS[to];
                             const isActive = activePath === to || activePath.startsWith(`${to}/`);
                             return (
                               <SidebarMenuItem key={to}>
@@ -439,7 +460,14 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                                   onFocus={() => preloadSection(to)}
                                   onClick={() => handleSectionClick(to)}
                                 >
-                                  <Icon />
+                                  {to === "/settings/bot" ? (
+                                    <BotPetIcon
+                                      icon={botSettings?.botIcon}
+                                      iconClassName="size-4 shrink-0 text-(--sidebar-icon-color)"
+                                    />
+                                  ) : (
+                                    <Icon />
+                                  )}
                                   <span
                                     className={cn(
                                       "truncate",

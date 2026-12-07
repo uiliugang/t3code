@@ -164,6 +164,37 @@ describe("opening a workspace tab", () => {
     expect(names(open(true))).toEqual(["Home", "Settings", "SettingsEnvironments"]);
   });
 
+  it("opens Bot as a full-screen page over the list", () => {
+    const state = { routes: [home, thread] };
+    for (const openColumns of [true, false]) {
+      const next = workspaceTabNavigationState(
+        state,
+        "bot",
+        {},
+        {
+          columns: openColumns,
+          check: available,
+        },
+      );
+      expect(names(next)).toEqual(["Home", "Bot"]);
+      expect(next.index).toBe(1);
+    }
+  });
+
+  it("reuses the Bot page that is already open", () => {
+    const bot = { key: "bot-screen", name: "Bot" };
+    const next = workspaceTabNavigationState(
+      { routes: [home, bot] },
+      "bot",
+      {},
+      {
+        columns: false,
+        check: available,
+      },
+    );
+    expect(next.routes[1]).toBe(bot);
+  });
+
   it("keeps Android list tabs and iOS remembered-detail navigation unchanged", () => {
     const open = (platform: string) =>
       workspaceTabNavigationState(

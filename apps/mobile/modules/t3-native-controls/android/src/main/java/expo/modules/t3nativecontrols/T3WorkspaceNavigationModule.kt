@@ -96,6 +96,9 @@ class T3WorkspaceNavigationModule : Module() {
       Prop("newEnabled") { view: T3WorkspaceNavigationView, value: Boolean ->
         view.newEnabled = value
       }
+      Prop("botIcon") { view: T3WorkspaceNavigationView, value: String? ->
+        view.botIcon = value ?: "cat"
+      }
       Prop("safeAreaTop") { view: T3WorkspaceNavigationView, value: Float ->
         view.safeAreaTop = value
       }
@@ -150,6 +153,7 @@ class T3WorkspaceNavigationView(
   var dark by mutableStateOf(false)
   var textScale by mutableStateOf(1f)
   var newEnabled by mutableStateOf(false)
+  var botIcon by mutableStateOf("cat")
   var safeAreaTop by mutableStateOf(0f)
   var safeAreaBottom by mutableStateOf(0f)
   var headerHeight by mutableStateOf(56f)
@@ -439,6 +443,7 @@ class T3WorkspaceNavigationView(
 
   private fun tabTitle(tab: String) = tabTitles[tab] ?: when (tab) {
     "threads" -> "Chats"
+    "bot" -> "Bot"
     "requirements" -> "Requirements"
     "pullRequests" -> "Pulls"
     "issues" -> "Issues"
@@ -450,10 +455,13 @@ class T3WorkspaceNavigationView(
   private fun expandedTabTitle(tab: String) =
     expandedTabTitles[tab] ?: if (tab == "pullRequests") "Pull requests" else tabTitle(tab)
 
+  private fun botIconDrawable() = BOT_ICON_DRAWABLES[botIcon] ?: R.drawable.t3_bot_cat
+
   @Composable
   private fun tabIconPainter(tab: String) = painterResource(
     when (tab) {
       "threads" -> R.drawable.t3_chats
+      "bot" -> botIconDrawable()
       "requirements" -> R.drawable.t3_requirements
       "pullRequests" -> R.drawable.t3_pull_requests
       "issues" -> R.drawable.t3_issues
@@ -464,6 +472,16 @@ class T3WorkspaceNavigationView(
   )
 
   private companion object {
+    val BOT_ICON_DRAWABLES = mapOf(
+      "dog" to R.drawable.t3_bot_dog,
+      "rabbit" to R.drawable.t3_bot_rabbit,
+      "bird" to R.drawable.t3_bot_bird,
+      "squirrel" to R.drawable.t3_bot_squirrel,
+      "turtle" to R.drawable.t3_bot_turtle,
+      "fish" to R.drawable.t3_bot_fish,
+      "bot" to R.drawable.t3_bot_robot,
+    )
+
     // Material's 80dp compact rail, minus 8dp: still a 48dp touch target with 12dp margins.
     val RAIL_WIDTH = 72.dp
     val EXPANDED_RAIL_WIDTH = 240.dp

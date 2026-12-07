@@ -6722,6 +6722,8 @@ const zhCN: Readonly<Record<string, string>> = {
   "The pasted image has not finished copying. Paste again in a moment.":
     "粘贴的图片尚未复制完成，请稍后重试粘贴。",
   "This sheet has values beyond the previewed columns.": "该工作表在预览列范围之外仍有数据。",
+  "Pause {name} supervision": "暂停 {name} 监管",
+  "Resume {name} supervision": "恢复 {name} 监管",
 };
 
 export function hasUiTranslation(message: string): boolean {

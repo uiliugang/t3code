@@ -2,10 +2,12 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import {
   CommandId,
   MessageId,
+  type ThreadId,
   WechatError,
   type WechatMutation,
   WechatState,
   type OrchestrationV2StoredEvent,
+  effectiveBotName,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -23,9 +25,11 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as BotService from "../assistant/BotService.ts";
 import * as Secrets from "../auth/ServerSecretStore.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as Events from "../orchestration-v2/EventSink.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Client from "./WechatClient.ts";
 import * as Store from "./WechatStore.ts";
 
@@ -73,6 +77,8 @@ const make = Effect.gen(function* () {
   const client = yield* Client.WechatClient;
   const store = yield* Store.WechatStore;
   const secrets = yield* Secrets.ServerSecretStore;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const botService = yield* Effect.serviceOption(BotService.BotService);
   const threads = yield* Threads.ThreadManagementService;
   const events = yield* Events.EventSinkV2;
   const latestSequence = events.latestSequence().pipe(Effect.mapError(() => fail("storage")));
@@ -111,10 +117,65 @@ const make = Effect.gen(function* () {
     },
     Effect.mapError(() => fail("storage")),
   );
+  type BotTargetSettings = {
+    readonly botEnabled: boolean;
+    readonly botThreadId: ThreadId | null;
+    readonly botName: string;
+  } | null;
+  const isActiveTopLevelThread = (shell: {
+    readonly archivedAt: unknown;
+    readonly deletedAt: unknown;
+    readonly lineage: { readonly relationshipToParent: string | null };
+  }) =>
+    shell.archivedAt === null &&
+    shell.deletedAt === null &&
+    shell.lineage.relationshipToParent !== "subagent";
+  const resolveFallbackBotTarget = Effect.fnUntraced(function* (
+    existingTargets: WechatState["targets"],
+    settings: BotTargetSettings,
+  ) {
+    if (
+      settings?.botEnabled !== true ||
+      settings.botThreadId === null ||
+      existingTargets.some((entry) => entry.threadId === settings.botThreadId)
+    )
+      return null;
+    const botShell = yield* threads
+      .getThreadShell(settings.botThreadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (botShell === null || !isActiveTopLevelThread(botShell)) return null;
+    return {
+      threadId: botShell.id,
+      projectId: botShell.projectId,
+      title: effectiveBotName(settings.botName),
+    } satisfies WechatState["targets"][number];
+  });
+  const orderTargetsWithBot = (
+    targets: WechatState["targets"],
+    settings: BotTargetSettings,
+    fallbackBotTarget?: WechatState["targets"][number] | null,
+  ): WechatState["targets"] => {
+    if (settings?.botEnabled !== true || settings.botThreadId === null) return targets;
+    const botTitle = effectiveBotName(settings.botName);
+    const existing = targets.find((entry) => entry.threadId === settings.botThreadId);
+    const botEntry =
+      existing !== undefined
+        ? { ...existing, title: botTitle }
+        : fallbackBotTarget != null
+          ? { ...fallbackBotTarget, title: botTitle }
+          : null;
+    if (botEntry === null) return targets;
+    return [botEntry, ...targets.filter((entry) => entry.threadId !== settings.botThreadId)].slice(
+      0,
+      500,
+    );
+  };
   let lastPublished = "";
   const publish = Effect.fn("WechatBridge.publish")(function* () {
     const connection = yield* store.connection;
     const previous = yield* SubscriptionRef.get(state);
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    const fallbackBotTarget = yield* resolveFallbackBotTarget(previous.targets, settings);
     const deliveries = connection ? yield* store.deliveries(connection.generation) : [];
     const next: WechatState = {
       ...previous,
@@ -142,7 +203,7 @@ const make = Effect.gen(function* () {
         createdAt: row.created_at,
         attempts: row.attempts,
       })),
-      targets: previous.targets,
+      targets: orderTargetsWithBot(previous.targets, settings, fallbackBotTarget),
     };
     const encoded = yield* encodeState(next).pipe(Effect.mapError(() => fail("storage")));
     if (encoded !== lastPublished) {
@@ -177,11 +238,31 @@ const make = Effect.gen(function* () {
     );
   });
   const target = Effect.fn("WechatBridge.target")(function* (connection: Store.Connection) {
-    if (!connection.threadId || !connection.projectId) return yield* fail("target");
+    let threadId = connection.threadId;
+    let projectId = connection.projectId;
+    if (!threadId || !projectId) {
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+      let botThreadId = settings?.botEnabled === true ? settings.botThreadId : null;
+      if (settings?.botEnabled === true && botThreadId === null && Option.isSome(botService)) {
+        const ensured = yield* botService.value.ensure({}).pipe(Effect.orElseSucceed(() => null));
+        botThreadId = ensured?.threadId ?? null;
+      }
+      if (!botThreadId) return yield* fail("target");
+      const shell = yield* threads
+        .getThreadShell(botThreadId)
+        .pipe(Effect.mapError(() => fail("target")));
+      if (
+        !shell ||
+        shell.archivedAt !== null ||
+        shell.deletedAt !== null ||
+        shell.lineage.relationshipToParent === "subagent"
+      )
+        return yield* fail("target");
+      threadId = shell.id;
+      projectId = shell.projectId;
+    }
     const records = yield* threads
-      .getProjectThreadRecords({ projectId: connection.projectId, threadId: connection.threadId }, [
-        "runs",
-      ])
+      .getProjectThreadRecords({ projectId, threadId }, ["runs"])
       .pipe(Effect.mapError(() => fail("target")));
     if (
       records.thread.archivedAt !== null ||
@@ -189,7 +270,7 @@ const make = Effect.gen(function* () {
       records.thread.lineage.relationshipToParent === "subagent"
     )
       return yield* fail("target");
-    return { ...records, threadId: connection.threadId, projectId: connection.projectId };
+    return { ...records, threadId, projectId };
   });
   const processInbox = Effect.fn("WechatBridge.processInbox")(function* (
     connection: Store.Connection,
@@ -202,10 +283,13 @@ const make = Effect.gen(function* () {
       if (!connection.activated || connection.activationMessageId === row.id) {
         connection = { ...connection, activated: true, activationMessageId: row.id };
         yield* store.save(connection);
+        const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
         yield* enqueue(
           connection,
           replyId,
-          "微信已连接。请在 T3 的通讯设置中选择会话，然后发送任务。/status 查看状态，/stop 停止任务，/help 查看帮助。",
+          settings?.botEnabled === true
+            ? `微信已连接，默认对话已绑定至 ${effectiveBotName(settings.botName)}。直接发送文字即可下达任务；/status 查看状态，/stop 停止任务，/help 查看帮助。`
+            : "微信已连接。请在 T3 的通讯设置中选择会话，然后发送任务。/status 查看状态，/stop 停止任务，/help 查看帮助。",
         );
       } else if (message.text === "/help") {
         yield* enqueue(
@@ -497,6 +581,20 @@ const make = Effect.gen(function* () {
       }),
     );
   });
+  // A freshly paired WeChat account has no selected thread, so inbound messages default to the
+  // Bot thread. Pushes must follow the same target or every Bot result is silently dropped.
+  const resolvePushTarget = Effect.fnUntraced(function* (connection: Store.Connection) {
+    if (connection.threadId && connection.projectId) {
+      return { threadId: connection.threadId, projectId: connection.projectId };
+    }
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (settings?.botEnabled !== true || settings.botThreadId === null) return null;
+    const botShell = yield* threads
+      .getThreadShell(settings.botThreadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (botShell === null || !isActiveTopLevelThread(botShell)) return null;
+    return { threadId: botShell.id, projectId: botShell.projectId };
+  });
   const onEvent = Effect.fn("WechatBridge.onEvent")(function* (stored: OrchestrationV2StoredEvent) {
     yield* mutex.withPermit(
       Effect.gen(function* () {
@@ -512,14 +610,21 @@ const make = Effect.gen(function* () {
         if (event.type === "runtime-request.updated" && event.payload.status !== "pending") {
           yield* store.discardRequest(connection.generation, event.payload.id);
         }
+        const pushTarget = yield* resolvePushTarget(connection);
+        // Without an explicit selection (defaulting to Bot) never push unrelated scratch threads,
+        // even when the account has push-all enabled.
+        const matchesTarget = (threadId: ThreadId) =>
+          pushTarget !== null &&
+          ((connection.pushAllThreads && connection.projectId !== null) ||
+            threadId === pushTarget.threadId);
         if (
           ((event.type === "run.updated" && Threads.isTerminalRunStatus(event.payload.status)) ||
             (event.type === "runtime-request.updated" &&
               event.payload.status === "pending" &&
               event.payload.kind !== "dynamic_tool_call" &&
               event.payload.kind !== "auth_refresh")) &&
-          connection.projectId &&
-          (connection.pushAllThreads || event.threadId === connection.threadId)
+          pushTarget !== null &&
+          matchesTarget(event.threadId)
         ) {
           const projection = yield* threads
             .getThreadRecords(
@@ -536,7 +641,7 @@ const make = Effect.gen(function* () {
             );
           if (
             projection &&
-            projection.thread.projectId === connection.projectId &&
+            projection.thread.projectId === pushTarget.projectId &&
             projection.thread.archivedAt === null &&
             projection.thread.deletedAt === null &&
             projection.thread.lineage.relationshipToParent !== "subagent" &&
@@ -545,7 +650,7 @@ const make = Effect.gen(function* () {
               projection.runtimeRequests.some(
                 (request) => request.id === event.payload.id && request.status === "pending",
               )) &&
-            (connection.pushAllThreads || event.threadId === connection.threadId)
+            matchesTarget(event.threadId)
           ) {
             const runId = event.type === "run.updated" ? event.payload.id : event.runId;
             const records = yield* threads
@@ -720,6 +825,10 @@ const make = Effect.gen(function* () {
     started = true;
     yield* publish().pipe(Effect.catchTags({ WechatError: report }));
     yield* Effect.addFinalizer(() => store.release(owner).pipe(Effect.ignore));
+    // Enabling, ensuring, or renaming the Bot must immediately republish the Bot target/name.
+    yield* Stream.runForEach(serverSettings.streamChanges, () =>
+      publish().pipe(Effect.ignore),
+    ).pipe(Effect.forkScoped);
     yield* Effect.forever(
       Effect.gen(function* () {
         const gate = yield* Ref.get(wakeupRef);
@@ -778,13 +887,16 @@ const make = Effect.gen(function* () {
         const available = yield* threads
           .listProjectThreads({ includeSubagents: false })
           .pipe(Effect.mapError(() => fail("target")));
+        const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+        const rawTargets = available.slice(0, 500).map((thread) => ({
+          threadId: thread.id,
+          projectId: thread.projectId,
+          title: thread.title,
+        }));
+        const fallbackBotTarget = yield* resolveFallbackBotTarget(rawTargets, settings);
         yield* SubscriptionRef.update(state, (value) => ({
           ...value,
-          targets: available.slice(0, 500).map((thread) => ({
-            threadId: thread.id,
-            projectId: thread.projectId,
-            title: thread.title,
-          })),
+          targets: orderTargetsWithBot(rawTargets, settings, fallbackBotTarget),
         }));
         yield* publish();
         return SubscriptionRef.changes(state);

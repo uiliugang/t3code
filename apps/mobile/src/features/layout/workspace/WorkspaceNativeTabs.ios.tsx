@@ -4,6 +4,8 @@ import {
   NAVIGATION_TAB_ICONS,
   useEnabledNavigationTabs,
 } from "./navigation-tabs";
+import { useActiveBotIcon, useActiveBotName } from "../../../state/bot";
+import { botNativeIosSfSymbol } from "../../bot/bot.logic";
 import {
   useEffect,
   useLayoutEffect,
@@ -164,6 +166,8 @@ export function WorkspaceNativeTabs(props: {
   const m = useMessages();
   const workspace = useWorkspaceTabs()!;
   const order = useEnabledNavigationTabs();
+  const botName = useActiveBotName();
+  const botIcon = useActiveBotIcon();
   const primaryTabs = order.slice(0, 4);
   const overflow = order[4];
   const selectTab = useSelectWorkspaceTab();
@@ -245,7 +249,10 @@ export function WorkspaceNativeTabs(props: {
             setProvenance(nativeEvent.provenance);
             if (nativeEvent.actionOrigin === "programmaticJs") return;
             const tab = workspaceTabForNativeSlot(primaryTabs, nativeEvent.selectedScreenKey);
-            if (tab) selectTab(tab);
+            if (!tab) return;
+            selectTab(tab);
+            // Bot opens full-screen, so point UIKit back at Home's list tab underneath it.
+            if (tab === "bot") setProvenance((current) => current + 1);
           }}
         >
           {NATIVE_WORKSPACE_TAB_SLOTS.map((slot, index) => {
@@ -259,7 +266,7 @@ export function WorkspaceNativeTabs(props: {
                 screenKey={slot}
                 title=""
                 tabBarItemAccessibilityLabel={
-                  settings ? gt`Settings` : m(WORKSPACE_TAB_LABELS[tab])
+                  settings ? gt`Settings` : tab === "bot" ? botName : m(WORKSPACE_TAB_LABELS[tab])
                 }
                 ios={{
                   prewarmRequest: prewarmRequests.get(slot) ?? 0,
@@ -268,19 +275,21 @@ export function WorkspaceNativeTabs(props: {
                   scrollEdgeAppearance: barAppearance,
                   icon: settings
                     ? { type: "sfSymbol", name: "gearshape" }
-                    : tab === "pullRequests"
-                      ? {
-                          type: "imageSource",
-                          imageSource: PULL_REQUEST_ICON,
-                          renderingMode: "template",
-                        }
-                      : tab === "issues"
+                    : tab === "bot"
+                      ? { type: "sfSymbol", name: botNativeIosSfSymbol(botIcon) }
+                      : tab === "pullRequests"
                         ? {
                             type: "imageSource",
-                            imageSource: ISSUE_ICON,
+                            imageSource: PULL_REQUEST_ICON,
                             renderingMode: "template",
                           }
-                        : { type: "sfSymbol", name: NAVIGATION_TAB_ICONS[tab] },
+                        : tab === "issues"
+                          ? {
+                              type: "imageSource",
+                              imageSource: ISSUE_ICON,
+                              renderingMode: "template",
+                            }
+                          : { type: "sfSymbol", name: NAVIGATION_TAB_ICONS[tab] },
                   overrideScrollViewContentInsetAdjustmentBehavior: false,
                 }}
               >

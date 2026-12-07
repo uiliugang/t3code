@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
   EventId,
   MessageId,
   NodeId,
@@ -25,6 +26,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Secrets from "../auth/ServerSecretStore.ts";
 import * as Events from "../orchestration-v2/EventSink.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as Bridge from "./WechatBridge.ts";
@@ -253,7 +255,11 @@ const setup = Effect.fn("WechatBridgeTest.setup")(function* (options?: {
         ),
       ),
   });
-  const deps = Layer.mergeAll(secretLayer, clientLayer, threadLayer, eventLayer);
+  const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
+    getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+    streamChanges: Stream.empty,
+  });
+  const deps = Layer.mergeAll(secretLayer, settingsLayer, clientLayer, threadLayer, eventLayer);
   const store = yield* Store.WechatStore;
   yield* store.save(connection);
   bytes.set(
@@ -683,4 +689,267 @@ it.effect("parks idle polling fibers until woken by pairing or enabling", () =>
       yield* Queue.take(fixture.loginStarted);
     }).pipe(Effect.provide(Layer.merge(fixture.layer, countedStore)));
   }).pipe(Effect.provide(layerTest), Effect.scoped),
+);
+
+it.effect("pins Bot thread first in targets with effectiveBotName when botEnabled is true", () =>
+  Effect.gen(function* () {
+    const botThreadId = ThreadId.make("bot:wechat-1");
+    const botProjectId = ProjectId.make("project:scratch");
+    const secretLayer = Layer.mock(Secrets.ServerSecretStore)({
+      get: () => Effect.succeedNone,
+      set: () => Effect.void,
+      remove: () => Effect.void,
+    });
+    const clientLayer = Layer.mock(Client.WechatClient)({});
+    const threadLayer = Layer.mock(Threads.ThreadManagementService)({
+      listProjectThreads: () =>
+        Effect.succeed([
+          {
+            id: connection.threadId,
+            projectId: connection.projectId,
+            title: "Regular thread",
+            lineage: {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: connection.threadId,
+            },
+            settledOverride: null,
+            settledAt: null,
+            snoozedUntil: null,
+            updatedAt: DateTime.makeUnsafe(100),
+          },
+          {
+            id: botThreadId,
+            projectId: botProjectId,
+            title: "Old Bot Title",
+            lineage: {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: botThreadId,
+            },
+            settledOverride: null,
+            settledAt: null,
+            snoozedUntil: null,
+            updatedAt: DateTime.makeUnsafe(50),
+          },
+        ]),
+    });
+    const eventLayer = Layer.mock(Events.EventSinkV2)({
+      latestSequence: () => Effect.succeed(0),
+      stream: () => Stream.empty,
+    });
+    const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
+      getSettings: Effect.succeed({
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botName: "哈基米",
+      }),
+      streamChanges: Stream.empty,
+    });
+    const layer = Bridge.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(secretLayer, settingsLayer, clientLayer, threadLayer, eventLayer),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const bridge = yield* Bridge.WechatBridge;
+      const [snapshot] = yield* bridge.subscribe.pipe(Stream.take(1), Stream.runCollect);
+      assert.deepEqual(snapshot?.targets, [
+        { threadId: botThreadId, projectId: botProjectId, title: "哈基米" },
+        { threadId: connection.threadId, projectId: connection.projectId, title: "Regular thread" },
+      ]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
+);
+
+it.effect(
+  "routes inbound messages and Bot completion pushes to the default Bot when no thread is selected",
+  () =>
+    Effect.gen(function* () {
+      const botThreadId = ThreadId.make("bot:1");
+      const botProjectId = ProjectId.make("project:scratch");
+      const sent = yield* Queue.unbounded<string>();
+      const dispatched = yield* Queue.unbounded<{
+        commandId: CommandId;
+        messageId: MessageId;
+        text: string;
+      }>();
+      const eventQueue = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+      const received = yield* Queue.unbounded<number>();
+      const bytes = new Map<string, Uint8Array>();
+      const secretLayer = Layer.mock(Secrets.ServerSecretStore)({
+        get: (key) => Effect.succeed(Option.fromUndefinedOr(bytes.get(key))),
+        set: (key, value) =>
+          Effect.sync(() => {
+            bytes.set(key, value);
+          }),
+        remove: (key) =>
+          Effect.sync(() => {
+            bytes.delete(key);
+          }),
+      });
+      let polls = 0;
+      const clientLayer = Layer.succeed(Client.WechatClient, {
+        begin: Effect.succeed({
+          qrcode: "qr",
+          qrcode_img_content: "https://liteapp.weixin.qq.com/qr",
+        }),
+        login: () =>
+          Effect.succeed({
+            status: "confirmed",
+            bot_token: "token",
+            ilink_bot_id: "bot",
+            ilink_user_id: "user",
+          }),
+        updates: () =>
+          Effect.gen(function* () {
+            yield* Queue.offer(received, ++polls);
+            if (polls > 1) return yield* Effect.never;
+            return {
+              messages: [
+                {
+                  message_id: 3,
+                  from_user_id: "user",
+                  create_time_ms: 1,
+                  message_type: 1,
+                  item_list: [{ type: 1, text_item: { text: "do it" } }],
+                },
+              ],
+              cursor: "after",
+            };
+          }),
+        send: (_account, input) => Queue.offer(sent, input.text).pipe(Effect.asVoid),
+      });
+      const botShell = {
+        id: botThreadId,
+        projectId: botProjectId,
+        title: "哈基米",
+        archivedAt: null,
+        deletedAt: null,
+        lineage: { relationshipToParent: "root" },
+      };
+      const botRecords = {
+        thread: botShell,
+        runs: [],
+        messages: [{ runId: "run", role: "assistant", text: "Bot reply" }],
+      } as unknown as OrchestrationV2ThreadProjection;
+      const regularRecords = {
+        ...records,
+        runtimeRequests: [],
+      } as unknown as OrchestrationV2ThreadProjection;
+      const threadLayer = Layer.mock(Threads.ThreadManagementService)({
+        getProjectThreadRecords: (input) =>
+          Effect.succeed(input.threadId === botThreadId ? botRecords : regularRecords),
+        getThreadRecords: (threadId) =>
+          Effect.succeed(threadId === botThreadId ? botRecords : regularRecords),
+        getThreadShell: (id) => Effect.succeed(id === botThreadId ? (botShell as never) : null),
+        listProjectThreads: () =>
+          Effect.succeed([
+            {
+              id: connection.threadId,
+              projectId: connection.projectId,
+              title: "Regular thread",
+              lineage: {
+                parentThreadId: null,
+                relationshipToParent: null,
+                rootThreadId: connection.threadId,
+              },
+              settledOverride: null,
+              settledAt: null,
+              snoozedUntil: null,
+              updatedAt: DateTime.makeUnsafe(100),
+            },
+          ]),
+        sendToThread: (input) => Queue.offer(dispatched, input).pipe(Effect.as({} as never)),
+      });
+      const eventLayer = Layer.mock(Events.EventSinkV2)({
+        latestSequence: () => Effect.succeed(0),
+        stream: (input) =>
+          Stream.fromQueue(eventQueue).pipe(
+            Stream.filter(
+              (stored) =>
+                input?.eventType === undefined ||
+                (typeof input.eventType === "string"
+                  ? stored.event.type === input.eventType
+                  : input.eventType.includes(stored.event.type)),
+            ),
+          ),
+      });
+      const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
+        getSettings: Effect.succeed({
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botName: "哈基米",
+        }),
+        streamChanges: Stream.empty,
+      });
+      const layer = Bridge.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(secretLayer, settingsLayer, clientLayer, threadLayer, eventLayer),
+        ),
+      );
+      const store = yield* Store.WechatStore;
+      yield* store.save({ ...connection, threadId: null, projectId: null });
+      bytes.set("wechat-test", new TextEncoder().encode('{"token":"token"}'));
+
+      yield* Effect.gen(function* () {
+        const bridge = yield* Bridge.WechatBridge;
+        yield* bridge.start;
+        const input = yield* Queue.take(dispatched);
+        assert.equal(input.text, "do it");
+        assert.equal(input.commandId, "wechat:test:3");
+        // The inbound acknowledgement is delivered first; the completion push follows it.
+        yield* TestClock.adjust("2 seconds");
+        assert.include(yield* Queue.take(sent), "已接收");
+
+        const [snapshot] = yield* bridge.subscribe.pipe(Stream.take(1), Stream.runCollect);
+        assert.deepEqual(snapshot?.targets[0], {
+          threadId: botThreadId,
+          projectId: botProjectId,
+          title: "哈基米",
+        });
+
+        const now = yield* DateTime.now;
+        yield* Queue.offer(eventQueue, {
+          sequence: 2,
+          commandId: null,
+          event: {
+            id: EventId.make("bot-terminal"),
+            type: "run.updated",
+            threadId: botThreadId,
+            occurredAt: now,
+            payload: {
+              id: RunId.make("run"),
+              threadId: botThreadId,
+              ordinal: 1,
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+              providerThreadId: null,
+              userMessageId: MessageId.make("message"),
+              rootNodeId: null,
+              activeAttemptId: null,
+              status: "completed",
+              requestedAt: now,
+              startedAt: null,
+              completedAt: now,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          },
+        } satisfies OrchestrationV2StoredEvent);
+        yield* bridge.subscribe.pipe(
+          Stream.filter((state) =>
+            state.deliveries.some((row) => row.preview.includes("任务完成")),
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* TestClock.adjust("2 seconds");
+        const pushed = yield* Queue.take(sent);
+        assert.include(pushed, "任务完成");
+        assert.include(pushed, "Bot reply");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
 );

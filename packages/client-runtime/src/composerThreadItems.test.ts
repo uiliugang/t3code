@@ -287,6 +287,72 @@ it.each([
   expect(items[0]?.description).toBe(`Local machine · ${label} · Created 22d ago`);
 });
 
+describe("Bot mentions", () => {
+  const botThreadId = ThreadId.make("bot:1");
+  const bot = { threadId: botThreadId, name: "哈基米" };
+  const unboundedNow = Date.parse("2026-10-23T00:00:00.000Z");
+  const inputBase = {
+    environmentId,
+    linkedEnvironments: new Map(),
+    excludeThreadId: null,
+    now: unboundedNow,
+    bot,
+  } as const;
+
+  it.each(["哈基米", "bot"])("offers %s when the Bot shell is in the window", (query) => {
+    const items = matchComposerThreadItems({
+      ...inputBase,
+      shells: [shell("bot:1", "哈基米"), shell("other", "Unrelated thread")],
+      query,
+    });
+    expect(items[0]).toMatchObject({
+      id: "thread:env-composer:bot:1",
+      isBot: true,
+      label: "哈基米",
+    });
+    expect(items.filter((item) => item.isBot)).toHaveLength(1);
+  });
+
+  it.each(["哈基米", "bot"])(
+    "offers %s even when the Bot thread falls outside the shell window",
+    (query) => {
+      const items = matchComposerThreadItems({
+        ...inputBase,
+        shells: [shell("other", "Unrelated thread")],
+        query,
+      });
+      expect(items[0]).toEqual({
+        id: "thread:env-composer:bot:1",
+        type: "thread",
+        thread: { environmentId, threadId: botThreadId },
+        label: "哈基米",
+        description: "Local machine · Bot · Ready",
+        isBot: true,
+      });
+    },
+  );
+
+  it("names the machine in the synthesized Bot item", () => {
+    const items = matchComposerThreadItems({
+      ...inputBase,
+      environmentLabel: "Gmac Air",
+      shells: [],
+      query: "bot",
+    });
+    expect(items[0]?.description).toBe("Gmac Air · Bot · Ready");
+  });
+
+  it("does not offer the Bot thread as a mention of itself", () => {
+    const items = matchComposerThreadItems({
+      ...inputBase,
+      shells: [shell("bot:1", "哈基米"), shell("other", "Unrelated thread")],
+      excludeThreadId: botThreadId,
+      query: "bot",
+    });
+    expect(items.filter((item) => item.isBot)).toHaveLength(0);
+  });
+});
+
 describe("matchComposerEnvironmentItems", () => {
   const environments = [
     { environmentId: EnvironmentId.make("env-here"), label: "Laptop", machine: "laptop" },

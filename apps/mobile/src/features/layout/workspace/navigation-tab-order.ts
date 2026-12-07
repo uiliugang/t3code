@@ -1,6 +1,12 @@
 import { msg, type Msg } from "gt-react-native";
 
-export const NAVIGATION_TAB_ORDER = ["threads", "requirements", "pullRequests", "usage"] as const;
+export const NAVIGATION_TAB_ORDER = [
+  "threads",
+  "bot",
+  "requirements",
+  "pullRequests",
+  "usage",
+] as const;
 /** Built, but left out of the tab bar while workflows are a soft launch on web. */
 type UnlistedTab = "issues" | "workflows";
 export type NavigationTab = (typeof NAVIGATION_TAB_ORDER)[number] | UnlistedTab;
@@ -26,18 +32,28 @@ export function sharedSlotAbsentee(
   return holder === "issues" ? "pullRequests" : "issues";
 }
 
+export interface NavigationTabVisibilityOptions {
+  readonly botEnabled?: boolean;
+}
+
 export function effectiveHiddenNavigationTabs(
   saved: readonly unknown[] | undefined,
   selected: NavigationTab,
   last: unknown,
+  options?: NavigationTabVisibilityOptions,
 ) {
+  const botEnabled = options?.botEnabled === true;
   const hidden = resolveHiddenNavigationTabs(saved);
+  const withAvailability =
+    !botEnabled && !hidden.includes("bot") ? ([...hidden, "bot"] as const) : hidden;
   // The shared slot only exists while both tabs are registered. A fork that leaves one out must
   // not let a saved slot preference hide the tab that is still there.
   const sharesSlot = SHARED_SLOT_TABS.every((slot) =>
     NAVIGATION_TAB_ORDER.some((tab) => tab === slot),
   );
-  return sharesSlot ? [...hidden, sharedSlotAbsentee(selected, last, hidden)] : hidden;
+  return sharesSlot
+    ? [...withAvailability, sharedSlotAbsentee(selected, last, withAvailability)]
+    : withAvailability;
 }
 
 export function navigationCustomizationAvailable(
@@ -48,6 +64,7 @@ export function navigationCustomizationAvailable(
 
 export const NAVIGATION_TAB_LABELS: Readonly<Record<NavigationTab, string | Msg>> = {
   threads: msg({ context: "navigation tab, list of chat threads" })`Threads`,
+  bot: msg({ context: "navigation tab, personal bot assistant" })`Bot`,
   requirements: msg("Requirements"),
   pullRequests: msg({ context: "navigation tab, pull requests" })`Pulls`,
   issues: msg({ context: "navigation tab, issues from an issue tracker" })`Issues`,
@@ -79,7 +96,8 @@ export function moveNavigationTab(
 }
 
 export function resolveHiddenNavigationTabs(saved?: readonly unknown[]): readonly NavigationTab[] {
-  return [...new Set(saved?.filter(isNavigationTab) ?? [])];
+  if (saved === undefined) return [];
+  return [...new Set(saved.filter(isNavigationTab))];
 }
 
 export function toggleNavigationTabVisibility(
@@ -103,8 +121,12 @@ export function visibleNavigationTabs(
   return enabledNavigationTabs(saved, hidden).slice(0, capacity);
 }
 
-export function overflowNavigationTabs(saved?: readonly unknown[], hidden?: readonly unknown[]) {
-  return enabledNavigationTabs(saved, hidden).slice(4);
+export function overflowNavigationTabs(
+  saved?: readonly unknown[],
+  hidden?: readonly unknown[],
+  capacity = 4,
+) {
+  return enabledNavigationTabs(saved, hidden).slice(capacity);
 }
 
 export function selectedNavigationTab(

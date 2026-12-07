@@ -1926,6 +1926,7 @@ const make = Effect.gen(function* () {
 
   const resolveTarget = Effect.fn("OrchestratorMcpService.resolveTarget")(function* (input: {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
+    readonly projectId?: ProjectId | undefined;
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
@@ -1964,7 +1965,7 @@ const make = Effect.gen(function* () {
         const enabledForProject =
           input.skipProjectEnablementFilter === true ||
           (yield* threadManagement.isProviderInstanceEnabledForProject({
-            projectId: input.parent.thread.projectId,
+            projectId: input.projectId ?? input.parent.thread.projectId,
             instanceId: candidate.instanceId,
           }));
         if (enabledForProject) {
@@ -3240,15 +3241,9 @@ const make = Effect.gen(function* () {
           : readTask(scope, taskId, false, true);
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
-      if (
-        input.target?.projectId !== undefined &&
-        input.target.projectId !== parent.thread.projectId
-      ) {
-        return yield* failure(
-          "invalid_request",
-          "A local task runs in this thread's project. Omit target.projectId, or pass target.environmentId to run it in that environment's project.",
-        );
-      }
+      const targetProjectId = input.target?.projectId ?? parent.thread.projectId;
+      const isCrossProject = targetProjectId !== parent.thread.projectId;
+      const targetProject = isCrossProject ? yield* requireProject(targetProjectId) : undefined;
       const parentRun =
         ThreadManagementService.latestActiveRun(parent) ??
         (yield* backgroundSubagentRun(scope, parent.thread.id));
@@ -3295,7 +3290,7 @@ const make = Effect.gen(function* () {
                   providers,
                   settings,
                   orchestrationCapableInstanceIds,
-                  parent.thread.projectId,
+                  targetProjectId,
                   parent.thread.modelSelection,
                 ) !== undefined,
             );
@@ -3391,9 +3386,13 @@ const make = Effect.gen(function* () {
       }
       const target = yield* resolveTargetRechecking({
         parent,
+        projectId: targetProjectId,
         target: input.target,
         providers,
-        cwd: yield* parentWorkspaceCwd(parent),
+        cwd:
+          targetProject !== undefined
+            ? targetProject.workspaceRoot
+            : yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
       });
@@ -3407,7 +3406,74 @@ const make = Effect.gen(function* () {
         input.interactionMode,
       );
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
-      if (
+      if (isCrossProject) {
+        if (
+          input.isolation === "worktree" &&
+          !isRetryOfAcceptedDelegation &&
+          (yield* threadLaunch.isNonGitProject(targetProjectId))
+        ) {
+          const repositories = yield* threadLaunch
+            .childWorktreeRepositories({
+              projectId: targetProjectId,
+              parentWorktreePath: null,
+            })
+            .pipe(
+              Effect.mapError((error) =>
+                failure(
+                  "invalid_request",
+                  `${error.detail} Use isolation "shared" to work in the project's folder.`,
+                ),
+              ),
+            );
+          workspaceStrategy = {
+            type: "worktree",
+            baseRef: "HEAD",
+            ...(repositories === undefined ? {} : { repositories }),
+          };
+        } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
+          const project = targetProject!;
+          const base = yield* gitDriver
+            .resolveCommit({
+              cwd: project.workspaceRoot,
+              revision: "HEAD",
+            })
+            .pipe(
+              Effect.mapError(() =>
+                failure("invalid_request", "Unable to resolve the target project checkout commit."),
+              ),
+            );
+          const currentBranch = yield* gitDriver
+            .execute({
+              operation: "OrchestratorMcpService.delegateTask.currentBranch",
+              cwd: project.workspaceRoot,
+              args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
+              allowNonZeroExit: true,
+              timeoutMs: 10_000,
+            })
+            .pipe(
+              Effect.map((result) => (result.exitCode === 0 ? result.stdout.trim() || null : null)),
+              Effect.orElseSucceed(() => null),
+            );
+          const branchAtBase =
+            currentBranch !== null &&
+            (yield* gitDriver
+              .resolveCommit({
+                cwd: project.workspaceRoot,
+                revision: `refs/heads/${currentBranch}`,
+              })
+              .pipe(
+                Effect.map((resolved) => resolved.commitSha === base.commitSha),
+                Effect.orElseSucceed(() => false),
+              ));
+          workspaceStrategy = {
+            type: "worktree",
+            baseRef: branchAtBase ? currentBranch : base.commitSha,
+            startFromOrigin: false,
+          };
+        } else if (input.isolation !== "worktree") {
+          workspaceStrategy = { type: "root" };
+        }
+      } else if (
         input.isolation === "worktree" &&
         !isRetryOfAcceptedDelegation &&
         (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
@@ -3493,6 +3559,7 @@ const make = Effect.gen(function* () {
               parentThreadId: scope.thread.threadId,
               parentRunId: parentRun.id,
               parentNodeId,
+              ...(isCrossProject ? { projectId: targetProjectId } : {}),
               task: taskPrompt(input),
               ...(profile === undefined ? {} : { delegationProfileName: profile.name }),
               ...(title === undefined ? {} : { title }),
@@ -3985,6 +4052,31 @@ const make = Effect.gen(function* () {
             }),
           { concurrency: 1 },
         );
+        if (created.length > 0) {
+          yield* serverSettings.getSettings.pipe(
+            Effect.flatMap((settings) => {
+              if (!settings.botEnabled || settings.botThreadId !== scope.thread.threadId) {
+                return Effect.void;
+              }
+              const createdIds = created.map((entry) => entry.threadId);
+              const createdSet = new Set(createdIds);
+              const nextWatched = [
+                ...settings.botWatchedThreadIds,
+                ...createdIds.filter((id) => !settings.botWatchedThreadIds.includes(id)),
+              ];
+              const nextExcluded = settings.botExcludedThreadIds.filter(
+                (id) => !createdSet.has(id),
+              );
+              return serverSettings
+                .updateSettings({
+                  botWatchedThreadIds: nextWatched,
+                  botExcludedThreadIds: nextExcluded,
+                })
+                .pipe(Effect.asVoid);
+            }),
+            Effect.ignore,
+          );
+        }
         return { threads: created };
       },
     ),

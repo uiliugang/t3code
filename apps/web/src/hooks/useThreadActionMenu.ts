@@ -12,6 +12,8 @@ import {
 import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
   AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
+  effectiveBotName,
   type ScopedThreadRef,
   type ThreadId,
   type ContextMenuSource,
@@ -30,16 +32,24 @@ import {
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import {
+  buildBotSupervisionPatch,
+  isBotSupervisionEligible,
+  isThreadSupervisedByBot,
+} from "../lib/bot";
 import { m } from "../i18n/messages";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { openThreadWorkspaceDialog, readCanMoveThreadWorkspace } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
+import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
+import { useAtomCommand } from "../state/use-atom-command";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
 import {
   readEnvironmentServerConfigLoaded,
+  readEnvironmentServerSettings,
   readEnvironmentSupportsAutoSettleOptOut,
   readThreadShell,
   useProjects,
@@ -104,6 +114,9 @@ export function useThreadActionMenu(input: {
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
+  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: false,
+  });
   const handleNewThread = useNewThreadHandler();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
@@ -139,6 +152,15 @@ export function useThreadActionMenu(input: {
     };
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
+    const envServerSettings = readEnvironmentServerSettings(threadRef.environmentId);
+    const botSupervision =
+      envServerSettings !== null && isBotSupervisionEligible(thread, envServerSettings)
+        ? {
+            isSupervised: isThreadSupervisedByBot(thread.id, envServerSettings),
+            botName: effectiveBotName(envServerSettings.botName),
+            canManage: readEnvironmentScope(threadRef.environmentId, AuthSettingsWriteScope),
+          }
+        : null;
     const items = buildThreadActionMenuItems(
       {
         canContinueElsewhere:
@@ -166,6 +188,7 @@ export function useThreadActionMenu(input: {
           threadCanStartHandoff(thread.handoff) &&
           readCanMoveThreadWorkspace(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+        botSupervision,
       },
       t,
     );
@@ -269,6 +292,31 @@ export function useThreadActionMenu(input: {
             setThreadAutoSettle(threadRef, action === "auto-settle:enabled"),
           );
           return;
+        case "bot:pause":
+        case "bot:resume": {
+          if (envServerSettings === null) return;
+          if (!readEnvironmentScope(threadRef.environmentId, AuthSettingsWriteScope)) {
+            failureToast(
+              m(msg("Thread action unavailable")),
+              new Error(m(msg("This connection cannot change server settings."))),
+            );
+            return;
+          }
+          const botName = effectiveBotName(envServerSettings.botName);
+          await reportFailure(m(msg`Failed to update ${{ name: botName }} supervision`), () =>
+            updateServerSettings({
+              environmentId: threadRef.environmentId,
+              input: {
+                patch: buildBotSupervisionPatch(
+                  envServerSettings,
+                  thread.id,
+                  action === "bot:pause" ? "pause" : "resume",
+                ),
+              },
+            }),
+          );
+          return;
+        }
         case "rename":
           onStartRename?.();
           return;

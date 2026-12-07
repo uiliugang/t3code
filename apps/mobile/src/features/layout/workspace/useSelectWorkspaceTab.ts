@@ -11,6 +11,7 @@ export function useSelectWorkspaceTab() {
   return (tab: WorkspaceTab | "settings") => {
     Keyboard.dismiss();
     openWorkspaceTab(tab);
-    if (tab !== "settings") dispatch?.({ type: "select", tab });
+    // Bot pushes a full-screen page, so Home keeps the list tab Back returns to.
+    if (tab !== "settings" && tab !== "bot") dispatch?.({ type: "select", tab });
   };
 }

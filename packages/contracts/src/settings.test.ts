@@ -9,12 +9,18 @@ import {
   ProviderInstanceId,
 } from "./providerInstance.ts";
 import {
+  BOT_ACTIVITY_WINDOWS,
+  BOT_ENTRY_PLACEMENTS,
+  botActivityWindowDurationMs,
   ClientServerSettingsPatch,
   ClientSettingsPatch,
   ClientSettingsSchema,
   ClaudeSettings,
+  DEFAULT_BOT_ACTIVITY_WINDOW,
+  DEFAULT_BOT_ENTRY_PLACEMENT,
   DEFAULT_SERVER_SETTINGS,
   idleCompactionPatch,
+  isBotActivityWithinWindow,
   requiredScopesForProjectMutation,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
@@ -809,5 +815,20 @@ describe("native subagent defaults and profile routing", () => {
         ],
       }),
     ).toThrow();
+  });
+
+  it("decodes Bot entry placement, activity window, and WeChat toggle defaults", () => {
+    const defaults = decodeServerSettings({});
+    expect(defaults.botEntryPlacement).toBe(DEFAULT_BOT_ENTRY_PLACEMENT);
+    expect(defaults.botActivityWindow).toBe(DEFAULT_BOT_ACTIVITY_WINDOW);
+    expect(defaults.botWechatEnabled).toBe(false);
+    expect(BOT_ENTRY_PLACEMENTS).toEqual(["sidebar_footer", "composer_top"]);
+    expect(BOT_ACTIVITY_WINDOWS).toEqual(["1h", "6h", "24h", "7d", "all"]);
+    expect(botActivityWindowDurationMs("24h")).toBe(86_400_000);
+    expect(botActivityWindowDurationMs("all")).toBeNull();
+    const now = Date.parse("2026-12-07T12:00:00.000Z");
+    expect(isBotActivityWithinWindow("2026-12-07T11:30:00.000Z", "1h", now)).toBe(true);
+    expect(isBotActivityWithinWindow("2026-12-07T10:30:00.000Z", "1h", now)).toBe(false);
+    expect(isBotActivityWithinWindow("2026-12-01T00:00:00.000Z", "all", now)).toBe(true);
   });
 });

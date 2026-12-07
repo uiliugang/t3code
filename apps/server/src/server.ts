@@ -69,6 +69,7 @@ import { speechHttpApiLayer } from "./speech/http.ts";
 import { speechStreamRouteLayer } from "./speech/stream.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
+import * as PullRequestWatchService from "./pullRequest/PullRequestWatchService.ts";
 import * as IssueService from "./issue/IssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
@@ -243,6 +244,9 @@ import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
+import * as BotService from "./assistant/BotService.ts";
+import * as BotSweeper from "./assistant/BotSweeper.ts";
+import * as BotWatchReactor from "./assistant/BotWatchReactor.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as DesktopTelemetryReceiver from "./resourceTelemetry/DesktopTelemetryReceiver.ts";
 import * as NativeTelemetryClient from "./resourceTelemetry/NativeTelemetryClient.ts";
@@ -772,6 +776,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(McmRelease.layer.pipe(Layer.provide(ProcessRunner.layer))),
   ),
   WechatBridge.layer.pipe(
+    Layer.provide(BotService.layer),
     Layer.provide(RuntimeLayer.layerEventSink),
     Layer.provide(WechatClient.layer.pipe(Layer.provide(FetchHttpClient.layer))),
   ),
@@ -834,6 +839,29 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();
     }),
   ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      yield* (yield* BotWatchReactor.BotWatchReactor).start();
+    }),
+  ).pipe(
+    Layer.provide(BotWatchReactor.layer),
+    Layer.provide(BotService.layer),
+    Layer.provide(ProjectionStoreV2.layer),
+    Layer.provide(layerServerEnvironment),
+  ),
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      yield* (yield* BotSweeper.BotSweeper).start();
+    }),
+  ).pipe(
+    Layer.provide(BotSweeper.layer),
+    Layer.provide(BotService.layer),
+    Layer.provide(PullRequestWatchService.layer),
+    Layer.provide(layerPullRequestService),
+    Layer.provide(ProjectionStoreV2.layer),
+    Layer.provide(layerServerEnvironment),
+  ),
+  BotService.layer,
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,

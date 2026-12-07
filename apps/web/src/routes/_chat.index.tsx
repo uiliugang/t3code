@@ -6,6 +6,7 @@ import { T, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { isElectron } from "../env";
+import { filterNonBotProjects, isBotThread } from "../lib/bot";
 import { NoProjectsHero } from "../components/NoProjectsHero";
 import { sortScopedProjectsForSidebar } from "../components/Sidebar.logic";
 import { Button } from "../components/ui/button";
@@ -18,6 +19,7 @@ import {
   readProject,
   useAllEnvironmentShellsBootstrapped,
   useProjects,
+  useServerConfigs,
   useVisibleThreadShells,
 } from "../state/entities";
 import { useEnvironments } from "../state/environments";
@@ -37,6 +39,7 @@ function ChatIndexRouteView() {
 function IndexDraftLanding() {
   const projects = useProjects();
   const threads = useVisibleThreadShells();
+  const serverConfigs = useServerConfigs();
   const bootstrapped = useAllEnvironmentShellsBootstrapped();
   const handleNewThread = useNewThreadHandler();
   const router = useRouter();
@@ -45,12 +48,19 @@ function IndexDraftLanding() {
   const startedAttemptRef = useRef<number | null>(null);
   const [startState, setStartState] = useState({ failed: false, retryRequest: 0 });
 
+  // Bot's background turns in "No project" must not hijack the landing screen away from real
+  // repositories, nor hide the empty state on a workspace with no user projects.
+  const nonBotThreads = threads.filter((thread) => !isBotThread(thread, serverConfigs));
+  const visibleProjects = filterNonBotProjects(
+    projects.filter((project) => project.archivedAt == null),
+    threads,
+    serverConfigs,
+  );
+  const candidateProjects = visibleProjects.some((project) => !project.isScratch)
+    ? visibleProjects.filter((project) => !project.isScratch)
+    : visibleProjects;
   const mostRecentProject =
-    sortScopedProjectsForSidebar(
-      projects.filter((project) => project.archivedAt == null),
-      threads,
-      "updated_at",
-    )[0] ?? null;
+    sortScopedProjectsForSidebar(candidateProjects, nonBotThreads, "updated_at")[0] ?? null;
   const attempt = startState.retryRequest;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts a draft thread in the most recent project and navigates to it while still on the index

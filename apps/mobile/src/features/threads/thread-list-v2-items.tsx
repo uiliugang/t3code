@@ -17,9 +17,56 @@ import { RowPressable } from "../../components/ui/RowPressable";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { DEFAULT_BOT_NAME, effectiveBotName } from "@t3tools/contracts";
+import {
+  botNativeIosSfSymbol,
+  buildMobileBotSupervisionPatch,
+  isMobileBotSupervisionEligible,
+  isMobileThreadSupervisedByBot,
+} from "../bot/bot.logic";
+
+function useBotSupervisionState(
+  environmentId: EnvironmentId | null,
+  threadId: EnvironmentThreadShell["id"],
+  archivedAt: string | null,
+  relationshipToParent: EnvironmentThreadShell["lineage"]["relationshipToParent"],
+  sideChat: boolean | undefined,
+): "supervised" | "paused" | null {
+  return useAtomValue(environmentServerConfigsAtom, (configs) => {
+    if (environmentId === null) return null;
+    const settings = configs.get(environmentId)?.settings;
+    if (
+      !settings ||
+      !isMobileBotSupervisionEligible(
+        { id: threadId, archivedAt, lineage: { relationshipToParent, sideChat } },
+        settings,
+      )
+    ) {
+      return null;
+    }
+    return isMobileThreadSupervisedByBot(threadId, settings) ? "supervised" : "paused";
+  });
+}
+
+function useBotDisplayName(environmentId: EnvironmentId | null): string {
+  return useAtomValue(environmentServerConfigsAtom, (configs) => {
+    if (environmentId === null) return DEFAULT_BOT_NAME;
+    const settings = configs.get(environmentId)?.settings;
+    return effectiveBotName(settings?.botName);
+  });
+}
+
+function useBotMenuIcon(environmentId: EnvironmentId | null): string {
+  return useAtomValue(environmentServerConfigsAtom, (configs) => {
+    if (environmentId === null) return "cat";
+    const settings = configs.get(environmentId)?.settings;
+    return botNativeIosSfSymbol(settings?.botIcon);
+  });
+}
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import type { ThreadMoveDestination } from "./threadOrder";
 import type {
@@ -1107,6 +1154,21 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
 
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const markThreadUnread = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
+  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: false,
+  });
+  const canUpdateBotSettings = useAtomValue(
+    serverEnvironment.updateSettings.permissionAtom(props.preview ? null : thread.environmentId),
+  );
+  const botSupervisionState = useBotSupervisionState(
+    props.preview ? null : thread.environmentId,
+    thread.id,
+    thread.archivedAt,
+    thread.lineage.relationshipToParent,
+    thread.lineage.sideChat,
+  );
+  const botName = useBotDisplayName(props.preview ? null : thread.environmentId);
+  const botMenuIcon = useBotMenuIcon(props.preview ? null : thread.environmentId);
   const handleAcknowledgeWoke = useCallback(() => {
     if (props.preview || props.wokeAt === null) return;
     void visitThread({
@@ -1285,6 +1347,27 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         : [],
     [props.autoSettleOptOutSupported, thread.autoSettleDisabledAt, t],
   );
+  const botMenuItems = useMemo<MenuAction[]>(
+    () =>
+      botSupervisionState === null
+        ? []
+        : [
+            botSupervisionState === "supervised"
+              ? ({
+                  id: "bot:pause",
+                  title: t("Pause {name} supervision", { name: botName }),
+                  image: "eye.slash",
+                  attributes: { disabled: !canUpdateBotSettings },
+                } satisfies MenuAction)
+              : ({
+                  id: "bot:resume",
+                  title: t("Resume {name} supervision", { name: botName }),
+                  image: botMenuIcon,
+                  attributes: { disabled: !canUpdateBotSettings },
+                } satisfies MenuAction),
+          ],
+    [botMenuIcon, botName, botSupervisionState, canUpdateBotSettings, t],
+  );
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
   const titleMenuItems = useMemo<MenuAction[]>(
     () => [
@@ -1378,6 +1461,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           secondary: [
             ...titleMenuItems,
             ...autoSettleMenuItems,
+            ...botMenuItems,
             localized(LEGACY_MENU_ACTIONS[0]!),
             localized(SNOOZED_MENU_ACTIONS[1]!),
           ],
@@ -1392,7 +1476,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           direct: [...direct, localized(LEGACY_MENU_ACTIONS[0]!)],
           reorder: reorderMenuItems,
           pin: pinMenuItems,
-          secondary: [...titleMenuItems, localized(LEGACY_MENU_ACTIONS[1]!)],
+          secondary: [...titleMenuItems, ...botMenuItems, localized(LEGACY_MENU_ACTIONS[1]!)],
         },
         m,
       );
@@ -1409,6 +1493,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           secondary: [
             ...titleMenuItems,
             ...autoSettleMenuItems,
+            ...botMenuItems,
             localized(LEGACY_MENU_ACTIONS[0]!),
             localized(SLIM_MENU_ACTIONS[1]!),
           ],
@@ -1438,6 +1523,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         secondary: [
           ...titleMenuItems,
           ...autoSettleMenuItems,
+          ...botMenuItems,
           localized(LEGACY_MENU_ACTIONS[0]!),
           localized(CARD_MENU_ACTIONS[1]!),
         ],
@@ -1446,6 +1532,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     );
   }, [
     autoSettleMenuItems,
+    botMenuItems,
     canShareWithGuest,
     canContinueElsewhere,
     canMoveWorkspace,
@@ -1472,6 +1559,23 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event === "unpin") handleUnpin();
       if (nativeEvent.event === "auto-settle:enabled") handleSetAutoSettle(true);
       if (nativeEvent.event === "auto-settle:disabled") handleSetAutoSettle(false);
+      if (nativeEvent.event === "bot:pause" || nativeEvent.event === "bot:resume") {
+        const settings = appAtomRegistry
+          .get(environmentServerConfigsAtom)
+          .get(thread.environmentId)?.settings;
+        if (settings) {
+          void updateServerSettings({
+            environmentId: thread.environmentId,
+            input: {
+              patch: buildMobileBotSupervisionPatch(
+                settings,
+                thread.id,
+                nativeEvent.event === "bot:pause" ? "pause" : "resume",
+              ),
+            },
+          });
+        }
+      }
       if (nativeEvent.event === "arrange") appAtomRegistry.set(threadArrangementOpenAtom, true);
       if (nativeEvent.event === "move-up") handleMoveUp();
       if (nativeEvent.event === "move-down") handleMoveDown();
@@ -1563,6 +1667,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       snoozePresets,
       props.snoozePresets,
       t,
+      updateServerSettings,
     ],
   );
   const primaryAction = useMemo(() => {

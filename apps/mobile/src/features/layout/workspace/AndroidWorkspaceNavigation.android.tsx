@@ -29,6 +29,7 @@ import { useSoftKeyboardShowing } from "../../keyboard/useSoftKeyboardShowing";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { useAndroidWorkspaceRoot } from "./AndroidWorkspaceTabsProvider";
 import { useNavigationTabOrder, useHiddenNavigationTabs } from "./navigation-tabs";
+import { useActiveBotIcon, useActiveBotName } from "../../../state/bot";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { FLOATING_TABS, floatingTabsMetrics } from "./floating-workspace-tabs";
 
@@ -47,6 +48,7 @@ interface NativeNavigationProps extends ViewProps {
   readonly dark: boolean;
   readonly textScale: number;
   readonly newEnabled: boolean;
+  readonly botIcon?: string;
   readonly safeAreaTop: number;
   readonly safeAreaBottom: number;
   readonly headerHeight: number;
@@ -94,6 +96,8 @@ export function AndroidWorkspaceNavigation(props: {
   const m = useMessages();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
+  const botName = useActiveBotName();
+  const botIcon = useActiveBotIcon();
   const root = useAndroidWorkspaceRoot();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -106,18 +110,23 @@ export function AndroidWorkspaceNavigation(props: {
   const window = useWindowDimensions();
   const rail = Boolean(props.rail);
   const floating = !rail && Boolean(props.floating);
-  const tabs = androidWorkspaceNavigationTabs(order, hidden, rail);
+  const tabs = androidWorkspaceNavigationTabs(order, hidden, rail, floating);
   const { containerColor, indicatorColor, selectedColor, unselectedColor } =
     androidWorkspaceNavigationColors(colors, rail, floating);
+  const rootNavigationState = rootNavigationRef.getRootState();
+  const rootTopRouteName = rootNavigationState?.routes[rootNavigationState.index]?.name;
+  // The Bot page is a full-screen route, so the rail highlights it while it is on top.
   const selectedTab = androidWorkspaceSelectedTab(
     tabs,
-    selectedNavigationTab(
-      order,
-      workspace.state.selectedTab,
-      root?.settingsOpen ?? false,
-      hidden,
-      rail ? 5 : 4,
-    ),
+    rail && rootTopRouteName === "Bot"
+      ? "bot"
+      : selectedNavigationTab(
+          order,
+          workspace.state.selectedTab,
+          root?.settingsOpen ?? false,
+          hidden,
+          rail || !floating ? 5 : 4,
+        ),
   );
   // FloatingWorkspaceTabs starts the bar at the left inset, so a cutout narrows the room.
   const barWidth =
@@ -147,8 +156,11 @@ export function AndroidWorkspaceNavigation(props: {
           collapseRail: t("Collapse navigation rail"),
           expandRail: t("Expand navigation rail"),
         }}
-        tabTitles={Object.fromEntries(tabs.map((tab) => [tab, m(TAB_TITLES[tab])]))}
+        tabTitles={Object.fromEntries(
+          tabs.map((tab) => [tab, tab === "bot" ? botName : m(TAB_TITLES[tab])]),
+        )}
         expandedTabTitles={{
+          bot: botName,
           requirements: m(NAVIGATION_TAB_LABELS.requirements),
           pullRequests: gt`Pull requests`,
         }}
@@ -157,6 +169,7 @@ export function AndroidWorkspaceNavigation(props: {
         dark={themeAppearance === "dark"}
         textScale={scale}
         newEnabled={connectionState.hasConnections}
+        botIcon={botIcon}
         safeAreaTop={toolbar.paddingTop}
         safeAreaBottom={insets.bottom}
         headerHeight={toolbar.height}
@@ -169,7 +182,8 @@ export function AndroidWorkspaceNavigation(props: {
         onTabSelected={(event) => {
           Keyboard.dismiss();
           const tab = event.nativeEvent.tab;
-          if (tab !== "settings") workspace.dispatch({ type: "select", tab });
+          // Bot is a full-screen route over the list, so Home keeps its list tab for Back.
+          if (tab !== "settings" && tab !== "bot") workspace.dispatch({ type: "select", tab });
           // Reset the root stack even when a nested settings navigator has focus.
           // The provider renders inside the root stack's layout, so the container's root state is
           // that stack's current state.
@@ -178,6 +192,7 @@ export function AndroidWorkspaceNavigation(props: {
           // still re-renders every screen that reads focus.
           const alreadyHome =
             tab !== "settings" &&
+            tab !== "bot" &&
             rootState?.routes.length === 1 &&
             rootState.routes[0]?.name === "Home";
           if (root && rootState && !alreadyHome) {

@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { formatProjectDisplayName } from "@t3tools/shared/projectPresentation";
 import { useProjectPresentation } from "../../lib/useProjectPresentation";
 import { uuidv4 } from "../../lib/uuid";
@@ -16,6 +17,7 @@ import { useThreadSearchHistory } from "./useThreadSearchHistory";
 
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useProjects } from "../../state/entities";
+import { environmentServerConfigsAtom } from "../../state/server";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useLaunchingThreads, usePendingNewTasks } from "../../state/use-pending-new-tasks";
@@ -52,6 +54,7 @@ import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { useRetryEnvironment } from "../connection/useRetryEnvironment";
 import { useOpenCommandPalette } from "../keyboard/HardwareKeyboardCommandProvider";
 import { homeAddProjectTarget, homeListFilterEnvironments } from "./home-list-filter-menu";
+import { filterMobileNonBotProjects, isMobileBotThread } from "../bot/bot.logic";
 
 export function HomeRouteScreen() {
   const { capitalizeProjectNames } = useProjectPresentation();
@@ -143,30 +146,36 @@ export function HomeRouteScreen() {
     () => new Set(environments.map((environment) => environment.environmentId)),
     [environments],
   );
+  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
   const {
     options: listOptions,
     setSelectedEnvironmentId,
     setSelectedProjectKeys,
   } = useHomeListOptions(availableEnvironmentIds);
   const selectedEnvironmentId = listOptions.selectedEnvironmentId;
+  const visibleThreads = threads.filter((thread) => !isMobileBotThread(thread, serverConfigs));
+  const visibleProjects = useMemo(
+    () => filterMobileNonBotProjects(projects, threads, serverConfigs),
+    [projects, serverConfigs, threads],
+  );
   const projectScopes = useMemo(
     () =>
       buildHomeProjectScopes(
         {
-          projects,
+          projects: visibleProjects,
           environmentId: selectedEnvironmentId,
           projectGroupingMode: listOptions.projectGroupingMode,
         },
         m,
       ),
-    [listOptions.projectGroupingMode, projects, selectedEnvironmentId, m],
+    [listOptions.projectGroupingMode, visibleProjects, selectedEnvironmentId, m],
   );
   const projectFilterOptions = useMemo(
     () =>
       pickableProjectGroups(
         sortHomeProjectScopes({
           scopes: projectScopes,
-          threads,
+          threads: visibleThreads,
           pendingTasks: [],
           projectSortOrder: "updated_at",
         }),
@@ -176,16 +185,16 @@ export function HomeRouteScreen() {
           ? gt`No project`
           : formatProjectDisplayName(scope.title, capitalizeProjectNames),
       })),
-    [capitalizeProjectNames, gt, projectScopes, threads],
+    [capitalizeProjectNames, gt, projectScopes, visibleThreads],
   );
   const { selectedProjectKeys, projectGroupingMode } = listOptions;
   const { selectedProjectScopes, hiddenProjectKeys } = useMemo(
     () =>
-      resolveHomeProjectFilterSelection(projectScopes, projects, {
+      resolveHomeProjectFilterSelection(projectScopes, visibleProjects, {
         selectedProjectKeys,
         projectGroupingMode,
       }),
-    [projectScopes, projects, selectedProjectKeys, projectGroupingMode],
+    [projectScopes, visibleProjects, selectedProjectKeys, projectGroupingMode],
   );
   const permittedProjectEnvironments = useEnvironmentsWithScope(
     environments,
@@ -311,13 +320,13 @@ export function HomeRouteScreen() {
           onStartNewTask={startNewTask}
           pendingTasks={pendingTasks}
           projectGroupingMode={listOptions.projectGroupingMode}
-          projects={projects}
+          projects={visibleProjects}
           projectSortOrder={listOptions.projectSortOrder}
           savedConnectionsById={savedConnectionsById}
           searchQuery={searchQuery}
           selectedEnvironmentId={selectedEnvironmentId}
           selectedProjectScopes={selectedProjectScopes}
-          threads={threads}
+          threads={visibleThreads}
           visible={visible}
           noticeClearance={noticeClearance}
         />

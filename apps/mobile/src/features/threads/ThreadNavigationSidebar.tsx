@@ -33,7 +33,9 @@ import { Button } from "../../components/ui/Button";
 import { useBarInset } from "../../components/ui/useBarInset";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { useProjects } from "../../state/entities";
+import { environmentServerConfigsAtom } from "../../state/server";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
+import { filterMobileNonBotProjects, isMobileBotThread } from "../bot/bot.logic";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
 import { useThreadListNow } from "./use-thread-list-now";
 import { usePendingThreadOrder } from "../../state/thread-order";
@@ -156,10 +158,19 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const { fabSize } = useAndroidControlSizing();
   const workspace = useWorkspaceTabControls();
   const listRef = useRef<LegendListRef>(null);
-  const projects = useProjects();
-  const threads = useAtomValueWhileVisible(
+  const rawProjects = useProjects();
+  const rawThreads = useAtomValueWhileVisible(
     steadyNavigationThreadShellsAtom,
     use(NativeWorkspaceTabActivityContext)?.active ?? true,
+  );
+  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
+  const threads = useMemo(
+    () => rawThreads.filter((thread) => !isMobileBotThread(thread, serverConfigs)),
+    [rawThreads, serverConfigs],
+  );
+  const projects = useMemo(
+    () => filterMobileNonBotProjects(rawProjects, rawThreads, serverConfigs),
+    [rawProjects, rawThreads, serverConfigs],
   );
   const selectedThreadKey = useSidebarRowThreadKey(props.selectedThreadKey);
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();

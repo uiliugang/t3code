@@ -26,6 +26,7 @@ import {
 import { createScratchProjectActions } from "../hooks/useScratchProject";
 import { getClientSettings } from "../hooks/useSettings";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
+import { filterNonBotProjects, isBotThread } from "../lib/bot";
 import {
   pickableProjectGroups,
   selectProjectGroupingSettings,
@@ -36,10 +37,11 @@ import {
   buildSidebarProjectSnapshots,
   resolveSidebarProjectScopeKeys,
 } from "../sidebarProjectGrouping";
-import { readProjects, readThreadShell } from "../state/entities";
+import { readProjects, readThreadShell, readThreadShells } from "../state/entities";
 import { defaultProjectFallbackReadyAtom } from "../state/projects";
 import { environmentPresentations, environmentSummaries } from "../state/presentation";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
+import { environmentServerConfigsAtom } from "../state/server";
 import { readEnvironmentScope } from "../state/session";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
@@ -90,17 +92,25 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
     const lastUsedProjectKey = readLastUsedProjectKey();
     const target = readRouteTarget();
     const drafts = useComposerDraftStore.getState();
-    const activeThread = target?.kind === "server" ? readThreadShell(target.threadRef) : null;
+    const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
+    const rawActiveThread = target?.kind === "server" ? readThreadShell(target.threadRef) : null;
+    const activeThread =
+      rawActiveThread && !isBotThread(rawActiveThread, serverConfigs) ? rawActiveThread : null;
     const activeDraftThread = target
       ? target.kind === "server"
         ? drafts.getDraftThread(target.threadRef)
         : drafts.getDraftSession(target.draftId)
       : null;
+    const candidateProjects = filterNonBotProjects(
+      readProjects(),
+      readThreadShells(),
+      serverConfigs,
+    );
     return {
       activeDraftThread,
       activeThread: activeThread ?? undefined,
       defaultProjectRef: resolveDefaultProjectRef(
-        readProjects(),
+        candidateProjects,
         useUiStateStore.getState().projectOrder,
         lastUsedProjectKey,
         appAtomRegistry.get(defaultProjectFallbackReadyAtom(lastUsedProjectKey)),
@@ -110,9 +120,15 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
     };
   };
   // Grouped like the sidebar, so the shortcut and the New thread button agree.
-  const readProjectGroups = (environmentId: EnvironmentId | null = null) =>
-    buildSidebarProjectSnapshots({
-      projects: readProjects().filter(
+  const readProjectGroups = (environmentId: EnvironmentId | null = null) => {
+    const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
+    const candidateProjects = filterNonBotProjects(
+      readProjects(),
+      readThreadShells(),
+      serverConfigs,
+    );
+    return buildSidebarProjectSnapshots({
+      projects: candidateProjects.filter(
         (project) => environmentId === null || project.environmentId === environmentId,
       ),
       groupScratchProjects: true,
@@ -120,6 +136,7 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
       primaryEnvironmentId: appAtomRegistry.get(primaryEnvironmentIdAtom),
       resolveEnvironmentLabel: () => null,
     });
+  };
   const readSidebarEnvironmentId = () =>
     resolveSidebarEnvironmentId(
       readSidebarPreferences().environmentId,

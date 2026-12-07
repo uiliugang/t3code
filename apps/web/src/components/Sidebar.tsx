@@ -4,7 +4,7 @@ import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { m } from "../i18n/messages";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
 import { attachSidebarTree } from "../lib/sidebarTree";
-import { type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
+import { effectiveBotName, type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
   dropThreadContext,
@@ -72,6 +72,7 @@ import {
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
   type ContextMenuSource,
   type ScopedThreadRef,
   type ThreadId,
@@ -163,9 +164,10 @@ import {
   useQuietThreadShells,
 } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
-import { primaryServerKeybindingsAtom } from "../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
 import { environmentProjects } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
+import { useAtomCommand } from "../state/use-atom-command";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -277,6 +279,14 @@ import {
 } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
+import {
+  buildBotSupervisionPatch,
+  collectBotProjectKeys,
+  isBotStandaloneProject,
+  isBotSupervisionEligible,
+  isBotThread,
+  isThreadSupervisedByBot,
+} from "../lib/bot";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { TooltipScrollDismissArea } from "./ui/tooltip";
 import { useSidebarArchivedThreads } from "./sidebar/SidebarArchivedThreads";
@@ -914,6 +924,7 @@ function useSidebarLookups(
   ];
   return {
     projects,
+    allServerConfigs,
     serverConfigs,
     projectGroups,
     allGroupsByKey,
@@ -996,6 +1007,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   const {
     projects,
+    allServerConfigs,
     serverConfigs,
     projectGroups,
     allGroupsByKey,
@@ -1035,6 +1047,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     reportFailure: false,
   });
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
+    reportFailure: false,
+  });
+  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
   });
   const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
@@ -1217,10 +1232,36 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? asLaunchingThread(thread)
             : thread,
         );
-  const threads =
+  const environmentThreads =
     environmentFilterId === null
       ? observedThreads
       : observedThreads.filter((thread) => thread.environmentId === environmentFilterId);
+  const botProjectKeys = collectBotProjectKeys(environmentThreads, serverConfigs);
+  const threads = environmentThreads.filter((thread) => !isBotThread(thread, serverConfigs));
+  const sidebarObservedThreads = observedThreads.filter(
+    (thread) => !isBotThread(thread, allServerConfigs),
+  );
+  const nonBotThreadProjectKeys = new Set(
+    threads
+      .filter((thread) => thread.archivedAt === null)
+      .map((thread) =>
+        scopedProjectKey({ environmentId: thread.environmentId, projectId: thread.projectId }),
+      ),
+  );
+  const hiddenBotProjectGroupKeys = new Set(
+    projectGroups
+      .filter(
+        (group) =>
+          group.memberProjects.length > 0 &&
+          group.memberProjects.every((member) =>
+            isBotStandaloneProject(member, botProjectKeys, nonBotThreadProjectKeys),
+          ) &&
+          !group.memberProjectRefs.some((ref) =>
+            nonBotThreadProjectKeys.has(scopedProjectKey(ref)),
+          ),
+      )
+      .map((group) => group.projectKey),
+  );
   const delegatedUnderParent = scopeSidebarDelegatedUnderParent(
     environmentFilterId,
     threads,
@@ -1291,8 +1332,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
   const rowLayout = resolveSidebarRowLayout(storedRowLayout);
   // Pinning from a row keeps rows in place while the menu is open.
+  const visibleLookupProjectScopeItems = lookupProjectScopeItems.filter(
+    (item) => !hiddenBotProjectGroupKeys.has(item.value) || projectScopeKeys.includes(item.value),
+  );
   const projectScopeItems = useOrderWhileOpen(
-    lookupProjectScopeItems,
+    visibleLookupProjectScopeItems,
     (item) => item.value,
     projectScopeMenuState.open,
   );
@@ -1519,14 +1563,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     connectedEnvironmentIds,
     optimisticDrop,
     threads,
-    observedThreads,
+    observedThreads: sidebarObservedThreads,
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
     folderGroups: boringSidebarEnabled
       ? scopedProjectGroups.length === 0
         ? // An archived project keeps a folder for its active threads, below the rest.
-          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
+          [
+            ...scopeGroups.filter((group) => !hiddenBotProjectGroupKeys.has(group.projectKey)),
+            ...projectGroups.filter(
+              (project) => project.archived && !hiddenBotProjectGroupKeys.has(project.projectKey),
+            ),
+          ]
         : scopedProjectGroups
       : null,
     keepEmptyFolders: (group) =>
@@ -2951,6 +3000,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 projectRef.projectId === thread.projectId,
             ),
           ) ?? null;
+        const envServerSettings = serverConfigs.get(thread.environmentId)?.settings ?? null;
+        const botSupervision =
+          envServerSettings !== null && isBotSupervisionEligible(thread, envServerSettings)
+            ? {
+                isSupervised: isThreadSupervisedByBot(thread.id, envServerSettings),
+                botName: effectiveBotName(envServerSettings.botName),
+                canManage: readEnvironmentScope(threadRef.environmentId, AuthSettingsWriteScope),
+              }
+            : null;
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildThreadActionMenuItems(
@@ -2989,6 +3047,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   threadCanStartHandoff(thread.handoff) &&
                   readCanMoveThreadWorkspace(threadRef.environmentId),
                 canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+                botSupervision,
                 canRename: !fromSearch,
                 supports: {
                   settlement: configLoaded,
@@ -3110,6 +3169,37 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 stackedThreadToast({
                   type: "error",
                   title: gt`Failed to update auto-settle`,
+                  description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+                }),
+              );
+            }
+            return;
+          }
+          case "bot:pause":
+          case "bot:resume": {
+            if (
+              envServerSettings === null ||
+              !readEnvironmentScope(threadRef.environmentId, AuthSettingsWriteScope)
+            ) {
+              return;
+            }
+            const botName = effectiveBotName(envServerSettings.botName);
+            const result = await updateServerSettings({
+              environmentId: threadRef.environmentId,
+              input: {
+                patch: buildBotSupervisionPatch(
+                  envServerSettings,
+                  thread.id,
+                  clicked.value === "bot:pause" ? "pause" : "resume",
+                ),
+              },
+            });
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: gt`Failed to update ${{ name: botName }} supervision`,
                   description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
                 }),
               );
@@ -3313,6 +3403,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       )
     : null;
 
+  const visibleScopeGroupsCount = scopeGroups.filter(
+    (group) => !hiddenBotProjectGroupKeys.has(group.projectKey),
+  ).length;
+  const visibleProjectGroupsCount = projectGroups.filter(
+    (group) => !hiddenBotProjectGroupKeys.has(group.projectKey),
+  ).length;
   const currentProjectRef = resolveThreadActionProjectRef({
     ...newThreadContext,
     activeThread: newThreadContext.activeThread ?? undefined,
@@ -3341,8 +3437,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (
       shouldCreateNewThreadInCurrentProject(
         event?.shiftKey ?? false,
-        scopeGroups.length,
-        projectGroups.length,
+        visibleScopeGroupsCount,
+        visibleProjectGroupsCount,
       )
     ) {
       if (isMobile) setOpenMobile(false);
@@ -3364,7 +3460,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const newThreadShortcutLabel =
     shortcutLabelForCommand(keybindings, "chat.new") ??
     (environmentFilterId === null &&
-    shouldCreateNewThreadInCurrentProject(false, scopeGroups.length, projectGroups.length)
+    shouldCreateNewThreadInCurrentProject(false, visibleScopeGroupsCount, visibleProjectGroupsCount)
       ? shortcutLabelForCommand(keybindings, "chat.newLocal")
       : undefined);
   return (
