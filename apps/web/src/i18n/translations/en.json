@@ -5901,6 +5901,7 @@
   "7b703205a4518826": "This thread does not support switching providers after it has started.",
   "7b4c5b2f6a7cacd3": "The thread has changed. Select a message to rewind again.",
   "b4166372ce095fd6": "Timed out waiting for the thread to rewind.",
+  "3bc4c18cfbf746e1": "This provider does not support multi-repository workspaces.",
   "2913733011424704": [["reason"], " Start a new thread to use this model."],
   "34fd3a406e968395": ["Review: ", ["label"]],
   "837993cecee361ca": "Conversation",
@@ -9315,6 +9316,7 @@
   "9b58ae686ab3c847": "No matching files or folders.",
   "c073826b4a985c97": "No matching command.",
   "3dfea5720723bed0": "Could not resume thread.",
+  "22fde2b05d1984a3": "Provider does not support this workspace",
   "730c223883093527": "Attached thread is on another machine",
   "062584d739230c90": [
     "This machine's agent can't read \"",

@@ -94,7 +94,9 @@ import {
   AuthTerminalOperateScope,
   effectiveBotName,
   missingWorkspacePath,
+  threadRequiresMultipleRoots,
   WORKSPACE_MISSING_ERROR_CODE,
+  workspaceConfigRequiresMultipleRoots,
   type AssistantCitation,
   type ResponseContextRecord,
   type ChatFileAttachment,
@@ -984,17 +986,34 @@ export default function ChatView(props: ChatViewProps) {
         .settings
     : settings;
   const draftDefaultModelSelection = draftThread ? draftSettings.defaultModelSelection : null;
+  const draftRequiresMultipleRoots =
+    draftThread !== null &&
+    ((draftThread.selectedProjectIds?.length ?? 0) >= 2 ||
+      workspaceConfigRequiresMultipleRoots(fallbackDraftProject?.workspaceConfig));
+  const draftProviderStatuses = draftThread
+    ? (providersByEnvironment.get(draftThread.environmentId) ?? [])
+    : EMPTY_PROVIDERS;
+  // A multi-root draft must not resolve to a provider that cannot bind multiple repositories.
+  const eligibleDraftProviders = draftRequiresMultipleRoots
+    ? draftProviderStatuses.filter((provider) => provider.supportsMultipleRoots !== false)
+    : draftProviderStatuses;
+  const draftDefaultProviderSupportsMultipleRoots =
+    !draftRequiresMultipleRoots ||
+    draftDefaultModelSelection === null ||
+    draftProviderStatuses.find(
+      (provider) => provider.instanceId === draftDefaultModelSelection.instanceId,
+    )?.supportsMultipleRoots !== false;
   const draftModelResolution = draftThread
     ? resolveNewThreadModelSelection({
         defaultSelection:
-          draftDefaultModelSelection ??
+          (draftDefaultProviderSupportsMultipleRoots ? draftDefaultModelSelection : null) ??
           resolveProjectDefaultProviderModelSelection(
-            providersByEnvironment.get(draftThread.environmentId) ?? [],
+            eligibleDraftProviders,
             settings,
             draftThread.projectId,
           ),
         fallbackSelection: settings.fallbackModelSelection,
-        providers: providersByEnvironment.get(draftThread.environmentId) ?? [],
+        providers: eligibleDraftProviders,
         settings: draftSettings,
         projectId: draftThread.projectId,
         now: Date.parse(`${nowMinute}:00Z`),
@@ -3383,6 +3402,8 @@ export default function ChatView(props: ChatViewProps) {
     void sendStandaloneCommand("/compact", gt`Failed to compact context.`);
   };
 
+  const requiresMultipleRoots =
+    isAdhocGroupDraft || threadRequiresMultipleRoots(activeThread, activeProject?.workspaceConfig);
   const {
     getModelDisabledReason,
     handleRuntimeModeChangeStable,
@@ -3403,6 +3424,7 @@ export default function ChatView(props: ChatViewProps) {
     supportsProviderSwitchingViaHandoff,
     multipleModelSelections,
     runtimeMode,
+    requiresMultipleRoots,
     isLocalDraftThread,
     canOverrideServerThreadEnvMode,
     setPendingServerThreadEnvModeEntry: (entry) => {

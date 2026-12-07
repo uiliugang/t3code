@@ -5571,6 +5571,8 @@
   "e86433b0366d0b28": "Details",
   "d7bdf02787f3c1b2": ["Your organization policy does not allow the ", ["label"], " provider."],
   "d97bd583d69dc5a9": [["organization"], "'s policy does not allow the ", ["label"], " provider."],
+  "22fde2b05d1984a3": "Provider does not support this workspace",
+  "3bc4c18cfbf746e1": "This provider does not support multi-repository workspaces.",
   "691c08f08800a319": "Provider not allowed",
   "7f6dda27bd0ba283": [["message"], " Choose another model."],
   "06e3ce911dc8cc02": "Model turned off for this project",

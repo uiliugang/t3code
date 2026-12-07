@@ -245,6 +245,67 @@ describe("mobile model options", () => {
     expect(resolveDefaultableModelSelection(null, legacy, null)).toBe(legacy);
   });
 
+  it("treats a provider without multi-root support as unavailable only when roots are required", () => {
+    const config = {
+      providers: [
+        {
+          instanceId: "codex",
+          driver: "codex",
+          displayName: "Codex",
+          enabled: true,
+          installed: true,
+          supportsMultipleRoots: true,
+          auth: { status: "authenticated" },
+          models: [
+            { slug: "gpt-5.6-sol", name: "GPT-5.6 Sol", isCustom: false, capabilities: null },
+          ],
+        },
+        {
+          instanceId: "claudeAgent",
+          driver: "claudeAgent",
+          displayName: "Claude",
+          enabled: true,
+          installed: true,
+          supportsMultipleRoots: false,
+          auth: { status: "authenticated" },
+          models: [
+            {
+              slug: "claude-sonnet-5",
+              name: "Claude Sonnet 5",
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+        },
+      ],
+    } as unknown as ServerConfig;
+
+    const multiRootCapable = {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5.6-sol",
+    };
+    const singleRoot = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model: "claude-sonnet-5",
+    };
+
+    expect(isModelSelectionUnavailable(config, singleRoot, null)).toBe(false);
+    expect(isModelSelectionUnavailable(config, singleRoot, null, true)).toBe(true);
+    expect(isModelSelectionUnavailable(config, multiRootCapable, null, true)).toBe(false);
+    expect(describeUnavailableModelSelection(config, singleRoot, null, true)).toEqual({
+      title: "Provider does not support this workspace",
+      detail: "This provider does not support multi-repository workspaces.",
+    });
+
+    expect(resolveSelectableModelSelection(config, singleRoot, null)).toBe(singleRoot);
+    expect(resolveSelectableModelSelection(config, singleRoot, null, true)).toBeNull();
+    expect(resolveSelectableModelSelection(config, multiRootCapable, null, true)).toBe(
+      multiRootCapable,
+    );
+    expect(resolveDefaultableModelSelection(config, singleRoot, null, true)).toBeNull();
+    expect(resolveSelectableModelSelection(null, singleRoot, null, true)).toBe(singleRoot);
+  });
+
   it("resolves new tasks from draft, project, sticky, then provider defaults", () => {
     const draft = { instanceId: ProviderInstanceId.make("codex"), model: "draft" };
     const project = { instanceId: ProviderInstanceId.make("codex"), model: "project" };
@@ -432,6 +493,50 @@ describe("synchronized mobile model visibility", () => {
         title: "Provider not allowed",
         detail: "Example Corp's policy does not allow the Claude provider. Choose another model.",
       });
+    });
+  });
+
+  describe("multi-root workspaces", () => {
+    const provider = (instanceId: string, supportsMultipleRoots?: boolean) => ({
+      instanceId,
+      driver: "codex",
+      enabled: true,
+      installed: true,
+      auth: { status: "authenticated" },
+      models: [
+        { slug: `${instanceId}-model`, name: instanceId, isCustom: false, capabilities: null },
+      ],
+      ...(supportsMultipleRoots === undefined ? {} : { supportsMultipleRoots }),
+    });
+    const config = {
+      providers: [provider("supported", true), provider("blocked", false), provider("legacy")],
+    } as unknown as ServerConfig;
+
+    it("hides providers that cannot open a multi-root workspace", () => {
+      expect(
+        buildModelOptions(config, null, undefined, null).map((option) => option.providerKey),
+      ).toEqual(["supported", "blocked", "legacy"]);
+      expect(
+        buildModelOptions(config, null, undefined, null, false, true).map(
+          (option) => option.providerKey,
+        ),
+      ).toEqual(["supported", "legacy"]);
+    });
+
+    it("keeps an already-selected unsupported model visible as unavailable", () => {
+      const selection = {
+        instanceId: ProviderInstanceId.make("blocked"),
+        model: "blocked-model",
+      };
+      const options = buildModelOptions(config, selection, undefined, null, false, true);
+      expect(options.find((option) => option.key === "blocked:blocked-model")).toMatchObject({
+        isUnavailable: true,
+      });
+      expect(
+        buildModelOptions(config, selection, undefined, null).find(
+          (option) => option.key === "blocked:blocked-model",
+        )?.isUnavailable,
+      ).toBeUndefined();
     });
   });
 });

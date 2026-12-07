@@ -1139,11 +1139,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? undefined
       : clampManagedRuntimeMode(managedPolicy, compatibleRuntimeMode, compatibleRuntimeModes);
 
-  const providerSendBlockReason = getAntigravitySendBlockReason(
-    selectedProviderEntry?.snapshot,
-    selectedModel,
-    m,
-  );
+  const providerSendBlockReason =
+    getModelDisabledReason(selectedInstanceId, selectedModel) ??
+    getAntigravitySendBlockReason(selectedProviderEntry?.snapshot, selectedModel, m);
+  const multipleModelsSendBlockReason =
+    multipleModelSelections === null
+      ? null
+      : (multipleModelSelections
+          .map((selection) => getModelDisabledReason(selection.instanceId, selection.model))
+          .find((reason) => reason !== null) ?? null);
   const sendDisabledReason =
     externalSendDisabledReason ??
     claudeByokSelectionError(selectedProviderEntry?.snapshot, selectedModel) ??
@@ -1152,7 +1156,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? attachmentBlockReason
       : (attachmentBlockReason ??
         runtimeModeCeilingDenial ??
-        (multipleModelSelections === null ? providerSendBlockReason : null)));
+        (multipleModelSelections === null
+          ? providerSendBlockReason
+          : multipleModelsSendBlockReason)));
   const isSendDisabled = sendDisabledReason !== null;
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
   const compactCommandAvailable = providerSupportsManualCompaction(selectedProviderEntry);

@@ -1531,8 +1531,19 @@ export function makeModelDisabledReason(
     "nextModelSelection"
   > | null,
   resolve: MessageResolver = m,
+  multipleRoots?: {
+    readonly required: boolean;
+    readonly providers: ReadonlyArray<ServerProvider>;
+  },
 ) {
   return (instanceId: ProviderInstanceId, model: string): string | null => {
+    if (
+      multipleRoots?.required &&
+      multipleRoots.providers.find((provider) => provider.instanceId === instanceId)
+        ?.supportsMultipleRoots === false
+    ) {
+      return resolve(msg("This provider does not support multi-repository workspaces."));
+    }
     if (!context) return null;
     const reason = getStartedThreadModelChangeBlockReason(
       { ...context, nextModelSelection: { instanceId, model } },

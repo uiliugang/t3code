@@ -34,6 +34,7 @@ import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   MessageId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  threadRequiresMultipleRoots,
   type EnvironmentId,
   type ModelSelection,
   type RuntimeMode,
@@ -677,14 +678,21 @@ export function useThreadComposerState(input: {
     }
     const modelSelection = draft.modelSelection ?? thread.modelSelection;
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;
+    const requireMultipleRoots = threadRequiresMultipleRoots(thread);
     const modelUnavailable =
       selectedEnvironmentRuntime?.connectionState === "connected" &&
-      isModelSelectionUnavailable(serverConfig, modelSelection, thread.projectId);
+      isModelSelectionUnavailable(
+        serverConfig,
+        modelSelection,
+        thread.projectId,
+        requireMultipleRoots,
+      );
     const alertModelUnavailable = () => {
       const { title, detail } = describeUnavailableModelSelection(
         serverConfig,
         modelSelection,
         thread.projectId,
+        requireMultipleRoots,
       );
       Dialog.alert(title, detail);
     };
@@ -996,14 +1004,21 @@ export function useThreadComposerState(input: {
     // Goal commands belong to the thread itself, not the model or modes picked in the draft.
     const modelSelection = thread.modelSelection;
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;
+    const requireMultipleRoots = threadRequiresMultipleRoots(thread);
     if (
       selectedEnvironmentRuntime?.connectionState === "connected" &&
-      isModelSelectionUnavailable(serverConfig, modelSelection, thread.projectId)
+      isModelSelectionUnavailable(
+        serverConfig,
+        modelSelection,
+        thread.projectId,
+        requireMultipleRoots,
+      )
     ) {
       const { title, detail } = describeUnavailableModelSelection(
         serverConfig,
         modelSelection,
         thread.projectId,
+        requireMultipleRoots,
       );
       Dialog.alert(title, detail);
       return null;

@@ -8,7 +8,11 @@ import { useGT, useLocale, useMessages, plural, part } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { createV5StackNavigator as createNativeStackNavigator } from "../../native/createV5StackNavigator";
 import { useSheetStackOptions } from "../layout/nested-stacks";
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProviderInstanceId,
+  threadRequiresMultipleRoots,
+} from "@t3tools/contracts";
 import {
   modelPreferencesMigrationPatch,
   resolveModelPreferences,
@@ -84,8 +88,9 @@ import {
 import { ChatGptSharingStatus } from "./ChatGptSharingStatus";
 import { environmentCatalog } from "../../connection/catalog";
 import { useEnvironmentQuery } from "../../state/query";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { useThreadReportedModelSelection } from "../../state/entities";
+import { useProject, useThreadReportedModelSelection } from "../../state/entities";
 import {
   setComposerDraftText,
   updateComposerDraftSettings,
@@ -1655,6 +1660,9 @@ export function ExistingThreadSettingsRouteScreen({
   // Reads the same environmentId/threadId params as the Thread route beneath it.
   const { selectedThread, selectedThreadDetailRef, selectedEnvironmentRuntime } =
     useThreadSelection();
+  const selectedProject = useProject(
+    selectedThread ? scopeProjectRef(selectedThread.environmentId, selectedThread.projectId) : null,
+  );
   const { selectedThreadCwd } = useSelectedThreadWorktree();
   // Streamed text would otherwise re-render the whole model picker on every delta.
   const structure = useQuietThreadStructure(selectedThreadDetailRef);
@@ -1682,11 +1690,17 @@ export function ExistingThreadSettingsRouteScreen({
   })
     ? undefined
     : modelSelection.instanceId;
+  const requireMultipleRoots = threadRequiresMultipleRoots(
+    selectedThread,
+    selectedProject?.workspaceConfig,
+  );
   const modelOptions = buildModelOptions(
     serverConfig,
     modelSelection,
     lockedProviderInstanceId,
     selectedThread.projectId,
+    false,
+    requireMultipleRoots,
   );
   const currentModelOption =
     modelOptions.find(

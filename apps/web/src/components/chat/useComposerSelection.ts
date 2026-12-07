@@ -1,6 +1,6 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { UnifiedSettings } from "@t3tools/contracts";
-import { useMessages } from "gt-react";
+import { msg, useMessages } from "gt-react";
 import type { Dispatch } from "react";
 import type { ComposerThreadTarget, DraftSessionState } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -50,6 +50,7 @@ interface ComposerSelectionInput {
   readonly supportsProviderSwitchingViaHandoff: boolean;
   readonly multipleModelSelections: ReadonlyArray<ModelSelection> | null;
   readonly runtimeMode: RuntimeMode;
+  readonly requiresMultipleRoots: boolean;
   readonly isLocalDraftThread: boolean;
   readonly canOverrideServerThreadEnvMode: boolean;
   readonly setPendingServerThreadEnvModeEntry: Dispatch<
@@ -79,6 +80,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     supportsProviderSwitchingViaHandoff,
     multipleModelSelections,
     runtimeMode,
+    requiresMultipleRoots,
     isLocalDraftThread,
     canOverrideServerThreadEnvMode,
     setPendingServerThreadEnvModeEntry,
@@ -129,6 +131,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
         }
       : null,
     messages,
+    { required: requiresMultipleRoots, providers: providerStatuses },
   );
 
   const onProviderModelSelect = (
@@ -139,6 +142,15 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     if (!activeThread) return;
     cancelHeldComposerSend(composerTargetKey(composerDraftTarget));
     const entry = providerStatuses.find((snapshot) => snapshot.instanceId === instanceId);
+    if (requiresMultipleRoots && entry?.supportsMultipleRoots === false) {
+      toastManager.add({
+        type: "warning",
+        title: messages(msg("Provider does not support this workspace")),
+        description: messages(msg("This provider does not support multi-repository workspaces.")),
+      });
+      if (options?.focusComposer !== false) scheduleComposerFocus();
+      return;
+    }
     const resolvedDriverKind = entry?.driver ?? null;
     if (
       !supportsProviderSwitchingViaHandoff &&

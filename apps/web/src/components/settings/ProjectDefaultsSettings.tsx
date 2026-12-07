@@ -2,6 +2,7 @@ import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   DEFAULT_SERVER_SETTINGS,
+  workspaceConfigRequiresMultipleRoots,
   type ModelSelection,
   type WorktreeSubmodules,
 } from "@t3tools/contracts";
@@ -121,7 +122,17 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
     ? resolveProjectSettings(target.settings, null, null, null).settings
     : null;
 
-  const modelDisabledReason = useScopedModelDisabledReason(settings, entries);
+  const modelDisabledReasonForScope = useScopedModelDisabledReason(settings, entries);
+  const projectRequiresMultipleRoots =
+    isProjectScope &&
+    scope.members.some((member) => workspaceConfigRequiresMultipleRoots(member.workspaceConfig));
+  const modelDisabledReason = (instanceId: ModelSelection["instanceId"], model: string) =>
+    modelDisabledReasonForScope(instanceId, model) ??
+    (projectRequiresMultipleRoots &&
+    providers.find((provider) => provider.instanceId === instanceId)?.supportsMultipleRoots ===
+      false
+      ? gt`This provider does not support multi-repository workspaces.`
+      : null);
   const effortDisabledReason = selection
     ? modelDisabledReason(selection.instanceId, selection.model)
     : null;
