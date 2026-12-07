@@ -75,12 +75,12 @@ import { toastManager } from "../ui/toast";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { SkillCopyDialog } from "./SkillCopyDialog";
-import { Button } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Checkbox } from "../ui/checkbox";
 import { Badge } from "../ui/badge";
-import { Alert, AlertDescription } from "../ui/alert";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Switch } from "../ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -2312,10 +2312,23 @@ function OperationHistory({
 }) {
   const t = useUiTranslation();
   const gt = useGT();
+  const panelId = useId();
   const jobs = data.jobs ?? [];
   const pending = jobs.filter(
     (job) => job.status === "queued" || job.status === "running" || job.status === "waiting",
   );
+  const pendingAdoptIds = pending.filter((job) => job.input.type === "adopt").map((job) => job.id);
+  const [userToggle, setUserToggle] = useState<{
+    readonly open: boolean;
+    readonly dismissedAdoptIds: ReadonlySet<string>;
+  } | null>(null);
+  const hasNewPendingAdopt = pendingAdoptIds.some((id) => !userToggle?.dismissedAdoptIds.has(id));
+  const expanded = hasNewPendingAdopt ? true : (userToggle?.open ?? false);
+  const toggleExpanded = () =>
+    setUserToggle({
+      open: !expanded,
+      dismissedAdoptIds: new Set(pendingAdoptIds),
+    });
   const states = {
     waiting: "Waiting for idle agents",
     queued: "Queued",
@@ -2325,21 +2338,56 @@ function OperationHistory({
     cancelled: "Cancelled",
   };
   return (
-    <div className="py-4">
-      {pending.length > 0 && (
-        <p role="status" className="mb-3 text-sm">
-          {t("{running} running · {queued} queued · {waiting} waiting for idle agents", {
-            running: pending.filter((job) => job.status === "running").length,
-            queued: pending.filter((job) => job.status === "queued").length,
-            waiting: pending.filter((job) => job.status === "waiting").length,
-          })}
-        </p>
+    <div className="space-y-3">
+      {pending.length > 0 ? (
+        <Alert role="group" variant="default">
+          <AlertTitle role="status">
+            {t("{running} running · {queued} queued · {waiting} waiting for idle agents", {
+              running: pending.filter((job) => job.status === "running").length,
+              queued: pending.filter((job) => job.status === "queued").length,
+              waiting: pending.filter((job) => job.status === "waiting").length,
+            })}
+          </AlertTitle>
+          <AlertAction>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-expanded={expanded}
+              aria-controls={panelId}
+              onClick={toggleExpanded}
+            >
+              {t("Recent operations ({count})", { count: jobs.length })}
+              {expanded ? <ChevronUpIcon /> : <ChevronDownIcon />}
+            </Button>
+          </AlertAction>
+        </Alert>
+      ) : (
+        <div className="text-sm">
+          <InlineButton
+            tone="muted"
+            touchTarget="padded"
+            aria-expanded={expanded}
+            aria-controls={panelId}
+            onClick={toggleExpanded}
+          >
+            {t("Recent operations ({count})", { count: jobs.length })}
+            {expanded ? (
+              <ChevronUpIcon aria-hidden="true" className="size-4" />
+            ) : (
+              <ChevronDownIcon aria-hidden="true" className="size-4" />
+            )}
+          </InlineButton>
+        </div>
       )}
-      <details open={pending.some((job) => job.input.type === "adopt")}>
-        <summary className="cursor-pointer text-sm font-medium">
-          {t("Recent operations ({count})", { count: jobs.length })}
-        </summary>
-        <div className="mt-3 max-h-80 space-y-3 overflow-y-auto">
+      {expanded && (
+        <div
+          id={panelId}
+          className={
+            pending.length > 0
+              ? "max-h-80 space-y-3 overflow-y-auto pt-1"
+              : "max-h-80 space-y-3 overflow-y-auto border-t border-border pt-3"
+          }
+        >
           {!jobs.length && (
             <p className="text-xs text-muted-foreground">{t("No operations yet")}</p>
           )}
@@ -2439,7 +2487,7 @@ function OperationHistory({
             );
           })}
         </div>
-      </details>
+      )}
     </div>
   );
 }
@@ -2715,6 +2763,12 @@ function EnvironmentSkills({
           {t("Read-only access. Full access is required to manage skills.")}
         </p>
       )}
+      <OperationHistory
+        data={data}
+        mutate={mutate}
+        canManage={canManage}
+        onEditInstall={(draft) => openInstall(draft)}
+      />
       <div className="flex items-center justify-between gap-3 border-b border-border">
         <div
           role="tablist"
@@ -3327,12 +3381,6 @@ function EnvironmentSkills({
           </details>
         </div>
       )}
-      <OperationHistory
-        data={data}
-        mutate={mutate}
-        canManage={canManage}
-        onEditInstall={(draft) => openInstall(draft)}
-      />
       {install && (
         <InstallDialog
           key={

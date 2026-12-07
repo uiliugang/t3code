@@ -821,18 +821,30 @@ export interface ProviderUsageSummary {
   readonly quotaWindow?: ProviderUsageQuotaWindow | undefined;
 }
 
+function mostConstrainedWindow<T extends { readonly usedPercent: number }>(
+  windows: readonly T[],
+): T | undefined {
+  return windows.reduce<T | undefined>(
+    (selected, window) =>
+      selected === undefined || window.usedPercent > selected.usedPercent ? window : selected,
+    undefined,
+  );
+}
+
 function providerWeeklyRemaining(limits: ServerProvider["usageLimits"]): number | null {
   const weekly = limits?.unavailable
     ? []
     : (limits?.windows.filter((window) => window.kind === "weekly") ?? []);
-  // Overall allowances take precedence over model-specific weekly windows.
+  // Overall allowances take precedence over model-specific weekly windows; for Antigravity,
+  // prefer Gemini's weekly pool over third-party (`3p-`) model buckets.
+  const geminiWeekly = weekly.filter((window) => /^gemini(?:$|[-_])/i.test(window.id));
   const window =
-    weekly.find((window) => window.id === "seven_day" || window.id === "secondary") ??
-    weekly.reduce<(typeof weekly)[number] | undefined>(
-      (selected, window) =>
-        selected === undefined || window.usedPercent > selected.usedPercent ? window : selected,
-      undefined,
-    );
+    weekly.find(
+      (window) =>
+        window.id === "seven_day" || window.id === "secondary" || window.id === "gemini-weekly",
+    ) ??
+    mostConstrainedWindow(geminiWeekly) ??
+    mostConstrainedWindow(weekly);
   return window ? remainingPercent(window) : null;
 }
 
@@ -852,11 +864,7 @@ export function providerUsageSummary(
         )
       : [],
   );
-  const quotaWindow = windows.reduce<(typeof windows)[number] | undefined>(
-    (selected, window) =>
-      selected === undefined || window.usedPercent > selected.usedPercent ? window : selected,
-    undefined,
-  );
+  const quotaWindow = mostConstrainedWindow(windows);
   return quotaWindow
     ? { remaining: remainingPercent(quotaWindow), quotaWindow }
     : { remaining: providerWeeklyRemaining(limits) };

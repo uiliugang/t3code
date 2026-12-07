@@ -6,6 +6,7 @@ import {
   CatIcon,
   DogIcon,
   FishIcon,
+  PawPrintIcon,
   RabbitIcon,
   SquirrelIcon,
   TurtleIcon,
@@ -17,6 +18,7 @@ import { cn } from "../../lib/utils";
 
 export const BOT_ICON_COMPONENTS: Record<BotIconId, LucideIcon> = {
   cat: CatIcon,
+  paw: PawPrintIcon,
   dog: DogIcon,
   rabbit: RabbitIcon,
   bird: BirdIcon,
@@ -28,6 +30,7 @@ export const BOT_ICON_COMPONENTS: Record<BotIconId, LucideIcon> = {
 
 export const BOT_ICON_LABELS: Record<BotIconId, string> = {
   cat: msg("Cat"),
+  paw: msg("Cat paw"),
   dog: msg("Dog"),
   rabbit: msg("Rabbit"),
   bird: msg("Bird"),

@@ -26,6 +26,7 @@ export type BotSymbolName =
 
 export const BOT_SYMBOL_BY_ICON: Readonly<Record<BotIconId, BotSymbolName>> = {
   cat: "cat",
+  paw: "pawprint",
   dog: "dog",
   rabbit: "hare",
   bird: "bird",
