@@ -2412,10 +2412,9 @@ export const make = Effect.gen(function* () {
       );
     });
 
-  const resolveRemoteRepositoryContext = Effect.fn("resolveRemoteRepositoryContext")(function* (
-    cwd: string,
-    remoteName: string | null,
-  ) {
+  const resolveRemoteRepositoryContext = Effect.fn("resolveRemoteRepositoryContext", {
+    attributes: routineSpan,
+  })(function* (cwd: string, remoteName: string | null) {
     if (!remoteName) {
       return {
         remoteUrl: null,
@@ -2749,15 +2748,18 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.map((result) => result.stdout.trim().length > 0));
 
     return yield* Effect.gen(function* () {
-      const [configuredRemote, configuredMerge] = yield* Effect.all(
-        [
-          readLookupConfigValue(cwd, `branch.${headContext.localBranch}.remote`),
-          gitCore.readConfigValue(cwd, `branch.${headContext.localBranch}.merge`),
-        ],
-        { concurrency: "unbounded" },
+      const configuredRemote = yield* readLookupConfigValue(
+        cwd,
+        `branch.${headContext.localBranch}.remote`,
       );
-      if (configuredRemote !== null && configuredRemote !== "." && configuredMerge !== null) {
-        return false;
+      if (configuredRemote !== null && configuredRemote !== ".") {
+        const configuredMerge = yield* gitCore.readConfigValue(
+          cwd,
+          `branch.${headContext.localBranch}.merge`,
+        );
+        if (configuredMerge !== null) {
+          return false;
+        }
       }
 
       const [tracksAnyRemote, trackedRemote] = yield* Effect.all(
@@ -4035,59 +4037,59 @@ export const make = Effect.gen(function* () {
         }
       }),
     );
-  const resolvePrLookupRepositoryIdentity = Effect.fn("resolvePrLookupRepositoryIdentity")(
-    function* (
-      cwd: string,
-      branch: string,
-      remoteNameOverride: string | undefined,
-      fresh: boolean,
-    ) {
-      // Reads after a provider call must re-read git to catch external remote changes.
-      const canReuseMemo = (
-        shared: SharedPrLookupGitReads | null,
-      ): shared is SharedPrLookupGitReads =>
-        isActivePrLookupGitReads(shared, cwd) && !shared.queriedProvider;
-      const readConfig = (key: string) =>
-        Effect.flatMap(prLookupGitReads, (shared) =>
-          rememberPrLookupGitState(
-            cwd,
-            `config\u0000${key}`,
-            fresh,
-            gitCore.readConfigValue(cwd, key),
-            canReuseMemo(shared) ? shared.configValues.get(key) : undefined,
-          ),
-        ).pipe(Effect.orElseSucceed(() => null));
-      const readRemoteUrlKey = (remoteName: string | null) =>
-        remoteName === null
-          ? Effect.succeed(null)
-          : Effect.flatMap(prLookupGitReads, (shared) =>
-              rememberPrLookupGitState(
-                cwd,
-                `remoteUrl\u0000${remoteName}`,
-                fresh,
-                readRemoteUrl(cwd, remoteName),
-                canReuseMemo(shared) ? shared.remoteUrls.get(remoteName) : undefined,
-              ),
-            ).pipe(
-              Effect.orElseSucceed(() => null),
-              Effect.map((remoteUrl) => (remoteUrl ? branchLookupRemoteKey(remoteUrl) : null)),
-            );
-      const remoteName = publishedRemoteName(
-        remoteNameOverride ?? (yield* readConfig(`branch.${branch}.remote`)),
-      );
-      const [headRemoteUrlKey, targetRemoteUrlKey] =
-        remoteName === "origin"
-          ? yield* readRemoteUrlKey("origin").pipe(Effect.map((key) => [key, key] as const))
-          : yield* Effect.all([readRemoteUrlKey(remoteName), readRemoteUrlKey("origin")], {
-              concurrency: "unbounded",
-            });
-      return {
-        remoteName,
-        headRemoteUrlKey: headRemoteUrlKey ?? (remoteName === null ? targetRemoteUrlKey : null),
-        targetRemoteUrlKey,
-      };
-    },
-  );
+  const resolvePrLookupRepositoryIdentity = Effect.fn("resolvePrLookupRepositoryIdentity", {
+    attributes: routineSpan,
+  })(function* (
+    cwd: string,
+    branch: string,
+    remoteNameOverride: string | undefined,
+    fresh: boolean,
+  ) {
+    // Reads after a provider call must re-read git to catch external remote changes.
+    const canReuseMemo = (
+      shared: SharedPrLookupGitReads | null,
+    ): shared is SharedPrLookupGitReads =>
+      isActivePrLookupGitReads(shared, cwd) && !shared.queriedProvider;
+    const readConfig = (key: string) =>
+      Effect.flatMap(prLookupGitReads, (shared) =>
+        rememberPrLookupGitState(
+          cwd,
+          `config\u0000${key}`,
+          fresh,
+          gitCore.readConfigValue(cwd, key),
+          canReuseMemo(shared) ? shared.configValues.get(key) : undefined,
+        ),
+      ).pipe(Effect.orElseSucceed(() => null));
+    const readRemoteUrlKey = (remoteName: string | null) =>
+      remoteName === null
+        ? Effect.succeed(null)
+        : Effect.flatMap(prLookupGitReads, (shared) =>
+            rememberPrLookupGitState(
+              cwd,
+              `remoteUrl\u0000${remoteName}`,
+              fresh,
+              readRemoteUrl(cwd, remoteName),
+              canReuseMemo(shared) ? shared.remoteUrls.get(remoteName) : undefined,
+            ),
+          ).pipe(
+            Effect.orElseSucceed(() => null),
+            Effect.map((remoteUrl) => (remoteUrl ? branchLookupRemoteKey(remoteUrl) : null)),
+          );
+    const remoteName = publishedRemoteName(
+      remoteNameOverride ?? (yield* readConfig(`branch.${branch}.remote`)),
+    );
+    const [headRemoteUrlKey, targetRemoteUrlKey] =
+      remoteName === "origin"
+        ? yield* readRemoteUrlKey("origin").pipe(Effect.map((key) => [key, key] as const))
+        : yield* Effect.all([readRemoteUrlKey(remoteName), readRemoteUrlKey("origin")], {
+            concurrency: "unbounded",
+          });
+    return {
+      remoteName,
+      headRemoteUrlKey: headRemoteUrlKey ?? (remoteName === null ? targetRemoteUrlKey : null),
+      targetRemoteUrlKey,
+    };
+  });
   // objectname lets a settled PR result notice new commits on its branch.
   const readPrLookupBranchRef = (cacheCwd: string, branch: string, fresh: boolean) =>
     rememberPrLookupGitState(

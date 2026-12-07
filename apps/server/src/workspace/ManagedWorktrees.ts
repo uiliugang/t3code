@@ -700,8 +700,29 @@ const make = Effect.gen(function* () {
             const resource = thread.workspace?.resources.find(
               (item) => item.checkoutRoot === checkout,
             );
-            if (resource)
-              yield* context.verifyCached(previous?.restoredIdentity ?? resource.identity);
+            if (!resource) continue;
+            const expected = previous?.restoredIdentity ?? resource.identity;
+            if (expected.checkoutRoot !== checkout) {
+              yield* context.verifyCached(expected);
+              continue;
+            }
+            if (
+              identity.checkoutRoot !== expected.checkoutRoot ||
+              identity.gitDir !== expected.gitDir ||
+              identity.commonDir !== expected.commonDir ||
+              !sameDirectoryIdentity(identity.gitDirIdentity, expected.gitDirIdentity, platform) ||
+              !sameDirectoryIdentity(
+                identity.commonDirIdentity,
+                expected.commonDirIdentity,
+                platform,
+              )
+            ) {
+              return yield* new WorkspaceRepositoryResolver.WorkspaceRepositoryError({
+                path: expected.checkoutRoot,
+                operation: "verify-identity",
+                cause: "The checkout was replaced or moved.",
+              });
+            }
           }
           const status = yield* git.execute({
             operation: "ManagedWorktrees.inspect",

@@ -17,8 +17,10 @@ import * as Tracer from "effect/Tracer";
 import {
   compactTraceAttributes,
   errorTag,
+  isDroppableRoutineTraceRecord,
   makeLocalFileTracer,
   makeTraceSink,
+  type OtlpTraceRecord,
   type TraceRecord,
   OtlpHeadersFromString,
 } from "./observability.ts";
@@ -143,6 +145,49 @@ describe("observability", () => {
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it("samples only fast successful routine OTLP trace records", () => {
+    const base: OtlpTraceRecord = {
+      type: "otlp-span",
+      name: "EnvironmentRegistry.getEntry",
+      kind: "internal",
+      traceId: "1".repeat(32),
+      spanId: "1".repeat(14) + "01",
+      sampled: true,
+      startTimeUnixNano: "1000",
+      endTimeUnixNano: "2000",
+      durationMs: 1.5,
+      attributes: { "t3.trace.routine": true },
+      resourceAttributes: {},
+      scope: { attributes: {} },
+      events: [],
+      links: [],
+      status: { code: "0" },
+    };
+    assert.isTrue(isDroppableRoutineTraceRecord(base));
+    assert.isFalse(isDroppableRoutineTraceRecord({ ...base, spanId: "1".repeat(14) + "00" }));
+    assert.isFalse(isDroppableRoutineTraceRecord({ ...base, durationMs: 10 }));
+    assert.isFalse(isDroppableRoutineTraceRecord({ ...base, status: { code: "2" } }));
+    assert.isFalse(
+      isDroppableRoutineTraceRecord({
+        ...base,
+        status: { code: "1", message: "Interrupted" },
+      }),
+    );
+    assert.isFalse(
+      isDroppableRoutineTraceRecord({
+        ...base,
+        attributes: { ...base.attributes, "effect.fiber.interrupted": true },
+      }),
+    );
+    assert.isFalse(
+      isDroppableRoutineTraceRecord({
+        ...base,
+        events: [{ name: "log", timeUnixNano: "1500", attributes: {} }],
+      }),
+    );
+    assert.isFalse(isDroppableRoutineTraceRecord({ ...base, attributes: {} }));
+  });
 
   it("normalizes circular arrays, maps, and sets without recursing forever", () => {
     const array: Array<unknown> = ["alpha"];

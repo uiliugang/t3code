@@ -53,7 +53,7 @@ import {
 } from "@t3tools/shared/git";
 import { privatePullRequestPushConfigKey } from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { compactTraceAttributes } from "@t3tools/shared/observability";
+import { compactTraceAttributes, routineSpan } from "@t3tools/shared/observability";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
@@ -2258,10 +2258,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
   });
 
-  const resolveGitCommonDirOutput = Effect.fn("resolveGitCommonDirOutput")(function* (
-    cwd: string,
-    commonDirOutput: string,
-  ) {
+  const resolveGitCommonDirOutput = Effect.fn("resolveGitCommonDirOutput", {
+    attributes: routineSpan,
+  })(function* (cwd: string, commonDirOutput: string) {
     // Git reports relative paths from the physical cwd, which can differ from a symlink.
     const physicalCwd = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd));
     const resolvedGitCommonDir = path.isAbsolute(commonDirOutput)
@@ -2272,7 +2271,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       .pipe(Effect.orElseSucceed(() => resolvedGitCommonDir));
   });
 
-  const readGitCommonDir = Effect.fn("readGitCommonDir")(function* (cwd: string) {
+  const readGitCommonDir = Effect.fn("readGitCommonDir", { attributes: routineSpan })(function* (
+    cwd: string,
+  ) {
     const commonDirResult = yield* executeGitWithStableDiagnostics(
       "GitVcsDriver.resolveRepositoryPaths.commonDir",
       cwd,
@@ -9232,37 +9233,69 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           // Locked registrations can outlive their checkouts, and Git can list a separate metadata
           // directory as the main worktree. Probe the current directory before granting access.
           const physical = yield* fileSystem.realPath(worktree);
-          const result = yield* executeGit(
+          const combined = yield* executeGit(
             "GitVcsDriver.validateWorktreePath",
             physical,
-            ["rev-parse", "--is-inside-git-dir", "--is-inside-work-tree", "--show-toplevel"],
+            [
+              "rev-parse",
+              "--is-inside-git-dir",
+              "--is-inside-work-tree",
+              "--show-toplevel",
+              "--git-common-dir",
+              "--absolute-git-dir",
+            ],
             { allowNonZeroExit: true, timeoutMs: 5_000 },
           );
-          const prefix = "false\ntrue\n";
-          if (
-            result.exitCode !== 0 ||
-            result.stdoutTruncated ||
-            !result.stdout.startsWith(prefix)
-          ) {
+          if (combined.exitCode !== 0 || combined.stdoutTruncated) {
             return false;
           }
-          const root = result.stdout.slice(prefix.length).replace(/\n$/, "");
+          const combinedFields = combined.stdout.replace(/\n$/, "").split("\n");
+          let root: string;
+          let candidateCommonDir: string | null;
+          let gitDirPath: string;
+          if (combinedFields.length === 5) {
+            const [insideGitDir, insideWorkTree, toplevel, commonDirRaw, gitDirRaw] =
+              combinedFields;
+            if (insideGitDir !== "false" || insideWorkTree !== "true") {
+              return false;
+            }
+            root = toplevel!;
+            candidateCommonDir = yield* resolveGitCommonDirOutput(physical, commonDirRaw!);
+            gitDirPath = gitDirRaw!;
+          } else {
+            // Git has no NUL-delimited multi-path rev-parse; fall back when paths contain newlines.
+            const result = yield* executeGit(
+              "GitVcsDriver.validateWorktreePath",
+              physical,
+              ["rev-parse", "--is-inside-git-dir", "--is-inside-work-tree", "--show-toplevel"],
+              { allowNonZeroExit: true, timeoutMs: 5_000 },
+            );
+            const prefix = "false\ntrue\n";
+            if (
+              result.exitCode !== 0 ||
+              result.stdoutTruncated ||
+              !result.stdout.startsWith(prefix)
+            ) {
+              return false;
+            }
+            root = result.stdout.slice(prefix.length).replace(/\n$/, "");
+            candidateCommonDir = yield* readGitCommonDir(physical);
+            const gitDir = yield* executeGit(
+              "GitVcsDriver.validateWorktreePath.gitDir",
+              physical,
+              ["rev-parse", "--absolute-git-dir"],
+              { timeoutMs: 5_000 },
+            );
+            if (gitDir.stdoutTruncated) return false;
+            gitDirPath = gitDir.stdout.replace(/\n$/, "");
+          }
           if (!path.isAbsolute(root)) return false;
           const physicalRoot = yield* fileSystem.realPath(root);
           if (path.relative(physicalRoot, physical) !== "") return false;
-          const candidateCommonDir = yield* readGitCommonDir(physical);
           if (candidateCommonDir === null || path.relative(commonDir, candidateCommonDir) !== "") {
             return false;
           }
-
-          const gitDir = yield* executeGit(
-            "GitVcsDriver.validateWorktreePath.gitDir",
-            physical,
-            ["rev-parse", "--absolute-git-dir"],
-            { timeoutMs: 5_000 },
-          );
-          const gitDirPath = gitDir.stdout.replace(/\n$/, "");
-          if (gitDir.stdoutTruncated || !path.isAbsolute(gitDirPath)) return false;
+          if (!path.isAbsolute(gitDirPath)) return false;
           const adminDir = yield* fileSystem.realPath(gitDirPath);
           if (main) return path.relative(commonDir, adminDir) === "";
           // Git lists the main entry first. A linked entry must point back from its own admin dir.

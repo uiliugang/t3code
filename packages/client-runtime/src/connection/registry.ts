@@ -1131,7 +1131,9 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const state = Effect.fn("EnvironmentRegistry.state")(function* (environmentId: EnvironmentId) {
+  const state = Effect.fn("EnvironmentRegistry.state", { attributes: routineSpan })(function* (
+    environmentId: EnvironmentId,
+  ) {
     const supervisor = yield* acquireSupervisor(environmentId);
     return yield* SubscriptionRef.get(supervisor.state);
   });

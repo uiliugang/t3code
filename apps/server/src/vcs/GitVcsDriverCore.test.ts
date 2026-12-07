@@ -13999,3 +13999,65 @@ it.effect(
       assert.equal(paths.size, 4);
     }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("validates each worktree with a single rev-parse process during listWorktreePaths", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+      let revParseCalls = 0;
+      const countingSpawner = ChildProcessSpawner.make((command) => {
+        if (ChildProcess.isStandardCommand(command) && command.args.includes("rev-parse")) {
+          revParseCalls += 1;
+        }
+        return delegate.spawn(command);
+      });
+      const driver = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, countingSpawner),
+      );
+      const cwd = yield* makeTmpDir();
+      yield* initRepoWithCommit(cwd).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, driver));
+      const wt1 = NodeFS.realpathSync.native(yield* makeTmpDir());
+      const wt2 = NodeFS.realpathSync.native(yield* makeTmpDir());
+      yield* git(cwd, ["worktree", "add", "-b", "wt-one", wt1]).pipe(
+        Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+      );
+      yield* git(cwd, ["worktree", "add", "-b", "wt-two", wt2]).pipe(
+        Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+      );
+
+      revParseCalls = 0;
+      const listed = yield* driver.listWorktreePaths(cwd);
+      assert.equal(listed.length, 3);
+      // 1 common-dir lookup for cwd + 1 combined rev-parse per worktree (previously 3 per worktree).
+      assert.equal(revParseCalls, 1 + listed.length);
+    }),
+  ).pipe(
+    Effect.provide(
+      layerServerConfig.pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "lists worktrees whose paths contain newlines or trailing carriage returns",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const root = yield* fs.realPath(yield* makeTmpDir());
+      const repoWithCr = path.join(root, "repo\r");
+      const wtWithNewline = path.join(root, "wt\nline");
+      yield* fs.makeDirectory(repoWithCr);
+      yield* initRepoWithCommit(repoWithCr);
+      yield* git(repoWithCr, ["worktree", "add", "-b", "wt-newline", wtWithNewline]);
+
+      const listed = yield* driver.listWorktreePaths(repoWithCr);
+      assert.sameMembers(
+        listed.map((entry) => NodeFS.realpathSync.native(entry)),
+        [NodeFS.realpathSync.native(repoWithCr), NodeFS.realpathSync.native(wtWithNewline)],
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
