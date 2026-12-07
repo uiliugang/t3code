@@ -1421,6 +1421,9 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
       </View>
     </View>
   );
+  const pendingJobs = (data.jobs ?? []).filter(
+    (job) => job.status === "queued" || job.status === "running" || job.status === "waiting",
+  );
   return (
     <View className="flex-1">
       {batchBindings && (
@@ -1537,6 +1540,28 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
             <ControlPill icon="ellipsis" accessibilityLabel={t("Skill management")} />
           </Menu>
         </View>
+        {pendingJobs.length > 0 && (
+          <View className="gap-2">
+            <Notice
+              message={t(
+                "{running} running · {queued} queued · {waiting} waiting for idle agents",
+                {
+                  running: pendingJobs.filter((job) => job.status === "running").length,
+                  queued: pendingJobs.filter((job) => job.status === "queued").length,
+                  waiting: pendingJobs.filter((job) => job.status === "waiting").length,
+                },
+              )}
+            />
+            {tab !== "history" && (
+              <View className="flex-row">
+                <ControlPill
+                  label={t("Recent operations ({count})", { count: data.jobs?.length ?? 0 })}
+                  onPress={() => setTab("history")}
+                />
+              </View>
+            )}
+          </View>
+        )}
         {data.lastFailure &&
           data.lastFailureReason !== "select-skill" &&
           (tab !== "sources" || !failedSource) && (
@@ -2090,13 +2115,6 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
               }
             />
           </>
-        )}
-        {data.jobs?.some((job) => job.status === "waiting") && (
-          <Text accessibilityRole="text" className="text-foreground-muted">
-            {t("{count} operations waiting for idle agents", {
-              count: data.jobs.filter((job) => job.status === "waiting").length,
-            })}
-          </Text>
         )}
         {tab === "history" && !data.jobs?.length && (
           <Text className="py-8 text-center text-foreground-muted">{t("No operations yet")}</Text>

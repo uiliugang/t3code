@@ -732,8 +732,8 @@ export const SETTINGS_SEARCH_ITEMS = [
     scope: "environment",
     botOnly: true,
     searchTerms: [
-      msg("bot icon pet cat dog rabbit bird squirrel turtle fish robot"),
-      "图标 宠物 猫 狗 兔 鸟 松鼠 龟 鱼 机器人",
+      msg("bot icon pet cat paw dog rabbit bird squirrel turtle fish robot"),
+      "图标 宠物 猫 猫爪 爪子 狗 兔 鸟 松鼠 龟 鱼 机器人",
     ],
   },
   {

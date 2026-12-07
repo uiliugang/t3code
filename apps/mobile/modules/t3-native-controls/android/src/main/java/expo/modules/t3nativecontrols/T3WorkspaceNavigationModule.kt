@@ -473,6 +473,7 @@ class T3WorkspaceNavigationView(
 
   private companion object {
     val BOT_ICON_DRAWABLES = mapOf(
+      "paw" to R.drawable.t3_bot_paw,
       "dog" to R.drawable.t3_bot_dog,
       "rabbit" to R.drawable.t3_bot_rabbit,
       "bird" to R.drawable.t3_bot_bird,

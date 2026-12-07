@@ -62,6 +62,7 @@ import { useSettingsWriter } from "./useSettingsWriter";
 
 const BOT_ICON_LABELS: Readonly<Record<BotIconId, string | Msg>> = {
   cat: msg({ context: "pet bot icon" })`Cat`,
+  paw: msg({ context: "pet bot icon" })`Cat paw`,
   dog: msg({ context: "pet bot icon" })`Dog`,
   rabbit: msg({ context: "pet bot icon" })`Rabbit`,
   bird: msg({ context: "pet bot icon" })`Bird`,
@@ -71,8 +72,12 @@ const BOT_ICON_LABELS: Readonly<Record<BotIconId, string | Msg>> = {
   bot: msg({ context: "pet bot icon" })`Robot`,
 };
 
-/** Two fixed rows of four keep the picker from wrapping under Android's Yoga layout. */
-const BOT_ICON_ROWS = [BOT_ICON_IDS.slice(0, 4), BOT_ICON_IDS.slice(4, 8)] as const;
+/** Three fixed rows of three keep the picker from wrapping under Android's Yoga layout. */
+const BOT_ICON_ROWS = [
+  BOT_ICON_IDS.slice(0, 3),
+  BOT_ICON_IDS.slice(3, 6),
+  BOT_ICON_IDS.slice(6, 9),
+] as const;
 
 const BOT_ACTIVITY_WINDOW_LABELS: Readonly<Record<BotActivityWindow, string | Msg>> = {
   "1h": msg`Last hour`,
@@ -470,8 +475,8 @@ export function SettingsBotRouteScreen() {
                 </View>
                 <View className="gap-2 pt-1">
                   <Text className="text-sm font-t3-medium text-foreground-muted">{gt`Icon`}</Text>
-                  {/* Explicit 2x4 rows: flex-wrap lets Android Yoga stretch the first row and
-                      clip the second inside this card. */}
+                  {/* Explicit 3x3 rows: flex-wrap lets Android Yoga stretch the first row and
+                      clip the rest inside this card. */}
                   <View className="gap-2">
                     {BOT_ICON_ROWS.map((row) => (
                       <View key={row[0]} className="flex-row gap-2">

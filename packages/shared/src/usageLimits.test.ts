@@ -1441,6 +1441,33 @@ describe("provider usage summary", () => {
     }
   });
 
+  it("prefers Antigravity's Gemini weekly allowance over third-party weekly buckets", () => {
+    const antigravity = ProviderInstanceId.make("antigravity");
+    expect(
+      providerUsageSummary(
+        antigravity,
+        limits([
+          { ...weekly, id: "gemini-5h", kind: "session", usedPercent: 100 },
+          { ...weekly, id: "3p-weekly", label: "Claude and GPT models · Weekly", usedPercent: 50 },
+          { ...weekly, id: "gemini-weekly", label: "Gemini Models · Weekly", usedPercent: 18 },
+        ]),
+        [],
+      ).remaining,
+    ).toBe(82);
+
+    expect(
+      providerUsageSummary(
+        antigravity,
+        limits([
+          { ...weekly, id: "3p-weekly", usedPercent: 90 },
+          { ...weekly, id: "gemini-flash-weekly", usedPercent: 10 },
+          { ...weekly, id: "gemini-pro-weekly", usedPercent: 30 },
+        ]),
+        [],
+      ).remaining,
+    ).toBe(70);
+  });
+
   it("uses the most constrained weekly allowance without an overall window", () => {
     expect(
       providerUsageSummary(

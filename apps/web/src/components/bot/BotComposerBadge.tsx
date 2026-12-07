@@ -92,7 +92,7 @@ export const BotComposerBadge = memo(function BotComposerBadge(props: {
         </ComposerBanner.Content>
         {!isOnBotPage && statusText !== null ? (
           <ComposerBanner.Actions>
-            <span className="px-1 text-2xs text-muted-foreground">{statusText}</span>
+            <span className="ps-1 pe-2 text-2xs text-muted-foreground">{statusText}</span>
           </ComposerBanner.Actions>
         ) : null}
       </ComposerBanner.Row>
