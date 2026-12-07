@@ -600,6 +600,41 @@ export const withoutRoutineSpans = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 
 const SLOW_ROUTINE_SPAN_NANOS = 10_000_000n;
 
+// Keyed per span: background fibers share the boot trace, and recurring ticks reuse one parent span.
+function shouldDropRoutineSpan(input: {
+  readonly isRoutine: boolean;
+  readonly succeeded: boolean;
+  readonly hasEvents: boolean;
+  readonly isSlow: boolean;
+  readonly spanId: string;
+}): boolean {
+  return (
+    input.isRoutine &&
+    input.succeeded &&
+    !input.hasEvents &&
+    !input.isSlow &&
+    !input.spanId.endsWith("00")
+  );
+}
+
+export function isDroppableRoutineTraceRecord(record: TraceRecord): boolean {
+  const succeeded =
+    record.type === "effect-span"
+      ? record.exit._tag === "Success"
+      : record.status?.code !== "2" &&
+        record.attributes["effect.fiber.interrupted"] !== true &&
+        !(record.status?.code === "1" && record.status.message === "Interrupted");
+  return shouldDropRoutineSpan({
+    isRoutine:
+      record.attributes["db.system.name"] === "sqlite" ||
+      record.attributes[ROUTINE_ATTRIBUTE] === true,
+    succeeded,
+    hasEvents: record.events.length > 0,
+    isSlow: record.durationMs * 1_000_000 >= Number(SLOW_ROUTINE_SPAN_NANOS),
+    spanId: record.spanId,
+  });
+}
+
 class LocalFileSpan implements Tracer.Span {
   readonly _tag = "Span";
   readonly name: string;
@@ -659,16 +694,16 @@ class LocalFileSpan implements Tracer.Span {
     }
   }
 
-  // Keyed per span: background fibers share the boot trace, and recurring ticks reuse one parent span.
   private isDroppableRoutine(endTime: bigint, exit: Exit.Exit<unknown, unknown>): boolean {
-    return (
-      (this.attributes.get("db.system.name") === "sqlite" ||
-        this.attributes.get(ROUTINE_ATTRIBUTE) === true) &&
-      ExitRuntime.isSuccess(exit) &&
-      this.events.length === 0 &&
-      endTime - this.status.startTime < SLOW_ROUTINE_SPAN_NANOS &&
-      !this.spanId.endsWith("00")
-    );
+    return shouldDropRoutineSpan({
+      isRoutine:
+        this.attributes.get("db.system.name") === "sqlite" ||
+        this.attributes.get(ROUTINE_ATTRIBUTE) === true,
+      succeeded: ExitRuntime.isSuccess(exit),
+      hasEvents: this.events.length > 0,
+      isSlow: endTime - this.status.startTime >= SLOW_ROUTINE_SPAN_NANOS,
+      spanId: this.spanId,
+    });
   }
 
   attribute(key: string, value: unknown): void {

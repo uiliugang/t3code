@@ -9,6 +9,7 @@ import * as Path from "effect/Path";
 
 import type { VcsDriverKind, VcsError, VcsRepositoryIdentity } from "@t3tools/contracts";
 import { VcsUnsupportedOperationError } from "@t3tools/contracts";
+import { routineSpan } from "@t3tools/shared/observability";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import * as VcsProjectConfig from "./VcsProjectConfig.ts";
 import * as VcsDriver from "./VcsDriver.ts";
@@ -165,24 +166,24 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const detect: VcsDriverRegistry["Service"]["detect"] = Effect.fn("VcsDriverRegistry.detect")(
-    function* (input) {
-      const requestedKind = yield* projectConfig.resolveKind(input);
-      const key = detectionCacheKey({ cwd: input.cwd, requestedKind });
-      const cached = yield* Cache.get(detectionCache, key);
-      if (cached === null) return null;
-      const disk = yield* readDiskState(input.cwd, cached.handle.repository);
-      if (
-        disk?.repositoryOnDisk &&
-        disk.gitEntries.length === cached.gitEntries.length &&
-        disk.gitEntries.every((exists, index) => exists === cached.gitEntries[index])
-      ) {
-        return cached.handle;
-      }
-      yield* Cache.invalidate(detectionCache, key);
-      return (yield* Cache.get(detectionCache, key))?.handle ?? null;
-    },
-  );
+  const detect: VcsDriverRegistry["Service"]["detect"] = Effect.fn("VcsDriverRegistry.detect", {
+    attributes: routineSpan,
+  })(function* (input) {
+    const requestedKind = yield* projectConfig.resolveKind(input);
+    const key = detectionCacheKey({ cwd: input.cwd, requestedKind });
+    const cached = yield* Cache.get(detectionCache, key);
+    if (cached === null) return null;
+    const disk = yield* readDiskState(input.cwd, cached.handle.repository);
+    if (
+      disk?.repositoryOnDisk &&
+      disk.gitEntries.length === cached.gitEntries.length &&
+      disk.gitEntries.every((exists, index) => exists === cached.gitEntries[index])
+    ) {
+      return cached.handle;
+    }
+    yield* Cache.invalidate(detectionCache, key);
+    return (yield* Cache.get(detectionCache, key))?.handle ?? null;
+  });
 
   // Like an unreadable one, a work tree Git redirects elsewhere reads as none; resolve says why.
   const detectOrNone: VcsDriverRegistry["Service"]["detect"] = (input) =>

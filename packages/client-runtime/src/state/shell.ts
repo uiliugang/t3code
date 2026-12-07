@@ -11,6 +11,7 @@ import {
   type ThreadId,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -595,46 +596,46 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     }
   });
 
-  const applyItems = Effect.fn("EnvironmentShellState.applyItems")(function* (
-    entries: ReadonlyArray<readonly [RpcSession, OrchestrationV2ShellStreamItem]>,
-  ) {
-    // Buffer opening-session items until initialConfig validates environmentId and shell flags
-    // so an unverified or wrong-environment socket cannot publish or cache rows under environmentId.
-    const pending = yield* Ref.get(activeSubscription);
-    if (
-      pending?.verification !== undefined &&
-      entries.some(([session]) => session === pending.session)
-    ) {
-      yield* Deferred.await(pending.verification);
-    }
-    yield* snapshotWriteLock.withPermit(
-      Effect.gen(function* () {
-        // Read under the lock: items buffered across a session change must not land on the
-        // rows the next session loaded.
-        const subscription = yield* Ref.get(activeSubscription);
-        if (subscription?.verification !== undefined) {
-          const settled = yield* pollOpeningVerification(subscription.verification);
-          if (Option.isNone(settled) || settled.value.kind !== "matched") return;
-        }
-        const matchedItems = entries.flatMap(([session, item]) =>
-          session === subscription?.session ? [item] : [],
-        );
-        yield* applyLocked(
-          matchedItems,
-          subscription?.identity ?? null,
-          undefined,
-          subscription?.session,
-        );
-        if (matchedItems.length > 0 && subscription !== null) {
-          if (!(yield* Ref.get(awaitingCompletion))) {
-            yield* cancelSyncWatchdog;
-          } else {
-            yield* armSyncWatchdog(subscription.session, syncAttemptId);
+  const applyItems = Effect.fn("EnvironmentShellState.applyItems", { attributes: routineSpan })(
+    function* (entries: ReadonlyArray<readonly [RpcSession, OrchestrationV2ShellStreamItem]>) {
+      // Buffer opening-session items until initialConfig validates environmentId and shell flags
+      // so an unverified or wrong-environment socket cannot publish or cache rows under environmentId.
+      const pending = yield* Ref.get(activeSubscription);
+      if (
+        pending?.verification !== undefined &&
+        entries.some(([session]) => session === pending.session)
+      ) {
+        yield* Deferred.await(pending.verification);
+      }
+      yield* snapshotWriteLock.withPermit(
+        Effect.gen(function* () {
+          // Read under the lock: items buffered across a session change must not land on the
+          // rows the next session loaded.
+          const subscription = yield* Ref.get(activeSubscription);
+          if (subscription?.verification !== undefined) {
+            const settled = yield* pollOpeningVerification(subscription.verification);
+            if (Option.isNone(settled) || settled.value.kind !== "matched") return;
           }
-        }
-      }),
-    );
-  });
+          const matchedItems = entries.flatMap(([session, item]) =>
+            session === subscription?.session ? [item] : [],
+          );
+          yield* applyLocked(
+            matchedItems,
+            subscription?.identity ?? null,
+            undefined,
+            subscription?.session,
+          );
+          if (matchedItems.length > 0 && subscription !== null) {
+            if (!(yield* Ref.get(awaitingCompletion))) {
+              yield* cancelSyncWatchdog;
+            } else {
+              yield* armSyncWatchdog(subscription.session, syncAttemptId);
+            }
+          }
+        }),
+      );
+    },
+  );
 
   // Each full snapshot supersedes the previous one's fill; links from an older snapshot must
   // not land on rows a newer snapshot reused.

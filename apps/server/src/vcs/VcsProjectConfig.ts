@@ -7,6 +7,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { VcsDriverKind, type VcsDriverKind as VcsDriverKindType } from "@t3tools/contracts";
+import { routineSpan } from "@t3tools/shared/observability";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 
 const ProjectVcsConfig = Schema.Struct({
@@ -69,7 +70,9 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
-  const findConfigPath = Effect.fn("VcsProjectConfig.findConfigPath")(function* (cwd: string) {
+  const findConfigPath = Effect.fn("VcsProjectConfig.findConfigPath", {
+    attributes: routineSpan,
+  })(function* (cwd: string) {
     let current = cwd;
     while (true) {
       const candidate = path.join(current, ".t3code", "vcs.json");
@@ -130,6 +133,7 @@ export const make = Effect.gen(function* () {
 
   const resolveKind: VcsProjectConfig["Service"]["resolveKind"] = Effect.fn(
     "VcsProjectConfig.resolveKind",
+    { attributes: routineSpan },
   )(function* (input) {
     if (input.requestedKind !== undefined && input.requestedKind !== "auto") {
       return input.requestedKind;

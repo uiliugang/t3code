@@ -6,6 +6,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import type { OtlpTraceRecord, TraceSink } from "@t3tools/shared/observability";
+import * as BrowserTraceCollector from "../observability/BrowserTraceCollector.ts";
 import * as TraceDiagnostics from "./TraceDiagnostics.ts";
 
 function ns(ms: number): string {
@@ -345,6 +347,50 @@ describe("TraceDiagnostics", () => {
         diagnostics,
         aggregateLines([...files.values()].flatMap((text) => text.split(/\r?\n/))),
       );
+    }),
+  );
+});
+
+describe("BrowserTraceCollector", () => {
+  it.effect("samples fast routine browser spans only when sampleRoutineSpans is enabled", () =>
+    Effect.gen(function* () {
+      const makeRecord = (name: string, durationMs: number): OtlpTraceRecord => ({
+        type: "otlp-span",
+        name,
+        kind: "internal",
+        traceId: "1".repeat(32),
+        spanId: "1".repeat(14) + "01",
+        sampled: true,
+        startTimeUnixNano: ns(1_000),
+        endTimeUnixNano: ns(1_000 + durationMs),
+        durationMs,
+        attributes: { "t3.trace.routine": true },
+        resourceAttributes: {},
+        scope: { attributes: {} },
+        events: [],
+        links: [],
+        status: { code: "0" },
+      });
+      const records = [makeRecord("fast-routine", 2), makeRecord("slow-routine", 15)];
+
+      const sampledNames: string[] = [];
+      const sampledSink: TraceSink = {
+        filePath: "unused",
+        push: (entry) => sampledNames.push(entry.name),
+        flush: Effect.void,
+        flushSync: () => {},
+        close: () => Effect.void,
+      };
+      yield* BrowserTraceCollector.make(sampledSink, { sampleRoutineSpans: true }).record(records);
+      assert.deepStrictEqual(sampledNames, ["slow-routine"]);
+
+      const unsampledNames: string[] = [];
+      const unsampledSink: TraceSink = {
+        ...sampledSink,
+        push: (entry) => unsampledNames.push(entry.name),
+      };
+      yield* BrowserTraceCollector.make(unsampledSink).record(records);
+      assert.deepStrictEqual(unsampledNames, ["fast-routine", "slow-routine"]);
     }),
   );
 });

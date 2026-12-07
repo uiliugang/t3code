@@ -17,6 +17,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   WS_METHODS,
 } from "@t3tools/contracts";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -194,7 +195,9 @@ export type EnvironmentRpcStreamFailure<TTag extends EnvironmentStreamRpcTag> =
     ? E
     : never;
 
-export const currentSession = Effect.fn("EnvironmentRpc.currentSession")(function* () {
+export const currentSession = Effect.fn("EnvironmentRpc.currentSession", {
+  attributes: routineSpan,
+})(function* () {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   return yield* SubscriptionRef.get(supervisor.session).pipe(
     Effect.flatMap(
@@ -229,15 +232,14 @@ export class RpcPermissionGuard extends Context.Reference<{
   }),
 }) {}
 
-const authorizeRequest = Effect.fn("EnvironmentRpc.authorize")(function* (
-  method: string,
-  input: unknown,
-) {
-  if (clientRpcRequiredScopes(method, input).length === 0) return;
-  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-  const guard = yield* RpcPermissionGuard;
-  yield* guard.authorize(supervisor.target.environmentId, method, input);
-});
+const authorizeRequest = Effect.fn("EnvironmentRpc.authorize", { attributes: routineSpan })(
+  function* (method: string, input: unknown) {
+    if (clientRpcRequiredScopes(method, input).length === 0) return;
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const guard = yield* RpcPermissionGuard;
+    yield* guard.authorize(supervisor.target.environmentId, method, input);
+  },
+);
 
 export const requestInSession = Effect.fn("EnvironmentRpc.request")(function* <
   TTag extends EnvironmentUnaryRpcTag,
