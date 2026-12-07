@@ -1,4 +1,5 @@
-import type { Root, RootContent } from "mdast";
+import type { Definition, Root, RootContent } from "mdast";
+import { taskListMarkerOffset } from "@t3tools/shared/markdownTaskEdits";
 import { unified, type Processor } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
@@ -779,4 +780,218 @@ export function markdownWithTextDirection(markdown: string): string {
     mark(block);
   }
   return applyMarkdownEdits(markdown, edits);
+}
+
+export type NativeMarkdownSegment =
+  | { readonly kind: "markdown"; readonly markdown: string; readonly taskIndexOffset: number }
+  | {
+      readonly kind: "image";
+      readonly raw: string;
+      readonly href: string;
+      readonly alt: string | null;
+      readonly title: string | null;
+    };
+
+export interface SplitNativeMarkdownImages {
+  readonly segments: readonly NativeMarkdownSegment[];
+  readonly definitions: readonly string[];
+}
+
+export type ResolvedNativeMarkdownSegment<T> =
+  | { readonly kind: "markdown"; readonly markdown: string; readonly taskIndexOffset: number }
+  | {
+      readonly kind: "image";
+      readonly raw: string;
+      readonly href: string;
+      readonly image: T;
+    };
+
+interface StandaloneImage {
+  readonly href: string;
+  readonly alt: string | null;
+  readonly title: string | null;
+}
+
+function singleMarkdownSegment(markdown: string): SplitNativeMarkdownImages {
+  return { segments: [{ kind: "markdown", markdown, taskIndexOffset: 0 }], definitions: [] };
+}
+
+// CommonMark definitions apply document-wide, so any definition in the tree can resolve a top-level image.
+function referenceDefinitions(root: Root): Map<string, Definition> {
+  const definitions = new Map<string, Definition>();
+  const visit = (node: MarkdownNode) => {
+    if (node.type === "definition") {
+      const identifier = node.identifier.toUpperCase();
+      if (!definitions.has(identifier)) definitions.set(identifier, node);
+    }
+    if ("children" in node) node.children.forEach(visit);
+  };
+  visit(root);
+  return definitions;
+}
+
+function standaloneImage(
+  block: RootContent,
+  definitions: ReadonlyMap<string, Definition>,
+): StandaloneImage | null {
+  if (block.type !== "paragraph" || block.children.length !== 1) return null;
+  const child = block.children[0]!;
+  if (child.type === "image") {
+    // remark-parse gives an empty alt or title as ""; the native block contract uses null there.
+    return { href: child.url, alt: child.alt || null, title: child.title || null };
+  }
+  if (child.type !== "imageReference") return null;
+  const definition = definitions.get(child.identifier.toUpperCase());
+  return definition
+    ? { href: definition.url, alt: child.alt || null, title: definition.title || null }
+    : null;
+}
+
+// Same rules as markdownTaskList: remark-gfm's checked item, or an empty marker the parser missed.
+function countTaskListItems(node: MarkdownNode, source: string): number {
+  let count = 0;
+  const visit = (current: MarkdownNode) => {
+    if (current.type === "listItem") {
+      const first = current.children[0];
+      const start = current.position?.start.offset;
+      const emptyTask =
+        first?.type === "paragraph" &&
+        /^\[[ xX]\][ \t]*$/.test(
+          source.slice(first.position?.start.offset, first.position?.end.offset),
+        );
+      const marker = start === undefined ? null : taskListMarkerOffset(source, start);
+      if (
+        (typeof current.checked === "boolean" || emptyTask) &&
+        start !== undefined &&
+        marker !== null &&
+        !/[\r\n]/.test(source.slice(start, marker))
+      ) {
+        count += 1;
+      }
+    }
+    if ("children" in current) current.children.forEach(visit);
+  };
+  visit(node);
+  return count;
+}
+
+/**
+ * Splits a native-rendered document so a host can render standalone images as React views in the
+ * flow. Only a top-level paragraph holding just an image splits; nested images, linked images and
+ * inline images stay in a markdown segment.
+ */
+export function splitNativeMarkdownImages(markdown: string): SplitNativeMarkdownImages {
+  if (!markdown.includes("![")) return singleMarkdownSegment(markdown);
+  const [, source] = splitLeadingBom(markdown);
+  const root = parse(source);
+  const definitions = referenceDefinitions(root);
+  const blocks = root.children.map((block) => ({
+    block,
+    image: standaloneImage(block, definitions),
+  }));
+  if (!blocks.some(({ image }) => image !== null)) return singleMarkdownSegment(markdown);
+  const authoredDefinitions = markdownReferenceDefinitions(source);
+  const segments: NativeMarkdownSegment[] = [];
+  let sliceStart: number | undefined;
+  let sliceEnd = 0;
+  let sliceHasContent = false;
+  let sliceTasks = 0;
+  let taskIndexOffset = 0;
+  const flush = () => {
+    if (sliceStart === undefined) return;
+    if (sliceHasContent) {
+      segments.push({
+        kind: "markdown",
+        markdown: withReferenceDefinitions(source.slice(sliceStart, sliceEnd), authoredDefinitions),
+        taskIndexOffset,
+      });
+      taskIndexOffset += sliceTasks;
+    }
+    sliceStart = undefined;
+    sliceHasContent = false;
+    sliceTasks = 0;
+  };
+  for (const { block, image } of blocks) {
+    const start = block.position?.start.offset;
+    const end = block.position?.end.offset;
+    if (start === undefined || end === undefined) continue;
+    if (image) {
+      flush();
+      segments.push({ kind: "image", raw: source.slice(start, end), ...image });
+      continue;
+    }
+    sliceStart ??= start;
+    sliceEnd = end;
+    if (block.type !== "definition") {
+      sliceHasContent = true;
+      sliceTasks += countTaskListItems(block, source);
+    }
+  }
+  flush();
+  return { segments, definitions: authoredDefinitions };
+}
+
+/**
+ * Asks `renderImage` about each split image and folds the ones it declines back into neighboring
+ * markdown, so they keep native rendering and the document stays one column.
+ */
+export function resolveNativeMarkdownSegments<T>(
+  split: SplitNativeMarkdownImages,
+  renderImage: (image: {
+    readonly href: string;
+    readonly alt: string | null;
+    readonly title: string | null;
+  }) => T | null | undefined,
+): ReadonlyArray<ResolvedNativeMarkdownSegment<T>> {
+  const resolved: ResolvedNativeMarkdownSegment<T>[] = [];
+  let pending: { readonly parts: string[]; taskIndexOffset: number; hasMarkdown: boolean } | null =
+    null;
+  const append = (part: string, taskIndexOffset: number | null) => {
+    if (!pending) {
+      pending = {
+        parts: [part],
+        taskIndexOffset: taskIndexOffset ?? 0,
+        hasMarkdown: taskIndexOffset !== null,
+      };
+      return;
+    }
+    pending.parts.push(part);
+    // A raw image contributes no tasks, so the first markdown slice owns the chunk's offset.
+    if (taskIndexOffset !== null && !pending.hasMarkdown) {
+      pending.taskIndexOffset = taskIndexOffset;
+      pending.hasMarkdown = true;
+    }
+  };
+  const flush = () => {
+    if (!pending) return;
+    let markdown = pending.parts.join("\n\n");
+    // A dropped definition-only slice held the reply's definitions, and prose or code in this
+    // chunk may repeat their text without defining them. Restore only the ones it lacks.
+    if (split.definitions.length > 0 && markdown.includes("[")) {
+      const existing = new Set(markdownReferenceDefinitions(markdown));
+      const missing = split.definitions.filter((definition) => !existing.has(definition));
+      if (missing.length > 0) markdown = `${missing.join("\n")}\n\n${markdown}`;
+    }
+    resolved.push({
+      kind: "markdown",
+      markdown,
+      taskIndexOffset: pending.taskIndexOffset,
+    });
+    pending = null;
+  };
+  for (const segment of split.segments) {
+    if (segment.kind === "markdown") {
+      append(segment.markdown, segment.taskIndexOffset);
+      continue;
+    }
+    const image = renderImage({ href: segment.href, alt: segment.alt, title: segment.title });
+    if (image === null || image === undefined) {
+      append(segment.raw, null);
+      continue;
+    }
+    flush();
+    resolved.push({ kind: "image", raw: segment.raw, href: segment.href, image });
+  }
+  flush();
+  return resolved;
 }

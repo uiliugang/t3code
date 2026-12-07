@@ -7,6 +7,9 @@ import {
   markdownWithInlineFileLinks,
   markdownWithTableBreaks,
   markdownWithTextDirection,
+  resolveNativeMarkdownSegments,
+  splitNativeMarkdownImages,
+  type ResolvedNativeMarkdownSegment,
 } from "../lib/markdownDocument";
 import { useGT } from "gt-react-native";
 import { isValidElement, useMemo, useState, type ReactElement, type ReactNode } from "react";
@@ -16,15 +19,23 @@ import {
   type AccessibilityLabels,
   type MarkdownCodeBlock,
   type MarkdownImageBlock,
+  type MarkdownImageOccurrence,
+  type MarkdownImageSource,
   type MarkdownLinkOccurrence,
+  type MarkdownRenderers,
   type MarkdownStyle,
   type SelectionCopyEvent,
+  type TaskListItemPressEvent,
+  type TextContextMenuItem,
   type TextSelectionMenuConfig,
 } from "react-native-enriched-markdown";
 import { codeFenceRenderer } from "./codeBlockMarkdown";
 import { HighlightedCodeBlock } from "./HighlightedCodeBlock";
 import { MermaidCodeBlock } from "./MermaidCodeBlock";
-import type { SelectableMarkdownTextProps } from "./SelectableMarkdownText.types";
+import type {
+  MarkdownFileContextMenu,
+  SelectableMarkdownTextProps,
+} from "./SelectableMarkdownText.types";
 
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { Menu } from "../components/ui/Menu";
@@ -246,6 +257,217 @@ function codeBlockElement(
   return undefined;
 }
 
+interface EnrichedMarkdownSegmentShared {
+  readonly props: SelectableMarkdownTextProps;
+  readonly fileHrefs: ReadonlySet<string>;
+  readonly textLinkRegex: RegExp | null;
+  readonly baseMarkdownStyle: MarkdownStyle;
+  readonly renderers: MarkdownRenderers;
+  readonly resolveImageSource:
+    | ((image: MarkdownImageOccurrence) => Promise<MarkdownImageSource | undefined>)
+    | undefined;
+  readonly accessibilityLabels: AccessibilityLabels;
+  readonly selectionMenuConfig: TextSelectionMenuConfig;
+  readonly copyLinksAs: "markdown" | undefined;
+  readonly contextMenuItems: TextContextMenuItem[] | undefined;
+  readonly onSelectionCopy: ((event: SelectionCopyEvent) => void) | undefined;
+  readonly onLinkPress: (url: string) => void;
+  readonly onLinkLongPress: ((event: { readonly url: string }) => void) | undefined;
+  readonly onImagePress: ((url: string) => void) | undefined;
+  readonly modelContextMenu: (url: string) => MarkdownFileContextMenu | undefined;
+  readonly performMenuAction: (url: string, actionId: string) => void;
+  readonly mathRenderingEnabled: boolean;
+}
+
+/** One native document chunk. Each owns its link state, so splitting a reply keeps link pills per chunk. */
+function EnrichedMarkdownSegment(props: {
+  readonly markdown: string;
+  readonly taskIndexOffset: number;
+  readonly shared: EnrichedMarkdownSegmentShared;
+}) {
+  const { markdown, taskIndexOffset, shared } = props;
+  const t = useUiTranslation();
+  const [parsedLinkUrls, setParsedLinkUrls] = useState<ReadonlyArray<string>>([]);
+  const onLinksChange = (links: MarkdownLinkOccurrence[]) => {
+    const urls = [...new Set(links.map((link) => link.url))];
+    setParsedLinkUrls((previous) =>
+      previous.length === urls.length && previous.every((url, index) => url === urls[index])
+        ? previous
+        : urls,
+    );
+  };
+  // Recognized text links are added as the text is drawn, so onLinksChange never reports them.
+  const textLinkKey = useMemo(
+    () =>
+      shared.textLinkRegex
+        ? [...new Set(markdown.match(new RegExp(shared.textLinkRegex.source, "gu")) ?? [])].join(
+            "\n",
+          )
+        : "",
+    [markdown, shared.textLinkRegex],
+  );
+  const linkUrls = textLinkKey
+    ? [...new Set([...parsedLinkUrls, ...textLinkKey.split("\n")])]
+    : parsedLinkUrls;
+  const { linkVariants, linkPillContent } = useEnrichedLinkVariants(
+    linkUrls,
+    shared.props,
+    shared.fileHrefs,
+  );
+  const markdownStyle = useMemo(
+    () => ({ ...shared.baseMarkdownStyle, linkVariants }),
+    [shared.baseMarkdownStyle, linkVariants],
+  );
+  const linkRecognition = useMemo(
+    () => ({ text: shared.textLinkRegex ?? undefined }),
+    [shared.textLinkRegex],
+  );
+  const linkContextMenuItems =
+    Platform.OS === "ios" &&
+    (shared.props.fileContextMenu || shared.props.onLinkPress || shared.props.onImagePress)
+      ? Object.fromEntries(
+          linkUrls.map((url) => {
+            const menu = shared.modelContextMenu(url) ??
+              shared.props.fileContextMenu?.(url) ?? {
+                title: url,
+                actions: [
+                  { id: "enriched-open-link", title: t("Open link") },
+                  { id: "enriched-copy-link", title: t("Copy link") },
+                  { id: "enriched-share-link", title: t("Share link") },
+                ],
+              };
+            return [
+              enrichedLinkVariantPattern(url),
+              menu.actions.map((action) => ({
+                text: action.title,
+                disabled: "disabled" in action && action.disabled,
+                onPress: () => shared.performMenuAction(url, action.id),
+              })),
+            ];
+          }),
+        )
+      : undefined;
+  // Native counts checkboxes per rendered document, so restore the reply-wide index.
+  const onTaskListItemPress = shared.props.onTaskListItemPress
+    ? (event: TaskListItemPressEvent) =>
+        shared.props.onTaskListItemPress?.({
+          index: event.index + taskIndexOffset,
+          checked: event.checked,
+          text: event.text,
+        })
+    : undefined;
+  return (
+    <EnrichedMarkdownText
+      markdown={markdown}
+      markdownStyle={markdownStyle}
+      writingDirection={shared.props.writingDirection}
+      onLinksChange={onLinksChange}
+      renderers={shared.renderers}
+      resolveImageSource={shared.resolveImageSource}
+      onImagePress={shared.onImagePress ? ({ url }) => shared.onImagePress?.(url) : undefined}
+      linkRecognition={linkRecognition}
+      containerStyle={{ flexShrink: 1, minWidth: 0 }}
+      flavor="github"
+      selectable
+      contextMenuItems={shared.contextMenuItems}
+      copyLinksAs={shared.copyLinksAs}
+      onSelectionCopy={shared.onSelectionCopy}
+      selectionMenuConfig={shared.selectionMenuConfig}
+      selectionColor={shared.props.textStyle.selectionColor}
+      selectionHandleColor={shared.props.textStyle.selectionHandleColor}
+      md4cFlags={{
+        latexMath: shared.mathRenderingEnabled,
+        hardSoftBreaks: shared.props.preserveSoftBreaks ?? false,
+        admonitions: true,
+        preserveWindowsPaths: true,
+      }}
+      enableTaskListItemToggle={shared.props.onTaskListItemPress !== undefined}
+      onTaskListItemPress={onTaskListItemPress}
+      enableCodeBlockWrapToggle
+      spoilerOverlay="solid"
+      onLinkPress={
+        shared.props.onLinkPress || shared.props.onImagePress
+          ? ({ url }) => shared.onLinkPress(url)
+          : undefined
+      }
+      onLinkLongPress={shared.onLinkLongPress}
+      linkContextMenuItems={linkContextMenuItems}
+      linkPillContent={linkPillContent}
+      accessibilityLabels={shared.accessibilityLabels}
+    />
+  );
+}
+
+/** Stable keys by occurrence, so streaming appends never remount earlier images or chunks. */
+function keyedSegments<T>(
+  segments: ReadonlyArray<ResolvedNativeMarkdownSegment<T>>,
+): ReadonlyArray<{ readonly key: string; readonly segment: ResolvedNativeMarkdownSegment<T> }> {
+  const imageOccurrences = new Map<string, number>();
+  let markdownIndex = 0;
+  return segments.map((segment) => {
+    if (segment.kind === "markdown") {
+      const key = `markdown:${markdownIndex}`;
+      markdownIndex += 1;
+      return { key, segment };
+    }
+    const occurrence = imageOccurrences.get(segment.href) ?? 0;
+    imageOccurrences.set(segment.href, occurrence + 1);
+    return { key: `image:${segment.href}:${occurrence}`, segment };
+  });
+}
+
+/**
+ * Standalone images render as React views in the same column instead of native slots. On Android the
+ * library positions those slots with StaticLayout while its text uses AppCompatTextView, and the two
+ * disagree in height on some devices, sliding every image out of place.
+ */
+function EnrichedMarkdownSegments(props: {
+  readonly segments: ReadonlyArray<ResolvedNativeMarkdownSegment<ReactElement>>;
+  readonly fallbackMarkdown: string;
+  readonly shared: EnrichedMarkdownSegmentShared;
+}) {
+  const only = props.segments.length === 1 ? props.segments[0] : undefined;
+  if (props.segments.length === 0 || only?.kind === "markdown") {
+    return (
+      <EnrichedMarkdownSegment
+        markdown={only?.kind === "markdown" ? only.markdown : props.fallbackMarkdown}
+        taskIndexOffset={only?.kind === "markdown" ? only.taskIndexOffset : 0}
+        shared={props.shared}
+      />
+    );
+  }
+  return (
+    <>
+      {keyedSegments(props.segments).map(({ key, segment }, index) => {
+        if (segment.kind === "markdown") {
+          return (
+            <EnrichedMarkdownSegment
+              key={key}
+              markdown={segment.markdown}
+              taskIndexOffset={segment.taskIndexOffset}
+              shared={props.shared}
+            />
+          );
+        }
+        const previous = props.segments[index - 1];
+        const next = props.segments[index + 1];
+        // Matches Enriched's own rhythm: paragraph marginBottom 8, image marginBottom 16, no trailing margin.
+        return (
+          <View
+            key={key}
+            style={{
+              marginTop: previous?.kind === "markdown" ? 8 : 0,
+              marginBottom: next === undefined ? 0 : 16,
+            }}
+          >
+            {segment.image}
+          </View>
+        );
+      })}
+    </>
+  );
+}
+
 export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
   const t = useUiTranslation();
 
@@ -304,38 +526,15 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
       markdown: markdownWithTextDirection(markdownWithTableBreaks(files.markdown)),
     };
   }, [props.markdown, fileEmbedLabel]);
-  const [parsedLinkUrls, setParsedLinkUrls] = useState<ReadonlyArray<string>>([]);
-  const onLinksChange = (links: MarkdownLinkOccurrence[]) => {
-    const urls = [...new Set(links.map((link) => link.url))];
-    setParsedLinkUrls((previous) =>
-      previous.length === urls.length && previous.every((url, index) => url === urls[index])
-        ? previous
-        : urls,
-    );
-  };
   const textLinkRegex = useMemo(
     () => enrichedTextLinkRegex(props.skills, props.models),
     [props.skills, props.models],
   );
-  // Recognized text links are added as the text is drawn, so
-  // onLinksChange never reports them. Joined so a streaming tick keeps the value.
-  const textLinkKey = useMemo(
-    () =>
-      textLinkRegex
-        ? [...new Set(markdown.match(new RegExp(textLinkRegex.source, "gu")) ?? [])].join("\n")
-        : "",
-    [markdown, textLinkRegex],
-  );
-  const linkUrls = textLinkKey
-    ? [...new Set([...parsedLinkUrls, ...textLinkKey.split("\n")])]
-    : parsedLinkUrls;
-  const { linkVariants, linkPillContent } = useEnrichedLinkVariants(linkUrls, props, fileHrefs);
-  const linkRecognition = useMemo(() => ({ text: textLinkRegex ?? undefined }), [textLinkRegex]);
   const [activeMenu, setActiveMenu] = useState<{
     url: string;
     menu: NonNullable<ReturnType<NonNullable<typeof props.fileContextMenu>>>;
   } | null>(null);
-  const { fileContextMenu, onFileContextMenuAction } = props;
+  const { onFileContextMenuAction } = props;
   const onLinkPress = (url: string) => {
     const model = enrichedModelReference(url, props.models);
     if (model) {
@@ -362,30 +561,6 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     else if (actionId === "enriched-share-link") void Share.share({ message: url });
     else onFileContextMenuAction?.(url, actionId);
   };
-  const linkContextMenuItems =
-    Platform.OS === "ios" && (fileContextMenu || props.onLinkPress || props.onImagePress)
-      ? Object.fromEntries(
-          linkUrls.map((url) => {
-            const menu = modelContextMenu(url) ??
-              fileContextMenu?.(url) ?? {
-                title: url,
-                actions: [
-                  { id: "enriched-open-link", title: t("Open link") },
-                  { id: "enriched-copy-link", title: t("Copy link") },
-                  { id: "enriched-share-link", title: t("Share link") },
-                ],
-              };
-            return [
-              enrichedLinkVariantPattern(url),
-              menu.actions.map((action) => ({
-                text: action.title,
-                disabled: "disabled" in action && action.disabled,
-                onPress: () => performMenuAction(url, action.id),
-              })),
-            ];
-          }),
-        )
-      : undefined;
   const contextClipboardFragment = useMemo(
     () => decodeComposerContextFragment(props.contextClipboardFragment),
     [props.contextClipboardFragment],
@@ -409,12 +584,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
         : style.paragraph,
     };
   }, [props.textStyle, props.textAlign, themeAppearance, fontScale]);
-  // Link variants change as a message streams. The code renderer reads only the base style, so
-  // it stays the same function and the library keeps its rendered blocks.
-  const markdownStyle = useMemo(
-    () => ({ ...baseMarkdownStyle, linkVariants }),
-    [baseMarkdownStyle, linkVariants],
-  );
+  // The code renderer reads only the base style, so it stays the same function across link changes.
   const renderers = {
     image: renderImage
       ? (block: MarkdownImageBlock) => {
@@ -440,6 +610,22 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
       ),
   };
   const resolveNativeImageSource = useRetryingImageSource(resolveImageSource);
+  // Callers may pass a fresh renderer closure on every render; splitting only needs to know one exists.
+  const hasImageRenderer = renderImage !== undefined;
+  const splitSegments = useMemo(
+    () => (hasImageRenderer ? splitNativeMarkdownImages(markdown) : null),
+    [markdown, hasImageRenderer],
+  );
+  const segments = useMemo(
+    () =>
+      splitSegments
+        ? resolveNativeMarkdownSegments(splitSegments, (image) => {
+            const element = renderImage?.(image);
+            return isValidElement(element) ? element : null;
+          })
+        : null,
+    [splitSegments, renderImage],
+  );
   const renderMarkdown = (openAndroidMenu?: () => void) => {
     const onLinkLongPress =
       Platform.OS === "android" && props.fileContextMenu
@@ -456,6 +642,36 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
             openAndroidMenu?.();
           }
         : undefined;
+    const shared: EnrichedMarkdownSegmentShared = {
+      props,
+      fileHrefs,
+      textLinkRegex,
+      baseMarkdownStyle,
+      renderers,
+      resolveImageSource: resolveNativeImageSource,
+      accessibilityLabels,
+      selectionMenuConfig,
+      copyLinksAs: contextClipboardFragment ? "markdown" : undefined,
+      contextMenuItems: props.onCiteText
+        ? [
+            {
+              text: gt({ context: "verb, quote selected text" })`Cite`,
+              icon: "quote.bubble",
+              onPress: ({ text }) => props.onCiteText?.(text),
+            },
+          ]
+        : undefined,
+      onSelectionCopy,
+      onLinkPress,
+      onLinkLongPress,
+      onImagePress:
+        props.onImagePress || props.onLinkPress
+          ? (url) => (props.onImagePress ?? props.onLinkPress)?.(url)
+          : undefined,
+      modelContextMenu,
+      performMenuAction,
+      mathRenderingEnabled,
+    };
 
     return (
       <View
@@ -466,56 +682,15 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
           marginBottom: props.marginBottom,
         }}
       >
-        <EnrichedMarkdownText
-          markdown={markdown}
-          markdownStyle={markdownStyle}
-          writingDirection={props.writingDirection}
-          onLinksChange={onLinksChange}
-          renderers={renderers}
-          resolveImageSource={resolveNativeImageSource}
-          onImagePress={
-            props.onImagePress || props.onLinkPress
-              ? ({ url }) => (props.onImagePress ?? props.onLinkPress)?.(url)
-              : undefined
-          }
-          linkRecognition={linkRecognition}
-          containerStyle={{ flexShrink: 1, minWidth: 0 }}
-          flavor="github"
-          selectable
-          contextMenuItems={
-            props.onCiteText
-              ? [
-                  {
-                    text: gt({ context: "verb, quote selected text" })`Cite`,
-                    icon: "quote.bubble",
-                    onPress: ({ text }) => props.onCiteText?.(text),
-                  },
-                ]
-              : undefined
-          }
-          copyLinksAs={contextClipboardFragment ? "markdown" : undefined}
-          onSelectionCopy={onSelectionCopy}
-          selectionMenuConfig={selectionMenuConfig}
-          selectionColor={props.textStyle.selectionColor}
-          selectionHandleColor={props.textStyle.selectionHandleColor}
-          md4cFlags={{
-            latexMath: mathRenderingEnabled,
-            hardSoftBreaks: props.preserveSoftBreaks ?? false,
-            admonitions: true,
-            preserveWindowsPaths: true,
-          }}
-          enableTaskListItemToggle={props.onTaskListItemPress !== undefined}
-          onTaskListItemPress={props.onTaskListItemPress}
-          enableCodeBlockWrapToggle
-          spoilerOverlay="solid"
-          onLinkPress={
-            props.onLinkPress || props.onImagePress ? ({ url }) => onLinkPress(url) : undefined
-          }
-          onLinkLongPress={onLinkLongPress}
-          linkContextMenuItems={linkContextMenuItems}
-          linkPillContent={linkPillContent}
-          accessibilityLabels={accessibilityLabels}
-        />
+        {segments ? (
+          <EnrichedMarkdownSegments
+            segments={segments}
+            fallbackMarkdown={markdown}
+            shared={shared}
+          />
+        ) : (
+          <EnrichedMarkdownSegment markdown={markdown} taskIndexOffset={0} shared={shared} />
+        )}
       </View>
     );
   };
