@@ -1,5 +1,9 @@
 import {
   DEFAULT_CLIENT_SETTINGS,
+  type DiscoveredSkill,
+  type ManagedSkill,
+  type SkillInspect,
+  type SkillInspection,
   type SkillMutation,
   type SkillSnapshot,
   type SkillTarget,
@@ -9,7 +13,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
-import { AddSource, InstallDialog, Targets } from "./SkillsSettings";
+import { AddSource, DiscoveredSkillRow, InstallDialog, SkillRow, Targets } from "./SkillsSettings";
 
 import "../../index.css";
 
@@ -327,4 +331,201 @@ it("parses pasted CLI install commands and respects the auto-sync toggle and edi
     targetIds: ["directory:shared", "claude"],
     bindingScope: "all",
   });
+});
+
+it("views single skill files inline and opens skill or usage locations in the file manager", async () => {
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  const open = vi
+    .fn<(path: string, options?: { readonly reveal?: boolean }) => Promise<void>>()
+    .mockResolvedValue(undefined);
+  const fileManager = {
+    label: "Open in Finder",
+    revealLabel: "Reveal in Finder",
+    canReveal: true,
+    open,
+  };
+  const inspect = vi
+    .fn<(input: SkillInspect) => Promise<SkillInspection | null>>()
+    .mockImplementation(async (input) => {
+      if (input.type !== "view") return null;
+      if (input.file === "references/guide.md") {
+        return {
+          name: "citadel",
+          description: "Wiki helper",
+          digest: "abcdef1234567890",
+          candidateDigest: null,
+          directory: "/Users/test/.t3/userdata/skills/working/citadel/v1",
+          external: false,
+          truncated: false,
+          files: [
+            { path: "SKILL.md", status: "unchanged", before: "", after: "" },
+            {
+              path: "references/guide.md",
+              status: "unchanged",
+              before: "",
+              after: "# Reference content",
+            },
+          ],
+        };
+      }
+      return {
+        name: "citadel",
+        description: "Wiki helper",
+        digest: "abcdef1234567890",
+        candidateDigest: null,
+        directory: "/Users/test/.t3/userdata/skills/working/citadel/v1",
+        external: false,
+        truncated: false,
+        files: [
+          { path: "SKILL.md", status: "unchanged", before: "", after: "# Main SKILL.md" },
+          { path: "references/guide.md", status: "unchanged", before: "", after: "" },
+        ],
+      };
+    });
+  const skill: ManagedSkill = {
+    id: "citadel-id",
+    name: "citadel",
+    description: "Wiki helper",
+    sourceId: "meituan",
+    sourceLabel: "Meituan Skills",
+    locator: "citadel",
+    requestedSkill: "",
+    versions: [{ digest: "abcdef1234567890", createdAt: "2026-12-07T00:00:00.000Z" }],
+    activeDigest: "abcdef1234567890",
+    availableDigest: null,
+    bindings: [
+      {
+        id: "directory:shared",
+        label: "Shared skills",
+        directory: "/Users/test/.agents/skills",
+        status: "linked",
+      },
+      {
+        id: "claude",
+        label: "Claude Code",
+        directory: "/Users/test/.claude/skills",
+        status: "missing",
+      },
+    ],
+    backups: [
+      {
+        original: "/Users/test/.agents/skills/citadel",
+        backup: "/Users/test/.t3/userdata/skills/backups/citadel-id/0",
+      },
+    ],
+    policy: "automatic",
+    status: "ready",
+    failure: null,
+    checkedAt: "2026-12-07T00:00:00.000Z",
+  };
+  const data: SkillSnapshot = {
+    sources: [
+      {
+        id: "meituan",
+        label: "Meituan Skills",
+        kind: "mtskills",
+        enabled: true,
+        executable: "mtskills",
+        registry: "",
+      },
+    ],
+    skills: [skill],
+    customTargets: [],
+    targets: [],
+    operation: null,
+    lastFailure: null,
+    discovered: [],
+  };
+  {
+    await using rowScreen = await render(
+      <SkillRow
+        skill={skill}
+        data={data}
+        mutate={vi.fn().mockResolvedValue(true)}
+        inspect={inspect}
+        fileManager={fileManager}
+        canManage
+        selected={false}
+        onSelect={vi.fn()}
+      />,
+    );
+    await userEvent.click(rowScreen.getByRole("button", { name: "Details" }));
+    await userEvent.click(rowScreen.getByRole("tab", { name: "Files" }));
+    expect(inspect).toHaveBeenCalledWith({ type: "view", source: { id: "citadel-id" } });
+    await expect.element(rowScreen.getByText("# Main SKILL.md")).toBeVisible();
+
+    await userEvent.click(
+      rowScreen.getByRole("button", {
+        name: "Open in Finder: /Users/test/.t3/userdata/skills/working/citadel/v1",
+      }),
+    );
+    expect(open).toHaveBeenCalledWith("/Users/test/.t3/userdata/skills/working/citadel/v1", {
+      reveal: false,
+    });
+
+    await userEvent.click(rowScreen.getByRole("option", { name: "references/guide.md" }));
+    expect(inspect).toHaveBeenCalledWith({
+      type: "view",
+      source: { id: "citadel-id" },
+      file: "references/guide.md",
+    });
+    await expect.element(rowScreen.getByText("# Reference content")).toBeVisible();
+    await userEvent.click(
+      rowScreen.getByRole("button", {
+        name: "Reveal in Finder: /Users/test/.t3/userdata/skills/working/citadel/v1/references/guide.md",
+      }),
+    );
+    expect(open).toHaveBeenLastCalledWith(
+      "/Users/test/.t3/userdata/skills/working/citadel/v1/references/guide.md",
+      { reveal: true },
+    );
+
+    await userEvent.click(rowScreen.getByRole("tab", { name: "Usage locations" }));
+    await userEvent.click(
+      rowScreen.getByRole("button", {
+        name: "Reveal in Finder: /Users/test/.agents/skills/citadel",
+      }),
+    );
+    expect(open).toHaveBeenLastCalledWith("/Users/test/.agents/skills/citadel", { reveal: true });
+
+    await userEvent.click(rowScreen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Open in Finder" }));
+    expect(open).toHaveBeenLastCalledWith("/Users/test/.agents/skills/citadel");
+  }
+
+  open.mockClear();
+  inspect.mockClear();
+  const discovered: DiscoveredSkill = {
+    name: "my-skill",
+    description: "Discovered helper",
+    provider: "Shared skills",
+    path: "/Users/test/.agents/skills/my-skill/SKILL.md",
+    external: false,
+  };
+  await using discoveredScreen = await render(
+    <DiscoveredSkillRow
+      skill={discovered}
+      name="my-skill"
+      inspect={inspect}
+      fileManager={fileManager}
+      canManage
+      selected={false}
+      onSelect={vi.fn()}
+    />,
+  );
+  await userEvent.click(
+    discoveredScreen.getByRole("button", {
+      name: "Reveal in Finder: /Users/test/.agents/skills/my-skill/SKILL.md",
+    }),
+  );
+  expect(open).toHaveBeenCalledWith("/Users/test/.agents/skills/my-skill/SKILL.md", {
+    reveal: true,
+  });
+
+  await userEvent.click(discoveredScreen.getByRole("button", { name: "Details" }));
+  expect(inspect).toHaveBeenCalledWith({
+    type: "view",
+    source: { path: "/Users/test/.agents/skills/my-skill/SKILL.md" },
+  });
+  await expect.element(discoveredScreen.getByText("# Main SKILL.md")).toBeVisible();
 });

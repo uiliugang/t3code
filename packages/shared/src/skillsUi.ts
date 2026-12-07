@@ -375,7 +375,13 @@ export function skillSelection(skill: ManagedSkill, choices: ReadonlyArray<strin
   };
 }
 export function skillNextCheck(skill: ManagedSkill) {
-  if (skill.policy === "manual" || skill.policy === "pinned" || skill.snapshotOnly) return null;
+  if (
+    skill.policy === "manual" ||
+    skill.policy === "pinned" ||
+    skill.snapshotOnly ||
+    !skill.activeDigest
+  )
+    return null;
   const previous = Math.max(
     Date.parse(skill.checkedAt ?? "") || 0,
     Date.parse(skill.lastAttemptAt ?? "") || 0,

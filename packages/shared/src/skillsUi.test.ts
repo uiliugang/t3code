@@ -15,6 +15,7 @@ import {
   skillSourceFailure,
   skillUnlinkedManagedSkills,
   skillFollowsAllLocations,
+  skillNextCheck,
   parseSkillInstallInput,
 } from "./skillsUi.ts";
 
@@ -732,5 +733,23 @@ describe("parseSkillInstallInput", () => {
     for (const value of ["", "   ", "$ ", "mtcurl", "install something", "foo bar"]) {
       expect(parseSkillInstallInput(value, installSources)).toBeNull();
     }
+  });
+});
+
+describe("skillNextCheck", () => {
+  it("returns the next scheduled check only for installed auto-checked skills", () => {
+    const installed: ManagedSkill = {
+      ...skill,
+      activeDigest: "digest-1",
+      checkedAt: "2026-12-07T02:24:08.000Z",
+    };
+    expect(skillNextCheck(installed)).toBe("2026-12-08T02:24:08.000Z");
+    expect(skillNextCheck({ ...installed, lastAttemptAt: "2026-12-07T03:00:00.000Z" })).toBe(
+      "2026-12-08T03:00:00.000Z",
+    );
+    expect(skillNextCheck({ ...installed, activeDigest: null })).toBeNull();
+    expect(skillNextCheck({ ...installed, policy: "manual" })).toBeNull();
+    expect(skillNextCheck({ ...installed, policy: "pinned" })).toBeNull();
+    expect(skillNextCheck({ ...installed, snapshotOnly: true })).toBeNull();
   });
 });
