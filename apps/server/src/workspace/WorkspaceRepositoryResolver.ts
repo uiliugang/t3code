@@ -1,5 +1,6 @@
 import {
   ExecutionResourceId,
+  GitCommandError,
   type ProjectWorkspaceConfigInput,
   ProjectScript,
   ProjectWorkspaceRoot,
@@ -54,6 +55,9 @@ export class WorkspaceRepositoryResolver extends Context.Service<
     readonly inspect: (
       cwd: string,
     ) => Effect.Effect<WorkspaceCheckoutIdentity, WorkspaceRepositoryError>;
+    readonly inspectIfRepository: (
+      cwd: string,
+    ) => Effect.Effect<WorkspaceCheckoutIdentity | null, WorkspaceRepositoryError>;
     readonly verify: (
       identity: WorkspaceCheckoutIdentity,
     ) => Effect.Effect<void, WorkspaceRepositoryError>;
@@ -81,6 +85,26 @@ const RepositorySettings = Schema.Struct({
   setupScript: Schema.NullOr(ProjectScript),
 });
 const sameSettings = Schema.toEquivalence(RepositorySettings);
+
+const INSPECT_ARGS = [
+  "rev-parse",
+  "--path-format=absolute",
+  "--show-toplevel",
+  "--absolute-git-dir",
+  "--git-common-dir",
+] as const;
+
+// Any inherited GIT_TRACE* setting would prepend trace lines to the real diagnostic, so pin them off.
+const NON_REPO_PROBE_ENV = {
+  LC_ALL: "C",
+  GIT_TRACE: "0",
+  GIT_TRACE_SETUP: "0",
+  GIT_TRACE_PERFORMANCE: "0",
+  GIT_TRACE_BARE: "0",
+  GIT_TRACE2: "0",
+  GIT_TRACE2_PERF: "0",
+  GIT_TRACE2_EVENT: "0",
+} as const;
 
 const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
@@ -114,61 +138,172 @@ const make = Effect.gen(function* () {
     return encodeIdentityParts([String(info.dev), String(ino), String(birthtime)]);
   });
 
-  const inspect = Effect.fn("WorkspaceRepositoryResolver.inspect")(
+  const hasEntry = Effect.fnUntraced(function* (target: string) {
+    return yield* fs.lstat(target).pipe(
+      Effect.as(true),
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+      Effect.orElseSucceed(() => true),
+    );
+  });
+
+  // A `.git` marker or a bare repository layout means Git owns this directory, so a missing
+  // `.git` alone does not make it absent. Only stat `config` here; the extra Git probe runs for
+  // bare layouts, leaving ordinary non-Git directories at zero extra Git processes.
+  const hasRepositoryMarker = Effect.fnUntraced(function* (directory: string) {
+    if (yield* hasEntry(path.join(directory, ".git"))) return true;
+    const config = path.join(directory, "config");
+    const hasConfig = yield* fs.stat(config).pipe(
+      Effect.map((info) => info.type === "File"),
+      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+      Effect.orElseSucceed(() => true),
+    );
+    if (!hasConfig) return false;
+    const bare = yield* git
+      .execute({
+        operation: "WorkspaceRepositoryResolver.inspect",
+        cwd: directory,
+        args: ["config", "--no-includes", "--file", config, "--bool", "--get", "core.bare"],
+        env: NON_REPO_PROBE_ENV,
+        allowNonZeroExit: true,
+      })
+      .pipe(Effect.option);
+    if (Option.isNone(bare) || bare.value.stdout.trim() === "true") return true;
+    return (
+      bare.value.exitCode !== 0 &&
+      (yield* hasEntry(path.join(directory, "objects"))) &&
+      (yield* hasEntry(path.join(directory, "refs")))
+    );
+  });
+
+  // Accept only Git's top-of-stderr non-repository discovery diagnostic when no repository marker
+  // exists within Git's discovery scope, so broken clones, worktrees and bare repositories still
+  // surface as errors. GIT_CEILING_DIRECTORIES bounds that scope just as it bounds Git's own.
+  const isAbsentRepository = Effect.fnUntraced(function* (realCwd: string, stderr: string) {
+    if (!/^fatal: not a git repository \(/i.test(stderr)) return false;
+    const startStat = yield* fs.stat(realCwd).pipe(Effect.orElseSucceed(() => null));
+    if (startStat === null) return false;
+    let maxLevels = Infinity;
+    const normalizedCwd = realCwd.split(path.sep).join("/");
+    const stopBefore = (ancestor: string) => {
+      const prefix = `${ancestor.split(path.sep).join("/").replace(/\/$/u, "")}/`;
+      if (normalizedCwd.startsWith(prefix) && normalizedCwd.length > prefix.length) {
+        maxLevels = Math.min(maxLevels, normalizedCwd.slice(prefix.length).split("/").length);
+      }
+    };
+    const ceilings = (yield* HostProcess.Environment).GIT_CEILING_DIRECTORIES;
+    let resolveSymlinks = true;
+    for (const entry of ceilings?.split(path.sep === "\\" ? ";" : ":") ?? []) {
+      if (!entry) resolveSymlinks = false;
+      else if (path.isAbsolute(entry)) {
+        const ceiling = resolveSymlinks
+          ? yield* fs.realPath(entry).pipe(Effect.orElseSucceed(() => undefined))
+          : entry;
+        if (ceiling) stopBefore(ceiling);
+      }
+    }
+    let directory = realCwd;
+    for (let levels = 0; ; levels++) {
+      if (levels >= maxLevels) return true;
+      if (yield* hasRepositoryMarker(directory)) return false;
+      const parent = path.dirname(directory);
+      if (parent === directory) return true;
+      const parentStat = yield* fs.stat(parent).pipe(Effect.orElseSucceed(() => null));
+      if (parentStat === null) return false;
+      if (parentStat.dev !== startStat.dev) return true;
+      directory = parent;
+    }
+  });
+
+  // Shared by inspect and inspectIfRepository, which trace the same outer inspect span.
+  const resolveCheckoutIdentity = Effect.fnUntraced(function* (
+    cwd: string,
+    realCwd: string,
+    combined: { readonly stdout: string; readonly stdoutTruncated: boolean },
+  ) {
+    const combinedPaths = combined.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+    // Git has no NUL-delimited multi-path rev-parse; query separately for paths containing newlines.
+    const paths =
+      combinedPaths.length === 3 && !combined.stdoutTruncated
+        ? combinedPaths
+        : yield* Effect.forEach(
+            [
+              ["rev-parse", "--show-toplevel"],
+              ["rev-parse", "--absolute-git-dir"],
+              ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            ],
+            (args) =>
+              git
+                .execute({ operation: "WorkspaceRepositoryResolver.inspect", cwd: realCwd, args })
+                .pipe(Effect.map((result) => result.stdout.replace(/\r?\n$/, ""))),
+          );
+    const values = yield* Effect.forEach(paths, (value) => fs.realPath(value));
+    const [checkoutRoot, gitDir, commonDir] = values;
+    if (!checkoutRoot || !gitDir || !commonDir) {
+      return yield* new WorkspaceRepositoryError({
+        path: cwd,
+        operation: "inspect",
+        cause: "Git returned an incomplete checkout identity.",
+      });
+    }
+    return {
+      checkoutRoot,
+      gitDir,
+      commonDir,
+      gitDirIdentity: yield* directoryIdentity(gitDir),
+      commonDirIdentity: yield* directoryIdentity(commonDir),
+    } satisfies WorkspaceCheckoutIdentity;
+  });
+
+  const wrapInspectError = <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    cwd: string,
+  ): Effect.Effect<A, WorkspaceRepositoryError, R> =>
+    effect.pipe(
+      Effect.mapError((cause) =>
+        isWorkspaceRepositoryError(cause)
+          ? cause
+          : new WorkspaceRepositoryError({ path: cwd, operation: "inspect", cause }),
+      ),
+    );
+
+  const inspect = Effect.fn("WorkspaceRepositoryResolver.inspect")(function* (cwd: string) {
+    const realCwd = yield* fs.realPath(cwd);
+    const combined = yield* git.execute({
+      operation: "WorkspaceRepositoryResolver.inspect",
+      cwd: realCwd,
+      args: INSPECT_ARGS,
+    });
+    return yield* resolveCheckoutIdentity(cwd, realCwd, combined);
+  }, wrapInspectError);
+
+  const inspectIfRepository = Effect.fn("WorkspaceRepositoryResolver.inspectIfRepository")(
     function* (cwd: string) {
       const realCwd = yield* fs.realPath(cwd);
+      // Pin the C locale so non-repository diagnostics match, and keep a non-repository cwd out of
+      // the failure spans that a non-zero exit would otherwise record. Tracing stays off so no
+      // inherited GIT_TRACE* setting can prepend a trace line to the diagnostic.
       const combined = yield* git.execute({
         operation: "WorkspaceRepositoryResolver.inspect",
         cwd: realCwd,
-        args: [
-          "rev-parse",
-          "--path-format=absolute",
-          "--show-toplevel",
-          "--absolute-git-dir",
-          "--git-common-dir",
-        ],
+        args: INSPECT_ARGS,
+        env: NON_REPO_PROBE_ENV,
+        allowNonZeroExit: true,
       });
-      const combinedPaths = combined.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
-      // Git has no NUL-delimited multi-path rev-parse; query separately for paths containing newlines.
-      const paths =
-        combinedPaths.length === 3 && !combined.stdoutTruncated
-          ? combinedPaths
-          : yield* Effect.forEach(
-              [
-                ["rev-parse", "--show-toplevel"],
-                ["rev-parse", "--absolute-git-dir"],
-                ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-              ],
-              (args) =>
-                git
-                  .execute({ operation: "WorkspaceRepositoryResolver.inspect", cwd: realCwd, args })
-                  .pipe(Effect.map((result) => result.stdout.replace(/\r?\n$/, ""))),
-            );
-      const values = yield* Effect.forEach(paths, (value) => fs.realPath(value));
-      const [checkoutRoot, gitDir, commonDir] = values;
-      if (!checkoutRoot || !gitDir || !commonDir) {
-        return yield* new WorkspaceRepositoryError({
-          path: cwd,
-          operation: "inspect",
-          cause: "Git returned an incomplete checkout identity.",
+      if (combined.exitCode !== 0) {
+        if (yield* isAbsentRepository(realCwd, combined.stderr)) return null;
+        return yield* new GitCommandError({
+          operation: "WorkspaceRepositoryResolver.inspect",
+          command: "git",
+          cwd: realCwd,
+          detail: "Git command exited with a non-zero status.",
+          exitCode: combined.exitCode,
+          stdoutLength: combined.stdout.length,
+          stderrLength: combined.stderr.length,
         });
       }
-      return {
-        checkoutRoot,
-        gitDir,
-        commonDir,
-        gitDirIdentity: yield* directoryIdentity(gitDir),
-        commonDirIdentity: yield* directoryIdentity(commonDir),
-      } satisfies WorkspaceCheckoutIdentity;
+      return yield* resolveCheckoutIdentity(cwd, realCwd, combined);
     },
-    (effect, cwd) =>
-      effect.pipe(
-        Effect.mapError((cause) =>
-          isWorkspaceRepositoryError(cause)
-            ? cause
-            : new WorkspaceRepositoryError({ path: cwd, operation: "inspect", cause }),
-        ),
-      ),
+    wrapInspectError,
   );
 
   const verify = Effect.fn("WorkspaceRepositoryResolver.verify")(function* (
@@ -332,7 +467,13 @@ const make = Effect.gen(function* () {
         ),
       ),
   );
-  return WorkspaceRepositoryResolver.of({ inspect, verify, verifyRepository, resolve });
+  return WorkspaceRepositoryResolver.of({
+    inspect,
+    inspectIfRepository,
+    verify,
+    verifyRepository,
+    resolve,
+  });
 });
 
 const isWorkspaceRepositoryError = Schema.is(WorkspaceRepositoryError);
