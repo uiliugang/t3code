@@ -226,6 +226,10 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
         })
         .pipe(Effect.flip);
       assert.equal(unsupported._tag, "RuntimePolicyResolveError");
+      assert.equal(
+        unsupported.message,
+        "This provider does not support multi-repository workspaces.",
+      );
       const legacy = yield* policy.resolve({
         thread: { ...thread, projectWorkspaceRoot: "/original-project" },
         modelSelection,

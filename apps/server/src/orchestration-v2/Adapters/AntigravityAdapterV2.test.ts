@@ -64,6 +64,7 @@ import * as ProjectionStore from "../ProjectionStore.ts";
 import * as ProviderEventIngestor from "../ProviderEventIngestor.ts";
 import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
 import { makeTurnInput } from "./AcpAdapterV2.testkit.ts";
+import { workspaceFixture } from "../testkit/workspaceFixtures.ts";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
   type AntigravityAdapterV2Options,
@@ -773,6 +774,186 @@ describe("AntigravityAdapterV2 workspace changes", () => {
         context,
       ).pipe(Effect.exit);
       assert.isTrue(Exit.isFailure(fromA), "the previous workspace is no longer readable");
+    }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapterV2 multi-root workspace", () => {
+  it.effect("serves every bound repository and describes them without adding roots", () =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const crypto = yield* SecureRandom.SecureRandom;
+      const mockAgentPath = yield* path.fromFileUrl(
+        new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+      );
+      type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      const promptReceived = yield* Deferred.make<Parameters<RuntimeService["prompt"]>[0]>();
+      let readTextFile: Parameters<RuntimeService["handleReadTextFile"]>[0] | undefined;
+      const logs = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-multi-root-log-" });
+      const requestLog = path.join(logs, "requests.ndjson");
+      const instanceId = ProviderInstanceId.make("antigravity-multi-root-test");
+      const adapter = yield* makeAntigravityAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        makeRuntime: (input) =>
+          makeAntigravityAcpRuntime({
+            ...input,
+            childProcessSpawner,
+            spawn: {
+              command: process.execPath,
+              args: [mockAgentPath],
+              cwd: input.cwd,
+              env: {
+                T3_ACP_ANTIGRAVITY: "1",
+                T3_ACP_HANG_PROMPT_FOREVER: "1",
+                T3_ACP_REQUEST_LOG_PATH: requestLog,
+              },
+            },
+          }).pipe(
+            Effect.provideService(SecureRandom.SecureRandom, crypto),
+            Effect.map((runtime): RuntimeService => ({
+              ...runtime,
+              prompt: (request) =>
+                Deferred.succeed(promptReceived, request).pipe(
+                  Effect.andThen(runtime.prompt(request)),
+                ),
+              handleReadTextFile: (handler) =>
+                Effect.sync(() => {
+                  readTextFile = handler;
+                }).pipe(Effect.andThen(runtime.handleReadTextFile(handler))),
+            })),
+          ),
+        withProcess: (_stop, task) => task,
+        defaultModel: Effect.undefined,
+      });
+
+      const primary = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-primary-" });
+      const sibling = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-sibling-" });
+      const outside = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-ag-outside-" });
+      yield* fileSystem.writeFileString(path.join(primary, "a.txt"), "from a");
+      yield* fileSystem.writeFileString(path.join(sibling, "b.txt"), "from b");
+      yield* fileSystem.writeFileString(path.join(outside, "secret.txt"), "secret");
+
+      const base = workspaceFixture();
+      const executionPaths = [primary, sibling];
+      const workspace = {
+        ...base,
+        resources: base.resources.map((resource, index) => ({
+          ...resource,
+          checkoutRoot: executionPaths[index]!,
+          identity: { ...resource.identity, checkoutRoot: executionPaths[index]! },
+        })),
+        bindings: base.bindings.map((binding, index) => ({
+          ...binding,
+          sourcePathAtBind: executionPaths[index]!,
+          executionPath: executionPaths[index]!,
+          accessIntent: "write" as const,
+        })),
+      };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: primary,
+        workspace,
+      });
+      const threadId = ThreadId.make("thread-antigravity-multi-root");
+      const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+      const session = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-antigravity-multi-root"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* session.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      yield* session
+        .startTurn({
+          appThread: {
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId: ProjectId.make("project-antigravity-multi-root"),
+            title: "Antigravity multi-root",
+            providerInstanceId: instanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: primary,
+            activeProviderThreadId: providerThread.id,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+          threadId,
+          runId: RunId.make("run-antigravity-multi-root"),
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: RunAttemptId.make("attempt-antigravity-multi-root"),
+          rootNodeId: NodeId.make("node-antigravity-multi-root"),
+          providerThread,
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("message-antigravity-multi-root"),
+            text: "read b.txt",
+            attachments: [],
+          },
+          modelSelection,
+          runtimePolicy,
+        })
+        .pipe(Effect.forkScoped);
+      yield* session.events.pipe(
+        Stream.filter((event) => event.type === "provider_turn.updated"),
+        Stream.runHead,
+      );
+
+      const sent = yield* Deferred.await(promptReceived);
+      const instructions = JSON.stringify(sent.prompt);
+      assert.include(instructions, "<workspace_repositories>");
+      assert.include(instructions, sibling);
+
+      if (readTextFile === undefined) {
+        return yield* Effect.die("Antigravity sessions must serve client file reads");
+      }
+      const context = { requestId: "test-read", method: "fs/read_text_file" };
+      const fromSibling = yield* readTextFile(
+        { sessionId: "mock-session-1", path: path.join(sibling, "b.txt") },
+        context,
+      );
+      assert.equal(fromSibling.content, "from b");
+      const fromOutside = yield* readTextFile(
+        { sessionId: "mock-session-1", path: path.join(outside, "secret.txt") },
+        context,
+      ).pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(fromOutside), "an unbound repository stays unreadable");
+
+      const requests = (yield* fileSystem.readFileString(requestLog))
+        .trim()
+        .split("\n")
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              method?: string;
+              params?: { additionalDirectories?: unknown };
+            },
+        );
+      assert.isUndefined(
+        requests.find((request) => request.method === "session/new")?.params?.additionalDirectories,
+        "agy runs shell commands from its first root; siblings must not become session roots",
+      );
     }).pipe(Effect.provide(layerSession)),
   );
 });

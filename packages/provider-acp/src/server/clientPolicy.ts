@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import type { RuntimeMode } from "@t3tools/contracts";
+import type { RuntimeMode, ThreadWorkspaceRevision } from "@t3tools/contracts";
+import { workspaceWritePaths } from "@t3tools/provider-core/server/workspacePolicy";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -10,6 +11,7 @@ export interface AcpRuntimePolicy {
   readonly approvalPolicy?: unknown;
   readonly sandboxPolicy?: unknown;
   readonly workspaceFolders?: { readonly extraRoots: ReadonlyArray<string> } | undefined;
+  readonly workspace?: ThreadWorkspaceRevision | undefined;
 }
 
 export type AcpPermissionDisposition = "allow" | "ask" | "deny";
@@ -230,6 +232,7 @@ function acpMutationStaysInWorkspace(
   const writableRoots = [
     ...(Array.isArray(sandboxPolicy.writableRoots) ? sandboxPolicy.writableRoots : []),
     ...(runtimePolicy.workspaceFolders?.extraRoots ?? []),
+    ...(runtimePolicy.workspace === undefined ? [] : workspaceWritePaths(runtimePolicy.workspace)),
   ];
   for (const writableRoot of writableRoots) {
     if (typeof writableRoot !== "string") continue;

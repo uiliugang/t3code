@@ -37,6 +37,7 @@ import {
   ServerSettingsError,
   ServerProvider,
   type ServerProviderSlashCommand,
+  type OrchestrationV2ProviderCapabilities,
   type ServerProviderUpdateState,
   type ServerProviderVersionAdvisoryStatus,
   type ServerSettings as ContractServerSettings,
@@ -59,6 +60,7 @@ import {
   type ClaudeCapabilitiesProbe,
 } from "./ClaudeProvider.ts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "./ClaudeModelCatalog.ts";
+import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -525,6 +527,7 @@ const makeUpdateState = (status: ServerProviderUpdateState["status"]) =>
 // One Codex instance whose probe returns whatever `snapshot` currently holds.
 const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(function* (
   snapshot: Ref.Ref<ServerProvider>,
+  capabilities?: OrchestrationV2ProviderCapabilities,
 ) {
   const driver = ProviderDriverKind.make("codex");
   const instance = {
@@ -543,7 +546,12 @@ const buildRegistryOverSnapshot = Effect.fn("buildRegistryOverSnapshot")(functio
       streamChanges: Stream.empty,
       applyUsageLimits: () => Effect.void,
     },
-    orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+    orchestrationAdapter:
+      capabilities === undefined
+        ? ({} as ProviderInstance["orchestrationAdapter"])
+        : ({
+            getCapabilities: () => Effect.succeed(capabilities),
+          } as unknown as ProviderInstance["orchestrationAdapter"]),
     textGeneration: {} as ProviderInstance["textGeneration"],
   } satisfies ProviderInstance;
   const layerInstanceRegistry = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
@@ -4469,6 +4477,26 @@ it.layer(
               expect(refreshed?.updateState).toEqual(state);
             }).pipe(Effect.provide(runtimeServices));
           }),
+      );
+    });
+
+    describe("workspace capabilities", () => {
+      it.effect.each([
+        { multipleRoots: true, expected: true },
+        { multipleRoots: false, expected: false },
+      ])("stamps supportsMultipleRoots=$expected from the adapter", ({ multipleRoots, expected }) =>
+        Effect.gen(function* () {
+          const snapshot = yield* Ref.make<ServerProvider>(codexUpdateSnapshot("current"));
+          const runtimeServices = yield* buildRegistryOverSnapshot(snapshot, {
+            ...CodexProviderCapabilitiesV2,
+            workspace: { multipleRoots, readOnlyRoots: false },
+          });
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            const [refreshed] = yield* registry.refresh(ProviderDriverKind.make("codex"));
+            expect(refreshed?.supportsMultipleRoots).toBe(expected);
+          }).pipe(Effect.provide(runtimeServices));
+        }),
       );
     });
 

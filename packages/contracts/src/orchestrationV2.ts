@@ -570,6 +570,39 @@ export function missingWorkspacePath(message: string | null | undefined): string
     : cwd;
 }
 
+/**
+ * A project selects multiple roots by default when more than one root is marked
+ * `defaultSelected`. Clients and the server share this rule so a workspace the UI
+ * treats as multi-root matches the one the provider must support.
+ */
+export function workspaceConfigRequiresMultipleRoots(
+  config: ProjectWorkspaceConfig | null | undefined,
+): boolean {
+  return (config?.roots.filter((root) => root.defaultSelected).length ?? 0) > 1;
+}
+
+/**
+ * A thread binds multiple roots when its prepared workspace has more than one binding;
+ * otherwise its configuration (thread override or the project's) decides.
+ */
+export function threadRequiresMultipleRoots(
+  thread:
+    | {
+        readonly workspace?: ThreadWorkspaceRevision | undefined;
+        readonly workspaceConfiguration?: ProjectWorkspaceConfig | undefined;
+      }
+    | null
+    | undefined,
+  projectWorkspaceConfig?: ProjectWorkspaceConfig | null | undefined,
+): boolean {
+  if (thread?.workspace !== undefined) {
+    return thread.workspace.bindings.length > 1;
+  }
+  return workspaceConfigRequiresMultipleRoots(
+    thread?.workspaceConfiguration ?? projectWorkspaceConfig,
+  );
+}
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
