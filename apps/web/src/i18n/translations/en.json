@@ -8316,7 +8316,6 @@
   "b451c62a2d45932a": "Ultrafast",
   "ec8f64656b3d83a8": "On",
   "5247616dc4bf5c38": "Off",
-  "c64ab020a8d1c210": "Model",
   "c4a614427d045f96": "Cancel",
   "b4707ca271ed6492": "Decline",
   "bf587ec07350b1ba": "Always allow this session",
@@ -8596,6 +8595,7 @@
   "d8f1e3a66bc7b3d6": "Open from a computer to edit on this machine",
   "b0f02ddec2025ee5": "Opens over SSH. Needs your key on this machine",
   "c301d61dac5c8752": ["Opened in ", ["editor"]],
+  "ebf33cbced16a7ed": "More panel tools",
   "38e8614f6df6aa4e": "Restore panel size",
   "c49793ad30124210": "Maximize panel",
   "6235ffd3f9e6e53e": "Clipboard API is unavailable while copying plan.",
@@ -12685,6 +12685,7 @@
   "b2b0196ed100a298": "Unsaved changes",
   "409e5bfb4a1d52d1": "Native subagent model",
   "110997711b6aaa44": ["Native subagent model for ", ["name"]],
+  "c64ab020a8d1c210": "Model",
   "fbb8f65aa8917535": "Inherit uses the main model. Custom overrides CLAUDE_CODE_SUBAGENT_MODEL.",
   "a069048fccdc9a51": "Force override built-in subagents (Explore/Plan)",
   "38f98d905362b977": "Enable native subagents",
@@ -14382,7 +14383,6 @@
   "9a471246c0b75e69": "Subagents",
   "dd52aea15db9ef48": "Devices",
   "c1d65ff684515b18": "Scheduled tasks",
-  "6d094f19f872ffda": "Tools",
   "c3b53d05717c10dd": "Source control",
   "643ce90b70e3e880": "Worktrees",
   "e3c934558953f8ae": "Sharing & access",
@@ -16054,6 +16054,5 @@
   "8a7fde7c3ead39fc": "Review guide ready",
   "6d7f7e9d1c304fbf": "Review guide failed",
   "3c0251c48f1b09b1": "Open guide",
-  "f105ebba00bd4f07": "Could not start a review guide",
-  "ebf33cbced16a7ed": "More panel tools"
+  "f105ebba00bd4f07": "Could not start a review guide"
 }

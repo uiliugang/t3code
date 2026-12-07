@@ -101,6 +101,9 @@ describe("WebSocket RPC contracts", () => {
     expect(clientRpcRequiredScopes(WS_METHODS.workItemsMutate, { type: "move" })).toEqual([
       AuthOrchestrationOperateScope,
     ]);
+    expect(clientRpcRequiredScopes(WS_METHODS.workItemsAssociateIssue, undefined)).toEqual([
+      AuthOrchestrationOperateScope,
+    ]);
   });
   it("bounds attachment bytes on the JSON wire and permits a zero-length metadata read", () => {
     const payload = { attachmentId: "pending-1", offset: 0 };

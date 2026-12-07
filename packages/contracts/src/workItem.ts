@@ -54,7 +54,8 @@ export const WorkItemDraft = Schema.Struct({
 export type WorkItemDraft = typeof WorkItemDraft.Type;
 export const WorkItemDraftInput = Schema.Struct({
   projectId: ProjectId,
-  context: TrimmedNonEmptyString.check(Schema.isMaxLength(16_000)),
+  context: Schema.optional(Schema.String.check(Schema.isMaxLength(16_000))),
+  threadId: Schema.optional(ThreadId),
 });
 export type WorkItemDraftInput = typeof WorkItemDraftInput.Type;
 export const WorkItemExecution = Schema.Struct({
@@ -336,6 +337,13 @@ export const WorkItemCreateIssueInput = Schema.Struct({
   source: IssueSource,
 });
 export type WorkItemCreateIssueInput = typeof WorkItemCreateIssueInput.Type;
+export const WorkItemAssociateIssueInput = Schema.Struct({
+  projectId: ProjectId,
+  threadId: ThreadId,
+  issue: BranchIssueRef,
+  title: WorkItem.fields.title,
+});
+export type WorkItemAssociateIssueInput = typeof WorkItemAssociateIssueInput.Type;
 export const WorkItemRefreshDeliveryInput = Schema.Struct({ id: WorkItemId });
 export class WorkItemError extends Schema.TaggedError<
   WorkItemError,

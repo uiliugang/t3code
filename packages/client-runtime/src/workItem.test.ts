@@ -6,9 +6,12 @@ import {
   type WorkItem,
   type WorkItemCommandInput,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
 import {
   buildWorkItemContinuePrompt,
+  defaultMeituanDevEndDate,
+  formatWorkItemDraftBody,
   mergeWorkItemPages,
   prepareWorkItemCommandRetry,
   selectWorkItemResultIds,
@@ -345,4 +348,20 @@ it("gives distinct keys and disambiguated labels to same-team Linear create targ
   expect(
     targets.map((target) => trackerCreateTargetLabel(target, targets, sameTitleProjects)),
   ).toEqual(["Linear · ENG (App · /work/acme/app)", "Linear · ENG (App · /work/globex/app)"]);
+});
+
+it("computes Meituan default development end date in Asia/Shanghai and skips weekends", () => {
+  expect(defaultMeituanDevEndDate(DateTime.makeUnsafe("2026-12-07T02:00:00Z"))).toBe("2026-12-11");
+  expect(defaultMeituanDevEndDate(DateTime.makeUnsafe("2026-12-11T10:00:00Z"))).toBe("2026-12-11");
+  expect(defaultMeituanDevEndDate(DateTime.makeUnsafe("2026-12-11T17:00:00Z"))).toBeNull();
+  expect(defaultMeituanDevEndDate(DateTime.makeUnsafe("2026-12-06T16:30:00Z"))).toBe("2026-12-11");
+  expect(
+    formatWorkItemDraftBody({
+      description: "Fix issue form",
+      constraints: ["No side chat"],
+      acceptanceCriteria: ["Works on all providers"],
+    }),
+  ).toBe(
+    "Fix issue form\n\nConstraints\n- No side chat\n\nAcceptance criteria\n- Works on all providers",
+  );
 });

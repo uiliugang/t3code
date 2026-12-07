@@ -68,7 +68,7 @@ export function RepositoryDetails({
   const roots = workspace.bindings.filter((binding) => binding.resourceId === resource.id);
   const name = roots.map((binding) => binding.alias).join(" / ");
   return (
-    <section aria-label={name} className="min-w-0 border-t border-border/50">
+    <section aria-label={name} className="min-w-0 border-border/50 not-first:border-t">
       <div className="flex min-w-0 items-start">
         <button
           type="button"
