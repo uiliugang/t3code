@@ -282,7 +282,16 @@ export function peerLinkHealth(link: PeerLinkSummary, now: DateTime.Utc): PeerLi
   if (link.status === "expired" || DateTime.isLessThanOrEqualTo(link.expiresAt, now)) {
     return { kind: "expired" };
   }
-  if (link.status === "unreachable") return { kind: "unreachable", detail: link.lastError };
+  if (link.status === "unreachable") {
+    return {
+      kind: "unreachable",
+      detail:
+        link.urls.length === 0
+          ? // oxlint-disable-next-line t3code/no-untranslated-copy -- the client translates it before showing it
+            "Configure this peer's Noise pin or trusted direct HTTPS origin on this host."
+          : link.lastError,
+    };
+  }
   if (link.lastError !== null) return { kind: "failing", detail: link.lastError };
   const days = Math.ceil(Duration.toDays(DateTime.distance(now, link.expiresAt)));
   return { kind: "reachable", expiresInDays: days <= EXPIRY_WARNING_DAYS ? days : null };

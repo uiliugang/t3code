@@ -93,6 +93,10 @@ export const LINK_CLIENT_NAME_PREFIX = "T3 Code · ";
 export const LINKED_ENVIRONMENTS_OFF =
   "Linked environments is off on this machine. Turn it on in Settings → Environments.";
 
+/** A stored link whose addresses this host may no longer send the link's token to. */
+export const NOISE_LINK_POLICY_BLOCKED =
+  "Configure this peer's Noise pin or trusted direct HTTPS origin on this host.";
+
 /**
  * Links from this environment to others. Linking signs this environment in to
  * the peer's `/mcp` as an outside agent with a pairing code from the peer, the
@@ -263,6 +267,7 @@ const make = Effect.gen(function* () {
     urls: ReadonlyArray<string>,
     id?: string,
     recordedPin?: string | null,
+    options?: { readonly stored?: boolean },
   ) {
     const pinned =
       pins?.peers.find((peer) => peer.environmentId === id) ??
@@ -272,7 +277,12 @@ const make = Effect.gen(function* () {
       return urls.includes(pinned.origin) && (!id || id === pinned.environmentId)
         ? [pinned.origin]
         : [];
-    if (trusted === null && !strictNoise && !(yield* NoiseTrust.NoiseCaller)) return urls;
+    if (
+      trusted === null &&
+      !strictNoise &&
+      (options?.stored === true || !(yield* NoiseTrust.NoiseCaller))
+    )
+      return urls;
     return urls.flatMap((value) => {
       const url = URL.parse(value);
       return url &&
@@ -332,7 +342,12 @@ const make = Effect.gen(function* () {
     return {
       environmentId: EnvironmentId.make(row.environment_id),
       label: row.label,
-      urls: yield* allowedUrls(yield* decodeUrls(row.urls_json), row.environment_id, row.noise_pin),
+      urls: yield* allowedUrls(
+        yield* decodeUrls(row.urls_json),
+        row.environment_id,
+        row.noise_pin,
+        { stored: true },
+      ),
       access: yield* decodeAccess(row.access),
       linkedAt: DateTime.makeUnsafe(row.linked_at),
       // Its token predates link fencing, so the peer would not fence its work:
@@ -743,7 +758,9 @@ const make = Effect.gen(function* () {
       recordedPin: string | null,
       token: string,
     ) {
-      const urls = yield* allowedUrls(yield* decodeUrls(urlsJson), environmentId, recordedPin);
+      const urls = yield* allowedUrls(yield* decodeUrls(urlsJson), environmentId, recordedPin, {
+        stored: true,
+      });
       // A race over no addresses never settles.
       if (urls.length === 0) return false;
       yield* Effect.raceAll(
@@ -846,7 +863,10 @@ const make = Effect.gen(function* () {
       if (Option.isNone(answered)) {
         return yield* new PeerLinkError({
           reason: "unreachable",
-          message: `${link.label} did not answer at ${link.urls.join(", ")}.`,
+          message:
+            link.urls.length === 0
+              ? NOISE_LINK_POLICY_BLOCKED
+              : `${link.label} did not answer at ${link.urls.join(", ")}.`,
         });
       }
       const { url, peer } = answered.value;

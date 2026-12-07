@@ -14,6 +14,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -265,6 +266,41 @@ it.effect("pairs no client while Linked environments is off on either side", () 
       expect(yield* b.auth.listPairingLinks()).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a Noise caller gets no link pairing code from a peer it has neither pinned nor trusted",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveBox();
+        const a = yield* makeLaptop;
+        // An unpinned link: this host holds no PeerTrust for the box.
+        yield* linkTo(a.links, b, "full-access");
+        const phone = yield* a.client(AuthStandardClientScopes);
+
+        const result = yield* a.pairing
+          .requestForLink({ environmentId: box.environmentId, access: "auto" }, phone)
+          .pipe(Effect.provideService(NoiseCaller, true));
+        expect(result).toEqual({
+          type: "unsupported",
+          reason: "unreachable",
+          environmentId: box.environmentId,
+          label: "Box",
+          urls: [],
+        });
+        // Nothing reached the box, so no pairing code was minted there.
+        expect(yield* Ref.get(b.bearers)).toEqual([]);
+        expect(yield* b.auth.listPairingLinks()).toEqual([]);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeHttpServer.layerTest,
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+        ),
+      ),
+    ),
 );
 
 it.effect("a linked environment from before link pairing is never asked for one", () =>

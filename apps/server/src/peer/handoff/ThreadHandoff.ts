@@ -1014,7 +1014,9 @@ const make = Effect.gen(function* () {
                   link.status === "expired"
                     ? "The link expired."
                     : link.status !== "reachable"
-                      ? "Not answering right now."
+                      ? link.urls.length === 0
+                        ? PeerLinks.NOISE_LINK_POLICY_BLOCKED
+                        : "Not answering right now."
                       : "This link is read-only, so nothing can be moved over it.",
               };
             }

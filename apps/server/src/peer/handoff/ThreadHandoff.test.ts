@@ -19,6 +19,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Context from "effect/Context";
@@ -31,10 +32,12 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient } from "effect/http";
 
 import * as AssetSigner from "../../assets/AssetSigner.ts";
+import { NoiseCaller } from "../../auth/noiseTrust.ts";
 import {
   createAttachmentId,
   parseThreadSegmentFromAttachmentId,
@@ -432,6 +435,7 @@ const makeLaptop = (
     const here = yield* Layer.build(layerHere);
     return {
       links: Context.get(linking, PeerLinks.PeerLinks),
+      linksSql: Context.get(linking, SqlClient.SqlClient),
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
       threads: Context.get(core, ThreadManagement.ThreadManagementService),
       projections: Context.get(core, ProjectionStore.ProjectionStoreV2),
@@ -1359,6 +1363,74 @@ it.live("keeps the continuation prompt visible when the imported first run did n
       });
     }),
   ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("an ordinary host moves a thread over a saved link even when a Noise caller asks", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+
+      // The saved link records no host pin, but this host has no Noise-only policy either.
+      expect(
+        yield* a.handoff.options(threadId).pipe(Effect.provideService(NoiseCaller, true)),
+      ).toEqual([
+        {
+          environmentId: box.environmentId,
+          label: "Box",
+          projectId: "project:box",
+          reason: null,
+        },
+      ]);
+
+      const moved = yield* a.handoff
+        .start({ threadId, environmentId: box.environmentId })
+        .pipe(Effect.provideService(NoiseCaller, true));
+      expect(moved.state).toBe("departed");
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live(
+  "a Noise-only host asks for a pin or trusted origin instead of claiming a saved link is asleep",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { laptopRepo } = yield* makeRepos;
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const a = yield* makeLaptop(laptopRepo, turns).pipe(
+          Effect.provide(
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_NOISE_ONLY: "true" } })),
+          ),
+        );
+        // A link saved before this host became Noise-only, with no pin recorded.
+        yield* a.linksSql`
+          INSERT INTO peer_environment_links (
+            environment_id, secret_name, label, urls_json, access, linked_at, expires_at, fenced
+          ) VALUES (
+            ${box.environmentId}, 'strict-secret', 'Box',
+            ${JSON.stringify(["https://box.example.ts.net:8443"])}, 'full-access',
+            '2026-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z', 1
+          )
+        `;
+        yield* createThread(a, laptopRepo);
+
+        const options = yield* a.handoff.options(threadId);
+        expect(options).toMatchObject([
+          {
+            environmentId: box.environmentId,
+            label: "Box",
+            reason: PeerLinks.NOISE_LINK_POLICY_BLOCKED,
+          },
+        ]);
+        expect(options[0]?.reason).not.toBe("Not answering right now.");
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live("finishes the original thread move after disconnecting during packaging", () =>
