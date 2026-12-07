@@ -26,6 +26,36 @@ const errorPayload = (error: string) =>
       `Agent execution terminated due to error.\u0012agent executor error: ${error}: ${error}\n(1) attached stack trace\n  -- stack trace:`,
     ),
   ]);
+const encodeVarint = (value: number): number[] => {
+  const bytes: number[] = [];
+  let n = value;
+  while (n >= 0x80) {
+    bytes.push((n & 0x7f) | 0x80);
+    n >>>= 7;
+  }
+  bytes.push(n);
+  return bytes;
+};
+const encodeLengthField = (field: number, payload: Uint8Array) =>
+  Buffer.concat([
+    Buffer.from([...encodeVarint((field << 3) | 2), ...encodeVarint(payload.length)]),
+    payload,
+  ]);
+// Native Antigravity step_type=17 protobuf layout: field 24 -> field 3 -> field 2 (message) & field 6 (step id).
+const protobufErrorPayload = (
+  message: string,
+  stepId = "61ff39fa-62a7-47c5-8f4b-34dd03c2b87b-180",
+) =>
+  encodeLengthField(
+    24,
+    encodeLengthField(
+      3,
+      Buffer.concat([
+        encodeLengthField(2, Buffer.from(message)),
+        encodeLengthField(6, Buffer.from(stepId)),
+      ]),
+    ),
+  );
 // An unparsable reset timestamp must not hide the reset delay, nor a retry delay outrank it.
 const QUOTA_ERROR = errorPayload(
   "Error 429, Message: Quota exhausted for test model., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:42s] map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:googleapis.com metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:soon] reason:QUOTA_EXHAUSTED]]",
@@ -264,16 +294,110 @@ describe("watchAntigravityPromptOutcome", () => {
           retryable: false,
         }),
       );
-      assert.deepInclude(
-        (yield* turn([
+      const badGatewayOutcome = yield* turn([
+        [USER_INPUT, input],
+        [ERROR_MESSAGE, BAD_GATEWAY_ERROR],
+      ]);
+      assert.deepInclude(badGatewayOutcome?.failure, {
+        class: "provider_error",
+        message: "Bad Gateway: Failed to connect to backend API",
+        retryable: true,
+      });
+      assert.equal(badGatewayOutcome?.resumeWith, "continue");
+      // Go harness transport/stream errors decode cleanly from protobuf field 24.3.2 and auto-resume.
+      // makeProviderFailure strips URL query strings (`?alt=sse`) when sanitizing diagnostics.
+      for (const [raw, expected] of [
+        [
+          'API error (attempt 2): request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": EOF',
+          'API error (attempt 2): request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent": EOF',
+        ],
+        [
+          "API error (attempt 1): stream reading error: unexpected EOF",
+          "API error (attempt 1): stream reading error: unexpected EOF",
+        ],
+        [
+          'API error (attempt 1): request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": read tcp 198.18.0.1:55263->198.18.6.107:443: read: connection reset by peer',
+          'API error (attempt 1): request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent": read tcp 198.18.0.1:55263->198.18.6.107:443: read: connection reset by peer',
+        ],
+        [
+          "API error (attempt 2): request failed: stream idle timeout (10m0s): context deadline exceeded",
+          "API error (attempt 2): request failed: stream idle timeout (10m0s): context deadline exceeded",
+        ],
+        [
+          "API error (attempt 1): request failed: http2: stream error: stream ID 1; INTERNAL_ERROR",
+          "API error (attempt 1): request failed: http2: stream error: stream ID 1; INTERNAL_ERROR",
+        ],
+      ] as const) {
+        assert.deepEqual(
+          yield* turn([
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, protobufErrorPayload(raw)],
+          ]),
+          {
+            ...reusable({
+              class: "transport_error",
+              message: expected,
+              code: null,
+              retryable: true,
+            }),
+            resumeWith: "continue",
+          },
+        );
+      }
+      // The harness error text leads the payload, but the 16 KiB read cuts off a long Go stack
+      // trace after it. The error string must still decode and auto-resume.
+      const transport =
+        "API error (attempt 1): request failed: http2: stream error: stream ID 1; INTERNAL_ERROR";
+      const truncatedPayload = encodeLengthField(
+        24,
+        encodeLengthField(
+          3,
+          Buffer.concat([
+            encodeLengthField(2, Buffer.from(transport)),
+            encodeLengthField(3, Buffer.from("x".repeat(20_000))),
+          ]),
+        ),
+      );
+      assert.deepEqual(
+        yield* turn([
           [USER_INPUT, input],
-          [ERROR_MESSAGE, BAD_GATEWAY_ERROR],
-        ]))?.failure,
+          [ERROR_MESSAGE, truncatedPayload],
+        ]),
         {
-          class: "provider_error",
-          message: "Bad Gateway: Failed to connect to backend API",
-          retryable: true,
+          ...reusable({
+            class: "transport_error",
+            message: transport,
+            code: null,
+            retryable: true,
+          }),
+          resumeWith: "continue",
         },
+      );
+      // A lowercase "eof" in an ordinary message is not a transport failure.
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, protobufErrorPayload("API error: syntax error before eof")],
+        ]),
+        reusable({
+          class: "provider_error",
+          message: "API error: syntax error before eof",
+          code: null,
+          retryable: null,
+        }),
+      );
+      // Non-transient structured harness errors surface their message without auto-resuming.
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, protobufErrorPayload("API error: unsupported parameter")],
+        ]),
+        reusable({
+          class: "provider_error",
+          message: "API error: unsupported parameter",
+          code: null,
+          retryable: null,
+        }),
       );
       // A prompt the watchdog retired keeps an absolute reset time but drops a relative one.
       assert.deepEqual(

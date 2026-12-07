@@ -2486,4 +2486,55 @@ if (selected === "*" || !selected) {
         expect(yield* fs.readDirectory(`${stateDir}/skills/versions/${skillId}`)).toHaveLength(5);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  it.effect(
+    "views full text of a single managed or discovered skill including large SKILL.md files and nested references",
+    () =>
+      Effect.gen(function* () {
+        const { fs, directory, source, manager, install } = yield* harness;
+        const largeBody = `# Large skill\n${"line-content\n".repeat(900)}`;
+        const largeSkill = `---\nname: review\ndescription: Review changes\n---\n${largeBody}`;
+        yield* fs.writeFileString(`${source}/SKILL.md`, largeSkill);
+        yield* fs.makeDirectory(`${source}/references`, { recursive: true });
+        yield* fs.writeFileString(`${source}/references/guide.md`, "# Reference guide\n");
+        yield* install;
+
+        const skillId = (yield* manager.snapshot).skills[0]!.id;
+        const managedView = yield* manager.inspect({ type: "view", source: { id: skillId } });
+        expect(managedView.name).toBe("review");
+        expect(managedView.directory).toBeTruthy();
+        expect(managedView.truncated).toBe(false);
+        expect(managedView.files.find((file) => file.path === "SKILL.md")?.after).toBe(largeSkill);
+
+        const referenceView = yield* manager.inspect({
+          type: "view",
+          source: { id: skillId },
+          file: "references/guide.md",
+        });
+        expect(referenceView.files.find((file) => file.path === "references/guide.md")?.after).toBe(
+          "# Reference guide\n",
+        );
+
+        const outsideResult = yield* manager
+          .inspect({ type: "view", source: { id: skillId }, file: "../escape.txt" })
+          .pipe(Effect.result);
+        expect(outsideResult._tag).toBe("Failure");
+
+        const discoveredDir = `${directory}/unmanaged-skill`;
+        yield* fs.makeDirectory(discoveredDir, { recursive: true });
+        yield* fs.writeFileString(
+          `${discoveredDir}/SKILL.md`,
+          "---\nname: extra\ndescription: Extra skill\n---\nHello world\n",
+        );
+        const discoveredView = yield* manager.inspect({
+          type: "view",
+          source: { path: `${discoveredDir}/SKILL.md` },
+        });
+        expect(discoveredView.name).toBe("extra");
+        expect(discoveredView.directory).toBe(yield* fs.realPath(discoveredDir));
+        expect(discoveredView.files.find((file) => file.path === "SKILL.md")?.after).toContain(
+          "Hello world",
+        );
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

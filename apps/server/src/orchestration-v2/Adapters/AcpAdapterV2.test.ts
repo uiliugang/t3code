@@ -477,6 +477,8 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
   readonly environment: (runtimeOrdinal: number) => Readonly<Record<string, string>>;
   readonly runtimeMode?: "full-access" | "approval-required";
   readonly watchPromptOutcome?: AcpAdapterV2Flavor["watchPromptOutcome"];
+  readonly outcomeRetry?: AcpAdapterV2Flavor["outcomeRetry"];
+  readonly steersWithPrompt?: AcpAdapterV2Flavor["steersWithPrompt"];
   readonly wrapPrompt?: (
     prompt: AcpSessionRuntime.AcpSessionRuntime["Service"]["prompt"],
   ) => AcpSessionRuntime.AcpSessionRuntime["Service"]["prompt"];
@@ -496,6 +498,8 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
       ...(input.watchPromptOutcome === undefined
         ? {}
         : { watchPromptOutcome: input.watchPromptOutcome }),
+      ...(input.outcomeRetry === undefined ? {} : { outcomeRetry: input.outcomeRetry }),
+      ...(input.steersWithPrompt === undefined ? {} : { steersWithPrompt: input.steersWithPrompt }),
       ...(input.followAgentWorkState === true ? { followAgentWorkState: true } : {}),
       makeRuntime: makeMockRuntime({
         childProcessSpawner,
@@ -1399,6 +1403,596 @@ describe("AcpAdapterV2", () => {
       // The resume reads evidence from its whole turn, and a new turn starts over.
       assert.deepEqual(turnStarts, [undefined, watchedChecks[0], undefined, watchedChecks[2]]);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "retries resumable outcome failures with backoff, resets after progress, and stops cleanly during backoff",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("acp-test-prompt-backoff");
+        const threadId = ThreadId.make("thread-acp-prompt-backoff");
+        const transportError = {
+          class: "transport_error",
+          message: "API error (attempt 2): request failed: EOF",
+          code: null,
+          retryable: true,
+        } as const;
+        const promptTexts: Array<string> = [];
+        let activeNative: AcpSessionRuntime.AcpSessionRuntime["Service"] | undefined;
+        let checks = 0;
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            steersWithPrompt: () => true,
+            outcomeRetry: {
+              maxAttempts: 3,
+              maxTotalAttempts: 6,
+              baseDelay: "2 seconds",
+              maxDelay: "8 seconds",
+            },
+            watchPromptOutcome: () =>
+              Effect.sync(() => {
+                checks += 1;
+                const checkIndex = checks;
+                return () =>
+                  Effect.succeed(
+                    // Turn 1: fail (1), fail (2), fail after thought progress (3), succeed (4).
+                    // Turn 2: fail 4 times consecutively (5..8) -> exhausts 3/3 retries.
+                    // Turn 3: fail once (9) -> interrupted during backoff.
+                    checkIndex === 4
+                      ? undefined
+                      : {
+                          failure: transportError,
+                          threadDisposition: "reusable" as const,
+                          resumeWith: "continue",
+                        },
+                  );
+              }),
+            makeRuntime: makeMockRuntime({
+              childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+              mockAgentPath: yield* bundledMockAgentPath,
+              wrapRuntime: (runtime) => {
+                activeNative = runtime;
+                return {
+                  ...runtime,
+                  prompt: (payload) =>
+                    Effect.gen(function* () {
+                      promptTexts.push(
+                        payload.prompt
+                          .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                          .join("\n"),
+                      );
+                      // Attempt 2 of turn 1 produces genuine reasoning before hitting another error.
+                      if (promptTexts.length === 3) {
+                        yield* activeNative!.request("_test/emit-update", {
+                          sessionId: "mock-session-1",
+                          update: {
+                            sessionUpdate: "agent_thought_chunk",
+                            content: { type: "text", text: "Resumed work." },
+                          },
+                        });
+                      }
+                      return { stopReason: "end_turn" as const };
+                    }),
+                };
+              },
+            }),
+          },
+        });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "default" } as const;
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-prompt-backoff"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const eventQueue = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        yield* runtime.events.pipe(
+          Stream.runForEach((event) => Queue.offer(eventQueue, event).pipe(Effect.asVoid)),
+          Effect.forkScoped,
+        );
+        const takeUntilRetry = (collected: Array<ProviderAdapter.ProviderAdapterV2Event>) =>
+          Effect.gen(function* () {
+            while (true) {
+              const event = yield* Queue.take(eventQueue);
+              collected.push(event);
+              if (
+                event.type === "turn_item.updated" &&
+                event.turnItem.type === "error" &&
+                event.turnItem.status === "running" &&
+                event.turnItem.retry !== undefined
+              ) {
+                return event.turnItem.retry;
+              }
+            }
+          });
+        const takeUntilTerminal = (collected: Array<ProviderAdapter.ProviderAdapterV2Event>) =>
+          Effect.gen(function* () {
+            while (true) {
+              const event = yield* Queue.take(eventQueue);
+              collected.push(event);
+              if (event.type === "turn.terminal") {
+                return event;
+              }
+            }
+          });
+        const start = (ordinal: number) =>
+          DateTime.now.pipe(
+            Effect.flatMap((now) =>
+              runtime.startTurn(
+                makeTurnInput({
+                  threadId,
+                  providerThread,
+                  instanceId,
+                  runtimePolicy,
+                  now,
+                  ordinal,
+                }),
+              ),
+            ),
+          );
+        const retryEvents = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
+          events.flatMap((event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "error" &&
+            event.turnItem.retry !== undefined
+              ? [
+                  {
+                    status: event.turnItem.status,
+                    attempt: event.turnItem.retry.attempt,
+                    maxAttempts: event.turnItem.retry.maxAttempts,
+                    retryDelayMs: event.turnItem.retry.retryDelayMs,
+                  },
+                ]
+              : [],
+          );
+
+        // Turn 1: 2s -> 4s -> progress -> resets to 1/3 (2s) -> completes.
+        const turn1Events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+        yield* start(1);
+        assert.deepEqual(yield* takeUntilRetry(turn1Events), {
+          attempt: 1,
+          maxAttempts: 3,
+          retryDelayMs: 2_000,
+        });
+        yield* TestClock.adjust("2 seconds");
+        assert.deepEqual(yield* takeUntilRetry(turn1Events), {
+          attempt: 2,
+          maxAttempts: 3,
+          retryDelayMs: 4_000,
+        });
+        yield* TestClock.adjust("4 seconds");
+        assert.deepEqual(yield* takeUntilRetry(turn1Events), {
+          attempt: 1,
+          maxAttempts: 3,
+          retryDelayMs: 2_000,
+        });
+        yield* TestClock.adjust("2 seconds");
+        const turn1Terminal = yield* takeUntilTerminal(turn1Events);
+        assert.equal(turn1Terminal.status, "completed");
+        assert.deepEqual(promptTexts.slice(1), ["continue", "continue", "continue"]);
+        assert.deepEqual(retryEvents(turn1Events), [
+          { status: "running", attempt: 1, maxAttempts: 3, retryDelayMs: 2_000 },
+          { status: "running", attempt: 2, maxAttempts: 3, retryDelayMs: 4_000 },
+          { status: "completed", attempt: 2, maxAttempts: 3, retryDelayMs: 4_000 },
+          { status: "running", attempt: 1, maxAttempts: 3, retryDelayMs: 2_000 },
+          { status: "completed", attempt: 1, maxAttempts: 3, retryDelayMs: 2_000 },
+        ]);
+
+        // Turn 2: fails 4 times consecutively -> retries 3 times (2s, 4s, 8s) then fails.
+        const beforeTurn2 = promptTexts.length;
+        const turn2Events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+        yield* start(2);
+        assert.deepEqual(yield* takeUntilRetry(turn2Events), {
+          attempt: 1,
+          maxAttempts: 3,
+          retryDelayMs: 2_000,
+        });
+        yield* TestClock.adjust("2 seconds");
+        assert.deepEqual(yield* takeUntilRetry(turn2Events), {
+          attempt: 2,
+          maxAttempts: 3,
+          retryDelayMs: 4_000,
+        });
+        yield* TestClock.adjust("4 seconds");
+        assert.deepEqual(yield* takeUntilRetry(turn2Events), {
+          attempt: 3,
+          maxAttempts: 3,
+          retryDelayMs: 8_000,
+        });
+        yield* TestClock.adjust("8 seconds");
+        const turn2Terminal = yield* takeUntilTerminal(turn2Events);
+        if (turn2Terminal.status !== "failed") {
+          return assert.fail("expected turn 2 to fail after exhausting retries");
+        }
+        assert.deepEqual(turn2Terminal.failure, transportError);
+        assert.deepEqual(turn2Terminal.retry, { attempt: 3, maxAttempts: 3, retryDelayMs: 8_000 });
+        assert.deepEqual(promptTexts.slice(beforeTurn2 + 1), ["continue", "continue", "continue"]);
+
+        // Turn 3: Stop during retry backoff settles immediately without sending "continue".
+        const beforeTurn3 = promptTexts.length;
+        const turn3Events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+        yield* start(3);
+        yield* takeUntilRetry(turn3Events);
+        const turn3ProviderTurnId = turn3Events.find(
+          (event) => event.type === "provider_turn.updated",
+        )?.providerTurn.id;
+        if (turn3ProviderTurnId === undefined) {
+          return assert.fail("expected turn 3 providerTurnId");
+        }
+        yield* runtime.interruptTurn({
+          providerThread,
+          providerTurnId: turn3ProviderTurnId,
+          requestRuntimeRestart: true,
+        });
+        const turn3Terminal = yield* takeUntilTerminal(turn3Events);
+        assert.equal(turn3Terminal.status, "interrupted");
+        assert.deepEqual(promptTexts.slice(beforeTurn3 + 1), []);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "restarts the runtime and retries a retired inactive prompt when its outcome is resumable",
+    () =>
+      Effect.gen(function* () {
+        let checks = 0;
+        const promptTexts: Array<string> = [];
+        const transportError = {
+          class: "transport_error",
+          message: "API error (attempt 2): request failed: EOF",
+          code: null,
+          retryable: true,
+        } as const;
+        const harness = yield* makePromptInactivityHarness({
+          environment: (runtimeOrdinal) =>
+            runtimeOrdinal === 1 ? { T3_ACP_HANG_PROMPT_FOREVER: "1" } : {},
+          steersWithPrompt: () => true,
+          outcomeRetry: {
+            maxAttempts: 3,
+            maxTotalAttempts: 6,
+          },
+          watchPromptOutcome: () =>
+            Effect.sync(() => {
+              checks += 1;
+              const checkIndex = checks;
+              return (_result, options) =>
+                Effect.succeed(
+                  checkIndex === 1 && options?.retired === true
+                    ? {
+                        failure: transportError,
+                        threadDisposition: "reusable" as const,
+                        resumeWith: "continue",
+                      }
+                    : undefined,
+                );
+            }),
+          wrapPrompt: (prompt) => (payload, options) => {
+            promptTexts.push(
+              payload.prompt
+                .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                .join("\n"),
+            );
+            return prompt(payload, options);
+          },
+        });
+        const eventsFiber = yield* harness.runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+          Effect.map((events) => Array.from(events)),
+          Effect.forkChild,
+        );
+        yield* harness.startTurn(1);
+        // Runtime 1 hangs silently for 15 minutes, gets retired, then restarts and resumes.
+        yield* TestClock.adjust("15 minutes");
+        const events = yield* Fiber.join(eventsFiber);
+        const terminal = events.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" ? terminal.status : null, "completed");
+        assert.lengthOf(harness.natives, 2);
+        assert.deepEqual(promptTexts.slice(1), ["continue"]);
+        const retryTitles = events.flatMap((event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "error" &&
+          event.turnItem.retry !== undefined
+            ? [event.turnItem.title]
+            : [],
+        );
+        assert.deepEqual(retryTitles, ["Provider retry", "Provider recovered"]);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "manual steer during a retired prompt's retry backoff cancels it and sends the steer",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread-acp-prompt-inactivity");
+        const promptTexts: Array<string> = [];
+        let checks = 0;
+        const transportError = {
+          class: "transport_error",
+          message: "API error (attempt 2): request failed: EOF",
+          code: null,
+          retryable: true,
+        } as const;
+        const harness = yield* makePromptInactivityHarness({
+          environment: (runtimeOrdinal) =>
+            runtimeOrdinal === 1 ? { T3_ACP_HANG_PROMPT_FOREVER: "1" } : {},
+          steersWithPrompt: () => true,
+          outcomeRetry: {
+            maxAttempts: 3,
+            maxTotalAttempts: 6,
+            baseDelay: "4 seconds",
+          },
+          watchPromptOutcome: () =>
+            Effect.sync(() => {
+              checks += 1;
+              const checkIndex = checks;
+              return (_result, options) =>
+                Effect.succeed(
+                  checkIndex === 1 && options?.retired === true
+                    ? {
+                        failure: transportError,
+                        threadDisposition: "reusable" as const,
+                        resumeWith: "continue",
+                      }
+                    : undefined,
+                );
+            }),
+          wrapPrompt: (prompt) => (payload, options) => {
+            promptTexts.push(
+              payload.prompt
+                .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                .join("\n"),
+            );
+            return prompt(payload, options);
+          },
+        });
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        yield* harness.runtime.events.pipe(
+          Stream.runForEach((event) => Queue.offer(events, event).pipe(Effect.asVoid)),
+          Effect.forkChild,
+        );
+        const until = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+          Effect.gen(function* () {
+            const seen: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+            while (true) {
+              const event = yield* Queue.take(events);
+              seen.push(event);
+              if (predicate(event)) return seen;
+            }
+          });
+        yield* harness.startTurn(1);
+        // The silent prompt is retired and schedules a retry, which then sleeps out its backoff.
+        yield* TestClock.adjust("15 minutes");
+        const retryEvents = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "error" &&
+            event.turnItem.status === "running" &&
+            event.turnItem.retry !== undefined,
+        );
+        const running = retryEvents.findLast((event) => event.type === "provider_turn.updated");
+        if (running?.type !== "provider_turn.updated") {
+          return assert.fail("expected the turn to be running");
+        }
+        yield* harness.runtime.steerTurn({
+          threadId,
+          runId: RunId.make(`run:${threadId}:1`),
+          providerThread: harness.providerThread,
+          providerTurnId: running.providerTurn.id,
+          message: {
+            createdBy: "user",
+            creationSource: "web",
+            messageId: MessageId.make("steer-cancels-retired-retry"),
+            text: "steer now",
+            attachments: [],
+          },
+        });
+        const terminalEvents = yield* until((event) => event.type === "turn.terminal");
+        const terminal = terminalEvents.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" ? terminal.status : null, "completed");
+        // The steer replaced the queued "continue" after restarting the agent runtime.
+        assert.lengthOf(harness.natives, 2);
+        assert.deepEqual(promptTexts.slice(1), ["steer now"]);
+        const retryTitles = [...retryEvents, ...terminalEvents].flatMap((event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.type === "error" &&
+          event.turnItem.retry !== undefined
+            ? [event.turnItem.title]
+            : [],
+        );
+        assert.deepEqual(retryTitles, ["Provider retry", "Provider retry stopped"]);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "caps maxTotalAttempts retry progress and keeps a failing retry's terminal notice",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("acp-test-retry-total-cap");
+        const threadId = ThreadId.make("thread-acp-retry-total-cap");
+        const transportError = {
+          class: "transport_error",
+          message: "API error (attempt 2): request failed: EOF",
+          code: null,
+          retryable: true,
+        } as const;
+        const promptTexts: Array<string> = [];
+        let activeNative: AcpSessionRuntime.AcpSessionRuntime["Service"] | undefined;
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            steersWithPrompt: () => true,
+            outcomeRetry: {
+              maxAttempts: 3,
+              maxTotalAttempts: 4,
+              baseDelay: "2 seconds",
+              maxDelay: "8 seconds",
+            },
+            watchPromptOutcome: () =>
+              Effect.succeed(() =>
+                Effect.succeed({
+                  failure: transportError,
+                  threadDisposition: "reusable" as const,
+                  resumeWith: "continue",
+                }),
+              ),
+            makeRuntime: makeMockRuntime({
+              childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+              mockAgentPath: yield* bundledMockAgentPath,
+              wrapRuntime: (runtime) => {
+                activeNative = runtime;
+                return {
+                  ...runtime,
+                  prompt: (payload) =>
+                    Effect.gen(function* () {
+                      promptTexts.push(
+                        payload.prompt
+                          .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                          .join("\n"),
+                      );
+                      // The third retry shows genuine progress before failing, resetting the burst.
+                      if (promptTexts.length === 4) {
+                        yield* activeNative!.request("_test/emit-update", {
+                          sessionId: "mock-session-1",
+                          update: {
+                            sessionUpdate: "agent_thought_chunk",
+                            content: { type: "text", text: "Resumed work." },
+                          },
+                        });
+                      }
+                      // The last retry emits a stray chunk before failing; its retry must survive.
+                      if (promptTexts.length === 5) {
+                        yield* activeNative!.request("_test/emit-update", {
+                          sessionId: "mock-session-1",
+                          update: {
+                            sessionUpdate: "agent_message_chunk",
+                            messageId: "retry-output",
+                            content: { type: "text", text: "Partial output." },
+                          },
+                        });
+                      }
+                      return { stopReason: "end_turn" as const };
+                    }),
+                };
+              },
+            }),
+          },
+        });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "default" } as const;
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-acp-retry-total-cap"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const eventQueue = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        yield* runtime.events.pipe(
+          Stream.runForEach((event) => Queue.offer(eventQueue, event).pipe(Effect.asVoid)),
+          Effect.forkScoped,
+        );
+        const collected: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+        const takeUntilRetry = () =>
+          Effect.gen(function* () {
+            while (true) {
+              const event = yield* Queue.take(eventQueue);
+              collected.push(event);
+              if (
+                event.type === "turn_item.updated" &&
+                event.turnItem.type === "error" &&
+                event.turnItem.status === "running" &&
+                event.turnItem.retry !== undefined
+              ) {
+                return event.turnItem.retry;
+              }
+            }
+          });
+        const takeUntilTerminal = () =>
+          Effect.gen(function* () {
+            while (true) {
+              const event = yield* Queue.take(eventQueue);
+              collected.push(event);
+              if (event.type === "turn.terminal") return event;
+            }
+          });
+        yield* DateTime.now.pipe(
+          Effect.flatMap((now) =>
+            runtime.startTurn(
+              makeTurnInput({
+                threadId,
+                providerThread,
+                instanceId,
+                runtimePolicy,
+                now,
+                ordinal: 1,
+              }),
+            ),
+          ),
+        );
+        // Three consecutive retries exhaust the burst; progress then allows one final retry.
+        assert.deepEqual(yield* takeUntilRetry(), {
+          attempt: 1,
+          maxAttempts: 3,
+          retryDelayMs: 2_000,
+        });
+        yield* TestClock.adjust("2 seconds");
+        assert.deepEqual(yield* takeUntilRetry(), {
+          attempt: 2,
+          maxAttempts: 3,
+          retryDelayMs: 4_000,
+        });
+        yield* TestClock.adjust("4 seconds");
+        assert.deepEqual(yield* takeUntilRetry(), {
+          attempt: 3,
+          maxAttempts: 3,
+          retryDelayMs: 8_000,
+        });
+        yield* TestClock.adjust("8 seconds");
+        // Only one retry remains in the turn, so the new burst reports 1/1, not 1/3.
+        assert.deepEqual(yield* takeUntilRetry(), {
+          attempt: 1,
+          maxAttempts: 1,
+          retryDelayMs: 2_000,
+        });
+        yield* TestClock.adjust("2 seconds");
+        const terminal = yield* takeUntilTerminal();
+        if (terminal.status !== "failed") {
+          return assert.fail("expected the turn to fail after exhausting the turn total");
+        }
+        assert.deepEqual(terminal.failure, transportError);
+        // The stray chunk cleared the live notice, but the failed retry still reports itself.
+        assert.deepEqual(terminal.retry, {
+          attempt: 1,
+          maxAttempts: 1,
+          retryDelayMs: 2_000,
+        });
+        assert.deepEqual(promptTexts.slice(1), ["continue", "continue", "continue", "continue"]);
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.live("pairs responses to concurrent same-method requests in request order", () =>

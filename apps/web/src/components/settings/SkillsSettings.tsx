@@ -1,12 +1,14 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import { useGT } from "gt-react";
+import { msg, useGT, useMessages } from "gt-react";
 import {
+  AuthOrchestrationOperateScope,
   skillFailureMessage,
   type DiscoveredSkill,
   type EnvironmentId,
   type ManagedSkill,
   type SkillAction,
+  type SkillCopySource,
   type SkillInspect,
   type SkillInspection,
   type SkillMutation,
@@ -58,9 +60,18 @@ import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettin
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
+import { shellEnvironment } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useRemoteOpenResolution } from "../../remoteOpen";
+import { editorLabelForPlatform } from "../../editorLabels";
+import {
+  revealInFileExplorerLabelForKind,
+  revealInFileExplorerLabelForOs,
+} from "../preview/fileExplorerLabel";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { randomUUID } from "../../lib/utils";
+import { toastManager } from "../ui/toast";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { SkillCopyDialog } from "./SkillCopyDialog";
@@ -87,7 +98,68 @@ import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuSeparator } from "../ui/men
 
 type Mutate = (input: SkillMutation) => Promise<boolean>;
 type Inspect = (input: SkillInspect) => Promise<SkillInspection | null>;
+interface SkillFileManager {
+  readonly label: string;
+  readonly revealLabel: string;
+  readonly canReveal: boolean;
+  readonly open: (targetPath: string, options?: { readonly reveal?: boolean }) => Promise<void>;
+}
 const SKILLS_COMMAND_EXAMPLE = "npx skills@1.7.4";
+
+function joinSkillPath(directory: string, entryName: string): string {
+  const separator = directory.includes("\\") && !directory.includes("/") ? "\\" : "/";
+  const trimmed = directory.replace(/[\\/]+$/, "");
+  const normalizedEntry = entryName.replace(/^\/+/, "").split("/").join(separator);
+  return trimmed ? `${trimmed}${separator}${normalizedEntry}` : normalizedEntry;
+}
+
+function skillDirectoryFromPath(targetPath: string): string {
+  return /[\\/]SKILL\.md$/i.test(targetPath)
+    ? targetPath.replace(/[\\/]SKILL\.md$/i, "") || targetPath
+    : targetPath;
+}
+
+function SkillPath({
+  path,
+  display,
+  fileManager,
+  reveal = false,
+  className = "font-mono text-muted-foreground wrap-anywhere",
+}: {
+  path: string;
+  display?: string;
+  fileManager: SkillFileManager | null;
+  reveal?: boolean;
+  className?: string;
+}) {
+  const text = display ?? path;
+  if (!fileManager) {
+    return <p className={className}>{text}</p>;
+  }
+  const shouldReveal = reveal && fileManager.canReveal;
+  const label = shouldReveal ? fileManager.revealLabel : fileManager.label;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label={`${label}: ${path}`}
+            onClick={() =>
+              void fileManager.open(shouldReveal ? path : skillDirectoryFromPath(path), {
+                reveal: shouldReveal,
+              })
+            }
+            className={`${className} block cursor-pointer text-left underline-offset-2 hover:text-foreground hover:underline`}
+          />
+        }
+      >
+        {text}
+      </TooltipTrigger>
+      <TooltipPopup>{label}</TooltipPopup>
+    </Tooltip>
+  );
+}
 
 function Action({
   label,
@@ -971,6 +1043,304 @@ function DifferenceDialog({
     </Dialog>
   );
 }
+function SkillFilesPanel({
+  inspection,
+  loading,
+  error,
+  selectedFile,
+  loadedFiles,
+  loadingFile,
+  fileError,
+  fileManager,
+  onSelectFile,
+}: {
+  inspection: SkillInspection | null;
+  loading: boolean;
+  error: boolean;
+  selectedFile: string;
+  loadedFiles: Record<string, { readonly text: string; readonly truncated: boolean }>;
+  loadingFile: string | null;
+  fileError: boolean;
+  fileManager: SkillFileManager | null;
+  onSelectFile: (filePath: string) => void;
+}) {
+  const t = useUiTranslation();
+  const gt = useGT();
+  if (loading) {
+    return (
+      <p role="status" className="text-xs text-muted-foreground">
+        {gt`Loading file...`}
+      </p>
+    );
+  }
+  if (error || !inspection) {
+    return (
+      <p role="alert" className="text-xs text-destructive">
+        {gt`Unable to load skill files.`}
+      </p>
+    );
+  }
+  const activeContent = selectedFile ? loadedFiles[selectedFile] : undefined;
+  const selectedFilePath =
+    inspection.directory && selectedFile ? joinSkillPath(inspection.directory, selectedFile) : null;
+  return (
+    <div className="space-y-3">
+      {inspection.directory && (
+        <SkillPath
+          path={inspection.directory}
+          fileManager={fileManager}
+          className="font-mono text-xs text-muted-foreground wrap-anywhere"
+        />
+      )}
+      {!inspection.files.length ? (
+        <p className="text-xs text-muted-foreground">{gt`No files in this skill.`}</p>
+      ) : (
+        <>
+          {inspection.files.length > 1 && (
+            <div role="listbox" aria-label={gt`Skill files`} className="flex flex-wrap gap-1.5">
+              {inspection.files.map((file) => {
+                const active = file.path === selectedFile;
+                return (
+                  <button
+                    key={file.path}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onClick={() => onSelectFile(file.path)}
+                    className={`cursor-pointer rounded-sm border px-2 py-1 font-mono text-xs wrap-anywhere ${
+                      active
+                        ? "border-primary bg-accent font-medium text-accent-foreground"
+                        : "border-border text-muted-foreground hover:bg-muted hover:text-foreground"
+                    }`}
+                  >
+                    {file.path}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <div className="space-y-2">
+            {selectedFile &&
+              (selectedFilePath ? (
+                <SkillPath
+                  path={selectedFilePath}
+                  display={selectedFile}
+                  fileManager={fileManager}
+                  reveal
+                  className="font-mono text-xs font-medium text-foreground wrap-anywhere"
+                />
+              ) : (
+                <p className="font-mono text-xs font-medium wrap-anywhere">{selectedFile}</p>
+              ))}
+            {loadingFile === selectedFile ? (
+              <p role="status" className="text-xs text-muted-foreground">
+                {gt`Loading file...`}
+              </p>
+            ) : fileError ? (
+              <p role="alert" className="text-xs text-destructive">
+                {gt`Unable to load this file.`}
+              </p>
+            ) : activeContent?.truncated ? (
+              <p className="text-xs text-muted-foreground">
+                {t("Large or binary files are listed without a text preview.")}
+              </p>
+            ) : (
+              <pre className="max-h-80 overflow-auto rounded-md bg-muted p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere">
+                {activeContent?.text ?? ""}
+              </pre>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+function useInlineSkillFiles(
+  source: SkillCopySource,
+  inspect: Inspect,
+  versionKey?: string | null,
+) {
+  const [inspection, setInspection] = useState<SkillInspection | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string | null | undefined>(undefined);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const [selectedFile, setSelectedFile] = useState("");
+  const [loadedFiles, setLoadedFiles] = useState<
+    Record<string, { readonly text: string; readonly truncated: boolean }>
+  >({});
+  const [loadingFile, setLoadingFile] = useState<string | null>(null);
+  const [fileError, setFileError] = useState(false);
+
+  const load = async () => {
+    if ((inspection && loadedKey === versionKey) || loading) return;
+    setLoading(true);
+    setError(false);
+    setFileError(false);
+    const result = await inspect({ type: "view", source });
+    setLoading(false);
+    if (!result) {
+      setError(true);
+      return;
+    }
+    const initialFile = result.files.some((file) => file.path === "SKILL.md")
+      ? "SKILL.md"
+      : (result.files[0]?.path ?? "");
+    const seeded: Record<string, { readonly text: string; readonly truncated: boolean }> = {};
+    for (const file of result.files) {
+      if (file.path === initialFile) {
+        seeded[file.path] = { text: file.after, truncated: result.truncated };
+      } else if (file.after.length > 0) {
+        seeded[file.path] = { text: file.after, truncated: false };
+      }
+    }
+    setInspection(result);
+    setLoadedKey(versionKey);
+    setSelectedFile(initialFile);
+    setLoadedFiles(seeded);
+  };
+
+  const selectFile = async (filePath: string) => {
+    setSelectedFile(filePath);
+    setFileError(false);
+    if (filePath in loadedFiles) return;
+    setLoadingFile(filePath);
+    const next = await inspect({ type: "view", source, file: filePath });
+    setLoadingFile((current) => (current === filePath ? null : current));
+    if (!next) {
+      setFileError(true);
+      return;
+    }
+    const matched = next.files.find((entry) => entry.path === filePath);
+    setLoadedFiles((previous) => ({
+      ...previous,
+      [filePath]: { text: matched?.after ?? "", truncated: next.truncated },
+    }));
+  };
+
+  return {
+    inspection,
+    loading,
+    error,
+    selectedFile,
+    loadedFiles,
+    loadingFile,
+    fileError,
+    load,
+    selectFile,
+  };
+}
+export function DiscoveredSkillRow({
+  skill,
+  name,
+  inspect,
+  fileManager,
+  canManage,
+  selected,
+  onSelect,
+}: {
+  skill: DiscoveredSkill;
+  name: string;
+  inspect: Inspect;
+  fileManager: SkillFileManager | null;
+  canManage: boolean;
+  selected: boolean;
+  onSelect: (selected: boolean) => void;
+}) {
+  const t = useUiTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
+  const files = useInlineSkillFiles({ path: skill.path }, inspect);
+  const toggleExpanded = () => {
+    const next = !expanded;
+    setExpanded(next);
+    if (next && canManage) void files.load();
+  };
+  return (
+    <article className="border-b border-border py-4">
+      <div className="flex items-start gap-3">
+        <div className="pt-1">
+          <Checkbox
+            checked={selected}
+            disabled={skill.external}
+            aria-label={t("Select {name}", { name })}
+            onCheckedChange={(checked) => onSelect(checked === true)}
+          />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold wrap-anywhere">{name}</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="secondary">
+                {t(skill.external ? "Maintained externally" : "Unmanaged")}
+              </Badge>
+              {canManage && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-expanded={expanded}
+                  aria-controls={detailsId}
+                  onClick={toggleExpanded}
+                >
+                  {t(expanded ? "Hide details" : "Details")}
+                  {expanded ? <ChevronUpIcon /> : <ChevronDownIcon />}
+                </Button>
+              )}
+            </div>
+          </div>
+          <p
+            className={`${expanded ? "" : "line-clamp-1 "}mt-1 text-sm text-muted-foreground wrap-anywhere`}
+          >
+            {skill.description}
+          </p>
+          <p className="mt-2 text-xs text-muted-foreground wrap-anywhere">
+            {(skill.providers ?? [skill.provider])
+              .map((providerName) =>
+                providerName === "Shared skills" && skill.targetIds?.includes("directory:shared")
+                  ? t("Shared skills")
+                  : providerName,
+              )
+              .join(", ")}{" "}
+            · {skill.origin?.locator ?? t(skill.external ? "Plugin or provider" : "Source unknown")}
+          </p>
+          <div
+            className="mt-2 space-y-1 text-xs text-muted-foreground"
+            aria-label={t("Usage locations")}
+          >
+            {(skill.paths ?? [skill.path]).map((filePath) => (
+              <SkillPath
+                key={filePath}
+                path={filePath}
+                fileManager={fileManager}
+                reveal
+                className="mt-1 font-mono text-muted-foreground wrap-anywhere"
+              />
+            ))}
+          </div>
+          {skill.external && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              {t("Update this skill through its plugin or provider.")}
+            </p>
+          )}
+        </div>
+      </div>
+      {expanded && (
+        <div id={detailsId} className="mt-4 border-t border-border pt-4 text-sm">
+          <SkillFilesPanel
+            inspection={files.inspection}
+            loading={files.loading}
+            error={files.error}
+            selectedFile={files.selectedFile}
+            loadedFiles={files.loadedFiles}
+            loadingFile={files.loadingFile}
+            fileError={files.fileError}
+            fileManager={fileManager}
+            onSelectFile={(filePath) => void files.selectFile(filePath)}
+          />
+        </div>
+      )}
+    </article>
+  );
+}
 function SkillChoices({
   skill,
   mutate,
@@ -1116,11 +1486,12 @@ function SkillPackageGroup({
   );
 }
 
-function SkillRow({
+export function SkillRow({
   skill,
   data,
   mutate,
   inspect,
+  fileManager,
   canManage,
   selected,
   onSelect,
@@ -1129,6 +1500,7 @@ function SkillRow({
   data: SkillSnapshot;
   mutate: Mutate;
   inspect: Inspect;
+  fileManager: SkillFileManager | null;
   canManage: boolean;
   selected: boolean;
   onSelect: (selected: boolean) => void;
@@ -1136,20 +1508,47 @@ function SkillRow({
   const t = useUiTranslation();
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
-  const [detailTab, setDetailTab] = useState<"overview" | "locations" | "history">("overview");
+  const [detailTab, setDetailTab] = useState<"overview" | "files" | "locations" | "history">(
+    "overview",
+  );
   const [dialog, setDialog] = useState<"bindings" | "origin" | null>(null);
   const [diff, setDiff] = useState<SkillInspection | null>(null);
   const [inspecting, setInspecting] = useState(false);
   const detailsId = useId();
+  const files = useInlineSkillFiles({ id: skill.id }, inspect, skill.activeDigest);
+  const detailTabs: readonly ("overview" | "files" | "locations" | "history")[] = skill.activeDigest
+    ? ["overview", "files", "locations", "history"]
+    : ["overview", "locations", "history"];
+  const activeDetailTab = detailTab === "files" && !skill.activeDigest ? "overview" : detailTab;
   const name = skill.description ? skill.name : skill.requestedSkill || skill.locator;
   const busy = skill.status === "fetching" || skill.status === "removing";
   const disabled = !canManage || busy;
   const failure = skillFailure(skill);
   const source = data.sources.find((entry) => entry.id === skill.sourceId);
+  const linkedBinding = skill.bindings.find((binding) => binding.status === "linked");
   const viewDiff = async () => {
     setInspecting(true);
     setDiff(await inspect({ type: "diff", id: skill.id }));
     setInspecting(false);
+  };
+  const openSkillInFileManager = async () => {
+    if (!fileManager) return;
+    if (linkedBinding) {
+      await fileManager.open(
+        joinSkillPath(linkedBinding.directory, linkedBinding.entryName ?? skill.name),
+      );
+      return;
+    }
+    setInspecting(true);
+    const inspection = await inspect({ type: "view", source: { id: skill.id } });
+    setInspecting(false);
+    if (inspection?.directory) {
+      await fileManager.open(inspection.directory);
+    }
+  };
+  const selectDetailTab = (next: "overview" | "files" | "locations" | "history") => {
+    setDetailTab(next);
+    if (next === "files" && canManage) void files.load();
   };
   const nextCheck = source?.enabled ? skillNextCheck(skill) : null;
   return (
@@ -1177,7 +1576,11 @@ function SkillRow({
                 variant="ghost"
                 aria-expanded={expanded}
                 aria-controls={detailsId}
-                onClick={() => setExpanded(!expanded)}
+                onClick={() => {
+                  const next = !expanded;
+                  setExpanded(next);
+                  if (next && activeDetailTab === "files" && canManage) void files.load();
+                }}
               >
                 {t(expanded ? "Hide details" : failure ? "Review issue" : "Details")}
                 {expanded ? <ChevronUpIcon /> : <ChevronDownIcon />}
@@ -1189,6 +1592,25 @@ function SkillRow({
                   <MoreHorizontalIcon />
                 </MenuTrigger>
                 <MenuPopup align="end">
+                  {skill.activeDigest && (
+                    <MenuItem
+                      disabled={!canManage}
+                      onClick={() => {
+                        setExpanded(true);
+                        selectDetailTab("files");
+                      }}
+                    >
+                      {gt`View files`}
+                    </MenuItem>
+                  )}
+                  {fileManager && skill.activeDigest && (
+                    <MenuItem
+                      disabled={inspecting || (!linkedBinding && !canManage)}
+                      onClick={() => void openSkillInFileManager()}
+                    >
+                      {fileManager.label}
+                    </MenuItem>
+                  )}
                   <MenuItem disabled={disabled} onClick={() => setDialog("origin")}>
                     {t("Connect update source")}
                   </MenuItem>
@@ -1330,44 +1752,48 @@ function SkillRow({
             role="tablist"
             aria-label={t("Details")}
           >
-            {(["overview", "locations", "history"] as const).map((item) => (
+            {detailTabs.map((item) => (
               <button
                 key={item}
                 type="button"
                 role="tab"
                 id={`${detailsId}-${item}`}
-                aria-selected={detailTab === item}
-                tabIndex={detailTab === item ? 0 : -1}
+                aria-selected={activeDetailTab === item}
+                tabIndex={activeDetailTab === item ? 0 : -1}
                 aria-controls={`${detailsId}-panel`}
-                onClick={() => setDetailTab(item)}
+                onClick={() => selectDetailTab(item)}
                 onKeyDown={(event) => {
                   const offset =
                     event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
                   if (!offset) return;
                   event.preventDefault();
-                  const tabs = ["overview", "locations", "history"] as const;
-                  const next = tabs[(tabs.indexOf(item) + offset + tabs.length) % tabs.length]!;
-                  setDetailTab(next);
+                  const next =
+                    detailTabs[
+                      (detailTabs.indexOf(item) + offset + detailTabs.length) % detailTabs.length
+                    ]!;
+                  selectDetailTab(next);
                   document.getElementById(`${detailsId}-${next}`)?.focus();
                 }}
-                className={`cursor-pointer border-b-2 pb-2 text-xs ${detailTab === item ? "border-primary text-foreground" : "border-transparent text-muted-foreground"}`}
+                className={`cursor-pointer border-b-2 pb-2 text-xs ${activeDetailTab === item ? "border-primary text-foreground" : "border-transparent text-muted-foreground"}`}
               >
-                {t(
-                  item === "overview"
-                    ? "Overview"
-                    : item === "locations"
-                      ? "Usage locations"
-                      : "Version history",
-                )}
+                {item === "files"
+                  ? gt`Files`
+                  : t(
+                      item === "overview"
+                        ? "Overview"
+                        : item === "locations"
+                          ? "Usage locations"
+                          : "Version history",
+                    )}
               </button>
             ))}
           </div>
           <div
             id={`${detailsId}-panel`}
             role="tabpanel"
-            aria-labelledby={`${detailsId}-${detailTab}`}
+            aria-labelledby={`${detailsId}-${activeDetailTab}`}
           >
-            {detailTab === "overview" && (
+            {activeDetailTab === "overview" && (
               <div className="space-y-3">
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   {t(
@@ -1398,7 +1824,20 @@ function SkillRow({
                 ) : null}
               </div>
             )}
-            {detailTab === "locations" && (
+            {activeDetailTab === "files" && (
+              <SkillFilesPanel
+                inspection={files.inspection}
+                loading={files.loading}
+                error={files.error}
+                selectedFile={files.selectedFile}
+                loadedFiles={files.loadedFiles}
+                loadingFile={files.loadingFile}
+                fileError={files.fileError}
+                fileManager={fileManager}
+                onSelectFile={(filePath) => void files.selectFile(filePath)}
+              />
+            )}
+            {activeDetailTab === "locations" && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <h4 className="font-medium">{t("Usage locations")}</h4>
@@ -1410,41 +1849,54 @@ function SkillRow({
                     )}
                   </p>
                 )}
-                {skill.bindings.map((target) => (
-                  <div key={target.id} className="text-xs">
-                    <div className="flex justify-between gap-2">
-                      <span>{target.label}</span>
-                      <span>
-                        {t(
-                          target.status === "linked"
-                            ? "Linked"
-                            : target.status === "conflict"
-                              ? "Conflict"
-                              : "Missing",
-                        )}
-                      </span>
+                {skill.bindings.map((target) => {
+                  const revealTarget = target.status === "linked" && fileManager?.canReveal;
+                  const targetPath = revealTarget
+                    ? joinSkillPath(target.directory, target.entryName ?? skill.name)
+                    : target.directory;
+                  return (
+                    <div key={target.id} className="text-xs">
+                      <div className="flex justify-between gap-2">
+                        <span>{target.label}</span>
+                        <span>
+                          {t(
+                            target.status === "linked"
+                              ? "Linked"
+                              : target.status === "conflict"
+                                ? "Conflict"
+                                : "Missing",
+                          )}
+                        </span>
+                      </div>
+                      <SkillPath
+                        path={targetPath}
+                        display={target.directory}
+                        fileManager={fileManager}
+                        reveal={Boolean(revealTarget)}
+                        className="mt-1 font-mono text-muted-foreground wrap-anywhere"
+                      />
                     </div>
-                    <p className="mt-1 font-mono text-muted-foreground wrap-anywhere">
-                      {target.directory}
-                    </p>
-                  </div>
-                ))}
+                  );
+                })}
                 {Boolean(skill.backups?.length) && (
                   <div className="space-y-2 pt-2">
                     <h4 className="font-medium">{t("Original backups")}</h4>
                     {skill.backups?.map((entry) => (
                       <div key={entry.backup} className="text-xs">
                         <p className="font-mono wrap-anywhere">{entry.original}</p>
-                        <p className="mt-1 font-mono text-muted-foreground wrap-anywhere">
-                          {t("Backup: {path}", { path: entry.backup })}
-                        </p>
+                        <SkillPath
+                          path={entry.backup}
+                          display={t("Backup: {path}", { path: entry.backup })}
+                          fileManager={fileManager}
+                          className="mt-1 font-mono text-muted-foreground wrap-anywhere"
+                        />
                       </div>
                     ))}
                   </div>
                 )}
               </div>
             )}
-            {detailTab === "history" && (
+            {activeDetailTab === "history" && (
               <div className="space-y-2">
                 <h4 className="font-medium">{t("Version history")}</h4>
                 {skill.versions.toReversed().map((version) => (
@@ -2000,6 +2452,7 @@ function EnvironmentSkills({
 }) {
   const t = useUiTranslation();
   const gt = useGT();
+  const resolve = useMessages();
   const tabsId = useId();
   const { environments } = useEnvironments();
   const showCopy =
@@ -2009,6 +2462,10 @@ function EnvironmentSkills({
     );
   const locale = useClientSettings((settings) => settings.uiLanguage);
   const query = useEnvironmentQuery(serverEnvironment.skills({ environmentId, input: {} }));
+  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const remoteOpen = useRemoteOpenResolution(environmentId);
+  const canOperateHost = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const permitted = useAtomValue(serverEnvironment.mutateSkills.permissionAtom(environmentId));
   const command = useAtomCommand(serverEnvironment.mutateSkills);
   const inspectCommand = useAtomCommand(serverEnvironment.inspectSkills);
@@ -2040,6 +2497,61 @@ function EnvironmentSkills({
     environmentId,
     (settings) => settings.meituanIntegrationEnabled,
   );
+  const canOpenFileManager =
+    connected &&
+    remoteOpen.isResolved &&
+    remoteOpen.state.mode === "local-exec" &&
+    canOperateHost &&
+    (serverConfig?.availableEditors.includes("file-manager") ?? false);
+  const fileManagerPlatform =
+    serverConfig?.shellRevealInFileManagerKind === "finder" ||
+    serverConfig?.environment.platform.os === "darwin"
+      ? "mac"
+      : serverConfig?.shellRevealInFileManagerKind === "file-explorer" ||
+          serverConfig?.environment.platform.os === "windows"
+        ? "win"
+        : "linux";
+  const fileManagerName = serverConfig
+    ? editorLabelForPlatform("file-manager", fileManagerPlatform, resolve)
+    : null;
+  const openInFileManagerLabel = fileManagerName
+    ? gt`Open in ${{ editor: fileManagerName }}`
+    : null;
+  const canRevealInFileManager =
+    canOpenFileManager && serverConfig?.shellRevealInFileManager === true;
+  const revealInFileManagerLabel =
+    canRevealInFileManager && serverConfig
+      ? serverConfig.shellRevealInFileManagerKind === undefined
+        ? revealInFileExplorerLabelForOs(serverConfig.environment.platform.os, resolve)
+        : revealInFileExplorerLabelForKind(serverConfig.shellRevealInFileManagerKind, resolve)
+      : openInFileManagerLabel;
+  const fileManager: SkillFileManager | null =
+    canOpenFileManager && fileManagerName && openInFileManagerLabel && revealInFileManagerLabel
+      ? {
+          label: openInFileManagerLabel,
+          revealLabel: revealInFileManagerLabel,
+          canReveal: canRevealInFileManager,
+          open: async (targetPath, options) => {
+            const shouldReveal = options?.reveal === true && canRevealInFileManager;
+            const result = await openInEditor({
+              environmentId,
+              input: {
+                cwd: targetPath,
+                editor: "file-manager",
+                ...(shouldReveal ? { reveal: true } : {}),
+              },
+            });
+            if (result._tag !== "Failure") return;
+            toastManager.add({
+              type: "error",
+              title: shouldReveal
+                ? resolve(msg("Unable to reveal file"))
+                : resolve(msg`Could not open in ${{ editor: fileManagerName }}`),
+              description: targetPath,
+            });
+          },
+        }
+      : null;
   const data = query.data
     ? {
         ...query.data,
@@ -2603,62 +3115,22 @@ function EnvironmentSkills({
                     data={data}
                     mutate={mutate}
                     inspect={inspect}
+                    fileManager={fileManager}
                     canManage={canManage}
                     selected={selected.includes(row.key)}
                     onSelect={(checked) => select(row.key, checked)}
                   />
                 ) : (
-                  <article key={row.key} className="border-b border-border py-4">
-                    <div className="flex items-start gap-3">
-                      <div className="pt-1">
-                        <Checkbox
-                          checked={selected.includes(row.key)}
-                          disabled={row.skill.external}
-                          aria-label={t("Select {name}", { name: row.name })}
-                          onCheckedChange={(checked) => select(row.key, checked === true)}
-                        />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <h3 className="text-sm font-semibold wrap-anywhere">{row.name}</h3>
-                          <Badge variant="secondary">
-                            {t(row.skill.external ? "Maintained externally" : "Unmanaged")}
-                          </Badge>
-                        </div>
-                        <p className="mt-1 line-clamp-1 text-sm text-muted-foreground wrap-anywhere">
-                          {row.skill.description}
-                        </p>
-                        <p className="mt-2 text-xs text-muted-foreground wrap-anywhere">
-                          {(row.skill.providers ?? [row.skill.provider])
-                            .map((name) =>
-                              name === "Shared skills" &&
-                              row.skill.targetIds?.includes("directory:shared")
-                                ? t("Shared skills")
-                                : name,
-                            )
-                            .join(", ")}{" "}
-                          ·{" "}
-                          {row.skill.origin?.locator ??
-                            t(row.skill.external ? "Plugin or provider" : "Source unknown")}
-                        </p>
-                        <div
-                          className="mt-2 space-y-1 text-xs text-muted-foreground"
-                          aria-label={t("Usage locations")}
-                        >
-                          {(row.skill.paths ?? [row.skill.path]).map((path) => (
-                            <p key={path} className="mt-1 font-mono wrap-anywhere">
-                              {path}
-                            </p>
-                          ))}
-                        </div>
-                        {row.skill.external && (
-                          <p className="mt-2 text-xs text-muted-foreground">
-                            {t("Update this skill through its plugin or provider.")}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  </article>
+                  <DiscoveredSkillRow
+                    key={row.key}
+                    skill={row.skill}
+                    name={row.name}
+                    inspect={inspect}
+                    fileManager={fileManager}
+                    canManage={canManage}
+                    selected={selected.includes(row.key)}
+                    onSelect={(checked) => select(row.key, checked)}
+                  />
                 ),
               )}
             </SkillPackageGroup>
@@ -2779,9 +3251,11 @@ function EnvironmentSkills({
                     )}
                   </div>
                 </div>
-                <p className="font-mono text-xs text-muted-foreground wrap-anywhere">
-                  {group.directory}
-                </p>
+                <SkillPath
+                  path={group.directory}
+                  fileManager={fileManager}
+                  className="font-mono text-xs text-muted-foreground wrap-anywhere"
+                />
                 <p className="text-xs text-muted-foreground">
                   {t("{linked} linked · {conflicts} conflicts", {
                     linked: bindings.filter(

@@ -9,6 +9,7 @@ import {
   type EnvironmentId,
   type ManagedSkill,
   type SkillAction,
+  type SkillCopySource,
   type SkillInspect,
   type SkillInspection,
   type SkillMutation,
@@ -549,7 +550,137 @@ function SkillPackageGroup({
     </View>
   );
 }
-function DiscoveredSkillDetails({ skill }: { skill: DiscoveredSkill }) {
+function SkillFilesSection({
+  source,
+  inspect,
+  disabled,
+}: {
+  source: SkillCopySource;
+  inspect: Inspect;
+  disabled: boolean;
+}) {
+  const t = useUiTranslation();
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  const [inspection, setInspection] = useState<SkillInspection | null>(null);
+  const [selectedFile, setSelectedFile] = useState("");
+  const [loadedFiles, setLoadedFiles] = useState<
+    Record<string, { readonly text: string; readonly truncated: boolean }>
+  >({});
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  const toggle = async () => {
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    setOpen(true);
+    if (inspection) return;
+    setLoading(true);
+    setFailed(false);
+    const result = await inspect({ type: "view", source });
+    setLoading(false);
+    if (!result) {
+      setFailed(true);
+      return;
+    }
+    const initialFile = result.files.some((file) => file.path === "SKILL.md")
+      ? "SKILL.md"
+      : (result.files[0]?.path ?? "");
+    const seeded: Record<string, { readonly text: string; readonly truncated: boolean }> = {};
+    for (const file of result.files) {
+      if (file.path === initialFile) {
+        seeded[file.path] = { text: file.after, truncated: result.truncated };
+      } else if (file.after.length > 0) {
+        seeded[file.path] = { text: file.after, truncated: false };
+      }
+    }
+    setInspection(result);
+    setSelectedFile(initialFile);
+    setLoadedFiles(seeded);
+  };
+
+  const selectFile = async (filePath: string) => {
+    setSelectedFile(filePath);
+    setFailed(false);
+    if (filePath in loadedFiles) return;
+    setLoading(true);
+    const result = await inspect({ type: "view", source, file: filePath });
+    setLoading(false);
+    if (!result) {
+      setFailed(true);
+      return;
+    }
+    const matched = result.files.find((entry) => entry.path === filePath);
+    setLoadedFiles((previous) => ({
+      ...previous,
+      [filePath]: { text: matched?.after ?? "", truncated: result.truncated },
+    }));
+  };
+
+  const activeContent = selectedFile ? loadedFiles[selectedFile] : undefined;
+
+  return (
+    <View className="gap-2 pt-2">
+      <View className="flex-row flex-wrap gap-2">
+        <ControlPill
+          label={open ? gt`Hide files` : gt`View files`}
+          disabled={disabled || loading}
+          onPress={() => void toggle()}
+        />
+      </View>
+      {open && (
+        <View className="gap-2 rounded-xl border border-border-subtle p-3">
+          {inspection?.directory && (
+            <Text selectable className="text-xs text-foreground-muted">
+              {inspection.directory}
+            </Text>
+          )}
+          {inspection && inspection.files.length > 1 && (
+            <View className="flex-row flex-wrap gap-2">
+              {inspection.files.map((file) => (
+                <ControlPill
+                  key={file.path}
+                  label={file.path}
+                  variant={file.path === selectedFile ? "primary" : "pill"}
+                  onPress={() => void selectFile(file.path)}
+                />
+              ))}
+            </View>
+          )}
+          {loading ? (
+            <Text className="text-xs text-foreground-muted">{gt`Loading file...`}</Text>
+          ) : failed ? (
+            <Text className="text-xs text-danger-foreground">{gt`Unable to load skill files.`}</Text>
+          ) : activeContent?.truncated ? (
+            <Text className="text-xs text-foreground-muted">
+              {t("Large or binary files are listed without a text preview.")}
+            </Text>
+          ) : inspection ? (
+            <View className="gap-1">
+              {!!selectedFile && (
+                <Text className="text-xs font-t3-medium text-foreground">{selectedFile}</Text>
+              )}
+              <Text selectable className="font-mono text-xs text-foreground-muted">
+                {activeContent?.text ?? ""}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      )}
+    </View>
+  );
+}
+function DiscoveredSkillDetails({
+  skill,
+  inspect,
+  disabled,
+}: {
+  skill: DiscoveredSkill;
+  inspect: Inspect;
+  disabled: boolean;
+}) {
   const t = useUiTranslation();
   return (
     <View className="min-w-0 flex-1 gap-2 py-4">
@@ -560,6 +691,7 @@ function DiscoveredSkillDetails({ skill }: { skill: DiscoveredSkill }) {
       {!!skill.description && (
         <Text className="text-sm text-foreground-muted">{skill.description}</Text>
       )}
+      <SkillFilesSection source={{ path: skill.path }} inspect={inspect} disabled={disabled} />
       <Text className="pt-4 text-xs font-t3-medium text-foreground">{t("Usage locations")}</Text>
       {(skill.paths ?? [skill.path]).map((path) => (
         <Text key={path} selectable className="text-xs text-foreground-muted">
@@ -751,6 +883,14 @@ function Skill({
               onPress={() => setOrigin(!origin)}
             />
           </View>
+          {skill.activeDigest && (
+            <SkillFilesSection
+              key={skill.activeDigest}
+              source={{ id: skill.id }}
+              inspect={inspect}
+              disabled={disabled}
+            />
+          )}
           {origin && (
             <Install
               data={data}
@@ -1308,7 +1448,7 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
                 inspect={inspect}
               />
             ) : (
-              <DiscoveredSkillDetails skill={detail.skill} />
+              <DiscoveredSkillDetails skill={detail.skill} inspect={inspect} disabled={disabled} />
             )}
           </ScreenScrollView>
         </Sheet>

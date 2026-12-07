@@ -66,6 +66,10 @@ export class SkillPackages extends Context.Service<
       destination?: string,
       includeRuntimeCache?: boolean,
     ) => Effect.Effect<PackageContents, SkillManagerError>;
+    readonly readFileText: (
+      directory: string,
+      relativePath: string,
+    ) => Effect.Effect<{ readonly text: string; readonly truncated: boolean }, SkillManagerError>;
     readonly matchesDigest: (
       pkg: PackageContents,
       digest: string,
@@ -431,6 +435,33 @@ const make = Effect.gen(function* () {
         : new SkillManagerError({ operation: "fetch", reason: "io", cause }),
     ),
   );
+  const readFileText = Effect.fn("SkillPackages.readFileText")(function* (
+    directory: string,
+    relativePath: string,
+  ) {
+    const segments = relativePath.split("/");
+    if (
+      segments.some(
+        (segment) => !segment || segment === "." || segment === ".." || /[\\:\0]/.test(segment),
+      )
+    )
+      return yield* new SkillManagerError({ operation: "inspect", reason: "invalid-package" });
+    const sourceRoot = yield* fs.realPath(directory);
+    const candidate = path.join(sourceRoot, ...segments);
+    if (!(yield* fs.exists(candidate)))
+      return yield* new SkillManagerError({ operation: "inspect", reason: "not-found" });
+    const real = yield* fs.realPath(candidate);
+    if (!inside(sourceRoot, real))
+      return yield* new SkillManagerError({ operation: "inspect", reason: "invalid-package" });
+    const info = yield* fs.stat(real);
+    if (info.type !== "File")
+      return yield* new SkillManagerError({ operation: "inspect", reason: "invalid-package" });
+    const maxBytes = 256 * 1024;
+    if (Number(info.size) > maxBytes) return { text: "", truncated: true };
+    const contents = yield* fs.readFile(real);
+    if (contents.length > maxBytes || contents.includes(0)) return { text: "", truncated: true };
+    return { text: new TextDecoder().decode(contents), truncated: false };
+  }, Effect.mapError(mapError));
   const matchesDigest = Effect.fn("SkillPackages.matchesDigest")(function* (
     pkg: PackageContents,
     digest: string,
@@ -439,7 +470,16 @@ const make = Effect.gen(function* () {
       pkg.digest === digest || (yield* inspect(pkg.directory, undefined, true)).digest === digest
     );
   });
-  return SkillPackages.of({ fetch, fetchAll, prepare, inspect, matchesDigest, metadata, diagnose });
+  return SkillPackages.of({
+    fetch,
+    fetchAll,
+    prepare,
+    inspect,
+    readFileText,
+    matchesDigest,
+    metadata,
+    diagnose,
+  });
 });
 
 export const layer = Layer.effect(SkillPackages, make);
