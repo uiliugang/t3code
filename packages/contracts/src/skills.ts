@@ -335,9 +335,12 @@ export const SkillSnapshot = Schema.Struct({
   scannedAt: Schema.optionalKey(Schema.String),
 });
 export type SkillSnapshot = typeof SkillSnapshot.Type;
+const SkillAdoptInspect = Schema.Struct({ type: Schema.Literal("adopt"), path: Schema.String });
+const SkillDiffInspect = Schema.Struct({ type: Schema.Literal("diff"), id: SkillKey });
+export const SkillAgentInspect = Schema.Union([SkillAdoptInspect, SkillDiffInspect]);
 export const SkillInspect = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("adopt"), path: Schema.String }),
-  Schema.Struct({ type: Schema.Literal("diff"), id: SkillKey }),
+  SkillAdoptInspect,
+  SkillDiffInspect,
   Schema.Struct({
     type: Schema.Literal("view"),
     source: SkillCopySource,

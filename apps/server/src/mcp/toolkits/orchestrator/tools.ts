@@ -1,7 +1,7 @@
 import {
   SkillSnapshot,
   SkillMutation,
-  SkillInspect,
+  SkillAgentInspect,
   SkillInspection,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
@@ -399,7 +399,7 @@ const ListSkillsTool = Tool.make("list_managed_skills", {
 const InspectSkillsTool = Tool.make("inspect_skill", {
   description:
     "Preview discovered skill adoption or bounded managed-skill file diffs. Adoption/change resolution needs returned digest. Paths: this environment. Full access required.",
-  parameters: Schema.Struct({ inspection: SkillInspect }),
+  parameters: Schema.Struct({ inspection: SkillAgentInspect }),
   success: SkillInspection,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
