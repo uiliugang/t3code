@@ -1368,6 +1368,7 @@ export function createEnvironmentThreadStateAtoms<R, E>(
     E
   >,
   threadExistsAtom: (ref: ScopedThreadRef) => Atom.Atom<boolean>,
+  isLocalDraftThreadAtom?: (ref: ScopedThreadRef) => Atom.Atom<boolean>,
 ) {
   // Cache definitions must outlive collectible live-atom definitions. The
   // registry retains these nodes without retaining environment or RPC scopes.
@@ -1384,13 +1385,24 @@ export function createEnvironmentThreadStateAtoms<R, E>(
     const { environmentId, threadId } = parseThreadKey(key);
     const resumeAtom = resumeFamily(key);
     const existsAtom = threadExistsAtom({ environmentId, threadId });
+    const localDraftAtom = isLocalDraftThreadAtom?.({ environmentId, threadId });
     return runtime
       .atom(
         (get) => {
           // A draft can be created long after its bounded 404 retries have stopped.
-          get(existsAtom);
+          const exists = get(existsAtom);
           get.mount(resumeAtom);
           const resume = get.once(resumeAtom);
+          // A local draft the host has never seen has nothing to subscribe to yet;
+          // the atom resubscribes when the shell confirms it or the draft is dropped.
+          if (
+            !exists &&
+            localDraftAtom !== undefined &&
+            get(localDraftAtom) &&
+            resume.snapshot === undefined
+          ) {
+            return Stream.succeed(EMPTY_ENVIRONMENT_THREAD_STATE);
+          }
           const live = threadStateChanges(environmentId, threadId, resume);
           return resume.snapshot === undefined
             ? live

@@ -132,6 +132,7 @@ function setup(
     dispatchReply: false,
     unsupported: false,
   };
+  const draftRequests: Array<{ readonly projectId: ProjectId; readonly context: string }> = [];
   const dependencies = Layer.mergeAll(
     Layer.mock(Providers.ProviderInstanceRegistry)({
       getInstance: () =>
@@ -143,13 +144,15 @@ function setup(
         } as unknown as ProviderInstance),
     }),
     Layer.mock(TextGeneration.TextGeneration)({
-      generateWorkItemDraft: () =>
-        Effect.succeed({
+      generateWorkItemDraft: (input) => {
+        draftRequests.push({ projectId: input.projectId, context: input.context });
+        return Effect.succeed({
           title: "Draft",
           description: "Goal",
           constraints: [],
           acceptanceCriteria: ["Observable result"],
-        }),
+        });
+      },
     }),
     settingsLayer,
     Layer.mock(ThreadLaunch.ThreadLaunchService)({
@@ -318,6 +321,7 @@ function setup(
     failures,
     events,
     dispatched,
+    draftRequests,
   };
 }
 
@@ -510,6 +514,7 @@ it.effect("deduplicates issue conversations and preserves explicit unlinking acr
     assert.equal(test.references.length, priorReferences);
     assert.equal((yield* service.list({ threadId })).items.length, 0);
     assert.equal((yield* service.associateIssue({ ...input, automatic: false })).sources.length, 1);
+    assert.equal(test.references.at(-1)?.source, "manual");
     const otherThreadId = ThreadId.make("other-project-source");
     const otherProjectId = ProjectId.make("other-project");
     const other = projection(otherThreadId);
@@ -2108,3 +2113,139 @@ it.effect(
       }).pipe(Effect.provide(test.layer), Effect.scoped);
     }),
 );
+
+it.effect(
+  "generates a work item draft from conversation messages and validates project ownership",
+  () => {
+    const test = setup();
+    const threadId = ThreadId.make("draft-source");
+    const otherThreadId = ThreadId.make("draft-other-project");
+    const base = projection(threadId);
+    test.projections.set(threadId, {
+      ...base,
+      thread: { ...base.thread, title: "Fix issue creation" },
+      messages: [
+        {
+          createdBy: "user",
+          creationSource: "web",
+          id: MessageId.make("m1"),
+          threadId,
+          runId: null,
+          nodeId: null,
+          role: "user",
+          text: "Direct form should auto-fill from the thread",
+          attachments: [],
+          streaming: false,
+          createdAt: DateTime.makeUnsafe(now),
+          updatedAt: DateTime.makeUnsafe(now),
+        },
+        {
+          createdBy: "agent",
+          creationSource: "provider",
+          id: MessageId.make("m2"),
+          threadId,
+          runId: null,
+          nodeId: null,
+          role: "assistant",
+          text: "Still streaming",
+          attachments: [],
+          streaming: true,
+          createdAt: DateTime.makeUnsafe(now),
+          updatedAt: DateTime.makeUnsafe(now),
+        },
+      ],
+    });
+    const other = projection(otherThreadId);
+    test.projections.set(otherThreadId, {
+      ...other,
+      thread: { ...other.thread, projectId: ProjectId.make("other-project") },
+    });
+    return Effect.gen(function* () {
+      const service = yield* WorkItems.WorkItemService;
+      const draft = yield* service.generateDraft({
+        projectId,
+        threadId,
+        context: "Extra user note",
+      });
+      assert.equal(draft.title, "Draft");
+      assert.equal(test.draftRequests.length, 1);
+      assert.include(test.draftRequests[0]!.context, "Conversation title: Fix issue creation");
+      assert.include(
+        test.draftRequests[0]!.context,
+        "user: Direct form should auto-fill from the thread",
+      );
+      assert.notInclude(test.draftRequests[0]!.context, "Still streaming");
+      assert.include(test.draftRequests[0]!.context, "Extra user note");
+
+      const wrongProject = yield* Effect.result(
+        service.generateDraft({ projectId, threadId: otherThreadId }),
+      );
+      assert.equal(wrongProject._tag, "Failure");
+      const emptyContext = yield* Effect.result(
+        service.generateDraft({ projectId, context: "   " }),
+      );
+      assert.equal(emptyContext._tag, "Failure");
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect("rejects a soft-deleted conversation when generating a draft", () => {
+  const test = setup();
+  const threadId = ThreadId.make("draft-deleted");
+  const base = projection(threadId);
+  test.projections.set(threadId, {
+    ...base,
+    thread: { ...base.thread, deletedAt: DateTime.makeUnsafe(now) },
+  });
+  return Effect.gen(function* () {
+    const service = yield* WorkItems.WorkItemService;
+    const failure = yield* Effect.flip(
+      service.generateDraft({ projectId, threadId, context: "Extra user note" }),
+    );
+    assert.equal(failure._tag, "WorkItemError");
+    assert.equal(failure.code, "not_found");
+    assert.deepEqual(test.draftRequests, []);
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});
+
+it.effect("keeps the conversation title and the transcript tail within the context limit", () => {
+  const test = setup();
+  const threadId = ThreadId.make("draft-long-transcript");
+  const base = projection(threadId);
+  const longText = `${"x".repeat(20_000)}TRANSCRIPT_TAIL`;
+  test.projections.set(threadId, {
+    ...base,
+    thread: { ...base.thread, title: "Fix issue creation" },
+    messages: [
+      {
+        createdBy: "user",
+        creationSource: "web",
+        id: MessageId.make("long-message"),
+        threadId,
+        runId: null,
+        nodeId: null,
+        role: "user",
+        text: longText,
+        attachments: [],
+        streaming: false,
+        createdAt: DateTime.makeUnsafe(now),
+        updatedAt: DateTime.makeUnsafe(now),
+      },
+    ],
+  });
+  return Effect.gen(function* () {
+    const service = yield* WorkItems.WorkItemService;
+    yield* service.generateDraft({
+      projectId,
+      threadId,
+      context: "Extra user note",
+    });
+    assert.equal(test.draftRequests.length, 1);
+    const context = test.draftRequests[0]!.context;
+    assert.isAtMost(context.length, 16_000);
+    assert.isTrue(context.startsWith("Conversation title: Fix issue creation"));
+    assert.include(context, "TRANSCRIPT_TAIL");
+    assert.include(context, "Additional context:\nExtra user note");
+    assert.isTrue(context.endsWith("Additional context:\nExtra user note"));
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});

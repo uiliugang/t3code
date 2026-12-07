@@ -1,3 +1,4 @@
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -131,7 +132,11 @@ export const make = (
                 return yield* handler(raw, event);
               }).pipe(Effect.annotateLogs({ channel }));
               return runPromise(
-                traced ? execution.pipe(Effect.withSpan("desktop.ipc.invoke")) : execution,
+                traced
+                  ? execution.pipe(
+                      Effect.withSpan("desktop.ipc.invoke", { attributes: routineSpan }),
+                    )
+                  : execution,
               );
             });
           },
@@ -284,7 +289,9 @@ export const makeIpcMethod = <
       );
       return traced
         ? effect.pipe(
-            Effect.withSpan("desktop.ipc.method", { attributes: { channel: method.channel } }),
+            Effect.withSpan("desktop.ipc.method", {
+              attributes: { channel: method.channel, ...routineSpan },
+            }),
           )
         : effect;
     },
@@ -337,7 +344,9 @@ export const makeSyncIpcMethod = <
       const effect = method.handler().pipe(Effect.flatMap(encode));
       return traced
         ? effect.pipe(
-            Effect.withSpan("desktop.ipc.method", { attributes: { channel: method.channel } }),
+            Effect.withSpan("desktop.ipc.method", {
+              attributes: { channel: method.channel, ...routineSpan },
+            }),
           )
         : effect;
     },

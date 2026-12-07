@@ -12,6 +12,12 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <script>
       (() => {
+        // Mask the very first paint: the app re-reads the same key at module load.
+        try {
+          if (window.sessionStorage.getItem("t3code:privacy-mode") === "1") {
+            document.documentElement.dataset.privacyMode = "on";
+          }
+        } catch {}
         const LIGHT_BACKGROUND = "#ffffff";
         const DARK_BACKGROUND = "#000000";
         const CUSTOM_THEMES_STORAGE_KEY = "t3code:themes:v1";

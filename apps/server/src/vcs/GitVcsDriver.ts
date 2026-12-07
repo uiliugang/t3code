@@ -684,7 +684,7 @@ function isLocalReflogCreation(entry: ReturnType<typeof parseCheckpointReflogEnt
   return !entry.fetched && !REF_MOVE_REFLOG_SUBJECT.test(entry.subject);
 }
 
-const nowFreshness = Effect.fn("GitVcsDriver.nowFreshness")(function* () {
+const nowFreshness = Effect.fnUntraced(function* () {
   const now = yield* DateTime.now;
   return {
     source: "live-local" as const,

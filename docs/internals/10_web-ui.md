@@ -75,3 +75,34 @@ that calls no hook. Lint misses some bailouts, notably `try` with `finally` and
 compiles every file and fails on any skip. Async handlers rarely need `try`: an
 atom command settles into a result, so cleanup can follow the `await`. `useStableCallback` still
 marks handlers that leave a large component, as described above.
+
+## Privacy mode
+
+[`privacyMode.ts`](../../apps/web/src/privacy/privacyMode.ts) keeps the flag in this tab's
+`sessionStorage` and reads it at module load, so a refresh never paints the real titles before the
+flag applies. It is presentation state only and must not gate commands, routes, notifications or
+data access. The inline script in `index.html` reads the same key before the first paint, then
+`syncPrivacyModeDocumentAttribute` mirrors the flag onto `document.documentElement` as
+`data-privacy-mode="on"`. Deleting the attribute restores the real text.
+
+The mode is a pure CSS mask, not a string replacement. Components keep rendering the real strings;
+they only tag the three sensitive regions with a `data-privacy` marker:
+
+- `data-privacy="project"` on project names (`ProjectLabel`, the sidebar folder header, the chat
+  header breadcrumb).
+- `data-privacy="title"` on session titles (sidebar rows, archived rows, chat header, right-panel
+  tabs, side-thread header, context chips, palette results, notification toasts).
+- `data-privacy="message"` on message content (user bubbles and their folded summaries, assistant
+  replies and `send_to_user` text), excluding tool calls, thinking/plan status and timestamps.
+
+`index.css` blurs the marked elements with `filter` and `opacity` only. No rule changes box size,
+so toggling never reflows, moves the scroll position or changes bubble heights, and the switch has
+no ongoing animation. Because the marker stays in the DOM, an already-open toast or tab masks and
+unmasks with the rest of the page.
+
+Two non-DOM surfaces cannot be masked by CSS and stay explicit: the window title passes
+`projectTitle: null, threadTitle: null` while the mode is on, and a system `Notification` body swaps
+in neutral copy instead of the thread title. The app shell, composer, drafts, command palette, tool
+calls, diffs, terminals, browser panes and keyboard shortcuts stay fully usable, and searches still
+match the real underlying text. Other OS windows, detached previews and native mobile are outside
+the mode's scope.

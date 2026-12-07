@@ -623,19 +623,27 @@ const cleanupFixture = (
                     : outboxStatus !== null &&
                         strings.join("").includes("orchestration_v2_effect_outbox")
                       ? [{ status: outboxStatus }]
-                      : strings.join("").includes("deleted_at IS NOT NULL")
-                        ? deletedThreads.map((thread) => ({
-                            payload_json: JSON.stringify(thread),
-                            workspaceRoot: projectRoots[0]!,
-                          }))
-                        : strings.join("").includes('AS "worktreePath"')
-                          ? [
-                              ...threads.flatMap((thread) => thread.worktreePath ?? []),
-                              ...storedWorktreePaths,
-                            ].map((worktreePath) => ({ worktreePath }))
-                          : strings.join("").includes("scheduled_tasks")
-                            ? scheduledThreadIds.map((threadId) => ({ threadId }))
-                            : [],
+                      : strings.join("").includes("deleted_at IS NOT NULL AS deleted")
+                        ? [
+                            ...threads.map((thread) => ({ threadId: thread.id, deleted: 0 })),
+                            ...deletedThreads.map((thread) => ({
+                              threadId: thread.id,
+                              deleted: 1,
+                            })),
+                          ]
+                        : strings.join("").includes("deleted_at IS NOT NULL")
+                          ? deletedThreads.map((thread) => ({
+                              payload_json: JSON.stringify(thread),
+                              workspaceRoot: projectRoots[0]!,
+                            }))
+                          : strings.join("").includes('AS "worktreePath"')
+                            ? [
+                                ...threads.flatMap((thread) => thread.worktreePath ?? []),
+                                ...storedWorktreePaths,
+                              ].map((worktreePath) => ({ worktreePath }))
+                            : strings.join("").includes("scheduled_tasks")
+                              ? scheduledThreadIds.map((threadId) => ({ threadId }))
+                              : [],
             )) as unknown as SqlClient.SqlClient),
       ),
       Effect.provideService(GitManager.GitManager, {
@@ -3544,6 +3552,65 @@ describe("deleted thread worktrees", () => {
     },
   );
 
+  it.effect("keeps sweeping after a deleted workspace precheck fails on a broken worktree", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...disabledCleanup,
+        worktreeAfterDays: null,
+        worktreeOnDelete: true,
+      });
+      const broken = `${fixture.config.worktreesDir}/broken`;
+      const third = `${fixture.config.worktreesDir}/third`;
+      yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "broken", broken]);
+      yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "third", third]);
+      // A corrupt gitdir pointer turns the precheck's `git status` into a GitCommandError.
+      yield* fixture.fs.writeFileString(`${broken}/.git`, "not a gitdir\n");
+      const base = workspaceFixture();
+      const workspace = {
+        ...base,
+        projectId: ProjectId.make("project-1"),
+        resources: base.resources.map((resource, index) => ({
+          ...resource,
+          checkoutRoot: index === 0 ? fixture.worktree : broken,
+        })),
+        bindings: base.bindings.map((binding, index) => ({
+          ...binding,
+          sourcePathAtBind: fixture.repo,
+          executionPath: index === 0 ? fixture.worktree : broken,
+          launchBranch: index === 0 ? "feature" : "broken",
+        })),
+      };
+      const owner = shell({
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        workspace,
+        deletedAt: at(-DAY_MS),
+      });
+      const next = shell({
+        id: ThreadId.make("thread-2"),
+        branch: "third",
+        worktreePath: third,
+        deletedAt: at(-DAY_MS),
+      });
+      fixture.setDeletedThreads([owner, next]);
+      fixture.setThreads([]);
+
+      const report = yield* fixture.service.runNow;
+
+      expect(report.counts.failed).toBe(0);
+      // The broken precheck is reported instead of aborting the sweep.
+      expect(report.entries).toContainEqual(
+        expect.objectContaining({ threadId: owner.id, kind: "worktree" }),
+      );
+      // The next deleted worktree is still removed.
+      expect(report.entries).toContainEqual(
+        expect.objectContaining({ threadId: next.id, outcome: "removed" }),
+      );
+      expect(yield* fixture.fs.exists(third)).toBe(false);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
   it.effect("leaves a deleted owner's subagent on the owner's saved branch", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
@@ -6164,6 +6231,84 @@ describe("storage cleanup reports and local file policies", () => {
           expect(yield* fs.exists(`${disk}/real/logs/server.log.1`)).toBe(outcome === "kept");
         }),
       ),
+  );
+  it.effect("removes expired terminal logs of deleted threads only", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const {
+          service,
+          fs,
+          config,
+          enableFiles,
+          disable,
+          setThreads,
+          setDeletedThreads,
+          setTerminals,
+        } = yield* cleanupFixture();
+        disable();
+        enableFiles();
+        const liveThread = shell({ id: ThreadId.make("live-thread") });
+        // Base64Url of "abcdp?1" extends that of "abcdp", so the deleted id must not shadow it.
+        const lookalikeLive = shell({ id: ThreadId.make("abcdp?1") });
+        const deletedThread = shell({
+          id: ThreadId.make("deleted-thread"),
+          deletedAt: at(-DAY_MS),
+        });
+        const lookalikeDeleted = shell({
+          id: ThreadId.make("abcdp"),
+          deletedAt: at(-DAY_MS),
+        });
+        setThreads([liveThread, lookalikeLive]);
+        const openThread = shell({
+          id: ThreadId.make("deleted-but-open"),
+          deletedAt: at(-DAY_MS),
+        });
+        setDeletedThreads([deletedThread, openThread, lookalikeDeleted]);
+        const livePart = `terminal_${Base64Url.encode(liveThread.id)}`;
+        const deletedPart = `terminal_${Base64Url.encode(deletedThread.id)}`;
+        const protectedPart = `terminal_${Base64Url.encode(openThread.id)}`;
+        const lookalikeLivePart = `terminal_${Base64Url.encode(lookalikeLive.id)}`;
+        yield* setTerminals([
+          {
+            threadId: openThread.id,
+            terminalId: "term-2",
+            cwd: config.logsDir,
+            worktreePath: null,
+            status: "running",
+            pid: 1,
+            exitCode: null,
+            exitSignal: null,
+            hasRunningSubprocess: false,
+            label: "Terminal",
+            updatedAt: "2026-06-10T12:00:00.000Z",
+          },
+        ]);
+        const dir = config.terminalLogsDir;
+        yield* fs.makeDirectory(dir, { recursive: true });
+        const files = {
+          expiredDeleted: `${dir}/${deletedPart}_${Base64Url.encode("term-2")}.log`,
+          freshDeleted: `${dir}/${deletedPart}_${Base64Url.encode("term-3")}.log`,
+          expiredLive: `${dir}/${livePart}_${Base64Url.encode("term-2")}.log`,
+          expiredOpen: `${dir}/${protectedPart}_${Base64Url.encode("term-2")}.log`,
+          expiredLookalike: `${dir}/${lookalikeLivePart}.log`,
+        };
+        for (const [name, file] of Object.entries(files)) {
+          yield* fs.writeFileString(file, name);
+          const timestamp = name === "freshDeleted" ? NOW_MS / 1000 : 1;
+          yield* fs.utimes(file, timestamp, timestamp);
+        }
+        const report = yield* service.runNow;
+        expect(report.entries.filter((entry) => entry.kind === "logs")).toMatchObject([
+          { outcome: "removed", reason: "Removed 1 rotated log", files: 1 },
+        ]);
+        expect(yield* fs.exists(files.expiredDeleted)).toBe(false);
+        expect(yield* fs.exists(files.freshDeleted)).toBe(true);
+        expect(yield* fs.exists(files.expiredLive)).toBe(true);
+        expect(yield* fs.exists(files.expiredOpen)).toBe(true);
+        expect(yield* fs.exists(files.expiredLookalike)).toBe(true);
+      }),
+    ),
   );
   it.live("reports git failures without aborting the remaining categories", () =>
     runCleanupTest(

@@ -9,7 +9,11 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as TestClock from "effect/testing/TestClock";
 
-import { NoiseConnections, type ApprovedNoiseConnection } from "../platform/capabilities.ts";
+import {
+  NoiseConnections,
+  type ApprovedNoiseConnection,
+  type NoiseEndpointOverride,
+} from "../platform/capabilities.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import * as RpcSession from "../rpc/session.ts";
 import {
@@ -106,9 +110,10 @@ describe("ConnectionDriver", () => {
             Layer.mergeAll(
               Layer.mock(NoiseConnections)({
                 readPin: () => Effect.succeed(null),
-                openRelay: () =>
+                probeDirectEndpoint: () => Effect.succeed("ready" as const),
+                openRelay: (_environmentId: EnvironmentId, endpoint?: NoiseEndpointOverride) =>
                   Effect.sync(() => {
-                    relayCalls += 1;
+                    if (endpoint === undefined) relayCalls += 1;
                     return null;
                   }),
               }),
@@ -130,6 +135,168 @@ describe("ConnectionDriver", () => {
         const lease = yield* driver.connect(entry, () => Effect.void).pipe(Effect.scoped);
         expect(lease.prepared.target).toBe(learned.target);
         expect(relayCalls).toBe(0);
+      }),
+    );
+
+    it.effect("connects Noise over a learned LAN route without preparing a credential", () =>
+      Effect.gen(function* () {
+        const learned = learnedRoute("lan", "http://192.168.0.1:3773");
+        const endpoints: Array<{ httpBaseUrl: string; wsBaseUrl: string } | undefined> = [];
+        let prepareCalls = 0;
+        const driver = yield* ConnectionDriver.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(NoiseConnections, {
+                readPin: () => Effect.succeed(null),
+                openRelay: (_environmentId: EnvironmentId, endpoint?: NoiseEndpointOverride) =>
+                  Effect.sync(() => {
+                    endpoints.push(endpoint);
+                    return {
+                      key: new Uint8Array(32),
+                      connection: {} as ApprovedNoiseConnection,
+                    };
+                  }),
+              } as unknown as NoiseConnections["Service"]),
+              Layer.mock(ConnectionResolver.ConnectionResolver)({
+                prepare: (entry) =>
+                  Effect.sync(() => {
+                    prepareCalls += 1;
+                    return preparedFor(entry);
+                  }),
+              }),
+              Layer.mock(RpcSession.RpcSessionFactory)({
+                connect: () => Effect.succeed(session),
+              }),
+              Layer.mock(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization)({
+                rememberCheckedDescriptor: () => Effect.void,
+              }),
+              descriptorLayer,
+            ),
+          ),
+        );
+        const entry = entryWith(learned);
+        expect(yield* driver.preflight(entry, learned)).toBe("ready");
+        const lease = yield* driver.connect(entry, () => Effect.void).pipe(Effect.scoped);
+        expect(lease.prepared.transport).toBe("noise");
+        expect(lease.prepared.target).toBe(learned.target);
+        expect(endpoints).toEqual([
+          { httpBaseUrl: "http://192.168.0.1:3773", wsBaseUrl: "ws://192.168.0.1:3773" },
+        ]);
+        expect(prepareCalls).toBe(0);
+      }),
+    );
+
+    it.effect("keeps a pinned key on a relay target instead of the catalog route", () =>
+      Effect.gen(function* () {
+        const pinned = new Uint8Array(32).fill(5);
+        const endpoints: Array<NoiseEndpointOverride | undefined> = [];
+        const driver = yield* ConnectionDriver.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(NoiseConnections, {
+                readPin: () => Effect.succeed(pinned),
+                open: (
+                  _environmentId: EnvironmentId,
+                  _key: Uint8Array,
+                  _mode?: "rpc" | "media",
+                  endpoint?: NoiseEndpointOverride,
+                ) =>
+                  Effect.sync(() => {
+                    endpoints.push(endpoint);
+                    return {
+                      socket: {} as never,
+                      authSessionState: {} as never,
+                    } as ApprovedNoiseConnection;
+                  }),
+              } as unknown as NoiseConnections["Service"]),
+              Layer.mock(ConnectionResolver.ConnectionResolver)({}),
+              Layer.mock(RpcSession.RpcSessionFactory)({
+                connect: () => Effect.succeed(session),
+              }),
+              Layer.mock(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization)({
+                rememberCheckedDescriptor: () => Effect.void,
+              }),
+              FetchHttpClient.layer,
+            ),
+          ),
+        );
+        const lease = yield* driver.connect(ENTRY, () => Effect.void).pipe(Effect.scoped);
+        expect(lease.prepared.target._tag).toBe("RelayConnectionTarget");
+        expect(lease.prepared.target.label).toBe(ENTRY.target.label);
+        expect(endpoints).toEqual([undefined]);
+      }),
+    );
+
+    it.effect("probes a learned LAN host key without redeeming a credential", () =>
+      Effect.gen(function* () {
+        const learned = learnedRoute("lan", "http://192.168.0.1:3773");
+        for (const probe of ["ready", "refused", "unprepared"] as const) {
+          let prepareCalls = 0;
+          let probeCalls = 0;
+          const driver = yield* ConnectionDriver.make.pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.succeed(NoiseConnections, {
+                  readPin: () => Effect.succeed(null),
+                  probeDirectEndpoint: (_environmentId: EnvironmentId, httpBaseUrl: string) =>
+                    Effect.sync(() => {
+                      probeCalls += 1;
+                      expect(httpBaseUrl).toBe("http://192.168.0.1:3773");
+                      return probe;
+                    }),
+                  openRelay: () => Effect.succeed(null),
+                } as unknown as NoiseConnections["Service"]),
+                Layer.mock(ConnectionResolver.ConnectionResolver)({
+                  prepare: (entry) =>
+                    Effect.sync(() => {
+                      prepareCalls += 1;
+                      return preparedFor(entry);
+                    }),
+                }),
+                Layer.mock(RpcSession.RpcSessionFactory)({}),
+                Layer.mock(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization)({
+                  rememberCheckedDescriptor: () => Effect.void,
+                }),
+                descriptorLayer,
+              ),
+            ),
+          );
+          expect(yield* driver.preflight(entryWith(learned), learned)).toBe(probe);
+          expect(probeCalls).toBe(1);
+          expect(prepareCalls).toBe(0);
+        }
+      }),
+    );
+
+    it.effect("prepares a credential only when the LAN host asks for compatibility", () =>
+      Effect.gen(function* () {
+        const learned = learnedRoute("lan", "http://192.168.0.1:3773");
+        let prepareCalls = 0;
+        const driver = yield* ConnectionDriver.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(NoiseConnections, {
+                readPin: () => Effect.succeed(null),
+                probeDirectEndpoint: () => Effect.succeed("compatibility" as const),
+                openRelay: () => Effect.succeed(null),
+              } as unknown as NoiseConnections["Service"]),
+              Layer.mock(ConnectionResolver.ConnectionResolver)({
+                prepare: (entry) =>
+                  Effect.sync(() => {
+                    prepareCalls += 1;
+                    return preparedFor(entry);
+                  }),
+              }),
+              Layer.mock(RpcSession.RpcSessionFactory)({}),
+              Layer.mock(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization)({
+                rememberCheckedDescriptor: () => Effect.void,
+              }),
+              descriptorLayer,
+            ),
+          ),
+        );
+        expect(yield* driver.preflight(entryWith(learned), learned)).toBe("ready");
+        expect(prepareCalls).toBe(1);
       }),
     );
 
@@ -176,6 +343,61 @@ describe("ConnectionDriver", () => {
         expect(lease.prepared.transport).toBe("noise");
         expect(relayCalls).toBe(1);
       }),
+    );
+
+    it.effect.each(["unprepared", "refused"] as const)(
+      "skips an answered LAN route whose host key probe is %s and surfaces relay approval",
+      (probe) =>
+        Effect.gen(function* () {
+          const learned = learnedRoute("lan", "http://192.168.0.1:3773");
+          const lanOpenRelayCalls: Array<NoiseEndpointOverride | undefined> = [];
+          let relayCalls = 0;
+          const approvalPending = new ConnectionTransientError({
+            reason: "approval-pending",
+            detail: "Approve this device on the host.",
+            verificationCode: "123456",
+            approvalMethod: "host-cli",
+            hop: "server",
+          });
+          const driver = yield* ConnectionDriver.make.pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.mock(NoiseConnections)({
+                  readPin: () => Effect.succeed(null),
+                  probeDirectEndpoint: () => Effect.succeed(probe),
+                  openRelay: (_environmentId: EnvironmentId, endpoint?: NoiseEndpointOverride) => {
+                    if (endpoint !== undefined) {
+                      lanOpenRelayCalls.push(endpoint);
+                      return Effect.fail(
+                        new ConnectionBlockedError({
+                          reason: "configuration",
+                          detail: "Noise required",
+                          hop: "server",
+                        }),
+                      );
+                    }
+                    relayCalls += 1;
+                    return Effect.fail(approvalPending);
+                  },
+                }),
+                Layer.mock(ConnectionResolver.ConnectionResolver)({}),
+                Layer.mock(RpcSession.RpcSessionFactory)({}),
+                Layer.mock(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization)({
+                  rememberCheckedDescriptor: () => Effect.void,
+                }),
+                descriptorLayer,
+              ),
+            ),
+          );
+
+          expect(
+            yield* driver
+              .connect(entryWith(learned), () => Effect.void)
+              .pipe(Effect.scoped, Effect.flip),
+          ).toBe(approvalPending);
+          expect(lanOpenRelayCalls).toEqual([]);
+          expect(relayCalls).toBe(1);
+        }),
     );
 
     it.effect("keeps T3 Connect encryption for non-LAN learned routes", () =>

@@ -4581,3 +4581,93 @@ describe("AntigravityAdapterV2 command exits", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 });
+
+describe("AntigravityAdapterV2 running output speed", () => {
+  it.effect("emits running turnOutputTokens on usage_update from gen_metadata", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profileDirectory = yield* fs.makeTempDirectoryScoped({
+        prefix: "t3-agy-running-speed-",
+      });
+      const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+      yield* fs.makeDirectory(conversations, { recursive: true });
+      const dbPath = path.join(conversations, "mock-session-1.db");
+
+      const varint = (value: number): number[] => {
+        const bytes: number[] = [];
+        let n = value;
+        while (n >= 0x80) {
+          bytes.push((n & 0x7f) | 0x80);
+          n >>>= 7;
+        }
+        bytes.push(n);
+        return bytes;
+      };
+      const fieldVarint = (field: number, value: number) => [
+        ...varint((field << 3) | 0),
+        ...varint(value),
+      ];
+      const fieldBytes = (field: number, payload: number[]) => [
+        ...varint((field << 3) | 2),
+        ...varint(payload.length),
+        ...payload,
+      ];
+      const insertGenOutput = (idx: number, outputTokens: number) => {
+        const database = new NodeSqlite.DatabaseSync(dbPath);
+        try {
+          database.exec(
+            "CREATE TABLE IF NOT EXISTS gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)",
+          );
+          const data = Uint8Array.from(fieldBytes(1, fieldBytes(4, fieldVarint(3, outputTokens))));
+          database.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(idx, data);
+        } finally {
+          database.close();
+        }
+      };
+
+      const { command, send, startTurn, until, throughPromptSettled } =
+        yield* openSessionWithRunningCommand({}, undefined, undefined, {
+          profileDirectory,
+          skipInitialUsage: true,
+        });
+      yield* startTurn(1, false);
+      const events = [...(yield* throughPromptSettled)];
+
+      insertGenOutput(0, 180);
+      yield* send({ sessionUpdate: "usage_update", used: 12_000, size: 1_048_576 });
+      // Repeated usage_update without new gen_metadata rows must not re-emit duplicate turn usage.
+      yield* send({ sessionUpdate: "usage_update", used: 12_500, size: 1_048_576 });
+      insertGenOutput(1, 220);
+      yield* send({ sessionUpdate: "usage_update", used: 18_000, size: 1_048_576 });
+      yield* send({
+        sessionUpdate: "tool_call_update",
+        ...command,
+        status: "completed",
+        rawOutput: { output: "ok", exit_code: 0 },
+      });
+      yield* send({ sessionUpdate: "usage_update", used: 18_000, size: 1_048_576 });
+      yield* TestClock.adjust("3 seconds");
+      events.push(...(yield* until((event) => event.type === "turn.terminal")));
+
+      const runningTokenUsages = events.flatMap((event) =>
+        event.type === "provider_turn.updated" &&
+        event.providerTurn.status === "running" &&
+        event.providerTurn.tokenUsage !== undefined
+          ? [event.providerTurn.tokenUsage]
+          : [],
+      );
+      assert.deepEqual(
+        runningTokenUsages.map((usage) => ({
+          usedTokens: usage.usedTokens,
+          maxTokens: usage.maxTokens,
+          turnOutputTokens: usage.turnOutputTokens,
+        })),
+        [
+          { usedTokens: 12_000, maxTokens: 1_048_576, turnOutputTokens: 180 },
+          { usedTokens: 18_000, maxTokens: 1_048_576, turnOutputTokens: 400 },
+        ],
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+});

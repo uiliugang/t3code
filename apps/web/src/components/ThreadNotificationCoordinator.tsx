@@ -27,6 +27,7 @@ import {
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
+import { isPrivacyModeEnabled } from "../privacy/privacyMode";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
@@ -184,7 +185,8 @@ export function startThreadNotifications(
         onRemove: (): void => forgetToast(toastKey, toastId),
         type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
         title,
-        description: thread.title,
+        // The CSS mask reacts to the root flag, so the toast swaps without a remount.
+        description: <span data-privacy="title">{thread.title}</span>,
         data: {
           hideCopyButton: true,
           leadingIcon:
@@ -223,7 +225,8 @@ export function startThreadNotifications(
       return;
     try {
       const notification = new Notification(title, {
-        body: thread.title,
+        // The OS surface cannot be masked by CSS, so keep the real title out of it.
+        body: isPrivacyModeEnabled() ? m(msg("Thread")) : thread.title,
         tag: threadNotificationTag(environmentId, thread.id),
         silent: true,
         // Windows drops clicks after a toast moves into Notification Center.

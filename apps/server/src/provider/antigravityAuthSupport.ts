@@ -237,7 +237,7 @@ function antigravityEnvironment(
 }
 
 /** Bundled Python may look for certificates at paths absent on this Linux distribution. */
-const resolveAntigravityCaBundle = Effect.fn("resolveAntigravityCaBundle")(function* (
+export const resolveAntigravityCaBundle = Effect.fn("resolveAntigravityCaBundle")(function* (
   platform: NodeJS.Platform,
   baseEnv: NodeJS.ProcessEnv,
 ) {
@@ -262,6 +262,37 @@ const resolveAntigravityCaBundle = Effect.fn("resolveAntigravityCaBundle")(funct
   }
   return undefined;
 });
+
+/** `agy usage` ignores GEMINI_HOME and reads its sign-in under `$HOME/.gemini`, so it runs with a private home. */
+export function antigravityUsageEnvironment(
+  baseEnv: NodeJS.ProcessEnv,
+  home: string,
+  caBundlePath: string | undefined,
+  options: { readonly useFileToken?: boolean } = {},
+) {
+  const environment: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (!removedEnvironmentKeys.has(key.toUpperCase())) environment[key] = value;
+  }
+  const useFileToken = options.useFileToken ?? true;
+  return {
+    ...environment,
+    ...(caBundlePath !== undefined &&
+    baseEnv.SSL_CERT_FILE === undefined &&
+    baseEnv.SSL_CERT_DIR === undefined
+      ? { SSL_CERT_FILE: caBundlePath }
+      : {}),
+    HOME: home,
+    // Keeps the CLI on the copied token file instead of the keyring entry every profile shares.
+    ...(useFileToken
+      ? {
+          SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
+          AGY_ACP_FORCE_FILE_STORAGE: "1",
+        }
+      : {}),
+    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+  };
+}
 
 class AntigravitySkillLinkError extends Schema.TaggedError<
   AntigravitySkillLinkError,
@@ -575,18 +606,21 @@ export function makeAntigravityStdoutTransform(
     ) => Effect.Effect<void, AcpErrors.AcpError>;
   } = {},
 ) {
-  const handleLine = Effect.fn("antigravityAuthSupport.handleStdoutLine")(function* (
-    line: Uint8Array,
-  ) {
+  const handleAuthorizationLine = Effect.fn("antigravityAuthSupport.handleAuthorizationLine")(
+    function* (authorizationPayload: string) {
+      const request = yield* parseAntigravityAuthorizationUrl(authorizationPayload);
+      if (!input.onAuthorizationUrl) {
+        return yield* authSupportError(ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE);
+      }
+      yield* input.onAuthorizationUrl(request.authorizationUrl);
+    },
+  );
+
+  // Untraced: this runs for every protocol line, and only the rare sign-in line is worth a span.
+  const handleLine = Effect.fnUntraced(function* (line: Uint8Array) {
     if (!authPrefixBytes.every((byte, index) => line[index] === byte)) return [line];
     const message = new TextDecoder().decode(line).replace(/\r?\n$/, "");
-    const request = yield* parseAntigravityAuthorizationUrl(
-      message.slice(ANTIGRAVITY_AUTH_STDOUT_PREFIX.length),
-    );
-    if (!input.onAuthorizationUrl) {
-      return yield* authSupportError(ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE);
-    }
-    yield* input.onAuthorizationUrl(request.authorizationUrl);
+    yield* handleAuthorizationLine(message.slice(ANTIGRAVITY_AUTH_STDOUT_PREFIX.length));
     return [];
   });
 
@@ -604,7 +638,8 @@ export function makeAntigravityStdoutTransform(
       };
       return stdout.pipe(
         Stream.mapEffect(
-          Effect.fn("antigravityAuthSupport.splitStdoutLines")(function* (chunk: Uint8Array) {
+          // Untraced: the transform wraps the whole JSON-RPC stdout stream, not a single request.
+          Effect.fnUntraced(function* (chunk: Uint8Array) {
             const lines: Uint8Array[] = [];
             let offset = 0;
             while (offset < chunk.byteLength) {

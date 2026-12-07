@@ -1166,6 +1166,31 @@ it.live.each([
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
 
+it.live("keeps a leftover directory without .git restorable", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { fs, path, resources } = context;
+    const leftover = resources[0]!.checkoutRoot;
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const [initial] = yield* service.list({});
+      const [removed] = yield* service.remove({
+        targets: [initial!],
+        deleteIgnoredFiles: true,
+      });
+      assert.equal(removed!.outcome, "removed", removed!.detail);
+      yield* fs.makeDirectory(leftover, { recursive: true });
+      yield* fs.writeFileString(path.join(leftover, "CLAUDE.md"), "leftover");
+      const [group] = yield* service.list({});
+      assert.isTrue(group!.actions!.restore);
+      assert.equal(
+        group!.resources.find((entry) => entry.path === leftover)!.inspection,
+        "non-git",
+      );
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
 it.live("preloads provider sessions and terminals once for a multi-group listing", () =>
   Effect.gen(function* () {
     const context = yield* fixture();

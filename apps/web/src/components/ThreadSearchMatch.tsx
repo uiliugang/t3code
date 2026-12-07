@@ -48,10 +48,12 @@ export function ThreadSearchMatchExcerpt(props: {
       <span className={isUser ? "text-info-foreground" : "text-success-foreground"}>
         {isUser ? <T>You:</T> : <T>Agent:</T>}
       </span>{" "}
-      <HighlightedSearchText
-        text={props.match.snippet}
-        ranges={findSearchTokenRanges(props.match.snippet, props.match.query)}
-      />
+      <span data-privacy="message">
+        <HighlightedSearchText
+          text={props.match.snippet}
+          ranges={findSearchTokenRanges(props.match.snippet, props.match.query)}
+        />
+      </span>
     </span>
   );
 }

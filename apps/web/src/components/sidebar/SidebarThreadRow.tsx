@@ -1268,6 +1268,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               ),
       )}
       dir={textDirection(thread.title)}
+      data-privacy="title"
     >
       {thread.title}
       {isRegeneratingTitle ? (
@@ -2348,6 +2349,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
                     ? "text-secondary-label/70 group-hover/sidebar-row:text-foreground"
                     : "text-foreground",
               )}
+              data-privacy="title"
             >
               {thread.title}
               {isRegeneratingTitle ? (

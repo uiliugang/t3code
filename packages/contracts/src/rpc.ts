@@ -1,4 +1,5 @@
 import {
+  WorkItem,
   WorkItemListInput,
   WorkItemListResult,
   WorkItemCommandInput,
@@ -7,6 +8,7 @@ import {
   WorkItemDraft,
   WorkItemError,
   WorkItemCreateIssueInput,
+  WorkItemAssociateIssueInput,
   WorkItemRefreshDeliveryInput,
 } from "./workItem.ts";
 import { NoiseHttpError, NoiseHttpPart, NoiseHttpRequest, NoiseHttpUpload } from "./noiseHttp.ts";
@@ -831,6 +833,7 @@ export const WS_METHODS = {
   workItemsMutate: "workItems.mutate",
   workItemsGenerateDraft: "workItems.generateDraft",
   workItemsCreateIssue: "workItems.createIssue",
+  workItemsAssociateIssue: "workItems.associateIssue",
   workItemsRefreshDelivery: "workItems.refreshDelivery",
 
   workflowsSubscribe: "workflows.subscribe",
@@ -3017,6 +3020,11 @@ const WsWorkItemsCreateIssueRpc = Rpc.make(WS_METHODS.workItemsCreateIssue, {
   success: WorkItemMutationResult,
   error: Schema.Union([WorkItemError, EnvironmentAuthorizationError]),
 });
+const WsWorkItemsAssociateIssueRpc = Rpc.make(WS_METHODS.workItemsAssociateIssue, {
+  payload: WorkItemAssociateIssueInput,
+  success: WorkItem,
+  error: Schema.Union([WorkItemError, EnvironmentAuthorizationError]),
+});
 const WsWorkItemsRefreshDeliveryRpc = Rpc.make(WS_METHODS.workItemsRefreshDelivery, {
   payload: WorkItemRefreshDeliveryInput,
   success: WorkItemMutationResult,
@@ -3275,6 +3283,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkItemsMutateRpc,
   WsWorkItemsGenerateDraftRpc,
   WsWorkItemsCreateIssueRpc,
+  WsWorkItemsAssociateIssueRpc,
   WsWorkItemsRefreshDeliveryRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,

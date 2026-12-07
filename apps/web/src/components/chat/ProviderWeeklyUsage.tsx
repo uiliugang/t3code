@@ -117,7 +117,10 @@ export function ProviderWeeklyUsage({
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.usageLimitSources,
   );
-  const items = collectProviderWeeklyUsage(providers, sources);
+  // An empty ring saying "Unknown" is noise in the picker; only real quota is worth a badge.
+  const items = collectProviderWeeklyUsage(providers, sources).filter(
+    (item) => item.remaining !== null,
+  );
   if (items.length === 0) return null;
 
   return (

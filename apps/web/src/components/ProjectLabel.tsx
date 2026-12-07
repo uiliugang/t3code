@@ -28,7 +28,7 @@ export function ProjectLabel({
   const kind = kindOverride ?? (project ? projectDisplayKind(project) : undefined);
   return (
     <span className={cn("inline-flex min-w-0 max-w-full items-center gap-1.5", className)}>
-      <span className="min-w-0 truncate">
+      <span className="min-w-0 truncate" data-privacy={project?.isScratch ? undefined : "project"}>
         {project?.isScratch ? t("No project") : formatProjectDisplayName(name, capitalize)}
       </span>
       {(showKind || kindOverride !== undefined) && !project?.isScratch && kind ? (

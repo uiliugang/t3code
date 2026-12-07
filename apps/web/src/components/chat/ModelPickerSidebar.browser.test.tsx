@@ -102,3 +102,42 @@ it("hides the vertical selection indicator instead of highlighting Favorites whe
   expect(codexIndicator).not.toBeNull();
   expect(Number.parseFloat(codexIndicator!.style.top)).toBeGreaterThan(favoritesTop);
 });
+
+it("scrolls the horizontal provider row when the providers overflow", async () => {
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  initializeI18n();
+  const manyEntries = deriveProviderInstanceEntries(
+    Array.from({ length: 12 }, (_, index) => ({
+      instanceId: ProviderInstanceId.make(`codex_${index + 1}`),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: `Codex ${index + 1}`,
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-11-30T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+    })),
+  );
+  const container = document.createElement("div");
+  container.style.width = "180px";
+  await using screen = await render(
+    <ModelPickerSidebar
+      orientation="horizontal"
+      selectedInstanceId={manyEntries[0]!.instanceId}
+      instanceEntries={manyEntries}
+      onSelectInstance={() => {}}
+      onFocusSearch={() => {}}
+    />,
+    { container, locale: "en" },
+  );
+
+  const row = screen.container.querySelector<HTMLElement>('[data-model-picker-sidebar="true"]');
+  expect(row).not.toBeNull();
+  expect(row!.scrollWidth).toBeGreaterThan(row!.clientWidth);
+  row!.scrollLeft = row!.scrollWidth;
+  expect(row!.scrollLeft).toBeGreaterThan(0);
+});

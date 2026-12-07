@@ -1,11 +1,13 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as WorkspaceCleanup from "./workspace/WorkspaceCleanup.ts";
 import * as ManagedWorktrees from "./workspace/ManagedWorktrees.ts";
 import * as WorkspaceRepositoryResolver from "./workspace/WorkspaceRepositoryResolver.ts";
-// @effect-diagnostics nodeBuiltinImport:off
-import * as NodeFSP from "node:fs/promises";
 import {
   CheckpointScopeId,
+  DEFAULT_TERMINAL_ID,
   GitCommandError,
   ManagedWorktreeError,
   OrchestrationV2AppThreadJson,
@@ -28,6 +30,7 @@ import type {
   TaskFolder,
   ThreadId,
 } from "@t3tools/contracts";
+import { routineSpan } from "@t3tools/shared/observability";
 import { resolveProjectSettings, resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import { isMainOrMasterBranch } from "@t3tools/shared/git";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -150,6 +153,17 @@ const AUTOMATIC_SWEEP_MAX_COOLDOWN_MS = 10 * 60_000;
 const nanosToMillis = (nanos: bigint): number => Number(nanos) / 1_000_000;
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+// Terminal history names mirror `terminal/Manager.ts`; the two encodings never collide.
+const terminalHistoryThreadParts = (threadId: string): [string, string] => [
+  `terminal_${Base64Url.encode(threadId)}`,
+  `terminal_sha256.${NodeCrypto.createHash("sha256").update(threadId).digest("base64url")}`,
+];
+const legacyTerminalThreadPart = (threadId: string) => threadId.replace(/[^a-zA-Z0-9._-]/g, "_");
+const hasLegacyTerminalHistoryName = (threadId: string) =>
+  !legacyTerminalThreadPart(threadId).toLowerCase().startsWith("terminal_");
+const terminalHistoryFileName = (threadPart: string, terminalPart: string | null) =>
+  terminalPart === null ? `${threadPart}.log` : `${threadPart}_${terminalPart}.log`;
 const REPORT_ENTRY_LIMIT = 200;
 const isGitCommandError = Schema.is(GitCommandError);
 const isManagedWorktreeError = Schema.is(ManagedWorktreeError);
@@ -1055,7 +1069,7 @@ const make = Effect.gen(function* () {
     return path.basename(resolved) === ".git" ? path.dirname(resolved) : resolved;
   });
 
-  const { localChangesReason } = yield* makeWorktreeFileInspection;
+  const { localChangesReason, hasSubmoduleFiles } = yield* makeWorktreeFileInspection;
 
   const submoduleRemoval = Effect.fn("StorageCleanup.submoduleRemoval")(
     function* (cwd: string, rules: WorktreeCleanupRules) {
@@ -1536,6 +1550,37 @@ const make = Effect.gen(function* () {
           return remote;
         });
       });
+    // Every worktree of a repository shares refs and config, so base commits and pull request
+    // lookups resolve once per repository instead of once per worktree.
+    type ResolvedCommit = Effect.Success<ReturnType<typeof git.resolveCommit>>;
+    const commitsByRepositoryRef = new Map<string, ResolvedCommit>();
+    const resolveRepositoryCommit = (repositoryCwd: string, revision: string) =>
+      Effect.suspend(() => {
+        const key = `${repositoryCwd}\0${revision}`;
+        const cached = commitsByRepositoryRef.get(key);
+        if (cached !== undefined) return Effect.succeed(cached);
+        return Effect.tap(git.resolveCommit({ cwd: repositoryCwd, revision }), (commit) =>
+          Effect.sync(() => commitsByRepositoryRef.set(key, commit)),
+        );
+      });
+    type ResolvedBranchPullRequest = Effect.Success<
+      ReturnType<typeof gitManager.branchPullRequest>
+    >;
+    const branchPullRequestsByRepositoryBranch = new Map<string, ResolvedBranchPullRequest>();
+    const resolveBranchPullRequest = (repositoryCwd: string, branch: string) =>
+      Effect.suspend(() => {
+        const key = `${repositoryCwd}\0${branch}`;
+        const cached = branchPullRequestsByRepositoryBranch.get(key);
+        if (cached !== undefined) return Effect.succeed(cached);
+        return Effect.tap(
+          gitManager.branchPullRequest(
+            { cwd: repositoryCwd, branch },
+            { refresh: true, retryFailure: trigger === "manual", includeHeadRepository: true },
+          ),
+          (pullRequest) =>
+            Effect.sync(() => branchPullRequestsByRepositoryBranch.set(key, pullRequest)),
+        );
+      });
     const integrationReason = Effect.fn("StorageCleanup.integrationReason")(function* (
       worktreePath: string,
       repositoryCwd: string,
@@ -1608,7 +1653,7 @@ const make = Effect.gen(function* () {
         }
         yield* refresh;
       }
-      const base = yield* git.resolveCommit({ cwd: worktreePath, revision: defaultRef });
+      const base = yield* resolveRepositoryCommit(repositoryCwd, defaultRef);
       const ancestor = yield* git.execute({
         operation: "StorageCleanup.integratedBranch",
         cwd: worktreePath,
@@ -1631,10 +1676,7 @@ const make = Effect.gen(function* () {
       if (finishedSubagent && integrated)
         return { eligible: true, reason: "work is on the default branch" };
       if (remote !== null && settings.worktreeOnMerge && branchName !== null) {
-        const pullRequest = yield* gitManager.branchPullRequest(
-          { cwd: worktreePath, branch: branchName },
-          { refresh: true, retryFailure: trigger === "manual", includeHeadRepository: true },
-        );
+        const pullRequest = yield* resolveBranchPullRequest(repositoryCwd, branchName);
         if (
           storageCleanupPullRequestMerged(pullRequest, {
             branch: branchName,
@@ -1663,10 +1705,7 @@ const make = Effect.gen(function* () {
           seen.add(parent.id);
           child = parent;
           if (parent.branch === null || parent.branch === branchName) continue;
-          const pullRequest = yield* gitManager.branchPullRequest(
-            { cwd: worktreePath, branch: parent.branch },
-            { refresh: true, retryFailure: trigger === "manual", includeHeadRepository: true },
-          );
+          const pullRequest = yield* resolveBranchPullRequest(repositoryCwd, parent.branch);
           const headSha = pullRequest?.headSha;
           if (
             pullRequest?.state !== "merged" ||
@@ -1698,6 +1737,16 @@ const make = Effect.gen(function* () {
     });
     const handledWorkspaces = new Set<string>();
     let workspaceInventory: Effect.Success<ReturnType<typeof managedWorktrees.list>> | undefined;
+    // Only idle groups with automatic cleanup enabled need the expensive worktree inspection.
+    const automaticCleanupCandidates = snapshot.threads.filter(
+      (member) =>
+        member.workspace !== undefined &&
+        threadIdle(member, now, serverSettings) &&
+        worktreeCleanupEnabled({
+          ...resolveWorktreeCleanup(serverSettings, member.projectId),
+          worktreeOnDelete: false,
+        }),
+    );
     // A cwd in a deleted folder cannot be resolved, so stored spellings are compared too.
     const occupies = Effect.fnUntraced(function* (
       worktreePaths: ReadonlyArray<string>,
@@ -1772,21 +1821,8 @@ const make = Effect.gen(function* () {
             continue;
           }
           workspaceInventory ??= yield* managedWorktrees.list({
-            projectIds: [
-              ...new Set(
-                snapshot.threads
-                  .filter(
-                    (member) =>
-                      member.workspace !== undefined &&
-                      threadIdle(member, now, serverSettings) &&
-                      worktreeCleanupEnabled({
-                        ...resolveWorktreeCleanup(serverSettings, member.projectId),
-                        worktreeOnDelete: false,
-                      }),
-                  )
-                  .map((member) => member.projectId),
-              ),
-            ],
+            projectIds: [...new Set(automaticCleanupCandidates.map((member) => member.projectId))],
+            threadIds: new Set(automaticCleanupCandidates.map((member) => member.id)),
           });
           const workspaceGroup = workspaceInventory.find((group) =>
             group.threads.some((member) => member.id === thread.id),
@@ -2017,6 +2053,34 @@ const make = Effect.gen(function* () {
           fs.exists(resource.checkoutRoot).pipe(Effect.orElseSucceed(() => true)),
         );
         if (presentFlags.every((present) => !present)) continue;
+        // Mirror the blockers `WorkspaceCleanup.remove` asserts so a retained directory reports
+        // once instead of failing a removal attempt on every sweep.
+        const unclean = yield* Effect.forEach(workspace.resources, (resource) =>
+          Effect.gen(function* () {
+            if (!(yield* fs.exists(resource.checkoutRoot).pipe(Effect.orElseSucceed(() => false))))
+              return null;
+            const real = yield* fs
+              .realPath(resource.checkoutRoot)
+              .pipe(Effect.orElseSucceed(() => resource.checkoutRoot));
+            if (real !== resource.checkoutRoot) return `${resource.name} is a symbolic link.`;
+            if (!(yield* fs.exists(path.join(resource.checkoutRoot, ".git"))))
+              return `${resource.name} is no longer a linked worktree.`;
+            if (yield* fs.exists(path.join(resource.identity.gitDir, "locked")))
+              return `${resource.name} is locked.`;
+            const changes = yield* localChangesReason(resource.checkoutRoot, {
+              worktreeKeepWhen: "any-local-files",
+            });
+            if (changes !== null) return `${resource.name} ${changes}.`;
+            if (yield* hasSubmoduleFiles(resource.identity))
+              return `${resource.name} has local submodule data.`;
+            return null;
+          }).pipe(Effect.orElseSucceed(() => null)),
+        );
+        const blocker = unclean.find((value): value is string => value !== null);
+        if (blocker !== undefined) {
+          entries.push({ ...entry, reason: blocker });
+          continue;
+        }
         const result = yield* workspaceCleanup
           .remove({
             threadId: thread.id,
@@ -2558,25 +2622,61 @@ const make = Effect.gen(function* () {
     return { waiting, kept };
   });
 
-  // A deleted thread's base provider log is never rotated, so only its tombstone marks it as expired.
-  const deletedThreadProviderLogs = Effect.fn("StorageCleanup.deletedThreadProviderLogs")(
-    function* (logsRoot: string) {
-      const rows = yield* sql<{ threadId: string; deleted: number }>`
-        SELECT thread_id AS "threadId", deleted_at IS NOT NULL AS deleted
-        FROM orchestration_v2_projection_threads
-      `.pipe(NodeSqliteClient.readOnly);
-      const relative = (threadId: string) =>
-        path.relative(logsRoot, providerThreadLogPath(config.providerEventLogPath, threadId));
-      // Thread ids that normalize to the same file name keep it while any of them is live.
-      const live = new Set(rows.filter((row) => !row.deleted).map((row) => relative(row.threadId)));
-      return new Set(
-        rows
-          .filter((row) => row.deleted)
-          .map((row) => relative(row.threadId))
-          .filter((file) => !live.has(file)),
-      );
-    },
-  );
+  // Deleted thread logs are never rotated, so only tombstones expire them; live rows always win.
+  const deletedThreadLogs = Effect.fn("StorageCleanup.deletedThreadLogs")(function* (
+    logsRoot: string,
+  ) {
+    const rows = yield* sql<{ threadId: string; deleted: number }>`
+      SELECT thread_id AS "threadId", deleted_at IS NOT NULL AS deleted
+      FROM orchestration_v2_projection_threads
+    `.pipe(NodeSqliteClient.readOnly);
+    const live = rows.filter((row) => !row.deleted).map((row) => row.threadId);
+    const deleted = rows.filter((row) => row.deleted).map((row) => row.threadId);
+    const relative = (threadId: string) =>
+      path.relative(logsRoot, providerThreadLogPath(config.providerEventLogPath, threadId));
+    // Thread ids that normalize to the same file name keep it while any of them is live.
+    const liveProviders = new Set(live.map(relative));
+    const liveParts = new Set(live.flatMap(terminalHistoryThreadParts));
+    const liveLegacy = new Set(
+      live
+        .filter(hasLegacyTerminalHistoryName)
+        .map((threadId) => `${legacyTerminalThreadPart(threadId)}.log`),
+    );
+    return {
+      providers: new Set(deleted.map(relative).filter((file) => !liveProviders.has(file))),
+      terminalParts: [
+        ...new Set(
+          deleted.flatMap(terminalHistoryThreadParts).filter((part) => !liveParts.has(part)),
+        ),
+      ],
+      terminalLegacy: new Set(
+        deleted
+          .filter(hasLegacyTerminalHistoryName)
+          .map((threadId) => `${legacyTerminalThreadPart(threadId)}.log`)
+          .filter((name) => !liveLegacy.has(name)),
+      ),
+      liveParts,
+      liveLegacy,
+    };
+  });
+
+  // Terminals the manager still tracks keep their history even when their thread is deleted.
+  const liveTerminalLogNames = Effect.fn("StorageCleanup.liveTerminalLogNames")(function* () {
+    const names = new Set<string>();
+    for (const terminal of yield* terminals.listMetadata) {
+      const [encodedPart, hashedPart] = terminalHistoryThreadParts(terminal.threadId);
+      const isDefault = terminal.terminalId === DEFAULT_TERMINAL_ID;
+      const encodedTerminal = isDefault ? null : Base64Url.encode(terminal.terminalId);
+      const hashedTerminal = isDefault
+        ? null
+        : NodeCrypto.createHash("sha256").update(terminal.terminalId).digest("base64url");
+      names.add(terminalHistoryFileName(encodedPart, encodedTerminal));
+      names.add(terminalHistoryFileName(hashedPart, hashedTerminal));
+      if (isDefault && hasLegacyTerminalHistoryName(terminal.threadId))
+        names.add(`${legacyTerminalThreadPart(terminal.threadId)}.log`);
+    }
+    return names;
+  });
 
   const cleanFiles = Effect.fn("StorageCleanup.cleanFiles")(function* (
     root: string,
@@ -2586,11 +2686,38 @@ const make = Effect.gen(function* () {
     removed: { files: number; bytes: number },
   ) {
     if (days === null || !(yield* fs.exists(root))) return removed;
-    const deletedThreadLogs = rotatedLogs ? yield* deletedThreadProviderLogs(root) : new Set();
+    const expired = rotatedLogs
+      ? yield* deletedThreadLogs(root)
+      : {
+          providers: new Set<string>(),
+          terminalParts: [] as string[],
+          terminalLegacy: new Set<string>(),
+          liveParts: new Set<string>(),
+          liveLegacy: new Set<string>(),
+        };
     // A symlinked parent (a linked T3 home) is fine; a symlinked folder is not.
     const realRoot = yield* fs.realPath(root);
     const realParent = yield* fs.realPath(path.dirname(root));
     if (realRoot !== path.join(realParent, path.basename(root))) return removed;
+    const liveTerminalLogs = rotatedLogs ? yield* liveTerminalLogNames() : new Set<string>();
+    const terminalRoot = path.join(
+      realRoot,
+      path.relative(path.resolve(root), path.resolve(config.terminalLogsDir)),
+    );
+    const terminalRootKey = pathKey(terminalRoot);
+    const terminalRootInScope = inside(realRoot, terminalRoot);
+    // Spread once: a per-file spread here would reallocate on every visited file.
+    const livePartsList = [...expired.liveParts];
+    const terminalPartSet = new Set(expired.terminalParts);
+    // Base64Url includes `_`, so a deleted id can prefix-match a live thread's file name.
+    const isLiveThreadLog = (name: string) =>
+      expired.liveLegacy.has(name) ||
+      (name.endsWith(".log") && expired.liveParts.has(name.slice(0, -4))) ||
+      livePartsList.some((part) => name.startsWith(`${part}_`));
+    const isDeletedTerminalLog = (name: string) =>
+      expired.terminalLegacy.has(name) ||
+      (name.endsWith(".log") && terminalPartSet.has(name.slice(0, -4))) ||
+      expired.terminalParts.some((part) => name.startsWith(`${part}_`));
     const visit = Effect.fn("StorageCleanup.visitFiles")(function* (
       directory: string,
     ): Effect.fn.Return<void, PlatformError | ServerSettingsError> {
@@ -2606,7 +2733,12 @@ const make = Effect.gen(function* () {
           stat.type === "File" &&
           (!rotatedLogs ||
             /\.(?:log|ndjson)\.\d+$/.test(name) ||
-            deletedThreadLogs.has(path.relative(realRoot, target)))
+            expired.providers.has(path.relative(realRoot, target)) ||
+            (terminalRootInScope &&
+              pathKey(directory) === terminalRootKey &&
+              !liveTerminalLogs.has(name) &&
+              !isLiveThreadLog(name) &&
+              isDeletedTerminalLog(name)))
         ) {
           const modified = Option.getOrNull(stat.mtime);
           if (modified !== null && modified.getTime() < now - days * DAY_MS) {
@@ -2661,9 +2793,9 @@ const make = Effect.gen(function* () {
     };
     // One sweep inspects many branches; this query is the same for all of them.
     let cachedWorkspaceReferences: ReadonlyArray<WorkspaceReference> | undefined;
-    const loadWorkspaceReferences = Effect.fn("StorageCleanup.workspaceReferences")(function* (
-      fresh = false,
-    ) {
+    const loadWorkspaceReferences = Effect.fn("StorageCleanup.workspaceReferences", {
+      attributes: routineSpan,
+    })(function* (fresh = false) {
       if (!fresh && cachedWorkspaceReferences !== undefined) return cachedWorkspaceReferences;
       const references = yield* sql<WorkspaceReference>`
           SELECT json_extract(r.value, '$.checkoutRoot') AS "workspacePath",
@@ -2874,7 +3006,9 @@ const make = Effect.gen(function* () {
                 pr.headSha === branch.sha;
             }
             if (!merged) return keep("not merged into main or master");
-            const protection = Effect.fn("StorageCleanup.mergedBranchProtection")(function* () {
+            const protection = Effect.fn("StorageCleanup.mergedBranchProtection", {
+              attributes: routineSpan,
+            })(function* () {
               const currentSettings = yield* settingsService.getSettings;
               if (!enabled(currentSettings, project.id)) return "automatic cleanup is disabled";
               const latestProjects = yield* projectStore.listShells();
@@ -2887,6 +3021,7 @@ const make = Effect.gen(function* () {
               // nested roots. The same check also runs on a fresh read right before deletion.
               const workspaceReferenceProtection = Effect.fn(
                 "StorageCleanup.workspaceReferenceProtection",
+                { attributes: routineSpan },
               )(function* (references: ReadonlyArray<WorkspaceReference>) {
                 for (const reference of references) {
                   if (
@@ -3769,7 +3904,9 @@ const make = Effect.gen(function* () {
 export const layer = Layer.effect(StorageCleanup, make).pipe(
   Layer.provide(
     WorkspaceCleanup.layer.pipe(
-      Layer.provide(WorkspaceRepositoryResolver.layer.pipe(Layer.provide(NodeCrypto.layer))),
+      Layer.provide(
+        WorkspaceRepositoryResolver.layer.pipe(Layer.provide(NodePlatformCrypto.layer)),
+      ),
     ),
   ),
 );

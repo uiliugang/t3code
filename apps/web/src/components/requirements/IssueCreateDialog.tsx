@@ -7,14 +7,19 @@ import type {
   IssueMetadataInput,
   IssueSource,
   ProjectId,
+  ThreadId,
 } from "@t3tools/contracts";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { readMeituanCodeMis } from "@t3tools/client-runtime/source-control-clients";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { translateUi } from "@t3tools/shared/uiLocale";
+import { useUiLanguage, useUiTranslation } from "../../hooks/useUiTranslation";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
@@ -32,6 +37,9 @@ import { Checkbox } from "../ui/checkbox";
 import { SearchIcon } from "lucide-react";
 import { DraftFillButton } from "./DraftFillButton";
 import {
+  defaultMeituanDevEndDate,
+  formatWorkItemDraftBody,
+  MEITUAN_DEV_END_DATE_FIELD,
   requirementTrackerLabel,
   type TrackerCreateTarget,
 } from "@t3tools/client-runtime/work-item";
@@ -122,6 +130,9 @@ export function IssueCreateDialog({
   provider: initialProvider,
   projects,
   initialProjectId,
+  threadId,
+  autoFillFromThread = false,
+  lockProject = false,
   close,
   created,
 }: {
@@ -129,10 +140,14 @@ export function IssueCreateDialog({
   provider: IssueProvider;
   projects: ReadonlyArray<{ id: ProjectId; title: string }>;
   initialProjectId?: ProjectId;
+  threadId?: ThreadId;
+  autoFillFromThread?: boolean;
+  lockProject?: boolean;
   close: () => void;
   created: (issue: Issue, target: IssueSource & { readonly projectId: ProjectId }) => void;
 }) {
   const t = useUiTranslation();
+  const uiLanguage = useUiLanguage();
   const [projectId, setProjectId] = useState(initialProjectId ?? projects[0]?.id);
   const [selectedSourceKey, setSelectedSourceKey] = useState("");
   const sourceQuery = useEnvironmentQuery(
@@ -144,6 +159,22 @@ export function IssueCreateDialog({
   const meituanEnabled = useEnvironmentSettings(environmentId, (settings) =>
     isMeituanServiceEnabled(settings, "requirements"),
   );
+  const meituanHostSettings = useEnvironmentSettings(
+    environmentId,
+    (settings) => settings.sourceControlHosts.meituan,
+  );
+  const savedMis =
+    meituanHostSettings && typeof meituanHostSettings === "object"
+      ? readMeituanCodeMis(meituanHostSettings)
+      : "";
+  const defaultDevEndDate = defaultMeituanDevEndDate();
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const canGenerateDraft = useAtomValue(
+    serverEnvironment.generateWorkItemDraft.permissionAtom(environmentId),
+  );
+  const generateDraft = useAtomCommand(serverEnvironment.generateWorkItemDraft, {
+    reportFailure: false,
+  });
   const sources =
     sourceQuery.data?.[0]?.sources.filter(
       (source) => source.provider !== "meituan" || meituanEnabled,
@@ -165,24 +196,29 @@ export function IssueCreateDialog({
   const destinationLabel = provider === "github" ? t("GitHub repository") : t("MEP space ID");
   const [type, setType] = useState<(typeof IssueMetadataInput.Type)["type"]>("REQUIREMENT");
   const [subtype, setSubtype] = useState("");
+  const [subtypeTouched, setSubtypeTouched] = useState(false);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [assignee, setAssignee] = useState("");
+  const [assigneeTouched, setAssigneeTouched] = useState(false);
   const [personSearch, setPersonSearch] = useState("");
   const [personQuery, setPersonQuery] = useState("");
   const [fields, setFields] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [settledAutoFillKey, setSettledAutoFillKey] = useState<string | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<
     ReadonlyArray<{ variable: string; message: string }>
   >([]);
   const [uncertain, setUncertain] = useState(false);
+  const userEditedRef = useRef(false);
   const canCreate = useAtomValue(
     sourceControlEnvironment.createIssue.permissionAtom(environmentId),
   );
   const command = useAtomCommand(sourceControlEnvironment.createIssue, { reportFailure: false });
-  const metadata = useEnvironmentQuery(
+  const baseMetadata = useEnvironmentQuery(
     projectId && destination && platformSelected
       ? sourceControlEnvironment.issueMetadata({
           environmentId,
@@ -190,6 +226,31 @@ export function IssueCreateDialog({
         })
       : null,
   );
+  const effectiveSubtype =
+    subtypeTouched || subtype
+      ? subtype
+      : baseMetadata.data?.subtypes.length === 1
+        ? baseMetadata.data.subtypes[0]!.value
+        : "";
+  const autoSubtypeMetadata = useEnvironmentQuery(
+    projectId && destination && platformSelected && effectiveSubtype && effectiveSubtype !== subtype
+      ? sourceControlEnvironment.issueMetadata({
+          environmentId,
+          input: { projectId, ...destination, type, subtype: effectiveSubtype, query: personQuery },
+        })
+      : null,
+  );
+  const metadata =
+    effectiveSubtype && effectiveSubtype !== subtype ? autoSubtypeMetadata : baseMetadata;
+  const subtypes = baseMetadata.data?.subtypes ?? [];
+  const effectiveAssignee =
+    assigneeTouched || assignee ? assignee : provider === "meituan" && savedMis ? savedMis : "";
+  const fieldValue = (variable: string) =>
+    variable in fields
+      ? (fields[variable] ?? "")
+      : provider === "meituan" && variable === MEITUAN_DEV_END_DATE_FIELD
+        ? (defaultDevEndDate ?? "")
+        : "";
   const people = useEnvironmentQuery(
     projectId && destination && platformSelected
       ? sourceControlEnvironment.issuePeople({
@@ -198,22 +259,75 @@ export function IssueCreateDialog({
         })
       : null,
   );
+  const peopleOptions =
+    effectiveAssignee && !(people.data ?? []).some((option) => option.value === effectiveAssignee)
+      ? [{ value: effectiveAssignee, label: effectiveAssignee }, ...(people.data ?? [])]
+      : (people.data ?? []);
+  const autoFillKey =
+    autoFillFromThread &&
+    threadId !== undefined &&
+    projectId !== undefined &&
+    config?.workItemDraftGeneration === true &&
+    canGenerateDraft
+      ? `${environmentId}:${projectId}:${threadId}`
+      : null;
+  const isGenerating = generating || (autoFillKey !== null && settledAutoFillKey !== autoFillKey);
+  const runAutoFill = useStableCallback((isCancelled: () => boolean) => {
+    if (!autoFillKey || !threadId || !projectId) return;
+    void generateDraft({ environmentId, input: { projectId, threadId } }).then((result) => {
+      if (isCancelled()) return;
+      setSettledAutoFillKey(autoFillKey);
+      const translate = translateUi.bind(null, uiLanguage);
+      if (result._tag === "Success") {
+        setDraftError(null);
+        if (!userEditedRef.current) {
+          setTitle(result.value.title);
+          setBody(formatWorkItemDraftBody(result.value, translate));
+        }
+      } else {
+        const failure = squashAtomCommandFailure(result);
+        setDraftError(
+          failure instanceof Error
+            ? translate(failure.message)
+            : translate("Could not generate a draft. Try again or fill in the fields manually."),
+        );
+      }
+    });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the initial AI draft from the server when opening from a thread
+  useEffect(() => {
+    if (!autoFillKey || !threadId || !projectId) return;
+    let cancelled = false;
+    runAutoFill(() => cancelled);
+    return () => {
+      cancelled = true;
+    };
+  }, [autoFillKey, projectId, runAutoFill, threadId]);
   const submit = async () => {
-    if (!projectId || !destination || !title.trim() || generating || !platformSelected) return;
+    if (!projectId || !destination || !title.trim() || !platformSelected) return;
     setBusy(true);
     setError(null);
     setFieldErrors([]);
+    const resolvedFields: Record<string, string> = { ...fields };
+    if (
+      provider === "meituan" &&
+      !(MEITUAN_DEV_END_DATE_FIELD in resolvedFields) &&
+      defaultDevEndDate &&
+      metadata.data?.fields.some((field) => field.variable === MEITUAN_DEV_END_DATE_FIELD)
+    ) {
+      resolvedFields[MEITUAN_DEV_END_DATE_FIELD] = defaultDevEndDate;
+    }
     const result = await command({
       environmentId,
       input: {
         projectId,
         ...destination,
         type,
-        subtype,
+        subtype: effectiveSubtype,
         title,
         body,
-        assignees: assignee ? [assignee] : [],
-        fields,
+        assignees: effectiveAssignee ? [effectiveAssignee] : [],
+        fields: resolvedFields,
       },
     });
     setBusy(false);
@@ -243,7 +357,7 @@ export function IssueCreateDialog({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busy && !generating) close();
+        if (!open && !busy) close();
       }}
     >
       <DialogPopup>
@@ -261,59 +375,62 @@ export function IssueCreateDialog({
             </div>
           </DialogHeader>
           <DialogPanel>
-            <div className="flex justify-end">
+            <div className="flex items-center justify-between gap-2">
+              {isGenerating ? (
+                <p role="status" className="text-xs text-muted-foreground">
+                  {t("Generating draft...")}
+                </p>
+              ) : draftError ? (
+                <p role="status" className="text-xs text-muted-foreground">
+                  {draftError}
+                </p>
+              ) : (
+                <span />
+              )}
               <DraftFillButton
                 environmentId={environmentId}
                 projectId={projectId}
-                disabled={busy || uncertain}
+                threadId={threadId}
+                disabled={busy || uncertain || isGenerating}
                 context={[title, body].filter(Boolean).join("\n\n")}
                 onBusyChange={setGenerating}
+                onError={setDraftError}
                 onDraft={(draft) => {
+                  userEditedRef.current = true;
+                  setDraftError(null);
                   setTitle(draft.title);
-                  setBody(
-                    [
-                      draft.description,
-                      draft.constraints.length
-                        ? t("Constraints") +
-                          "\n" +
-                          draft.constraints.map((line) => "- " + line).join("\n")
-                        : "",
-                      draft.acceptanceCriteria.length
-                        ? t("Acceptance criteria") +
-                          "\n" +
-                          draft.acceptanceCriteria.map((line) => "- " + line).join("\n")
-                        : "",
-                    ]
-                      .filter(Boolean)
-                      .join("\n\n"),
-                  );
+                  setBody(formatWorkItemDraftBody(draft, t));
                 }}
               />
             </div>
-            <fieldset disabled={generating} className="contents">
+            <fieldset disabled={busy} className="contents">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label>{t("Project")}</Label>
-                  <IssueSelect
-                    label={t("Project")}
-                    value={projectId ?? ""}
-                    options={projects.map((project) => ({
-                      value: project.id,
-                      label: project.title,
-                    }))}
-                    onChange={(value) => {
-                      setProjectId(value as ProjectId);
-                      setProvider(null);
-                      setSelectedSourceKey("");
-                      setAssignee("");
-                      setPersonSearch("");
-                      setPersonQuery("");
-                      setSubtype("");
-                      setFields({});
-                    }}
-                    disabled={busy}
-                  />
-                </div>
+                {!(lockProject && projects.length <= 1) ? (
+                  <div className="space-y-1.5">
+                    <Label>{t("Project")}</Label>
+                    <IssueSelect
+                      label={t("Project")}
+                      value={projectId ?? ""}
+                      options={projects.map((project) => ({
+                        value: project.id,
+                        label: project.title,
+                      }))}
+                      onChange={(value) => {
+                        setProjectId(value as ProjectId);
+                        setProvider(null);
+                        setSelectedSourceKey("");
+                        setAssignee("");
+                        setAssigneeTouched(false);
+                        setPersonSearch("");
+                        setPersonQuery("");
+                        setSubtype("");
+                        setSubtypeTouched(false);
+                        setFields({});
+                      }}
+                      disabled={busy || lockProject}
+                    />
+                  </div>
+                ) : null}
                 {availableProviders.length > 1 ? (
                   <div className="space-y-1.5">
                     <Label>{t("Issue source")}</Label>
@@ -330,13 +447,15 @@ export function IssueCreateDialog({
                       onChange={(value) => {
                         setProvider(value === "github" || value === "meituan" ? value : null);
                         setAssignee("");
+                        setAssigneeTouched(false);
                         setPersonSearch("");
                         setPersonQuery("");
                         setSelectedSourceKey("");
                         setSubtype("");
+                        setSubtypeTouched(false);
                         setFields({});
                       }}
-                      disabled={busy || generating}
+                      disabled={busy}
                     />
                   </div>
                 ) : null}
@@ -356,9 +475,11 @@ export function IssueCreateDialog({
                       onChange={(value) => {
                         setSelectedSourceKey(value);
                         setAssignee("");
+                        setAssigneeTouched(false);
                         setPersonSearch("");
                         setPersonQuery("");
                         setSubtype("");
+                        setSubtypeTouched(false);
                         setFields({});
                       }}
                       disabled={busy}
@@ -379,6 +500,7 @@ export function IssueCreateDialog({
                       onChange={(value) => {
                         setType(value as typeof type);
                         setSubtype("");
+                        setSubtypeTouched(false);
                         setFields({});
                       }}
                       disabled={busy}
@@ -389,13 +511,11 @@ export function IssueCreateDialog({
               {provider === "meituan" ? (
                 <IssueSelect
                   label={t("Subtype")}
-                  value={subtype}
-                  options={[
-                    { value: "", label: t("Select subtype") },
-                    ...(metadata.data?.subtypes ?? []),
-                  ]}
+                  value={effectiveSubtype}
+                  options={[{ value: "", label: t("Select subtype") }, ...subtypes]}
                   onChange={(value) => {
                     setSubtype(value);
+                    setSubtypeTouched(true);
                     setFields({});
                   }}
                   disabled={busy}
@@ -406,7 +526,10 @@ export function IssueCreateDialog({
                 <Input
                   id="issue-title"
                   value={title}
-                  onChange={(event) => setTitle(event.target.value)}
+                  onChange={(event) => {
+                    userEditedRef.current = true;
+                    setTitle(event.target.value);
+                  }}
                   required
                   maxLength={256}
                   disabled={busy}
@@ -417,7 +540,10 @@ export function IssueCreateDialog({
                 <Textarea
                   id="issue-body"
                   value={body}
-                  onChange={(event) => setBody(event.target.value)}
+                  onChange={(event) => {
+                    userEditedRef.current = true;
+                    setBody(event.target.value);
+                  }}
                   rows={5}
                   disabled={busy}
                 />
@@ -450,71 +576,77 @@ export function IssueCreateDialog({
               {!metadata.data?.fields.some((field) => field.variable === "assigned") ? (
                 <IssueSelect
                   label={t("Assignee")}
-                  value={assignee}
-                  options={[{ value: "", label: t("Unassigned") }, ...(people.data ?? [])]}
-                  onChange={setAssignee}
+                  value={effectiveAssignee}
+                  options={[{ value: "", label: t("Unassigned") }, ...peopleOptions]}
+                  onChange={(value) => {
+                    setAssignee(value);
+                    setAssigneeTouched(true);
+                  }}
                   disabled={busy}
                 />
               ) : null}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                {metadata.data?.fields.map((field) => (
-                  <div key={field.variable} className="space-y-1.5">
-                    <Label htmlFor={`issue-field-${field.variable}`}>
-                      {field.label}
-                      {field.required ? " *" : ""}
-                    </Label>
-                    {field.options.length ? (
-                      field.multiple ? (
-                        <div className="max-h-36 space-y-2 overflow-auto">
-                          {field.options.map((option) => (
-                            <label key={option.value} className="flex items-center gap-2 text-sm">
-                              <Checkbox
-                                disabled={busy}
-                                checked={(fields[field.variable] ?? "")
-                                  .split(",")
-                                  .includes(option.value)}
-                                onCheckedChange={(checked) => {
-                                  const selected = (fields[field.variable] ?? "")
-                                    .split(",")
-                                    .filter(Boolean)
-                                    .filter((value) => value !== option.value);
-                                  setFields({
-                                    ...fields,
-                                    [field.variable]: [
-                                      ...selected,
-                                      ...(checked ? [option.value] : []),
-                                    ].join(","),
-                                  });
-                                }}
-                              />
-                              {option.label}
-                            </label>
-                          ))}
-                        </div>
+                {metadata.data?.fields.map((field) => {
+                  const value = fieldValue(field.variable);
+                  return (
+                    <div key={field.variable} className="space-y-1.5">
+                      <Label htmlFor={`issue-field-${field.variable}`}>
+                        {field.label}
+                        {field.required ? " *" : ""}
+                      </Label>
+                      {field.options.length ? (
+                        field.multiple ? (
+                          <div className="max-h-36 space-y-2 overflow-auto">
+                            {field.options.map((option) => (
+                              <label key={option.value} className="flex items-center gap-2 text-sm">
+                                <Checkbox
+                                  disabled={busy}
+                                  checked={value.split(",").includes(option.value)}
+                                  onCheckedChange={(checked) => {
+                                    const selected = value
+                                      .split(",")
+                                      .filter(Boolean)
+                                      .filter((entry) => entry !== option.value);
+                                    setFields({
+                                      ...fields,
+                                      [field.variable]: [
+                                        ...selected,
+                                        ...(checked ? [option.value] : []),
+                                      ].join(","),
+                                    });
+                                  }}
+                                />
+                                {option.label}
+                              </label>
+                            ))}
+                          </div>
+                        ) : (
+                          <IssueSelect
+                            label={field.label}
+                            value={value}
+                            options={[{ value: "", label: t("Select...") }, ...field.options]}
+                            onChange={(nextValue) =>
+                              setFields({ ...fields, [field.variable]: nextValue })
+                            }
+                            disabled={busy}
+                          />
+                        )
                       ) : (
-                        <IssueSelect
-                          label={field.label}
-                          value={fields[field.variable] ?? ""}
-                          options={[{ value: "", label: t("Select...") }, ...field.options]}
-                          onChange={(value) => setFields({ ...fields, [field.variable]: value })}
+                        <Input
+                          id={`issue-field-${field.variable}`}
+                          value={value}
+                          onChange={(event) =>
+                            setFields({ ...fields, [field.variable]: event.target.value })
+                          }
+                          type={field.type === "date" ? "date" : "text"}
+                          required={field.required}
+                          placeholder={field.type === "person" ? t("MIS ID") : undefined}
                           disabled={busy}
                         />
-                      )
-                    ) : (
-                      <Input
-                        id={`issue-field-${field.variable}`}
-                        value={fields[field.variable] ?? ""}
-                        onChange={(event) =>
-                          setFields({ ...fields, [field.variable]: event.target.value })
-                        }
-                        type={field.type === "date" ? "date" : "text"}
-                        required={field.required}
-                        placeholder={field.type === "person" ? t("MIS ID") : undefined}
-                        disabled={busy}
-                      />
-                    )}
-                  </div>
-                ))}
+                      )}
+                    </div>
+                  );
+                })}
               </div>
               {metadata.error || error ? (
                 <p role="alert" className="text-sm text-destructive">
@@ -531,14 +663,13 @@ export function IssueCreateDialog({
             </fieldset>
           </DialogPanel>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={close} disabled={busy || generating}>
+            <Button type="button" variant="outline" onClick={close} disabled={busy}>
               {t("Cancel")}
             </Button>
             <Button
               type="submit"
               disabled={
                 !canCreate ||
-                generating ||
                 !platformSelected ||
                 busy ||
                 uncertain ||
@@ -548,9 +679,9 @@ export function IssueCreateDialog({
                 metadata.isPending ||
                 Boolean(metadata.error) ||
                 metadata.data?.fields.some(
-                  (field) => field.required && !fields[field.variable]?.trim(),
+                  (field) => field.required && !fieldValue(field.variable).trim(),
                 ) ||
-                (provider === "meituan" && !subtype)
+                (provider === "meituan" && !effectiveSubtype)
               }
             >
               {t(busy ? "Creating..." : "Create issue")}

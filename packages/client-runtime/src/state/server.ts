@@ -2333,6 +2333,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:work-items:create-issue",
       tag: WS_METHODS.workItemsCreateIssue,
     }),
+    associateWorkItemIssue: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:work-items:associate-issue",
+      tag: WS_METHODS.workItemsAssociateIssue,
+    }),
     refreshWorkItemDelivery: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:work-items:refresh-delivery",
       tag: WS_METHODS.workItemsRefreshDelivery,

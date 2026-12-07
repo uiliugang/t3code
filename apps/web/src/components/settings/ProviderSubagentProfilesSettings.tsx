@@ -25,7 +25,6 @@ import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   ComposerEffortColumn,
-  ComposerEffortHeader,
   ComposerPickerFooter,
   describeComposerEffort,
 } from "../chat/ComposerModelEffort";
@@ -650,7 +649,6 @@ function ProviderSubagentTierCard({
                 triggerSuffix={effort.suffix}
                 triggerDetail={effort.detail}
                 effortColumn={<ComposerEffortColumn traits={traits} />}
-                effortHeader={<ComposerEffortHeader traits={traits} />}
                 footer={<ComposerPickerFooter traits={traits} />}
                 disabled={disabled}
                 onInstanceModelChange={(instanceId, model) =>

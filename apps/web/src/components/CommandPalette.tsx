@@ -73,6 +73,7 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CornerLeftUpIcon,
+  EyeOffIcon,
   FileSearchIcon,
   FolderGit2Icon,
   FolderIcon,
@@ -126,6 +127,7 @@ import {
   promptLinkRepositoryOf,
 } from "./promptLinks/copyPromptLink";
 import { useClientSettings } from "../hooks/useSettings";
+import { setPrivacyModeEnabled, usePrivacyModeEnabled } from "../privacy/privacyMode";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -513,6 +515,7 @@ function OpenCommandPaletteDialog(props: {
     setHighlightedItemValue(null);
   }
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
+  const privacyModeEnabled = usePrivacyModeEnabled();
   const moveWorkspace = useAtomCommand(projectEnvironment.moveThreadWorkspace, {
     reportFailure: false,
   });
@@ -1675,6 +1678,20 @@ function OpenCommandPaletteDialog(props: {
   }
 
   if (portForwardItem) actionItems.push(portForwardItem);
+
+  actionItems.push({
+    kind: "action",
+    value: "action:privacy-mode",
+    searchTerms: ["privacy", "private", "mask", "hide", "screen share", "presentation"],
+    title: t("Privacy mode"),
+    description: privacyModeEnabled
+      ? t("Turn off privacy mode for this window")
+      : t("Hide titles and messages in this window"),
+    icon: <EyeOffIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      setPrivacyModeEnabled(!privacyModeEnabled);
+    },
+  });
 
   const promptLinkTarget = paletteRouteTarget
     ? paletteRouteTarget.kind === "server"

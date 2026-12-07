@@ -130,6 +130,57 @@ async function pressModT() {
 }
 
 describe("add surface launcher", () => {
+  it("opens another browser tab from the add menu while a browser tab is already active", async () => {
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const onAddBrowser = vi.fn();
+    await using _screen = await render(
+      <RightPanelTabs
+        {...(panel(BROWSER_SURFACE).props as RightPanelTabsProps)}
+        open
+        surfaces={[BROWSER_SURFACE]}
+        activeSurfaceId={BROWSER_SURFACE.id}
+        keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+        onAddBrowser={onAddBrowser}
+      >
+        {null}
+      </RightPanelTabs>,
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Add panel surface" }));
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    await userEvent.keyboard("b");
+    await vi.waitFor(() => {
+      expect(onAddBrowser).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("adds a side chat tab to the already open split from the add menu", async () => {
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const onAddSideChat = vi.fn();
+    await using _screen = await render(
+      <RightPanelTabs
+        {...(panel(BROWSER_SURFACE).props as RightPanelTabsProps)}
+        open
+        surfaces={[BROWSER_SURFACE]}
+        activeSurfaceId={BROWSER_SURFACE.id}
+        keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+        onAddSideChat={onAddSideChat}
+        sideChatAvailable
+      >
+        {null}
+      </RightPanelTabs>,
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Add panel surface" }));
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    await page.getByRole("menuitem", { name: /Side chat/ }).click();
+    await vi.waitFor(() => {
+      expect(onAddSideChat).toHaveBeenCalledTimes(1);
+    });
+    // The tab joins the panel that is already open instead of opening a second one.
+    expect(document.querySelectorAll('[data-preview-panel-mode="inline"]')).toHaveLength(1);
+  });
+
   it("keeps menu focus and surface shortcuts working when Mod+T is pressed again while the Add menu is open", async () => {
     using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
     const onAddFiles = vi.fn();

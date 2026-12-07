@@ -16,8 +16,10 @@ import type {
   Issue,
   RequirementIssueListResult,
   ProjectId,
+  WorkItemDraft,
   WorkItemSummary,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { translateUi, type UiTranslator } from "@t3tools/shared/uiLocale";
 
 export function deliveryStages(
@@ -385,6 +387,34 @@ export function mergeWorkItemPages<Item extends Pick<WorkItem, "id" | "version" 
     }
   }
   return [...items.values()];
+}
+
+export const MEITUAN_DEV_END_DATE_FIELD = "customField13642";
+const mepTimeZone = DateTime.zoneMakeNamedUnsafe("Asia/Shanghai");
+
+/** Returns this Friday (YYYY-MM-DD in Asia/Shanghai) on Mon–Fri, or null on weekends to avoid past dates. */
+export function defaultMeituanDevEndDate(now: DateTime.Utc = DateTime.nowUnsafe()): string | null {
+  const today = DateTime.setZone(now, mepTimeZone);
+  const weekday = DateTime.toParts(today).weekDay || 7;
+  if (weekday > 5) return null;
+  return DateTime.formatIsoDate(DateTime.add(today, { days: 5 - weekday }));
+}
+
+export function formatWorkItemDraftBody(
+  draft: Pick<WorkItemDraft, "description" | "constraints" | "acceptanceCriteria">,
+  t: UiTranslator = translateUi.bind(null, "en"),
+): string {
+  return [
+    draft.description,
+    draft.constraints.length
+      ? `${t("Constraints")}\n${draft.constraints.map((line) => `- ${line}`).join("\n")}`
+      : "",
+    draft.acceptanceCriteria.length
+      ? `${t("Acceptance criteria")}\n${draft.acceptanceCriteria.map((line) => `- ${line}`).join("\n")}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 export function prepareWorkItemCommandRetry(

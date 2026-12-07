@@ -32,7 +32,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { BOT_ICON_LABELS, BotPetIcon } from "../bot/BotPetIcon";
 import {
   ComposerEffortColumn,
-  ComposerEffortHeader,
   ComposerPickerFooter,
   describeComposerEffort,
 } from "../chat/ComposerModelEffort";
@@ -406,7 +405,6 @@ function BotAgentSettingsSection({
                     triggerSuffix={effort.suffix}
                     triggerDetail={effort.detail}
                     effortColumn={<ComposerEffortColumn traits={traits} />}
-                    effortHeader={<ComposerEffortHeader traits={traits} />}
                     footer={<ComposerPickerFooter traits={traits} />}
                     disabled={saving || !permitted}
                     onInstanceModelChange={(instanceId, model) => {

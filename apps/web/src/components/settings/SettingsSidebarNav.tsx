@@ -41,6 +41,7 @@ import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { BotPetIcon } from "../bot/BotPetIcon";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { cn } from "../../lib/utils";
+import { MeituanHelmetIcon } from "../Icons";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { PickerRowContent } from "../ui/picker-row-content";
@@ -106,7 +107,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/source-control": GitBranchIcon,
   "/settings/worktrees": FolderTreeIcon,
   "/settings/connections": ServerIcon,
-  "/settings/meituan": PlugIcon,
+  "/settings/meituan": MeituanHelmetIcon,
   "/settings/access": ShieldCheckIcon,
   "/settings/secrets": KeyRoundIcon,
   "/settings/maintenance": WrenchIcon,

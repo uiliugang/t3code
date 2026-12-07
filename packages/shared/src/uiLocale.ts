@@ -1041,6 +1041,9 @@ const zhCN: Readonly<Record<string, string>> = {
   "Generating draft...": "正在生成草稿…",
   "Could not generate a draft. Try again or fill in the fields manually.":
     "草稿生成失败，请重试或手动填写。",
+  "Add a title, description, or conversation message before generating a draft.":
+    "请先填写标题、描述，或在对话中发送消息后再生成草稿。",
+  "The conversation does not belong to this project.": "该对话不属于当前项目。",
   "Local work items": "本地工作项",
   "Local work item": "本地工作项",
   "Delivery progress": "交付进度",
@@ -1711,6 +1714,7 @@ const zhCN: Readonly<Record<string, string>> = {
   Dismiss: "关闭",
   "Context handoff pending": "等待上下文移交",
   "Context handoff": "上下文移交",
+  "Move to project…": "移至项目…",
   "Continue on another machine": "在另一台机器继续",
   "Continue on another machine…": "在另一台机器继续…",
   "Open a new draft. Nothing is sent and the original thread stays on this machine.":
@@ -1873,7 +1877,7 @@ const zhCN: Readonly<Record<string, string>> = {
   "Trace Diagnostics": "追踪诊断",
   "Most Common Failures": "常见故障",
   "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.":
-    "将侧边栏对话按项目文件夹分组。置顶对话保留在顶部，稍后提醒与已完成对话位于文件夹下方。",
+    "将侧边栏对话按项目文件夹分组。置顶对话保留在顶部，已暂停与已结束对话位于文件夹下方。",
   "In the boring sidebar, show folder threads on two lines: the title, then the branch, pull request, and agent.":
     "在简洁侧边栏中，将文件夹内对话分两行显示：第一行为标题，第二行为分支、合并请求和智能体。",
   "Share a thread with a guest who watches it live in their browser and sends messages you approve. Sign in to T3 Connect to use guest links.":
@@ -2887,6 +2891,10 @@ const zhCN: Readonly<Record<string, string>> = {
     "打开差异或合并请求的代码页时，默认展开或折叠文件。",
   Collapsed: "已折叠",
   Expanded: "已展开",
+  "Privacy mode": "隐私模式",
+  "Turn off privacy mode": "关闭隐私模式",
+  "Hide titles and messages in this window": "在此窗口隐藏标题和消息",
+  "Turn off privacy mode for this window": "在此窗口关闭隐私模式",
   "Pull requests": "合并请求",
   "Open linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.":
     "优先打开关联的合并请求；否则，当变更至少涉及 3 个文件或 50 行时打开变更面板。",
@@ -3857,6 +3865,7 @@ const zhCN: Readonly<Record<string, string>> = {
   "Move {shortcut} to position {position}": "将{shortcut}移动到第 {position} 位",
   "Shortcut order saved": "快捷入口顺序已保存",
   "Reordering cancelled": "已取消排序",
+  "More panel tools": "更多分屏工具",
   "Panel shortcuts": "面板快捷入口",
   "Toggle panel shortcuts": "切换面板快捷入口",
   "Show panel shortcuts": "展开面板快捷入口",

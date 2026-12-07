@@ -83,6 +83,74 @@ it.effect(
     }),
 );
 
+it.effect("allows plain ws only when the caller pinned the host key", () =>
+  Effect.gen(function* () {
+    const opened: string[] = [];
+    let releases = 0;
+    const signer = {
+      thumbprint: Effect.die("Unexpected pending code"),
+      createProof: () => Effect.succeed("device-proof"),
+    };
+    const socket = () => {
+      const events = new EventTarget();
+      let messages = 0;
+      return Object.assign(events, {
+        readyState: 1,
+        send(data: Uint8Array | string) {
+          if (typeof data === "string") throw new Error("Unexpected plaintext");
+          messages += 1;
+          const reply =
+            messages === 1
+              ? new Uint8Array(32)
+              : new TextEncoder().encode(JSON.stringify({ status: "approved" }));
+          events.dispatchEvent(new MessageEvent("message", { data: reply }));
+        },
+        close() {},
+      });
+    };
+    const openSocket = (url: string) => {
+      opened.push(url);
+      return socket();
+    };
+    const input = (allowPinnedWs?: boolean) => ({
+      pin: readNoisePin(link)!,
+      credential: "one-time",
+      wsBaseUrl: "ws://192.168.0.9:3773/ws",
+      ...(allowPinnedWs === undefined ? {} : { allowPinnedWs }),
+      createPeer: () => ({
+        read: (bytes: Uint8Array) => bytes,
+        write: (bytes: Uint8Array) => bytes,
+        release() {
+          releases += 1;
+        },
+      }),
+    });
+    const rpc = (allowPinnedWs?: boolean) =>
+      openNoiseRpc(input(allowPinnedWs)).pipe(
+        Effect.provideService(Socket.WebSocketConstructor, openSocket),
+        Effect.provideService(ManagedRelayDpopSigner, signer),
+        Effect.flip,
+      );
+    const approval = (allowPinnedWs?: boolean) =>
+      verifyNoiseApproval(input(allowPinnedWs)).pipe(
+        Effect.provideService(Socket.WebSocketConstructor, openSocket),
+        Effect.provideService(ManagedRelayDpopSigner, signer),
+        Effect.flip,
+      );
+
+    expect(yield* rpc(true)).toMatchObject({
+      _tag: "NoiseApprovalError",
+      message: "Host does not support encrypted RPC",
+    });
+    expect(opened).toEqual(["ws://192.168.0.9:3773/api/connect/e2ee/v1"]);
+    expect(releases).toBe(1);
+    expect(yield* rpc()).toMatchObject({ message: "Invalid secure relay endpoint" });
+    expect(yield* rpc(false)).toMatchObject({ message: "Invalid secure relay endpoint" });
+    expect(yield* approval(true)).toMatchObject({ message: "Invalid secure relay endpoint" });
+    expect(opened).toHaveLength(1);
+  }),
+);
+
 it.effect("refuses an approval-only host and closes the peer before returning the RPC error", () =>
   Effect.gen(function* () {
     const messages: Uint8Array[] = [];

@@ -72,6 +72,57 @@ interface TrackedRenderer {
 const nonnegative = (value: number): number | null =>
   Number.isFinite(value) && value >= 0 ? Math.round(value) : null;
 
+const MAX_TAB_ID_LENGTH = 512;
+
+// Renderers may hand over a JSON `[environmentId, threadId, tabId]` tuple whose imported or
+// delegated thread id is long enough to overflow the bound. Cutting such a value in half destroys
+// both the JSON and the real tab id, so only the middle thread id is summarized instead.
+const parsePreviewTabIdTuple = (tabId: string): readonly [string, string, string] | null => {
+  try {
+    const parsed: unknown = JSON.parse(tabId);
+    if (Array.isArray(parsed) && parsed.length === 3) {
+      const [environmentId, threadId, previewTabId] = parsed;
+      if (
+        typeof environmentId === "string" &&
+        typeof threadId === "string" &&
+        typeof previewTabId === "string"
+      ) {
+        return [environmentId, threadId, previewTabId];
+      }
+    }
+  } catch {
+    // Not every tab id is a JSON tuple, so fall back to a plain truncation below.
+  }
+  return null;
+};
+
+const summarizeMiddle = (value: string, maxLength: number): string => {
+  if (value.length <= maxLength) return value;
+  if (maxLength <= 1) return "…";
+  const headLength = Math.max(1, Math.floor((maxLength - 1) / 2));
+  const tailLength = Math.max(0, maxLength - 1 - headLength);
+  return `${value.slice(0, headLength)}…${value.slice(value.length - tailLength)}`;
+};
+
+const boundTabId = (tabId: string): string => {
+  if (tabId.length <= MAX_TAB_ID_LENGTH) return tabId;
+  const tuple = parsePreviewTabIdTuple(tabId);
+  if (tuple !== null) {
+    const [environmentId, threadId, previewTabId] = tuple;
+    const overhead = JSON.stringify([environmentId, "", previewTabId]).length;
+    const threadIdBudget = MAX_TAB_ID_LENGTH - overhead;
+    if (threadIdBudget >= 1) {
+      const bounded = JSON.stringify([
+        environmentId,
+        summarizeMiddle(threadId, threadIdBudget),
+        previewTabId,
+      ]);
+      if (bounded.length <= MAX_TAB_ID_LENGTH) return bounded;
+    }
+  }
+  return tabId.slice(0, MAX_TAB_ID_LENGTH);
+};
+
 const make = Effect.fn("DesktopRendererHistory.make")(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const path = yield* Path.Path;
@@ -169,7 +220,7 @@ const make = Effect.fn("DesktopRendererHistory.make")(function* () {
       if (!accepting || webContents.isDestroyed()) return;
       const boundedIdentity: RendererIdentity = {
         surface: identity.surface,
-        ...(identity.tabId === undefined ? {} : { tabId: identity.tabId.slice(0, 128) }),
+        ...(identity.tabId === undefined ? {} : { tabId: boundTabId(identity.tabId) }),
       };
       const existing = active.get(webContents.id);
       if (existing !== undefined) {
