@@ -951,12 +951,7 @@ const make = Effect.gen(function* () {
           thread.lineage.relationshipToParent === "subagent"
             ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
             : {};
-        const project =
-          input.projectId !== undefined && input.projectId !== thread.projectId
-            ? yield* pullRequests
-                .addressedProject(input.projectId)
-                .pipe(Effect.mapError((cause) => new PullRequestLinkFailedError({ cause })))
-            : yield* projectOf(thread, PullRequestLinkFailedError);
+        const project = yield* projectOf(thread, PullRequestLinkFailedError);
         const target = yield* resolveTarget(input, project);
         const identity = identityOf(target);
         const existing = threadPullRequestsOf(thread).find((link) =>
@@ -1032,12 +1027,7 @@ const make = Effect.gen(function* () {
     unlink_pull_request: writesThread((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestUnlinkFailedError, input.threadId);
-        const project =
-          input.projectId !== undefined && input.projectId !== thread.projectId
-            ? yield* pullRequests
-                .addressedProject(input.projectId)
-                .pipe(Effect.mapError((cause) => new PullRequestUnlinkFailedError({ cause })))
-            : yield* projectOf(thread, PullRequestUnlinkFailedError);
+        const project = yield* projectOf(thread, PullRequestUnlinkFailedError);
         const target = yield* resolveTarget(input, project);
         if (
           !threadPullRequestsOf(thread).some(
@@ -1237,7 +1227,7 @@ const make = Effect.gen(function* () {
             ref,
             project.id !== thread.projectId
               ? project.workspaceRoot
-              : ((input.number === undefined && input.url === undefined
+              : ((input.number === undefined
                   ? boundRepository(thread)?.resource.checkoutRoot
                   : null) ??
                   thread.worktreePath ??
@@ -1257,7 +1247,7 @@ const make = Effect.gen(function* () {
         if (input.repositoryAlias !== undefined) {
           if (thread.workspace !== undefined) {
             const selected = yield* selectBoundRepository(thread, input.repositoryAlias);
-            workspaceRoot = selected.resource.checkoutRoot;
+            workspaceRoot = selected?.resource.checkoutRoot ?? thread.projectWorkspaceRoot;
           } else {
             const aliasLower = input.repositoryAlias.toLowerCase();
             const known = yield* projects
@@ -1276,7 +1266,7 @@ const make = Effect.gen(function* () {
               workspaceRoot = undefined;
             } else {
               const selected = yield* selectBoundRepository(thread, input.repositoryAlias);
-              workspaceRoot = selected.resource.checkoutRoot;
+              workspaceRoot = selected?.resource.checkoutRoot ?? thread.projectWorkspaceRoot;
             }
           }
         }

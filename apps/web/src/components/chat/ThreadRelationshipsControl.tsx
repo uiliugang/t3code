@@ -748,7 +748,6 @@ export function ThreadRelationshipsPanel(props: {
   const botHistoryWindow = props.isBotThread === true ? props.botActivityWindow : undefined;
   const botHistoryFiltered =
     botHistoryWindow !== undefined && botHistoryWindow !== "all" && !showAllBotHistory;
-  let filteredOutCount = 0;
   const relationshipTimestamp = (threadId: ThreadId): string | null | undefined => {
     const subagent = subagentsByThreadId.get(threadId);
     const thread = graph.nodes.get(threadId)?.thread;
@@ -765,12 +764,10 @@ export function ThreadRelationshipsPanel(props: {
       : remote.startedAt != null
         ? DateTime.formatIso(remote.startedAt)
         : undefined;
-  const withinBotHistoryWindow = (timestampIso: string | null | undefined): boolean => {
-    if (!botHistoryFiltered || botHistoryWindow === undefined) return true;
-    const within = isBotActivityWithinWindow(timestampIso, botHistoryWindow);
-    if (!within) filteredOutCount += 1;
-    return within;
-  };
+  const withinBotHistoryWindow = (timestampIso: string | null | undefined): boolean =>
+    !botHistoryFiltered ||
+    botHistoryWindow === undefined ||
+    isBotActivityWithinWindow(timestampIso, botHistoryWindow);
   const keepFinishedRow = (row: LineageRow): boolean =>
     "remote" in row
       ? withinBotHistoryWindow(remoteTimestamp(row.remote))
@@ -788,6 +785,12 @@ export function ThreadRelationshipsPanel(props: {
         isFinishedAgentStatus(threadRelationshipRowStatus(graph, row))
       ) || keepFinishedRow(row),
   );
+  const filteredOutCount =
+    previous.length -
+    filteredPrevious.length +
+    (remotePrevious.length - filteredRemotePrevious.length) +
+    (sideChats.length - filteredSideChats.length) +
+    (related.length - filteredRelated.length);
   const groups: ReadonlyArray<{
     id: string;
     label: string | null;
