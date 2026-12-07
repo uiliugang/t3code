@@ -83,3 +83,26 @@ it.each(["0", "1.5", "NaN", "2100000001"])("rejects Android versionCode=%s", asy
   vi.stubEnv("T3CODE_ANDROID_VERSION_CODE", value);
   await expect(loadConfig("production")).rejects.toThrow("T3CODE_ANDROID_VERSION_CODE must be");
 });
+
+it("configures self-hosted Expo updates with code signing", async () => {
+  vi.stubEnv("T3CODE_MOBILE_UPDATES_URL", "https://ota.uiliugang.site/expo/manifest");
+  vi.stubEnv("T3CODE_MOBILE_CODE_SIGNING_CERT", "./certs/fork-ota-certificate.pem");
+  const config = await loadConfig("production");
+  expect(config.updates?.enabled).toBe(true);
+  expect(config.updates?.url).toBe("https://ota.uiliugang.site/expo/manifest");
+  expect(config.updates?.codeSigningCertificate).toBe("./certs/fork-ota-certificate.pem");
+  expect(config.updates?.codeSigningMetadata).toEqual({
+    keyid: "main",
+    alg: "rsa-v1_5-sha256",
+  });
+});
+
+it.each(["http://ota.uiliugang.site/expo/manifest", "https://user:pass@ota.uiliugang.site/expo"])(
+  "rejects an unsafe Expo updates source: %s",
+  async (url) => {
+    vi.stubEnv("T3CODE_MOBILE_UPDATES_URL", url);
+    await expect(loadConfig("production")).rejects.toThrow(
+      "T3CODE_MOBILE_UPDATES_URL must be an HTTPS URL without credentials.",
+    );
+  },
+);

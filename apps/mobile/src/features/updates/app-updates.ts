@@ -63,6 +63,7 @@ interface AppUpdateCheckOptions {
   readonly environment?: AppUpdateEnvironment;
   readonly onFailure?: (message: string) => void;
   readonly onStateChange?: (state: AppUpdateCheckState) => void;
+  readonly shouldDefer?: () => boolean;
 }
 
 interface AppUpdateCheckProgress {
@@ -151,6 +152,7 @@ export async function runAppUpdateCheck(options: AppUpdateCheckOptions = {}): Pr
     applyMode: options.applyMode,
     deferral: options.deferral,
     environment: options.environment,
+    shouldDefer: options.shouldDefer,
     onFailure: (message) => {
       progress.failure = message;
       notifyListeners(failureListeners, message);
@@ -219,6 +221,10 @@ async function performAppUpdateCheck(
   const environment = options.environment ?? defaultAppUpdateEnvironment;
   const deferral = options.deferral ?? appUpdateDeferral;
 
+  if (options.applyMode !== "immediate" && options.shouldDefer?.()) {
+    return;
+  }
+
   if (options.applyMode === "immediate" && deferral.pendingInstall) {
     await installPendingAppUpdate(client, environment, deferral, options);
     return;
@@ -260,13 +266,13 @@ async function performAppUpdateCheck(
     );
     if (outcome === "flush-failed") {
       setState("ready");
-      armDeferredAppUpdateInstall(client, environment, deferral);
+      armDeferredAppUpdateInstall(client, environment, deferral, options.shouldDefer);
     }
     return;
   }
 
   setState("ready");
-  armDeferredAppUpdateInstall(client, environment, deferral);
+  armDeferredAppUpdateInstall(client, environment, deferral, options.shouldDefer);
 }
 
 type AppUpdateInstallOutcome = "installed" | "flush-failed" | "restart-failed";
@@ -321,12 +327,13 @@ function armDeferredAppUpdateInstall(
   client: AppUpdateClient,
   environment: AppUpdateEnvironment,
   deferral: AppUpdateDeferral,
+  shouldDefer?: () => boolean,
 ): void {
   if (deferral.pendingInstall) return;
   deferral.pendingInstall = true;
-  scheduleDeferredAppUpdateInstall(client, environment, deferral, true);
+  scheduleDeferredAppUpdateInstall(client, environment, deferral, true, shouldDefer);
   environment.onForegroundStay(() => {
-    void promptDeferredAppUpdateInstall(client, environment, deferral);
+    void promptDeferredAppUpdateInstall(client, environment, deferral, shouldDefer);
   });
 }
 
@@ -334,12 +341,13 @@ async function promptDeferredAppUpdateInstall(
   client: AppUpdateClient,
   environment: AppUpdateEnvironment,
   deferral: AppUpdateDeferral,
+  shouldDefer?: () => boolean,
 ): Promise<void> {
-  if (!deferral.pendingInstall || deferral.installInProgress) return;
+  if (!deferral.pendingInstall || deferral.installInProgress || shouldDefer?.()) return;
   const installNow = await settlePromise(() => environment.confirmInstallNow());
   if (installNow._tag !== "Success" || !installNow.value) return;
   // Backgrounding may already have started deferred restart while the alert was open; ignore stale acceptance.
-  if (!deferral.pendingInstall || deferral.installInProgress) return;
+  if (!deferral.pendingInstall || deferral.installInProgress || shouldDefer?.()) return;
   await installPendingAppUpdate(client, environment, deferral, {});
 }
 
@@ -348,9 +356,10 @@ function scheduleDeferredAppUpdateInstall(
   environment: AppUpdateEnvironment,
   deferral: AppUpdateDeferral,
   includeCurrent: boolean,
+  shouldDefer?: () => boolean,
 ): void {
   environment.onNextBackground(() => {
-    void applyDeferredAppUpdateInstall(client, environment, deferral);
+    void applyDeferredAppUpdateInstall(client, environment, deferral, shouldDefer);
   }, includeCurrent);
 }
 
@@ -358,8 +367,13 @@ async function applyDeferredAppUpdateInstall(
   client: AppUpdateClient,
   environment: AppUpdateEnvironment,
   deferral: AppUpdateDeferral,
+  shouldDefer?: () => boolean,
 ): Promise<void> {
   if (!deferral.pendingInstall || deferral.installInProgress) return;
+  if (shouldDefer?.()) {
+    scheduleDeferredAppUpdateInstall(client, environment, deferral, false, shouldDefer);
+    return;
+  }
   deferral.installInProgress = true;
   const flushed = await settlePromise(() => environment.flushPendingWrites());
   const safe = await settlePromise(() => environment.isSafeToRestartInBackground());
@@ -369,7 +383,7 @@ async function applyDeferredAppUpdateInstall(
     }
     deferral.installInProgress = false;
     // Wait for a fresh background transition after failure to avoid same-session retry loops.
-    scheduleDeferredAppUpdateInstall(client, environment, deferral, false);
+    scheduleDeferredAppUpdateInstall(client, environment, deferral, false, shouldDefer);
     return;
   }
   const reloaded = await settlePromise(() => client.reloadAsync());
@@ -499,9 +513,10 @@ function shouldRecheckAppUpdateOnForeground(
 export function installAppUpdateChecks(
   client: AppUpdateClient = Updates,
   deferral: AppUpdateDeferral = appUpdateDeferral,
+  options: { readonly shouldDefer?: () => boolean } = {},
 ): () => void {
   if (!isAppUpdateCheckAvailable(client)) return () => undefined;
-  void runAppUpdateCheck({ client, deferral });
+  void runAppUpdateCheck({ client, deferral, shouldDefer: options.shouldDefer });
   let backgroundedAtMs: number | null = null;
   const subscription = AppState.addEventListener("change", (state) => {
     if (state === "background") {
@@ -515,7 +530,7 @@ export function installAppUpdateChecks(
       deferral.pendingInstall,
     );
     backgroundedAtMs = null;
-    if (shouldCheck) void runAppUpdateCheck({ client, deferral });
+    if (shouldCheck) void runAppUpdateCheck({ client, deferral, shouldDefer: options.shouldDefer });
   });
   return () => subscription.remove();
 }
