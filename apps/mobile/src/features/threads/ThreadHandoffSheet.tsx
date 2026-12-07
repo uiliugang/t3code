@@ -18,6 +18,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useEnvironmentQuery } from "../../state/query";
 import { threadHandoffEnvironment } from "../../state/threadHandoff";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -42,6 +43,7 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
   const { environmentId, threadId } = route.params;
   const gt = useGT();
   const m = useMessages();
+  const t = useUiTranslation();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const targets = useEnvironmentQuery(
@@ -170,7 +172,7 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
                     : option.label}
                 </Text>
                 {option.reason === null ? null : (
-                  <Text className="text-xs text-foreground-muted">{option.reason}</Text>
+                  <Text className="text-xs text-foreground-muted">{t(option.reason)}</Text>
                 )}
               </Pressable>
             );

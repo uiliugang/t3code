@@ -1865,4 +1865,8 @@ export const mobileUiMessages: Readonly<Record<string, string>> = {
   "{count} projects could not load pull requests": "{count} 个项目未能加载合并请求",
   "Tap to view details": "点击查看详情",
   "Filter requirements": "筛选需求",
+  "Configure this peer's Noise pin or trusted direct HTTPS origin on this host.":
+    "请先在此主机上配置该设备的 Noise 公钥固定或受信任的直连 HTTPS 地址。",
+  "The link expired.": "链接已过期。",
+  "This link is read-only, so nothing can be moved over it.": "该链接为只读权限，无法迁移会话。",
 };
