@@ -141,6 +141,8 @@ export function findPromptLinkPullRequestThread<
     host: pullRequest.repository.host,
     repository: pullRequest.repository.path,
     number: pullRequest.number,
+    // Links normalize a provider target from their URL; pass the same URL so both keys agree.
+    url: pullRequest.url,
   });
   let latest: T | undefined;
   for (const thread of threads) {
