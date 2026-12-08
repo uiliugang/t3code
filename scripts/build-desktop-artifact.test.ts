@@ -45,6 +45,7 @@ import {
   copyDirectoryPreservingSymlinks,
   LinuxBrowserSecretHostError,
   LinuxPackagedAppMissingError,
+  LINUX_REQUIRED_RESOURCE_EXECUTABLES,
   MacPackagedAppMissingError,
   stageBrowserSecret,
   validateLinuxPackagedPayload,
@@ -142,6 +143,7 @@ const elfHeader = (machine: number) => {
   header[19] = machine >> 8;
   return header;
 };
+const ELF_MACHINE_X86_64 = 0x3e;
 const ELF_MACHINE_AARCH64 = 0xb7;
 
 const makeLinuxPackagedAppFixture = Effect.fn("test.makeLinuxPackagedAppFixture")(
@@ -942,10 +944,22 @@ SqliteLocalAgentStore.open({ workspaceRef: process.cwd(), stateRoot: require("no
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const hostArch = yield* HostProcess.Architecture;
+        const isArm64 = hostArch === "arm64";
+        const resourcesPath = isArm64
+          ? "linux-arm64-unpacked/resources"
+          : "linux-unpacked/resources";
         const fixture = yield* makePackagedAppFixture({
-          resourcesPath: "linux-arm64-unpacked/resources",
+          resourcesPath,
           serverEntrySource: 'import "t3code-deliberately-missing-package";\n',
         });
+        const helperMachine = isArm64 ? ELF_MACHINE_AARCH64 : ELF_MACHINE_X86_64;
+        for (const helper of LINUX_REQUIRED_RESOURCE_EXECUTABLES) {
+          const helperPath = path.join(fixture.stageDistDir, resourcesPath, ...helper.split("/"));
+          yield* fs.makeDirectory(path.dirname(helperPath), { recursive: true });
+          yield* fs.writeFile(helperPath, elfHeader(helperMachine));
+        }
         const error = yield* validateLinuxPackagedPayload({
           stageDistDir: fixture.stageDistDir,
         }).pipe(Effect.flip);
