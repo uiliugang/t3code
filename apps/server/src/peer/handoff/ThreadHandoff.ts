@@ -53,6 +53,7 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../../serverActivation.ts";
+import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
 import { PeerTrust } from "../noiseTrust.ts";
@@ -170,6 +171,7 @@ const make = Effect.gen(function* () {
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
   const git = yield* HandoffGit.HandoffGit;
+  const taskFolders = yield* TaskFolders.TaskFolders;
   const httpClient = yield* PeerLinks.peerHttpClient.pipe(Effect.map(HttpClient.withScope));
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -782,6 +784,36 @@ const make = Effect.gen(function* () {
             (error) => new ThreadHandoffError({ reason: "failed", message: error.message }),
           ),
         );
+      // The other repositories the thread works in: its task folder's worktrees, or the
+      // project's folders when it runs in the project folder itself. A retry confirming an
+      // import skips them: the attempt that sent it already found them clean.
+      const taskFolder =
+        thread.worktreePath === null || handoff.confirmingImport === true
+          ? null
+          : yield* taskFolders
+              .find(thread.worktreePath)
+              .pipe(
+                Effect.mapError(
+                  (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
+                ),
+              );
+      const trackedFolders =
+        handoff.confirmingImport === true
+          ? []
+          : taskFolder !== null
+            ? taskFolder.repositories.map(({ worktreePath, name }) => ({
+                path: worktreePath,
+                name,
+              }))
+            : project !== undefined && cwd === project.workspaceRoot
+              ? yield* projectFolders({
+                  workspaceRoot: project.workspaceRoot,
+                  trackedFolders: project.trackedFolders ?? [],
+                }).pipe(
+                  Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  Effect.provideService(Path.Path, path),
+                )
+              : [];
       const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-handoff-" }).pipe(
         Effect.mapError(
           () =>
@@ -793,18 +825,20 @@ const make = Effect.gen(function* () {
       );
       // Pack before uploading anything: a checkout that cannot move must not leave
       // history attachments behind on the other machine.
-      const packed = yield* git.pack({ cwd, handoffId: handoff.handoffId, outDir: tempDir }).pipe(
-        Effect.mapError(
-          (error) =>
-            new ThreadHandoffError({
-              reason: "refused",
-              message:
-                error._tag === "HandoffNotARepositoryError"
-                  ? "Moving a folder that is not a Git repository is not supported. Its files would stay behind."
-                  : error.message,
-            }),
-        ),
-      );
+      const packed = yield* git
+        .pack({ cwd, handoffId: handoff.handoffId, outDir: tempDir, trackedFolders })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new ThreadHandoffError({
+                reason: "refused",
+                message:
+                  error._tag === "HandoffNotARepositoryError"
+                    ? "Moving a folder that is not a Git repository is not supported. Its files would stay behind."
+                    : error.message,
+              }),
+          ),
+        );
       if (
         packed.projectSubpath !== "" &&
         resolved.capabilities.threadImportProjectSubpath !== true
@@ -886,8 +920,8 @@ const make = Effect.gen(function* () {
       const reply = yield* Effect.result(importThere);
       if (reply._tag === "Success") return reply.success;
       if (reply.failure.code !== "orchestration_error") {
-        // Finding no thread to continue is proof the import never landed.
-        if (reply.failure.code === "invalid_request") uncertain = false;
+        // A retried import returns the thread an earlier one created, so a refusal means none landed.
+        uncertain = false;
         return yield* fromRemote(reply.failure);
       }
       // The reply may have been lost after the import landed. Ask again; an `invalid_request`

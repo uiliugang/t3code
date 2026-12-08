@@ -38,6 +38,14 @@ export const watchDirectoryReplacements = <R>(
 const entryIdentity = (info: NodeFS.Stats | null) =>
   info === null ? null : `${info.dev}:${info.ino}:${info.birthtimeMs}`;
 
+const readEntryIdentity = (path: string) => {
+  try {
+    return entryIdentity(NodeFS.lstatSync(path));
+  } catch {
+    return null;
+  }
+};
+
 /** Watch the parent for changes to the entry at `path`, which a watch on `path` itself misses. */
 export const watchDirectoryEntry = (
   path: string,
@@ -54,13 +62,38 @@ export const watchDirectoryEntry = (
       pathOrDescriptor: directory,
       cause,
     });
-  const notifications = Stream.callback<void, PlatformError.PlatformError>(
+  const identity = () => {
+    try {
+      const info = NodeFS.statSync(path, { bigint: true });
+      return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+    } catch {
+      return null;
+    }
+  };
+  // Filter in the native callback to avoid queueing and statting unrelated entries.
+  return Stream.callback<void, PlatformError.PlatformError>(
     (events) =>
       Effect.acquireRelease(
         Effect.try({
           try: () => {
-            const watcher = NodeFS.watch(directory, (_, filename) => {
-              if (filename === name || filename === null) Queue.offerUnsafe(events, undefined);
+            let watched = identity();
+            let watchedEntry = filterEntryReplays ? readEntryIdentity(path) : null;
+            const watcher = NodeFS.watch(directory, (event, filename) => {
+              if (filename !== name && filename !== null) return;
+              if (filterEntryReplays) {
+                // FSEvents can replay creation of the entry after registration without replacing it.
+                const nextEntry = readEntryIdentity(path);
+                const sameExistingEntry = watchedEntry !== null && nextEntry === watchedEntry;
+                watchedEntry = nextEntry;
+                if (sameExistingEntry) return;
+              }
+              // Windows reports "change" for a folder whenever something inside it is written.
+              const current = identity();
+              const replaced = current !== watched;
+              watched = current;
+              if (replaced || event === "rename" || filename === null) {
+                Queue.offerUnsafe(events, undefined);
+              }
             });
             watcher.on("error", (error) =>
               Queue.failCauseUnsafe(events, Cause.fail(watchError(error))),
@@ -73,24 +106,6 @@ export const watchDirectoryEntry = (
         (watcher) => Effect.sync(() => watcher.close()),
       ).pipe(Effect.tap(() => Deferred.succeed(ready, undefined))),
     { bufferSize: 1, strategy: "sliding" },
-  );
-  if (!filterEntryReplays) return notifications;
-  const statEntry = Effect.promise(() => NodeFS.promises.lstat(path).catch(() => null));
-  return Stream.unwrap(
-    Effect.map(statEntry, (initial) => {
-      let current = entryIdentity(initial);
-      // FSEvents can replay creation of the entry after registration without replacing it.
-      return notifications.pipe(
-        Stream.filterEffect(() =>
-          Effect.map(statEntry, (info) => {
-            const next = entryIdentity(info);
-            const replaced = next !== current;
-            current = next;
-            return replaced;
-          }),
-        ),
-      );
-    }),
   );
 };
 
@@ -143,30 +158,24 @@ export const watchDirectoryPath = (
           );
         });
 
-        const statIdentity = fs
-          .stat(entry)
-          .pipe(
-            Effect.map(
-              (info) =>
-                `${info.dev}:${info.ino.valueOrUndefined}:${info.birthtime.valueOrUndefined?.getTime()}`,
-            ),
-          );
+        const fileIdentity = (info: FileSystem.File.Info) =>
+          `${info.dev}:${info.ino.valueOrUndefined}:${info.birthtime.valueOrUndefined?.getTime()}`;
         // One probe per second catches replacements the watches cannot see: a link target's
         // ancestors, or the entry becoming a link before macOS has armed the parent watch.
         // A missing entry probes as null and a link whose target is missing as "".
-        const identity = fs.readLink(entry).pipe(
-          Effect.matchEffect({
-            onSuccess: (link) =>
-              statIdentity.pipe(
-                Effect.map((id) => `link:${id}:${link}`),
-                Effect.orElseSucceed(() => ""),
+        const identity = fs.lstat(entry).pipe(
+          Effect.flatMap((info) => {
+            if (info.type !== "SymbolicLink") return Effect.succeed(`plain:${fileIdentity(info)}`);
+            return fs.readLink(entry).pipe(
+              Effect.flatMap((link) =>
+                fs.stat(entry).pipe(
+                  Effect.map((target) => `link:${fileIdentity(target)}:${link}`),
+                  Effect.orElseSucceed(() => ""),
+                ),
               ),
-            onFailure: () =>
-              statIdentity.pipe(
-                Effect.map((id) => `plain:${id}`),
-                Effect.orElseSucceed(() => null),
-              ),
+            );
           }),
+          Effect.orElseSucceed(() => null),
         );
         // The identity of the tree the current watches were acquired on.
         let previous: string | null | undefined;
@@ -228,7 +237,7 @@ export const watchDirectoryPath = (
                 return ancestors.reduce(
                   (inner, watched) =>
                     watchDirectoryReplacements(
-                      (ready) => watchDirectoryEntry(watched, ready),
+                      (ready) => watchDirectoryEntry(watched, ready, true),
                       inner,
                     ),
                   watchContents,

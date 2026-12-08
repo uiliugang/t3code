@@ -690,6 +690,7 @@ describe("PreviewManager", () => {
                 attach: () => {},
                 detach: () => {},
                 setShown: () => {},
+                isShown: () => true,
                 noteHumanInput: () => {},
                 setCaptureDrawn: () => {},
                 loadFailed: () => {},

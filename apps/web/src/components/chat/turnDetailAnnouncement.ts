@@ -98,12 +98,15 @@ function stepLabel(
   workspaceRoot: string | undefined,
   t: UiTranslator,
   resolve: MessageResolver,
+  windowsHost: boolean,
 ): string | null {
   // Reasoning text is never read out.
   if (work.itemType === "reasoning") return t("Thinking");
   const status = work.toolLifecycleStatus;
   if (status === "failed" || status === "declined" || status === "stopped") return null;
-  const label = liveWorkEntryLabel(work, workspaceRoot, true, resolve).replace(/\s+/g, " ").trim();
+  const label = liveWorkEntryLabel(work, workspaceRoot, true, resolve, windowsHost)
+    .replace(/\s+/g, " ")
+    .trim();
   if (label === "") return null;
   const spoken = withVerb(work, label, t);
   const cut = cutText(spoken, ACTIVITY_MAX_LENGTH);
@@ -121,6 +124,7 @@ export function turnDetail(
   knownTailId: string | null,
   t: UiTranslator,
   resolve: MessageResolver = m,
+  windowsHost = false,
 ): TurnDetail {
   const messages: TurnMessage[] = [];
   // Runs and attempts the agent kept working in after the entry being looked at.
@@ -149,7 +153,8 @@ export function turnDetail(
       markContinued(entry, work.runId ?? null);
       // A request is spoken as the thread's status; once answered, the step it was for goes on.
       if (work.itemType === "approval_request" || work.itemType === "user_input_request") continue;
-      if (activity === undefined) activity = stepLabel(work, workspaceRoot, t, resolve);
+      if (activity === undefined)
+        activity = stepLabel(work, workspaceRoot, t, resolve, windowsHost);
       continue;
     }
     if (entry.kind === "message" && entry.message.role !== "assistant") continue;

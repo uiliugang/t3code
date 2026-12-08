@@ -62,7 +62,10 @@ export function isAudioSessionOwner(token: AudioSessionToken): boolean {
 
 export function activateAudioSession(
   token: AudioSessionToken,
-  options: { readonly nativePlayback?: boolean; readonly allowBluetoothRecording?: boolean } = {},
+  options: {
+    readonly nativePlayback?: boolean;
+    readonly allowBluetoothRecording?: boolean;
+  } = {},
 ): Promise<boolean> {
   return enqueue(async () => {
     if (!isAudioSessionOwner(token)) return false;
@@ -107,7 +110,7 @@ export function releaseAudioSession(token: AudioSessionToken): Promise<void> {
 export function createAudioPlaybackSession(
   player: { play(): void; pause(deactivateSession?: boolean): void },
   nativePlayback = false,
-  onRequestedChange?: (requested: boolean) => void,
+  onRequestedChange?: (requested: boolean, reason?: "pause" | "focus-loss" | "stop") => void,
 ) {
   let token: AudioSessionToken | null = null;
   const stopPlayer = () => {
@@ -117,15 +120,15 @@ export function createAudioPlaybackSession(
       else pauseAudioPlayer(player);
     } catch {}
   };
-  const pause = () => {
+  const pause = (reason: "pause" | "focus-loss" | "stop" = "pause") => {
     const previous = token;
     token = null;
-    onRequestedChange?.(false);
+    onRequestedChange?.(false, reason);
     stopPlayer();
     if (previous) void releaseAudioSession(previous).catch(() => {});
   };
   const acquire = () => {
-    const next = acquireAudioSession("playback", pause, stopPlayer);
+    const next = acquireAudioSession("playback", () => pause("focus-loss"), stopPlayer);
     if (!isAudioSessionOwner(next)) {
       stopPlayer();
       return null;
@@ -135,20 +138,23 @@ export function createAudioPlaybackSession(
     return next;
   };
   return {
-    pause,
+    pause: () => pause(),
+    stop: () => pause("stop"),
     get requested() {
       return token !== null;
     },
+    /** False when another owner refused playback; losing focus later pauses instead. */
     async play(prepare?: () => Promise<void>) {
       const current = token ?? acquire();
-      if (!current) return;
+      if (!current) return false;
       try {
         await prepare?.();
-        if (!(await activateAudioSession(current, { nativePlayback }))) return;
-        if (token !== current || !isAudioSessionOwner(current)) return;
+        if (!(await activateAudioSession(current, { nativePlayback }))) return true;
+        if (token !== current || !isAudioSessionOwner(current)) return true;
         player.play();
+        return true;
       } catch (error) {
-        if (token === current) pause();
+        if (token === current) pause("stop");
         throw error;
       }
     },

@@ -26,7 +26,7 @@ export const openRouterIcon: ProviderIcon = {
   ],
 };
 
-// xAI's mark, used by Grok Voice Transcribe.
+// xAI's mark, used by its speech APIs.
 export const xaiIcon: ProviderIcon = {
   viewBox: "0 0 24 24",
   fill: { light: "#0F0F0F", dark: "#F5F5F5" },

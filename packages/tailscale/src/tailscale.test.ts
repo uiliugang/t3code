@@ -3,16 +3,19 @@ import * as NetService from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
+import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { HttpClient, HttpClientResponse } from "effect/http";
 import * as TestClock from "effect/testing/TestClock";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 
 import {
   ensureTailscaleServe,
+  manageTailscaleServe,
   parseTailscaleServeRootHolders,
   parseTailscaleServeRoutesTo,
   parseTailscaleStatus,
@@ -451,4 +454,59 @@ describe("tailscale", () => {
       assert.deepEqual(commands, ["status --json", "status --json"]);
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect(
+    "manageTailscaleServe preserves a live third-party route and takes over once that listener dies",
+    () =>
+      Effect.gen(function* () {
+        let otherLive = true;
+        let currentRoot: string | null = "http://127.0.0.1:9000";
+        const calls: Array<ReadonlyArray<string>> = [];
+        const layer = Layer.mergeAll(
+          layerMockSpawner((_command, args) => {
+            calls.push(args);
+            if (args[0] === "status") return { stdout: tailscaleStatusJson };
+            if (args[1] === "status") {
+              return {
+                stdout:
+                  currentRoot === null
+                    ? "{}"
+                    : JSON.stringify({
+                        TCP: { "8443": { HTTPS: true } },
+                        Web: {
+                          "desktop.tail.ts.net:8443": {
+                            Handlers: { "/": { Proxy: currentRoot } },
+                          },
+                        },
+                      }),
+              };
+            }
+            if (args[args.length - 1] === "off") {
+              currentRoot = null;
+            } else {
+              currentRoot = "http://127.0.0.1:3773";
+            }
+            return { stdout: "" };
+          }),
+          Layer.mock(NetService.NetService, {
+            hasListenerOnHost: (port) => Effect.succeed(port === 9000 ? otherLive : port === 3773),
+          }),
+        );
+
+        const scope = yield* Scope.make("sequential");
+        yield* manageTailscaleServe({ localPort: 3773, servePort: 8443 }).pipe(
+          Scope.provide(scope),
+          Effect.provide(layer),
+        );
+        assert.equal(currentRoot, "http://127.0.0.1:9000");
+        assert.isFalse(calls.some((args) => args.includes("--bg")));
+
+        otherLive = false;
+        yield* TestClock.adjust(Duration.seconds(30));
+        assert.equal(currentRoot, "http://127.0.0.1:3773");
+
+        yield* Scope.close(scope, Exit.void);
+        assert.isNull(currentRoot);
+      }),
+  );
 });

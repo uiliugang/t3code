@@ -105,27 +105,33 @@ function shellScript(input: string): string {
 }
 
 function heredocOpener(script: string, at: number) {
-  if (script[at - 1] === "<") return undefined;
   HEREDOC_OPENER.lastIndex = at;
-  const [opener, dash, , tag] = HEREDOC_OPENER.exec(script) ?? [];
-  if (opener !== undefined && tag !== undefined) {
-    return { end: at + opener.length, tag, stripTabs: dash === "-" };
-  }
+  const [, dash, , tag] = HEREDOC_OPENER.exec(script) ?? [];
+  return tag === undefined
+    ? undefined
+    : { end: HEREDOC_OPENER.lastIndex, tag, stripTabs: dash === "-" };
 }
 
-function heredocBodyEnd(
-  script: string,
-  start: number,
-  { tag, stripTabs }: NonNullable<ReturnType<typeof heredocOpener>>,
-): number {
-  for (let lineStart = start; lineStart < script.length;) {
-    const newline = script.indexOf("\n", lineStart);
-    if (newline === -1) return script.length;
-    const line = script.slice(lineStart, newline);
-    if ((stripTabs ? line.replace(/^\t+/, "") : line) === tag) return newline;
-    lineStart = newline + 1;
+/** Where a heredoc body starting after the newline at `lineStart` ends, or at EOF. */
+function heredocBodyEnd(script: string, lineStart: number, tag: string, stripTabs = false): number {
+  while (lineStart !== -1) {
+    const lineEnd = script.indexOf("\n", lineStart + 1);
+    const end = lineEnd === -1 ? script.length : lineEnd;
+    const line = script.slice(lineStart + 1, end);
+    if ((stripTabs ? line.replace(/^\t+/, "") : line) === tag) return end;
+    lineStart = lineEnd;
   }
   return script.length;
+}
+
+/** Where a heredoc opened at `at` ends: after its terminator line, or at the end of the script. */
+function heredocEnd(script: string, at: number): number | undefined {
+  const heredoc = heredocOpener(script, at);
+  if (heredoc === undefined) return undefined;
+  const lineStart = script.indexOf("\n", heredoc.end);
+  return lineStart === -1
+    ? undefined
+    : heredocBodyEnd(script, lineStart, heredoc.tag, heredoc.stripTabs);
 }
 
 /** Where a double-quoted string opened at `at` ends. A heredoc that `$(` opens inside it is read first. */
@@ -144,12 +150,8 @@ function doubleQuoteEnd(script: string, at: number): number {
         if (script.startsWith("<<", opener)) break;
         opener++;
       }
-      const heredoc = heredocOpener(script, opener);
-      const newline = heredoc === undefined ? -1 : script.indexOf("\n", heredoc.end);
-      index =
-        heredoc !== undefined && newline !== -1
-          ? heredocBodyEnd(script, newline + 1, heredoc)
-          : index + 2;
+      const end = heredocEnd(script, opener);
+      index = end ?? index + 2;
       continue;
     }
     index++;
@@ -161,6 +163,7 @@ type CarriedText = {
   readonly start: number;
   readonly end: number;
   readonly kind: "escape" | "text" | "heredoc";
+  readonly opener?: number;
 };
 
 /**
@@ -170,7 +173,11 @@ type CarriedText = {
  */
 function carriedText(script: string): ReadonlyArray<CarriedText> {
   const pieces: Array<CarriedText> = [];
-  const heredocs: Array<NonNullable<ReturnType<typeof heredocOpener>>> = [];
+  const pending: Array<{
+    readonly opener: number;
+    readonly tag: string;
+    readonly stripTabs: boolean;
+  }> = [];
   let wordStart = true;
   let index = 0;
   const carry = (end: number, kind: CarriedText["kind"]) => {
@@ -180,7 +187,15 @@ function carriedText(script: string): ReadonlyArray<CarriedText> {
   };
   while (index < script.length) {
     const char = script[index] ?? "";
-    if (char === "\\") carry(index + 2, "escape");
+    if (char === "\n" && pending.length > 0) {
+      for (const { opener, tag, stripTabs } of pending) {
+        if (index >= script.length) break;
+        const end = heredocBodyEnd(script, index, tag, stripTabs);
+        pieces.push({ start: index, end, kind: "heredoc", opener });
+        index = end;
+      }
+      pending.length = 0;
+    } else if (char === "\\") carry(index + 2, "escape");
     else if (script.startsWith("$'", index)) {
       let end = index + 2;
       while (end < script.length && script[end] !== "'") end += script[end] === "\\" ? 2 : 1;
@@ -192,18 +207,16 @@ function carriedText(script: string): ReadonlyArray<CarriedText> {
     else if (char === "#" && wordStart) {
       const lineEnd = script.indexOf("\n", index);
       carry(lineEnd === -1 ? script.length : lineEnd, "text");
+    } else if (script.startsWith("<<<", index)) {
+      // A here-string, not a heredoc whose tag starts after its second `<`.
+      index += 3;
+      wordStart = false;
     } else {
       const heredoc = char === "<" ? heredocOpener(script, index) : undefined;
       if (heredoc !== undefined) {
-        heredocs.push(heredoc);
-        carry(heredoc.end, "text");
-      } else if (char === "\n" && heredocs.length > 0) {
-        // The shell reads every command on the opener line before reading the bodies in order.
-        index++;
-        let end = index - 1;
-        for (const document of heredocs) end = heredocBodyEnd(script, end + 1, document);
-        carry(end, "heredoc");
-        heredocs.length = 0;
+        pending.push({ opener: index, tag: heredoc.tag, stripTabs: heredoc.stripTabs });
+        index = heredoc.end;
+        wordStart = false;
       } else {
         wordStart = /[\s;&|(]/u.test(char);
         index++;
@@ -234,22 +247,36 @@ const shellCode = (script: string) =>
     kind === "escape" ? script.slice(start, end) : kind === "heredoc" ? "" : "''",
   );
 
-/** A script split at the command separators in its code, leaving carried text intact. */
+/**
+ * A script split at the command separators in its code, leaving carried text intact and keeping
+ * each heredoc body with the segment that opened it.
+ */
 function shellSegments(script: string): ReadonlyArray<string> {
   const pieces = carriedText(script);
   const masked = replaceCarriedText(script, ({ start, end }) => "_".repeat(end - start), pieces);
-  const source = replaceCarriedText(
-    script,
-    ({ start, end }) => " ".repeat(end - start),
-    pieces.filter(({ kind }) => kind === "heredoc"),
-  );
+  const heredocs = pieces.filter((piece) => piece.kind === "heredoc");
+  let body = 0;
+  let owner = 0;
+  const slice = (from: number, to: number) => {
+    let text = "";
+    let pos = from;
+    for (let h = heredocs[body]; h !== undefined && h.start < to; h = heredocs[++body]) {
+      text += script.slice(pos, h.start);
+      pos = h.end;
+    }
+    text += script.slice(pos, to);
+    for (let h = heredocs[owner]; h?.opener !== undefined && h.opener < to; h = heredocs[++owner]) {
+      text += script.slice(h.start, h.end);
+    }
+    return text;
+  };
   const segments: Array<string> = [];
   let start = 0;
   for (const separator of masked.matchAll(COMMAND_SEPARATORS)) {
-    segments.push(source.slice(start, separator.index));
+    segments.push(slice(start, separator.index));
     start = separator.index + separator[0].length;
   }
-  segments.push(source.slice(start));
+  segments.push(slice(start, script.length));
   return segments;
 }
 

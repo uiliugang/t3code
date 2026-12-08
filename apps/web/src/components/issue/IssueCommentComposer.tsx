@@ -15,7 +15,7 @@ import { flushSync } from "react-dom";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { TextFieldSpeechControls, useTextFieldSpeech } from "~/speech/useTextFieldSpeech";
 import { cn } from "~/lib/utils";
-import { issueEnvironment } from "~/state/issues";
+import { issueEnvironment, refreshIssueLists } from "~/state/issues";
 import { useAtomCommand } from "~/state/use-atom-command";
 
 import { ComposerSurface } from "../chat/ComposerSurface";
@@ -78,6 +78,7 @@ export function IssueCommentComposer({
       finishIssueCommentPost(registry, draftAtom, pending, result._tag === "Success"),
     );
     if (document.activeElement === form) textareaRef.current?.focus({ preventScroll: true });
+    if (result._tag === "Success") refreshIssueLists(environmentId);
     if (result._tag === "Failure") {
       toastManager.add({
         type: "error",
@@ -124,7 +125,12 @@ export function IssueCommentComposer({
               onChange={(event) => setBody(event.target.value)}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
+                if (
+                  event.key === "Enter" &&
+                  (event.metaKey || event.ctrlKey) &&
+                  !event.shiftKey &&
+                  !event.altKey
+                ) {
                   event.preventDefault();
                   if (!event.repeat) submitAfterDictation();
                 }

@@ -110,6 +110,8 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
   const localChangesReason = Effect.fn("StorageCleanup.localChangesReason")(function* (
     cwd: string,
     rules: Pick<WorktreeCleanupRules, "worktreeKeepWhen">,
+    /** Paths of checkouts inspected on their own; a gitlink there may differ only on disk. */
+    nestedCheckouts: ReadonlySet<string> = new Set(),
   ) {
     const status = yield* git.execute({
       operation: "StorageCleanup.localChanges",
@@ -130,8 +132,11 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
     const records = status.stdout.split("\0").filter(Boolean);
     let count = 0;
     for (let i = 0; i < records.length; i++) {
+      const record = records[i]!;
+      // A gitlink whose own checkout was already inspected and removed is not a working change.
+      if (record[0] === " " && nestedCheckouts.has(record.slice(3))) continue;
       count++;
-      if (/^[RC]|^.[RC]/.test(records[i]!)) i++;
+      if (/^[RC]|^.[RC]/.test(record)) i++;
     }
     if (count > 0) return `has uncommitted changes (${count} ${count === 1 ? "file" : "files"})`;
     const hidden = yield* hiddenTrackedChange(cwd);

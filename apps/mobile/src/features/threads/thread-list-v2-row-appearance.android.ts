@@ -24,6 +24,8 @@ const ANDROID_BELOW_TITLE_STYLE = { marginTop: ANDROID_ROW_LINE_GAP } satisfies 
 const ANDROID_PREVIEW_LIST_STYLE = { gap: ANDROID_ROW_LINE_GAP } satisfies ViewStyle;
 
 export const THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME = "";
+export const THREAD_LIST_V2_FOLDER_ROW_CONTENT_CLASS_NAME = "pl-[37px] pr-3";
+export const THREAD_LIST_V2_SIDEBAR_FOLDER_ROW_CONTENT_CLASS_NAME = "pl-[30px] pr-3";
 export const THREAD_LIST_V2_ROW_CONTENT_STYLE = {
   paddingHorizontal: 12,
   paddingVertical: 9,

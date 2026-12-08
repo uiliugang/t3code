@@ -52,6 +52,7 @@ const reactTests = [
   "src/features/settings/SettingsBotRouteScreen.test.tsx",
   "src/features/settings/settings-environment-filter.test.tsx",
   "src/features/settings/ClaudeByokProviderSettings.test.tsx",
+  "src/features/settings/CloudVoiceSection.test.tsx",
   "src/features/settings/SettingsProviderAccountsRouteScreen.test.tsx",
   "src/features/settings/TextGeneratorsSettings.test.tsx",
   "src/features/settings/ClaudeInstallationControls.test.tsx",
@@ -99,6 +100,7 @@ const reactTests = [
   "src/features/devices/device-stream.browser.test.ts",
   "src/features/browser/PreviewStreamWebView.test.tsx",
   "src/features/keyboard/keyboardControllerState.test.tsx",
+  "src/widgets/SubscriptionUsageCoordinator.test.tsx",
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;

@@ -48,19 +48,23 @@ import { AppBar } from "./AppBar.android";
 
 const roots: Root[] = [];
 
+function render(node: ReactNode) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+  act(() => root.render(node));
+  return container;
+}
+
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.innerHTML = "";
 });
 
 it("renders a sheet bar without search outside a navigation container", () => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  roots.push(root);
-
-  act(() => root.render(<AppBar sheet title="Arrange threads" />));
+  const container = render(<AppBar sheet title="Arrange threads" />);
 
   expect(container.textContent).toBe("Arrange threads");
 });

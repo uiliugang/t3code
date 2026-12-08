@@ -30,7 +30,12 @@ import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import { deriveProviderInstanceConfigMap } from "./ProviderInstanceRegistryHydration.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import * as VendorCliInstallation from "./VendorCliInstallation.ts";
+import type { VendorCliInstallDriver } from "@t3tools/shared/vendorCliInstall";
+import {
+  mergeProviderInstanceEnvironment,
+  withVendorCliInstallPath,
+} from "@t3tools/provider-core/server/instanceEnvironment";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 
 const ANTIGRAVITY = ProviderDriverKind.make("antigravity");
@@ -60,6 +65,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   const antigravityInstallation = yield* AntigravityInstallation.AntigravityInstallation;
   const codexInstallation = yield* CodexInstallation.CodexInstallation;
   const claudeInstallation = yield* ClaudeInstallation.ClaudeInstallation;
+  const vendorInstallation = yield* VendorCliInstallation.VendorCliInstallation;
   const secretResolver = yield* SecretResolver.SecretResolver;
   const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const providers = yield* ProviderRegistry.ProviderRegistry;
@@ -91,6 +97,34 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       return yield* mergeProviderInstanceEnvironment(resolved);
     },
   );
+
+  /**
+   * A vendor's own install script, for a setup that asks for a local CLI rather than
+   * T3's managed runtime. It installs into the vendor CLI folders, so its verify step
+   * and later probes look there too.
+   */
+  const vendorRoute = (
+    driver: VendorCliInstallDriver,
+    instanceId: ProviderInstanceId,
+    environment: ProviderInstanceEnvironment,
+  ) => ({
+    start: resolveInstallEnvironment(instanceId, environment).pipe(
+      Effect.flatMap(withVendorCliInstallPath),
+      Effect.flatMap((env) => vendorInstallation.start({ driver, env })),
+    ),
+    cancel: (operationId: string) => vendorInstallation.cancel(driver, operationId),
+    changes: vendorInstallation.changes(driver),
+    state: vendorInstallation.state(driver),
+    remove: () =>
+      Effect.fail(
+        new ProviderSetupError({
+          instanceId,
+          operation: "remove-install",
+          detail:
+            "T3 Code did not install this CLI, so it cannot remove it. Use the vendor's uninstall steps.",
+        }),
+      ),
+  });
 
   const readEntries = Effect.fn("ProviderInstallation.readEntries")(function* (
     instanceId: ProviderInstanceId,
@@ -131,22 +165,28 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
     if (blocked) {
       return yield* new ProviderSetupError({ instanceId, operation, detail: blocked });
     }
-    const installation = isClaude
-      ? {
-          ...claudeInstallation,
-          start: resolveInstallEnvironment(instanceId, entries[instanceId]?.environment).pipe(
-            Effect.flatMap(claudeInstallation.start),
-          ),
-        }
-      : isCodex
-        ? {
-            ...codexInstallation,
-            start:
-              codexRuntimeSource(entries[instanceId]?.config) === "managed"
-                ? codexInstallation.startManaged
-                : codexInstallation.start,
-          }
-        : antigravityInstallation;
+    const claudeSetupMode = isClaude
+      ? (entries[instanceId]?.config as { setupMode?: unknown })?.setupMode
+      : undefined;
+    const installation =
+      isClaude && claudeSetupMode !== "managed"
+        ? vendorRoute("claudeAgent", instanceId, entries[instanceId]?.environment ?? [])
+        : isClaude
+          ? {
+              ...claudeInstallation,
+              start: resolveInstallEnvironment(instanceId, entries[instanceId]?.environment).pipe(
+                Effect.flatMap(claudeInstallation.start),
+              ),
+            }
+          : isCodex
+            ? {
+                ...codexInstallation,
+                start:
+                  codexRuntimeSource(entries[instanceId]?.config) === "managed"
+                    ? codexInstallation.startManaged
+                    : codexInstallation.start,
+              }
+            : antigravityInstallation;
     const invalidConfig = () =>
       new ProviderSetupError({
         instanceId,
@@ -164,14 +204,11 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
         : yield* decodeAntigravitySettings(entries[instanceId]?.config ?? {}).pipe(
             Effect.mapError(invalidConfig),
           );
-    if (
-      (isCodex && codexRuntimeSource(config) === "local" && operation !== "observe-install") ||
-      (isClaude && (!("setupMode" in config) || config.setupMode !== "managed"))
-    ) {
+    if (isCodex && codexRuntimeSource(config) === "local" && operation !== "observe-install") {
       return yield* new ProviderSetupError({
         instanceId,
         operation,
-        detail: `Choose managed setup to install ${isClaude ? "Claude" : "Codex"} in T3 Code.`,
+        detail: "Choose managed setup to install Codex in T3 Code.",
       });
     }
     if (
@@ -252,6 +289,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
         | AntigravityInstallation.AntigravityInstallationError
         | CodexInstallation.CodexInstallationError
         | ClaudeInstallation.ClaudeInstallationError
+        | VendorCliInstallation.VendorCliInstallationError
         | ProviderSetupError,
     ) =>
       new ProviderSetupError({ instanceId, operation: error.operation, detail: error.detail });

@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
@@ -5,6 +7,7 @@ import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-na
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useCallback, useMemo, useState } from "react";
 
+import { environmentCatalog } from "../../connection/catalog";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useArchivedThreadListActions } from "../home/useThreadListActions";
 import {
@@ -21,6 +24,7 @@ export function ArchivedThreadsRouteScreen({
   route,
 }: StaticScreenProps<{ readonly environmentId?: EnvironmentId } | undefined>) {
   const { savedConnectionsById } = useSavedRemoteConnections();
+  const catalogEntries = useAtomValue(environmentCatalog.catalogValueAtom).entries;
   const [searchQuery, setSearchQuery] = useState("");
   const navigation =
     useNavigation<NativeStackNavigationProp<ReactNavigation.RootParamList, "SettingsArchive">>();
@@ -28,16 +32,20 @@ export function ArchivedThreadsRouteScreen({
   const [sortOrder, setSortOrder] = useState<ArchivedThreadSortOrder>("newest");
   const environments = useMemo<ReadonlyArray<ArchivedThreadsHeaderEnvironment>>(
     () =>
-      Arr.sort(
-        Object.values(savedConnectionsById).map((connection) => ({
-          environmentId: connection.environmentId,
-          label: connection.environmentLabel,
-        })),
-        Order.mapInput(Order.String, (environment: ArchivedThreadsHeaderEnvironment) =>
-          environment.label.toLocaleLowerCase(),
+      orderPinnedEnvironmentsFirst(
+        Arr.sort(
+          Object.values(savedConnectionsById).map((connection) => ({
+            environmentId: connection.environmentId,
+            label: connection.environmentLabel,
+            isPinned: catalogEntries.get(connection.environmentId)?.pinned === true,
+          })),
+          Order.mapInput(Order.String, (environment: ArchivedThreadsHeaderEnvironment) =>
+            environment.label.toLocaleLowerCase(),
+          ),
         ),
+        (environment) => environment.isPinned,
       ),
-    [savedConnectionsById],
+    [catalogEntries, savedConnectionsById],
   );
   const environmentIds = useMemo(
     () => environments.map((environment) => environment.environmentId),

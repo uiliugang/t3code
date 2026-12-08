@@ -129,13 +129,13 @@ export const pickAgent = <Agent extends { readonly id: string; readonly label: s
     }
   });
 
-const runInteractiveSession = (input: {
+const runInteractiveSession = Effect.fn("triage.runInteractiveSession")(function* (input: {
   readonly command: string;
   readonly args: ReadonlyArray<string>;
   readonly shell: boolean;
   readonly cwd: string;
-}) =>
-  Effect.callback<number, TriageAgentSpawnError>((resume) => {
+}) {
+  return yield* Effect.callback<number, TriageAgentSpawnError>((resume) => {
     const child = NodeChildProcess.spawn(input.command, [...input.args], {
       cwd: input.cwd,
       stdio: ["inherit", "inherit", "inherit"],
@@ -145,7 +145,22 @@ const runInteractiveSession = (input: {
       resume(Effect.fail(new TriageAgentSpawnError({ command: input.command, cause }))),
     );
     child.once("exit", (code, signal) => resume(Effect.succeed(code ?? (signal === null ? 0 : 1))));
+    const exited = Effect.callback<void>((done) => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        done(Effect.void);
+        return;
+      }
+      child.once("exit", () => done(Effect.void));
+      child.once("error", () => done(Effect.void));
+    });
+    if (child.pid === undefined) return Effect.void;
+    return Effect.sync(() => child.kill()).pipe(
+      Effect.andThen(exited),
+      Effect.timeout("3 seconds"),
+      Effect.catch(() => Effect.sync(() => child.kill("SIGKILL")).pipe(Effect.andThen(exited))),
+    );
   });
+});
 
 const describeTriageFiles = (session: {
   readonly promptFilePath: string;

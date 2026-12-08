@@ -32,6 +32,11 @@ import {
   makeProtectedBinaryPathSnapshot,
   type WithProtectedBinaryPaths,
 } from "./configuredBinaryPaths.ts";
+import {
+  isLauncherExecutable,
+  localBinaryFingerprint,
+  makeLocalBinaryProbeCache,
+} from "./localBinaryProbe.ts";
 import { selectManagedRelease } from "./managedRelease.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 
@@ -56,11 +61,6 @@ const PackageManifest = Schema.Struct({
   target: Schema.String,
   entrypoint: Schema.String,
 });
-const LocalProbe = Schema.fromJsonString(
-  Schema.Struct({ executablePath: Schema.String, fingerprint: Schema.String, version: Version }),
-);
-const decodeLocalProbe = Schema.decodeEffect(LocalProbe);
-const encodeLocalProbe = Schema.encodeEffect(LocalProbe);
 const decodeNpmCodexPackage = Schema.decodeEffect(
   Schema.fromJsonString(
     Schema.Struct({ name: Schema.Literal("@openai/codex"), version: Schema.String }),
@@ -438,8 +438,9 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
   // Native Codex needs its adjacent host; launchers resolve their own payloads.
   const localKind = Effect.fn("CodexInstallation.localKind")(
     function* (realExecutablePath: string) {
-      if (/^(?:volta-shim|mise|aqua-proxy)$/iu.test(path.basename(realExecutablePath)))
+      if (yield* isLauncherExecutable({ realExecutablePath, fs, path })) {
         return "launcher";
+      }
       const header = yield* fs.open(realExecutablePath, { flag: "r" }).pipe(
         Effect.flatMap((file) => file.readAlloc(2)),
         Effect.orElseSucceed(() => Option.none()),
@@ -472,7 +473,13 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     }
     return null;
   });
-  const localCache = new Map<string, { fingerprint: string; executable: CodexExecutable | null }>();
+  // A failed or timed-out check can be temporary, so it is retried instead of cached until restart.
+  const localProbeCache = makeLocalBinaryProbeCache({
+    probePath: localProbePath,
+    fs,
+    path,
+    shouldRetry: (version) => version === null,
+  });
   const resolveLocal = Effect.fn("CodexInstallation.resolveLocal")(
     function* (binaryPath: string | undefined, instanceEnvironment = environment) {
       const executablePath = yield* resolveCommandPath(binaryPath || "codex", {
@@ -499,49 +506,32 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
         kind === "launcher" ? yield* npmCodexVersion(executablePath, realExecutablePath) : null;
       const persists = kind === "native" || npmVersion !== null;
       const info = yield* fs.stat(executablePath);
-      const fingerprint = `${realExecutablePath}:${info.size}:${Option.getOrUndefined(info.mtime)?.getTime()}:${Option.getOrUndefined(info.ino)}:${npmVersion ?? ""}`;
-      const cached = localCache.get(executablePath);
-      const local = (version: string) =>
-        ({
-          executablePath,
-          source: "local",
-          version,
-          managedVersionDirectory: null,
-        }) satisfies CodexExecutable;
-      // Only successful probes persist, so a slow or failed one is retried on the next start.
-      const persisted = fs.readFileString(localProbePath).pipe(
-        Effect.flatMap(decodeLocalProbe),
-        Effect.map((record) =>
-          record.executablePath === executablePath && record.fingerprint === fingerprint
-            ? local(record.version)
-            : null,
+      const fingerprint = localBinaryFingerprint({ realExecutablePath, info, extra: npmVersion });
+      const version = yield* localProbeCache.probe({
+        executablePath,
+        fingerprint,
+        persists,
+        run: Effect.gen(function* () {
+          const output = yield* runCommand(executablePath, ["--version"]);
+          const parsed = /^codex-cli (\d+\.\d+\.\d+)$/u.exec(output.trim())?.[1];
+          if (!parsed) return null;
+          yield* runCommand(executablePath, ["app-server", "--help"]);
+          return parsed;
+        }).pipe(
+          Effect.timeout("5 seconds"),
+          Effect.orElseSucceed(() => null),
         ),
-        Effect.orElseSucceed(() => null),
-      );
-      const probe = Effect.gen(function* () {
-        const output = yield* runCommand(executablePath, ["--version"]);
-        const version = /^codex-cli (\d+\.\d+\.\d+)$/u.exec(output.trim())?.[1];
-        if (!version) return null;
-        yield* runCommand(executablePath, ["app-server", "--help"]);
-        if (persists)
-          yield* fs.makeDirectory(path.dirname(localProbePath), { recursive: true }).pipe(
-            Effect.andThen(encodeLocalProbe({ executablePath, fingerprint, version })),
-            Effect.flatMap((record) => fs.writeFileString(localProbePath, record)),
-            Effect.ignore,
-          );
-        return local(version);
-      }).pipe(
-        Effect.timeout("5 seconds"),
-        Effect.orElseSucceed(() => null),
-      );
-      const executable =
-        cached?.fingerprint === fingerprint
-          ? cached.executable
-          : ((yield* persisted) ?? (yield* probe));
-      localCache.set(executablePath, { fingerprint, executable });
-      if (!executable) return null;
-      const advisory = yield* compatibility(executable.version);
-      return advisory?.status === "supported" ? executable : null;
+      });
+      if (!version) return null;
+      const advisory = yield* compatibility(version);
+      return advisory?.status === "supported"
+        ? ({
+            executablePath,
+            source: "local",
+            version,
+            managedVersionDirectory: null,
+          } satisfies CodexExecutable)
+        : null;
     },
     Effect.orElseSucceed(() => null),
   );

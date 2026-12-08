@@ -96,6 +96,8 @@ vi.mock("react-native-webview", () => ({
   ),
 }));
 vi.mock("expo-clipboard", () => ({}));
+// composerImages pulls uuid, whose expo-crypto import boots the native expo runtime.
+vi.mock("expo-crypto", () => ({ randomUUID: () => "00000000-0000-4000-8000-000000000000" }));
 vi.mock("../../components/PdfPreview", () => ({ PdfPreview: () => null }));
 vi.mock("../../lib/attachmentDownload", () => ({ downloadAndShareAttachment: vi.fn() }));
 vi.mock("../../lib/foreground-handoff", () => ({ beginForegroundHandoff: vi.fn() }));

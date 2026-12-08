@@ -18,7 +18,8 @@ import {
   CLOUD_SPEECH_PROVIDER_NAMES,
   CloudSpeechProvider,
   CloudSpeechApiKey,
-  CloudSpeechModelId,
+  DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
+  type CloudSpeechModelId,
   isSecretReference,
   type SecretProviderId,
   type VoiceTranscriptionDestination,
@@ -49,8 +50,6 @@ import {
 type CloudDestination = Extract<VoiceTranscriptionDestination, { kind: "cloud" }>;
 type Props = { environment: EnvironmentPresentation; active: CloudDestination | null };
 const isApiKey = Schema.is(CloudSpeechApiKey);
-const isModelId = Schema.is(CloudSpeechModelId);
-const MODEL_ROWS = 6;
 
 /** The cloud method row for one environment; opens the provider sheet. */
 export function CloudVoiceChoice({
@@ -87,6 +86,8 @@ export function CloudVoiceChoice({
     </>
   );
 }
+
+const MODEL_ROWS = 8;
 
 function ModelPicker({
   models,
@@ -197,7 +198,6 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
   const models = useAtomValue(catalogAtom);
   const reloadModels = useAtomRefresh(catalogAtom);
   const [draft, setDraft] = useState("");
-  const [model, setModel] = useState("");
   const [sourceId, setSourceId] = useState<SecretProviderId | null>(null);
   const sources =
     canUseReferences &&
@@ -214,6 +214,10 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
         : undefined;
   const [saving, setSaving] = useState(false);
   const activeModel = active?.provider === "openrouter" ? active.model : undefined;
+  // The model is chosen on this page once OpenRouter is set up; it starts at the default.
+  const routedModel = activeModel ?? DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL;
+  const [editModel, setEditModel] = useState<CloudSpeechModelId | null>(null);
+  const modelChanged = editModel !== null && editModel !== routedModel;
   const enable = (commit: () => void) => {
     try {
       commit();
@@ -232,12 +236,11 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
         : null;
     setSourceId(ref?.provider ?? null);
     setDraft(ref?.reference ?? "");
-    setModel(provider === "openrouter" ? (activeModel ?? "") : "");
+    setEditModel(null);
     setEditing({ provider, enable });
   };
   const reset = () => {
     setDraft("");
-    setModel("");
     setEditing(null);
   };
   const changeKey = async (
@@ -356,8 +359,6 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
     const disclosure = cloudSpeechDisclosure(provider, environment.label, t);
     const key = saved[provider];
     const isActive = active?.provider === provider;
-    const modelChosen = isModelId(model) && (catalog?.some((entry) => entry.id === model) ?? false);
-    const modelChanged = model !== (activeModel ?? "");
     const original = environment.serverConfig?.settings.cloudSpeechCredentials?.[provider];
     const keyChanged =
       credential !== undefined &&
@@ -368,16 +369,14 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
         original.reference === credential.reference
       );
     const routedReady =
-      modelChosen &&
       (draft.trim() ? credential !== undefined : Boolean(key)) &&
-      (!isActive || modelChanged || keyChanged);
+      (!isActive || keyChanged || modelChanged);
     const saveRouted = () => {
-      if (!routedReady || !isModelId(model)) return;
-      const grantChanges = !isActive || modelChanged;
+      if (!routedReady) return;
       if (credential !== undefined && keyChanged)
-        return void changeKey(provider, credential, model);
-      // Model-only changes never write to the environment.
-      if (grantChanges) enable(() => chooseVoiceDestination(id, provider, model));
+        return void changeKey(provider, credential, editModel ?? routedModel);
+      if (!isActive || modelChanged)
+        enable(() => chooseVoiceDestination(id, provider, editModel ?? routedModel));
       onClose();
     };
     const submit = () => {
@@ -410,10 +409,10 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
           catalog ? (
             <ModelPicker
               models={catalog}
-              value={model}
+              value={editModel ?? routedModel}
               current={activeModel}
               disabled={saving}
-              onChange={setModel}
+              onChange={setEditModel}
             />
           ) : (
             <ListSection title={t("Model")}>
@@ -429,6 +428,7 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
             </ListSection>
           )
         ) : null}
+
         {canManage ? (
           <ListSection title={t("API key")} footer={keyFooter}>
             <View className="gap-3 px-4 py-3">
@@ -473,6 +473,7 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
                 autoCapitalize="none"
                 autoCorrect={false}
                 autoComplete="off"
+                textContentType="none"
                 importantForAutofill="no"
                 maxLength={4096}
                 editable={!saving}

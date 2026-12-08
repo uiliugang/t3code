@@ -176,6 +176,7 @@ const reachabilityLayer = (
         }),
         Layer.mock(ServerSecretStore.ServerSecretStore)({
           get: () => Effect.succeedSome(new Uint8Array()),
+          set: () => Effect.void,
         }),
         options.httpClient ??
           Layer.succeed(

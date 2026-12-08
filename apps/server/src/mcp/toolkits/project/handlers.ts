@@ -1,5 +1,6 @@
 import {
   CommandId,
+  linkOriginIsFenced,
   MessageId,
   type ModelSelection,
   ThreadId,
@@ -719,6 +720,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 handoffId: input.source.handoffId,
                 bundle,
                 uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
+                fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
               });
         return yield* imports
           .importThread({

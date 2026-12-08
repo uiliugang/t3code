@@ -57,6 +57,40 @@ class T3NativeControlsModule : Module() {
     }
   }
 
+  private fun ModuleDefinitionBuilder.defineShowcaseFunctions() {
+    Function("getShowcasePairingUrl") {
+      appContext.currentActivity?.intent?.getStringExtra("showcasePairingUrl")
+    }
+
+    Function("getShowcaseScene") {
+      val storedScene = appContext.reactContext
+        ?.filesDir
+        ?.resolve("t3-showcase-scene")
+        ?.takeIf { it.isFile }
+        ?.readText()
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+      storedScene ?: appContext.currentActivity?.intent?.getStringExtra("showcaseScene")
+    }
+
+    // The palette is fixed for the whole capture, so it only ever arrives as a
+    // launch extra — unlike the scene, which the runner rewrites in place.
+    Function("getShowcaseTheme") {
+      appContext.currentActivity?.intent?.getStringExtra("showcaseTheme")
+    }
+
+    Function("prepareShowcaseCapture") {
+      // Android app data is cleared by the host runner before launch.
+    }
+
+    Function("markShowcaseReady") { scene: String ->
+      appContext.reactContext
+        ?.filesDir
+        ?.resolve("t3-showcase-ready")
+        ?.writeText(scene)
+    }
+  }
+
   @Suppress("TooGenericExceptionCaught") // Clear the pending promise before rethrowing.
   override fun definition() = ModuleDefinition {
     Name("T3NativeControls")
@@ -71,11 +105,14 @@ class T3NativeControlsModule : Module() {
     }.runOnQueue(Queues.MAIN)
 
     defineNoisePeer()
+    defineShowcaseFunctions()
 
     Function("is24HourFormat") {
       val context = appContext.reactContext ?: error("The app is not active.")
       DateFormat.is24HourFormat(context)
     }
+
+    AsyncFunction("consumeLaunchIntent", ::consumeLaunchIntent).runOnQueue(Queues.MAIN)
 
     AsyncFunction("generateDpopKey") { T3DpopKeys.generate() }
 
@@ -124,39 +161,51 @@ class T3NativeControlsModule : Module() {
         filePreviewPromise = null
       }
     }
-
-    Function("getShowcasePairingUrl") {
-      appContext.currentActivity?.intent?.getStringExtra("showcasePairingUrl")
-    }
-
-    Function("getShowcaseScene") {
-      val storedScene = appContext.reactContext
-        ?.filesDir
-        ?.resolve("t3-showcase-scene")
-        ?.takeIf { it.isFile }
-        ?.readText()
-        ?.trim()
-        ?.takeIf { it.isNotEmpty() }
-      storedScene ?: appContext.currentActivity?.intent?.getStringExtra("showcaseScene")
-    }
-
-    // The palette is fixed for the whole capture, so it only ever arrives as a
-    // launch extra — unlike the scene, which the runner rewrites in place.
-    Function("getShowcaseTheme") {
-      appContext.currentActivity?.intent?.getStringExtra("showcaseTheme")
-    }
-
-    Function("prepareShowcaseCapture") {
-      // Android app data is cleared by the host runner before launch.
-    }
-
-    Function("markShowcaseReady") { scene: String ->
-      appContext.reactContext
-        ?.filesDir
-        ?.resolve("t3-showcase-ready")
-        ?.writeText(scene)
-    }
   }
+
+  // Clears a consumed cold-start navigation intent so an in-process JS reload
+  // (such as an expo-updates background restart) or activity recreation cannot reopen the same thread.
+  private fun consumeLaunchIntent(kind: String): Boolean {
+    val activity = appContext.currentActivity
+    val currentIntent = activity?.intent ?: return false
+    val consumable = isConsumableLaunchIntent(
+      currentIntent.action,
+      currentIntent.dataString,
+      kind,
+      currentIntent.extras?.containsKey("google.message_id") == true
+    )
+    if (consumable) {
+      activity.intent = Intent(Intent.ACTION_MAIN)
+        .addCategory(Intent.CATEGORY_LAUNCHER)
+        .putExtra(EXTRA_LAUNCH_INTENT_CONSUMED, true)
+    }
+    return consumable
+  }
+}
+
+private const val EXTRA_LAUNCH_INTENT_CONSUMED = "com.t3tools.t3code.LAUNCH_INTENT_CONSUMED"
+
+internal fun isConsumableLaunchIntent(
+  action: String?,
+  dataString: String?,
+  kind: String,
+  hasNotification: Boolean
+): Boolean = when (kind) {
+  "url" -> {
+    val host = dataString?.let { Uri.parse(it).host }
+    dataString != null &&
+      host != "expo-development-client" &&
+      host != "expo-sharing" &&
+      (action == Intent.ACTION_VIEW || action == "android.nfc.action.NDEF_DISCOVERED")
+  }
+  "shortcut" -> action == "expo.modules.quickactions.SHORTCUT"
+  "notification" -> {
+    val host = dataString?.let { Uri.parse(it).host }
+    hasNotification &&
+      host !in setOf("expo-development-client", "expo-sharing") &&
+      action !in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)
+  }
+  else -> false
 }
 
 // Android 10+ lets apps add their own media without a storage permission.

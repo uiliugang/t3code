@@ -1,8 +1,8 @@
 import { useMessages } from "gt-react-native";
+import { useActiveNewTask } from "../../../state/active-new-task";
 import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
 import { Toolbar } from "../../../components/ui/Toolbar";
 import { useControlTheme } from "../../../components/ui/useControlTheme";
-import { useDeviceType } from "../../../native/native-layout-metrics";
 import {
   NAVIGATION_TAB_ICONS,
   WORKSPACE_TAB_LABELS,
@@ -13,7 +13,8 @@ import { useActiveBotIcon, useActiveBotName } from "../../../state/bot";
 import { botSymbolName } from "../../bot/bot.logic";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
-import { useCompactWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
+import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
+import { useWorkspaceCompose } from "./useWorkspaceCompose";
 import { useUiTranslation } from "../../../lib/useUiTranslation";
 import { workspaceBottomNavigationColors } from "./workspace-navigation-colors";
 
@@ -68,25 +69,33 @@ export function WorkspaceTabToolbarButtons() {
   );
 }
 
+export function useSectionHeaderCompose() {
+  const sidebarTabs = useSidebarWorkspaceTabs();
+  const floatingTabs = useFloatingWorkspaceTabs();
+  const compose = useWorkspaceCompose();
+  const activeNewTask = useActiveNewTask();
+  return compose !== null && sidebarTabs !== "picker" && !floatingTabs && activeNewTask === null
+    ? compose
+    : null;
+}
+
 export function WorkspaceSectionToolbar({
-  onNewTask,
   showCompose = true,
 }: {
-  readonly onNewTask: () => void;
   readonly showCompose?: boolean;
 }) {
-  const t = useUiTranslation();
   const sidebarTabs = useSidebarWorkspaceTabs();
-  const compactTabs = useCompactWorkspaceTabs();
-  const deviceType = useDeviceType();
+  const compose = useSectionHeaderCompose();
   return (
     <>
-      {showCompose && sidebarTabs !== "picker" && deviceType !== "duo-unfolded" && !compactTabs ? (
+      {showCompose && compose !== null ? (
         <Toolbar placement="right">
           <Toolbar.Button
-            accessibilityLabel={t("New chat")}
+            identifier="workspace-compose"
+            accessibilityLabel={compose.label}
             icon="square.and.pencil"
-            onPress={onNewTask}
+            onPress={compose.onPress}
+            separateBackground
           />
         </Toolbar>
       ) : null}

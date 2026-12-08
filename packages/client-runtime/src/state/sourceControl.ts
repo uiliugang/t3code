@@ -191,9 +191,18 @@ export function createSourceControlEnvironmentAtoms<R, E>(
     }),
   );
   const withSourceConfiguration = (refresh: typeof issueRefresh) =>
-    Atom.family((id: EnvironmentId) =>
-      Atom.make((get) => [get(sourceConfiguration(id)), get(refresh(id))]),
-    );
+    Atom.family((id: EnvironmentId) => {
+      // Both parts are primitives, so reuse the tuple while they stay equal. A rebuilt trigger
+      // then keeps its identity instead of looking like a change and refetching fresh queries.
+      let last: readonly [string, number] | undefined;
+      return Atom.make((get) => {
+        const source = get(sourceConfiguration(id));
+        const revision = get(refresh(id));
+        if (last !== undefined && last[0] === source && last[1] === revision) return last;
+        last = [source, revision];
+        return last;
+      });
+    });
   const sourceChanges = withSourceConfiguration(sourcesRefresh);
   const issueChanges = withSourceConfiguration(issueRefresh);
   const issueSources = createEnvironmentRpcQueryAtomFamily(runtime, {
