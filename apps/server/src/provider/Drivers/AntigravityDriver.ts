@@ -220,7 +220,6 @@ const resolveAntigravityPathMaintenance = Effect.fn(
   }
   const launcher = yield* isLauncherExecutable({
     realExecutablePath: realCommandPath,
-    platform: input.platform,
     fs: input.fileSystem,
     path: input.path,
   });

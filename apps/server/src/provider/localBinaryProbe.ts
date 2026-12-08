@@ -19,7 +19,6 @@ const encodePersistedLocalProbe = Schema.encodeEffect(PersistedLocalProbe);
 export const isLauncherExecutable = Effect.fn("localBinaryProbe.isLauncherExecutable")(
   function* (input: {
     readonly realExecutablePath: string;
-    readonly platform: NodeJS.Platform;
     readonly fs: FileSystem.FileSystem;
     readonly path: Path.Path;
   }) {

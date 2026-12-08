@@ -10,7 +10,6 @@ import {
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { assert, describe, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
@@ -419,7 +418,7 @@ describe("DesktopBackendManager", () => {
     }),
   );
 
-  it.effect("publishes the WSL backend on Windows Tailscale once loopback forwarding is up", () =>
+  it.effect("publishes the backend on host Tailscale once loopback forwarding is up", () =>
     Effect.gen(function* () {
       const backendExit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
       const published = yield* Deferred.make<void>();
@@ -441,10 +440,10 @@ describe("DesktopBackendManager", () => {
         Effect.gen(function* () {
           assert.isTrue(ChildProcess.isStandardCommand(command));
           if (!ChildProcess.isStandardCommand(command)) return yield* Effect.die(command);
-          if (command.command === "wsl.exe") {
+          if (command.command === "/electron") {
             return makeProcess({ exitCode: Deferred.await(backendExit) });
           }
-          assert.equal(command.command, "tailscale.exe");
+          assert.equal(command.command, "tailscale");
           const args = command.args;
           let stdout = "";
           if (args[0] === "status") {
@@ -486,8 +485,8 @@ describe("DesktopBackendManager", () => {
           return HttpClientResponse.fromWeb(
             request,
             Response.json({
-              environmentId: "wsl-backend",
-              label: "WSL backend",
+              environmentId: "host-backend",
+              label: "Host backend",
               platform: { os: "linux", arch: "x64" },
               serverVersion: "0.1.9",
               capabilities: { repositoryIdentity: true },
@@ -497,7 +496,6 @@ describe("DesktopBackendManager", () => {
       );
       const services = Layer.mergeAll(
         Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Layer.succeed(HostProcess.Platform, "win32"),
         Layer.mock(NetService.NetService, {
           hasListenerOnHost: (port) => Effect.succeed(port === 3773),
         }),
@@ -506,7 +504,7 @@ describe("DesktopBackendManager", () => {
       yield* Effect.gen(function* () {
         const backend = yield* DesktopBackendManager.runBackendProcess({
           ...pollingConfig,
-          executablePath: "wsl.exe",
+          executablePath: "/electron",
           httpBaseUrl: new URL("http://172.27.0.99:3773"),
           readinessProbe: Effect.succeed({
             path: "/launch-proof",

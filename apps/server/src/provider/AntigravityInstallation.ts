@@ -657,7 +657,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       processEnvironment: NodeJS.ProcessEnv,
     ) {
       const info = yield* fs.stat(executablePath);
-      const launcher = yield* isLauncherExecutable({ realExecutablePath, platform, fs, path });
+      const launcher = yield* isLauncherExecutable({ realExecutablePath, fs, path });
       // Instances share this cache, so scope results to what can change them: the whole env for
       // launchers, and an instance's env overrides (such as LD_LIBRARY_PATH) for native binaries.
       const envHash = launcher

@@ -15,7 +15,6 @@ export const withVendorCliInstallPath = Effect.fnUntraced(function* (
   env: NodeJS.ProcessEnv,
   installEnv: NodeJS.ProcessEnv = env,
 ) {
-  const platform = yield* HostProcess.Platform;
   const key = "PATH" in env ? "PATH" : undefined;
   const current = key === undefined ? undefined : env[key];
   if (key === undefined || current === undefined) return env;
@@ -23,7 +22,6 @@ export const withVendorCliInstallPath = Effect.fnUntraced(function* (
   const normalize = (entry: string) => entry.replace(/[\\/]+$/u, "");
   const present = new Set(current.split(delimiter).map(normalize));
   const missing = vendorCliInstallDirectories({
-    platform,
     home: yield* HostProcess.HomeDirectory,
     env: installEnv,
   }).filter((directory) => !present.has(normalize(directory)));

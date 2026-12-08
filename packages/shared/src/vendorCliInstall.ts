@@ -40,17 +40,9 @@ export function vendorCliBinary(driver: VendorCliInstallDriver): string {
  * PATH of a process that is already running, so the server appends these to the PATH it gives
  * providers.
  */
-function vendorCliInstallDirectory(input: {
-  readonly home: string;
-  readonly env: NodeJS.ProcessEnv;
-}): string {
-  return `${input.env.HOME?.trim() || input.home}/.local/bin`;
-}
-
 export function vendorCliInstallDirectories(input: {
-  readonly platform: NodeJS.Platform;
   readonly home: string;
   readonly env: NodeJS.ProcessEnv;
 }): ReadonlyArray<string> {
-  return [vendorCliInstallDirectory(input)];
+  return [`${input.env.HOME?.trim() || input.home}/.local/bin`];
 }

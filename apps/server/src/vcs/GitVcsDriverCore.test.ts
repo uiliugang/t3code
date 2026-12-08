@@ -7295,6 +7295,44 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect("names an automatic worktree path from the branch renamed after creation", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const worktreesDirectory = yield* makeTmpDir("custom-worktrees-");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const generatedBranch = "lg/generated-worktree";
+
+        const created = yield* driver.createWorktree(
+          { cwd, path: null, refName: initialBranch, newRefName: "t3/temporary-name" },
+          {
+            worktreesDirectory,
+            generatedBranchName: { branch: generatedBranch, exactName: false },
+          },
+        );
+
+        assert.equal(created.worktree.refName, generatedBranch);
+        assert.equal(
+          yield* git(created.worktree.path, ["branch", "--show-current"]),
+          generatedBranch,
+        );
+        // The folder prefix and hash use the renamed branch, never the temporary name or `t3/`.
+        const commonDir = yield* fs.realPath(path.join(cwd, ".git"));
+        const crypto = yield* Digest.Digest;
+        const hash = yield* crypto.digest(
+          Digest.sha256,
+          new TextEncoder().encode(`${commonDir}\0${generatedBranch}`),
+        );
+        assert.equal(
+          path.basename(created.worktree.path),
+          `lg-generated-worktree-${Hex.encode(hash).slice(0, 16)}`,
+        );
+        assert.equal(yield* fs.exists(created.worktree.path), true);
+      }),
+    );
+
     it.effect("resolves the submodule mode from the option, then t3.json", () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;

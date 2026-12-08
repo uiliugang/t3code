@@ -438,7 +438,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
   // Native Codex needs its adjacent host; launchers resolve their own payloads.
   const localKind = Effect.fn("CodexInstallation.localKind")(
     function* (realExecutablePath: string) {
-      if (yield* isLauncherExecutable({ realExecutablePath, platform, fs, path })) {
+      if (yield* isLauncherExecutable({ realExecutablePath, fs, path })) {
         return "launcher";
       }
       const header = yield* fs.open(realExecutablePath, { flag: "r" }).pipe(
