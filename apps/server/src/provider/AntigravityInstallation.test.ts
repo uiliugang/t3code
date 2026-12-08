@@ -1099,16 +1099,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
           version: null,
         });
 
+        // Native Windows is retired here, so packages/shared resolves a POSIX PATH only and a
+        // Windows-style executable is not picked up as the Antigravity CLI.
         const { installation: windows } = yield* makeHarness({ baseDir, platform: "win32" });
-        for (const name of ["agy.EXE", "agy.cmd"]) {
-          const windowsDirectory = path.join(baseDir, `windows-${name}`);
-          yield* fs.makeDirectory(windowsDirectory);
-          yield* fs.writeFileString(path.join(windowsDirectory, name), "cli");
-          const selected = yield* windows.resolve("agy", { PATH: `"${windowsDirectory}"` });
-          expect((yield* fs.realPath(selected.executablePath)).toLowerCase()).toBe(
-            (yield* fs.realPath(path.join(windowsDirectory, name))).toLowerCase(),
-          );
-        }
+        const windowsDirectory = path.join(baseDir, "windows-agy.EXE");
+        yield* fs.makeDirectory(windowsDirectory);
+        yield* fs.writeFileString(path.join(windowsDirectory, "agy.EXE"), "cli");
+        expect(
+          yield* windows.resolve("agy", { PATH: `"${windowsDirectory}"` }).pipe(Effect.flip),
+        ).toMatchObject({ operation: "resolve" });
       }),
   );
 

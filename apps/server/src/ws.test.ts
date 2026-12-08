@@ -6523,7 +6523,19 @@ it.effect(
       );
       assert.isDefined(decodedCompactBootstrap.config.sparseSettings);
       assert.equal(decodedCompactBootstrap.config.sparseSettings?.idleCompaction, "onReturn");
-      assert.isAtMost(Object.keys(decodedCompactBootstrap.config.sparseSettings ?? {}).length, 3);
+      // The model roles ride along as virtual models, so name the exact non-default keys
+      // instead of a stale count; the 30% byte cut below still proves the payload stays compact.
+      assert.deepEqual(Object.keys(decodedCompactBootstrap.config.sparseSettings ?? {}).sort(), [
+        "defaultModelSelection",
+        "fallbackModelSelection",
+        "idleCompaction",
+        "providerDisplayNamesMigrated",
+        "reviewGuideModelSelection",
+        "sourceControlWriterModelSelection",
+        "speechPostProcessingModelSelection",
+        "textGenerationModelSelection",
+        "virtualModels",
+      ]);
 
       const expandedBootstrap = {
         ...expandCompactServerConfig(decodedCompactBootstrap.config),

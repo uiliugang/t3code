@@ -41,6 +41,12 @@ import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import * as PullRequestReadCache from "./PullRequestReadCache.ts";
 import { resolveTarget } from "./pullRequestTarget.ts";
+import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
+
+// This fork bundles only the GitHub, GitLab and Meituan source-control definitions, so the
+// Azure DevOps cases below can only run where that definition is present again.
+const azureSourceControlBundled =
+  sourceControlDefinitions.findByPublicHost("dev.azure.com") !== undefined;
 
 // Like Azure DevOps, whose repository names repeat across organizations and projects.
 const keyedByCanonicalKey = {
@@ -6109,7 +6115,9 @@ it.effect(
     }),
 );
 
-it.effect(
+// This fork bundles only the GitHub, GitLab and Meituan source-control definitions, so the
+// Azure DevOps provider cannot resolve its host here. Keep the case for when it is bundled.
+it.effect.skipIf(!azureSourceControlBundled)(
   "preserves Azure client-addressable repository identity across mutation, rerun, action, and invalidate notifications",
   () =>
     Effect.gen(function* () {
@@ -6279,7 +6287,8 @@ it.effect(
     }),
 );
 
-it.effect(
+// See the Azure DevOps provider note above: the definition is not bundled in this fork.
+it.effect.skipIf(!azureSourceControlBundled)(
   "refreshes legacy visualstudio.com Azure selector panels when the workspace repo index is cold or stale",
   () =>
     Effect.gen(function* () {

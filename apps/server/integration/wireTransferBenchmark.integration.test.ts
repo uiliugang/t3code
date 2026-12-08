@@ -1462,7 +1462,11 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         Layer.mock(UsageLimitLoginService.UsageLimitLoginService)({}),
         Layer.mock(WechatBridge.WechatBridge)({}),
         Layer.mock(WorkItemService.WorkItemService)({}),
-        Layer.mock(WorkspaceAccess.WorkspaceAccess)({}),
+        // The benchmark drives synthetic workspace paths, so access checks pass through.
+        Layer.mock(WorkspaceAccess.WorkspaceAccess)({
+          validate: () => Effect.void,
+          run: (_input, operation) => operation,
+        }),
         Layer.mock(WorkspaceCheckout.WorkspaceCheckout)({}),
         Layer.mock(WorkspaceRecovery.WorkspaceRecovery)({}),
       );
@@ -1849,16 +1853,17 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
       );
 
       // Single-field settings edit + subscribed client settingsPatched broadcast.
+      // This fork defaults sidebarAutoSettleOnMerge to false, so edit it to true.
       const updatedSettings = yield* wsConfig.client[WS_METHODS.serverUpdateSettings]({
-        patch: { sidebarAutoSettleOnMerge: false },
+        patch: { sidebarAutoSettleOnMerge: true },
         sparseResult: true,
         settingsDefaultsDigest: SERVER_SETTINGS_DEFAULTS_DIGEST,
       }).pipe(Effect.orDie);
-      assert.isFalse(updatedSettings.sidebarAutoSettleOnMerge);
+      assert.isTrue(updatedSettings.sidebarAutoSettleOnMerge);
       const settingsEvent = yield* collectUntil(
         configQueue,
         (event) =>
-          event.type === "settingsPatched" && event.payload.set.sidebarAutoSettleOnMerge === false,
+          event.type === "settingsPatched" && event.payload.set.sidebarAutoSettleOnMerge === true,
       );
       assert.isAbove(settingsEvent.length, 0);
       yield* wsConfig.recorder.awaitFlushed;

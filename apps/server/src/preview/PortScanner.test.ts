@@ -1158,6 +1158,8 @@ effectIt.effect.each(["linux-proc", "linux-lsof", "darwin"] as const)(
       "4300": "5004",
       "4400": "5005",
     };
+    // The scanner only trusts a thread id from a process it owns (stateDir = "scanner-state").
+    const resourceOwnerEntry = "T3CODE_RESOURCE_OWNER=scanner-state";
     const layer = layerScanner().pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -1183,13 +1185,17 @@ effectIt.effect.each(["linux-proc", "linux-lsof", "darwin"] as const)(
               }
               if (path === "/proc/4242/environ") {
                 return Effect.succeed(
-                  reused ? "PATH=/usr/bin\0" : `${PortScanner.AGENT_THREAD_ENV}=${threadA}\0`,
+                  reused
+                    ? `PATH=/usr/bin\0${resourceOwnerEntry}\0`
+                    : `${PortScanner.AGENT_THREAD_ENV}=${threadA}\0${resourceOwnerEntry}\0`,
                 );
               }
               if (path === "/proc/4242/stat") return Effect.succeed("4242 (node) S 1 4242 4242 0");
               if (path === "/proc/4242/cmdline") return Effect.succeed("node\0dev-a.js\0");
               if (path === "/proc/4243/environ") {
-                return Effect.succeed(`${PortScanner.AGENT_THREAD_ENV}=${threadB}\0`);
+                return Effect.succeed(
+                  `${PortScanner.AGENT_THREAD_ENV}=${threadB}\0${resourceOwnerEntry}\0`,
+                );
               }
               if (path === "/proc/4243/stat") return Effect.succeed("4243 (node) S 1 4243 4243 0");
               if (path === "/proc/4243/cmdline") return Effect.succeed("node\0dev-b.js\0");
@@ -1197,14 +1203,18 @@ effectIt.effect.each(["linux-proc", "linux-lsof", "darwin"] as const)(
               if (path === "/proc/4500/stat") return Effect.succeed("4500 (nginx) S 1 4500 4500 0");
               if (path === "/proc/4500/cmdline") return Effect.succeed("nginx\0");
               if (path === "/proc/4300/environ") {
-                return Effect.succeed(`${PortScanner.AGENT_THREAD_ENV}=${cliThread}\0`);
+                return Effect.succeed(
+                  `${PortScanner.AGENT_THREAD_ENV}=${cliThread}\0${resourceOwnerEntry}\0`,
+                );
               }
               if (path === "/proc/4300/stat") {
                 return Effect.succeed(`4300 (claude) S ${process.pid} 4300 4300 0`);
               }
               if (path === "/proc/4300/cmdline") return Effect.succeed("claude\0");
               if (path === "/proc/4400/environ") {
-                return Effect.succeed(`${PortScanner.AGENT_THREAD_ENV}=${terminalThread}\0`);
+                return Effect.succeed(
+                  `${PortScanner.AGENT_THREAD_ENV}=${terminalThread}\0${resourceOwnerEntry}\0`,
+                );
               }
               if (path === "/proc/4400/stat") {
                 return Effect.succeed("4400 (vite) S 4399 4400 4400 0");
@@ -1231,11 +1241,11 @@ effectIt.effect.each(["linux-proc", "linux-lsof", "darwin"] as const)(
               }
               return Effect.succeed(
                 processOutput(
-                  `  4242 1 node dev-a.js ${reused ? "PATH=/usr/bin" : `${PortScanner.AGENT_THREAD_ENV}=${threadA}`}\n` +
-                    `  4243 1 node dev-b.js ${PortScanner.AGENT_THREAD_ENV}=${threadB}\n` +
-                    "  4500 1 nginx PATH=/usr/bin\n" +
-                    `  4300 ${process.pid} claude ${PortScanner.AGENT_THREAD_ENV}=${cliThread}\n` +
-                    `  4400 4399 vite ${PortScanner.AGENT_THREAD_ENV}=${terminalThread}\n`,
+                  `  4242 1 node dev-a.js ${reused ? "PATH=/usr/bin" : `${PortScanner.AGENT_THREAD_ENV}=${threadA}`} ${resourceOwnerEntry}\n` +
+                    `  4243 1 node dev-b.js ${PortScanner.AGENT_THREAD_ENV}=${threadB} ${resourceOwnerEntry}\n` +
+                    `  4500 1 nginx PATH=/usr/bin ${resourceOwnerEntry}\n` +
+                    `  4300 ${process.pid} claude ${PortScanner.AGENT_THREAD_ENV}=${cliThread} ${resourceOwnerEntry}\n` +
+                    `  4400 4399 vite ${PortScanner.AGENT_THREAD_ENV}=${terminalThread} ${resourceOwnerEntry}\n`,
                 ),
               );
             },

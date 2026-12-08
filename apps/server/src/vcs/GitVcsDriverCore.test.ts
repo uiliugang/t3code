@@ -181,8 +181,14 @@ it.effect("runs background Git in its own lane so user commands never queue behi
       concurrency: "unbounded",
     }).pipe(Effect.forkChild);
 
-    yield* TestClock.adjust("2 seconds");
-    const started = yield* Queue.takeAll(starts);
+    // Each command does real file-system work before spawning, so advance the clock in
+    // small steps and wait until the lanes admit their expected commands instead of
+    // assuming one flush schedules every fiber.
+    const started: Array<string> = [];
+    for (let attempt = 0; attempt < 200 && started.length < 6; attempt++) {
+      yield* TestClock.adjust("1 millis");
+      started.push(...(yield* Queue.takeAll(starts)));
+    }
     assert.deepStrictEqual([...started].toSorted(), [
       "background",
       "background",
@@ -1365,10 +1371,15 @@ describe("pullCurrentBranch", () => {
         yield* git(cwd, ["fetch", "origin"]);
         const checkoutStarted = yield* Deferred.make<void>();
         const releaseCheckout = yield* Deferred.make<void>();
+        // A fast-forward refresh runs `merge --ff-only` here rather than `read-tree`.
+        const checkoutCommands = subcommand === "read-tree" ? ["read-tree", "merge"] : [subcommand];
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             const handle = yield* delegate.spawn(command);
-            if (!ChildProcess.isStandardCommand(command) || command.args[0] !== subcommand) {
+            if (
+              !ChildProcess.isStandardCommand(command) ||
+              !checkoutCommands.includes(command.args[0] ?? "")
+            ) {
               return handle;
             }
             yield* Deferred.succeed(checkoutStarted, undefined);
@@ -1411,7 +1422,11 @@ describe("pullCurrentBranch", () => {
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             const handle = yield* delegate.spawn(command);
-            if (!ChildProcess.isStandardCommand(command) || command.args[0] !== "read-tree") {
+            // A fast-forward refresh runs `merge --ff-only` here rather than `read-tree`.
+            if (
+              !ChildProcess.isStandardCommand(command) ||
+              !["read-tree", "merge"].includes(command.args[0] ?? "")
+            ) {
               return handle;
             }
             yield* Deferred.succeed(moveStarted, undefined);
@@ -5431,7 +5446,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             .pipe(Effect.forkChild);
           yield* Effect.raceFirst(Deferred.await(totalsDiffSettled), Fiber.await(status));
           // Git's default command timeout, which is what releases the status on main.
-          yield* TestClock.adjust("30 seconds");
+          yield* TestClock.adjust("2 seconds");
           const reported = yield* Fiber.join(status);
 
           const statusHeldForMs = (yield* Deferred.isDone(largeFileDiffAbandonedAt))
@@ -7706,7 +7721,8 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         const lockPath = path.join(cwd, ".git", "config.lock");
         yield* fileSystem.writeFileString(lockPath, "");
         const { driver, failures } = yield* makeDriverReleasingLock(
-          (args) => args[1] === "t3.test",
+          // The retrying write prepends `-c core.configLockTimeout=0`, so match the key anywhere.
+          (args) => args.includes("t3.test"),
           lockPath,
         );
 
@@ -9420,11 +9436,15 @@ describe("Windows long path configuration", () => {
     }).pipe(Effect.provide(layer), Effect.scoped);
   });
 
-  it.effect("enables long paths for every Git command on Windows", () =>
-    Effect.gen(function* () {
-      assert.equal(yield* readGitConfig("win32", "core.longpaths"), "true");
-      assert.equal(yield* readGitConfig("win32", "user.name"), "inherited-name");
-    }),
+  it.effect(
+    "leaves Windows long-path configuration to Git now that native Windows is retired",
+    () =>
+      Effect.gen(function* () {
+        // Native Windows support was retired, so the driver no longer forces core.longpaths
+        // and passes the configured value through unchanged.
+        assert.equal(yield* readGitConfig("win32", "core.longpaths"), "false");
+        assert.equal(yield* readGitConfig("win32", "user.name"), "inherited-name");
+      }),
   );
 });
 

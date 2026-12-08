@@ -1500,7 +1500,7 @@ const make = Effect.gen(function* () {
           ((yield* branchChanged(checkoutPath, undefined))
             ? "repository or branch changed"
             : null) ??
-          (yield* localChangesReason(checkoutPath, rules)) ??
+          (yield* localChangesReason(checkoutPath, rules, nestedCheckouts)) ??
           (yield* unshippedReason);
         if (reason !== null) return { keep: reason, force: false, bytes: null };
         const { bytes, reason: measureReason } = yield* measureWorktreeBounded(checkoutPath, true);
@@ -1517,7 +1517,7 @@ const make = Effect.gen(function* () {
         if (rules.worktreeKeepWhen === "tracked-changes" && !force)
           yield* cleanupGit(checkoutPath, ["clean", "-ffdx"], "git clean");
         return {
-          keep: force ? yield* localChangesReason(checkoutPath, rules) : null,
+          keep: force ? yield* localChangesReason(checkoutPath, rules, nestedCheckouts) : null,
           force,
           bytes,
         };

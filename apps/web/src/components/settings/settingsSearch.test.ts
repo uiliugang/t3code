@@ -438,7 +438,9 @@ describe("searchSettings", () => {
       )
       .map((item) => item.id);
 
-    expect(blockedInAllScope).toEqual([]);
+    // The Bot lab is deliberately environment-scoped (it configures one environment's bot),
+    // so unlike the feature-flag labs it is not reachable from All environments.
+    expect(blockedInAllScope).toEqual(["bot-beta"]);
   });
 
   it("opens commit and pull request writing targets from project and checkout scopes", () => {

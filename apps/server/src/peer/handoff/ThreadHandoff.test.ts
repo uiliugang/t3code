@@ -2273,7 +2273,6 @@ it.live("a refused retry of a move whose import reply was lost releases the sour
       const a = yield* makeLaptop(laptopRepo, turns);
       yield* linkTo(a.links, b, "full-access");
       yield* seedThread(a, laptopRepo);
-      // The box has its own commit on the branch, so it refuses every import.
       yield* git(laptopRepo, ["checkout", "--quiet", "-b", "fix/login"]);
       yield* fileSystem.writeFileString(path.join(laptopRepo, "app.ts"), "export const v = 2;\n");
       yield* git(laptopRepo, ["commit", "--quiet", "-am", "laptop fix"]);
@@ -2282,6 +2281,11 @@ it.live("a refused retry of a move whose import reply was lost releases the sour
       yield* git(boxRepo, ["add", "."]);
       yield* git(boxRepo, ["commit", "--quiet", "-m", "box fix"]);
       yield* git(boxRepo, ["checkout", "--quiet", "main"]);
+      // A diverged branch alone now lands on a fallback branch instead of refusing (see the
+      // fallback test above). Make the box unable to place any checkout so the retry is refused.
+      const checkoutParent = path.join(root, "blocked-checkout");
+      yield* fileSystem.writeFileString(checkoutParent, "not a directory");
+      yield* b.settings.updateSettings({ worktreesDirectory: checkoutParent });
       // What an earlier attempt whose import reply was lost leaves behind.
       yield* a.orchestrator.dispatch({
         type: "thread.handoff.update",

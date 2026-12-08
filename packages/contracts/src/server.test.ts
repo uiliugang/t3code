@@ -653,7 +653,8 @@ describe("SERVER_SETTINGS_DEFAULTS_DIGEST", () => {
         ...digestInput,
         defaults: {
           ...encodedDefaults,
-          defaultAutoPull: true,
+          // The fork defaults defaultAutoPull to true, so probe the other value to prove the digest tracks changes.
+          defaultAutoPull: false,
         },
       }),
     ).not.toBe(SERVER_SETTINGS_DEFAULTS_DIGEST);
@@ -677,14 +678,16 @@ describe("sparse ServerSettings wire encoding", () => {
     const projectId = ProjectId.make("project-1");
     const customSettings = {
       ...serverNormalizedDefault,
-      defaultAutoPull: true,
+      // The fork defaults defaultAutoPull to true, so use false to keep it non-default here.
+      defaultAutoPull: false,
       enableProviderUpdateChecks: false,
       defaultThreadEnvMode: "worktree" as const,
       idleCompaction: "beforeCacheExpires" as const,
       compactIdleThreads: true,
       storageCleanup: {
         ...DEFAULT_SERVER_SETTINGS.storageCleanup,
-        worktreeOnMerge: true,
+        // The fork defaults worktreeOnMerge to true, so use the non-default value to keep it on the wire.
+        worktreeOnMerge: false,
         logsAfterDays: 14,
       },
       observability: {
@@ -749,7 +752,7 @@ describe("sparse ServerSettings wire encoding", () => {
     expect(sparseCustom).not.toHaveProperty("projectAutoPullOverrides");
     expect(sparseCustom).not.toHaveProperty("projectAgentBrowserAccessOverrides");
     expect(sparseCustom).not.toHaveProperty("projectScriptOverrides");
-    expect(sparseCustom.storageCleanup).toEqual({ worktreeOnMerge: true, logsAfterDays: 14 });
+    expect(sparseCustom.storageCleanup).toEqual({ worktreeOnMerge: false, logsAfterDays: 14 });
     expect(sparseCustom.observability).toEqual({
       otlpTracesUrl: "https://collector.example.test/v1/traces",
     });
@@ -780,14 +783,15 @@ describe("sparse ServerSettings wire encoding", () => {
         logsAfterDays: 7,
       },
     };
-    const edited = { ...initial, defaultAutoPull: true };
+    // The fork defaults defaultAutoPull to true, so a single-field edit sets it to false.
+    const edited = { ...initial, defaultAutoPull: false };
     const editPatch = diffServerSettingsWire(initial, edited);
-    expect(editPatch).toEqual({ set: { defaultAutoPull: true } });
+    expect(editPatch).toEqual({ set: { defaultAutoPull: false } });
     expect(applyServerSettingsWirePatch(initial, editPatch)).toEqual(edited);
 
     const resetBack = {
       ...edited,
-      defaultAutoPull: false,
+      defaultAutoPull: true,
       worktreesDirectory: "",
       storageCleanup: { ...DEFAULT_SERVER_SETTINGS.storageCleanup },
     };
@@ -803,7 +807,7 @@ describe("sparse ServerSettings wire encoding", () => {
     const updated = {
       ...DEFAULT_SERVER_SETTINGS,
       idleCompaction: "onReturn" as const,
-      defaultAutoPull: true,
+      defaultAutoPull: false,
     };
     const legacyWire = JSON.parse(JSON.stringify(encodeServerSettingsUpdateResult(updated)));
     expect(legacyWire).not.toHaveProperty("_tag");
@@ -814,7 +818,7 @@ describe("sparse ServerSettings wire encoding", () => {
     );
     expect(sparseWire).toEqual({
       _tag: "SparseServerSettings",
-      settings: { idleCompaction: "onReturn", defaultAutoPull: true },
+      settings: { idleCompaction: "onReturn", defaultAutoPull: false },
     });
     const decodedSparse = decodeServerSettingsUpdateResult(sparseWire);
     expect(decodedSparse).not.toHaveProperty("sparseWire");
