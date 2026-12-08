@@ -162,20 +162,4 @@ describe("withVendorCliInstallPath", () => {
       Effect.provideService(HostProcess.Platform, "linux"),
     ),
   );
-
-  it.effect("puts each Windows vendor CLI install folder on the PATH spelling it finds", () =>
-    Effect.gen(function* () {
-      expect(
-        yield* withVendorCliInstallPath({
-          Path: "C:\\Windows;c:\\users\\ada\\.local\\bin",
-          USERPROFILE: "C:\\Users\\ada",
-          LOCALAPPDATA: "D:\\Local",
-        }),
-      ).toEqual({
-        Path: "C:\\Windows;c:\\users\\ada\\.local\\bin;D:\\Local\\Programs\\OpenAI\\Codex\\bin;D:\\Local\\agy\\bin",
-        USERPROFILE: "C:\\Users\\ada",
-        LOCALAPPDATA: "D:\\Local",
-      });
-    }).pipe(Effect.provideService(HostProcess.Platform, "win32")),
-  );
 });

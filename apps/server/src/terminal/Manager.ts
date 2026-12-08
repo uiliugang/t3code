@@ -1921,8 +1921,7 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
   if (vendorCli) {
     // A sign-in terminal must find a CLI Set up just installed; Anthropic's installer leaves PATH
     // alone. The terminal overlays this env on the host's, so start from the host PATH.
-    const windows = (yield* HostProcess.Platform) === "win32";
-    const isPath = (name: string) => (windows ? name.toUpperCase() === "PATH" : name === "PATH");
+    const isPath = (name: string) => name === "PATH";
     const hostEnvironment = yield* HostProcess.Environment;
     const hostPath = Object.entries(hostEnvironment).filter(([name]) => isPath(name));
     const hasPath = Object.keys(resolved).some(isPath);

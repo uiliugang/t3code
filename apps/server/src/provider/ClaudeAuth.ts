@@ -85,7 +85,6 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const platform = yield* HostProcess.Platform;
   const home = yield* HostProcess.HomeDirectory;
   const failure = (operation: string, detail: string, cause?: unknown) =>
     new ProviderSetupError({
@@ -147,9 +146,7 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
     // Anything else gets claude.ai's code page, and the client pastes the code back.
     const sameMachine = context.callbackMode === "server";
     // A helper stands in for the browser and records the link the CLI wanted to open, so no
-    // browser ever opens on this machine. Windows has no portable helper, so it always gets the
-    // pasted-code flow; a CLI that ignores BROWSER=true there opens the browser as it did before.
-    const capturesBrowser = platform !== "win32";
+    // browser ever opens on this machine.
     const directory = yield* fileSystem
       .makeTempDirectoryScoped({ prefix: "t3-claude-login-" })
       .pipe(
@@ -161,46 +158,41 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
     const env: NodeJS.ProcessEnv = { ...options.environment };
     const openedUrl = yield* Deferred.make<string>();
     // Cleared when the folder watch fails, so the flow uses the link the CLI prints.
-    let capturing = capturesBrowser;
-    if (capturesBrowser) {
-      const helper = path.join(directory, "browser");
-      const partial = path.join(directory, "url.partial");
-      yield* fileSystem
-        .writeFileString(
-          helper,
-          `#!/bin/sh\nprintf '%s\\n' "$1" > ${quoteShellArgument(partial)} && mv ${quoteShellArgument(partial)} ${quoteShellArgument(capturedPath)}\n`,
-          { mode: 0o700 },
-        )
-        .pipe(
-          Effect.mapError((cause) =>
-            failure("start", "Could not prepare Claude Code sign-in.", cause),
-          ),
-        );
-      env.BROWSER = helper;
-      const readCaptured = fileSystem.readFileString(capturedPath).pipe(
-        Effect.map((text) => claudeSignInUrl(text)),
-        Effect.orElseSucceed(() => undefined),
-        Effect.flatMap((url) =>
-          url === undefined ? Effect.void : Deferred.succeed(openedUrl, url).pipe(Effect.asVoid),
+    let capturing = true;
+    const helper = path.join(directory, "browser");
+    const partial = path.join(directory, "url.partial");
+    yield* fileSystem
+      .writeFileString(
+        helper,
+        `#!/bin/sh\nprintf '%s\\n' "$1" > ${quoteShellArgument(partial)} && mv ${quoteShellArgument(partial)} ${quoteShellArgument(capturedPath)}\n`,
+        { mode: 0o700 },
+      )
+      .pipe(
+        Effect.mapError((cause) =>
+          failure("start", "Could not prepare Claude Code sign-in.", cause),
         ),
       );
-      const watching = yield* Deferred.make<void>();
-      const markWatching = () => Deferred.doneUnsafe(watching, Exit.void);
-      yield* fileSystem.watch(directory, { onReady: markWatching }).pipe(
-        Stream.runForEach(() => readCaptured),
-        Effect.catch(() =>
-          Effect.sync(() => {
-            capturing = false;
-          }),
-        ),
-        Effect.ensuring(Effect.sync(markWatching)),
-        Effect.forkScoped,
-      );
-      yield* Deferred.await(watching);
-    } else {
-      // The CLI reads BROWSER=true as "no browser" and only prints its link.
-      env.BROWSER = "true";
-    }
+    env.BROWSER = helper;
+    const readCaptured = fileSystem.readFileString(capturedPath).pipe(
+      Effect.map((text) => claudeSignInUrl(text)),
+      Effect.orElseSucceed(() => undefined),
+      Effect.flatMap((url) =>
+        url === undefined ? Effect.void : Deferred.succeed(openedUrl, url).pipe(Effect.asVoid),
+      ),
+    );
+    const watching = yield* Deferred.make<void>();
+    const markWatching = () => Deferred.doneUnsafe(watching, Exit.void);
+    yield* fileSystem.watch(directory, { onReady: markWatching }).pipe(
+      Stream.runForEach(() => readCaptured),
+      Effect.catch(() =>
+        Effect.sync(() => {
+          capturing = false;
+        }),
+      ),
+      Effect.ensuring(Effect.sync(markWatching)),
+      Effect.forkScoped,
+    );
+    yield* Deferred.await(watching);
 
     // Set once the CLI runs: it can save an account even when the flow is cancelled.
     let changePending = false;

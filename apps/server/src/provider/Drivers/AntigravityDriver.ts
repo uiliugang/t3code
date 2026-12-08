@@ -175,30 +175,10 @@ function antigravityPathMaintenanceCapabilities(input: {
 
 function isAntigravityOfficialStandalonePath(input: {
   readonly realCommandPath: string;
-  readonly platform: NodeJS.Platform;
   readonly userHome: string;
   readonly realUserHome: string;
-  readonly localAppData: string | null;
-  readonly realLocalAppData: string | null;
   readonly path: Pick<Path.Path, "join">;
 }): boolean {
-  if (input.platform === "win32") {
-    const normalizedReal = normalizeCommandPath(input.realCommandPath);
-    const roots = [
-      input.localAppData,
-      input.realLocalAppData,
-      ...(input.localAppData === null
-        ? [
-            input.path.join(input.userHome, "AppData", "Local"),
-            input.path.join(input.realUserHome, "AppData", "Local"),
-          ]
-        : []),
-    ].filter((root): root is string => root !== null);
-    return roots.some(
-      (root) =>
-        normalizedReal === normalizeCommandPath(input.path.join(root, "agy", "bin", "agy.exe")),
-    );
-  }
   return [
     input.path.join(input.userHome, ".local", "bin", "agy"),
     input.path.join(input.realUserHome, ".local", "bin", "agy"),
@@ -250,26 +230,11 @@ const resolveAntigravityPathMaintenance = Effect.fn(
   const realUserHome = yield* input.fileSystem
     .realPath(input.userHome)
     .pipe(Effect.orElseSucceed(() => input.userHome));
-  const localAppData =
-    input.platform === "win32"
-      ? Object.entries(input.env)
-          .findLast(([key]) => key.toUpperCase() === "LOCALAPPDATA")?.[1]
-          ?.trim() || null
-      : null;
-  const realLocalAppData =
-    localAppData === null
-      ? null
-      : yield* input.fileSystem
-          .realPath(localAppData)
-          .pipe(Effect.orElseSucceed(() => localAppData));
   if (
     !isAntigravityOfficialStandalonePath({
       realCommandPath,
-      platform: input.platform,
       userHome: input.userHome,
       realUserHome,
-      localAppData,
-      realLocalAppData,
       path: input.path,
     })
   ) {

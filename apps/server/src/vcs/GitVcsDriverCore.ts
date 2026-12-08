@@ -6674,15 +6674,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       return yield* Effect.gen(function* () {
         const hostEnv = yield* HostProcess.Environment;
         // Only `git config` honors `GIT_CONFIG`; `git diff` reads the full config stack.
-        const env: NodeJS.ProcessEnv =
-          hostPlatform === "win32"
-            ? Object.fromEntries(
-                [
-                  ...Object.keys(hostEnv).filter((key) => key.toUpperCase() === "GIT_CONFIG"),
-                  "GIT_CONFIG",
-                ].map((key) => [key, undefined]),
-              )
-            : { GIT_CONFIG: undefined };
+        const env: NodeJS.ProcessEnv = { GIT_CONFIG: undefined };
         // Replace refs change diffed content without changing the OIDs fingerprints hash.
         if (hostEnv.GIT_REPLACE_REF_BASE) return null;
         const [result, replaceRefs] = yield* Effect.all(
@@ -8953,7 +8945,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         detail: `Cannot create a worktree from "${input.cwd}" because it is not tracked by the Git repository at "${repositoryRoot ?? "an ancestor folder"}" that contains it. Add the repository root as a project to create a worktree of that repository, or run git init in the project folder to give it its own repository.`,
       });
     }
-    const targetBranch = input.newRefName ?? input.refName;
+    let targetBranch = input.newRefName ?? input.refName;
     const resolveWorktreePath = Effect.gen(function* () {
       if (input.path != null) return input.path;
       // Resolve sub/.. before taking the basename.
@@ -8996,7 +8988,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }
       return candidate;
     });
-    const newRefName = input.newRefName;
+    let newRefName = input.newRefName;
     // Read sparse patterns before the branch exists so a missing pattern file leaves nothing behind.
     // Older Git still creates worktrees normally, but cannot prove ownership for cancellation.
     const { rawWorktreePath, sparsePatterns, addHelp } = yield* Effect.all(
@@ -9028,6 +9020,24 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         { cwd: input.cwd, branch: newRefName, startPoint: input.refName },
         "git branch failed",
       );
+      if (options?.generatedBranchName) {
+        const temporaryName = newRefName;
+        targetBranch = yield* renameBranch({
+          cwd: input.cwd,
+          oldBranch: temporaryName,
+          newBranch: options.generatedBranchName.branch,
+          exactName: options.generatedBranchName.exactName,
+        }).pipe(
+          Effect.map((result) => result.branch),
+          Effect.catchTags({
+            GitCommandError: (cause) =>
+              Effect.logWarning("Worktree branch naming failed; keeping temporary name", {
+                cause,
+              }).pipe(Effect.as(temporaryName)),
+          }),
+        );
+        newRefName = targetBranch;
+      }
     }
     const checkoutRef = newRefName ?? input.refName;
     const progress = options?.progress;

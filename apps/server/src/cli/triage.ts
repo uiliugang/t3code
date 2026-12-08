@@ -4,8 +4,6 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeReadlinePromises from "node:readline/promises";
 
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 import { isCommandAvailable, resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
@@ -137,8 +135,6 @@ const runInteractiveSession = Effect.fn("triage.runInteractiveSession")(function
   readonly shell: boolean;
   readonly cwd: string;
 }) {
-  const platform = yield* HostProcess.Platform;
-  const env = yield* HostProcess.Environment;
   return yield* Effect.callback<number, TriageAgentSpawnError>((resume) => {
     const child = NodeChildProcess.spawn(input.command, [...input.args], {
       cwd: input.cwd,
@@ -158,19 +154,6 @@ const runInteractiveSession = Effect.fn("triage.runInteractiveSession")(function
       child.once("error", () => done(Effect.void));
     });
     if (child.pid === undefined) return Effect.void;
-    const pid = child.pid;
-    if (platform === "win32") {
-      // .cmd shims run through cmd.exe, which child.kill() would end without its agent.
-      return Effect.sync(() => {
-        const taskkill = NodeChildProcess.spawn(
-          windowsSystem32Path(env, "taskkill.exe"),
-          ["/PID", String(pid), "/T", "/F"],
-          { stdio: "ignore", windowsHide: true },
-        );
-        taskkill.once("error", () => child.kill());
-        taskkill.once("exit", (code) => code !== 0 && child.kill());
-      }).pipe(Effect.andThen(exited));
-    }
     return Effect.sync(() => child.kill()).pipe(
       Effect.andThen(exited),
       Effect.timeout("3 seconds"),

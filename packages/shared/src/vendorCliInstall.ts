@@ -23,10 +23,6 @@ const VENDOR_CLI_INSTALL_COMMANDS = {
 
 export type VendorCliInstallDriver = keyof typeof VENDOR_CLI_INSTALL_COMMANDS;
 
-function isVendorCliInstallDriver(driver: string): driver is VendorCliInstallDriver {
-  return Object.hasOwn(VENDOR_CLI_INSTALL_COMMANDS, driver);
-}
-
 export function vendorCliInstallCommand(
   driver: VendorCliInstallDriver,
   platform: "darwin" | "linux" | "windows" | "unknown",
@@ -44,31 +40,11 @@ export function vendorCliBinary(driver: VendorCliInstallDriver): string {
  * PATH of a process that is already running, so the server appends these to the PATH it gives
  * providers.
  */
-function vendorCliInstallDirectory(
-  driver: VendorCliInstallDriver,
-  input: {
-    readonly platform: NodeJS.Platform;
-    readonly home: string;
-    readonly env: NodeJS.ProcessEnv;
-  },
-): string {
-  const windows = input.platform === "win32";
-  const read = (name: string) =>
-    (windows
-      ? Object.entries(input.env).findLast(([key]) => key.toUpperCase() === name)?.[1]
-      : input.env[name]
-    )?.trim() || undefined;
-  if (!windows) return `${read("HOME") ?? input.home}/.local/bin`;
-  const profile = read("USERPROFILE") ?? input.home;
-  const localAppData = read("LOCALAPPDATA") ?? `${profile}\\AppData\\Local`;
-  switch (driver) {
-    case "claudeAgent":
-      return `${profile}\\.local\\bin`;
-    case "codex":
-      return `${localAppData}\\Programs\\OpenAI\\Codex\\bin`;
-    case "antigravity":
-      return `${localAppData}\\agy\\bin`;
-  }
+function vendorCliInstallDirectory(input: {
+  readonly home: string;
+  readonly env: NodeJS.ProcessEnv;
+}): string {
+  return `${input.env.HOME?.trim() || input.home}/.local/bin`;
 }
 
 export function vendorCliInstallDirectories(input: {
@@ -76,6 +52,5 @@ export function vendorCliInstallDirectories(input: {
   readonly home: string;
   readonly env: NodeJS.ProcessEnv;
 }): ReadonlyArray<string> {
-  const drivers = Object.keys(VENDOR_CLI_INSTALL_COMMANDS).filter(isVendorCliInstallDriver);
-  return [...new Set(drivers.map((driver) => vendorCliInstallDirectory(driver, input)))];
+  return [vendorCliInstallDirectory(input)];
 }

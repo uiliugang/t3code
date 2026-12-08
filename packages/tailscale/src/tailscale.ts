@@ -28,11 +28,8 @@ const TAILSCALE_KILL_GRACE = Duration.millis(500);
 const TAILSCALE_SERVE_TIMEOUT = Duration.seconds(10);
 const TAILSCALE_PROBE_TIMEOUT = Duration.millis(2_500);
 
-const tailscaleCommandForPlatform = (platform: NodeJS.Platform): "tailscale" | "tailscale.exe" =>
-  platform === "win32" ? "tailscale.exe" : "tailscale";
-
 const TailscaleCommandContext = {
-  executable: Schema.Literals(["tailscale", "tailscale.exe"]),
+  executable: Schema.Literal("tailscale"),
   subcommand: Schema.Literals(["status", "serve", "debug"]),
   argumentCount: Schema.Number,
 };
@@ -240,11 +237,10 @@ interface TailscaleSpawnOptions {
 }
 
 const tailscaleCommandContext = (
-  platform: NodeJS.Platform,
   subcommand: "status" | "serve" | "debug",
   args: readonly string[],
 ) => ({
-  executable: tailscaleCommandForPlatform(platform),
+  executable: "tailscale" as const,
   subcommand,
   argumentCount: args.length,
 });
@@ -346,7 +342,7 @@ const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function*
   args: readonly string[],
   options?: TailscaleSpawnOptions,
 ) {
-  const commandContext = tailscaleCommandContext(yield* HostProcess.Platform, subcommand, args);
+  const commandContext = tailscaleCommandContext(subcommand, args);
   return yield* Effect.gen(function* () {
     const child = yield* spawnTailscale(commandContext, args, options);
     const [stdout, stderr, exitCode] = yield* Effect.all(
@@ -487,7 +483,7 @@ const runTailscaleCommand = Effect.fn("tailscale.runTailscaleCommand")(function*
   timeoutInput: Duration.Input,
 ): Effect.fn.Return<void, TailscaleCommandError, ChildProcessSpawner.ChildProcessSpawner> {
   const timeout = Duration.fromInputUnsafe(timeoutInput);
-  const commandContext = tailscaleCommandContext(yield* HostProcess.Platform, "serve", args);
+  const commandContext = tailscaleCommandContext("serve", args);
   return yield* Effect.gen(function* () {
     const child = yield* spawnTailscale(commandContext, args, {
       bypassMissingExecutableCache: true,

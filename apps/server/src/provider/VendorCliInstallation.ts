@@ -113,19 +113,6 @@ export interface VendorCliInstallationOptions {
 }
 
 function defaultScriptCommand(driver: VendorCliInstallDriver, platform: NodeJS.Platform) {
-  if (platform === "win32") {
-    return {
-      command: "powershell.exe",
-      args: [
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        vendorCliInstallCommand(driver, "windows"),
-      ],
-    };
-  }
   return {
     command: "/bin/sh",
     args: ["-c", vendorCliInstallCommand(driver, platform === "darwin" ? "darwin" : "linux")],

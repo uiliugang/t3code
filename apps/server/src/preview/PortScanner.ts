@@ -988,7 +988,7 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
   const hasAgentServerForThreads: PortDiscovery["Service"]["hasAgentServerForThreads"] = Effect.fn(
     "PortDiscovery.hasAgentServerForThreads",
   )(function* (threadIds) {
-    if (threadIds.size === 0 || !listenerDiscovery || hostPlatform === "win32") return false;
+    if (threadIds.size === 0 || !listenerDiscovery) return false;
     return yield* scanSemaphore.withPermits(1)(
       Effect.gen(function* () {
         const state = yield* Ref.get(stateRef);

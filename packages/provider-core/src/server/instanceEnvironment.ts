@@ -16,19 +16,11 @@ export const withVendorCliInstallPath = Effect.fnUntraced(function* (
   installEnv: NodeJS.ProcessEnv = env,
 ) {
   const platform = yield* HostProcess.Platform;
-  const windows = platform === "win32";
-  const key = windows
-    ? Object.keys(env).findLast((name) => name.toUpperCase() === "PATH")
-    : "PATH" in env
-      ? "PATH"
-      : undefined;
+  const key = "PATH" in env ? "PATH" : undefined;
   const current = key === undefined ? undefined : env[key];
   if (key === undefined || current === undefined) return env;
-  const delimiter = windows ? ";" : ":";
-  const normalize = (entry: string) => {
-    const trimmed = entry.replace(/[\\/]+$/u, "");
-    return windows ? trimmed.toLowerCase() : trimmed;
-  };
+  const delimiter = ":";
+  const normalize = (entry: string) => entry.replace(/[\\/]+$/u, "");
   const present = new Set(current.split(delimiter).map(normalize));
   const missing = vendorCliInstallDirectories({
     platform,

@@ -472,10 +472,6 @@
       "types": "./src/HostProcess.ts",
       "import": "./src/HostProcess.ts"
     },
-    "./windowsSystem": {
-      "types": "./src/windowsSystem.ts",
-      "import": "./src/windowsSystem.ts"
-    },
     "./testing/gitRepositoryEnv": {
       "types": "./src/testing/gitRepositoryEnv.ts",
       "import": "./src/testing/gitRepositoryEnv.ts"

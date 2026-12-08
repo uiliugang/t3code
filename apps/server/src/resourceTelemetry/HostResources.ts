@@ -12,14 +12,12 @@ import type {
 import { CALM_HOST_PRESSURE, HOST_PRESSURE_KINDS, ThreadId } from "@t3tools/contracts";
 import * as AgentScope from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -572,36 +570,6 @@ export function parseDarwinMounts(
   });
 }
 
-const windowsDriveLetter = (path: string) => /^([A-Za-z]):/.exec(path.trim())?.[1]?.toUpperCase();
-
-/** Local fixed drives from PowerShell `[System.IO.DriveInfo]::GetDrives()` TSV output. */
-function parseWindowsDrives(
-  output: string,
-  t3Dirs: ReadonlyArray<string>,
-): ReadonlyArray<DiscoveredMount> {
-  const t3Letters = new Set<string>();
-  for (const dir of t3Dirs) {
-    const letter = windowsDriveLetter(dir);
-    if (letter) t3Letters.add(letter);
-  }
-  const kept = new Map<string, DiscoveredMount>();
-  for (const rawLine of output.split(/\r?\n/)) {
-    if (!rawLine.trim()) continue;
-    const tab = rawLine.indexOf("\t");
-    const rawMount = (tab === -1 ? rawLine : rawLine.slice(0, tab)).trim();
-    const rawLabel = tab === -1 ? "" : rawLine.slice(tab + 1).trim();
-    if (!/^[A-Za-z]:\\?$/.test(rawMount)) continue;
-    const letter = rawMount[0]!.toUpperCase();
-    if (kept.has(letter)) continue;
-    kept.set(letter, {
-      mount: `${letter}:\\`,
-      ...(rawLabel ? { label: rawLabel } : {}),
-      isT3Storage: t3Letters.has(letter),
-    });
-  }
-  return [...kept.values()];
-}
-
 function cgroupNumber(text: string, pattern: RegExp): number | null {
   const value = pattern.exec(text)?.[1];
   return value === undefined ? null : Number(value);
@@ -610,7 +578,6 @@ function cgroupNumber(text: string, pattern: RegExp): number | null {
 const make = Effect.fn("makeHostResources")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
-  const hostEnv = yield* HostProcess.Environment;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const agentScope = yield* AgentScope.AgentScope;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
@@ -828,38 +795,14 @@ const make = Effect.fn("makeHostResources")(function* () {
         );
       return parseDarwinMounts(output, resolvedDirs);
     }
-    if (platform === "win32") {
-      const output = yield* spawner
-        .string(
-          ChildProcess.make(
-            windowsPowerShellPath(hostEnv),
-            [
-              "-NoProfile",
-              "-NonInteractive",
-              "-Command",
-              "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); [System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady } | ForEach-Object { \"$($_.Name)`t$($_.VolumeLabel)\" }",
-            ],
-            { stdin: "ignore", stderr: "ignore" },
-          ),
-        )
-        .pipe(
-          Effect.timeout("1500 millis"),
-          Effect.orElseSucceed(() => ""),
-        );
-      return parseWindowsDrives(output, resolvedDirs);
-    }
     return [] as ReadonlyArray<DiscoveredMount>;
   });
 
-  // Cache subprocess discovery on macOS/Windows (short TTL when empty so a slow cold start recovers).
   const subprocessMountCache = yield* Cache.makeWith(
     (_key: "mounts") => discoverSubprocessMounts(),
     {
       capacity: 1,
-      timeToLive: (exit) =>
-        Exit.isSuccess(exit) && exit.value.length > 0 && platform === "win32"
-          ? Duration.minutes(5)
-          : Duration.seconds(30),
+      timeToLive: () => Duration.seconds(30),
     },
   );
 
@@ -903,7 +846,7 @@ const make = Effect.fn("makeHostResources")(function* () {
           ),
         { concurrency: MAX_IN_FLIGHT_OPTIONAL_PROBES, discard: true },
       );
-    }).pipe(Effect.timeoutOption(platform === "win32" ? "2 seconds" : "1500 millis"));
+    }).pipe(Effect.timeoutOption("1500 millis"));
     const disks: Array<HostDiskSnapshot> = [];
     for (const entry of mounts) {
       const stats = statsByPath.get(entry.mount) ?? null;

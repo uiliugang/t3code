@@ -23,9 +23,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as PlatformError from "effect/PlatformError";
 import * as Predicate from "effect/Predicate";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -260,20 +258,6 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     fromPersisted: (version) => ({ version, supportsAcp: true }),
     shouldRetry: (probed) => probed?.retryable === true,
   });
-  // Windows briefly keeps handles on fresh runtime files after taskkill or an antivirus scan; retry for up to 10 seconds.
-  const retryWhileWindowsHoldsHandles = <A, R>(
-    effect: Effect.Effect<A, PlatformError.PlatformError, R>,
-  ) =>
-    effect.pipe(
-      Effect.retry({
-        times: platform === "win32" ? 40 : 0,
-        schedule: Schedule.spaced("250 millis"),
-        while: (error) =>
-          error.reason._tag === "PermissionDenied" ||
-          error.reason._tag === "Busy" ||
-          error.reason._tag === "Unknown",
-      }),
-    );
   const gate = yield* Semaphore.make(1);
   const refreshLock = yield* Semaphore.make(1);
   const leases = new Map<string, number>();
@@ -440,9 +424,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
   const removeReleaseDirectory = Effect.fn("AntigravityInstallation.removeReleaseDirectory")(
     function* (directory: string) {
       yield* unlockDirectoryTree(directory);
-      yield* fs
-        .remove(directory, { recursive: true, force: true })
-        .pipe(retryWhileWindowsHoldsHandles);
+      yield* fs.remove(directory, { recursive: true, force: true });
     },
   );
 
@@ -962,10 +944,7 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       function* (executable: AntigravityExecutable, expectedVersion: string) {
         const profileDirectory = yield* Effect.acquireRelease(
           fs.makeTempDirectory({ prefix: "t3-antigravity-validate-" }),
-          (directory) =>
-            fs
-              .remove(directory, { recursive: true, force: true })
-              .pipe(retryWhileWindowsHoldsHandles, Effect.orDie),
+          (directory) => fs.remove(directory, { recursive: true, force: true }).pipe(Effect.orDie),
         );
         const profile = yield* prepareAntigravityProfile({
           profileDirectory,

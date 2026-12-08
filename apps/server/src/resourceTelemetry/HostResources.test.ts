@@ -379,41 +379,6 @@ describe("HostResources.layer", () => {
       ),
     ),
   );
-
-  it.effect("runs Windows PowerShell by absolute system path when discovering fixed drives", () =>
-    Effect.gen(function* () {
-      setup();
-      const commands: Array<string> = [];
-      const winLayer = HostResources.layer.pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            FileSystem.layerNoop({}),
-            Layer.succeed(HostProcess.Platform, "win32"),
-            Layer.succeed(HostProcess.Environment, { SystemRoot: "D:\\WinSys" }),
-            NativeTelemetryClient.layerTest(),
-            layerConfig,
-            Layer.succeed(
-              ChildProcessSpawner.ChildProcessSpawner,
-              ChildProcessSpawner.make((command) => {
-                if (command._tag === "StandardCommand") commands.push(command.command);
-                return Effect.fail(
-                  PlatformError.systemError({
-                    _tag: "NotFound",
-                    module: "ChildProcess",
-                    method: "spawn",
-                  }),
-                );
-              }),
-            ),
-          ),
-        ),
-      );
-      yield* read.pipe(Effect.provide(winLayer));
-      expect(commands).toEqual([
-        String.raw`D:\WinSys\System32\WindowsPowerShell\v1.0\powershell.exe`,
-      ]);
-    }),
-  );
 });
 
 describe("host mount parsers", () => {

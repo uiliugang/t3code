@@ -23,25 +23,9 @@ export const isLauncherExecutable = Effect.fn("localBinaryProbe.isLauncherExecut
     readonly fs: FileSystem.FileSystem;
     readonly path: Path.Path;
   }) {
-    const { realExecutablePath, platform, fs, path } = input;
+    const { realExecutablePath, fs, path } = input;
     if (/^(?:volta-shim|mise|aqua-proxy)(?:\.exe)?$/iu.test(path.basename(realExecutablePath))) {
       return true;
-    }
-    if (platform === "win32") {
-      if (path.extname(realExecutablePath).toLowerCase() !== ".exe") return true;
-      for (const extension of [".bunx", ".shim"]) {
-        const marker = yield* fs
-          .stat(realExecutablePath.slice(0, -4) + extension)
-          .pipe(Effect.option);
-        if (
-          Option.isSome(marker) &&
-          marker.value.type === "File" &&
-          Number(marker.value.size) > 0
-        ) {
-          return true;
-        }
-      }
-      return false;
     }
     const header = yield* fs.open(realExecutablePath, { flag: "r" }).pipe(
       Effect.flatMap((file) => file.readAlloc(2)),
