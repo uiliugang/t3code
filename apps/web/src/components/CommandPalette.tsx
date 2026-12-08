@@ -2065,7 +2065,7 @@ function OpenCommandPaletteDialog(props: {
       title: gt`Open ${{ name: botName }}`,
       icon: <BotPetIcon icon={botTarget.settings.botIcon} iconClassName={ITEM_ICON_CLASS} />,
       run: async () => {
-        await navigate({ to: "/bot" });
+        await navigate({ to: "/bot", search: { env: botTarget.environmentId } });
       },
     });
   }

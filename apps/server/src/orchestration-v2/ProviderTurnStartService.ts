@@ -375,6 +375,52 @@ export const isProviderTurnStartRunStateMissingError = Schema.is(
 
 const RESUME_PROMPT = "Continue where you left off.";
 
+/**
+ * A failed turn only has something to continue when it left work behind. Messages, errors,
+ * notices, reasoning and context folds do not count.
+ */
+function isSubstantiveTurnItem(item: OrchestrationV2TurnItem): boolean {
+  switch (item.type) {
+    case "assistant_message":
+      return item.text.trim() !== "";
+    case "command_execution":
+    case "file_change":
+    case "file_search":
+    case "web_search":
+    case "dynamic_tool":
+    case "proposed_plan":
+    case "todo_list":
+    case "subagent":
+    case "user_input_request":
+    case "approval_request":
+    case "secret_request":
+    case "link_request":
+    case "handoff_request":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** The runs a manual continuation retries, nearest first; the last one is where the chain began. */
+function manualContinuationSources(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs">,
+  run: Pick<OrchestrationV2Run, "manualContinuationOfRunId">,
+): ReadonlyArray<OrchestrationV2Run> {
+  const runsById = new Map(projection.runs.map((source) => [source.id, source]));
+  const sources: Array<OrchestrationV2Run> = [];
+  const visited = new Set<RunId>();
+  let sourceId = run.manualContinuationOfRunId;
+  while (sourceId !== undefined && !visited.has(sourceId)) {
+    visited.add(sourceId);
+    const source = runsById.get(sourceId);
+    if (source === undefined) break;
+    sources.push(source);
+    sourceId = source.manualContinuationOfRunId;
+  }
+  return sources;
+}
+
 const START_GAVE_UP_MESSAGE =
   "T3 Code could not start this turn. Send the message again; if it keeps failing, check the server logs.";
 
@@ -882,6 +928,9 @@ export const layer: Layer.Layer<
       }
       const manualResume =
         run.manualContinuationOfRunId !== undefined && attempt.reason !== "steering_restart";
+      const manualContinuationSource = manualResume
+        ? projection.runs.find((source) => source.id === run.manualContinuationOfRunId)
+        : undefined;
       const resumeSource = manualResume
         ? unsentManualContinuationSource(run, projection)
         : undefined;
@@ -889,7 +938,7 @@ export const layer: Layer.Layer<
         resumeSource !== undefined
           ? projection.messages.find((source) => source.id === resumeSource.userMessageId)
           : undefined;
-      const providerMessage = unsentResumeMessage ?? message;
+      let providerMessage = unsentResumeMessage ?? message;
       const settleStartFailure = Effect.fn("ProviderTurnStartService.settleStartFailure")(
         function* (failed: {
           readonly signal: string;
@@ -1360,6 +1409,37 @@ export const layer: Layer.Layer<
         }
         const session = sessionResult.success;
         if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+        // Without native resume a retry can only prompt the session. When the retry chain produced
+        // nothing, resend the request it failed to act on instead of a bare continuation prompt.
+        let resendOriginalRequest = false;
+        let retryFailedWithoutNativeResume =
+          manualResume &&
+          unsentResumeMessage === undefined &&
+          session.resumeTurn === undefined &&
+          manualContinuationSource?.status === "failed";
+        if (retryFailedWithoutNativeResume) {
+          const sources = manualContinuationSources(projection, run);
+          const sourceItems = yield* Effect.result(
+            projectionStore.getThreadRecords(projection.thread.id, ["turnItems"], {
+              turnItemRunIds: sources.map((source) => source.id),
+            }),
+          );
+          // An unreadable history keeps the continuation prompt rather than risking a duplicate request.
+          const producedOutput =
+            sourceItems._tag === "Failure"
+              ? true
+              : sourceItems.success.turnItems.some(isSubstantiveTurnItem);
+          const rootSource = producedOutput ? undefined : sources.at(-1);
+          const rootMessage =
+            rootSource === undefined
+              ? undefined
+              : projection.messages.find((candidate) => candidate.id === rootSource.userMessageId);
+          if (rootMessage !== undefined) {
+            providerMessage = rootMessage;
+            retryFailedWithoutNativeResume = false;
+            resendOriginalRequest = true;
+          }
+        }
         // A compaction carries no inline history, so with a full summary still pending the native
         // session holds none of the conversation: compacting it would summarize nothing.
         if (
@@ -1528,11 +1608,12 @@ export const layer: Layer.Layer<
           session.driver === "claudeAgent" ||
           session.providerSession.capabilities.turns.supportsNativeGoals === true;
         const goalCommand = goalDriver && parseGoalCommand(providerMessage) !== null;
-        // Part of the user text, so every way a turn starts carries it, after the user's own words.
-        const userText =
+        const outputSchemaInstructions =
           run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
-            ? messageText
-            : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
+            ? ""
+            : `\n\n${outputInstructions(run.outputSchema)}`;
+        // Part of the user text, so every way a turn starts carries it, after the user's own words.
+        const userText = `${messageText}${outputSchemaInstructions}`;
         // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
         const noteContinuation = isRestartNoteContinuation(
           run,
@@ -2505,7 +2586,9 @@ export const layer: Layer.Layer<
           manualResume &&
           unsentResumeMessage === undefined &&
           session.resumeTurn === undefined &&
-          !carriesPendingContext
+          !carriesPendingContext &&
+          !retryFailedWithoutNativeResume &&
+          !resendOriginalRequest
         ) {
           yield* settleStartFailure({
             signal: "resume-unsupported",
@@ -2797,10 +2880,16 @@ export const layer: Layer.Layer<
                       !turnInput.message.attachments.some((current) => current.id === missed.id),
                   );
             // Like pending history, pending images need a prompt; native resume carries none.
-            const prompted = context !== "" || missedAttachments.length > 0;
+            const prompted =
+              context !== "" || missedAttachments.length > 0 || retryFailedWithoutNativeResume;
             // A resume that must be prompted still needs a request, or the agent has nothing to do.
+            // Output instructions follow that prompt instead of replacing it.
             const requestText =
-              turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
+              turnInput.resume && prompted
+                ? messageText === ""
+                  ? `${RESUME_PROMPT}${outputSchemaInstructions}`
+                  : userText
+                : userText;
             const text = slashCommand ? userText : withInlineContext(context, requestText);
             const operation =
               turnInput.resume && !prompted
@@ -2824,7 +2913,7 @@ export const layer: Layer.Layer<
                     },
                     ...(text === userText
                       ? {}
-                      : { inlineContextLength: text.length - userText.length }),
+                      : { inlineContextLength: text.length - requestText.length }),
                   });
             yield* operation.pipe(
               // Clear pending handoff markers for refused prompts so the next turn retains the native session.
@@ -3005,9 +3094,10 @@ export const layer: Layer.Layer<
                 }),
           ),
         );
-        const deliverySession = carriesPendingContext
-          ? makeDeliverySession(session, startWithHandoffs)
-          : session;
+        const deliverySession =
+          carriesPendingContext || retryFailedWithoutNativeResume
+            ? makeDeliverySession(session, startWithHandoffs)
+            : session;
         return runExecution.startRootRun({
           commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
           appThread: projection.thread,
@@ -3035,7 +3125,7 @@ export const layer: Layer.Layer<
                 .filter((turn) => turn.providerThreadId === providerThread.id)
                 .map((turn) => turn.ordinal),
             ) + 1,
-          resume: manualResume && unsentResumeMessage === undefined,
+          resume: manualResume && unsentResumeMessage === undefined && !resendOriginalRequest,
           nativeThreadHasTurns:
             nativeInputRunIds.size > 0 ||
             (legacyInputRunIds.size > 0 &&
@@ -3058,14 +3148,14 @@ export const layer: Layer.Layer<
             messageId: message.id,
             text: userText,
             attachments: providerMessage.attachments,
-            createdBy: message.createdBy,
-            creationSource: message.creationSource,
-            ...(message.scheduledTaskId === undefined
+            createdBy: providerMessage.createdBy,
+            creationSource: providerMessage.creationSource,
+            ...(providerMessage.scheduledTaskId === undefined
               ? {}
-              : { scheduledTaskId: message.scheduledTaskId }),
-            ...(message.senderThreadId === undefined
+              : { scheduledTaskId: providerMessage.scheduledTaskId }),
+            ...(providerMessage.senderThreadId === undefined
               ? {}
-              : { senderThreadId: message.senderThreadId }),
+              : { senderThreadId: providerMessage.senderThreadId }),
           },
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,

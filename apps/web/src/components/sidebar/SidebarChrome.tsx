@@ -300,7 +300,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   };
   const handleBotClick = () => {
     closeMobileSidebar();
-    void navigate({ to: "/bot" });
+    void navigate({
+      to: "/bot",
+      search: botTarget ? { env: botTarget.environmentId } : {},
+    });
   };
   const handlePullRequestsClick = () => {
     closeMobileSidebar();
