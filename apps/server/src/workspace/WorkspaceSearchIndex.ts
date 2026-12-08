@@ -377,14 +377,14 @@ function buildWholeWordPrefilter(
 
 // A regex hit is a whole word when each edge is the line's edge, a word boundary, or a
 // non-word character on both sides, as `isWholeWordRange` takes it.
-function _buildWholeWordRegex(searchQuery: string): string {
+function buildWholeWordRegex(searchQuery: string): string {
   return `(?:(?u:\\b)|${WORD_START})(?:${searchQuery})(?:(?u:\\b)|${WORD_END})`;
 }
 
 // fff cuts `lineContent` at this many bytes, at a character boundary, and reports no ranges past it.
 const FFF_LINE_PREVIEW_BYTES = 512;
 
-function _mayHaveMoreLineContent(line: string): boolean {
+function mayHaveMoreLineContent(line: string): boolean {
   return Buffer.byteLength(line) > FFF_LINE_PREVIEW_BYTES - 4;
 }
 
@@ -417,7 +417,7 @@ function mapContentMatchRanges(
 }
 
 // fff reports raw file byte offsets in matchRanges, while invalid UTF-8 expands to 3-byte U+FFFD in lineContent.
-const _readRawLinesForMatches = Effect.fn("WorkspaceSearchIndex.readRawLinesForMatches")(function* (
+const readRawLinesForMatches = Effect.fn("WorkspaceSearchIndex.readRawLinesForMatches")(function* (
   cwd: string,
   path: Path.Path,
   items: ReadonlyArray<GrepMatch>,
@@ -1775,7 +1775,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
 
     do {
       const remainingTimeBudgetMs = Math.max(1, Math.ceil(deadline - performance.now()));
-      const _pageCursor = nextCursor;
+      const pageCursor = nextCursor;
       const result = yield* runSearch(input.query, input.limit, "grep", () =>
         finder.grepAsync(searchQuery, {
           mode: regexMode ? "regex" : "plain",
@@ -1794,15 +1794,101 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         continue;
       }
 
-      for (const match of result.items) {
-        if (isIgnoredPath(ignoredPaths, match.relativePath)) continue;
-        const matchRanges = (
-          wholeWordPrefilter
-            ? findWordRanges(match.lineContent, wholeWordPrefilter.word)
-            : mapContentMatchRanges(match.lineContent, match.matchRanges)
-        ).filter((range) => !input.wholeWord || isWholeWordRange(match.lineContent, range));
-        // fff reports hits past its 512-char lineContent cap with no ranges, so whole words can't be verified there.
-        if (input.wholeWord && matchRanges.length === 0) continue;
+      const visibleItems = result.items.filter(
+        (match) => !isIgnoredPath(ignoredPaths, match.relativePath),
+      );
+      const rawLineMatches = wholeWordPrefilter
+        ? []
+        : visibleItems.filter(
+            (match) => match.matchRanges.length > 0 && match.lineContent.includes("\uFFFD"),
+          );
+      const rawLines =
+        rawLineMatches.length > 0
+          ? yield* readRawLinesForMatches(cwd, path, rawLineMatches)
+          : undefined;
+
+      const itemRanges = visibleItems.map((match) =>
+        (wholeWordPrefilter
+          ? findWordRanges(match.lineContent, wholeWordPrefilter.word)
+          : mapContentMatchRanges(match.lineContent, match.matchRanges, rawLines?.get(match))
+        ).filter((range) => !input.wholeWord || isWholeWordRange(match.lineContent, range)),
+      );
+      if (input.wholeWord) {
+        const edgeMatches = new Map<GrepMatch, number>();
+        for (const [index, match] of visibleItems.entries()) {
+          if (
+            itemRanges[index]!.some((range) => range.end === match.lineContent.length) &&
+            mayHaveMoreLineContent(match.lineContent)
+          ) {
+            edgeMatches.set(match, index);
+          }
+        }
+        if (edgeMatches.size > 0) {
+          // A UTF-8 character can straddle the cut. Read enough bytes to check it in full.
+          const extendedLines = yield* readRawLinesForMatches(
+            cwd,
+            path,
+            [...edgeMatches.keys()],
+            FFF_LINE_PREVIEW_BYTES + 4,
+          );
+          for (const [match, index] of edgeMatches) {
+            const line = extendedLines.get(match)?.toString("utf8");
+            itemRanges[index] = itemRanges[index]!.filter(
+              (range) =>
+                range.end < match.lineContent.length ||
+                (line !== undefined && isWholeWordRange(line, range)),
+            );
+          }
+        }
+      }
+      // A hit past the preview has no range to check, so fff checks the whole line instead, over
+      // the same page. A line it does not return again is dropped, as before.
+      const confirmedLines = new Set<string>();
+      if (
+        input.wholeWord &&
+        result.regexFallbackError === undefined &&
+        visibleItems.some(
+          (match, index) =>
+            itemRanges[index]!.length === 0 && mayHaveMoreLineContent(match.lineContent),
+        )
+      ) {
+        // A plain query is checked as the same text, escaped, with the case rule plain search takes.
+        const confirmationQuery =
+          wholeWordPrefilter?.exact ??
+          buildWholeWordRegex(
+            regexMode
+              ? searchQuery
+              : `(?${input.caseSensitive ? "" : "i"}:${escapeRegExp(input.query)})`,
+          );
+        const confirmation =
+          confirmationQuery === searchQuery
+            ? result
+            : yield* runSearch(input.query, input.limit, "grep", () =>
+                finder.grepAsync(confirmationQuery, {
+                  mode: "regex",
+                  smartCase: false,
+                  maxMatchesPerFile: Math.min(CONTENT_SEARCH_MAX_MATCHES_PER_FILE, rawPageSize) + 1,
+                  pageSize: rawPageSize,
+                  cursor: pageCursor,
+                  timeBudgetMs: Math.max(1, Math.ceil(deadline - performance.now())),
+                }),
+              );
+        if (confirmation.regexFallbackError === undefined) {
+          for (const match of confirmation.items) {
+            confirmedLines.add(`${match.relativePath}\0${match.lineNumber}`);
+          }
+        }
+      }
+
+      for (const [index, match] of visibleItems.entries()) {
+        const matchRanges = itemRanges[index]!;
+        if (
+          input.wholeWord &&
+          matchRanges.length === 0 &&
+          !confirmedLines.has(`${match.relativePath}\0${match.lineNumber}`)
+        ) {
+          continue;
+        }
         const matchPath = match.relativePath;
         const fileMatches = matchesPerFile.get(matchPath) ?? 0;
         if (fileMatches >= CONTENT_SEARCH_MAX_MATCHES_PER_FILE) {

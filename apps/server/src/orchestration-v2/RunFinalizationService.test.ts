@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  CheckpointRef,
   CheckpointScopeId,
   type OrchestrationV2ThreadShell,
   type Project,
@@ -37,12 +38,20 @@ const layerNoProject = Layer.mergeAll(
 
 const finalizationLayer = (
   scopeId: CheckpointScopeId,
-  _runId: RunId,
+  runId: RunId,
   steps: string[],
   refresh: (typeof RunFinalization.RunFinalizationObserver)["Service"]["refresh"],
 ) => {
   const usedRepositoryScopeId = CheckpointScopeId.make(`${scopeId}_api`);
   const idleRepositoryScopeId = CheckpointScopeId.make(`${scopeId}_docs`);
+  const repositoryCheckpoint = (repositoryScopeId: CheckpointScopeId, checkpointRunId: RunId) => ({
+    scopeId: repositoryScopeId,
+    runId: checkpointRunId,
+    ordinalWithinScope: 1,
+    appRunOrdinal: null,
+    status: "ready" as const,
+    ref: CheckpointRef.make(`refs/t3/test/${repositoryScopeId}`),
+  });
   return RunFinalization.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -53,12 +62,29 @@ const finalizationLayer = (
             }),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getCheckpointRefresh: () =>
+          getCheckpointContext: () =>
             Effect.succeed({
-              scopes: [
-                { id: scopeId, cwd: "/repo", hasCheckpointForRun: false },
-                { id: usedRepositoryScopeId, cwd: "/api", hasCheckpointForRun: true },
-                { id: idleRepositoryScopeId, cwd: "/docs", hasCheckpointForRun: false },
+              runs: [],
+              checkpointScopes: [
+                { id: scopeId, runId, kind: "root_run" as const, cwd: "/repo" },
+                {
+                  id: usedRepositoryScopeId,
+                  runId,
+                  kind: "manual" as const,
+                  cwd: "/api",
+                  repositoryPath: "/api",
+                },
+                {
+                  id: idleRepositoryScopeId,
+                  runId,
+                  kind: "manual" as const,
+                  cwd: "/docs",
+                  repositoryPath: "/docs",
+                },
+              ],
+              checkpoints: [
+                repositoryCheckpoint(usedRepositoryScopeId, runId),
+                repositoryCheckpoint(idleRepositoryScopeId, RunId.make("run_before")),
               ],
             }),
         }),

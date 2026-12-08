@@ -106,16 +106,19 @@ function shellScript(input: string): string {
 
 function heredocOpener(script: string, at: number) {
   HEREDOC_OPENER.lastIndex = at;
-  const [, , tag] = HEREDOC_OPENER.exec(script) ?? [];
-  return tag === undefined ? undefined : { end: HEREDOC_OPENER.lastIndex, tag };
+  const [, dash, , tag] = HEREDOC_OPENER.exec(script) ?? [];
+  return tag === undefined
+    ? undefined
+    : { end: HEREDOC_OPENER.lastIndex, tag, stripTabs: dash === "-" };
 }
 
 /** Where a heredoc body starting after the newline at `lineStart` ends, or at EOF. */
-function heredocBodyEnd(script: string, lineStart: number, tag: string): number {
+function heredocBodyEnd(script: string, lineStart: number, tag: string, stripTabs = false): number {
   while (lineStart !== -1) {
     const lineEnd = script.indexOf("\n", lineStart + 1);
     const end = lineEnd === -1 ? script.length : lineEnd;
-    if (script.slice(lineStart + 1, end).trim() === tag) return end;
+    const line = script.slice(lineStart + 1, end);
+    if ((stripTabs ? line.replace(/^\t+/, "") : line) === tag) return end;
     lineStart = lineEnd;
   }
   return script.length;
@@ -126,7 +129,9 @@ function heredocEnd(script: string, at: number): number | undefined {
   const heredoc = heredocOpener(script, at);
   if (heredoc === undefined) return undefined;
   const lineStart = script.indexOf("\n", heredoc.end);
-  return lineStart === -1 ? undefined : heredocBodyEnd(script, lineStart, heredoc.tag);
+  return lineStart === -1
+    ? undefined
+    : heredocBodyEnd(script, lineStart, heredoc.tag, heredoc.stripTabs);
 }
 
 /** Where a double-quoted string opened at `at` ends. A heredoc that `$(` opens inside it is read first. */
@@ -168,7 +173,11 @@ type CarriedText = {
  */
 function carriedText(script: string): ReadonlyArray<CarriedText> {
   const pieces: Array<CarriedText> = [];
-  const pending: Array<{ readonly opener: number; readonly tag: string }> = [];
+  const pending: Array<{
+    readonly opener: number;
+    readonly tag: string;
+    readonly stripTabs: boolean;
+  }> = [];
   let wordStart = true;
   let index = 0;
   const carry = (end: number, kind: CarriedText["kind"]) => {
@@ -179,9 +188,9 @@ function carriedText(script: string): ReadonlyArray<CarriedText> {
   while (index < script.length) {
     const char = script[index] ?? "";
     if (char === "\n" && pending.length > 0) {
-      for (const { opener, tag } of pending) {
+      for (const { opener, tag, stripTabs } of pending) {
         if (index >= script.length) break;
-        const end = heredocBodyEnd(script, index, tag);
+        const end = heredocBodyEnd(script, index, tag, stripTabs);
         pieces.push({ start: index, end, kind: "heredoc", opener });
         index = end;
       }
@@ -205,7 +214,7 @@ function carriedText(script: string): ReadonlyArray<CarriedText> {
     } else {
       const heredoc = char === "<" ? heredocOpener(script, index) : undefined;
       if (heredoc !== undefined) {
-        pending.push({ opener: index, tag: heredoc.tag });
+        pending.push({ opener: index, tag: heredoc.tag, stripTabs: heredoc.stripTabs });
         index = heredoc.end;
         wordStart = false;
       } else {

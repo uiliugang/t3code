@@ -57,9 +57,11 @@ const makeWorker = (
   refreshPending = false,
 ) => {
   const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
-    getCheckpointRefresh: () =>
+    getCheckpointContext: () =>
       Effect.succeed({
-        scopes: [{ id: scopeId, cwd: "/repo", hasCheckpointForRun: false }],
+        runs: [],
+        checkpointScopes: [{ id: scopeId, runId, kind: "root_run" as const, cwd: "/repo" }],
+        checkpoints: [],
       }),
     getThreadShell: () => Effect.succeed(null),
   });

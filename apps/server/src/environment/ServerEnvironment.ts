@@ -219,7 +219,10 @@ export const make = Effect.gen(function* () {
     serverConfig.desktopTelemetryControlFd !== undefined;
 
   const databaseMigration = databaseMigrationHead(serverConfig.dbPath);
-  const baseDescriptor: Omit<ExecutionEnvironmentDescriptor, "label" | "platform"> = {
+  const baseDescriptor: Omit<
+    ExecutionEnvironmentDescriptor,
+    "label" | "defaultLabel" | "platform"
+  > = {
     environmentId,
     serverVersion: packageJson.version,
     orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
@@ -408,6 +411,7 @@ export const make = Effect.gen(function* () {
       return {
         ...baseDescriptor,
         label: name || machineLabel,
+        defaultLabel: machineLabel,
         platform: {
           os: platformOs(hostPlatform),
           arch: platformArch(hostArchitecture),

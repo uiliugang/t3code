@@ -25,7 +25,6 @@ import * as ServerEnvironment from "./ServerEnvironment.ts";
 const layerServerEnvironment = (baseDir: string) =>
   ServerEnvironment.layer.pipe(
     Layer.provide(ServerSecretStore.layer),
-    Layer.provide(ServerSettings.layerTest()),
     Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
   );
 
@@ -357,7 +356,7 @@ it.layer(
         yield* settings.updateSettings({ environmentName: "Big Box" });
         expect((yield* serverEnvironment.getDescriptor).label).toBe("Big Box");
 
-        yield* settings.updateSettings({ environmentName: "" });
+        yield* settings.updateSettings({ environmentName: null });
         expect((yield* serverEnvironment.getDescriptor).label).toBe(machineName);
       }).pipe(
         Effect.provide(
