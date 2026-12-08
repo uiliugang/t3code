@@ -131,10 +131,19 @@ it.live.each(["linked", "plain"] as const)(
           FileSystem.FileSystem,
           FileSystem.FileSystem.of({
             ...fs,
-            stat: (file) =>
-              file === entry
-                ? Queue.offer(events, "probe").pipe(Effect.map(() => identity))
-                : fs.stat(file),
+            ...(kind === "plain"
+              ? {
+                  lstat: (file: string) =>
+                    file === entry
+                      ? Queue.offer(events, "probe").pipe(Effect.map(() => identity))
+                      : fs.lstat(file),
+                }
+              : {
+                  stat: (file: string) =>
+                    file === entry
+                      ? Queue.offer(events, "probe").pipe(Effect.map(() => identity))
+                      : fs.stat(file),
+                }),
           }),
         ),
         Effect.forkScoped,

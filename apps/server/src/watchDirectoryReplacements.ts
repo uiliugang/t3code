@@ -38,6 +38,14 @@ export const watchDirectoryReplacements = <R>(
 const entryIdentity = (info: NodeFS.Stats | null) =>
   info === null ? null : `${info.dev}:${info.ino}:${info.birthtimeMs}`;
 
+const readEntryIdentity = (path: string) => {
+  try {
+    return entryIdentity(NodeFS.lstatSync(path));
+  } catch {
+    return null;
+  }
+};
+
 /** Watch the parent for changes to the entry at `path`, which a watch on `path` itself misses. */
 export const watchDirectoryEntry = (
   path: string,
@@ -63,14 +71,22 @@ export const watchDirectoryEntry = (
     }
   };
   // Filter in the native callback to avoid queueing and statting unrelated entries.
-  const notifications = Stream.callback<void, PlatformError.PlatformError>(
+  return Stream.callback<void, PlatformError.PlatformError>(
     (events) =>
       Effect.acquireRelease(
         Effect.try({
           try: () => {
             let watched = identity();
+            let watchedEntry = filterEntryReplays ? readEntryIdentity(path) : null;
             const watcher = NodeFS.watch(directory, (event, filename) => {
               if (filename !== name && filename !== null) return;
+              if (filterEntryReplays) {
+                // FSEvents can replay creation of the entry after registration without replacing it.
+                const nextEntry = readEntryIdentity(path);
+                const sameExistingEntry = watchedEntry !== null && nextEntry === watchedEntry;
+                watchedEntry = nextEntry;
+                if (sameExistingEntry) return;
+              }
               // Windows reports "change" for a folder whenever something inside it is written.
               const current = identity();
               const replaced = current !== watched;
@@ -90,24 +106,6 @@ export const watchDirectoryEntry = (
         (watcher) => Effect.sync(() => watcher.close()),
       ).pipe(Effect.tap(() => Deferred.succeed(ready, undefined))),
     { bufferSize: 1, strategy: "sliding" },
-  );
-  if (!filterEntryReplays) return notifications;
-  const statEntry = Effect.promise(() => NodeFS.promises.lstat(path).catch(() => null));
-  return Stream.unwrap(
-    Effect.map(statEntry, (initial) => {
-      let current = entryIdentity(initial);
-      // FSEvents can replay creation of the entry after registration without replacing it.
-      return notifications.pipe(
-        Stream.filterEffect(() =>
-          Effect.map(statEntry, (info) => {
-            const next = entryIdentity(info);
-            const replaced = next !== current;
-            current = next;
-            return replaced;
-          }),
-        ),
-      );
-    }),
   );
 };
 
@@ -239,7 +237,7 @@ export const watchDirectoryPath = (
                 return ancestors.reduce(
                   (inner, watched) =>
                     watchDirectoryReplacements(
-                      (ready) => watchDirectoryEntry(watched, ready),
+                      (ready) => watchDirectoryEntry(watched, ready, true),
                       inner,
                     ),
                   watchContents,
