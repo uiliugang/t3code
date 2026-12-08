@@ -7511,6 +7511,312 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("recovers a rolled-back ACP thread when its pre-warm and first fallback fail", () =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const selfInvocation = yield* resolveSelfInvocation();
+      const mockAgentPath = yield* bundledMockAgentPath;
+      const instanceId = ProviderInstanceId.make("acp-test-deferred-reset-recovery");
+      const baseRuntime = makeMockRuntime({ childProcessSpawner, mockAgentPath });
+      const successfulRuntimes: Array<AcpAdapterV2RuntimeInput> = [];
+      let failReplacements = false;
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          makeRuntime: (runtimeInput) => {
+            if (failReplacements) {
+              return Effect.fail(
+                new EffectAcpErrors.AcpSpawnError({
+                  cause: new Error("replacement runtime unavailable"),
+                }),
+              );
+            }
+            return Effect.suspend(() => {
+              successfulRuntimes.push(runtimeInput);
+              return baseRuntime(runtimeInput);
+            });
+          },
+        },
+        selfInvocation,
+      });
+      const threadId = ThreadId.make("thread-acp-deferred-reset-recovery");
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-deferred-reset-recovery"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      yield* runtime.events.pipe(
+        Stream.runForEach((event) => Queue.offer(events, event)),
+        Effect.forkScoped,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+        }),
+      );
+      let firstTurnDone = false;
+      while (!firstTurnDone) {
+        const event = yield* Queue.take(events);
+        if (event.type === "turn.terminal") firstTurnDone = true;
+      }
+      // Every replacement attempt fails: the deferred pre-warm and the first ensureThread fallback.
+      failReplacements = true;
+      const rolledBack = yield* runtime.rollbackThread({
+        providerThread,
+        providerThreadTurns: [],
+        target: {
+          type: "thread_start",
+          checkpointId: CheckpointId.make("checkpoint-acp-deferred-reset-recovery"),
+          appRunOrdinal: 0,
+        },
+      });
+      assert.isNull(rolledBack.providerThread.nativeThreadRef);
+      const firstRetry = yield* runtime
+        .ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+          existingProviderThread: rolledBack.providerThread,
+          forceNewNativeThread: true,
+        })
+        .pipe(Effect.result);
+      assert.equal(firstRetry._tag, "Failure");
+      failReplacements = false;
+      // The retry spawns a fresh runtime instead of failing on the missing session forever.
+      const ensured = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+        existingProviderThread: rolledBack.providerThread,
+        forceNewNativeThread: true,
+      });
+      assert.isNotNull(ensured.nativeThreadRef);
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread: ensured,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+          ordinal: 2,
+        }),
+      );
+      let secondStatus: string | null = null;
+      while (secondStatus === null) {
+        const event = yield* Queue.take(events);
+        if (event.type === "turn.terminal") secondStatus = event.status;
+      }
+      assert.equal(secondStatus, "completed");
+      // The initial runtime plus exactly one recovered replacement.
+      assert.lengthOf(successfulRuntimes, 2);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("adopts a pre-warmed ACP session once before a forced replacement", () =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const selfInvocation = yield* resolveSelfInvocation();
+      const mockAgentPath = yield* bundledMockAgentPath;
+      const instanceId = ProviderInstanceId.make("acp-test-deferred-reset-adoption");
+      const replacementRuntimeGate = yield* Deferred.make<void>();
+      const runtimeInputs: Array<AcpAdapterV2RuntimeInput> = [];
+      const baseRuntime = makeMockRuntime({ childProcessSpawner, mockAgentPath });
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          makeRuntime: (runtimeInput) =>
+            Effect.suspend(() => {
+              const replacement = runtimeInputs.length > 0;
+              runtimeInputs.push(runtimeInput);
+              return replacement ? Deferred.await(replacementRuntimeGate) : Effect.void;
+            }).pipe(Effect.andThen(baseRuntime(runtimeInput))),
+        },
+        selfInvocation,
+      });
+      const threadId = ThreadId.make("thread-acp-deferred-reset-adoption");
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-deferred-reset-adoption"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      yield* runtime.events.pipe(
+        Stream.runForEach((event) => Queue.offer(events, event)),
+        Effect.forkScoped,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+        }),
+      );
+      let firstTurnDone = false;
+      while (!firstTurnDone) {
+        const event = yield* Queue.take(events);
+        if (event.type === "turn.terminal") firstTurnDone = true;
+      }
+      const rolledBack = yield* runtime.rollbackThread({
+        providerThread,
+        providerThreadTurns: [],
+        target: {
+          type: "thread_start",
+          checkpointId: CheckpointId.make("checkpoint-acp-deferred-reset-adoption"),
+          appRunOrdinal: 0,
+        },
+      });
+      yield* Deferred.succeed(replacementRuntimeGate, undefined);
+      // The pre-warmed session is adopted without spawning another runtime.
+      const adopted = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+        existingProviderThread: rolledBack.providerThread,
+        forceNewNativeThread: true,
+      });
+      assert.isNotNull(adopted.nativeThreadRef);
+      assert.lengthOf(runtimeInputs, 2);
+      // A second forced ensureThread before any turn must spawn a genuine replacement.
+      const replaced = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+        existingProviderThread: adopted,
+        forceNewNativeThread: true,
+      });
+      assert.isNotNull(replaced.nativeThreadRef);
+      assert.lengthOf(runtimeInputs, 3);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("does not let a different thread adopt another thread's pre-warmed session", () =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const selfInvocation = yield* resolveSelfInvocation();
+      const mockAgentPath = yield* bundledMockAgentPath;
+      const instanceId = ProviderInstanceId.make("acp-test-deferred-reset-ownership");
+      const replacementRuntimeGate = yield* Deferred.make<void>();
+      const runtimeInputs: Array<AcpAdapterV2RuntimeInput> = [];
+      const baseRuntime = makeMockRuntime({ childProcessSpawner, mockAgentPath });
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          makeRuntime: (runtimeInput) =>
+            Effect.suspend(() => {
+              const replacement = runtimeInputs.length > 0;
+              runtimeInputs.push(runtimeInput);
+              return replacement ? Deferred.await(replacementRuntimeGate) : Effect.void;
+            }).pipe(Effect.andThen(baseRuntime(runtimeInput))),
+        },
+        selfInvocation,
+      });
+      const threadId = ThreadId.make("thread-acp-deferred-reset-owner");
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-deferred-reset-owner"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+      yield* runtime.events.pipe(
+        Stream.runForEach((event) => Queue.offer(events, event)),
+        Effect.forkScoped,
+      );
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+        }),
+      );
+      let firstTurnDone = false;
+      while (!firstTurnDone) {
+        const event = yield* Queue.take(events);
+        if (event.type === "turn.terminal") firstTurnDone = true;
+      }
+      const rolledBack = yield* runtime.rollbackThread({
+        providerThread,
+        providerThreadTurns: [],
+        target: {
+          type: "thread_start",
+          checkpointId: CheckpointId.make("checkpoint-acp-deferred-reset-owner"),
+          appRunOrdinal: 0,
+        },
+      });
+      yield* Deferred.succeed(replacementRuntimeGate, undefined);
+      const adopted = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+        existingProviderThread: rolledBack.providerThread,
+        forceNewNativeThread: true,
+      });
+      assert.isNotNull(adopted.nativeThreadRef);
+      assert.lengthOf(runtimeInputs, 2);
+      // Another thread must spawn its own runtime, not reuse the one this thread adopted.
+      const otherThreadId = ThreadId.make("thread-acp-deferred-reset-other");
+      const other = yield* runtime.ensureThread({
+        threadId: otherThreadId,
+        modelSelection,
+        runtimePolicy,
+        existingProviderThread: { ...adopted, appThreadId: otherThreadId },
+        forceNewNativeThread: true,
+      });
+      assert.equal(other.appThreadId, otherThreadId);
+      assert.lengthOf(runtimeInputs, 3);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("closes the ACP runtime when the agent never answers session/close", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;

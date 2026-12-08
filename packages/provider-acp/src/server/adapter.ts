@@ -9983,7 +9983,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const pendingDeferredReset = yield* Ref.make<DeferredAcpRuntimeReset | undefined>(
           undefined,
         );
-        let freshUnpromptedSession = false;
+        let freshUnpromptedSession: { readonly threadId: ThreadId | null } | undefined = undefined;
 
         const cancelDeferredReset = Effect.fnUntraced(function* (
           pending: DeferredAcpRuntimeReset | undefined,
@@ -9999,16 +9999,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* Ref.set(runtimeRestartRequired, true);
             yield* Scope.close(stale, Exit.void).pipe(Effect.ignore);
           }
-          freshUnpromptedSession = false;
+          freshUnpromptedSession = undefined;
         });
 
         const spawnFreshRuntimeForThread = Effect.fnUntraced(function* (threadId: ThreadId | null) {
-          freshUnpromptedSession = false;
+          freshUnpromptedSession = undefined;
           prepareTerminalEnvironment(yield* readMcpContext(threadId));
           yield* startReplacementAcpRuntime(threadId, (candidate) =>
             commitReplacementSession(threadId, candidate),
           ).pipe(Effect.retry({ times: 1 }));
-          freshUnpromptedSession = true;
+          freshUnpromptedSession = { threadId };
         });
 
         const startDeferredReset = Effect.fnUntraced(function* (
@@ -10017,7 +10017,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           const earlier = yield* Ref.getAndSet(pendingDeferredReset, undefined);
           yield* cancelDeferredReset(earlier);
-          freshUnpromptedSession = false;
+          freshUnpromptedSession = undefined;
           const deferred = yield* Deferred.make<void, Cause.Cause<unknown>>();
           const closePreviousScope =
             previousScope === undefined
@@ -10036,7 +10036,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* startReplacementAcpRuntime(threadId, (candidate) =>
               commitReplacementSession(threadId, candidate),
             ).pipe(Effect.retry({ times: 1 }));
-            freshUnpromptedSession = true;
+            freshUnpromptedSession = { threadId };
           }).pipe(
             Effect.onInterrupt(() => closePreviousScope.pipe(Effect.ignore)),
             Effect.exit,
@@ -11682,6 +11682,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
             yield* awaitRuntimeTeardown();
             yield* awaitPendingDeferredReset(turnInput.threadId);
+            if ((yield* Ref.get(activeSessionId)) === null) {
+              yield* spawnFreshRuntimeForThread(turnInput.threadId);
+            }
             if (turnInput.providerThread.nativeThreadRef === null) {
               const adoptedSessionId = yield* Ref.get(activeSessionId);
               if (adoptedSessionId === null) {
@@ -11698,7 +11701,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 },
               };
             }
-            freshUnpromptedSession = false;
+            freshUnpromptedSession = undefined;
             const existing = yield* Ref.get(activeTurn);
             if (existing !== null) {
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({
@@ -12729,7 +12732,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               return yield* runtimeTransitionPermit.withPermit(
                 Effect.gen(function* () {
                   yield* awaitPendingDeferredReset(threadInput.threadId);
-                  if (threadInput.forceNewNativeThread && !freshUnpromptedSession) {
+                  if ((yield* Ref.get(activeSessionId)) === null) {
+                    yield* spawnFreshRuntimeForThread(threadInput.threadId);
+                  }
+                  const adoptsFreshSession =
+                    freshUnpromptedSession !== undefined &&
+                    (freshUnpromptedSession.threadId === null ||
+                      freshUnpromptedSession.threadId === threadInput.threadId);
+                  freshUnpromptedSession = undefined;
+                  if (threadInput.forceNewNativeThread && !adoptsFreshSession) {
                     const currentTurn = yield* Ref.get(activeTurn);
                     const pendingWork = yield* (
                       sessionRuntime.hasPendingBackgroundWork ?? Effect.succeed(false)
@@ -12826,7 +12837,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   yield* awaitRuntimeTeardown();
                   yield* awaitPendingDeferredReset(threadInput.providerThread.appThreadId);
                   const sessionId = yield* nativeThreadId(driver, threadInput.providerThread);
-                  freshUnpromptedSession = false;
+                  freshUnpromptedSession = undefined;
                   const previousItemIdentityVersion = itemIdentityVersion;
                   useProviderThreadIdentity(threadInput.providerThread);
                   const restorePreviousItemIdentity = Effect.sync(() => {
@@ -13575,7 +13586,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 Effect.gen(function* () {
                   yield* awaitRuntimeTeardown();
                   yield* awaitPendingDeferredReset(forkInput.sourceProviderThread.appThreadId);
-                  freshUnpromptedSession = false;
+                  freshUnpromptedSession = undefined;
                   useProviderThreadIdentity(forkInput.sourceProviderThread);
                   yield* restartRuntimeAfterTeardownIfRequired(
                     forkInput.sourceProviderThread.appThreadId,

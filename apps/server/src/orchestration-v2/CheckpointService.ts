@@ -990,6 +990,11 @@ export const layer: Layer.Layer<
       );
       const nested = yield* resolveNestedScopePaths(input.scopes);
       const snapshots: Array<Omit<CheckpointStore.RestoreCheckpointInput, "fallbackToHead">> = [];
+      // Refs written before `snapshots.push` still need cleanup if a sibling target interrupts us.
+      const createdPreRewindRefs: Array<{
+        readonly cwd: string;
+        readonly checkpointRef: CheckpointRef;
+      }> = [];
       // A snapshot that could not be put back is the only copy of the folder's pre-rewind state.
       const unrecovered = new Set<string>();
       yield* Effect.forEach(
@@ -1020,6 +1025,10 @@ export const layer: Layer.Layer<
                 checkpointRef: preRewindRef,
               });
               if (!kept) {
+                createdPreRewindRefs.push({
+                  cwd: target.scope.cwd,
+                  checkpointRef: preRewindRef,
+                });
                 yield* checkpointStore.captureCheckpoint({
                   ...folder,
                   checkpointRef: preRewindRef,
@@ -1054,19 +1063,27 @@ export const layer: Layer.Layer<
           ),
         ),
         Effect.ensuring(
-          Effect.suspend(() =>
-            Effect.forEach(
-              snapshots.filter((snapshot) => !unrecovered.has(snapshot.checkpointRef)),
-              (snapshot) =>
+          Effect.suspend(() => {
+            const cleanupRefs = new Map<
+              string,
+              { readonly cwd: string; readonly checkpointRef: CheckpointRef }
+            >();
+            for (const ref of [...snapshots, ...createdPreRewindRefs]) {
+              if (unrecovered.has(ref.checkpointRef)) continue;
+              cleanupRefs.set(`${ref.cwd}\u0000${ref.checkpointRef}`, ref);
+            }
+            return Effect.forEach(
+              cleanupRefs.values(),
+              (ref) =>
                 checkpointStore
                   .deleteCheckpointRefs({
-                    cwd: snapshot.cwd,
-                    checkpointRefs: [snapshot.checkpointRef],
+                    cwd: ref.cwd,
+                    checkpointRefs: [ref.checkpointRef],
                   })
                   .pipe(Effect.ignore),
               { discard: true },
-            ),
-          ),
+            );
+          }),
         ),
       );
     });
