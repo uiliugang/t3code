@@ -186,6 +186,70 @@ const recalledRewinds = new Map<
   }
 >();
 
+// While the confirm dialog is open the attachments download ahead of the user's choice; a
+// confirmation reuses them, and a cancelled dialog drops them.
+let prefetchedRevertedMessageAttachments:
+  | {
+      readonly environmentId: EnvironmentId;
+      readonly messageId: MessageId;
+      readonly attachmentIds: ReadonlySet<string>;
+      readonly files: Promise<ReadonlyMap<string, File>>;
+    }
+  | undefined;
+
+export function clearPrefetchedRevertedMessageAttachments(): void {
+  prefetchedRevertedMessageAttachments = undefined;
+}
+
+export function prefetchRevertedMessageAttachments(input: {
+  readonly message: ChatMessage;
+  readonly environmentId: EnvironmentId;
+  readonly createAssetUrl: Parameters<
+    typeof prepareRevertedMessageAttachments
+  >[0]["createAssetUrl"];
+}): void {
+  clearPrefetchedRevertedMessageAttachments();
+  const attachments = input.message.attachments ?? [];
+  if (attachments.length === 0) return;
+  const connection = readPreparedConnection(input.environmentId);
+  if (!connection) return;
+  const files = prepareRevertedMessageAttachments({
+    message: { ...input.message, attachments },
+    environmentId: input.environmentId,
+    httpBaseUrl: connection.httpBaseUrl,
+    createAssetUrl: input.createAssetUrl,
+  }).then(
+    (prepared) =>
+      new Map(attachments.map((attachment, index) => [attachment.id, prepared[index]!] as const)),
+  );
+  // A cancelled dialog may never await this; the confirmation still sees the rejection.
+  void files.catch(() => {});
+  prefetchedRevertedMessageAttachments = {
+    environmentId: input.environmentId,
+    messageId: input.message.id,
+    attachmentIds: new Set(attachments.map((attachment) => attachment.id)),
+    files,
+  };
+}
+
+function takePrefetchedRevertedMessageAttachments(
+  environmentId: EnvironmentId,
+  messageId: MessageId,
+  requested: ReadonlyArray<{ readonly id: string }>,
+): Promise<ReadonlyMap<string, File>> | undefined {
+  const prefetched = prefetchedRevertedMessageAttachments;
+  if (
+    prefetched === undefined ||
+    prefetched.environmentId !== environmentId ||
+    prefetched.messageId !== messageId ||
+    !requested.every((attachment) => prefetched.attachmentIds.has(attachment.id))
+  ) {
+    return undefined;
+  }
+  prefetchedRevertedMessageAttachments = undefined;
+  return prefetched.files;
+}
+
 export async function rewindToMessage(input: {
   readonly message: ChatMessage;
   readonly environmentId: EnvironmentId;
@@ -319,12 +383,25 @@ export async function rewindToMessage(input: {
     const files =
       requested.length === 0
         ? []
-        : await prepareRevertedMessageAttachments({
-            message: { ...message, attachments: requested },
-            environmentId,
-            httpBaseUrl: connection.httpBaseUrl,
-            createAssetUrl: input.createAssetUrl,
-          });
+        : await (async () => {
+            const prefetched = takePrefetchedRevertedMessageAttachments(
+              environmentId,
+              message.id,
+              requested,
+            );
+            if (prefetched !== undefined) {
+              const prepared = await prefetched.catch(() => undefined);
+              if (prepared !== undefined) {
+                return requested.map((attachment) => prepared.get(attachment.id)!);
+              }
+            }
+            return prepareRevertedMessageAttachments({
+              message: { ...message, attachments: requested },
+              environmentId,
+              httpBaseUrl: connection.httpBaseUrl,
+              createAssetUrl: input.createAssetUrl,
+            });
+          })();
     const currentDraft = store.getComposerDraft(draftTarget);
     const retained = new Set(needed(currentDraft));
     const requestedAttachments = new Set(requested);

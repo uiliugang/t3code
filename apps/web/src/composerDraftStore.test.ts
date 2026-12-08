@@ -21,6 +21,7 @@ import {
   defaultInstanceIdForDriver,
   DEFAULT_MODEL_BY_PROVIDER,
   EnvironmentId,
+  MessageId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -153,6 +154,7 @@ function makeTerminalContext(input: {
 function resetComposerDraftStore() {
   useComposerDraftStore.setState({
     rewindingThreadKeys: new Set(),
+    rewindingTargetByThreadKey: new Map(),
     draftsByThreadKey: {},
     draftThreadsByThreadKey: {},
     logicalProjectDraftThreadKeyByLogicalProjectKey: {},
@@ -713,12 +715,25 @@ describe("composerDraftStore project draft thread mapping", () => {
           threadKeyFor(threadId, TEST_ENVIRONMENT_ID),
           threadKeyFor(otherThreadId, OTHER_TEST_ENVIRONMENT_ID),
         ]),
+        rewindingTargetByThreadKey: new Map([
+          [
+            threadKeyFor(threadId, TEST_ENVIRONMENT_ID),
+            { messageId: MessageId.make("local-message"), turnCount: 1 },
+          ],
+          [
+            threadKeyFor(otherThreadId, OTHER_TEST_ENVIRONMENT_ID),
+            { messageId: MessageId.make("remote-message"), turnCount: 2 },
+          ],
+        ]),
       });
 
       clearComposerDraftsEnvironment(TEST_ENVIRONMENT_ID);
 
       const next = useComposerDraftStore.getState();
       expect([...next.rewindingThreadKeys]).toEqual([
+        threadKeyFor(otherThreadId, OTHER_TEST_ENVIRONMENT_ID),
+      ]);
+      expect([...next.rewindingTargetByThreadKey.keys()]).toEqual([
         threadKeyFor(otherThreadId, OTHER_TEST_ENVIRONMENT_ID),
       ]);
       expect(next.getDraftThreadByProjectRef(projectRef)).toBeNull();

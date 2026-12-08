@@ -939,6 +939,9 @@ function makeLocalCommandHarness(input: {
   readonly logoutFailure?: string;
   readonly openFailure?: unknown;
   readonly ensureThreadFailure?: unknown;
+  /** Native id the ensuring session reports, e.g. for a rollback that pre-warmed a fresh session. */
+  readonly ensureThreadNativeId?: string;
+  readonly providerCanRollbackConversation?: boolean;
   readonly historyReadFailureAfterFallback?: unknown;
   readonly resumeFailure?: ProviderAdapter.ProviderAdapterV2Error;
   readonly interruptOpen?: boolean;
@@ -1580,7 +1583,20 @@ function makeLocalCommandHarness(input: {
       ),
     ),
   );
-  const fallbackEnsureThread = vi.fn(() => Effect.succeed(providerThread));
+  const ensuredThread =
+    input.ensureThreadNativeId === undefined
+      ? providerThread
+      : {
+          ...providerThread,
+          nativeThreadRef: {
+            driver: providerThread.driver,
+            nativeId: input.ensureThreadNativeId,
+            strength: "strong" as const,
+          },
+        };
+  const fallbackEnsureThread = vi.fn(
+    (_input?: ProviderAdapter.ProviderAdapterV2EnsureThreadInput) => Effect.succeed(ensuredThread),
+  );
   const providerSession = {
     id: providerSessionId,
     driver: providerThread.driver,
@@ -1595,6 +1611,12 @@ function makeLocalCommandHarness(input: {
         canForkWhileSourceRunning:
           input.canForkWhileSourceRunning ??
           CodexProviderCapabilitiesV2.threads.canForkWhileSourceRunning,
+      },
+      checkpointing: {
+        ...CodexProviderCapabilitiesV2.checkpointing,
+        providerCanRollbackConversation:
+          input.providerCanRollbackConversation ??
+          CodexProviderCapabilitiesV2.checkpointing.providerCanRollbackConversation,
       },
       turns: {
         ...CodexProviderCapabilitiesV2.turns,
@@ -1682,7 +1704,7 @@ function makeLocalCommandHarness(input: {
                 ? Effect.succeed({
                     driver: providerThread.driver,
                     providerSession,
-                    ensureThread: () => Effect.succeed(providerThread),
+                    ensureThread: fallbackEnsureThread,
                     resumeThread: () => Effect.succeed(projection.providerThreads[0]),
                     startTurn,
                   } as never)
@@ -1864,7 +1886,9 @@ function makeLocalCommandHarness(input: {
             }),
         }),
         IdAllocator.layer,
-        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
+        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({
+          allocate: () => Effect.succeed(0),
+        }),
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
           runForThread: input.runSetup ?? (() => Effect.succeed({ status: "no-script" })),
         }),
@@ -4731,4 +4755,132 @@ effectIt.effect.each([
       expect.objectContaining({ sentByPerson: false }),
     );
   }),
+);
+
+effectIt.effect(
+  "replays kept history after a non-truncating rollback without spawning a second native session",
+  () => {
+    const harness = makeLocalCommandHarness({
+      text: "Continue",
+      previousTurn: { runStatus: "completed", turnStatus: "completed" },
+      providerCanRollbackConversation: false,
+      ensureThreadNativeId: "recovered-native-session",
+    });
+    return Effect.gen(function* () {
+      const initial = harness.projection();
+      const currentRun = { ...initial.runs.at(-1)!, ordinal: 3 };
+      const providerThreadId = currentRun.providerThreadId!;
+      const currentAttempt = initial.attempts.find(
+        (candidate) => candidate.id === currentRun.activeAttemptId,
+      )!;
+      const keptRun = {
+        ...currentRun,
+        id: RunId.make("kept-run"),
+        ordinal: 1,
+        status: "completed" as const,
+        activeAttemptId: RunAttemptId.make("kept-attempt"),
+        startedAt: initial.updatedAt,
+        completedAt: initial.updatedAt,
+      };
+      const rolledBackRun = {
+        ...currentRun,
+        id: RunId.make("rolled-back-run"),
+        ordinal: 2,
+        status: "rolled_back" as const,
+        activeAttemptId: RunAttemptId.make("rolled-back-attempt"),
+        startedAt: initial.updatedAt,
+        completedAt: initial.updatedAt,
+      };
+      const keptAttempt = {
+        ...currentAttempt,
+        id: keptRun.activeAttemptId,
+        runId: keptRun.id,
+        providerThreadId,
+        status: "completed" as const,
+        startedAt: initial.updatedAt,
+        completedAt: initial.updatedAt,
+      };
+      const rolledBackAttempt = {
+        ...currentAttempt,
+        id: rolledBackRun.activeAttemptId,
+        runId: rolledBackRun.id,
+        providerThreadId,
+        status: "completed" as const,
+        startedAt: initial.updatedAt,
+        completedAt: initial.updatedAt,
+      };
+      const providerTurn = (id: string, attempt: typeof keptAttempt, ordinal: number) => ({
+        id: ProviderTurnId.make(id),
+        providerThreadId,
+        nodeId: attempt.rootNodeId,
+        runAttemptId: attempt.id,
+        nativeTurnRef: null,
+        ordinal,
+        status: "completed" as const,
+        startedAt: initial.updatedAt,
+        completedAt: initial.updatedAt,
+      });
+      harness.setProjection({
+        ...initial,
+        runs: [keptRun, rolledBackRun, currentRun],
+        attempts: [keptAttempt, rolledBackAttempt, currentAttempt],
+        providerThreads: initial.providerThreads.map((thread) => ({
+          ...thread,
+          nativeThreadRef: null,
+        })),
+        providerTurns: [
+          providerTurn("kept-turn", keptAttempt, 1),
+          providerTurn("rolled-back-turn", rolledBackAttempt, 2),
+        ],
+      });
+      harness.prepareProviderHandoff.mockImplementation((handoff) =>
+        Effect.succeed({
+          ...handoff,
+          id: ContextHandoffId.make("rolled-back-recovery-handoff"),
+          createdByProviderInstanceId: handoff.toProviderInstanceId,
+          status: "ready",
+          summaryMessageId: null,
+          summaryText: "ROLLED_BACK_HISTORY",
+          updatedAt: handoff.createdAt,
+        }),
+      );
+
+      yield* harness.start;
+
+      // A rollback pre-warmed a fresh session, so the adapter adopts it without a second spawn.
+      expect(harness.fallbackEnsureThread).toHaveBeenCalledTimes(1);
+      expect(harness.fallbackEnsureThread.mock.calls[0]?.[0]).not.toHaveProperty(
+        "forceNewNativeThread",
+      );
+      expect(harness.startRootRun).toHaveBeenCalledTimes(1);
+
+      const handoffEvent = harness.events.find(
+        (event) =>
+          event.type === "context-handoff.updated" &&
+          event.runId === currentRun.id &&
+          event.payload.summaryText === "ROLLED_BACK_HISTORY",
+      );
+      expect(handoffEvent).toBeDefined();
+      expect(
+        harness
+          .projection()
+          .contextHandoffs.find((handoff) => handoff.id === "rolled-back-recovery-handoff"),
+      ).toBeDefined();
+
+      // The run receives a delivery session, so the recovered summary reaches its prompt.
+      const controls = harness.startRootRun.mock.calls[0]?.[0];
+      expect(controls).toBeDefined();
+      if (controls === undefined) return;
+      yield* controls.session.startTurn({
+        message: {
+          messageId: MessageId.make("recovered-message"),
+          text: "Continue",
+          attachments: [],
+        },
+      } as never);
+      const prompt = harness.startTurn.mock.calls[0]?.[0].message.text;
+      expect(prompt).toContain("ROLLED_BACK_HISTORY");
+      expect(prompt).toContain("Continue");
+    }).pipe(Effect.provide(harness.layer));
+  },
 );

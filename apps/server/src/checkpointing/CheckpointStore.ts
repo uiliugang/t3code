@@ -76,6 +76,12 @@ export class CheckpointStore extends Context.Service<
     ) => Effect.Effect<VcsCheckpointRange | null, CheckpointStoreError>;
 
     /**
+     * True only when the checkout still matches the checkpoint exactly: no staged, unstaged or
+     * untracked change, and every submodule unchanged. False whenever that cannot be proven.
+     */
+    readonly isCheckpointUnchanged: VcsCheckpointOps["isCheckpointUnchanged"];
+
+    /**
      * HEAD's commit when the folder matches it exactly: nothing staged, modified or untracked.
      * Null otherwise. One status, where a capture stages the whole worktree.
      */
@@ -138,6 +144,13 @@ export const make = Effect.gen(function* () {
   )(function* (input) {
     const checkpoints = yield* resolveCheckpoints(input.cwd);
     return yield* checkpoints.captureCheckpoint(input);
+  });
+
+  const isCheckpointUnchanged: CheckpointStore["Service"]["isCheckpointUnchanged"] = Effect.fn(
+    "CheckpointStore.isCheckpointUnchanged",
+  )(function* (input) {
+    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    return yield* checkpoints.isCheckpointUnchanged(input);
   });
 
   const resolveCleanHead: CheckpointStore["Service"]["resolveCleanHead"] = Effect.fn(
@@ -205,6 +218,7 @@ export const make = Effect.gen(function* () {
   return CheckpointStore.of({
     isGitRepository,
     captureCheckpoint,
+    isCheckpointUnchanged,
     resolveCleanHead,
     captureHeadCheckpoint,
     hasCheckpointRef,

@@ -11,6 +11,7 @@ import {
   DEFAULT_MODEL_BY_PROVIDER,
   defaultInstanceIdForDriver,
   EnvironmentId,
+  MessageId,
   ModelSelection,
   ProjectId,
   ProviderInstanceId,
@@ -576,6 +577,11 @@ interface ComposerDraftStoreState {
    */
   promotedDraftRedirects: Record<string, ScopedThreadRef>;
   rewindingThreadKeys: ReadonlySet<string>;
+  /** The message being rewound to, so the timeline can dim the turns it will discard. */
+  rewindingTargetByThreadKey: ReadonlyMap<
+    string,
+    { readonly messageId: MessageId; readonly turnCount: number }
+  >;
   stickyModelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>>;
   stickyOptionsByModelByProvider: Partial<
     Record<ProviderInstanceId, Partial<Record<string, ReadonlyArray<ProviderOptionSelection>>>>
@@ -2934,6 +2940,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
         backgroundSubmissionThreadKeys: {},
         promotedDraftRedirects: {},
         rewindingThreadKeys: new Set<string>(),
+        rewindingTargetByThreadKey: new Map(),
         stickyModelSelectionByProvider: {},
         stickyOptionsByModelByProvider: {},
         stickyActiveProvider: null,
@@ -4926,6 +4933,11 @@ export function clearComposerDraftsEnvironment(environmentId: EnvironmentId): vo
       rewindingThreadKeys: new Set(
         [...state.rewindingThreadKeys].filter(
           (threadKey) => parseScopedThreadKey(threadKey)?.environmentId !== environmentId,
+        ),
+      ),
+      rewindingTargetByThreadKey: new Map(
+        [...state.rewindingTargetByThreadKey].filter(
+          ([threadKey]) => parseScopedThreadKey(threadKey)?.environmentId !== environmentId,
         ),
       ),
     };

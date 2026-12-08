@@ -92,11 +92,25 @@ export interface VcsDeleteCheckpointRefsInput {
   readonly checkpointRefs: ReadonlyArray<CheckpointRef>;
 }
 
+export interface VcsCheckpointUnchangedInput {
+  readonly cwd: string;
+  readonly checkpointRef: CheckpointRef;
+  /** Folders below `cwd` left out, as in a capture. */
+  readonly excludePaths?: ReadonlyArray<string>;
+}
+
 export interface VcsCheckpointOps {
   /** The range from `previousCheckpointRef`, or null when there is none to compare with. */
   readonly captureCheckpoint: (
     input: VcsCaptureCheckpointInput,
   ) => Effect.Effect<VcsCheckpointRange | null, VcsError>;
+  /**
+   * True only when the checkout still matches the checkpoint exactly: no staged, unstaged or
+   * untracked change, and every submodule unchanged. False whenever that cannot be proven.
+   */
+  readonly isCheckpointUnchanged: (
+    input: VcsCheckpointUnchangedInput,
+  ) => Effect.Effect<boolean, VcsError>;
   /**
    * HEAD's commit when the folder matches it exactly: nothing staged, modified or untracked.
    * Null otherwise. One status, where a capture stages the whole worktree.

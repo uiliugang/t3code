@@ -35,7 +35,7 @@ import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
-import { rewindToMessage } from "./chatViewSend";
+import { prefetchRevertedMessageAttachments, rewindToMessage } from "./chatViewSend";
 import { makeThreadErrorSetter } from "../ChatView.logic";
 interface TimelineRewindInput {
   readonly environmentId: EnvironmentId;
@@ -146,12 +146,22 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       return;
     }
     if (restoreFiles === undefined) {
+      // Start the downloads while the user reads the dialog; confirming reuses them.
+      prefetchRevertedMessageAttachments({
+        message,
+        environmentId,
+        createAssetUrl: createAttachmentAssetUrl,
+      });
       openRevertConfirm(routeThreadKey, { turnCount, messageId });
       return;
     }
 
     useComposerDraftStore.setState((store) => ({
       rewindingThreadKeys: new Set(store.rewindingThreadKeys).add(routeThreadKey),
+      rewindingTargetByThreadKey: new Map(store.rewindingTargetByThreadKey).set(routeThreadKey, {
+        messageId,
+        turnCount,
+      }),
     }));
     setThreadError(activeThread.id, null);
     const rewind = await rewindToMessage({
@@ -180,7 +190,12 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     useComposerDraftStore.setState((store) => {
       const remaining = new Set(store.rewindingThreadKeys);
       remaining.delete(routeThreadKey);
-      return { rewindingThreadKeys: remaining };
+      const remainingTargets = new Map(store.rewindingTargetByThreadKey);
+      remainingTargets.delete(routeThreadKey);
+      return {
+        rewindingThreadKeys: remaining,
+        rewindingTargetByThreadKey: remainingTargets,
+      };
     });
     if (rewind.error !== null) {
       setThreadError(activeThread.id, rewind.error);

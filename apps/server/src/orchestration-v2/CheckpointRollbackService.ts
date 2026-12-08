@@ -439,23 +439,50 @@ export const layer: Layer.Layer<
         thread: context.thread,
         modelSelection,
       });
+      // Rolled-back turns remain in audit history but no longer exist in the provider conversation.
+      const rolledBackAttemptIds = new Set(context.rolledBackAttemptIds);
+      const providerThreadTurns = context.providerTurns.filter(
+        (turn) =>
+          turn.providerThreadId === providerThread.id &&
+          (turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId)),
+      );
+      // A first prompt stopped before the provider started left no native conversation to rewind.
+      const providerNeverStarted =
+        providerThread.nativeThreadRef?.nativeId == null && providerThreadTurns.length === 0;
+      const providerRollbackRequired = runsToRollback.length > 0 && !providerNeverStarted;
+      // A provider that cannot truncate replaces its native conversation anyway. A cold session
+      // would only be started to throw that session away, so reset the thread without opening it.
+      const providerCanTruncate =
+        context.providerSession?.capabilities.checkpointing.providerCanRollbackConversation ?? true;
+      const openProviderSession =
+        providerRollbackRequired &&
+        (providerCanTruncate ||
+          (yield* sessions.isLive(providerThread.providerSessionId).pipe(
+            // A manager mock without `isLive` must not decide this; assume live and open.
+            Effect.catchCause(() => Effect.succeed(true)),
+          )));
+      // A skipped open never checks compatibility itself; the checkout was still recreated.
+      if (!openProviderSession) yield* ensureProviderCanOpen;
       const existingSession = context.providerSession;
-      const session = yield* sessions.open({
-        threadId: input.threadId,
-        providerSessionId: providerThread.providerSessionId,
-        modelSelection,
-        runtimePolicy: resolvedRuntimePolicy,
-        expectedDriver,
-        ...(existingSession === undefined ? {} : { resumeFromSession: existingSession }),
-        ...(providerThread.nativeThreadRef?.nativeId == null
-          ? {}
-          : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
-        ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
-          ? {}
-          : {
-              initialProviderItemIdentityVersion: providerThread.nativeMetadata.itemIdentityVersion,
-            }),
-      });
+      const session = openProviderSession
+        ? yield* sessions.open({
+            threadId: input.threadId,
+            providerSessionId: providerThread.providerSessionId,
+            modelSelection,
+            runtimePolicy: resolvedRuntimePolicy,
+            expectedDriver,
+            ...(existingSession === undefined ? {} : { resumeFromSession: existingSession }),
+            ...(providerThread.nativeThreadRef?.nativeId == null
+              ? {}
+              : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
+            ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
+              ? {}
+              : {
+                  initialProviderItemIdentityVersion:
+                    providerThread.nativeMetadata.itemIdentityVersion,
+                }),
+          })
+        : undefined;
       if (setAside !== undefined) {
         const { aside } = setAside;
         setAside = undefined;
@@ -469,28 +496,30 @@ export const layer: Layer.Layer<
           ),
         );
       }
-
-      // Rolled-back turns remain in audit history but no longer exist in the provider conversation.
-      const rolledBackAttemptIds = new Set(context.rolledBackAttemptIds);
-      const providerThreadTurns = context.providerTurns.filter(
-        (turn) =>
-          turn.providerThreadId === providerThread.id &&
-          (turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId)),
-      );
-
-      // A first prompt stopped before the provider started left no native conversation to rewind.
-      const providerNeverStarted =
-        providerThread.nativeThreadRef?.nativeId == null && providerThreadTurns.length === 0;
       const finishRollback = Effect.gen(function* () {
-        const snapshot =
-          runsToRollback.length === 0 || providerNeverStarted
-            ? { providerThread }
-            : yield* session.rollbackThread({
-                providerThread,
-                target: rollbackTarget,
-                runtimePolicy: resolvedRuntimePolicy,
-                providerThreadTurns,
-              });
+        let snapshot: { readonly providerThread: typeof providerThread };
+        if (runsToRollback.length === 0 || providerNeverStarted) {
+          snapshot = { providerThread };
+        } else if (session !== undefined) {
+          snapshot = yield* session.rollbackThread({
+            providerThread,
+            target: rollbackTarget,
+            runtimePolicy: resolvedRuntimePolicy,
+            providerThreadTurns,
+          });
+        } else {
+          // The session stays cold; the next turn starts a fresh native conversation.
+          const now = yield* DateTime.now;
+          snapshot = {
+            providerThread: {
+              ...providerThread,
+              nativeThreadRef: null,
+              nativeConversationHeadRef: null,
+              status: "idle",
+              updatedAt: now,
+            },
+          };
+        }
         if (restoreFiles && scope.workspace === undefined)
           yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });
         // Lock against full-row thread writes that could restore the old native session after rollback.
@@ -649,21 +678,26 @@ export const layer: Layer.Layer<
 
       // Ref deletion takes the folder lock and can wait for an in-flight capture.
       const staleScopeCheckpoints = staleCheckpoints.filter((stale) => stale.scopeId === scope.id);
-      if (staleScopeCheckpoints.length > 0) {
-        yield* checkpoints.deleteStaleRefs({ scope, checkpoints: staleScopeCheckpoints }).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning("Edit from here kept stale checkpoint refs", {
-              threadId: input.threadId,
-              cause,
-            }),
-          ),
-        );
-      }
-      yield* checkpoints.discardRepositorySnapshots({
-        rootScope: scope,
-        thread: context.thread,
-        ordinals: runsToRollback.map((run) => run.ordinal),
-      });
+      yield* Effect.all(
+        [
+          staleScopeCheckpoints.length === 0
+            ? Effect.void
+            : checkpoints.deleteStaleRefs({ scope, checkpoints: staleScopeCheckpoints }).pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("Edit from here kept stale checkpoint refs", {
+                    threadId: input.threadId,
+                    cause,
+                  }),
+                ),
+              ),
+          checkpoints.discardRepositorySnapshots({
+            rootScope: scope,
+            thread: context.thread,
+            ordinals: runsToRollback.map((run) => run.ordinal),
+          }),
+        ],
+        { concurrency: 2, discard: true },
+      );
     }, Effect.scoped);
 
     return CheckpointRollbackServiceV2.of({
