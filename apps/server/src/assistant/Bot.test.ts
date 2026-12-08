@@ -2170,16 +2170,34 @@ describe("BotSweeper", () => {
           yield* Queue.unbounded<
             Extract<OrchestrationV2Command, { readonly type: "thread.pull-request.unlink" }>
           >();
-        const getThreadProjection = vi.fn(() =>
-          Effect.succeed({
-            runs: [{ ...monitorRun, status: monitorRunStatus }],
-            messages: [
-              {
-                id: monitorMessageId,
-                notification: { source: monitorSource, outcome: "updated", summary: "Merged" },
-              },
-            ],
-          } as never),
+        const getThreadRecords = vi.fn(
+          (
+            _threadId: ThreadId,
+            fields: ReadonlyArray<string>,
+            _filter?: {
+              readonly runStatuses?: ReadonlyArray<string>;
+              readonly messageIds?: ReadonlyArray<MessageId>;
+              readonly monitorNotificationsOnly?: boolean;
+            },
+          ) =>
+            fields.includes("runs")
+              ? Effect.succeed(
+                  (monitorRunStatus === "running"
+                    ? { runs: [{ ...monitorRun, status: monitorRunStatus }] }
+                    : { runs: [] }) as never,
+                )
+              : Effect.succeed({
+                  messages: [
+                    {
+                      id: monitorMessageId,
+                      notification: {
+                        source: monitorSource,
+                        outcome: "updated",
+                        summary: "Merged",
+                      },
+                    },
+                  ],
+                } as never),
         );
 
         const layer = BotSweeper.layer.pipe(
@@ -2206,7 +2224,7 @@ describe("BotSweeper", () => {
           Layer.provide(
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getThreadShell: (id) => Effect.succeed(id === botThreadId ? botShell : null),
-              getThreadProjection,
+              getThreadRecords,
             }),
           ),
           Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
@@ -2235,7 +2253,17 @@ describe("BotSweeper", () => {
           const sweeper = yield* BotSweeper.BotSweeper;
           yield* sweeper.start();
           yield* TestClock.adjust(0);
-          assert.isAbove(getThreadProjection.mock.calls.length, 0);
+          // Only live runs and their monitor wakes are read, never the whole Bot projection.
+          assert.equal(getThreadRecords.mock.calls.length, 2);
+          assert.deepEqual(getThreadRecords.mock.calls[0]?.[1], ["runs"]);
+          assert.deepEqual(getThreadRecords.mock.calls[0]?.[2], {
+            runStatuses: ["preparing", "queued", "starting", "running", "waiting"],
+          });
+          assert.deepEqual(getThreadRecords.mock.calls[1]?.[1], ["messages"]);
+          assert.deepEqual(getThreadRecords.mock.calls[1]?.[2], {
+            messageIds: [monitorMessageId],
+            monitorNotificationsOnly: true,
+          });
           assert.equal(yield* Queue.size(unlinks), 0);
 
           // The run ends; the queued merged notice is delivered before the link goes away.
@@ -2300,35 +2328,42 @@ describe("BotSweeper", () => {
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThreadShell: (id) => Effect.succeed(id === botThreadId ? botShell : null),
             getShellSnapshot: () => Effect.succeed({ threads: [] } as never),
-            getThreadProjection: () =>
-              Effect.succeed({
-                runs: [
-                  {
-                    id: RunId.make("run:bot-periodic-monitor"),
-                    status: monitorRunStatus,
-                    userMessageId: monitorMessageId,
-                  },
-                ],
-                messages: [
-                  {
-                    id: monitorMessageId,
-                    notification: {
-                      source: {
-                        kind: "monitor",
-                        pullRequest: {
-                          host: "github.com",
-                          repository: "acme/app",
-                          number: 401,
-                          watchStartedAt: NOW_ISO,
-                          headSha: null,
+            getThreadRecords: (_threadId: ThreadId, fields: ReadonlyArray<string>) =>
+              fields.includes("runs")
+                ? Effect.succeed(
+                    (monitorRunStatus === "running"
+                      ? {
+                          runs: [
+                            {
+                              id: RunId.make("run:bot-periodic-monitor"),
+                              status: monitorRunStatus,
+                              userMessageId: monitorMessageId,
+                            },
+                          ],
+                        }
+                      : { runs: [] }) as never,
+                  )
+                : Effect.succeed({
+                    messages: [
+                      {
+                        id: monitorMessageId,
+                        notification: {
+                          source: {
+                            kind: "monitor",
+                            pullRequest: {
+                              host: "github.com",
+                              repository: "acme/app",
+                              number: 401,
+                              watchStartedAt: NOW_ISO,
+                              headSha: null,
+                            },
+                          },
+                          outcome: "updated",
+                          summary: "Merged",
                         },
                       },
-                      outcome: "updated",
-                      summary: "Merged",
-                    },
-                  },
-                ],
-              } as never),
+                    ],
+                  } as never),
           }),
         ),
         Layer.provide(Layer.mock(ProjectService.ProjectService)({})),

@@ -22,7 +22,6 @@ describe("canManuallyContinueRun", () => {
     ["provider_error", false, true],
     ["transport_error", true, true],
     ["transport_error", false, true],
-    ["permission_error", false, true],
     ["unknown", null, true],
     ["unknown", false, true],
     ["validation_error", true, false],
@@ -35,6 +34,27 @@ describe("canManuallyContinueRun", () => {
         { class: failureClass, message: "Provider failed", code: null, retryable },
       ),
     ).toBe(expected);
+  });
+
+  it("only offers a manual retry for permission errors that require validation", () => {
+    expect(
+      canManuallyContinueRun(
+        { status: "failed" },
+        {
+          class: "permission_error",
+          message: "Sign in again",
+          code: "VALIDATION_REQUIRED",
+          retryable: false,
+        },
+      ),
+    ).toBe(true);
+    // A command such as `/logout` that failed before the provider turn started has no code.
+    expect(
+      canManuallyContinueRun(
+        { status: "failed" },
+        { class: "permission_error", message: "Sign out failed", code: null, retryable: false },
+      ),
+    ).toBe(false);
   });
 
   it("keeps interrupted runs resumable and rejects other outcomes or missing failures", () => {

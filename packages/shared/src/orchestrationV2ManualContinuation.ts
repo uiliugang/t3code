@@ -15,7 +15,9 @@ export function canManuallyContinueRun(
     failure.class === "usage_limit" ||
     failure.class === "provider_error" ||
     failure.class === "transport_error" ||
-    failure.class === "permission_error" ||
+    // Only a permission failure that asks the user to authenticate can be retried manually; a
+    // command that failed before the provider turn started (for example `/logout`) cannot.
+    (failure.class === "permission_error" && failure.code === "VALIDATION_REQUIRED") ||
     failure.class === "unknown"
   );
 }

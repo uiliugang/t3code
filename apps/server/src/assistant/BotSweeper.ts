@@ -3,7 +3,8 @@ import {
   MessageId,
   type ModelSelection,
   type OrchestrationProjectShell,
-  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2NotificationSource,
+  type OrchestrationV2RunStatus,
   type OrchestrationV2ThreadShell,
   type PullRequestListEntry,
   type ServerSettings,
@@ -54,6 +55,19 @@ const PR_SWEEP_INTERVAL: Duration.Input = "10 minutes";
 const STALE_RUN_SWEEP_INTERVAL: Duration.Input = "5 minutes";
 const STALE_RUN_THRESHOLD_MS = 20 * 60_000;
 const PR_DISCOVERY_LIMIT = 20;
+/** Every run status for which `!isTerminalRunStatus(status)` holds, so the status index answers the read. */
+const NON_TERMINAL_RUN_STATUSES = [
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+] as const satisfies ReadonlyArray<OrchestrationV2RunStatus>;
+
+type MonitorNotificationSource = Extract<
+  OrchestrationV2NotificationSource,
+  { readonly kind: "monitor" }
+>;
 
 interface CharterFlags {
   readonly botName: string;
@@ -120,23 +134,14 @@ function isSupervisedTopLevelThread(
   return settings.botGlobalSupervision || settings.botWatchedThreadIds.includes(shell.id);
 }
 
-/**
- * Whether a live run of the Bot thread was woken by a monitor notice about this pull request.
- * Ending the watch unlinks the link, so removing it now would make that run's wake look stale.
- */
-function hasActiveMonitorWakeForPullRequest(
-  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
+/** Whether a monitor wake about this pull request backs the source. */
+function monitorSourceCoversPullRequest(
+  source: MonitorNotificationSource,
   key: ReturnType<typeof normalizeThreadPullRequestKey>,
 ): boolean {
-  return projection.runs.some((run) => {
-    if (isTerminalRunStatus(run.status)) return false;
-    const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
-    const source = message?.notification?.source;
-    if (source?.kind !== "monitor") return false;
-    return [source.pullRequest, ...(source.otherPullRequests ?? [])].some(
-      (stamp) => stamp !== undefined && threadPullRequestKeysEqual(key, stamp),
-    );
-  });
+  return [source.pullRequest, ...(source.otherPullRequests ?? [])].some(
+    (stamp) => stamp !== undefined && threadPullRequestKeysEqual(key, stamp),
+  );
 }
 
 function actionableIssuesForPullRequest(pr: PullRequestListEntry): ReadonlyArray<string> {
@@ -230,10 +235,23 @@ const make = Effect.gen(function* () {
         readonly unlinkKey: string;
         readonly key: ReturnType<typeof normalizeThreadPullRequestKey>;
       }> = [];
-      let botProjection:
-        | Pick<OrchestrationV2ThreadProjection, "runs" | "messages">
-        | null
-        | undefined;
+      // Read only the live runs and their monitor wakes, not the whole Bot thread history.
+      let activeMonitorSources: ReadonlyArray<MonitorNotificationSource> | null | undefined;
+      const readActiveMonitorSources = Effect.gen(function* () {
+        const active = yield* projections.getThreadRecords(botThreadId, ["runs"], {
+          runStatuses: NON_TERMINAL_RUN_STATUSES,
+        });
+        if (active.runs.length === 0) return [] as ReadonlyArray<MonitorNotificationSource>;
+        const messages = yield* projections.getThreadRecords(botThreadId, ["messages"], {
+          messageIds: active.runs.map((run) => run.userMessageId),
+          monitorNotificationsOnly: true,
+        });
+        const byId = new Map(messages.messages.map((message) => [message.id, message]));
+        return active.runs.flatMap((run) => {
+          const source = byId.get(run.userMessageId)?.notification?.source;
+          return source?.kind === "monitor" ? [source] : [];
+        });
+      }).pipe(Effect.orElseSucceed(() => null));
       for (const link of visibleThreadPullRequests(links)) {
         // Leave watched links until PullRequestWatchReactor ends the watch and wakes Bot.
         if (link.snapshot?.state !== "merged" || link.watch !== undefined) continue;
@@ -241,12 +259,14 @@ const make = Effect.gen(function* () {
         // A wake queued when the watch ended may still wait behind Bot's busy run. Unlinking now
         // would make its monitor stamp stale and cancel it; prune again once that run ends.
         if (link.endedWatch !== undefined) {
-          if (botProjection === undefined) {
-            botProjection = yield* projections
-              .getThreadProjection(botThreadId)
-              .pipe(Effect.orElseSucceed(() => null));
+          if (activeMonitorSources === undefined) {
+            activeMonitorSources = yield* readActiveMonitorSources;
           }
-          if (botProjection === null || hasActiveMonitorWakeForPullRequest(botProjection, key)) {
+          // A failed read keeps the link so a later sweep can re-check it.
+          if (
+            activeMonitorSources === null ||
+            activeMonitorSources.some((source) => monitorSourceCoversPullRequest(source, key))
+          ) {
             continue;
           }
         }
