@@ -57,12 +57,12 @@ function Surface({
         "relative isolate border-0 bg-transparent shadow-none [--chat-composer-attached-tint:transparent]",
         variantColors[variant],
         detached
-          ? "[--chat-composer-attachment-overlap:0px] before:rounded-2xl"
-          : // Bleed the mask 1px past the seam to cover Chromium's fractional-pixel backdrop loss.
-            "[--chat-composer-attachment-overlap:calc(1rem+1px)] before:rounded-t-2xl before:mask-t-from-transparent before:mask-t-from-4 before:mask-t-to-black before:mask-t-to-4",
-        "before:pointer-events-none before:absolute before:inset-0 before:-z-1 before:border before:border-(--chat-composer-attached-outline)",
+          ? "[--chat-composer-attachment-overlap:0px] before:inset-0 before:rounded-2xl before:border before:shadow-composer dark:before:shadow-composer-dark"
+          : // Bleed 1px past the seam for Chromium's fractional-pixel backdrop rounding without
+            // combining mask-image and backdrop-filter or overlapping the composer's glass layer.
+            "[--chat-composer-attachment-overlap:calc(1rem+1px)] before:inset-x-0 before:top-0 before:bottom-4 before:rounded-t-2xl before:border before:border-b-0",
+        "before:pointer-events-none before:absolute before:-z-1 before:border-(--chat-composer-attached-outline)",
         "before:bg-(--chat-composer-attached-surface)/(--glass-opacity) before:bg-linear-to-b before:from-(--chat-composer-attached-tint) before:to-(--chat-composer-attached-tint) before:backdrop-blur-(--glass-blur) before:backdrop-saturate-(--glass-saturation)",
-        "before:shadow-composer dark:before:shadow-composer-dark",
         !detached &&
           "dark:supports-[(backdrop-filter:blur(1px))_or_(-webkit-backdrop-filter:blur(1px))]:before:bg-composer-seam-above",
         "not-supports-[((backdrop-filter:blur(1px))_or_(-webkit-backdrop-filter:blur(1px)))]:before:bg-(--chat-composer-attached-surface)",

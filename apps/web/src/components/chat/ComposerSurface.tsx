@@ -49,14 +49,31 @@ function Host({ className, ...props }: ComponentProps<"div">) {
   );
 }
 
+// Keep backdrop-filter on an empty sibling layer behind the editor so Chromium
+// never composites contenteditable children inside a backdrop-filter render pass.
+function MainBackdrop({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      aria-hidden
+      data-slot="composer-main-backdrop"
+      className={cn(
+        "pointer-events-none absolute inset-0 z-10 hidden rounded-2xl",
+        "group-has-data-[composer-banner-surface=attached]/composer-surface:block",
+        "bg-(--chat-composer-glass-surface)/(--glass-opacity) backdrop-blur-(--glass-blur) backdrop-saturate-(--glass-saturation)",
+        "shadow-composer dark:shadow-none",
+        "not-supports-[((backdrop-filter:blur(1px))_or_(-webkit-backdrop-filter:blur(1px)))]:bg-(--chat-composer-glass-surface)",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
 export function composerMainSurfaceClassName(className?: string) {
   return cn(
     "group relative z-10 rounded-2xl p-px",
     outlineClasses,
     "after:z-20 after:hidden group-has-data-[composer-banner-surface=attached]/composer-surface:after:block",
-    "group-has-data-[composer-banner-surface=attached]/composer-surface:bg-(--chat-composer-glass-surface)/(--glass-opacity) group-has-data-[composer-banner-surface=attached]/composer-surface:backdrop-blur-(--glass-blur) group-has-data-[composer-banner-surface=attached]/composer-surface:backdrop-saturate-(--glass-saturation)",
-    "group-has-data-[composer-banner-surface=attached]/composer-surface:shadow-composer dark:group-has-data-[composer-banner-surface=attached]/composer-surface:shadow-none",
-    "not-supports-[((backdrop-filter:blur(1px))_or_(-webkit-backdrop-filter:blur(1px)))]:group-has-data-[composer-banner-surface=attached]/composer-surface:bg-(--chat-composer-glass-surface)",
     "group-has-data-[composer-banner-surface=attached]/composer-surface:**:data-[chat-composer-mobile-collapsed=true]:min-h-[calc(1rem+1px)]",
     className,
   );
@@ -76,4 +93,4 @@ function ContextStrip({ className, ...props }: ComponentProps<"div">) {
   );
 }
 
-export const ComposerSurface = { Shell, Host, ContextStrip };
+export const ComposerSurface = { Shell, Host, MainBackdrop, ContextStrip };

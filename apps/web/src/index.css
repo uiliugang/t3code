@@ -224,9 +224,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     linear-gradient(var(--chat-composer-attached-tint), var(--chat-composer-attached-tint)),
     linear-gradient(
       to top,
-      transparent 0 var(--chat-composer-attachment-overlap),
-      var(--chat-composer-attached-seam, rgb(0 0 0 / 18%)) var(--chat-composer-attachment-overlap),
-      transparent calc(var(--chat-composer-attachment-overlap) + 10px)
+      transparent 0 1px,
+      var(--chat-composer-attached-seam, rgb(0 0 0 / 18%)) 1px,
+      transparent 11px
     );
   --color-zinc-25: oklch(99.2% 0 0);
   --animate-skeleton: skeleton 2.4s infinite;
