@@ -286,7 +286,7 @@ describe("runMigrations", () => {
   it.effect("strips image bytes stored before #49136 from tool rows with a viewedImagePath", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 131 });
+      yield* runMigrations({ toMigrationInclusive: 151 });
       const data = "iVBORw0KGgo".padEnd(4096, "A");
       const payload = {
         id: "item-read",

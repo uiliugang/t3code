@@ -137,7 +137,8 @@ function deliverViewedPaths(paths: ReadonlySet<string> | null) {
 
 vi.mock(import("~/state/use-atom-command"), async (original) => ({
   ...(await original()),
-  useAtomCommand: (() => vi.fn()) as never,
+  // Thread commands resolve like Atom commands do; a bare vi.fn() would reject inside send().
+  useAtomCommand: (() => vi.fn(async () => ({ _tag: "Success", value: undefined }))) as never,
 }));
 vi.mock(import("./usePullRequestFilesViewed"), async () => {
   const { useSyncExternalStore } = await import("react");
@@ -185,6 +186,7 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
 });
 import { render } from "../../../test/render";
 import PullRequestCodeTab from "./PullRequestCodeTab";
+import { __resetUnsentRepliesForTests } from "./PullRequestReviewAnnotation";
 
 const detail: PullRequestDetailView = {
   provider: SourceControlProviderKind.make("github"),
@@ -240,6 +242,7 @@ const detail: PullRequestDetailView = {
 
 function setup({ paged }: { paged: boolean }) {
   window.localStorage.removeItem("t3code.diffHideTestFiles");
+  __resetUnsentRepliesForTests();
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
   mocks.paged = paged;
   mocks.shortPages = false;
@@ -1095,7 +1098,7 @@ it("keeps an unsent reply to a review conversation when a background refresh cha
     />
   );
   const container = document.createElement("div");
-  container.className = "flex h-[700px] w-[900px]";
+  container.className = "h-[700px] w-[900px]";
   await using screen = await render(reviewTab(0), { container });
   await screen.getByRole("button", { name: "Reply", exact: true }).click();
   const input = () => screen.getByRole("textbox", { name: "Reply to this conversation" });
@@ -1166,7 +1169,7 @@ it("keeps an unsaved edit to a review comment when a background refresh changes 
     />
   );
   const container = document.createElement("div");
-  container.className = "flex h-[700px] w-[900px]";
+  container.className = "h-[700px] w-[900px]";
   await using screen = await render(reviewTab(0), { container });
   await screen.getByRole("button", { name: "Edit comment", exact: true }).click();
   const input = () => screen.getByRole("textbox", { name: "Edit comment" });

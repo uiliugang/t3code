@@ -63,10 +63,16 @@ vi.mock(import("../../state/environments"), async (original) => ({
   })) as never,
   usePrimaryEnvironmentId: (() => "primary") as never,
 }));
-vi.mock(import("../../localApi"), async (original) => ({
-  ...(await original()),
-  ensureLocalApi: (() => ({ shell: { openExternal: state.openExternal } })) as never,
-}));
+vi.mock(import("../../localApi"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    ensureLocalApi: (() => ({
+      ...actual.ensureLocalApi(),
+      shell: { openExternal: state.openExternal },
+    })) as never,
+  };
+});
 // Each instance's install and sign-in stream, which a test drives by setting its atom.
 function liveAtom(map: Map<string, unknown>, instanceId: string) {
   let atom = map.get(instanceId);
@@ -340,7 +346,7 @@ it("starts with three closed rows, then installs every agent at once and opens t
   expect(names.slice(0, 3)).toEqual(["Claude Code", "Codex", "Antigravity"]);
   // Projects wait for an agent.
   expect(pageText()).toContain("Projects · after your first agent is ready");
-  expect(pageText()).not.toContain("Bring in your projects");
+  expect(pageText()).not.toContain("Looking for projects in your");
   expect(state.startProviderInstall).not.toHaveBeenCalled();
 
   await click("Set up all");
@@ -407,7 +413,7 @@ it("signs in to Claude Code with a pasted code, opening claude.ai only when aske
   expect(pageText()).toContain("You're set. 1 agent ready.");
   expect(pageText()).toContain("Max plan");
   // Projects open once an agent is ready.
-  expect(pageText()).toContain("Bring in your projects");
+  expect(pageText()).toContain("Looking for projects in your");
   expect(state.openExternal).toHaveBeenCalledOnce();
 });
 

@@ -66,6 +66,10 @@ const keepUnsentReply = (key: string, change: Partial<UnsentReply>) => {
   else unsentReplies.set(key, next);
   for (const listener of unsentReplyListeners) listener();
 };
+/** Drafts intentionally outlive a card; tests mounting the tab independently start clean. */
+export function __resetUnsentRepliesForTests(): void {
+  unsentReplies.clear();
+}
 
 const CARD_CLASS =
   "mx-3 my-2 rounded-xl border border-border/70 bg-background p-3 text-sm shadow-sm";

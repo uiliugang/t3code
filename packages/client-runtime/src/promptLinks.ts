@@ -181,7 +181,7 @@ const repositoryKey = (key: string) => {
   const host = slash < 0 ? lower : lower.slice(0, slash);
   const alias = GENERIC_REPOSITORY_HOST_ALIASES[host];
   return sourceControlClients.canonicalRepositoryKey(
-    alias === undefined ? lower : `${alias}${lower.slice(slash)}`,
+    alias === undefined ? lower : slash < 0 ? alias : `${alias}${lower.slice(slash)}`,
   );
 };
 

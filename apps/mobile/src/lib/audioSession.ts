@@ -112,7 +112,6 @@ export function createAudioPlaybackSession(
   player: { play(): void; pause(deactivateSession?: boolean): void },
   nativePlayback = false,
   onRequestedChange?: (requested: boolean, reason?: "pause" | "focus-loss" | "stop") => void,
-  backgroundPlayback = false,
 ) {
   let token: AudioSessionToken | null = null;
   const stopPlayer = () => {
@@ -151,8 +150,7 @@ export function createAudioPlaybackSession(
       if (!current) return false;
       try {
         await prepare?.();
-        if (!(await activateAudioSession(current, { nativePlayback, backgroundPlayback })))
-          return true;
+        if (!(await activateAudioSession(current, { nativePlayback }))) return true;
         if (token !== current || !isAudioSessionOwner(current)) return true;
         player.play();
         return true;

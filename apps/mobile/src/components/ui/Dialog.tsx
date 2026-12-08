@@ -8,7 +8,7 @@ import type { ConfirmDialogRequest, TextInputDialogRequest } from "./Dialog.type
 
 export type { ConfirmDialogRequest, TextInputDialogRequest } from "./Dialog.types";
 
-function defaultButtonText(message: "Cancel" | "OK") {
+function defaultButtonText(message: "Cancel") {
   const preferences = appAtomRegistry.get(mobilePreferencesAtom);
   const language = resolveSavedUiLocale(
     AsyncResult.isSuccess(preferences) ? preferences.value.uiLanguage : undefined,

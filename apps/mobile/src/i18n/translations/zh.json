@@ -5112,7 +5112,7 @@
   "206e7ded56e57bd0": "已保存到照片",
   "c8e72948aaef7156": "已保存",
   "3d7f0127e2fee356": "正在保存…",
-  "d7607321ec3bd1a8": "Save",
+  "d7607321ec3bd1a8": "保存",
   "f24e1d71b62d1ed7": "媒体操作",
   "64419c6b039ed4f0": "无法加载 PDF。",
   "469b1233ac1c6d4a": "无法显示 PDF。文件可能已损坏。",
@@ -6010,7 +6010,7 @@
   "52e33943213027a8": ["登录 ", ["product"]],
   "215302adde97fdc9": "无需配置网络，随时远程访问你的设备。",
   "5883004554464d02": "关闭环境",
-  "3f48a92617b7e6ce": "Pinned",
+  "3f48a92617b7e6ce": "已置顶",
   "f505b62311ba6476": "其他环境",
   "8d43a9845a4ebde2": ["等待 ", ["environment"], " 批准此设备"],
   "cb9df5ba8a245f8d": ["正在连接 ", ["environment"], "…"],
@@ -6476,11 +6476,7 @@
       }
     ]
   ],
-  "64030fb4a166c441": [
-    "“",
-    ["title"],
-    "” will be permanently deleted, including its terminal history."
-  ],
+  "64030fb4a166c441": ["“", ["title"], "”将被永久删除，包括其终端历史记录。"],
   "46d17a7af9b7dd41": [
     [
       "count",
@@ -6490,7 +6486,7 @@
       }
     ]
   ],
-  "b380e2b9067dce82": "Delete",
+  "b380e2b9067dce82": "删除",
   "5fb8231d1d42c797": [
     [
       "count",
@@ -8002,8 +7998,8 @@
   "d27dc4544061a91e": "将每个工作区作为独立项目显示。",
   "dc07aa37cbf0c321": "项目分组",
   "6274c9c302ffafc6": "侧边栏",
-  "62cddbc449120348": "Group threads into project folders",
-  "a715e112ad63332b": "Pinned threads stay on top, and Snoozed and Settled stay below the folders.",
+  "62cddbc449120348": "按项目文件夹归类会话",
+  "a715e112ad63332b": "置顶会话保持置顶，稍后处理和已归档会话位于文件夹下方。",
   "29a061fbe49d10e2": "无法更新项目",
   "968bcc4426330d6d": "此连接已无权修改此项目。",
   "0a024541e6199e37": ["更新“", ["project"], "”失败"],
@@ -8535,7 +8531,7 @@
   "9ce481a7fc9fd402": "为此会话再打开一个终端",
   "36e611becc48c0fc": "没有项目脚本",
   "e4cc0c9d2dab4b7a": "此项目尚未保存脚本",
-  "e656320ba55dca04": "Terminal",
+  "e656320ba55dca04": "终端",
   "38686ba99bc82e59": "ChatGPT 共享已开启",
   "7aa72bb35c3ece19": "符合条件的用量使用你的 ChatGPT 套餐。额度设置和限制在 ChatGPT 中管理。",
   "bb5a5ea74c0d66a4": "此 ChatGPT 连接不支持快速和极速模式。若要使用账户支持的加速选项，请使用现有的 Codex CLI 登录。",
@@ -9025,25 +9021,25 @@
   "b305d7ec9afe74c5": "加载跳过的活动",
   "3d6039f3e56f6448": "正在等待托管平台状态",
   "9971ae2cae1008af": "正在检查状态",
-  "040125bbae5057f0": "Not a repo",
+  "040125bbae5057f0": "非 Git 仓库",
   "fbbe7bcdb2d3a858": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " changed"],
-        "other": [["count"], " changed"]
+        "one": [["count"], " 项变更"],
+        "other": [["count"], " 项变更"]
       }
     ]
   ],
-  "0ca0aac1e87c7b75": "Clean",
+  "0ca0aac1e87c7b75": "清理",
   "12872ba12102e52f": [
     [
       "count",
       "plural",
       {
-        "one": [["count"], " ahead"],
-        "other": [["count"], " ahead"]
+        "one": ["领先 ", ["count"], " 个提交"],
+        "other": ["领先 ", ["count"], " 个提交"]
       }
     ]
   ],
@@ -9052,8 +9048,8 @@
       "count",
       "plural",
       {
-        "one": [["count"], " behind"],
-        "other": [["count"], " behind"]
+        "one": ["落后 ", ["count"], " 个提交"],
+        "other": ["落后 ", ["count"], " 个提交"]
       }
     ]
   ],
@@ -9096,7 +9092,7 @@
       }
     ]
   ],
-  "62f99ca5873199c0": [["open"], " open · ", ["linked"], " linked"],
+  "62f99ca5873199c0": [["open"], " 个待处理 · ", ["linked"], " 个已关联"],
   "84d24bf68d37e3e5": "仓库工作树",
   "724655f2f371ad8d": "轮次差异",
   "6903fa29c0537efd": "本轮差异与工作树变更",
@@ -9502,7 +9498,7 @@
       }
     ]
   ],
-  "a23adc330fb9a3a3": "Show less",
+  "a23adc330fb9a3a3": "收起",
   "2901319785f41e37": ["丢弃 ", ["title"]],
   "70989c70aca57392": "未发送",
   "6ca37631ec036fbf": "在新任务输入框中打开草稿。向左滑动可丢弃。",

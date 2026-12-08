@@ -173,6 +173,7 @@ describe("findPromptLinkProjects", () => {
   it("matches a Bitbucket checkout cloned over its SSH host", () => {
     const projects = [
       { id: "ssh", repositoryIdentity: identity("altssh.bitbucket.org/acme/web") },
+      { id: "bare", repositoryIdentity: identity("altssh.bitbucket.org") },
       { id: "github", repositoryIdentity: identity("github.com/acme/web") },
     ];
     const repository = {
@@ -183,6 +184,13 @@ describe("findPromptLinkProjects", () => {
     expect(findPromptLinkProjects(projects, repository).map((project) => project.id)).toEqual([
       "ssh",
     ]);
+    expect(
+      findPromptLinkProjects(projects, {
+        host: "bitbucket.orgg",
+        path: "",
+        url: "https://bitbucket.orgg",
+      }),
+    ).toEqual([]);
   });
 
   it("does not target an unrelated host with the same repository path", () => {

@@ -1,17 +1,5 @@
 import { builtInSourceControlDefinitions } from "@t3tools/source-control-definitions/registry";
 import { withoutRemoteUrlCredentials } from "@t3tools/shared/cloneUrl";
-import * as GitHubDriver from "@t3tools/source-control-github/server/driver";
-import * as GitLabDriver from "@t3tools/source-control-gitlab/server/driver";
-import * as MeituanDriver from "@t3tools/source-control-meituan/server/driver";
-
-/**
- * In the shared registry's order, which is the order hosts are listed and probed in.
- */
-export const BUILT_IN_SOURCE_CONTROL_DRIVER_LIST = [
-  GitHubDriver.driver,
-  GitLabDriver.driver,
-  MeituanDriver.driver,
-] as const;
 
 export const sourceControlDefinitions = builtInSourceControlDefinitions;
 

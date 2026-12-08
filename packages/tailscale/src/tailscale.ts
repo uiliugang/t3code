@@ -28,8 +28,11 @@ const TAILSCALE_KILL_GRACE = Duration.millis(500);
 const TAILSCALE_SERVE_TIMEOUT = Duration.seconds(10);
 const TAILSCALE_PROBE_TIMEOUT = Duration.millis(2_500);
 
+const tailscaleCommandForPlatform = (platform: NodeJS.Platform): "tailscale" | "tailscale.exe" =>
+  platform === "win32" ? "tailscale.exe" : "tailscale";
+
 const TailscaleCommandContext = {
-  executable: Schema.Literal("tailscale"),
+  executable: Schema.Literals(["tailscale", "tailscale.exe"]),
   subcommand: Schema.Literals(["status", "serve", "debug"]),
   argumentCount: Schema.Number,
 };
@@ -236,21 +239,26 @@ interface TailscaleSpawnOptions {
   readonly bypassMissingExecutableCache?: boolean;
 }
 
+const tailscaleCommandContext = (
+  platform: NodeJS.Platform,
+  subcommand: "status" | "serve" | "debug",
+  args: readonly string[],
+) => ({
+  executable: tailscaleCommandForPlatform(platform),
+  subcommand,
+  argumentCount: args.length,
+});
+
 /**
  * Spawns `tailscale` through the negative cache that remembers a missing executable, wrapping every
  * failure as `TailscaleCommandSpawnError`. Untraced so the caller's span stays the only one.
  */
 const spawnTailscale = Effect.fnUntraced(function* (
-  subcommand: "status" | "serve" | "debug",
+  commandContext: ReturnType<typeof tailscaleCommandContext>,
   args: readonly string[],
   options?: TailscaleSpawnOptions,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const commandContext = {
-    executable: "tailscale" as const,
-    subcommand,
-    argumentCount: args.length,
-  };
   const environment = yield* HostProcess.Environment;
   const pathEnv = environment.PATH ?? "";
   const now = yield* Clock.currentTimeMillis;
@@ -265,7 +273,11 @@ const spawnTailscale = Effect.fnUntraced(function* (
     return yield* new TailscaleCommandSpawnError({ ...commandContext, cause: cached.cause });
   }
   return yield* spawner
-    .spawn(ChildProcess.make("tailscale", [...args], { forceKillAfter: TAILSCALE_KILL_GRACE }))
+    .spawn(
+      ChildProcess.make(commandContext.executable, [...args], {
+        forceKillAfter: TAILSCALE_KILL_GRACE,
+      }),
+    )
     .pipe(
       Effect.tap(() => Effect.sync(() => forgetMissingExecutable(spawner))),
       Effect.mapError((cause) => {
@@ -334,13 +346,9 @@ const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function*
   args: readonly string[],
   options?: TailscaleSpawnOptions,
 ) {
-  const commandContext = {
-    executable: "tailscale" as const,
-    subcommand,
-    argumentCount: args.length,
-  };
+  const commandContext = tailscaleCommandContext(yield* HostProcess.Platform, subcommand, args);
   return yield* Effect.gen(function* () {
-    const child = yield* spawnTailscale(subcommand, args, options);
+    const child = yield* spawnTailscale(commandContext, args, options);
     const [stdout, stderr, exitCode] = yield* Effect.all(
       [
         collectStdout(child.stdout),
@@ -478,14 +486,12 @@ const runTailscaleCommand = Effect.fn("tailscale.runTailscaleCommand")(function*
   args: readonly string[],
   timeoutInput: Duration.Input,
 ): Effect.fn.Return<void, TailscaleCommandError, ChildProcessSpawner.ChildProcessSpawner> {
-  const commandContext = {
-    executable: "tailscale" as const,
-    subcommand: "serve" as const,
-    argumentCount: args.length,
-  };
   const timeout = Duration.fromInputUnsafe(timeoutInput);
+  const commandContext = tailscaleCommandContext(yield* HostProcess.Platform, "serve", args);
   return yield* Effect.gen(function* () {
-    const child = yield* spawnTailscale("serve", args, { bypassMissingExecutableCache: true });
+    const child = yield* spawnTailscale(commandContext, args, {
+      bypassMissingExecutableCache: true,
+    });
     // An unread stdout pipe fills on a long success summary and blocks the child before it exits.
     const [, stderr, exitCode] = yield* Effect.all(
       [

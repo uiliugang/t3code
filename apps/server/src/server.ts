@@ -38,11 +38,13 @@ import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import type * as Scope from "effect/Scope";
 import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
 import type {
   HttpRouter as HttpRouterService,
   Request as HttpRouterRequest,
 } from "effect/http/HttpRouter";
+import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
@@ -1431,8 +1433,17 @@ const layerMakeServer = Layer.unwrap(
         routerConfig: HTTP_ROUTER_CONFIG,
       }) as unknown as Layer.Layer<
         RoutesSuccess,
-        RoutesError,
-        HttpServer.HttpServer | Exclude<HttpRouterRequest.Without<RoutesInput>, HttpRouterService>
+        HttpRouterRequest.Without<RoutesError>,
+        | HttpServer.HttpServer
+        | Exclude<
+            | HttpRouterRequest.Without<RoutesInput>
+            | Exclude<
+                | HttpRouterRequest.Only<"Requires", RoutesInput>
+                | HttpRouterRequest.Only<"GlobalRequires", RoutesInput>,
+                HttpServerRequest.HttpServerRequest | Scope.Scope
+              >,
+            HttpRouterService
+          >
       >
     ).pipe(
       withUntracedRequests,

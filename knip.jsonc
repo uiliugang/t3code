@@ -85,8 +85,6 @@
         "@napi-rs/keyring",
         "zod",
         "ffi-rs",
-        "koffi",
-        "speech-rule-engine",
         "transcribe-cpp",
       ],
     },

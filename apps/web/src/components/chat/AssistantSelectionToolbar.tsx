@@ -163,7 +163,9 @@ export function AssistantSelectionToolbar({
       ) {
         return;
       }
-      const action = toolbar.querySelector<HTMLButtonElement>("button:enabled");
+      const action = toolbar.matches("button:enabled")
+        ? toolbar
+        : toolbar.querySelector<HTMLButtonElement>("button:enabled");
       if (!action) return;
       event.preventDefault();
       event.stopPropagation();

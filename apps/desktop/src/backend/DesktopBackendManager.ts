@@ -379,6 +379,7 @@ const READINESS_POLLER_STAGGER = Duration.millis(250);
 
 interface HttpReadinessOptions extends BackendProcessContext {
   readonly timeout: Duration.Duration;
+  readonly readinessProbe?: Effect.Effect<BackendReadinessProbe>;
 }
 
 const waitForHttpReady = (
@@ -396,11 +397,13 @@ const waitForHttpReady = (
 const pollHttpReady = Effect.fnUntraced(function* (
   options: HttpReadinessOptions,
 ): Effect.fn.Return<void, BackendReadinessTimeoutError, HttpClient.HttpClient> {
-  const path = BACKEND_READINESS_PATH;
+  const probe = options.readinessProbe === undefined ? undefined : yield* options.readinessProbe;
+  const path = probe?.path ?? BACKEND_READINESS_PATH;
   const readinessUrl = new URL(path, options.httpBaseUrl);
   return yield* waitForHttpReadyShared({
     baseUrl: options.httpBaseUrl.href,
     path,
+    ...(probe === undefined ? {} : { accept: probe.accept }),
     timeoutMs: Duration.toMillis(options.timeout),
     intervalMs: Duration.toMillis(DEFAULT_BACKEND_READINESS_INTERVAL),
     probeTimeoutMs: Duration.toMillis(DEFAULT_BACKEND_READINESS_REQUEST_TIMEOUT),
@@ -640,6 +643,9 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
       ? waitForHttpReady({
           ...readinessContext,
           timeout: readinessTimeout,
+          ...(options.readinessProbe === undefined
+            ? {}
+            : { readinessProbe: options.readinessProbe }),
         })
       : Deferred.await(serverReady).pipe(
           Effect.timeoutOrElse({

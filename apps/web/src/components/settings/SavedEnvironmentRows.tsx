@@ -43,7 +43,6 @@ import { formatBytes } from "../../lib/formatBytes";
 import { SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
-import { EnvironmentNameMenu } from "./EnvironmentNameMenu";
 import { RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
 import { EnvironmentRoutesList } from "./EnvironmentRoutesList";
 import {
@@ -545,10 +544,6 @@ export function SavedBackendListRow({
           <EllipsisIcon className="size-3.5" />
         </MenuTrigger>
         <MenuPopup align="end">
-          <EnvironmentNameMenu
-            environmentId={environmentId}
-            serverConfig={environment.serverConfig}
-          />
           <MenuItem onClick={() => onSetPinned(environmentId, !environment.pinned)}>
             {environment.pinned ? <PinOffIcon /> : <PinIcon />}
             {environment.pinned

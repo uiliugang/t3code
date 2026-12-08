@@ -9269,11 +9269,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* targetRuntime.handleReadTextFile((request) =>
               clientPolicyContext.pipe(
                 Effect.flatMap(({ policy }) =>
-                  clientFileSystem.readTextFile(
-                    request,
-                    policy.cwd,
-                    policy.workspaceFolders?.extraRoots ?? [],
-                  ),
+                  clientFileSystem.readTextFile(request, policy.cwd, [
+                    ...new Set([
+                      ...(policy.workspace?.bindings.map((b) => b.executionPath) ?? []),
+                      ...(policy.workspaceFolders?.extraRoots ?? []),
+                    ]),
+                  ]),
                 ),
               ),
             );

@@ -397,10 +397,6 @@ function EnrichedMarkdownSegment(props: {
       linkContextMenuItems={linkContextMenuItems}
       linkPillContent={linkPillContent}
       accessibilityLabels={shared.accessibilityLabels}
-      onTextPress={shared.props.onTextPress}
-      highlights={shared.props.highlights}
-      onRenderedTextChange={shared.props.onRenderedTextChange}
-      onHighlightLayout={shared.props.onHighlightLayout}
     />
   );
 }

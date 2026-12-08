@@ -194,7 +194,7 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
     provider: CloudSpeechProvider;
     enable: boolean;
   } | null>(null);
-  const catalogAtom = cloudVoiceModelsAtom(active?.provider === "openrouter" ? id : null);
+  const catalogAtom = cloudVoiceModelsAtom(editing?.provider === "openrouter" ? id : null);
   const models = useAtomValue(catalogAtom);
   const reloadModels = useAtomRefresh(catalogAtom);
   const [draft, setDraft] = useState("");
@@ -217,6 +217,7 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
   // The model is chosen on this page once OpenRouter is set up; it starts at the default.
   const routedModel = activeModel ?? DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL;
   const [editModel, setEditModel] = useState<CloudSpeechModelId | null>(null);
+  const modelChanged = editModel !== null && editModel !== routedModel;
   const enable = (commit: () => void) => {
     try {
       commit();
@@ -368,12 +369,14 @@ function CloudChoices({ environment, active, onClose }: Props & { onClose: () =>
         original.reference === credential.reference
       );
     const routedReady =
-      (draft.trim() ? credential !== undefined : Boolean(key)) && (!isActive || keyChanged);
+      (draft.trim() ? credential !== undefined : Boolean(key)) &&
+      (!isActive || keyChanged || modelChanged);
     const saveRouted = () => {
       if (!routedReady) return;
       if (credential !== undefined && keyChanged)
         return void changeKey(provider, credential, editModel ?? routedModel);
-      if (!isActive) enable(() => chooseVoiceDestination(id, provider, editModel ?? routedModel));
+      if (!isActive || modelChanged)
+        enable(() => chooseVoiceDestination(id, provider, editModel ?? routedModel));
       onClose();
     };
     const submit = () => {
