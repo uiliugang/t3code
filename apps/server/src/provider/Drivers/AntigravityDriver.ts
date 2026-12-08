@@ -759,6 +759,7 @@ export const AntigravityDriver: ProviderDriver<
       environment: processEnvironment,
       executable: installation.acquire(settings.binaryPath, processEnvironment),
     }).pipe(
+      Effect.provideService(Digest.Digest, digest),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

@@ -47,6 +47,7 @@ import {
 import { resolveUsageLimitsAfterProbe } from "@t3tools/provider-core/server/usageLimits";
 
 import { antigravityThinkingConfig } from "./acp/AntigravityAcpSupport.ts";
+import type { AntigravityUsageProbeResult } from "./antigravityUsageLimits.ts";
 
 const EMPTY_MODEL_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const MAX_WORKSPACE_SNAPSHOTS = 32;
@@ -217,7 +218,7 @@ interface AntigravityProviderOptions {
     EffectAcpErrors.AcpError | ProviderSetupError | AntigravityProbeIncompatibility
   >;
   readonly supportsTextGeneration: Effect.Effect<boolean>;
-  readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
+  readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits | AntigravityUsageProbeResult>;
   readonly clearUsage?: Effect.Effect<void>;
   readonly maintenanceCapabilities?: ProviderMaintenanceCapabilities;
   readonly resolveMaintenance?: Effect.Effect<ProviderMaintenanceCapabilities>;
@@ -358,18 +359,50 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     yield* FiberHandle.run(
       usageRead,
       options.probeUsage.pipe(
-        Effect.flatMap((probed) =>
-          SubscriptionRef.update(metadata, (state) => ({
-            ...state,
-            draft: {
-              ...state.draft,
-              usageLimits: resolveUsageLimitsAfterProbe({
-                published: state.draft.usageLimits,
-                probed,
-              }),
-            },
-          })),
-        ),
+        Effect.flatMap((result) => {
+          const { usageLimits: probed, email: probedEmail } =
+            "usageLimits" in result ? result : { usageLimits: result, email: undefined };
+          return SubscriptionRef.update(metadata, (state) => {
+            const previousEmail = state.draft.auth.email;
+            const previousFingerprint = state.draft.usageLimits?.credentialFingerprint;
+            const probedFingerprint = probed.credentialFingerprint;
+            const sameFingerprint =
+              previousFingerprint !== undefined &&
+              probedFingerprint !== undefined &&
+              previousFingerprint === probedFingerprint;
+            const switchedAccount =
+              (previousEmail !== undefined &&
+                probedEmail !== undefined &&
+                previousEmail.toLowerCase() !== probedEmail.toLowerCase()) ||
+              (previousFingerprint !== undefined &&
+                probedFingerprint !== undefined &&
+                previousFingerprint !== probedFingerprint);
+            const usageLimits = switchedAccount
+              ? probed
+              : resolveUsageLimitsAfterProbe({
+                  published: state.draft.usageLimits,
+                  probed,
+                });
+            // Keep the previous email across transient probe failures or when the same fingerprint is confirmed;
+            // a successful probe without email or matching fingerprint may belong to a newly switched keychain account.
+            const nextEmail =
+              probed.unavailable?.reason === "unsupported"
+                ? undefined
+                : (probedEmail ??
+                  (probed.unavailable !== undefined || sameFingerprint
+                    ? previousEmail
+                    : undefined));
+            const { email: _previousEmail, ...restAuth } = state.draft.auth;
+            return {
+              ...state,
+              draft: {
+                ...state.draft,
+                auth: nextEmail ? { ...restAuth, email: nextEmail } : restAuth,
+                usageLimits,
+              },
+            };
+          });
+        }),
         // Enrichment cannot change published limits; a health check publishes them.
         Effect.andThen(
           Deferred.await(republish).pipe(
@@ -542,6 +575,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             status: "authenticated",
             type: options.auth?.type ?? "oauth-personal",
             label: options.auth?.label ?? "Google account",
+            ...(draft.auth.email ? { email: draft.auth.email } : {}),
           },
           checkedAt: updatedAt,
           models: modelsFromSession(started.sessionSetupResult, {
@@ -721,7 +755,8 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       Effect.andThen(
         SubscriptionRef.update(metadata, (state) => {
           const { usageLimits: _previousAccount, ...draft } = state.draft;
-          return { authRevision: state.authRevision + 1, draft };
+          const { email: _previousEmail, ...auth } = draft.auth;
+          return { authRevision: state.authRevision + 1, draft: { ...draft, auth } };
         }),
       ),
       Effect.andThen(

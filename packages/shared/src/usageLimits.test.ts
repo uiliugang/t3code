@@ -359,6 +359,66 @@ describe("pools", () => {
     expect(collectLimitAccounts(input)).toHaveLength(1);
   });
 
+  it("merges same-account Antigravity limits across environments even when only one carries email", () => {
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const withEmailAndFingerprint = provider({
+      driver: antigravity,
+      instanceId: ProviderInstanceId.make("antigravity"),
+      displayName: "Antigravity",
+      auth: { status: "authenticated", email: "Same@Example.com" },
+      usageLimits: {
+        checkedAt,
+        credentialFingerprint: "project-hash-1",
+        windows: [{ ...window, id: "gemini-5h", usedPercent: 6 }],
+      },
+    });
+    const fingerprintOnly = provider({
+      driver: antigravity,
+      instanceId: ProviderInstanceId.make("antigravity"),
+      displayName: "Antigravity",
+      auth: { status: "authenticated" },
+      usageLimits: {
+        checkedAt: "2026-09-03T11:30:00.000Z",
+        credentialFingerprint: "project-hash-1",
+        windows: [{ ...window, id: "gemini-5h", usedPercent: 5 }],
+      },
+    });
+    const input = new Map([
+      [EnvironmentId.make("env-a"), { ...laptop, serverConfig: { providers: [fingerprintOnly] } }],
+      [
+        EnvironmentId.make("env-b"),
+        {
+          entry: { target: { label: "Desktop" } },
+          serverConfig: { providers: [withEmailAndFingerprint] },
+        },
+      ],
+    ]);
+    const accounts = collectLimitAccounts(input);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]).toMatchObject({
+      email: "Same@Example.com",
+      environments: [
+        { environmentId: "env-a", label: "Laptop" },
+        { environmentId: "env-b", label: "Desktop" },
+      ],
+    });
+    expect(accounts[0]?.limits.windows[0]?.usedPercent).toBe(5);
+
+    // If two different emails share a fingerprint, a fingerprint-only report stays unmerged.
+    input.set(EnvironmentId.make("env-c"), {
+      entry: { target: { label: "Server" } },
+      serverConfig: {
+        providers: [
+          {
+            ...withEmailAndFingerprint,
+            auth: { status: "authenticated", email: "other@example.com" },
+          },
+        ],
+      },
+    });
+    expect(collectLimitAccounts(input)).toHaveLength(3);
+  });
+
   it("takes windows from a fresher hub read but credits and redeem from the native instance", () => {
     const native = provider({
       driver: claude,
