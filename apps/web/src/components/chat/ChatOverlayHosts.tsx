@@ -33,6 +33,7 @@ import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { filesystemEnvironment } from "../../state/filesystem";
 import { useEnvironmentQuery } from "../../state/query";
 import { registerThreadOverlay } from "./threadOverlayRetention";
+import { clearPrefetchedRevertedMessageAttachments } from "./chatViewSend";
 
 /**
  * Open state for overlays the chat view hosts. It lives in atoms rather than
@@ -250,7 +251,10 @@ export function RevertConfirmHost(props: {
     <AlertDialog
       open={pending !== null}
       onOpenChange={(open) => {
-        if (!open) closeThreadOverlay(revertConfirmAtom);
+        if (!open) {
+          clearPrefetchedRevertedMessageAttachments();
+          closeThreadOverlay(revertConfirmAtom);
+        }
       }}
     >
       <AlertDialogPopup>

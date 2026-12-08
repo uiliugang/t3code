@@ -332,6 +332,8 @@ interface MessagesTimelineProps {
   onSendAppMessage?: (text: string) => Promise<void>;
   onRunShellCommand?: (command: string) => void;
   isRevertingCheckpoint: boolean;
+  /** The message being rewound to; its row and every later one are dimmed until the rewind ends. */
+  rewindingFromMessageId?: MessageId | null;
   onImageExpand: (preview: ExpandedImagePreview) => void;
   onFileOpen?: (attachment: ChatFileAttachment) => void;
   onFileDownload?: (attachment: ChatFileAttachment) => void;
@@ -440,6 +442,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   onSendAppMessage,
   onRunShellCommand,
   isRevertingCheckpoint,
+  rewindingFromMessageId = null,
   onImageExpand,
   onFileOpen = NOOP_OPEN_ATTACHMENT,
   onFileDownload = NOOP_OPEN_ATTACHMENT,
@@ -780,6 +783,16 @@ const ConversationTimeline = memo(function ConversationTimeline({
     agentWorkspace ? rawRows.filter((row, index) => !hidesMainReply(row, index)) : rawRows,
     listIdentityKey,
   );
+  const rewindingStartIndex =
+    rewindingFromMessageId === null
+      ? -1
+      : rows.findIndex(
+          (row) =>
+            (row.kind === "message" || row.kind === "assistant-meta") &&
+            row.message.id === rewindingFromMessageId,
+        );
+  const rewindingRowIds =
+    rewindingStartIndex < 0 ? null : new Set(rows.slice(rewindingStartIndex).map((row) => row.id));
   const speed = latestRun?.latestCompletedOutputSpeed;
   const showFallbackSpeed =
     speed !== undefined &&
@@ -1422,34 +1435,42 @@ const ConversationTimeline = memo(function ConversationTimeline({
           .get(rowId)
           ?.map((seam) => <TimelineHistoryGap key={seam} onLoad={() => onLoadGap(seam)} />)
       : null;
-  const renderItem = ({ item }: { item: MessagesTimelineRow }) => (
-    <TimelineRowCtx value={sharedState}>
-      {gapControls(item.id)}
-      <div
-        className="messages-timeline-row-frame"
-        onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
-        onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
-        onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
-      >
+  const renderItem = ({ item }: { item: MessagesTimelineRow }) => {
+    const rewinding = rewindingRowIds?.has(item.id) === true;
+    return (
+      <TimelineRowCtx value={sharedState}>
+        {gapControls(item.id)}
         <div
-          ref={observeLaneWidth}
-          // An HTML preview can run wider than this lane, which stays the chat column's width.
-          className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
-          data-timeline-root="true"
+          className={cn(
+            "messages-timeline-row-frame",
+            rewinding && "pointer-events-none opacity-45 transition-opacity duration-150",
+          )}
+          {...(rewinding ? { "data-rewinding-row": "true" } : {})}
+          onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
+          onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
+          onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
         >
-          <AudioPreviewUnmountContext value={onAudioUnmount}>
-            <TimelineRowContent row={item} showAgentTabs={item.id === agentTabsRowId} />
-          </AudioPreviewUnmountContext>
-          {item.id === agentTabsRowId ? <AgentDetailSlot /> : null}
+          <div
+            ref={observeLaneWidth}
+            // An HTML preview can run wider than this lane, which stays the chat column's width.
+            className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
+            data-timeline-root="true"
+          >
+            <AudioPreviewUnmountContext value={onAudioUnmount}>
+              <TimelineRowContent row={item} showAgentTabs={item.id === agentTabsRowId} />
+            </AudioPreviewUnmountContext>
+            {item.id === agentTabsRowId ? <AgentDetailSlot /> : null}
+          </div>
         </div>
-      </div>
-    </TimelineRowCtx>
-  );
+      </TimelineRowCtx>
+    );
+  };
   const listExtraData = {
     identity: listIdentityKey,
     rowCount: rows.length,
     sharedState,
     gapRowsKey,
+    rewindingFromMessageId,
   };
   const timelineListFooter = (
     <TimelineListFooter

@@ -3027,6 +3027,50 @@ it.effect.each(["committed", "unborn"] as const)(
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("proves a checkout unchanged only while it matches the checkpoint", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-unchanged-checkpoint-" });
+    yield* runGit(cwd, ["init"]);
+    yield* runGit(cwd, ["config", "user.email", "test@test.com"]);
+    yield* runGit(cwd, ["config", "user.name", "Test"]);
+    const file = path.join(cwd, "file.txt");
+    yield* fileSystem.writeFileString(file, "initial\n");
+    yield* runGit(cwd, ["add", "."]);
+    yield* runGit(cwd, ["commit", "-m", "initial"]);
+    const checkpointRef = CheckpointRef.make("refs/t3/checkpoints/unchanged");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+    const unchanged = () => driver.checkpoints.isCheckpointUnchanged({ cwd, checkpointRef });
+    assert.isTrue(yield* unchanged());
+    assert.isFalse(
+      yield* driver.checkpoints.isCheckpointUnchanged({
+        cwd,
+        checkpointRef,
+        excludePaths: ["ignored"],
+      }),
+    );
+
+    yield* fileSystem.writeFileString(file, "unstaged\n");
+    assert.isFalse(yield* unchanged());
+    yield* runGit(cwd, ["add", "file.txt"]);
+    assert.isFalse(yield* unchanged());
+    yield* runGit(cwd, ["reset", "--hard", "HEAD"]);
+    assert.isTrue(yield* unchanged());
+
+    const untracked = path.join(cwd, "untracked.txt");
+    yield* fileSystem.writeFileString(untracked, "new\n");
+    assert.isFalse(yield* unchanged());
+    yield* fileSystem.remove(untracked);
+    assert.isTrue(
+      yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false }),
+    );
+    assert.isTrue(yield* unchanged());
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("restores empty checkpoints without changing paths outside the workspace", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;

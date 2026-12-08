@@ -11,12 +11,17 @@ import { expect, it, vi } from "vite-plus/test";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { randomUUID } from "../../lib/utils";
 import type { ChatMessage } from "../../types";
-import { rewindToMessage } from "./chatViewSend";
+import {
+  clearPrefetchedRevertedMessageAttachments,
+  prefetchRevertedMessageAttachments,
+  rewindToMessage,
+} from "./chatViewSend";
 import { formatInlineContextReference } from "../../lib/composerContextReferences";
 
 const preparation = vi.hoisted(() => ({
   wait: undefined as Promise<void> | undefined,
   unavailable: undefined as string | undefined,
+  calls: 0,
 }));
 
 vi.mock("../../state/session", async (original) => ({
@@ -26,6 +31,7 @@ vi.mock("../../state/session", async (original) => ({
 
 vi.mock("../ChatView.logic", () => ({
   prepareRevertedMessageAttachments: async ({ message }: { message: ChatMessage }) => {
+    preparation.calls += 1;
     await preparation.wait;
     if (message.attachments?.some((attachment) => attachment.id === preparation.unavailable)) {
       throw new Error("Attachment expired");
@@ -242,6 +248,87 @@ it.each(["during download", "after checkpoint failure"] as const)(
     }
   },
 );
+
+it("reuses attachments prefetched while the confirm dialog was open", async () => {
+  const { store, target, input } = setup(true);
+  clearPrefetchedRevertedMessageAttachments();
+  preparation.calls = 0;
+  try {
+    prefetchRevertedMessageAttachments({
+      message: input.message,
+      environmentId: input.environmentId,
+      createAssetUrl: input.createAssetUrl,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(preparation.calls).toBe(1);
+
+    expect(
+      await rewindToMessage({
+        ...input,
+        revertThreadCheckpoint: async () => AsyncResult.success(undefined),
+      }),
+    ).toMatchObject({ error: null });
+    expect(preparation.calls).toBe(1);
+    expect(store.getComposerDraft(target)?.files.map((file) => file.name)).toEqual(["report.txt"]);
+  } finally {
+    preparation.calls = 0;
+    clearPrefetchedRevertedMessageAttachments();
+  }
+});
+
+it("does not reuse a prefetched attachment after the dialog is cancelled", async () => {
+  const { store, target, input } = setup(true);
+  clearPrefetchedRevertedMessageAttachments();
+  preparation.calls = 0;
+  try {
+    prefetchRevertedMessageAttachments({
+      message: input.message,
+      environmentId: input.environmentId,
+      createAssetUrl: input.createAssetUrl,
+    });
+    clearPrefetchedRevertedMessageAttachments();
+    expect(
+      await rewindToMessage({
+        ...input,
+        revertThreadCheckpoint: async () => AsyncResult.success(undefined),
+      }),
+    ).toMatchObject({ error: null });
+    expect(preparation.calls).toBe(2);
+    expect(store.getComposerDraft(target)?.files).toHaveLength(1);
+  } finally {
+    preparation.calls = 0;
+    clearPrefetchedRevertedMessageAttachments();
+  }
+});
+
+it("does not revert when a prefetched attachment expired", async () => {
+  const { input } = setup(true);
+  clearPrefetchedRevertedMessageAttachments();
+  preparation.calls = 0;
+  preparation.unavailable = input.message.attachments![0]!.id;
+  const revertThreadCheckpoint = vi.fn(async () => AsyncResult.success(undefined));
+  try {
+    prefetchRevertedMessageAttachments({
+      message: input.message,
+      environmentId: input.environmentId,
+      createAssetUrl: input.createAssetUrl,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(
+      await rewindToMessage({
+        ...input,
+        revertThreadCheckpoint,
+      }),
+    ).toMatchObject({ error: "Attachment expired" });
+    expect(revertThreadCheckpoint).not.toHaveBeenCalled();
+  } finally {
+    preparation.calls = 0;
+    preparation.unavailable = undefined;
+    clearPrefetchedRevertedMessageAttachments();
+  }
+});
 
 function setup(withAttachment = false) {
   const environmentId = EnvironmentId.make("rewind-environment");

@@ -964,24 +964,30 @@ export const layer: Layer.Layer<
               (checkpointId) =>
                 new CheckpointRestoreError({ scopeId: target.scope.id, checkpointId, cause }),
             );
-      for (const target of input.targets) {
-        if (target.scope.workspace !== undefined)
-          return yield* Effect.flip(
-            failed(
-              target,
-              "Workspace checkpoint sets require the journaled WorkspaceRestore service.",
-            ),
-          );
-        if (target.checkpoint.status !== "ready") {
-          return yield* Effect.flip(
-            failed(target, `Checkpoint status is ${target.checkpoint.status}.`),
-          );
-        }
-        const exists = yield* checkpointStore
-          .hasCheckpointRef({ cwd: target.scope.cwd, checkpointRef: target.checkpoint.ref })
-          .pipe(Effect.catch((cause) => Effect.flip(failed(target, cause))));
-        if (!exists) return yield* Effect.flip(failed(target, "Checkpoint ref is unavailable."));
-      }
+      yield* Effect.forEach(
+        input.targets,
+        (target) =>
+          Effect.gen(function* () {
+            if (target.scope.workspace !== undefined)
+              return yield* Effect.flip(
+                failed(
+                  target,
+                  "Workspace checkpoint sets require the journaled WorkspaceRestore service.",
+                ),
+              );
+            if (target.checkpoint.status !== "ready") {
+              return yield* Effect.flip(
+                failed(target, `Checkpoint status is ${target.checkpoint.status}.`),
+              );
+            }
+            const exists = yield* checkpointStore
+              .hasCheckpointRef({ cwd: target.scope.cwd, checkpointRef: target.checkpoint.ref })
+              .pipe(Effect.catch((cause) => Effect.flip(failed(target, cause))));
+            if (!exists)
+              return yield* Effect.flip(failed(target, "Checkpoint ref is unavailable."));
+          }),
+        { concurrency: REPOSITORY_SCOPE_CONCURRENCY, discard: true },
+      );
       const nested = yield* resolveNestedScopePaths(input.scopes);
       const snapshots: Array<Omit<CheckpointStore.RestoreCheckpointInput, "fallbackToHead">> = [];
       // A snapshot that could not be put back is the only copy of the folder's pre-rewind state.
@@ -997,6 +1003,14 @@ export const layer: Layer.Layer<
                 cwd: target.scope.cwd,
                 ...(excludePaths === undefined ? {} : { excludePaths }),
               };
+              // What this process knew of the folder no longer holds.
+              repositoryStates.delete(target.scope.id);
+              // A checkout that already matches the checkpoint has nothing to save or restore.
+              // An unproven case, or a store without the check, keeps the full rewind.
+              const unchanged = yield* checkpointStore
+                .isCheckpointUnchanged({ ...folder, checkpointRef: target.checkpoint.ref })
+                .pipe(Effect.catchCause(() => Effect.succeed(false)));
+              if (unchanged) return;
               const preRewindRef = yield* scopeRef(target.scope.id, "pre-rewind").pipe(
                 Effect.provideService(Digest.Digest, crypto),
               );
@@ -1012,8 +1026,6 @@ export const layer: Layer.Layer<
                 });
               }
               snapshots.push({ ...folder, checkpointRef: preRewindRef });
-              // What this process knew of the folder no longer holds.
-              repositoryStates.delete(target.scope.id);
               const restored = yield* checkpointStore.restoreCheckpoint({
                 ...folder,
                 checkpointRef: target.checkpoint.ref,
@@ -1022,7 +1034,7 @@ export const layer: Layer.Layer<
               if (!restored) return yield* Effect.fail("Checkpoint ref is unavailable.");
             }),
           ).pipe(Effect.catch((cause) => Effect.flip(failed(target, cause)))),
-        { discard: true },
+        { concurrency: REPOSITORY_SCOPE_CONCURRENCY, discard: true },
       ).pipe(
         Effect.onError(() =>
           Effect.forEach(

@@ -36,7 +36,6 @@ import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
-import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import { resolveCodexRollbackTurnCount } from "./Adapters/CodexAdapterV2.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
@@ -225,7 +224,7 @@ it.effect.each([
     const scopeId = CheckpointScopeId.make("rollback-worktree-scope");
     const branch = "feature/rollback";
     const release = Deferred.makeUnsafe<void>();
-    const openEntered = Deferred.makeUnsafe<void>();
+    const restoreEntered = Deferred.makeUnsafe<void>();
     const calls: string[] = [];
     let cleanupEntered = false;
     const providerThread = { id: providerThreadId, providerSessionId, providerInstanceId, driver };
@@ -307,6 +306,7 @@ it.effect.each([
             discardRepositorySnapshots: () => Effect.void,
             restore: () =>
               Effect.gen(function* () {
+                yield* Deferred.succeed(restoreEntered, undefined);
                 assert.isTrue(
                   yield* fileSystem.exists(path.join(worktreePath, ".git")).pipe(Effect.orDie),
                 );
@@ -346,36 +346,19 @@ it.effect.each([
           }),
           Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
             checkCompatible: (input) =>
-              registeredDrivers.get(input.instanceId) === input.expectedDriver
-                ? Effect.void
-                : Effect.fail(
-                    new ProviderSessionManager.ProviderSessionOpenError({
-                      instanceId: input.instanceId,
-                      providerSessionId: input.providerSessionId,
-                    }),
-                  ),
-            open: (input) =>
-              Effect.gen(function* () {
-                assert.equal(input.runtimePolicy.cwd, worktreePath);
-                if (!(yield* fileSystem.exists(worktreePath).pipe(Effect.orDie))) {
-                  return yield* new ProviderWorkspaceMissingError({
-                    threadId,
-                    cwd: worktreePath,
-                  });
-                }
-                if (
-                  registeredDrivers.get(input.modelSelection.instanceId) !== input.expectedDriver
-                ) {
-                  return yield* new ProviderSessionManager.ProviderSessionOpenError({
-                    instanceId: input.modelSelection.instanceId,
-                    providerSessionId: input.providerSessionId,
-                  });
-                }
-                calls.push("session");
-                yield* Deferred.succeed(openEntered, undefined);
-                if (order === "rollback-first") yield* Deferred.await(release);
-                return {} as never;
-              }),
+              // Reads the registry when the effect runs, as the real manager does when a
+              // checkout recreation reconciles the provider instance underneath it.
+              Effect.suspend(() =>
+                registeredDrivers.get(input.instanceId) === input.expectedDriver
+                  ? Effect.void
+                  : Effect.fail(
+                      new ProviderSessionManager.ProviderSessionOpenError({
+                        instanceId: input.instanceId,
+                        providerSessionId: input.providerSessionId,
+                      }),
+                    ),
+              ),
+            open: () => Effect.die("a rollback with no runs must not open a session"),
           }),
           Layer.mock(RuntimePolicy.RuntimePolicyV2)({
             resolve: ({ thread }) => {
@@ -410,7 +393,7 @@ it.effect.each([
         .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles })
         .pipe(Effect.forkChild({ startImmediately: true }));
       if (order === "cleanup-first") assert.deepEqual(calls, []);
-      if (order === "rollback-first") yield* Deferred.await(openEntered);
+      if (order === "rollback-first") yield* Deferred.await(restoreEntered);
       const laterCleanup =
         order === "rollback-first"
           ? yield* cleanupEffect.pipe(Effect.forkChild({ startImmediately: true }))
@@ -418,14 +401,18 @@ it.effect.each([
       if (order === "rollback-first") assert.isFalse(cleanupEntered);
       yield* Deferred.succeed(release, undefined);
       if (cleanup !== undefined) yield* Fiber.join(cleanup);
-      if (unmanaged || shared) {
+      if (unmanaged) {
+        // No run is rolled back, so nothing needs the checkout that cleanup removed.
+        yield* Fiber.join(rollback);
+        assert.deepEqual(calls, ["cleanup", "projection"]);
+        return;
+      }
+      if (shared) {
         const error = yield* Fiber.join(rollback).pipe(Effect.flip);
         assert.equal(error._tag, "CheckpointRollbackExecutionError");
         assert.deepEqual(calls, ["cleanup"]);
-        if (shared) {
-          assert.equal(error.reason, "shared-workspace");
-          assert.isTrue(yield* fileSystem.exists(path.join(worktreePath, "unsaved.txt")));
-        }
+        assert.equal(error.reason, "shared-workspace");
+        assert.isTrue(yield* fileSystem.exists(path.join(worktreePath, "unsaved.txt")));
         return;
       }
       if (provider !== undefined) {
@@ -457,9 +444,8 @@ it.effect.each([
       }
       yield* Fiber.join(rollback);
       if (laterCleanup !== undefined) yield* Fiber.join(laterCleanup);
-      const rollbackCalls = restoreFiles
-        ? ["session", "files", "projection"]
-        : ["session", "projection"];
+      // No run is rolled back, so the provider conversation stays and no session opens.
+      const rollbackCalls = restoreFiles ? ["files", "projection"] : ["projection"];
       const recreates = !leavesFolder || restoreFiles;
       assert.deepEqual(
         calls,
@@ -470,7 +456,7 @@ it.effect.each([
       if (!recreates) {
         assert.isTrue(yield* fileSystem.exists(path.join(worktreePath, "unsaved.txt")));
       }
-      // A recreated checkout's set-aside folder is gone once the session opens.
+      // A recreated checkout's set-aside folder is gone once the provider check passes.
       assert.isFalse(
         (yield* fileSystem.readDirectory(path.dirname(worktreePath))).some((entry) =>
           entry.startsWith(".t3-replaced-"),
@@ -524,7 +510,6 @@ it.effect.each(
       const checkpointId = CheckpointId.make("rollback-reservation-checkpoint");
       const scopeId = CheckpointScopeId.make("rollback-reservation-scope");
       const release = Deferred.makeUnsafe<void>();
-      const openEntered = Deferred.makeUnsafe<void>();
       const restoreEntered = Deferred.makeUnsafe<void>();
       const releaseRestore = Deferred.makeUnsafe<void>();
       const calls: string[] = [];
@@ -593,11 +578,7 @@ it.effect.each(
             }),
             Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
               checkCompatible: () => Effect.void,
-              open: () =>
-                Deferred.succeed(openEntered, undefined).pipe(
-                  Effect.andThen(Deferred.await(release)),
-                  Effect.as({} as never),
-                ),
+              open: () => Effect.die("a rollback with no runs must not open a session"),
             }),
             Layer.mock(RuntimePolicy.RuntimePolicyV2)({
               resolve: () => Effect.succeed({ cwd: worktreePath } as never),
@@ -610,7 +591,8 @@ it.effect.each(
         const rollback = yield* service
           .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles })
           .pipe(Effect.forkChild({ startImmediately: true }));
-        yield* Deferred.await(openEntered);
+        // A file rewind holds the reservation once it reaches the restore step.
+        if (restoreFiles) yield* Deferred.await(restoreEntered);
         // A synchronous realPath lets the forked start reach the reservation
         // before the next assertion, so "not entered" means "waiting".
         const startTurn = withTurnStartReservation(

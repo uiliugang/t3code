@@ -2133,7 +2133,7 @@ export const layer: Layer.Layer<
           }
           if (providerThread.nativeThreadRef === null) {
             // Pass the stored provider row for adoption; adapter-minted duplicates make activeProviderThreadId flap.
-            return yield* loadFromProvider(
+            const ensured = yield* loadFromProvider(
               session.ensureThread({
                 threadId: projection.thread.id,
                 title: projection.thread.title,
@@ -2143,6 +2143,31 @@ export const layer: Layer.Layer<
                 existingProviderThread: providerThread,
               }),
             );
+            if (ensured === undefined) return undefined;
+            // A provider that cannot truncate rolls back into a fresh native session holding none
+            // of the kept turns; replay that history before this run starts.
+            if (
+              !session.providerSession.capabilities.checkpointing.providerCanRollbackConversation &&
+              nativeSessionMissesKeptTurns(projection, ensured, run)
+            ) {
+              const {
+                handoff,
+                turnItem: handoffTurnItem,
+                events: recoveryEventList,
+              } = yield* recoveryRecords();
+              const recoveryWrite = yield* eventSink.writeIfRunCurrent({
+                threadId: projection.thread.id,
+                runId: run.id,
+                activeAttemptId: attempt.id,
+                expectedStatus: "starting",
+                events: recoveryEventList,
+              });
+              if (!recoveryWrite.committed) return undefined;
+              effectiveHandoffs = withRecoveryHandoff(handoff);
+              resumeFellBack = true;
+              recoveryTurnItem = handoffTurnItem;
+            }
+            return ensured;
           }
           const uncertainDelivery = projection.contextHandoffs.some(
             (handoff) =>

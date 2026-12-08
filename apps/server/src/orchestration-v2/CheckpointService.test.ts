@@ -135,6 +135,63 @@ it.effect("captures distinct repository refs and rejects a partial checkpoint se
   }),
 );
 
+it.effect("skips capture and restore when the checkout already matches the checkpoint", () =>
+  Effect.gen(function* () {
+    const calls: Array<string> = [];
+    const layer = CheckpointService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          Layer.mock(CheckpointStore.CheckpointStore)({
+            isGitRepository: () => Effect.succeed(true),
+            hasCheckpointRef: () => Effect.succeed(true),
+            isCheckpointUnchanged: () => Effect.succeed(true),
+            captureCheckpoint: () =>
+              Effect.sync(() => {
+                calls.push("capture");
+                return null;
+              }),
+            restoreCheckpoint: () =>
+              Effect.sync(() => {
+                calls.push("restore");
+                return true;
+              }),
+            copyCheckpointRef: () => Effect.succeed(true),
+            diffCheckpoints: () => Effect.succeed(""),
+            listAuthoredPaths: () => Effect.succeed(null),
+            deleteCheckpointRefs: () => Effect.void,
+          }),
+        ),
+      ),
+      Layer.provide(layerNoTrackedFolders),
+      Layer.provideMerge(NodeCrypto.layer),
+    );
+    yield* Effect.gen(function* () {
+      const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+      const scope = yield* checkpoints.prepareRootRunScope({
+        threadId: ThreadId.make("unchanged"),
+        runId: RunId.make("run:unchanged"),
+        rootNodeId: NodeId.make("node:unchanged"),
+        providerThreadId: ProviderThreadId.make("provider:unchanged"),
+        cwd: "/tmp/t3-unchanged-checkpoint",
+        createdAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+      });
+      const checkpoint = yield* checkpoints.capture({
+        scope,
+        runId: null,
+        nodeId: scope.nodeId,
+        ordinalWithinScope: 1,
+        appRunOrdinal: null,
+        capturedAt: scope.createdAt,
+      });
+      assert.equal(checkpoint.status, "ready");
+      calls.length = 0;
+      yield* checkpoints.restore({ targets: [{ scope, checkpoint }], scopes: [scope] });
+      assert.deepEqual(calls, []);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.effect.each([
   { elapsed: "10 seconds", expected: "Success", reuse: false },
   { elapsed: "30 seconds", expected: "Failure", reuse: false },

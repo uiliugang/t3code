@@ -1890,6 +1890,17 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       const { threadId, rollback } = yield* seedFailingRollbackThread("runtime-rollback-failure");
+      // A rollback with no runs skipped its session open; make its compatibility check fail.
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const compatibilitySpy = vi.spyOn(sessions, "checkCompatible").mockReturnValue(
+        Effect.fail(
+          new ProviderSessionManager.ProviderSessionOpenError({
+            instanceId: modelSelection.instanceId,
+            providerSessionId: ProviderSessionId.make("runtime-rollback-failure-session"),
+          }),
+        ),
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => compatibilitySpy.mockRestore()));
 
       const rollbackCommandId = CommandId.make("runtime-rollback-failure-rollback");
       yield* rollback(rollbackCommandId);

@@ -2863,7 +2863,69 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     },
   );
 
+  // A rewind to a checkpoint the checkout already matches changes nothing, but proving that
+  // must not cost a status scan when the checkout moved or cannot be trusted.
+  const isCheckpointUnchanged = Effect.fn("GitVcsDriver.checkpoints.isCheckpointUnchanged")(
+    function* (input: VcsDriver.VcsCheckpointUnchangedInput): Effect.fn.Return<boolean, VcsError> {
+      const { cwd } = input;
+      if (input.excludePaths !== undefined && input.excludePaths.length > 0) return false;
+      const [{ topLevel, prefix, head, indexPath }, previous] = yield* Effect.all(
+        [resolveCaptureRepository(cwd), readPreviousCheckpoint(cwd, input.checkpointRef)],
+        { concurrency: 2 },
+      );
+      if (previous === null) return false;
+      if (topLevel === undefined || head === undefined || previous.head !== head) return false;
+      if (prefix !== "" || indexPath === undefined) return false;
+      if (yield* isWorkspaceIgnored(cwd, prefix)) return false;
+      const config = yield* readCheckpointConfig(cwd);
+      if (
+        !canProbeCheckoutStatus(config, true) ||
+        config.stdoutInvalidUtf8 ||
+        config.stderr !== "" ||
+        config.stderrTruncated
+      )
+        return false;
+      const configValue = (key: string) =>
+        CheckpointCaptureIndex.lastConfigValue(config.stdout, key);
+      const sparse = configValue("core.sparsecheckout");
+      if (sparse !== undefined && CheckpointCaptureIndex.gitBool(sparse)) return false;
+      const split = configValue("core.splitindex");
+      if (split !== undefined && CheckpointCaptureIndex.gitBool(split)) return false;
+      const { stdout: headTree } = yield* execute({
+        operation: VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
+        cwd,
+        args: ["rev-parse", "--verify", `${head}^{tree}`],
+      });
+      if (headTree.trim() !== previous.tree) return false;
+      const probe = yield* probeCheckoutStatus(
+        cwd,
+        head,
+        indexPath,
+        config,
+        VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
+        true,
+      ).pipe(
+        Effect.orElseSucceed(() => null),
+        Effect.scoped,
+      );
+      if (probe?.paths.length !== 0) return false;
+      const hasSubmodules = yield* fileSystem
+        .exists(path.join(topLevel, ".gitmodules"))
+        .pipe(Effect.orElseSucceed(() => true));
+      if (hasSubmodules) {
+        for (const submodule of yield* listSubmodules(cwd)) {
+          if (
+            !(yield* isCheckpointUnchanged({ cwd: submodule, checkpointRef: input.checkpointRef }))
+          )
+            return false;
+        }
+      }
+      return true;
+    },
+  );
+
   const checkpoints: VcsDriver.VcsCheckpointOps = {
+    isCheckpointUnchanged,
     // A kept index that turns out stale costs one more capture, rebuilt as before.
     captureCheckpoint: (input) =>
       capture.once(input).pipe(

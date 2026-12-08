@@ -7341,6 +7341,9 @@ describe("AcpAdapterV2", () => {
       const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
       const nativeRuntimes: Array<AcpSessionRuntime.AcpSessionRuntime["Service"]> = [];
       let sessionEventCount = 0;
+      // The replacement runtime starts in the background; holding it open proves the rollback
+      // did not wait for it.
+      const replacementRuntimeGate = yield* Deferred.make<void>();
       const makeRuntime = makeMockRuntime({
         childProcessSpawner,
         mockAgentPath,
@@ -7357,9 +7360,11 @@ describe("AcpAdapterV2", () => {
           driver: ACP_TEST_DRIVER,
           capabilities: AcpProviderCapabilitiesV2,
           makeRuntime: (runtimeInput) =>
-            Effect.sync(() => runtimeInputs.push(runtimeInput)).pipe(
-              Effect.andThen(makeRuntime(runtimeInput)),
-            ),
+            Effect.suspend(() => {
+              const replacement = runtimeInputs.length > 0;
+              runtimeInputs.push(runtimeInput);
+              return replacement ? Deferred.await(replacementRuntimeGate) : Effect.void;
+            }).pipe(Effect.andThen(makeRuntime(runtimeInput))),
           onSessionEvent: () =>
             Effect.sync(() => {
               sessionEventCount += 1;
@@ -7433,7 +7438,38 @@ describe("AcpAdapterV2", () => {
           appRunOrdinal: 0,
         },
       });
-      assert.isString(rolledBack.providerThread.nativeThreadRef?.nativeId);
+      assert.isNull(rolledBack.providerThread.nativeThreadRef);
+      assert.deepEqual(rolledBack.messages, []);
+      assert.deepEqual(rolledBack.runtimeRequests, []);
+      // The rollback returned while the replacement runtime is still starting.
+      const snapshotAfterRollback = yield* runtime.readThreadSnapshot({
+        providerThread: rolledBack.providerThread,
+      });
+      assert.deepEqual(snapshotAfterRollback.messages, []);
+      assert.equal(snapshotAfterRollback.providerThread.nativeThreadRef, null);
+
+      yield* Deferred.succeed(replacementRuntimeGate, undefined);
+      // A forced replacement adopts the pre-warmed session instead of spawning a third runtime.
+      const ensured = yield* runtime.ensureThread({
+        threadId: rollbackThreadId,
+        modelSelection,
+        runtimePolicy,
+        existingProviderThread: rolledBack.providerThread,
+        forceNewNativeThread: true,
+      });
+      assert.equal(ensured.id, rolledBack.providerThread.id);
+      assert.lengthOf(runtimeInputs, 2);
+      const sessionEventsBeforeSecondTurn = sessionEventCount;
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId: rollbackThreadId,
+          providerThread: ensured,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+          ordinal: 2,
+        }),
+      );
       assert.equal(
         runtimeInputs[1]?.processEnvironment?.T3_ACP_MCP_AUTHORIZATION,
         "Bearer rollback-target-token",
@@ -7454,35 +7490,11 @@ describe("AcpAdapterV2", () => {
           ?.value,
         "Bearer rollback-target-token",
       );
-      const snapshotAfterRollback = yield* runtime.readThreadSnapshot({
-        providerThread: rolledBack.providerThread,
-      });
-      assert.deepEqual(snapshotAfterRollback.messages, []);
-      const sessionEventsBeforeSecondTurn = sessionEventCount;
-
-      yield* runtime.startTurn(
-        makeTurnInput({
-          threadId: rollbackThreadId,
-          providerThread: rolledBack.providerThread,
-          instanceId,
-          runtimePolicy,
-          now: yield* DateTime.now,
-          ordinal: 2,
-        }),
-      );
-      const secondProviderTurnId = idAllocator.derive.providerTurn({
-        driver: ACP_TEST_DRIVER,
-        nativeTurnId: acpScopedNativeId(
-          instanceId,
-          `${rolledBack.providerThread.nativeThreadRef?.nativeId}:turn:2`,
-        ),
-      });
+      assert.lengthOf(runtimeInputs, 2);
       let secondStatus: string | null = null;
       while (secondStatus === null) {
         const event = yield* Queue.take(events);
-        if (event.type === "turn.terminal" && event.providerTurnId === secondProviderTurnId) {
-          secondStatus = event.status;
-        }
+        if (event.type === "turn.terminal") secondStatus = event.status;
       }
       assert.equal(secondStatus, "completed");
       yield* nativeRuntimes[1]!.drainEvents;
