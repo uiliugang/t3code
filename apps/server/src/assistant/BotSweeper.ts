@@ -498,8 +498,13 @@ const make = Effect.gen(function* () {
     if (!(yield* backgroundPolicy.shouldRunHostWork)) return;
 
     const botThreadId = settings.botThreadId;
+    const botShell = yield* projections
+      .getThreadShell(botThreadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    // A deleted or archived Bot thread has nothing to supervise, and watching it would fail.
+    if (botShell === null || botShell.deletedAt !== null || botShell.archivedAt !== null) return;
     // Merged links are pruned even with global supervision off; it only gates discovery below.
-    yield* pruneMergedBotPullRequests(botThreadId);
+    yield* pruneMergedBotPullRequests(botThreadId, botShell);
     if (!settings.botGlobalSupervision) return;
 
     const botWorkspaceDir = path.resolve(yield* resolveBotWorkspaceDir());

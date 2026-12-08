@@ -6,6 +6,9 @@ import {
   MessageId,
   ProjectId,
   ProviderInstanceId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -482,5 +485,167 @@ it.effect.each(["sqlite"] as const)(
         "message-file",
         recordingId,
       ]);
+    }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect.each(["sqlite"] as const)(
+  "loads the root manual-continuation request after earlier turns were delivered in %s",
+  (_storage) =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:delivered-continuation");
+      const instanceId = ProviderInstanceId.make("codex");
+      const providerThreadId = ProviderThreadId.make("provider-thread:delivered-continuation");
+      const providerTurnId = ProviderTurnId.make("provider-turn:delivered-continuation");
+      const rootAttemptId = RunAttemptId.make("run-attempt:delivered-continuation-root");
+      const rootRunId = RunId.make("run:delivered-continuation-root");
+      const middleRunId = RunId.make("run:delivered-continuation-middle");
+      const latestRunId = RunId.make("run:delivered-continuation-latest");
+      const rootNodeId = NodeId.make("delivered-continuation:root");
+      const rootMessageId = MessageId.make("message:delivered-continuation-root");
+      const thread: OrchestrationV2AppThread = {
+        id: threadId,
+        projectId: ProjectId.make("project:delivered-continuation"),
+        title: "Delivered continuation",
+        providerInstanceId: instanceId,
+        modelSelection: { instanceId, model: "test" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: null,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        forkedFrom: null,
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      };
+      const baseRun: OrchestrationV2Run = {
+        id: rootRunId,
+        threadId,
+        ordinal: 1,
+        providerInstanceId: instanceId,
+        modelSelection: thread.modelSelection,
+        providerThreadId: null,
+        userMessageId: rootMessageId,
+        rootNodeId,
+        activeAttemptId: rootAttemptId,
+        status: "failed",
+        requestedAt: now,
+        startedAt: now,
+        completedAt: now,
+        checkpointId: null,
+        contextHandoffId: null,
+      };
+      yield* store.apply({
+        id: EventId.make("event:delivered-continuation:thread"),
+        type: "thread.created",
+        threadId,
+        occurredAt: now,
+        payload: thread,
+      });
+      const putRun = (value: OrchestrationV2Run) =>
+        store.apply({
+          id: EventId.make(`event:delivered-continuation:run:${value.id}`),
+          type: "run.updated",
+          threadId,
+          runId: value.id,
+          occurredAt: now,
+          payload: value,
+        });
+      yield* putRun(baseRun);
+      yield* putRun({
+        ...baseRun,
+        id: middleRunId,
+        ordinal: 2,
+        userMessageId: MessageId.make("message:delivered-continuation-middle"),
+        activeAttemptId: null,
+        manualContinuationOfRunId: rootRunId,
+      });
+      yield* putRun({
+        ...baseRun,
+        id: latestRunId,
+        ordinal: 3,
+        userMessageId: MessageId.make("message:delivered-continuation-latest"),
+        activeAttemptId: null,
+        status: "starting",
+        startedAt: now,
+        completedAt: null,
+        manualContinuationOfRunId: middleRunId,
+      });
+      // The chain's root request reached the provider, so no unsent source remains.
+      yield* store.apply({
+        id: EventId.make("event:delivered-continuation:attempt"),
+        type: "run-attempt.created",
+        threadId,
+        runId: rootRunId,
+        nodeId: rootNodeId,
+        occurredAt: now,
+        payload: {
+          id: rootAttemptId,
+          runId: rootRunId,
+          attemptOrdinal: 1,
+          rootNodeId,
+          providerInstanceId: instanceId,
+          providerThreadId,
+          providerTurnId,
+          reason: "initial",
+          status: "failed",
+          startedAt: now,
+          completedAt: now,
+        },
+      });
+      yield* store.apply({
+        id: EventId.make("event:delivered-continuation:turn"),
+        type: "provider-turn.updated",
+        threadId,
+        nodeId: rootNodeId,
+        occurredAt: now,
+        payload: {
+          id: providerTurnId,
+          providerThreadId,
+          nodeId: rootNodeId,
+          runAttemptId: rootAttemptId,
+          nativeTurnRef: null,
+          ordinal: 1,
+          status: "failed",
+          startedAt: now,
+          completedAt: now,
+        },
+      });
+      yield* store.apply({
+        id: EventId.make("event:delivered-continuation:root-message"),
+        type: "message.updated",
+        threadId,
+        runId: rootRunId,
+        occurredAt: now,
+        payload: {
+          createdBy: "user",
+          creationSource: "web",
+          id: rootMessageId,
+          threadId,
+          runId: rootRunId,
+          nodeId: null,
+          role: "user",
+          text: "Original request",
+          attachments: [],
+          streaming: false,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      assert.equal(
+        (yield* store.getTurnStartContext(threadId, latestRunId)).messages.find(
+          (message) => message.id === rootMessageId,
+        )?.text,
+        "Original request",
+      );
     }).pipe(Effect.provide(layerDatabase)),
 );

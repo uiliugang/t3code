@@ -1114,6 +1114,30 @@ function upsertById<T extends { readonly id: string }>(items: ReadonlyArray<T>, 
   return updated;
 }
 
+/**
+ * The run where a manual-continuation chain began. A retry without native resume resends that
+ * run's user message, so its id must be loaded even when the chain's earlier turns were delivered.
+ */
+function manualContinuationRootSource(
+  run: Pick<OrchestrationV2Run, "manualContinuationOfRunId"> | undefined,
+  runs: ReadonlyArray<
+    Pick<OrchestrationV2Run, "id" | "userMessageId" | "manualContinuationOfRunId">
+  >,
+): Pick<OrchestrationV2Run, "id" | "userMessageId"> | undefined {
+  const runsById = new Map(runs.map((source) => [source.id, source]));
+  const visited = new Set<OrchestrationV2Run["id"]>();
+  let root: (typeof runs)[number] | undefined;
+  let sourceId = run?.manualContinuationOfRunId;
+  while (sourceId !== undefined && !visited.has(sourceId)) {
+    visited.add(sourceId);
+    const source = runsById.get(sourceId);
+    if (source === undefined) break;
+    root = source;
+    sourceId = source.manualContinuationOfRunId;
+  }
+  return root;
+}
+
 /** Adapters resend whole rosters without runs, so a task keeps the run it first appeared under. */
 function attributePendingBackgroundTasks(
   next: OrchestrationV2ProviderThread,
@@ -6709,9 +6733,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               attempts,
               providerTurns,
             });
-            const messageIds = [run, unsentSource].flatMap((source) =>
-              source === undefined ? [] : [source.userMessageId],
-            );
+            // A delivered retry chain still falls back to resending the request that started it
+            // when no native resume exists, so its root message has to be loaded too.
+            const rootManualContinuationSource = manualContinuationRootSource(run, runs);
+            const messageIds = [
+              ...new Set(
+                [run, unsentSource, rootManualContinuationSource].flatMap((source) =>
+                  source === undefined ? [] : [source.userMessageId],
+                ),
+              ),
+            ];
             // Earlier slash command turns defer context too; isSlashCommandMessage narrows the match.
             const messages = yield* sql<PayloadRow>`
               SELECT payload_json FROM (
