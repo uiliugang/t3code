@@ -641,7 +641,7 @@ export function LiveWorkEntryTimelineRow({
     ctx.threadRef !== null,
   );
   const t = useUiTranslation();
-  const label = liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active, m);
+  const label = liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active, m, ctx.windowsHost);
   const threadLabel = threadReadLabel(label, row.entry, threadTarget, m);
 
   const item = row.entry.projectedItem?.item;

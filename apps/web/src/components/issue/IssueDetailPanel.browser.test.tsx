@@ -251,7 +251,12 @@ describe("IssueDetailPanel", () => {
     await using screen = await render(panel("8"));
     const field = screen.getByRole("textbox", { name: "Add a comment" });
     const send = screen.getByRole("button", { name: "Comment", exact: true });
+    const internal = screen.getByRole("button", { name: "Internal note" });
     await userEvent.fill(field, body);
+    await userEvent.keyboard("{Control>}{Alt>}{Enter}{/Alt}{/Control}");
+    expect(state.comment).not.toHaveBeenCalled();
+    await internal.click();
+    await page.getByRole("menuitemradio", { name: "Reply to customer" }).click();
 
     await screen.rerender(panel("9"));
     await expect.element(field).toHaveValue("");

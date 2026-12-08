@@ -15,6 +15,7 @@ function environment(
     displayUrl: "",
     isRelayManaged: false,
     isEnabled,
+    isPinned: false,
     connectionState: isEnabled ? "connected" : "available",
     connectionError: null,
     connectionErrorTraceId: null,

@@ -73,8 +73,15 @@ import { useSearchableSetting } from "./settingsSearch";
 const UNLINK_COMMAND_LABEL = "unlink environment";
 const LINK_COMMAND_LABEL = "link environment";
 
-const failureToast = (title: string, description: string) =>
-  toastManager.add(stackedThreadToast({ type: "error", title, description }));
+const failureToast = (title: string, description: string, fullDescription?: boolean) =>
+  toastManager.add(
+    stackedThreadToast({
+      type: "error",
+      title,
+      description,
+      ...(fullDescription ? { data: { fullDescription } } : {}),
+    }),
+  );
 
 export function LinkedEnvironmentsSettings({
   environmentId,

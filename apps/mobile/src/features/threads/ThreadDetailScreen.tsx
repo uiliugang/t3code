@@ -82,6 +82,7 @@ import {
   limitRecoveryOwnsSnooze,
   presentPendingBackgroundWork,
   presentProviderGoal,
+  providerGoalControls,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { resolveSubagentPillSegment } from "@t3tools/client-runtime/state/thread-subagents";
 import {
@@ -152,6 +153,7 @@ import {
 import { insertAssistantQuote } from "../../state/insert-assistant-quote";
 import { assistantCitationDraftWithinLimit } from "../../lib/composerContext";
 import type { AttachPreviewFile } from "../../lib/mediaActionsSource";
+import type { ComposerMediaSource } from "../../lib/composerImages";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";
 import {
@@ -213,6 +215,7 @@ import {
   type FloatingStatusAction,
   type FloatingWorkingStatus,
 } from "./floating-working-status";
+import { ThreadGoalSheet } from "./ThreadGoalSheet";
 import type { ThreadStatusLineModel } from "./thread-context-divider";
 import {
   derivePendingUserInputMaxHeight,
@@ -319,7 +322,7 @@ export interface ThreadDetailScreenProps {
   readonly onHeaderMaterialVisibilityChange?: (visible: boolean) => void;
   readonly onOpenConnectionEditor: () => void;
   readonly onChangeDraftMessage: (value: string) => void;
-  readonly onPickDraftMedia: () => Promise<void>;
+  readonly onPickDraftMedia: (source: ComposerMediaSource) => Promise<void>;
   readonly onPickDraftFiles: () => Promise<void>;
   readonly onNativePasteImages: (uris: ReadonlyArray<string>) => Promise<boolean>;
   readonly onAttachPreviewFile?: AttachPreviewFile;
@@ -478,10 +481,13 @@ function ThreadDetailBody(
   const openInspector = useOpenThreadInspector();
   const { session: voiceInputSession } = useGlobalVoiceInput();
   const reportedModelSelection = useThreadReportedModelSelection(props.selectedThreadDetailRef);
-  const devicePreviewCount = useThreadDevicePreviewCount(
-    props.environmentId,
-    props.selectedThread.id,
-  );
+  const deviceSupportEnabled =
+    !props.draftMode && props.serverConfig?.settings.enableDeviceSupport === true;
+  const devicePreviewCount = useThreadDevicePreviewCount({
+    environmentId: props.environmentId,
+    threadId: props.selectedThread.id,
+    enabled: deviceSupportEnabled,
+  });
   const openDevicePreview = () => {
     Keyboard.dismiss();
     if (
@@ -775,6 +781,7 @@ function ThreadDetailBody(
     }
   };
   const [goalCommandPending, setGoalCommandPending] = useState(false);
+  const [goalSheetThreadKey, setGoalSheetThreadKey] = useState<string | null>(null);
   const runGoalCommand = async (command: string) => {
     if (goalCommandPending || !props.canOperateThread) return;
     setGoalCommandPending(true);
@@ -866,6 +873,30 @@ function ThreadDetailBody(
     };
   })();
   const statusLines = [backgroundLine, lifecycleLine].filter((line) => line !== null);
+  const goalPresentation =
+    props.selectedThread.goal !== null && contentPresentationKind === "ready"
+      ? presentProviderGoal(props.selectedThread.goal, props.activeThreadBusy, messages)
+      : null;
+  const goalControls =
+    props.selectedThread.goal !== null
+      ? providerGoalControls({
+          goal: props.selectedThread.goal,
+          driver: props.serverConfig?.providers.find(
+            (provider) => provider.instanceId === props.selectedThread.modelSelection.instanceId,
+          )?.driver,
+          busy: props.activeThreadBusy,
+        })
+      : null;
+  const goalActionsDisabled = !props.canOperateThread || goalCommandPending;
+  const canClearGoal = goalControls?.canClear ?? false;
+  const canResumeGoal = goalControls?.canResume ?? false;
+  if (
+    goalSheetThreadKey !== null &&
+    (goalPresentation === null || goalSheetThreadKey !== selectedThreadKey)
+  ) {
+    setGoalSheetThreadKey(null);
+  }
+  const goalSheetOpen = goalSheetThreadKey === selectedThreadKey && goalPresentation !== null;
   const floatingStatus = ((): FloatingWorkingStatus | null => {
     const connectionStatus = connectionFloatingStatus(
       {
@@ -931,11 +962,7 @@ function ThreadDetailBody(
         },
       };
     }
-    if (props.selectedThread.goal !== null && contentPresentationKind === "ready") {
-      const goal = presentProviderGoal(props.selectedThread.goal, false, messages);
-      const goalDriver = props.serverConfig?.providers.find(
-        (provider) => provider.instanceId === props.selectedThread.modelSelection.instanceId,
-      )?.driver;
+    if (goalPresentation !== null) {
       const goalAction = (
         label: string,
         accessibilityLabel: string,
@@ -943,24 +970,26 @@ function ThreadDetailBody(
       ): FloatingStatusAction => ({
         label,
         accessibilityLabel,
-        disabled: !props.canOperateThread || goalCommandPending,
+        disabled: goalActionsDisabled,
         onPress: () => void runGoalCommand(command),
       });
-      // The server rejects Antigravity goal controls and Claude resume. Resume would stop
-      // unrelated work, so it waits for the thread to go idle.
-      const goalActions =
-        goalDriver === "antigravity"
-          ? []
-          : [
-              ...(goal.canResume && goalDriver !== "claudeAgent" && !props.activeThreadBusy
-                ? [goalAction(gt`Resume`, gt`Resume goal`, "/goal resume")]
-                : []),
-              goalAction(gt`Clear`, gt`Clear goal`, "/goal clear"),
-            ];
+      const goalActions = [
+        ...(canResumeGoal ? [goalAction(gt`Resume`, gt`Resume goal`, "/goal resume")] : []),
+        ...(canClearGoal ? [goalAction(gt`Clear`, gt`Clear goal`, "/goal clear")] : []),
+      ];
       return {
         kind: "goal",
-        label: goal.title,
-        accessibilityLabel: `${goal.title}: ${goal.objective}`,
+        label: goalPresentation.title,
+        usage: goalPresentation.usage,
+        objective: goalPresentation.objective,
+        accessibilityLabel:
+          goalPresentation.usage === null
+            ? `${goalPresentation.title}: ${goalPresentation.objective}`
+            : `${goalPresentation.title}, ${goalPresentation.usage}: ${goalPresentation.objective}`,
+        onPress: () => {
+          Keyboard.dismiss();
+          setGoalSheetThreadKey(selectedThreadKey);
+        },
         actions: goalActions,
       };
     }
@@ -991,10 +1020,12 @@ function ThreadDetailBody(
   const loadEarlierForJump = useEffectEvent(() => {
     if (jumpMessageId !== null) historyForJump?.onLoadThrough(jumpMessageId);
   });
-  // A message the feed lacks is above its top or in a gap an earlier jump left.
+  // A message the feed lacks is above its top, in a gap an earlier jump left, or inside a deferred turn.
   const jumpHistoryUnloaded =
     historyForJump !== undefined &&
-    (historyForJump.hasMoreHistory || historyForJump.gaps.length > 0);
+    (historyForJump.hasMoreHistory ||
+      historyForJump.gaps.length > 0 ||
+      historyForJump.hasDeferredTurnWork);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests earlier history from the server until the jump target message loads, or ends the jump
   useEffect(() => {
     if (jumpMessageId === null || jumpMessageLoaded || contentPresentationKind !== "ready") return;
@@ -1623,6 +1654,7 @@ function ThreadDetailBody(
                   <ThreadFeed
                     runRetry={props.canOperateThread ? (props.runRetry ?? null) : null}
                     toolCallVisibility={toolCallVisibility}
+                    windowsHost={props.serverConfig?.environment.platform.os === "windows"}
                     environmentId={props.environmentId}
                     threadId={props.selectedThread.id}
                     detailRef={props.selectedThreadDetailRef}
@@ -2157,6 +2189,15 @@ function ThreadDetailBody(
             </Animated.View>
           </ComposerPopoverHost>
         </KeyboardStickyView>
+      ) : null}
+      {goalSheetOpen ? (
+        <ThreadGoalSheet
+          presentation={goalPresentation}
+          actionsDisabled={goalActionsDisabled}
+          onClose={() => setGoalSheetThreadKey(null)}
+          {...(canResumeGoal ? { onResume: () => void runGoalCommand("/goal resume") } : {})}
+          {...(canClearGoal ? { onClear: () => void runGoalCommand("/goal clear") } : {})}
+        />
       ) : null}
     </View>
   );

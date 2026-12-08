@@ -28,6 +28,7 @@ import {
   AuthSettingsWriteScope,
   CLOUD_SPEECH_LABELS,
   CloudSpeechProvider,
+  DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL,
   DEFAULT_SPEECH_POST_PROCESSING_PROMPT,
   type EnvironmentSpeechModel,
   type EnvironmentSpeechStatus,
@@ -60,7 +61,7 @@ import {
   SearchIcon,
   StarIcon,
   Trash2Icon,
-  UnlinkIcon,
+  UnplugIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -139,7 +140,7 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { MicrophoneOrderList } from "./MicrophoneOrderList";
 import { MicrophoneTest } from "./MicrophoneTest";
-import { CloudVoiceConfiguration } from "./CloudVoiceConfiguration";
+import { CloudVoiceConfiguration, OpenRouterDictationModel } from "./CloudVoiceConfiguration";
 import { ModelBenchmarks, orderSpeechLanguages } from "./SpeechModelComparison";
 import { languageLabel, SpeechLanguageSelect } from "./SpeechLanguageSelect";
 import { filterSpeechModels, type SpeechModelSort } from "./speechModelBrowser";
@@ -241,6 +242,9 @@ function ModelCard(props: ModelCardProps) {
   const locale = useClientSettings((settings) => settings.uiLanguage);
   const { model } = props;
   const downloading = model.state === "downloading" || model.state === "verifying";
+  const removeLabel = model.linkedFrom
+    ? gt`Stop using your ${{ name: model.name }} file; the file stays on disk`
+    : gt`Delete ${{ name: model.name }}`;
   const percent = speechModelDownloadPercent(model.downloaded ?? 0, model.size);
   return (
     <div className="@container/model px-3 py-3">
@@ -366,19 +370,20 @@ function ModelCard(props: ModelCardProps) {
             </Button>
           )}
           {model.state === "installed" ? (
-            <Button
-              size="icon-sm"
-              variant="outline"
-              disabled={props.busy}
-              aria-label={
-                model.linkedFrom
-                  ? t("Stop using your {model} file; the file stays on disk", { model: model.name })
-                  : t("Delete {model}", { model: model.name })
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  size="icon-sm"
+                  variant="outline"
+                  disabled={props.busy}
+                  aria-label={removeLabel}
+                  onClick={props.onDelete}
+                />
               }
-              onClick={props.onDelete}
+              label={removeLabel}
             >
-              {model.linkedFrom ? <UnlinkIcon /> : <Trash2Icon />}
-            </Button>
+              {model.linkedFrom ? <UnplugIcon /> : <Trash2Icon />}
+            </SharedTooltipTrigger>
           ) : null}
         </div>
       </div>
@@ -1000,11 +1005,11 @@ function SpeechModelBrowser(props: {
     catalog: { status, models, run, controlsDisabled, canCancel, requestedDownload },
   } = props;
   const [search, setSearch] = useState("");
+  const [languageSearch, setLanguageSearch] = useState("");
   const [sort, setSort] = useState<SpeechModelSort>("recommended");
   const [downloadedOnly, setDownloadedOnly] = useState(false);
   const [existingPath, setExistingPath] = useState("");
   const canReadFiles = useEnvironmentScope(prepared.environmentId, AuthFilesystemReadScope);
-  const [languageSearch, setLanguageSearch] = useState("");
   const [selection, setSelection] = useState<string[] | null>(null);
   const [preferred] = useState(preferredSpeechLanguages);
   const supportedLanguages = [...new Set(models.flatMap((model) => model.languages))];
@@ -1732,30 +1737,28 @@ export function VoiceSettingsPanel() {
                   ) : null}
                 </SelectPopup>
               </Select>
-              {destination.cloudProvider &&
-                chosenEnvironment &&
-                (canManageKey || destination.cloudProvider === "openrouter") && (
-                  <SharedTooltipTrigger
-                    render={
-                      <Button
-                        size="icon-sm"
-                        type="button"
-                        variant="ghost"
-                        aria-label={manageLabel}
-                        onClick={() => {
-                          if (destination.cloudProvider)
-                            setPendingCloud({
-                              provider: destination.cloudProvider,
-                              environmentId: chosenEnvironment.environmentId,
-                            });
-                        }}
-                      >
-                        <KeyRoundIcon aria-hidden className="size-4" />
-                      </Button>
-                    }
-                    label={manageLabel}
-                  />
-                )}
+              {destination.cloudProvider && chosenEnvironment && canManageKey && (
+                <SharedTooltipTrigger
+                  render={
+                    <Button
+                      size="icon-sm"
+                      type="button"
+                      variant="ghost"
+                      aria-label={manageLabel}
+                      onClick={() => {
+                        if (destination.cloudProvider)
+                          setPendingCloud({
+                            provider: destination.cloudProvider,
+                            environmentId: chosenEnvironment.environmentId,
+                          });
+                      }}
+                    >
+                      <KeyRoundIcon aria-hidden className="size-4" />
+                    </Button>
+                  }
+                  label={manageLabel}
+                />
+              )}
             </div>
           }
         />
@@ -1769,6 +1772,20 @@ export function VoiceSettingsPanel() {
               destination.cloudProvider === pendingCloud.provider
             }
             close={() => setPendingCloud(null)}
+          />
+        )}
+        {destination.cloudProvider === "openrouter" && destination.environmentId && (
+          <SettingsRow
+            title={gt({ context: "speech-to-text model setting" })`Model`}
+            description={gt`The OpenRouter model that transcribes your dictation.`}
+            control={
+              <div className="w-64 max-w-full">
+                <OpenRouterDictationModel
+                  environmentId={destination.environmentId}
+                  model={destination.cloudModel ?? DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL}
+                />
+              </div>
+            }
           />
         )}
         {!destination.cloudProvider && !destination.device && catalog.loading ? (

@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import { useUiTranslation } from "../../hooks/useUiTranslation";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { TextFieldSpeechControls, useTextFieldSpeech } from "~/speech/useTextFieldSpeech";
 import { textDirection } from "~/textDirection";
 
@@ -42,6 +43,7 @@ export function AssistantCitationCommentEditor({
   dictationRef?: Ref<AssistantCitationCommentDictation>;
 }) {
   const t = useUiTranslation();
+  const locale = useFormattingLocale();
   const [comment, setComment] = useState(citation.comment ?? "");
   const localInputRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = inputRef ?? localInputRef;
@@ -121,6 +123,7 @@ export function AssistantCitationCommentEditor({
           if (
             event.key === "Enter" &&
             !event.shiftKey &&
+            !event.altKey &&
             !event.nativeEvent.isComposing &&
             event.keyCode !== 229
           ) {
@@ -136,7 +139,7 @@ export function AssistantCitationCommentEditor({
       {commentTooLong ? (
         <p role="status" className="pt-1 text-xs text-destructive">
           {t("Comments can contain up to {count} characters.", {
-            count: ASSISTANT_CITATION_MAX_COMMENT_LENGTH.toLocaleString(),
+            count: ASSISTANT_CITATION_MAX_COMMENT_LENGTH.toLocaleString(locale),
           })}
         </p>
       ) : null}

@@ -77,6 +77,7 @@ import {
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
+import { makeClaudeAuth } from "../ClaudeAuth.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import { makeClaudeMaintenanceResolution } from "./ClaudeMaintenance.ts";
@@ -236,7 +237,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ? configDir
         : undefined,
     );
-    const stampBaseIdentity = withInstanceIdentity({
+    const stampInstanceIdentity = withInstanceIdentity({
       instanceId,
       driverKind: DRIVER_KIND,
       displayName,
@@ -246,14 +247,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     const proxySourceEndpoint = proxy
       ? URL.parse(sourceEnvironment.ANTHROPIC_BASE_URL ?? "")?.origin
       : undefined;
-    const stampIdentity = (snapshot: Parameters<typeof stampBaseIdentity>[0]) => ({
-      ...stampBaseIdentity(snapshot),
+    // The vendor install script puts `claude` where the default binary path finds it.
+    const canInstall = ["", "claude"].includes(config.binaryPath.trim());
+    const stampIdentity = (snapshot: Parameters<typeof stampInstanceIdentity>[0]) => ({
+      ...stampInstanceIdentity(snapshot),
       ...(proxySourceEndpoint && snapshot.auth.type === "customEndpoint"
         ? { auth: { ...snapshot.auth, endpoint: proxySourceEndpoint } }
         : {}),
       ...(config.setupMode === "managed"
         ? { setup: { canAuthenticate: false, canInstall: true } }
-        : {}),
+        : { setup: { canAuthenticate: true, canInstall } }),
       ...(effectiveConfig.customModelsOnly ? { customModelsOnly: true } : {}),
     });
 
@@ -548,6 +551,27 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     );
     readCurrentSnapshot = snapshot.getSnapshot;
 
+    const auth = yield* makeClaudeAuth({
+      instanceId,
+      credentialKey: continuationGroupKey,
+      binaryPath: effectiveConfig.binaryPath,
+      environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProviderDriverError({
+              driver: DRIVER_KIND,
+              instanceId,
+              detail: cause.message,
+              cause,
+            }),
+        ),
+      ),
+      onChanged: Cache.invalidateAll(capabilitiesProbeCache).pipe(
+        Effect.andThen(snapshot.refresh),
+        Effect.ignore,
+      ),
+    });
+
     // Same rules as Codex: serialised on the config directory that holds the
     // login, one request id kept until Claude answers (a cooldown or rate
     // limit is an answer), then a re-probe.
@@ -707,6 +731,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ),
       ),
       consumeResetCredit,
+      auth,
     } satisfies ProviderInstance;
   }),
 };

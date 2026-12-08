@@ -16,6 +16,7 @@ import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoi
 import { SettingsSection } from "./components/SettingsSection";
 import { LanguageSettingsSection } from "./SettingsLanguageRouteScreen";
 import { NewThreadSettingsSection, WorkingSectionSettings } from "./ThreadSettingsSections";
+import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 
 const GROUPING_OPTIONS: ReadonlyArray<{
@@ -51,6 +52,9 @@ export function SettingsProjectGroupingRouteScreen() {
   const selectedMode = AsyncResult.isSuccess(preferencesResult)
     ? resolveMobileProjectGroupingSettings(preferencesResult.value).sidebarProjectGroupingMode
     : null;
+  const boringSidebarEnabled =
+    AsyncResult.isSuccess(preferencesResult) &&
+    preferencesResult.value.boringSidebarEnabled === true;
 
   return (
     <SettingsScreen title={t("General")}>
@@ -76,6 +80,18 @@ export function SettingsProjectGroupingRouteScreen() {
               }}
             />
           ))}
+        </SettingsSection>
+        <SettingsSection title={gt`Sidebar`}>
+          <SettingsSwitchRow
+            icon="folder"
+            label={gt`Group threads into project folders`}
+            subtitle={gt`Pinned threads stay on top, and Snoozed and Settled stay below the folders.`}
+            value={boringSidebarEnabled}
+            disabled={!preferencesReady}
+            onValueChange={(value) => {
+              void savePreferences({ boringSidebarEnabled: value });
+            }}
+          />
         </SettingsSection>
         <WorkingSectionSettings />
         <NewThreadSettingsSection />

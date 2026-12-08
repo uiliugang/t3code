@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { NonBlankString, TrimmedNonEmptyString } from "./baseSchemas.ts";
@@ -28,6 +29,17 @@ export const CloudSpeechKeys = Schema.Struct({
 });
 export type CloudSpeechKeys = typeof CloudSpeechKeys.Type;
 
+// Provider failures can carry credential details. Keep the cause out of HTTP responses.
+const SpeechErrorCause = Schema.optionalKey(Schema.Never).pipe(
+  Schema.decodeTo(
+    Schema.optionalKey(Schema.Unknown),
+    SchemaTransformation.transformOptional<unknown, never>({
+      decode: Option.none,
+      encode: Option.none,
+    }),
+  ),
+);
+
 /** An exact `author/model` slug. Router shortcuts such as `:nitro` or `openrouter/auto` are not models. */
 export const CloudSpeechModelId = Schema.String.check(
   Schema.isMinLength(3),
@@ -35,6 +47,8 @@ export const CloudSpeechModelId = Schema.String.check(
   Schema.isPattern(/^(?!openrouter\/)[a-z\d][a-z\d.-]*\/[a-z\d][a-z\d._-]*$/i),
 );
 export type CloudSpeechModelId = typeof CloudSpeechModelId.Type;
+/** The OpenRouter model dictation starts with; it is changed in voice settings afterwards. */
+export const DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL = "openai/whisper-large-v3-turbo";
 export const CloudSpeechModel = Schema.Struct({ id: CloudSpeechModelId, name: Schema.String });
 export type CloudSpeechModel = typeof CloudSpeechModel.Type;
 export const CloudSpeechModels = Schema.Struct({ models: Schema.Array(CloudSpeechModel) });
@@ -47,6 +61,7 @@ export class CloudSpeechError extends Schema.TaggedError<
   "CloudSpeechError",
   {
     provider: CloudSpeechProvider,
+    cause: SpeechErrorCause,
     reason: Schema.Literals([
       "missing-key",
       "key-changed",

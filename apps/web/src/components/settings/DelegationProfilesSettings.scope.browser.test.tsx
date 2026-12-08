@@ -54,6 +54,7 @@ const config = Schema.decodeSync(ServerConfig)({
 const connectedEnvironment: EnvironmentPresentation = {
   environmentId,
   label: "Desk",
+  pinned: false,
   displayUrl: "http://localhost:12345",
   relayManaged: false,
   entry: {

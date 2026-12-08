@@ -17,6 +17,7 @@ import { speechModelDownloadPercent } from "@t3tools/shared/speech";
 import { AsyncResult } from "effect/reactivity";
 import { useEffect, useState } from "react";
 import { Platform, Text as NativeText, View } from "react-native";
+import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { m } from "../../i18n/messages";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -135,6 +136,7 @@ function ModelStats(props: { readonly model: EnvironmentSpeechModel; readonly la
   const t = useUiTranslation();
   const locale = useUiLanguage();
   const { model, language } = props;
+  const decimal = new Intl.NumberFormat(useFormattingLocale(), { maximumFractionDigits: 2 });
   const data = model.benchmark;
   const code = !data
     ? undefined
@@ -150,7 +152,7 @@ function ModelStats(props: { readonly model: EnvironmentSpeechModel; readonly la
             <>
               {languageLabel(code, locale)}{" "}
               <Text className="font-t3-medium text-foreground">{score.grade}</Text> (
-              {t("{percent}% error", { percent: score.errorPercent })})
+              {t("{percent}% error", { percent: decimal.format(score.errorPercent) })})
             </>,
           ],
         ] as const)
@@ -161,7 +163,7 @@ function ModelStats(props: { readonly model: EnvironmentSpeechModel; readonly la
             "speed",
             <>
               <Text className="font-t3-medium text-foreground">
-                {Number(data.secondsPer30s.accelerated.toFixed(2))} s
+                {decimal.format(data.secondsPer30s.accelerated)} s
               </Text>{" "}
               / 30 s
             </>,

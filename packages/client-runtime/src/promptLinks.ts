@@ -9,14 +9,110 @@ import {
   type ThreadId,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
+import { canonicalRepositoryPath } from "@t3tools/shared/git";
 import { resolveSelectableModel, type SelectableModelOption } from "@t3tools/shared/model";
 import type { AsyncResult } from "effect/reactivity";
-import type { PromptLinkPullRequest, PromptLinkRepository } from "@t3tools/shared/promptLinks";
+import type {
+  NewThreadLink,
+  PromptLinkPullRequest,
+  PromptLinkRepository,
+  PromptLinkResult,
+  PromptLinkSourceControl,
+} from "@t3tools/shared/promptLinks";
 import {
-  threadPullRequestKeysEqual,
+  type PromptLinkFormatOptions,
+  parseNewThreadLink as parseNewThreadLinkWith,
+} from "@t3tools/shared/promptLinksCopy";
+import { mFallback, type M } from "gt-i18n";
+import { sourceControlClients } from "./sourceControlClients.ts";
+import {
+  threadPullRequestKeyOf,
   threadPullRequestsOf,
   visibleThreadPullRequests,
 } from "./threadPullRequests.ts";
+
+/** The repository URL a change request, commit or page URL is in; else the value itself. */
+function repositoryUrlOf(value: string): string {
+  const changeRequest = sourceControlClients.parseChangeRequestUrl(value);
+  if (changeRequest !== null) return changeRequest.link.repositoryUrl;
+  const commit = sourceControlClients.parseCommitUrl(value);
+  if (commit !== null) {
+    const url = new URL(value);
+    const depth = commit.link.repository.split("/").length;
+    return `${url.origin}/${url.pathname.split("/").filter(Boolean).slice(0, depth).join("/")}`;
+  }
+  return sourceControlClients.repositoryUrlFromPage(value) ?? value;
+}
+
+// Only the host knows how deep its repository paths go, so a path is a repository when the host
+// reads a change request built below it as that repository's. A deeper page never passes.
+function isRepositoryRoot(kind: string, host: string, path: string, webUrl: string): boolean {
+  const changeRequestUrl = sourceControlClients
+    .find(kind)
+    ?.changeRequestUrl({ host, repository: path, number: 1, webUrl });
+  const parsed = changeRequestUrl
+    ? sourceControlClients.parseChangeRequestUrl(changeRequestUrl)
+    : null;
+  return parsed !== null && parsed.link.repository === canonicalRepositoryPath(path);
+}
+
+function readRepository(value: string): PromptLinkRepository | null {
+  // An issue's page reduces to its repository on some hosts; a link naming one is a mistake.
+  if (sourceControlClients.parseIssueUrl(value) !== null) return null;
+  let url: URL;
+  try {
+    url = new URL(repositoryUrlOf(value));
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  if (url.hostname.toLowerCase() === "www.github.com") url.hostname = "github.com";
+  // A link may only clone from a host T3 Code knows.
+  const kind = sourceControlClients.recognizeRemote(url.href)?.kind ?? "unknown";
+  if (kind === "unknown") return null;
+  const written = url.pathname.replace(/\/+$/u, "").replace(/^\/+/u, "");
+  // Most hosts drop a trailing `.git`; one whose repository keys keep it (Azure) names it literally.
+  const keepsGitSuffix = /\.git$/iu.test(
+    sourceControlClients.repositoryKeyFromRemote(`${url.origin}/${written}`),
+  );
+  const path = keepsGitSuffix ? written : written.replace(/\.git$/iu, "");
+  const segments = path.split("/");
+  if (segments.length < 2 || segments.some((segment) => /^(?:\.+)?$/u.test(segment))) return null;
+  const host = url.hostname.toLowerCase();
+  // A link may say http, but the clone it offers always goes over https.
+  const webUrl = `https://${url.host}/${path}`;
+  return isRepositoryRoot(kind, host, path, webUrl) ? { host, path, url: webUrl } : null;
+}
+
+/** Reads a link's repository and pull request URLs with every built-in source control host. */
+export const promptLinkSourceControl: PromptLinkSourceControl = {
+  repository: readRepository,
+  pullRequest: (value) => {
+    const parsed = sourceControlClients.parseChangeRequestUrl(value);
+    if (parsed === null) return null;
+    const { definition, link } = parsed;
+    const repository = readRepository(link.repositoryUrl);
+    if (repository === null) return null;
+    const url = definition.changeRequestUrl({
+      host: link.host,
+      repository: repository.path,
+      number: link.number,
+      webUrl: repository.url,
+    });
+    return { repository, number: link.number, url: url ?? value };
+  },
+};
+
+export function parseNewThreadLink(
+  search: string,
+  resolve: M = mFallback,
+  options?: PromptLinkFormatOptions,
+): PromptLinkResult<NewThreadLink> {
+  return parseNewThreadLinkWith(search, promptLinkSourceControl, resolve, options);
+}
+
+const repositoryKey = (key: string) =>
+  sourceControlClients.canonicalRepositoryKey(key.toLowerCase());
 
 /**
  * The repository's projects in the order given. Callers pass projects most recently active
@@ -25,11 +121,11 @@ import {
 export function findPromptLinkProjects<
   P extends { readonly repositoryIdentity?: RepositoryIdentity | null | undefined },
 >(projects: ReadonlyArray<P>, repository: PromptLinkRepository): P[] {
-  const key = `github.com/${repository.owner}/${repository.name}`.toLowerCase();
+  const key = repositoryKey(`${repository.host}/${repository.path}`);
   return projects.filter(
     (project) =>
       project.repositoryIdentity != null &&
-      repositoryGroupingKeyOf(project.repositoryIdentity).toLowerCase() === key,
+      repositoryKey(repositoryGroupingKeyOf(project.repositoryIdentity)) === key,
   );
 }
 
@@ -41,19 +137,18 @@ export function findPromptLinkPullRequestThread<
     readonly lineage?: { readonly sideChat?: boolean | undefined } | undefined;
   },
 >(threads: ReadonlyArray<T>, pullRequest: PromptLinkPullRequest): T | undefined {
-  const key = {
-    host: "github.com",
-    repository: `${pullRequest.owner}/${pullRequest.name}`,
+  const key = threadPullRequestKeyOf({
+    host: pullRequest.repository.host,
+    repository: pullRequest.repository.path,
     number: pullRequest.number,
-    url: `https://github.com/${pullRequest.owner}/${pullRequest.name}/pull/${pullRequest.number}`,
-  };
+  });
   let latest: T | undefined;
   for (const thread of threads) {
     if (latest !== undefined && thread.updatedAt <= latest.updatedAt) continue;
     // Side chats inherit their parent's links but stay hidden.
     if (thread.lineage?.sideChat === true) continue;
-    const linked = visibleThreadPullRequests(threadPullRequestsOf(thread)).some((link) =>
-      threadPullRequestKeysEqual(link, key),
+    const linked = visibleThreadPullRequests(threadPullRequestsOf(thread)).some(
+      (link) => threadPullRequestKeyOf(link) === key,
     );
     if (linked) latest = thread;
   }

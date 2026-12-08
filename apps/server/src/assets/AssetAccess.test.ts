@@ -18,6 +18,7 @@ import {
 import { PROJECT_FAVICON_FALLBACK_MARKER } from "@t3tools/shared/projectFavicon";
 import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -26,7 +27,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClientRequest, HttpClientResponse, HttpServerResponse } from "effect/http";
+import { HttpClientRequest, HttpClientResponse, HttpRouter, HttpServerResponse } from "effect/http";
 import { vi } from "vite-plus/test";
 
 import * as AssetSigner from "./AssetSigner.ts";
@@ -38,7 +39,7 @@ import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
-import { assetFileResponse } from "../http.ts";
+import { assetFileResponse, layerAssetRoute } from "../http.ts";
 import {
   ASSET_ROUTE_PREFIX,
   issueAssetUrl,
@@ -119,12 +120,12 @@ const gitHubMedia = sourceControlDefinitions.mediaUrl(
   "https://raw.githubusercontent.com/owner/repo/main/shot.png",
 )!.definition;
 
-/** Only GitHub's driver, as with TanStack Source's feature flag off (the default). */
+/** Only GitHub's driver, as if every other host's feature flag were off. */
 const gitHubMediaDriver = (respond: (url: string) => Response, upstreamMillis = () => 0) =>
-  Layer.succeed(BuiltInDrivers.SourceControlDrivers, [
-    {
-      driver: { kind: gitHubMedia.kind, definition: gitHubMedia },
-      instance: fakeSourceControlDriverInstance(gitHubMedia.kind, {
+  Layer.succeed(
+    BuiltInDrivers.SourceControlDrivers,
+    BuiltInDrivers.fromInstances([
+      fakeSourceControlDriverInstance(gitHubMedia.kind, {
         pullRequests: null,
         fetchMedia: (request) =>
           TestClock.adjust(upstreamMillis()).pipe(
@@ -138,8 +139,8 @@ const gitHubMediaDriver = (respond: (url: string) => Response, upstreamMillis = 
             ),
           ),
       }),
-    },
-  ]);
+    ]),
+  );
 
 const layerTest = Layer.mergeAll(
   NodeHttpPlatform.layer,
@@ -1805,22 +1806,21 @@ describe("AssetAccess", () => {
     }> = [];
     const url = "https://github.com/owner/repo/blob/main/docs/shot.png";
     const media = sourceControlDefinitions.mediaUrl(url)!;
-    const layerDrivers = Layer.succeed(BuiltInDrivers.SourceControlDrivers, [
-      {
-        driver: { kind: media.definition.kind, definition: media.definition },
-        instance: fakeSourceControlDriverInstance(media.definition.kind, {
-          pullRequests: null,
-          fetchMedia: (request) =>
-            Effect.sync(() => {
-              fetched.push(request);
-              return HttpClientResponse.fromWeb(
-                HttpClientRequest.get(request.url),
-                new Response("bytes", { status: 206, headers: { "content-length": "5" } }),
-              );
-            }),
+    const instance = fakeSourceControlDriverInstance(media.definition.kind, {
+      pullRequests: null,
+      fetchMedia: (request) =>
+        Effect.sync(() => {
+          fetched.push(request);
+          return HttpClientResponse.fromWeb(
+            HttpClientRequest.get(request.url),
+            new Response("bytes", { status: 206, headers: { "content-length": "5" } }),
+          );
         }),
-      },
-    ]);
+    });
+    const layerDrivers = Layer.succeed(
+      BuiltInDrivers.SourceControlDrivers,
+      BuiltInDrivers.fromInstances([instance]),
+    );
     // Clients that predate `repository` get the checkout's.
     const layerIdentities = Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
       resolve: () =>
@@ -1876,7 +1876,7 @@ describe("AssetAccess", () => {
       for (const url of [
         "https://example.com/shot.png",
         "https://example.com/shot.png?token=private-media-token",
-        // Claimed by TanStack Source, whose driver is off: clients then load it directly.
+        // Claimed by no host on this build: clients then load it directly.
         "https://source.tanstack.com/acme/app/assets/shot.png",
       ]) {
         const error = yield* issueAssetUrl({
@@ -1887,5 +1887,193 @@ describe("AssetAccess", () => {
         expect(encoded).not.toContain(url);
       }
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "keeps HTML attachments bucketed while minting fresh URLs for image retries and other assets",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* fs.makeDirectory(config.attachmentsDir, { recursive: true });
+        yield* fs.makeDirectory(config.environmentThemesDir, { recursive: true });
+        const pngId = "thread-1-00000000-0000-4000-8000-000000000091";
+        const htmlId = "thread-1-00000000-0000-4000-8000-000000000092-html";
+        yield* fs.writeFile(path.join(config.attachmentsDir, `${pngId}.png`), screenshotPng);
+        yield* fs.writeFileString(path.join(config.attachmentsDir, `${htmlId}.html`), "<p>ok</p>");
+        yield* fs.writeFile(path.join(config.environmentThemesDir, "frieren.png"), screenshotPng);
+
+        const htmlResource = {
+          _tag: "attachment",
+          attachmentId: htmlId,
+          disposition: "inline",
+        } as const;
+        const freshResources = [
+          { _tag: "attachment", attachmentId: pngId },
+          {
+            _tag: "tool-output-image",
+            threadId: screenshotItem.threadId,
+            itemId: screenshotItem.id,
+            index: 0,
+          },
+          { _tag: "native-app-icon", app: { _tag: "app-path", path: "/Applications/Cursor.app" } },
+          { _tag: "environment-theme-background", themeId: "frieren" },
+        ] as const;
+
+        yield* TestClock.adjust("1 second");
+        const htmlFirst = yield* issueAssetUrl({ resource: htmlResource });
+        const freshFirst = yield* Effect.forEach(freshResources, (resource) =>
+          issueAssetUrl({ resource }),
+        );
+
+        yield* TestClock.adjust("5 seconds");
+        const htmlSecond = yield* issueAssetUrl({ resource: htmlResource });
+        const freshSecond = yield* Effect.forEach(freshResources, (resource) =>
+          issueAssetUrl({ resource }),
+        );
+
+        expect(htmlSecond).toEqual(htmlFirst);
+        for (let index = 0; index < freshResources.length; index += 1) {
+          expect(freshSecond[index]!.relativeUrl).not.toBe(freshFirst[index]!.relativeUrl);
+          expect(freshSecond[index]!.expiresAt).toBe(freshFirst[index]!.expiresAt + 5_000);
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("serves byte-backed assets with weak ETag, HEAD metadata, and 304 Not Modified", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const clock = yield* Clock.Clock;
+        const shared = yield* Layer.build(
+          Layer.mergeAll(
+            layerTest,
+            Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
+            Layer.succeed(Clock.Clock, clock),
+          ),
+        );
+        const issued = yield* issueAssetUrl({
+          resource: {
+            _tag: "tool-output-image",
+            threadId: screenshotItem.threadId,
+            itemId: screenshotItem.id,
+            index: 0,
+          },
+        }).pipe(Effect.provide(shared));
+
+        const { handler, dispose } = HttpRouter.toWebHandler(
+          layerAssetRoute.pipe(Layer.provideMerge(Layer.succeedContext(shared))),
+          { disableLogger: true },
+        );
+        yield* Effect.addFinalizer(() => Effect.promise(dispose));
+
+        const url = `http://localhost${issued.relativeUrl}`;
+        const initial = yield* Effect.promise(() => handler(new Request(url)));
+        expect(initial.status).toBe(200);
+        expect(initial.headers.get("content-type")).toBe("image/png");
+        const etag = initial.headers.get("etag");
+        expect(etag).toMatch(/^W\/"b-[0-9a-f]{32}"$/);
+        expect(new Uint8Array(yield* Effect.promise(() => initial.arrayBuffer()))).toEqual(
+          screenshotPng,
+        );
+
+        const head = yield* Effect.promise(() => handler(new Request(url, { method: "HEAD" })));
+        expect(head.status).toBe(200);
+        expect(head.headers.get("etag")).toBe(etag);
+        expect(head.headers.get("content-length")).toBe(String(screenshotPng.byteLength));
+        expect(yield* Effect.promise(() => head.text())).toBe("");
+
+        const unchanged = yield* Effect.promise(() =>
+          handler(new Request(url, { headers: { "if-none-match": etag! } })),
+        );
+        expect(unchanged.status).toBe(304);
+        expect(unchanged.headers.get("etag")).toBe(etag);
+        expect(unchanged.headers.get("vary")).toBe("Accept-Encoding");
+        expect(yield* Effect.promise(() => unchanged.text())).toBe("");
+      }),
+    ),
+  );
+
+  it.effect(
+    "revalidates file-preview CSS dependencies by content hash through the signed asset route",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const clock = yield* Clock.Clock;
+          const shared = yield* Layer.build(
+            Layer.mergeAll(
+              layerTest,
+              Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
+              Layer.succeed(Clock.Clock, clock),
+            ),
+          );
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const workspaceRoot = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-asset-preview-dep-",
+          });
+          const htmlPath = path.join(workspaceRoot, "report.html");
+          const cssPath = path.join(workspaceRoot, "report.css");
+          const firstModified = DateTime.toDateUtc(DateTime.makeUnsafe("2026-02-01T00:00:00.000Z"));
+          yield* fs.writeFileString(
+            htmlPath,
+            '<!doctype html><link rel="stylesheet" href="report.css"><h1>Report</h1>',
+          );
+          yield* fs.writeFileString(cssPath, "body{color:red}");
+          yield* fs.utimes(cssPath, firstModified, firstModified);
+
+          const issued = yield* issueAssetUrl({
+            resource: {
+              _tag: "workspace-file",
+              threadId: ThreadId.make("thread-preview-dep"),
+              path: "report.html",
+            },
+            workspaceRoot,
+          }).pipe(Effect.provide(shared));
+
+          const { handler, dispose } = HttpRouter.toWebHandler(
+            layerAssetRoute.pipe(Layer.provideMerge(Layer.succeedContext(shared))),
+            { disableLogger: true },
+          );
+          yield* Effect.addFinalizer(() => Effect.promise(dispose));
+
+          const cssUrl = new URL("report.css", `http://localhost${issued.relativeUrl}`).toString();
+          const initial = yield* Effect.promise(() => handler(new Request(cssUrl)));
+          expect(initial.status).toBe(200);
+          expect(initial.headers.get("content-type")).toBe("text/css");
+          expect(initial.headers.get("cache-control")).toBe("private, no-cache");
+          expect(initial.headers.get("last-modified")).toBeNull();
+          const etagV1 = initial.headers.get("etag");
+          expect(etagV1).toMatch(/^W\/"fp-[0-9a-f]{32}"$/);
+          expect(yield* Effect.promise(() => initial.text())).toBe("body{color:red}");
+
+          const unchanged = yield* Effect.promise(() =>
+            handler(new Request(cssUrl, { headers: { "if-none-match": etagV1! } })),
+          );
+          expect(unchanged.status).toBe(304);
+          expect(unchanged.headers.get("etag")).toBe(etagV1);
+
+          yield* fs.writeFileString(cssPath, "body{color:tan}");
+          yield* fs.utimes(cssPath, firstModified, firstModified);
+
+          const updatedByEtag = yield* Effect.promise(() =>
+            handler(new Request(cssUrl, { headers: { "if-none-match": etagV1! } })),
+          );
+          expect(updatedByEtag.status).toBe(200);
+          expect(updatedByEtag.headers.get("etag")).not.toBe(etagV1);
+          expect(updatedByEtag.headers.get("last-modified")).toBeNull();
+          expect(yield* Effect.promise(() => updatedByEtag.text())).toBe("body{color:tan}");
+
+          const updatedByMtime = yield* Effect.promise(() =>
+            handler(
+              new Request(cssUrl, {
+                headers: { "if-modified-since": firstModified.toUTCString() },
+              }),
+            ),
+          );
+          expect(updatedByMtime.status).toBe(200);
+          expect(yield* Effect.promise(() => updatedByMtime.text())).toBe("body{color:tan}");
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

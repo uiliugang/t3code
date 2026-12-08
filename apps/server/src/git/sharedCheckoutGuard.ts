@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as GitWorkflowService from "./GitWorkflowService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { projectFolders } from "../workspace/WorkspaceFolders.ts";
 
 type CheckoutThread = Pick<
@@ -93,6 +94,18 @@ export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutI
     { concurrency: "unbounded" },
   );
   const projectIds = new Set(matchedProjectIds.flat());
+  // A thread in a task folder records its project folder, which sits beside or above each checkout.
+  const taskFolders = yield* TaskFolders.TaskFolders;
+  const taskProjectPaths = yield* Effect.forEach(
+    checkoutPaths,
+    (checkoutPath) =>
+      taskFolders.find(checkoutPath).pipe(
+        Effect.map((taskFolder) => (taskFolder === null ? [] : [taskFolder.projectPath])),
+        Effect.orElseSucceed(() => []),
+      ),
+    { concurrency: "unbounded" },
+  );
+  const threadPaths = [...new Set([...checkoutPaths, ...taskProjectPaths.flat()])];
   // Archiving does not stop a run, so archived threads can still be working. Each lookup fails
   // open on its own, so one failure keeps what the others found.
   const snapshots = yield* threadManagement.getShellSnapshot().pipe(
@@ -100,9 +113,7 @@ export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutI
     Effect.catch(() =>
       Effect.forEach(
         [
-          ...checkoutPaths.map((worktreePath) =>
-            threadManagement.getShellSnapshot({ worktreePath }),
-          ),
+          ...threadPaths.map((worktreePath) => threadManagement.getShellSnapshot({ worktreePath })),
           ...[...projectIds].map((projectId) => threadManagement.getShellSnapshot({ projectId })),
         ],
         (snapshot) =>
@@ -112,7 +123,7 @@ export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutI
     ),
   );
   const busy = busyThreadsInCheckout({
-    checkoutPaths,
+    checkoutPaths: threadPaths,
     projectIds,
     threads: snapshots.flatMap((snapshot) => [...snapshot.threads, ...snapshot.archivedThreads]),
   });

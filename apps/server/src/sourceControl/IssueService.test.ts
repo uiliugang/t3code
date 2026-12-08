@@ -135,7 +135,7 @@ describe("IssueService", () => {
                   }),
               }),
               Layer.mock(Providers.SourceControlProviderRegistry)({
-                resolveLink: () => undefined,
+                resolveLink: () => Effect.undefined,
                 get: () => Effect.succeed(provider),
                 resolveHandle: ({ context }) => {
                   context ??= {
@@ -279,7 +279,7 @@ describe("IssueService", () => {
                   }),
               }),
               Layer.mock(Providers.SourceControlProviderRegistry)({
-                resolveLink: () => undefined,
+                resolveLink: () => Effect.undefined,
                 resolveHandle: () =>
                   Effect.succeed({
                     provider,
@@ -669,7 +669,7 @@ describe("IssueService", () => {
               ),
               Layer.provide(
                 Layer.mock(Providers.SourceControlProviderRegistry)({
-                  resolveLink: () => undefined,
+                  resolveLink: () => Effect.undefined,
                   get: () => Effect.succeed(provider),
                   resolveHandle: ({ cwd }) => {
                     resolved.push(cwd);

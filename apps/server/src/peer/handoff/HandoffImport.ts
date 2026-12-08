@@ -12,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 import { deletePendingAttachment } from "../../assets/AttachmentUpload.ts";
 import * as PendingUploadOwners from "../../assets/PendingUploadOwners.ts";
@@ -38,6 +39,8 @@ export class HandoffImport extends Context.Service<
       readonly project: Project;
       readonly handoffId: string;
       readonly uploadOwner: string;
+      /** True when the move arrived over a non-full-access peer link. */
+      readonly fenced: boolean;
       readonly bundle: NonNullable<OrchestratorMcpThreadImportInput["bundle"]>;
     }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
   }
@@ -77,10 +80,27 @@ const make = Effect.gen(function* () {
         message: "The bundle upload was not found. Upload it again.",
       });
     }
-    const worktreesSetting = yield* settings.getSettings.pipe(
-      Effect.map((current) => current.worktreesDirectory),
-      Effect.orElseSucceed(() => ""),
+    const cleanupPendingUpload = deletePendingAttachment(input.bundle.attachmentId).pipe(
+      Effect.provideService(ServerConfig.ServerConfig, config),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.ignore,
+      Effect.andThen(uploadOwners.forget(input.bundle.attachmentId)),
     );
+    const currentSettings = yield* settings.getSettings.pipe(
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            // Known pre-import failure: let the source thread fail cleanly instead of retrying forever.
+            code: "invalid_request",
+            message: "Could not read server settings for this project. Try moving again.",
+          }),
+      ),
+      // The upload is spent either way, even when settings cannot be read.
+      Effect.onError(() => cleanupPendingUpload),
+    );
+    const worktreesSetting = currentSettings.worktreesDirectory;
+    const submodules = resolveProjectSettings(currentSettings, input.project.id).settings
+      .worktreeSubmodules;
     const parent = resolveWorktreesDirectory(
       worktreesSetting,
       config.worktreesDir,
@@ -115,6 +135,8 @@ const make = Effect.gen(function* () {
         branch: input.bundle.branch,
         tip: input.bundle.tip,
         snapshot: input.bundle.snapshot,
+        submodules,
+        fenced: input.fenced,
         ...(input.bundle.projectSubpath === undefined
           ? {}
           : { projectSubpath: input.bundle.projectSubpath }),
@@ -128,14 +150,7 @@ const make = Effect.gen(function* () {
               message: error.message,
             }),
         ),
-        Effect.ensuring(
-          deletePendingAttachment(input.bundle.attachmentId).pipe(
-            Effect.provideService(ServerConfig.ServerConfig, config),
-            Effect.provideService(FileSystem.FileSystem, fileSystem),
-            Effect.ignore,
-            Effect.andThen(uploadOwners.forget(input.bundle.attachmentId)),
-          ),
-        ),
+        Effect.ensuring(cleanupPendingUpload),
       );
     const result: ThreadImportService.ImportedWorkspace = {
       worktreePath: applied.projectPath,

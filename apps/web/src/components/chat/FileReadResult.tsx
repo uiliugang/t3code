@@ -72,6 +72,7 @@ export function FileReadResult({
   const { attachViewport, highlighted } = useFileReadHighlighting(excerpt);
   const lineStart = excerpt.startLine;
   const lineEnd = lineStart === null ? null : lineStart + excerpt.lines.length - 1;
+  const isSingleLine = lineStart === lineEnd;
   const chunkSize = FILE_READ_HIGHLIGHT_CHUNK_SIZE;
   const chunkCount = Math.ceil(excerpt.lines.length / chunkSize);
   return (
@@ -90,8 +91,10 @@ export function FileReadResult({
         {lineStart !== null && lineEnd !== null ? (
           <span className="shrink-0 text-muted-foreground tabular-nums">
             {/* oxlint-disable-next-line t3code/require-ui-translation -- technical line-range shorthand paired with translated sr-only label */}
-            <span aria-hidden>{`L${lineStart}-${lineEnd}`}</span>
-            <span className="sr-only">{gt`Lines ${{ lineStart }}–${{ lineEnd }}`}</span>
+            <span aria-hidden>{isSingleLine ? `L${lineStart}` : `L${lineStart}-${lineEnd}`}</span>
+            <span className="sr-only">
+              {isSingleLine ? gt`Line ${{ lineStart }}` : gt`Lines ${{ lineStart }}–${{ lineEnd }}`}
+            </span>
           </span>
         ) : null}
       </div>
