@@ -75,7 +75,9 @@ export function LinkedEnvironmentsSection(props: {
             health.kind === "expired"
               ? gt`Expired. Link it again with a new pairing code.`
               : health.kind === "unreachable"
-                ? (health.detail ?? gt`Not answering right now.`)
+                ? health.detail !== null
+                  ? t(health.detail)
+                  : gt`Not answering right now.`
                 : health.kind === "failing"
                   ? t(health.detail)
                   : health.expiresInDays !== null

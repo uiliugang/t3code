@@ -115,7 +115,11 @@ import {
 import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
 import { pruneNewTaskBranchCheckouts } from "./features/threads/NewTaskDraftRouteScreen";
 import { installAppUpdateChecks } from "./features/updates/app-updates";
-import { apkUpdatesAvailable, installApkUpdateChecks } from "./features/updates/apk-update-runtime";
+import {
+  apkUpdatesAvailable,
+  installApkUpdateChecks,
+  isApkUpdateBusy,
+} from "./features/updates/apk-update-runtime";
 import { perfProbe } from "./features/development/perf-probe-hooks";
 
 import "../global.css";
@@ -251,7 +255,8 @@ const appServiceDisposers = [
   startIncomingShareInbox(),
   installAgentNotificationNavigation(linkToAppPath),
   installAppShortcuts(linkToAppPath),
-  apkUpdatesAvailable ? installApkUpdateChecks() : installAppUpdateChecks(),
+  ...(apkUpdatesAvailable ? [installApkUpdateChecks()] : []),
+  installAppUpdateChecks(undefined, undefined, { shouldDefer: isApkUpdateBusy }),
   installShowcaseCapture(rootPathnameFromState),
 ];
 disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.hot, () => {

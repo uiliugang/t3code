@@ -1,7 +1,9 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -58,6 +60,7 @@ const makeFixture = Effect.fn("AntigravityUsageTest.makeFixture")(function* (inp
   readonly script: string;
   readonly version?: string | null;
   readonly signedIn?: boolean;
+  readonly tokenContent?: string;
   readonly authMethod?: "oauth-personal" | "oauth-business";
   readonly platform?: NodeJS.Platform;
   readonly hasKeychainCredential?: boolean;
@@ -72,7 +75,7 @@ const makeFixture = Effect.fn("AntigravityUsageTest.makeFixture")(function* (inp
   const tokenPath = path.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token");
   if (input.signedIn !== false) {
     yield* fs.makeDirectory(path.dirname(tokenPath), { recursive: true });
-    yield* fs.writeFileString(tokenPath, "instance-token");
+    yield* fs.writeFileString(tokenPath, input.tokenContent ?? "instance-token");
   }
   const executablePath = path.join(root, "agy");
   yield* fs.writeFileString(executablePath, `#!/bin/sh\n${input.script}\n`);
@@ -103,7 +106,7 @@ const makeFixture = Effect.fn("AntigravityUsageTest.makeFixture")(function* (inp
 
 // The fake agy is a POSIX shell script.
 describe("Antigravity usage limits", () => {
-  it.layer(NodeServices.layer)((it) => {
+  it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))((it) => {
     it.effect("reads `agy usage --json` with the instance's sign-in", () =>
       Effect.gen(function* () {
         if (yield* HostProcess.isWindows) return;
@@ -115,7 +118,8 @@ describe("Antigravity usage limits", () => {
             `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
           ].join("\n"),
         });
-        const limits = yield* fixture.probe;
+        const { usageLimits: limits, email } = yield* fixture.probe;
+        expect(email).toBeUndefined();
         expect(limits.unavailable).toBeUndefined();
         expect(limits.windows).toEqual([
           {
@@ -181,13 +185,90 @@ describe("Antigravity usage limits", () => {
         const fixture = yield* makeFixture({
           script: `printf '%s' ${shellQuote(JSON.stringify(payload))}`,
         });
-        const limits = yield* fixture.probe;
+        const { usageLimits: limits } = yield* fixture.probe;
         expect(limits.windows.map((window) => [window.id, window.label])).toEqual([
           ["gemini-5h", "Gemini Models · 5-hour"],
           ["gemini-weekly", "Gemini Models · Weekly"],
           ["3p-5h", "Claude and GPT models · 5-hour"],
           ["3p-weekly", "Claude and GPT models · Weekly"],
         ]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("identifies the account from cli.log, token metadata, and personal project id", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const keychainFixture = yield* makeFixture({
+          signedIn: false,
+          platform: "darwin",
+          hasKeychainCredential: true,
+          script: [
+            `mkdir -p "$HOME/.gemini/antigravity-cli/log" "$HOME/.gemini/antigravity-cli/cache"`,
+            `printf '%s\\n' 'I1207 22:27:07.077638 1 server_oauth.go:221] applyAuthResult: email=Alice@Example.com, authMethod=consumer, quotaProject=' > "$HOME/.gemini/antigravity-cli/log/cli-20261207.log"`,
+            `ln -sf "log/cli-20261207.log" "$HOME/.gemini/antigravity-cli/cli.log"`,
+            `printf 'managed-proj-123' > "$HOME/.gemini/antigravity-cli/cache/default_project_id.txt"`,
+            `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+          ].join("\n"),
+        });
+        const fromKeychain = yield* keychainFixture.probe;
+        expect(fromKeychain.email).toBe("Alice@Example.com");
+        expect(fromKeychain.usageLimits.credentialFingerprint).toMatch(/^[a-f0-9]{64}$/);
+
+        // A file-backed token reports id_token_email even when cli.log is absent, and matches the same personal project fingerprint.
+        const fileFixture = yield* makeFixture({
+          tokenContent: JSON.stringify({
+            token: { access_token: "token-a" },
+            id_token_email: "alice@example.com",
+          }),
+          script: [
+            `mkdir -p "$HOME/.gemini/antigravity-cli/cache"`,
+            `printf 'managed-proj-123' > "$HOME/.gemini/antigravity-cli/cache/default_project_id.txt"`,
+            `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+          ].join("\n"),
+        });
+        const fromFile = yield* fileFixture.probe;
+        expect(fromFile.email).toBe("alice@example.com");
+        expect(fromFile.usageLimits.credentialFingerprint).toBe(
+          fromKeychain.usageLimits.credentialFingerprint,
+        );
+
+        // Enterprise accounts never fingerprint by project id because a GCP project can be shared.
+        const enterpriseFixture = yield* makeFixture({
+          signedIn: false,
+          authMethod: "oauth-business",
+          platform: "linux",
+          script: [
+            `mkdir -p "$HOME/.gemini/antigravity-cli/log" "$HOME/.gemini/antigravity-cli/cache"`,
+            `printf '%s\\n' 'I1207 22:27:07.077647 1 server_oauth.go:226] OAuth: authenticated successfully as bob@corp.example' > "$HOME/.gemini/antigravity-cli/log/cli-20261207.log"`,
+            `printf 'shared-corp-proj' > "$HOME/.gemini/antigravity-cli/cache/default_project_id.txt"`,
+            `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+          ].join("\n"),
+        });
+        const fromEnterprise = yield* enterpriseFixture.probe;
+        expect(fromEnterprise.email).toBe("bob@corp.example");
+        expect(fromEnterprise.usageLimits.credentialFingerprint).toBeUndefined();
+
+        // A stale cli.log left in usage-home from an earlier run is removed before probing.
+        const staleFixture = yield* makeFixture({
+          signedIn: false,
+          platform: "darwin",
+          hasKeychainCredential: true,
+          script: `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
+        });
+        const staleLogDir = staleFixture.path.join(
+          staleFixture.profileDirectory,
+          "usage-home",
+          ".gemini",
+          "antigravity-cli",
+          "log",
+        );
+        yield* staleFixture.fs.makeDirectory(staleLogDir, { recursive: true });
+        yield* staleFixture.fs.writeFileString(
+          staleFixture.path.join(staleLogDir, "cli-old.log"),
+          "applyAuthResult: email=stale@example.com, authMethod=consumer\n",
+        );
+        const freshProbe = yield* staleFixture.probe;
+        expect(freshProbe.email).toBeUndefined();
       }).pipe(Effect.scoped),
     );
 
@@ -238,7 +319,7 @@ describe("Antigravity usage limits", () => {
           script,
           ...(version === undefined ? {} : { version }),
         });
-        const limits = yield* fixture.probe;
+        const { usageLimits: limits } = yield* fixture.probe;
         expect(limits.windows).toEqual([]);
         expect(limits.unavailable).toMatchObject(expected);
       }).pipe(Effect.scoped),
@@ -252,7 +333,7 @@ describe("Antigravity usage limits", () => {
           signedIn: false,
           hasKeychainCredential: false,
         });
-        const limits = yield* fixture.probe;
+        const { usageLimits: limits } = yield* fixture.probe;
         expect(limits.unavailable).toEqual({
           reason: "unsupported",
           message: "Sign in with Google to see Antigravity limits.",
@@ -279,7 +360,7 @@ describe("Antigravity usage limits", () => {
             `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
           ].join("\n"),
         });
-        const limits = yield* fixture.probe;
+        const { usageLimits: limits } = yield* fixture.probe;
         expect(limits.unavailable).toBeUndefined();
         expect(limits.windows).toHaveLength(3);
         expect(yield* fixture.fs.readLink(fixture.usageKeychainsLink)).toBe(
@@ -291,7 +372,7 @@ describe("Antigravity usage limits", () => {
           recursive: true,
         });
         yield* fixture.fs.writeFileString(fixture.tokenPath, "instance-token");
-        const fromFile = yield* fixture.probe;
+        const { usageLimits: fromFile } = yield* fixture.probe;
         expect(fromFile.unavailable).toBeUndefined();
         expect(yield* fixture.fs.exists(fixture.usageKeychainsLink)).toBe(false);
         expect(yield* fixture.fs.exists(fixture.userKeychainsDir)).toBe(true);
@@ -323,7 +404,7 @@ describe("Antigravity usage limits", () => {
               `printf '%s' ${shellQuote(JSON.stringify(USAGE_OUTPUT))}`,
             ].join("\n"),
           });
-          const limits = yield* fixture.probe;
+          const { usageLimits: limits } = yield* fixture.probe;
           expect(limits.unavailable).toBeUndefined();
           expect(limits.windows).toHaveLength(3);
         }).pipe(Effect.scoped),

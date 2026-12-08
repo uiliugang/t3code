@@ -145,8 +145,10 @@ const needsUsageAccessLimits: Effect.Effect<ServerProviderUsageLimits> = Effect.
 );
 
 /** Runs a limits read that opens the provider's own sign-in files only once the user allows usage access. */
-export const withUsageAccess = <E, R>(
+export const withUsageAccess = <A, E, R>(
   usageAccess: Effect.Effect<boolean>,
-  read: Effect.Effect<ServerProviderUsageLimits, E, R>,
-): Effect.Effect<ServerProviderUsageLimits, E, R> =>
-  Effect.flatMap(usageAccess, (allowed) => (allowed ? read : needsUsageAccessLimits));
+  read: Effect.Effect<A, E, R>,
+): Effect.Effect<A | ServerProviderUsageLimits, E, R> =>
+  Effect.flatMap(usageAccess, (allowed): Effect.Effect<A | ServerProviderUsageLimits, E, R> =>
+    allowed ? read : needsUsageAccessLimits,
+  );

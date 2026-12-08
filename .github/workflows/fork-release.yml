@@ -8,6 +8,7 @@ on:
       - .github/workflows/fork-release.yml
       - .github/scripts/android-release.init.gradle
       - .github/scripts/android-version-code.cjs
+      - .github/scripts/mobile-ota-pack.cjs
       - .github/actions/setup-ci-deps/**
       - .env.example
       - apps/mobile/**
@@ -27,13 +28,21 @@ on:
         description: Build Android twice on fresh runners with identical inputs
         type: boolean
         default: false
+      force_android_apk:
+        description: Force full Android APK build even if native fingerprint is unchanged
+        type: boolean
+        default: false
+      rollback_android_ota:
+        description: Publish an emergency Android OTA rollback-to-embedded directive only
+        type: boolean
+        default: false
   workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: fork-release-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'warmup' || inputs.verify_cache && 'verify-cache' || inputs.android_only && 'android-only' || 'release' }}
+  group: fork-release-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'warmup' || inputs.rollback_android_ota && 'ota-rollback' || inputs.verify_cache && 'verify-cache' || inputs.android_only && 'android-only' || 'release' }}
   cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' || inputs.verify_cache == true || inputs.android_only == true }}
 
 jobs:
@@ -43,6 +52,9 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       version_code: ${{ steps.version.outputs.version_code }}
+      android_mode: ${{ steps.android_plan.outputs.android_mode }}
+      android_fingerprint: ${{ steps.android_plan.outputs.android_fingerprint }}
+      has_ota_cert: ${{ steps.android_plan.outputs.has_ota_cert }}
     steps:
       - name: Debounce Android cache warmup
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -72,9 +84,106 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "version_code=$(node .github/scripts/android-version-code.cjs "${version%%-*}")" >> "$GITHUB_OUTPUT"
+      - id: ota_cert
+        name: Check Android OTA certificate presence
+        run: |
+          if [[ -f apps/mobile/certs/fork-ota-certificate.pem ]]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: ./.github/actions/setup-ci-deps
+        if: steps.ota_cert.outputs.exists == 'true' && (github.ref_type == 'tag' || inputs.rollback_android_ota == true) && !inputs.android_only && !inputs.verify_cache
+        with:
+          install-args: --filter=@t3tools/mobile...
+      - id: android_plan
+        name: Decide Android release mode (APK vs OTA)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          IS_TAG: ${{ github.ref_type == 'tag' }}
+          HAS_OTA_CERT: ${{ steps.ota_cert.outputs.exists }}
+          HAS_OTA_KEY: ${{ secrets.EXPO_OTA_PRIVATE_KEY != '' }}
+          FORCE_APK: ${{ inputs.force_android_apk == true }}
+          ROLLBACK_OTA: ${{ inputs.rollback_android_ota == true }}
+          ANDROID_ONLY: ${{ inputs.android_only == true }}
+          VERIFY_CACHE: ${{ inputs.verify_cache == true }}
+        run: |
+          echo "has_ota_cert=$HAS_OTA_CERT" >> "$GITHUB_OUTPUT"
+
+          if [[ "$ROLLBACK_OTA" == true ]]; then
+            if [[ "$ANDROID_ONLY" == true ]] || [[ "$VERIFY_CACHE" == true ]]; then
+              echo "::error::Android OTA rollback cannot be combined with android_only or verify_cache. Re-run with a single mode." >&2
+              exit 1
+            fi
+            if [[ "$HAS_OTA_CERT" != true ]] || [[ "$HAS_OTA_KEY" != true ]]; then
+              echo "::error::Android OTA rollback requires apps/mobile/certs/fork-ota-certificate.pem and the EXPO_OTA_PRIVATE_KEY secret. Refusing to fall back to a full APK build." >&2
+              exit 1
+            fi
+          fi
+
+          if [[ "$HAS_OTA_CERT" != true ]] || [[ "$ANDROID_ONLY" == true ]] || [[ "$VERIFY_CACHE" == true ]] || { [[ "$IS_TAG" != true ]] && [[ "$ROLLBACK_OTA" != true ]]; }; then
+            echo "android_mode=apk" >> "$GITHUB_OUTPUT"
+            echo "android_fingerprint=" >> "$GITHUB_OUTPUT"
+            if [[ "$IS_TAG" == true ]] && [[ "$HAS_OTA_CERT" != true ]]; then
+              {
+                echo "### Android release mode: \`apk\`"
+                echo "- 未检测到 \`apps/mobile/certs/fork-ota-certificate.pem\`，Android 回退为完整 APK 构建"
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
+
+          cp .env.example .env
+          current_fp=$(
+            cd apps/mobile && \
+            APP_VARIANT=production \
+            T3CODE_ANDROID_PACKAGE=com.uiliugang.t3code \
+            T3CODE_ANDROID_GOOGLE_SERVICES_FILE="$GITHUB_WORKSPACE/.github/config/google-services.fork.json" \
+            T3CODE_ANDROID_APK_UPDATE_URL=https://ota.uiliugang.site/android/apk.json \
+            T3CODE_MOBILE_UPDATES_ENABLED=1 \
+            T3CODE_MOBILE_UPDATES_URL=https://ota.uiliugang.site/expo/manifest \
+            T3CODE_MOBILE_CODE_SIGNING_CERT=./certs/fork-ota-certificate.pem \
+            MOBILE_VERSION_POLICY=fingerprint \
+            T3CODE_MOBILE_VERSION="${{ steps.version.outputs.version }}" \
+            T3CODE_ANDROID_VERSION_CODE="${{ steps.version.outputs.version_code }}" \
+            EXPO_NO_GIT_STATUS=1 \
+            vp exec expo-updates fingerprint:generate --platform android | jq -r .hash
+          )
+          [[ -n "$current_fp" && "$current_fp" != null ]] || { echo "Failed to compute Android fingerprint." >&2; exit 1; }
+
+          prev_fp=""
+          if gh release download --repo "$GH_REPO" --pattern android-update.json --output "$RUNNER_TEMP/prev-android-update.json" 2>/dev/null; then
+            prev_fp=$(jq -r '.runtimeVersion // empty' "$RUNNER_TEMP/prev-android-update.json")
+          fi
+
+          if [[ "$ROLLBACK_OTA" == true ]]; then
+            echo "android_mode=rollback" >> "$GITHUB_OUTPUT"
+            # The rollback job enumerates every live cohort from hot-update-live and
+            # merges this fingerprint, so publish it for deduplication there.
+            echo "android_fingerprint=$current_fp" >> "$GITHUB_OUTPUT"
+            echo "### Android OTA rollback" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Fingerprint of checked-out source: \`$current_fp\`" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if [[ "$FORCE_APK" != true && "$HAS_OTA_KEY" == true && -n "$prev_fp" && "$prev_fp" == "$current_fp" ]]; then
+            mode="ota"
+          else
+            mode="apk"
+          fi
+          echo "android_mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "android_fingerprint=$current_fp" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Android release mode: \`$mode\`"
+            echo "- Current fingerprint: \`$current_fp\`"
+            echo "- Latest base APK runtimeVersion: \`${prev_fp:-none}\`"
+            echo "- OTA private key configured: \`$HAS_OTA_KEY\`"
+            echo "- Force APK: \`$FORCE_APK\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   macos:
-    if: (github.event_name != 'push' || github.ref_type == 'tag') && !inputs.android_only && !inputs.verify_cache
+    if: (github.event_name != 'push' || github.ref_type == 'tag') && !inputs.android_only && !inputs.verify_cache && !inputs.rollback_android_ota
     needs: prepare
     runs-on: macos-15
     timeout-minutes: 60
@@ -155,6 +264,7 @@ jobs:
 
   android:
     needs: prepare
+    if: needs.prepare.outputs.android_mode != 'rollback'
     strategy:
       max-parallel: 1
       fail-fast: false
@@ -168,9 +278,11 @@ jobs:
       T3CODE_ANDROID_GOOGLE_SERVICES_FILE: ${{ github.workspace }}/.github/config/google-services.fork.json
       T3CODE_ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
       T3CODE_MOBILE_VERSION: ${{ needs.prepare.outputs.version }}
-      T3CODE_MOBILE_UPDATES_ENABLED: "0"
-      T3CODE_ANDROID_APK_UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/android-update.json
-      MOBILE_VERSION_POLICY: appVersion
+      T3CODE_MOBILE_UPDATES_ENABLED: ${{ needs.prepare.outputs.has_ota_cert == 'true' && '1' || '0' }}
+      T3CODE_MOBILE_UPDATES_URL: ${{ needs.prepare.outputs.has_ota_cert == 'true' && 'https://ota.uiliugang.site/expo/manifest' || '' }}
+      T3CODE_MOBILE_CODE_SIGNING_CERT: ${{ needs.prepare.outputs.has_ota_cert == 'true' && './certs/fork-ota-certificate.pem' || '' }}
+      T3CODE_ANDROID_APK_UPDATE_URL: ${{ needs.prepare.outputs.has_ota_cert == 'true' && 'https://ota.uiliugang.site/android/apk.json' || format('https://github.com/{0}/releases/latest/download/android-update.json', github.repository) }}
+      MOBILE_VERSION_POLICY: ${{ needs.prepare.outputs.has_ota_cert == 'true' && 'fingerprint' || 'appVersion' }}
       EXPO_NO_GIT_STATUS: "1"
       NODE_OPTIONS: --max-old-space-size=4096
       CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -183,6 +295,7 @@ jobs:
       T3_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - name: Restore signing key
+        if: needs.prepare.outputs.android_mode == 'apk'
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           T3_ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/t3-release.keystore
@@ -207,21 +320,26 @@ jobs:
         with:
           install-args: --filter=@t3tools/mobile...
       - uses: actions/setup-java@v5
+        if: needs.prepare.outputs.android_mode == 'apk'
         with:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@v3
+        if: needs.prepare.outputs.android_mode == 'apk'
         with:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v5
+        if: needs.prepare.outputs.android_mode == 'apk'
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' && !inputs.verify_cache }}
       - name: Install native compiler cache
+        if: needs.prepare.outputs.android_mode == 'apk'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ccache
       - name: Restore native compiler cache
         id: native_cache
+        if: needs.prepare.outputs.android_mode == 'apk'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ env.CCACHE_DIR }}
@@ -230,6 +348,7 @@ jobs:
             android-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/app.config.ts', 'apps/mobile/plugins/**', '.github/scripts/android-release.init.gradle') }}-
             android-ccache-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Report native cache restoration
+        if: needs.prepare.outputs.android_mode == 'apk'
         env:
           CACHE_KEY: ${{ steps.native_cache.outputs.cache-matched-key }}
           CACHE_PASS: ${{ matrix.cache_pass }}
@@ -249,10 +368,48 @@ jobs:
               exit 1
             }
           done
+      - name: Export Android OTA bundle
+        if: needs.prepare.outputs.android_mode == 'ota'
+        working-directory: apps/mobile
+        run: |
+          vp exec expo export --platform android --output-dir "$RUNNER_TEMP/dist-ota"
+          vp exec expo config --type public --json > "$RUNNER_TEMP/expo-config.json"
+      - name: Pack and sign Android OTA
+        if: needs.prepare.outputs.android_mode == 'ota'
+        env:
+          EXPO_OTA_PRIVATE_KEY: ${{ secrets.EXPO_OTA_PRIVATE_KEY }}
+        run: |
+          node .github/scripts/mobile-ota-pack.cjs pack \
+            --export-dir "$RUNNER_TEMP/dist-ota" \
+            --expo-config "$RUNNER_TEMP/expo-config.json" \
+            --runtime-version "${{ needs.prepare.outputs.android_fingerprint }}" \
+            --asset-base-url "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}" \
+            --cert-file apps/mobile/certs/fork-ota-certificate.pem \
+            --out-dir "$RUNNER_TEMP/android-ota"
+      - uses: actions/upload-artifact@v7
+        if: needs.prepare.outputs.android_mode == 'ota'
+        with:
+          name: fork-android-ota
+          path: ${{ runner.temp }}/android-ota
+          if-no-files-found: error
       - name: Generate native Android project
+        if: needs.prepare.outputs.android_mode == 'apk'
         working-directory: apps/mobile
         run: vp exec expo prebuild --clean --platform android --no-install
+      - name: Assert the APK resolves its runtimeVersion from the fingerprint
+        if: needs.prepare.outputs.android_mode == 'apk' && needs.prepare.outputs.has_ota_cert == 'true'
+        run: |
+          # Under the fingerprint policy Expo only writes the file:fingerprint
+          # reference here; the resolved hash lands in assets/fingerprint inside
+          # the APK, which `Verify and collect APK` checks after the build.
+          strings=apps/mobile/android/app/src/main/res/values/strings.xml
+          [[ -f "$strings" ]] || { echo "Missing $strings" >&2; exit 1; }
+          grep -Fq 'name="expo_runtime_version">file:fingerprint<' "$strings" || {
+            echo "strings.xml does not reference file:fingerprint; the APK could not receive OTA updates." >&2
+            exit 1
+          }
       - name: Build signed standalone ARM64 APK
+        if: needs.prepare.outputs.android_mode == 'apk'
         working-directory: apps/mobile/android
         run: |
           ccache --zero-stats
@@ -262,17 +419,27 @@ jobs:
             -I "$GITHUB_WORKSPACE/.github/scripts/android-release.init.gradle" \
             :app:assembleRelease
       - name: Upload Android build profile
-        if: always()
+        if: always() && needs.prepare.outputs.android_mode == 'apk'
         uses: actions/upload-artifact@v7
         with:
           name: fork-android-build-profile${{ inputs.verify_cache && format('-pass-{0}', matrix.cache_pass) || '' }}
           path: apps/mobile/android/build/reports/profile
           if-no-files-found: ignore
       - name: Verify and collect APK
+        if: needs.prepare.outputs.android_mode == 'apk'
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          HAS_OTA_CERT: ${{ needs.prepare.outputs.has_ota_cert }}
+          ANDROID_FINGERPRINT: ${{ needs.prepare.outputs.android_fingerprint }}
         run: |
           apk=apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+          if [[ "$HAS_OTA_CERT" == true && -n "$ANDROID_FINGERPRINT" ]]; then
+            apk_fp="$(unzip -p "$apk" assets/fingerprint | tr -d '\r\n')"
+            [[ "$apk_fp" == "$ANDROID_FINGERPRINT" ]] || {
+              echo "APK assets/fingerprint ($apk_fp) does not match prepare fingerprint ($ANDROID_FINGERPRINT)." >&2
+              exit 1
+            }
+          fi
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           "$tools/apksigner" verify --verbose --print-certs "$apk"
           keytool -exportcert -keystore "$T3_ANDROID_KEYSTORE_FILE" \
@@ -288,22 +455,81 @@ jobs:
           mkdir -p release
           cp "$apk" "release/T3-Code-${RELEASE_VERSION}-android.apk"
       - uses: actions/upload-artifact@v7
+        if: needs.prepare.outputs.android_mode == 'apk'
         with:
           name: fork-android-apk${{ inputs.verify_cache && format('-pass-{0}', matrix.cache_pass) || '' }}
           path: release/*.apk
           if-no-files-found: error
       - name: Save native compiler cache
-        if: (github.ref == 'refs/heads/main' || inputs.verify_cache == true) && steps.native_cache.outputs.cache-hit != 'true'
+        if: (github.ref == 'refs/heads/main' || inputs.verify_cache == true) && steps.native_cache.outputs.cache-hit != 'true' && needs.prepare.outputs.android_mode == 'apk'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ steps.native_cache.outputs.cache-primary-key }}
       - name: Remove signing material
-        if: always()
+        if: always() && needs.prepare.outputs.android_mode == 'apk'
         run: rm -f "$RUNNER_TEMP/t3-release.keystore" "$RUNNER_TEMP/release-cert.der"
 
+  android-ota-rollback:
+    needs: prepare
+    if: inputs.rollback_android_ota == true && needs.prepare.outputs.android_mode == 'rollback'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout public source
+        env:
+          CHECKOUT_SHA: ${{ github.sha }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          git init .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "$CHECKOUT_SHA"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git checkout --detach FETCH_HEAD
+      - name: Publish Android OTA rollback directives
+        env:
+          EXPO_OTA_PRIVATE_KEY: ${{ secrets.EXPO_OTA_PRIVATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PREPARE_FINGERPRINT: ${{ needs.prepare.outputs.android_fingerprint }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ota-rollback"
+          # Every published manifest envelope is an active cohort; merge the prepared
+          # fingerprint so a build that never uploaded a manifest is covered too.
+          runtime_versions=$(
+            {
+              gh release view hot-update-live --repo "$GH_REPO" --json assets --jq '.assets[].name' 2>/dev/null \
+                | sed -n 's/^expo-android-\(.*\)\.envelope\.json$/\1/p'
+              printf '%s\n' "$PREPARE_FINGERPRINT"
+            } | sed '/^$/d' | sort -u
+          )
+          [[ -n "$runtime_versions" ]] || {
+            echo "No Android runtimeVersion found to roll back." >&2
+            exit 1
+          }
+          while IFS= read -r runtime_version; do
+            node .github/scripts/mobile-ota-pack.cjs rollback \
+              --runtime-version "$runtime_version" \
+              --cert-file apps/mobile/certs/fork-ota-certificate.pem \
+              --out-dir "$RUNNER_TEMP/ota-rollback"
+          done <<< "$runtime_versions"
+          if ! gh release view hot-update-live --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release create hot-update-live --repo "$GH_REPO" --prerelease --latest=false --target main \
+              --title "Hot update live pointers" \
+              --notes "Automated OTA live pointer release."
+          fi
+          gh release upload hot-update-live "$RUNNER_TEMP/ota-rollback/"*.envelope.json --repo "$GH_REPO" --clobber
+          {
+            echo "### Android OTA rollback"
+            echo "Rolled back runtimeVersions:"
+            while IFS= read -r runtime_version; do
+              echo "- \`$runtime_version\`"
+            done <<< "$runtime_versions"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   linux:
-    if: (github.event_name != 'push' || github.ref_type == 'tag') && !inputs.android_only && !inputs.verify_cache
+    if: (github.event_name != 'push' || github.ref_type == 'tag') && !inputs.android_only && !inputs.verify_cache && !inputs.rollback_android_ota
     needs: prepare
     strategy:
       fail-fast: false
@@ -375,17 +601,62 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.ref_type == 'tag' && !inputs.android_only && !inputs.verify_cache
+    if: github.ref_type == 'tag' && !inputs.android_only && !inputs.verify_cache && !inputs.rollback_android_ota
     needs: [prepare, macos, android, linux]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      ANDROID_MODE: ${{ needs.prepare.outputs.android_mode }}
+      ANDROID_FINGERPRINT: ${{ needs.prepare.outputs.android_fingerprint }}
     steps:
       - uses: actions/download-artifact@v8
         with:
           pattern: fork-*
           merge-multiple: true
           path: release
+      - name: Prepare Android APK update manifest
+        if: needs.prepare.outputs.android_mode == 'apk'
+        working-directory: release
+        env:
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
+        run: |
+          test "$(find . -maxdepth 1 -name '*.apk' | wc -l)" -eq 1
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const version = process.env.RELEASE_TAG.replace(/^v/, '');
+          const apk = `T3-Code-${version}-android.apk`;
+          const update = {
+            packageName: 'com.uiliugang.t3code',
+            versionCode: Number(process.env.RELEASE_VERSION_CODE),
+            versionName: version,
+            url: `https://github.com/${process.env.GH_REPO}/releases/download/${process.env.RELEASE_TAG}/${apk}`,
+            sha256: createHash('sha256').update(readFileSync(apk)).digest('hex'),
+          };
+          if (process.env.ANDROID_FINGERPRINT) {
+            update.runtimeVersion = process.env.ANDROID_FINGERPRINT;
+          }
+          writeFileSync('android-update.json', JSON.stringify(update, null, 2) + '\n');
+          NODE
+      - name: Prepare Android OTA release assets
+        if: needs.prepare.outputs.android_mode == 'ota'
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          mv release-assets/ota-* .
+          test "$(find . -maxdepth 1 -name 'ota-android-*' | wc -l)" -ge 1
+          # `gh release download` without a tag targets the semver-latest release,
+          # matching how prepare resolves the previous android-update.json.
+          gh release download --repo "$GH_REPO" --pattern android-update.json --output android-update.json || {
+            echo "No release provides android-update.json." >&2
+            exit 1
+          }
       - name: Publish GitHub Release
         working-directory: release
         env:
@@ -395,7 +666,6 @@ jobs:
           RELEASE_VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
         run: |
           test "$(find . -maxdepth 1 -name '*.dmg' | wc -l)" -eq 1
-          test "$(find . -maxdepth 1 -name '*.apk' | wc -l)" -eq 1
           test "$(find . -maxdepth 1 -name '*.AppImage' | wc -l)" -eq 2
           test "$(find . -maxdepth 1 -name '*.deb' | wc -l)" -eq 2
           test -f latest-linux.yml
@@ -403,30 +673,33 @@ jobs:
           test -f "t3-${RELEASE_TAG#v}-darwin-arm64.tar.gz"
           test -f "t3-${RELEASE_TAG#v}-linux-x64.tar.gz"
           test -f "t3-${RELEASE_TAG#v}-linux-arm64.tar.gz"
-          node --input-type=module <<'NODE'
-          import { createHash } from 'node:crypto';
-          import { readFileSync, writeFileSync } from 'node:fs';
-          const version = process.env.RELEASE_TAG.replace(/^v/, '');
-          const apk = `T3-Code-${version}-android.apk`;
-          writeFileSync('android-update.json', JSON.stringify({
-            packageName: 'com.uiliugang.t3code',
-            versionCode: Number(process.env.RELEASE_VERSION_CODE),
-            versionName: version,
-            url: `https://github.com/${process.env.GH_REPO}/releases/download/${process.env.RELEASE_TAG}/${apk}`,
-            sha256: createHash('sha256').update(readFileSync(apk)).digest('hex'),
-          }, null, 2) + '\n');
-          NODE
-          sha256sum *.dmg *.apk *.AppImage *.deb latest-linux*.yml t3-*.tar.gz android-update.json > SHA256SUMS
+          test -f android-update.json
+          if [[ "$ANDROID_MODE" == "ota" ]]; then
+            android_release_files=(ota-*)
+            release_notes='本版本提供 Apple Silicon macOS DMG 与 CLI、支持自动更新的 Linux x64/arm64 AppImage、DEB 与 CLI。Android 本次没有新的原生安装包，通过 OTA 热更新发布 JavaScript 与资源更新，已安装的应用会在启动时自动检查并下载。macOS 应用采用临时签名，未经 Apple 公证，可从“设置 → 关于”下载安装包更新。'
+          else
+            android_release_files=(*.apk)
+            release_notes='本版本提供 Apple Silicon macOS DMG 与 CLI、支持自动更新的 Linux x64/arm64 AppImage、DEB 与 CLI，以及独立签名的 ARM64 Android APK。macOS 应用采用临时签名，未经 Apple 公证，可从“设置 → 关于”下载安装包更新。Android 从本仓库下载 APK 更新，并在安装前请求确认。'
+          fi
+          sha256sum *.dmg "${android_release_files[@]}" *.AppImage *.deb latest-linux*.yml t3-*.tar.gz android-update.json > SHA256SUMS
           previous_tag=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
             --json tagName --jq 'map(select(.tagName != env.RELEASE_TAG))[0].tagName // empty')
           notes_args=(--generate-notes)
           if [[ -n "$previous_tag" ]]; then
             notes_args+=(--notes-start-tag "$previous_tag")
           fi
-          gh release create "$RELEASE_TAG" *.dmg *.apk *.AppImage *.deb latest-linux*.yml t3-*.tar.gz android-update.json SHA256SUMS --verify-tag --latest=false \
+          gh release create "$RELEASE_TAG" *.dmg "${android_release_files[@]}" *.AppImage *.deb latest-linux*.yml t3-*.tar.gz android-update.json SHA256SUMS --verify-tag --latest=false \
             --title "T3 Code $RELEASE_TAG (fork)" \
             "${notes_args[@]}" \
-            --notes '本版本提供 Apple Silicon macOS DMG 与 CLI、支持自动更新的 Linux x64/arm64 AppImage、DEB 与 CLI，以及独立签名的 ARM64 Android APK。macOS 应用采用临时签名，未经 Apple 公证，可从“设置 → 关于”下载安装包更新。Android 从本仓库下载 APK 更新，并在安装前请求确认。此 fork 已关闭上游 Android OTA 更新。'
+            --notes "$release_notes"
           release_id=$(gh release view "$RELEASE_TAG" --json databaseId --jq .databaseId)
           # Let GitHub select latest by semantic version, even when an older tag finishes later.
           gh api --method PATCH "repos/$GH_REPO/releases/$release_id" -f make_latest=legacy --silent
+          if [[ "$ANDROID_MODE" == "ota" ]]; then
+            if ! gh release view hot-update-live --repo "$GH_REPO" >/dev/null 2>&1; then
+              gh release create hot-update-live --repo "$GH_REPO" --prerelease --latest=false --target main \
+                --title "Hot update live pointers" \
+                --notes "Automated OTA live pointer release."
+            fi
+            gh release upload hot-update-live envelope/*.envelope.json --repo "$GH_REPO" --clobber
+          fi

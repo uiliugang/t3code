@@ -1,0 +1,143 @@
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+
+const { Children, mocks } = vi.hoisted(() => ({
+  Children: ({ children }: { children?: ReactNode }) => children,
+  mocks: {
+    environments: [] as ReadonlyArray<{ environmentId: string; connectionState: string }>,
+    serverConfigs: new Map<
+      string,
+      { settings: Record<string, unknown>; environment: { label: string } }
+    >(),
+    configsAtom: { kind: "configs" },
+    dispatch: vi.fn(),
+    navigate: vi.fn(),
+  },
+}));
+
+vi.mock("react-native", () => ({
+  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: (atom: unknown) => (atom === mocks.configsAtom ? mocks.serverConfigs : false),
+}));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ dispatch: mocks.dispatch, navigate: mocks.navigate }),
+  StackActions: {
+    push: (name: string, params?: object) => ({ type: "PUSH", payload: { name, params } }),
+  },
+}));
+vi.mock("expo-haptics", () => ({
+  notificationAsync: vi.fn(),
+  NotificationFeedbackType: { Success: "success" },
+}));
+vi.mock("../../native/v5-workspace-context", async () => {
+  const { createContext } = await import("react");
+  return { NativeWorkspaceTabActivityContext: createContext({ headerOnly: true, active: true }) };
+});
+vi.mock("../../state/use-thread-selection", async () => {
+  const { createContext } = await import("react");
+  return { ThreadSelectionOverrideContext: createContext(null) };
+});
+vi.mock("../../state/workspace", () => ({
+  useWorkspaceState: () => ({ environments: mocks.environments }),
+}));
+vi.mock("../../state/server", () => ({
+  environmentServerConfigsAtom: mocks.configsAtom,
+  serverEnvironment: {
+    ensureBot: { permissionAtom: () => "ensure-bot" },
+    mutateWechat: { permissionAtom: () => "mutate-wechat" },
+    wechat: () => "wechat",
+  },
+}));
+vi.mock("../../state/entities", () => ({ useQuietThreadShell: () => null }));
+vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => ({ data: null }) }));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
+vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
+  useAndroidWorkspaceBack: () => () => {},
+}));
+vi.mock("../threads/ThreadRouteScreen", () => ({ ThreadRouteScreen: () => null }));
+vi.mock("../../components/LoadingScreen", () => ({ LoadingScreen: () => null }));
+vi.mock("../../components/ui/AppBar", () => ({
+  AppBar: ({
+    title,
+    actions,
+  }: {
+    title: string;
+    actions?: ReadonlyArray<{ accessibilityLabel: string; onPress: () => void }>;
+  }) => (
+    <div>
+      <span data-testid="appbar-title">{title}</span>
+      {(actions ?? []).map((action) => (
+        <button
+          key={action.accessibilityLabel}
+          aria-label={action.accessibilityLabel}
+          onClick={action.onPress}
+        >
+          {action.accessibilityLabel}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({ label, onPress }: { label: ReactNode; onPress?: () => void }) => (
+    <button onClick={onPress}>{label}</button>
+  ),
+}));
+vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
+vi.mock("../../components/ui/EmptyState", () => ({ EmptyState: () => null }));
+vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: Children }));
+
+import { BotRouteScreen } from "./BotTabScreen";
+
+let root: Root;
+let container: HTMLDivElement;
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement("div");
+  root = createRoot(container);
+  mocks.dispatch.mockClear();
+  mocks.environments = [];
+  mocks.serverConfigs.clear();
+});
+afterEach(() => {
+  act(() => root.unmount());
+});
+
+const settingsButton = () =>
+  container.querySelector<HTMLButtonElement>('button[aria-label="Bot settings"]');
+
+it("opens the Bot settings page for the active environment", () => {
+  mocks.environments = [{ environmentId: "env", connectionState: "connected" }];
+  mocks.serverConfigs.set("env", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true },
+    environment: { label: "Machine" },
+  });
+
+  act(() => root.render(<BotRouteScreen />));
+  act(() => settingsButton()!.click());
+
+  expect(mocks.dispatch).toHaveBeenCalledWith({
+    type: "PUSH",
+    payload: { name: "SettingsBot", params: { environmentId: "env" } },
+  });
+});
+
+it("pushes Bot settings without an environment when no Bot is enabled", () => {
+  mocks.environments = [{ environmentId: "env", connectionState: "connected" }];
+  mocks.serverConfigs.set("env", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: false },
+    environment: { label: "Machine" },
+  });
+
+  act(() => root.render(<BotRouteScreen />));
+  act(() => settingsButton()!.click());
+
+  expect(mocks.dispatch).toHaveBeenCalledWith({
+    type: "PUSH",
+    payload: { name: "SettingsBot", params: { environmentId: undefined } },
+  });
+});

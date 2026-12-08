@@ -29,6 +29,9 @@ yarn-error.*
 # macOS
 .DS_Store
 *.pem
+# The public OTA code-signing certificate must ship with the app; the private
+# key stays in the EXPO_OTA_PRIVATE_KEY secret.
+!certs/fork-ota-certificate.pem
 
 # local env files
 .env*.local

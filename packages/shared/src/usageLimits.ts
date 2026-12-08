@@ -230,13 +230,18 @@ export function collectExternalUsageLinks(
   return [...links.values()];
 }
 
-function accountKey(
+function accountEmailKey(
   driver: ServerProvider["driver"],
   email: string | undefined,
-  limits?: ServerProviderUsageLimits,
 ): string | null {
   const normalizedEmail = email?.trim().toLowerCase();
-  if (normalizedEmail) return `${driver}:${normalizedEmail}`;
+  return normalizedEmail ? `${driver}:${normalizedEmail}` : null;
+}
+
+function accountFingerprintKey(
+  driver: ServerProvider["driver"],
+  limits?: ServerProviderUsageLimits,
+): string | null {
   return limits?.credentialFingerprint
     ? `${driver}:credential:${limits.credentialFingerprint}`
     : null;
@@ -258,15 +263,36 @@ const nativeReport = (provider: ServerProvider): AccountReport => ({
 
 // Include every enabled login, even unreadable workspaces.
 function accountKeyResolver(reports: Iterable<AccountReport>) {
+  const entries = [...reports];
+  const emailsByFingerprint = new Map<string, Set<string>>();
+  for (const report of entries) {
+    if (report.usageLimits?.unavailable !== undefined) continue;
+    const emailKey = accountEmailKey(report.driver, report.email);
+    const fingerprintKey = accountFingerprintKey(report.driver, report.usageLimits);
+    if (emailKey && fingerprintKey) {
+      emailsByFingerprint.set(
+        fingerprintKey,
+        (emailsByFingerprint.get(fingerprintKey) ?? new Set()).add(emailKey),
+      );
+    }
+  }
+  const baseKey = (report: AccountReport): string | null => {
+    const emailKey = accountEmailKey(report.driver, report.email);
+    if (emailKey) return emailKey;
+    const fingerprintKey = accountFingerprintKey(report.driver, report.usageLimits);
+    if (!fingerprintKey) return null;
+    const knownEmails = emailsByFingerprint.get(fingerprintKey);
+    return knownEmails?.size === 1 ? [...knownEmails][0]! : fingerprintKey;
+  };
   const workspaces = new Map<string, Set<string>>();
-  for (const report of reports) {
-    const key = accountKey(report.driver, report.email, report.usageLimits);
+  for (const report of entries) {
+    const key = baseKey(report);
     if (key && report.workspaceId) {
       workspaces.set(key, (workspaces.get(key) ?? new Set()).add(report.workspaceId));
     }
   }
   return (report: AccountReport): string | null => {
-    const key = accountKey(report.driver, report.email, report.usageLimits);
+    const key = baseKey(report);
     if (!key) return null;
     if (report.workspaceId) return `${key}:${report.workspaceId}`;
     const known = workspaces.get(key);
@@ -428,6 +454,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
     const displayName = previous.displayName ?? next.displayName;
     accounts.set(key, {
       ...previous,
+      email: previous.email ?? next.email,
       displayName:
         hubEmail &&
         displayName?.toLowerCase() === PROVIDER_DISPLAY_NAMES[previous.driver]?.toLowerCase()

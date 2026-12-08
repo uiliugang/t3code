@@ -116,6 +116,15 @@ if (androidApkUpdateUrl) {
     throw new Error("T3CODE_ANDROID_APK_UPDATE_URL must be an HTTPS URL without credentials.");
   }
 }
+const mobileUpdatesUrl = repoEnv.T3CODE_MOBILE_UPDATES_URL?.trim() || undefined;
+if (mobileUpdatesUrl) {
+  const url = new URL(mobileUpdatesUrl);
+  if (url.protocol !== "https:" || url.username || url.password) {
+    throw new Error("T3CODE_MOBILE_UPDATES_URL must be an HTTPS URL without credentials.");
+  }
+}
+const mobileCodeSigningCert = repoEnv.T3CODE_MOBILE_CODE_SIGNING_CERT?.trim() || undefined;
+const mobileCodeSigningKeyId = repoEnv.T3CODE_MOBILE_CODE_SIGNING_KEY_ID?.trim() || "main";
 if (
   androidVersionCode !== undefined &&
   (!Number.isInteger(androidVersionCode) ||
@@ -260,9 +269,18 @@ const config: ExpoConfig = {
   userInterfaceStyle: "automatic",
   updates: {
     enabled: repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0",
-    url: "https://u.expo.dev/d763fcb8-d37c-41ea-a773-b54a0ab4a454",
+    url: mobileUpdatesUrl ?? "https://u.expo.dev/d763fcb8-d37c-41ea-a773-b54a0ab4a454",
     checkAutomatically: "ON_LOAD",
     fallbackToCacheTimeout: 0,
+    ...(mobileCodeSigningCert
+      ? {
+          codeSigningCertificate: mobileCodeSigningCert,
+          codeSigningMetadata: {
+            keyid: mobileCodeSigningKeyId,
+            alg: "rsa-v1_5-sha256",
+          },
+        }
+      : {}),
   },
   ios: {
     icon: variant.assets.iosIcon,

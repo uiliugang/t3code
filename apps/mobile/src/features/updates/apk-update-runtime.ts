@@ -99,6 +99,11 @@ export function checkForApkUpdate() {
   return updater?.check();
 }
 
+export function isApkUpdateBusy(): boolean {
+  const status = appAtomRegistry.get(apkUpdateStateAtom).status;
+  return status === "downloading" || status === "ready" || status === "installing";
+}
+
 export function installDownloadedApkUpdate() {
   return updater?.install();
 }

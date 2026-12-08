@@ -22,7 +22,7 @@ import { EnvironmentSupervisor } from "../connection/supervisor.ts";
 import type { LinkedThreadView } from "../linkedThread.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { v2MessageRow, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
-import { createPeerLinkEnvironmentAtoms, linkThroughRoutes } from "./peerLinks.ts";
+import { createPeerLinkEnvironmentAtoms, linkThroughRoutes, peerLinkHealth } from "./peerLinks.ts";
 
 // regression: #40544 earlier messages vanished when a linked thread's view opened again
 it.effect(
@@ -158,6 +158,36 @@ const link = (target: string, overrides: Partial<PeerLinkSummary> = {}): PeerLin
   lastError: null,
   expiresAt: DateTime.makeUnsafe("2026-12-20T00:00:00.000Z"),
   ...overrides,
+});
+
+describe("peerLinkHealth", () => {
+  it("asks for Noise configuration when an unreachable link has no address left", () => {
+    expect(
+      peerLinkHealth(link("quiet", { status: "unreachable", urls: [], lastError: null }), now),
+    ).toEqual({
+      kind: "unreachable",
+      detail: "Configure this peer's Noise pin or trusted direct HTTPS origin on this host.",
+    });
+  });
+
+  it("prefers the Noise hint over a stale last error when no address is left", () => {
+    expect(
+      peerLinkHealth(
+        link("quiet", { status: "unreachable", urls: [], lastError: "Timed out" }),
+        now,
+      ),
+    ).toEqual({
+      kind: "unreachable",
+      detail: "Configure this peer's Noise pin or trusted direct HTTPS origin on this host.",
+    });
+  });
+
+  it("keeps the detail empty when an unreachable link still has addresses", () => {
+    expect(peerLinkHealth(link("quiet", { status: "unreachable", lastError: null }), now)).toEqual({
+      kind: "unreachable",
+      detail: null,
+    });
+  });
 });
 
 describe("linkThroughRoutes", () => {

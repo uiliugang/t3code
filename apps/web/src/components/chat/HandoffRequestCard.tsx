@@ -23,6 +23,7 @@ import { T, msg, useGT, useMessages } from "gt-react";
 import { CheckIcon, LockIcon, MinusIcon, MonitorUpIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
+import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { mintPairingCodeOn } from "~/state/peerPairingCode";
 import { peerLinkEnvironment, useLinkableMachines } from "~/state/peerLinks";
 import { useEnvironmentQuery } from "~/state/query";
@@ -74,6 +75,7 @@ function PendingHandoffRequest(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const t = useUiTranslation();
   const { item } = props;
   const threadRef = { environmentId: props.environmentId, threadId: item.threadId };
   const hasDraft = useThreadHasUnsentDraft(threadRef);
@@ -253,7 +255,7 @@ function PendingHandoffRequest(props: {
                 >
                   {option.reason === null || option.projectSelectionRequired
                     ? option.label
-                    : `${option.label}: ${option.reason}`}
+                    : `${option.label}: ${t(option.reason)}`}
                 </SelectItem>
               ))}
               {linkable.map((machine) => (
@@ -284,7 +286,9 @@ function PendingHandoffRequest(props: {
           ) : null}
           {needsProject && project.picker === null && project.clone === undefined ? (
             <p className="text-xs text-muted-foreground">
-              {chosen?.reason ?? gt`No project is available on this machine.`}
+              {chosen?.reason != null
+                ? t(chosen.reason)
+                : gt`No project is available on this machine.`}
             </p>
           ) : null}
           {(error ?? targets.error) !== null ? (

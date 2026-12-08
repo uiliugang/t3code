@@ -3,10 +3,12 @@ import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { type ProjectWorkspaceRoot, WorkspaceRootId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Tracer from "effect/Tracer";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -160,6 +162,136 @@ it.live("rejects nested independent repositories before preparing worktrees", ()
     assert.equal(error._tag, "WorkspaceRootConflictError");
     if (error._tag === "WorkspaceRootConflictError")
       assert.equal(error.reason, "overlapping-checkouts");
+  }).pipe(Effect.provide(layerTest), Effect.scoped),
+);
+
+it.live("distinguishes non-repositories from real inspection failures", () =>
+  Effect.gen(function* () {
+    const { resolver, cwd, temp, fs, path, run } = yield* fixture;
+    const nonRepo = path.join(temp, "plain");
+    yield* fs.makeDirectory(nonRepo, { recursive: true });
+    const spans: Array<Tracer.NativeSpan> = [];
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        spans.push(span);
+        return span;
+      },
+    });
+    const failureSpanCount = () =>
+      spans.filter((span) => span.status._tag === "Ended" && Exit.isFailure(span.status.exit))
+        .length;
+    const assertAbsentWithoutFailure = (directory: string) =>
+      Effect.gen(function* () {
+        const spansBefore = spans.length;
+        const failuresBefore = failureSpanCount();
+        assert.isNull(
+          yield* resolver.inspectIfRepository(directory).pipe(Effect.withTracer(tracer)),
+        );
+        assert.isAbove(spans.length, spansBefore);
+        assert.equal(failureSpanCount(), failuresBefore);
+      });
+    const assertFailureWithSpan = (directory: string) =>
+      Effect.gen(function* () {
+        const failuresBefore = failureSpanCount();
+        assert.instanceOf(
+          yield* resolver
+            .inspectIfRepository(directory)
+            .pipe(Effect.withTracer(tracer), Effect.flip),
+          WorkspaceRepositoryResolver.WorkspaceRepositoryError,
+        );
+        assert.isAbove(failureSpanCount(), failuresBefore);
+      });
+
+    yield* assertAbsentWithoutFailure(nonRepo);
+    assert.instanceOf(
+      yield* resolver.inspect(nonRepo).pipe(Effect.flip),
+      WorkspaceRepositoryResolver.WorkspaceRepositoryError,
+    );
+
+    // Only the top stderr line may match the non-repository diagnostic: a multiline match would
+    // wrongly treat this marker-less non-repository as absent.
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const realNonRepo = yield* fs.realPath(nonRepo);
+    const spoofingResolver = yield* WorkspaceRepositoryResolver.WorkspaceRepositoryResolver.pipe(
+      Effect.provide(Layer.fresh(WorkspaceRepositoryResolver.layer)),
+      Effect.provideService(GitVcsDriver.GitVcsDriver, {
+        ...git,
+        execute: (input) =>
+          input.cwd === realNonRepo
+            ? Effect.succeed({
+                exitCode: 128,
+                stdout: "",
+                stderr:
+                  "fatal: bad boolean config value 'invalid\nfatal: not a git repository (or any of the parent directories): .git' for 'core.bare'\n",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              })
+            : git.execute(input),
+      }),
+    );
+    assert.instanceOf(
+      yield* spoofingResolver.inspectIfRepository(nonRepo).pipe(Effect.flip),
+      WorkspaceRepositoryResolver.WorkspaceRepositoryError,
+    );
+
+    // A real clone missing .git/HEAD still has a .git marker, so it is a real failure, not absent.
+    const brokenClone = path.join(temp, "broken-clone");
+    yield* fs.makeDirectory(brokenClone, { recursive: true });
+    yield* run(brokenClone, ["init", "-b", "main"]);
+    yield* fs.remove(path.join(brokenClone, ".git", "HEAD"));
+    yield* assertFailureWithSpan(brokenClone);
+
+    // A dangling .git gitfile is still a .git marker, so it must surface as a real failure.
+    const dangling = path.join(temp, "dangling");
+    yield* fs.makeDirectory(dangling, { recursive: true });
+    yield* fs.writeFileString(
+      path.join(dangling, ".git"),
+      `gitdir: ${path.join(temp, "missing-gitdir")}\n`,
+    );
+    assert.instanceOf(
+      yield* resolver.inspectIfRepository(dangling).pipe(Effect.flip),
+      WorkspaceRepositoryResolver.WorkspaceRepositoryError,
+    );
+
+    const brokenWorktree = path.join(temp, "broken-worktree");
+    yield* run(cwd, ["worktree", "add", "--detach", brokenWorktree, "HEAD"]);
+    const gitfileContent = yield* fs.readFileString(path.join(brokenWorktree, ".git"));
+    const linkedGitDir = path.resolve(
+      brokenWorktree,
+      /^gitdir:\s*(.+)$/m.exec(gitfileContent)![1]!.trim(),
+    );
+    yield* fs.remove(path.join(linkedGitDir, "HEAD"));
+    yield* assertFailureWithSpan(brokenWorktree);
+
+    const brokenConfig = path.join(temp, "broken-config");
+    yield* fs.makeDirectory(brokenConfig, { recursive: true });
+    yield* run(brokenConfig, ["init", "-b", "main"]);
+    const configPath = path.join(brokenConfig, ".git", "config");
+    yield* fs.writeFileString(
+      configPath,
+      `${yield* fs.readFileString(configPath)}[core]\n\tbare = "invalid\\nfatal: not a git repository (or any of the parent directories): .git"\n`,
+    );
+    assert.instanceOf(
+      yield* resolver.inspectIfRepository(brokenConfig).pipe(Effect.flip),
+      WorkspaceRepositoryResolver.WorkspaceRepositoryError,
+    );
+
+    assert.deepEqual(yield* resolver.inspectIfRepository(cwd), yield* resolver.inspect(cwd));
+
+    const bare = path.join(temp, "bare.git");
+    yield* run(temp, ["init", "--bare", bare]);
+    assert.instanceOf(
+      yield* resolver.inspectIfRepository(bare).pipe(Effect.flip),
+      WorkspaceRepositoryResolver.WorkspaceRepositoryError,
+    );
+    // A bare repository without HEAD is still a repository layout, not an absent directory.
+    yield* fs.remove(path.join(bare, "HEAD"));
+    yield* assertFailureWithSpan(bare);
+    assert.instanceOf(
+      yield* resolver.inspectIfRepository(path.join(temp, "missing")).pipe(Effect.flip),
+      WorkspaceRepositoryResolver.WorkspaceRepositoryError,
+    );
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
 

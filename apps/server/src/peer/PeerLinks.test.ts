@@ -403,6 +403,121 @@ it.effect("only returns configured private HTTPS origins for an encrypted caller
   ),
 );
 
+it.effect(
+  "a saved link without a host pin still works for a Noise caller, though a new one is refused",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const a = yield* makeA(laptop);
+        const pairing = yield* b.auth.issuePairingCredential();
+        yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+
+        // This host has no Noise pin, so the stored row records none.
+        expect(yield* a.sql`SELECT noise_pin FROM peer_environment_links`).toEqual([
+          { noise_pin: null },
+        ]);
+
+        // A Noise caller may still use the link this host already saved.
+        const stored = yield* a.links
+          .get(box.environmentId)
+          .pipe(Effect.provideService(NoiseCaller, true));
+        expect(Option.getOrThrow(stored).urls).toEqual([b.url]);
+        expect(
+          (yield* a.links.list.pipe(Effect.provideService(NoiseCaller, true))).map(
+            (link) => link.status,
+          ),
+        ).toEqual(["reachable"]);
+        expect(
+          (yield* a.links.resolve(box.environmentId).pipe(Effect.provideService(NoiseCaller, true)))
+            .url,
+        ).toBe(b.url);
+        expect(
+          yield* a.links.unlink(box.environmentId).pipe(Effect.provideService(NoiseCaller, true)),
+        ).toEqual({ removed: true, endedThere: true });
+        expect(yield* linkedSessions(b)).toEqual([]);
+
+        // A new link would send its pairing code where nothing here vouches for it.
+        const again = yield* b.auth.issuePairingCredential();
+        const refused = yield* a.links
+          .link({ url: b.url, pairingCode: again.credential, access: "auto" })
+          .pipe(Effect.provideService(NoiseCaller, true), Effect.flip);
+        expect(refused.reason).toBe("unreachable");
+        expect(yield* linkedSessions(b)).toEqual([]);
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeHttpServer.layerTest,
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "a saved link without a pin is filtered out on a Noise-only host, not reported as merely asleep",
+  () =>
+    Effect.gen(function* () {
+      const secrets = new Map<string, Uint8Array>();
+      const secretStore = Layer.succeed(ServerSecretStore.ServerSecretStore, {
+        get: (name) => Effect.succeed(Option.fromNullishOr(secrets.get(name))),
+        set: (name, value) => Effect.sync(() => void secrets.set(name, value)),
+        create: (name, value) => Effect.sync(() => void secrets.set(name, value)),
+        getOrCreateRandom: () => Effect.die("unused in this test"),
+        remove: (name) => Effect.sync(() => void secrets.delete(name)),
+      });
+      const a = yield* makeA(laptop, secretStore);
+      yield* a.sql`
+        INSERT INTO peer_environment_links (
+          environment_id, secret_name, label, urls_json, access, linked_at, expires_at, fenced
+        ) VALUES (
+          ${box.environmentId}, 'test-secret', 'Box',
+          ${JSON.stringify(["https://box.example.ts.net:8443"])}, 'auto',
+          '2026-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z', 1
+        )
+      `;
+      secrets.set("test-secret", new TextEncoder().encode("token"));
+
+      expect(Option.getOrThrow(yield* a.links.get(box.environmentId)).urls).toEqual([]);
+      expect((yield* a.links.list).map((link) => [link.urls, link.status])).toEqual([
+        [[], "unreachable"],
+      ]);
+      const refused = yield* a.links.resolve(box.environmentId).pipe(Effect.flip);
+      expect(refused.reason).toBe("unreachable");
+      expect(refused.message).toBe(PeerLinks.NOISE_LINK_POLICY_BLOCKED);
+      expect(refused.message).not.toContain("did not answer at .");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_NOISE_ONLY: "true" } })),
+      ),
+    ),
+);
+
+it.effect("a stored link stays filtered when only public peer origins are configured", () =>
+  Effect.gen(function* () {
+    const a = yield* makeA(laptop);
+    yield* a.sql`
+        INSERT INTO peer_environment_links (
+          environment_id, secret_name, label, urls_json, access, linked_at, expires_at, fenced
+        ) VALUES (
+          ${box.environmentId}, 'test-secret', 'Box',
+          ${JSON.stringify(["https://box.example.ts.net:8443"])}, 'auto',
+          '2026-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z', 1
+        )
+      `;
+    expect(Option.getOrThrow(yield* a.links.get(box.environmentId)).urls).toEqual([]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      ConfigProvider.layer(
+        ConfigProvider.fromEnv({ env: { T3CODE_NOISE_PEER_ORIGINS: "https://relay.example.com" } }),
+      ),
+    ),
+  ),
+);
+
 it.effect("routes peer reads to readers and sees uncommitted link updates", () =>
   Effect.gen(function* () {
     const context = yield* layerLinkingEnvironment(

@@ -345,7 +345,10 @@ jobs:
         run: python3 -B .github/scripts/stage-preview-bundle.test.py
 
       - name: Test release checks
-        run: node --test .github/scripts/check-nightly-release.test.cjs .github/scripts/thread-transfer-report.test.cjs .github/scripts/vercel-deployment-output.test.cjs .github/scripts/android-version-code.test.cjs .github/scripts/setup-apt-mirrors.test.cjs .github/scripts/workflow-credentials.test.cjs
+        run: node --test .github/scripts/check-nightly-release.test.cjs .github/scripts/thread-transfer-report.test.cjs .github/scripts/vercel-deployment-output.test.cjs .github/scripts/android-version-code.test.cjs .github/scripts/setup-apt-mirrors.test.cjs .github/scripts/workflow-credentials.test.cjs .github/scripts/mobile-ota-pack.test.cjs
+
+      - name: Test hot-update worker
+        run: vp test run infra/hot-update/worker.test.ts
 
       - name: Finish installing browser secret helper build libraries
         timeout-minutes: 5

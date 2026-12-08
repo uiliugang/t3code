@@ -8,8 +8,10 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { sortUsageWindows } from "@t3tools/shared/usageLimits";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -67,6 +69,38 @@ const UsageOutput = Schema.Struct({
 });
 const decodeUsageOutput = Schema.decodeUnknownOption(Schema.fromJsonString(UsageOutput));
 
+const StoredOAuthToken = Schema.Struct({
+  id_token_email: Schema.optional(Schema.String),
+  email: Schema.optional(Schema.String),
+});
+const decodeStoredOAuthToken = Schema.decodeUnknownOption(Schema.fromJsonString(StoredOAuthToken));
+
+const MAX_METADATA_FILE_BYTES = 512 * 1024;
+const CLI_LOG_EMAIL_PATTERN =
+  /\b(?:applyAuthResult:\s+email=([^\s,;"'()<>]+)|OAuth:\s+authenticated successfully as\s+([^\s,;"'()<>]+))/g;
+
+export interface AntigravityUsageProbeResult {
+  readonly usageLimits: ServerProviderUsageLimits;
+  readonly email?: string | undefined;
+}
+
+function parseAntigravityEmail(value: string | undefined): string | undefined {
+  const trimmed = value?.trim().replace(/\.+$/, "");
+  if (!trimmed || /\s/.test(trimmed)) return undefined;
+  const at = trimmed.indexOf("@");
+  if (at <= 0 || at !== trimmed.lastIndexOf("@") || at === trimmed.length - 1) return undefined;
+  return trimmed;
+}
+
+function extractAntigravityLogEmail(logText: string): string | undefined {
+  let latest: string | undefined;
+  for (const match of logText.matchAll(CLI_LOG_EMAIL_PATTERN)) {
+    const email = parseAntigravityEmail(match[1] ?? match[2]);
+    if (email) latest = email;
+  }
+  return latest;
+}
+
 const WINDOWS: Record<
   string,
   { kind: ServerProviderUsageWindow["kind"]; label: string; mins: number }
@@ -79,6 +113,7 @@ const WINDOWS: Record<
 function antigravityUsageOutputToLimits(
   stdout: string,
   checkedAt: string,
+  credentialFingerprint?: string,
 ): ServerProviderUsageLimits {
   const decoded = decodeUsageOutput(stdout.trim());
   if (Option.isNone(decoded) || decoded.value.status !== "SUCCESS") {
@@ -111,7 +146,11 @@ function antigravityUsageOutputToLimits(
     }
   }
   return windows.length > 0
-    ? { checkedAt, windows: sortUsageWindows(ProviderDriverKind.make("antigravity"), windows) }
+    ? {
+        checkedAt,
+        windows: sortUsageWindows(ProviderDriverKind.make("antigravity"), windows),
+        ...(credentialFingerprint ? { credentialFingerprint } : {}),
+      }
     : makeUnavailableUsageLimits({
         checkedAt,
         reason: "probeFailed",
@@ -164,17 +203,17 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const digest = yield* Digest.Digest;
   const platform = input.platform ?? (yield* HostProcess.Platform);
   const userHome = resolveAntigravityUserHome(input.environment, yield* HostProcess.HomeDirectory);
   const caBundlePath = yield* resolveAntigravityCaBundle(platform, input.environment);
   const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "antigravity-oauth-token");
   const usageHome = path.join(input.profileDirectory, "usage-home");
-  const usageTokenPath = path.join(
-    usageHome,
-    ".gemini",
-    "antigravity-cli",
-    "antigravity-oauth-token",
-  );
+  const usageCliDir = path.join(usageHome, ".gemini", "antigravity-cli");
+  const usageTokenPath = path.join(usageCliDir, "antigravity-oauth-token");
+  const usageCliLogPath = path.join(usageCliDir, "cli.log");
+  const usageCliLogDir = path.join(usageCliDir, "log");
+  const usageProjectIdPath = path.join(usageCliDir, "cache", "default_project_id.txt");
   const userKeychainsDir = path.join(userHome, "Library", "Keychains");
   const usageKeychainsLink = path.join(usageHome, "Library", "Keychains");
   const hasKeychainCredential =
@@ -188,6 +227,63 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       : Effect.succeed(false));
 
   const unlinkUsageKeychains = fs.remove(usageKeychainsLink, { force: true }).pipe(Effect.ignore);
+  const clearProbeArtifacts = Effect.all(
+    [
+      fs.remove(usageCliLogPath, { force: true }).pipe(Effect.ignore),
+      fs.remove(usageCliLogDir, { recursive: true, force: true }).pipe(Effect.ignore),
+      fs.remove(usageProjectIdPath, { force: true }).pipe(Effect.ignore),
+    ],
+    { discard: true },
+  );
+
+  const readBoundedString = Effect.fn("antigravityUsageLimits.readBoundedString")(
+    function* (filePath: string, maxBytes: number) {
+      const info = yield* fs.stat(filePath);
+      if (info.type !== "File" || Number(info.size) > maxBytes) return undefined;
+      return yield* fs.readFileString(filePath);
+    },
+    Effect.orElseSucceed(() => undefined),
+  );
+
+  const readCliLogEmail = Effect.gen(function* () {
+    const direct = yield* readBoundedString(usageCliLogPath, MAX_METADATA_FILE_BYTES);
+    const email = direct ? extractAntigravityLogEmail(direct) : undefined;
+    if (email) return email;
+    const entries = yield* fs
+      .readDirectory(usageCliLogDir)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    const latestLog = entries
+      .filter((entry) => /^cli-.*\.log$/.test(entry))
+      .toSorted()
+      .at(-1);
+    if (!latestLog) return undefined;
+    const fallback = yield* readBoundedString(
+      path.join(usageCliLogDir, latestLog),
+      MAX_METADATA_FILE_BYTES,
+    );
+    return fallback ? extractAntigravityLogEmail(fallback) : undefined;
+  });
+
+  const readTokenEmail = readBoundedString(tokenPath, MAX_METADATA_FILE_BYTES).pipe(
+    Effect.map((content) => {
+      if (!content) return undefined;
+      const decoded = decodeStoredOAuthToken(content);
+      return Option.isSome(decoded)
+        ? parseAntigravityEmail(decoded.value.id_token_email ?? decoded.value.email)
+        : undefined;
+    }),
+  );
+
+  const readPersonalProjectFingerprint = Effect.gen(function* () {
+    // Enterprise accounts can share a GCP project across users, so only personal managed projects identify an account.
+    if (input.authMethod !== "oauth-personal") return undefined;
+    const raw = yield* readBoundedString(usageProjectIdPath, 1024);
+    const projectId = raw?.trim();
+    if (!projectId || projectId.length > 256 || /\s/.test(projectId)) return undefined;
+    return yield* digest
+      .digest(Digest.sha256, new TextEncoder().encode(`antigravity-project\0${projectId}`))
+      .pipe(Effect.map(Hex.encode), Effect.orDie);
+  });
 
   const linkUsageKeychains = Effect.gen(function* () {
     yield* fs.makeDirectory(path.dirname(usageKeychainsLink), { recursive: true, mode: 0o700 });
@@ -202,11 +298,19 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     yield* fs.symlink(userKeychainsDir, usageKeychainsLink);
   });
 
+  const result = (
+    usageLimits: ServerProviderUsageLimits,
+    email?: string,
+  ): AntigravityUsageProbeResult => ({
+    usageLimits,
+    ...(email ? { email } : {}),
+  });
+
   const read = Effect.gen(function* () {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     // API-key and Agent Platform sign-ins have no account quota.
     if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
-      return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+      return result(makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" }));
     }
     const hasTokenFile = yield* fs.exists(tokenPath);
     const useMacosKeychain = !hasTokenFile && platform === "darwin";
@@ -218,19 +322,23 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       if (useMacosKeychain) {
         if (!(yield* hasKeychainCredential)) {
           yield* unlinkUsageKeychains;
-          return makeUnavailableUsageLimits({
-            checkedAt,
-            reason: "unsupported",
-            message: SIGN_IN_MESSAGE,
-          });
+          return result(
+            makeUnavailableUsageLimits({
+              checkedAt,
+              reason: "unsupported",
+              message: SIGN_IN_MESSAGE,
+            }),
+          );
         }
       } else if (!mayUseOsKeyring) {
         yield* unlinkUsageKeychains;
-        return makeUnavailableUsageLimits({
-          checkedAt,
-          reason: "unsupported",
-          message: SIGN_IN_MESSAGE,
-        });
+        return result(
+          makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "unsupported",
+            message: SIGN_IN_MESSAGE,
+          }),
+        );
       }
     }
     const executable = yield* input.executable;
@@ -238,15 +346,19 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       executable.version !== null &&
       compareSemverVersions(executable.version, ANTIGRAVITY_USAGE_MIN_VERSION) < 0
     ) {
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: UPDATE_MESSAGE,
-      });
+      return result(
+        makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "unsupported",
+          message: UPDATE_MESSAGE,
+        }),
+      );
     }
     yield* fs.makeDirectory(usageHome, { recursive: true, mode: 0o700 });
+    let tokenEmail: string | undefined;
     if (hasTokenFile) {
       yield* unlinkUsageKeychains;
+      tokenEmail = yield* readTokenEmail;
       // Copy each time so the read follows the instance's current sign-in, not an older account.
       yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
       yield* fs.copyFile(tokenPath, usageTokenPath);
@@ -268,6 +380,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     const resolved = yield* resolveSpawnCommand(executable.executablePath, ["usage", "--json"], {
       env: usageEnvironment,
     });
+    yield* clearProbeArtifacts;
     const child = yield* spawner.spawn(
       ChildProcess.make(resolved.command, resolved.args, {
         cwd: usageHome,
@@ -285,41 +398,61 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       ],
       { concurrency: "unbounded" },
     );
-    if (Number(exitCode) === 0) return antigravityUsageOutputToLimits(stdout.text, checkedAt);
+    const email = (yield* readCliLogEmail) ?? tokenEmail;
+    if (Number(exitCode) === 0) {
+      const credentialFingerprint = yield* readPersonalProjectFingerprint;
+      return result(
+        antigravityUsageOutputToLimits(stdout.text, checkedAt, credentialFingerprint),
+        email,
+      );
+    }
     if (/please sign in/i.test(stderr.text)) {
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: SIGN_IN_MESSAGE,
-      });
+      return result(
+        makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "unsupported",
+          message: SIGN_IN_MESSAGE,
+        }),
+      );
     }
     // An unversioned custom or PATH executable has no known version until it rejects the subcommand.
     if (/unexpected argument "usage"/.test(stderr.text)) {
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: UPDATE_MESSAGE,
-      });
+      return result(
+        makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "unsupported",
+          message: UPDATE_MESSAGE,
+        }),
+      );
     }
     if (/not currently available in your location|location_not_eligible/i.test(stderr.text)) {
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "probeFailed",
-        message: LOCATION_INELIGIBLE_MESSAGE,
-      });
+      return result(
+        makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "probeFailed",
+          message: LOCATION_INELIGIBLE_MESSAGE,
+        }),
+        email,
+      );
     }
     if (/eligibility check failed/i.test(stderr.text)) {
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "probeFailed",
-        message: ELIGIBILITY_FAILED_MESSAGE,
-      });
+      return result(
+        makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "probeFailed",
+          message: ELIGIBILITY_FAILED_MESSAGE,
+        }),
+        email,
+      );
     }
     return yield* Effect.logWarning("Antigravity usage read failed.", {
       exitCode: Number(exitCode),
     }).pipe(
       Effect.as(
-        makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed", message: FAILED_MESSAGE }),
+        result(
+          makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed", message: FAILED_MESSAGE }),
+          email,
+        ),
       ),
     );
   });
@@ -330,17 +463,23 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       Effect.timeout("30 seconds"),
       Effect.catch(() =>
         Effect.map(DateTime.now, (now) =>
-          makeUnavailableUsageLimits({
-            checkedAt: DateTime.formatIso(now),
-            reason: "probeFailed",
-            message: FAILED_MESSAGE,
-          }),
+          result(
+            makeUnavailableUsageLimits({
+              checkedAt: DateTime.formatIso(now),
+              reason: "probeFailed",
+              message: FAILED_MESSAGE,
+            }),
+          ),
         ),
       ),
     ),
     // Sign-out removes the copied credential and keychain link with the instance's own.
     clear: fs
       .remove(usageTokenPath, { force: true })
-      .pipe(Effect.ignore, Effect.andThen(unlinkUsageKeychains)),
+      .pipe(
+        Effect.ignore,
+        Effect.andThen(unlinkUsageKeychains),
+        Effect.andThen(clearProbeArtifacts),
+      ),
   };
 });

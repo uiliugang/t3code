@@ -1,4 +1,4 @@
-import { NoiseCaller } from "../auth/noiseTrust.ts";
+import * as NoiseTrust from "../auth/noiseTrust.ts";
 import { peerHostPin, PeerTrust } from "./noiseTrust.ts";
 import {
   type AuthEnvironmentScope,
@@ -160,6 +160,7 @@ export const layerIssuer = Layer.effect(PeerClientPairingIssuer, makeIssuer);
 
 const make = Effect.gen(function* () {
   const trusted = yield* PeerTrust;
+  const peerOrigins = yield* NoiseTrust.peerOrigins;
   const links = yield* PeerLinks.PeerLinks;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const httpClient = yield* PeerLinks.peerHttpClient;
@@ -214,8 +215,9 @@ const make = Effect.gen(function* () {
     const pinned = trusted?.peers.find(
       (peer) => peer.environmentId === environmentId && urls.includes(peer.origin),
     );
+    const encryptedCaller = yield* NoiseTrust.NoiseCaller;
     const request = payload(yield* clientLabelOf(sessionId));
-    if (pinned && (request.link === undefined || !(yield* NoiseCaller)))
+    if (pinned && (request.link === undefined || !encryptedCaller))
       return {
         type: "noise" as const,
         label,
@@ -223,6 +225,25 @@ const make = Effect.gen(function* () {
         urls: [pinned.origin],
         hostPin: peerHostPin(pinned),
       };
+    // A Noise caller may not hand a pairing to a peer whose address this host has not
+    // pinned or listed as a trusted direct origin: the credential would leave unencrypted.
+    if (
+      encryptedCaller &&
+      !pinned &&
+      (peerOrigins === null ||
+        !urls.some((url) => {
+          const origin = URL.parse(url)?.origin;
+          return origin !== undefined && peerOrigins.has(origin);
+        }))
+    ) {
+      return {
+        type: "unsupported" as const,
+        environmentId,
+        label,
+        urls: [],
+        reason: "unreachable" as const,
+      };
+    }
     // The linked environment refuses this too; asking would only spend a round trip.
     if (access !== "full-access") return unsupported("link_access");
     const resolved = yield* links.resolve(input.environmentId).pipe(Effect.option);

@@ -32,6 +32,7 @@ import {
   buildAntigravityModelsFromSession,
   makeAntigravityProvider,
 } from "./AntigravityProvider.ts";
+import type { AntigravityUsageProbeResult } from "./antigravityUsageLimits.ts";
 import { mergeProviderSnapshot } from "./ProviderRegistry.ts";
 
 const decodeSettings = Schema.decodeSync(AntigravitySettings);
@@ -140,7 +141,7 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     readonly enabled?: boolean;
     readonly safe?: boolean;
     readonly customModels?: AntigravitySettings["customModels"];
-    readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
+    readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits | AntigravityUsageProbeResult>;
     readonly usageAccess?: Effect.Effect<boolean>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   } = {},
@@ -1060,6 +1061,67 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         yield* refreshUsage();
         yield* Effect.yieldNow;
         expect(yield* Ref.get(reads)).toBe(3);
+      }),
+  );
+
+  it.effect(
+    "publishes probed account email, keeps it across sessions, and drops stale limits on account switch",
+    () =>
+      Effect.gen(function* () {
+        const accountALimits: ServerProviderUsageLimits = {
+          checkedAt: "2026-10-09T12:00:00.000Z",
+          windows: [{ id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 6 }],
+        };
+        const usage = yield* Ref.make<AntigravityUsageProbeResult>({
+          usageLimits: accountALimits,
+          email: "alice@example.com",
+        });
+        const harness = yield* makeHarness({ probeUsage: Ref.get(usage) });
+        const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+        yield* harness.initialize;
+        expect((yield* published)?.auth.email).toBe("alice@example.com");
+
+        yield* harness.provider.onSessionStarted(started, "/workspace");
+        expect((yield* harness.provider.snapshot.getSnapshot).auth).toMatchObject({
+          status: "authenticated",
+          email: "alice@example.com",
+        });
+
+        // External account switch followed by a failed read must not keep the old account's bars.
+        const switchedFailed: ServerProviderUsageLimits = {
+          checkedAt: "2026-10-09T12:06:00.000Z",
+          windows: [],
+          unavailable: { reason: "probeFailed" },
+        };
+        yield* Ref.set(usage, { usageLimits: switchedFailed, email: "bob@example.com" });
+        yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+        yield* TestClock.adjust("5 minutes");
+        const switched = yield* harness.nextPublish(
+          (snapshot) =>
+            snapshot.auth.email === "bob@example.com" &&
+            snapshot.usageLimits?.unavailable?.reason === "probeFailed",
+        );
+        yield* harness.provider.snapshot.refresh;
+        expect((yield* switched)?.usageLimits).toEqual(switchedFailed);
+        expect((yield* harness.provider.snapshot.getSnapshot).auth.email).toBe("bob@example.com");
+
+        // An unsupported probe clears the previously recorded email.
+        yield* Ref.set(usage, {
+          usageLimits: {
+            checkedAt: "2026-10-09T12:12:00.000Z",
+            windows: [],
+            unavailable: { reason: "unsupported" },
+          },
+        });
+        yield* TestClock.adjust("5 minutes");
+        const unsupported = yield* harness.nextPublish(
+          (snapshot) => snapshot.usageLimits?.unavailable?.reason === "unsupported",
+        );
+        yield* harness.provider.snapshot.refresh;
+        expect((yield* unsupported)?.auth.email).toBeUndefined();
+
+        yield* harness.provider.onSignedIn;
+        expect((yield* harness.provider.snapshot.getSnapshot).auth.email).toBeUndefined();
       }),
   );
 });

@@ -9,6 +9,7 @@ import { Link } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
 import { useState } from "react";
 
+import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useEnvironmentMachines } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
@@ -55,6 +56,7 @@ function ThreadHandoffDialog({
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const t = useUiTranslation();
   const machines = useEnvironmentMachines();
   const targets = useEnvironmentQuery(
     threadHandoffEnvironment.options({
@@ -197,7 +199,7 @@ function ThreadHandoffDialog({
                         </span>
                       </span>
                       {option.reason === null ? null : (
-                        <span className="text-muted-foreground text-xs">{option.reason}</span>
+                        <span className="text-muted-foreground text-xs">{t(option.reason)}</span>
                       )}
                     </span>
                   </label>

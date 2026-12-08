@@ -6,6 +6,13 @@ import { assert, it } from "@effect/vitest";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 import * as Schema from "effect/Schema";
 
+const workflowStep = Schema.Struct({
+  name: Schema.optional(Schema.String),
+  if: Schema.optional(Schema.String),
+  run: Schema.optional(Schema.String),
+  env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+});
+
 const decodeWorkflow = Schema.decodeUnknownSync(
   fromYaml(
     Schema.Struct({
@@ -13,15 +20,11 @@ const decodeWorkflow = Schema.decodeUnknownSync(
       concurrency: Schema.Struct({ group: Schema.String, "cancel-in-progress": Schema.String }),
       jobs: Schema.Struct({
         prepare: Schema.Struct({
-          steps: Schema.Array(
-            Schema.Struct({
-              if: Schema.optional(Schema.String),
-              run: Schema.optional(Schema.String),
-            }),
-          ),
+          steps: Schema.Array(workflowStep),
         }),
         android: Schema.Struct({
           needs: Schema.Union([Schema.String, Schema.Array(Schema.String)]),
+          steps: Schema.Array(workflowStep),
         }),
         macos: Schema.Struct({
           if: Schema.String,
@@ -39,10 +42,22 @@ const readWorkflow = () =>
     NodeFS.readFileSync(new URL("../.github/workflows/fork-release.yml", import.meta.url), "utf8"),
   );
 
+interface WorkflowInputs {
+  android_only: boolean;
+  verify_cache: boolean;
+  force_android_apk: boolean;
+  rollback_android_ota: boolean;
+}
+
 const context = (
   event: string,
   ref: string,
-  inputs = { android_only: false, verify_cache: false },
+  inputs: Partial<WorkflowInputs> = {
+    android_only: false,
+    verify_cache: false,
+    force_android_apk: false,
+    rollback_android_ota: false,
+  },
 ) => ({
   github: { event_name: event, ref, ref_type: ref.startsWith("refs/tags/") ? "tag" : "branch" },
   inputs,
@@ -74,6 +89,16 @@ it("waits before checkout only for automatic main warmups and preserves release 
       false,
       false,
     ],
+    [
+      context("workflow_dispatch", "refs/tags/v1.2.3", {
+        android_only: false,
+        verify_cache: false,
+        rollback_android_ota: true,
+      }),
+      false,
+      false,
+      false,
+    ],
   ] as const) {
     assert.equal(evaluate(debounce.if, input), waits);
     assert.equal(evaluate(workflow.jobs.macos.if, input), desktop);
@@ -96,6 +121,34 @@ it("waits before checkout only for automatic main warmups and preserves release 
 
 it("selects a macOS SDK that provides the native Apple Speech APIs", () => {
   assert.match(readWorkflow().jobs.macos.env.DEVELOPER_DIR ?? "", /Xcode_26\./u);
+});
+
+it("hashes the release version into the prepare fingerprint and checks it inside the APK", () => {
+  const workflow = readWorkflow();
+  const fingerprintStep = workflow.jobs.prepare.steps.find((step) =>
+    step.run?.includes("fingerprint:generate"),
+  );
+  if (!fingerprintStep?.run) throw new Error("Expected the Android fingerprint step.");
+  assert.include(
+    fingerprintStep.run,
+    'T3CODE_MOBILE_VERSION="${{ steps.version.outputs.version }}"',
+  );
+  assert.include(
+    fingerprintStep.run,
+    'T3CODE_ANDROID_VERSION_CODE="${{ steps.version.outputs.version_code }}"',
+  );
+
+  const verifyStep = workflow.jobs.android.steps.find(
+    (step) => step.name === "Verify and collect APK",
+  );
+  if (!verifyStep?.run) throw new Error("Expected the APK verification step.");
+  assert.include(verifyStep.run, 'unzip -p "$apk" assets/fingerprint');
+  assert.include(verifyStep.run, '"$apk_fp" == "$ANDROID_FINGERPRINT"');
+  assert.match(
+    verifyStep.env?.ANDROID_FINGERPRINT ?? "",
+    /needs\.prepare\.outputs\.android_fingerprint/u,
+  );
+  assert.match(verifyStep.env?.HAS_OTA_CERT ?? "", /needs\.prepare\.outputs\.has_ota_cert/u);
 });
 
 it("replaces earlier main warmups without cancelling tag releases or manual cache checks", () => {

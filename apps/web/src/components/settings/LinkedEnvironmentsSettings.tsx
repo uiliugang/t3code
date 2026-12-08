@@ -169,7 +169,7 @@ function LinkedEnvironmentRow({
   const canUnlink = useAtomValue(peerLinkEnvironment.unlink.permissionAtom(environmentId));
   const { busy, forget } = useForgetPeerLink(environmentId, link);
   const gt = useGT();
-  const status = peerLinkStatusText(health, gt);
+  const status = peerLinkStatusText(health, gt, t);
   return (
     <div className={ITEM_ROW_CLASSNAME}>
       <div className={ITEM_ROW_INNER_CLASSNAME}>
@@ -686,13 +686,19 @@ export function LinkEnvironmentDialog({
 }
 
 /** What a link's health means for the user, in a sentence. */
-export function peerLinkStatusText(health: PeerLinkHealth, gt: ReturnType<typeof useGT>): string {
+export function peerLinkStatusText(
+  health: PeerLinkHealth,
+  gt: ReturnType<typeof useGT>,
+  t: (message: string) => string,
+): string {
   return health.kind === "expired"
     ? gt`Expired. Link it again with a new pairing code.`
     : health.kind === "unreachable"
-      ? (health.detail ?? gt`Not answering right now.`)
+      ? health.detail !== null
+        ? t(health.detail)
+        : gt`Not answering right now.`
       : health.kind === "failing"
-        ? health.detail
+        ? t(health.detail)
         : health.expiresInDays !== null
           ? gt`${plural(
               { days: health.expiresInDays },

@@ -160,6 +160,23 @@ describe("runAppUpdateCheck", () => {
     await runAppUpdateCheck({ client });
     expect(client.checkForUpdateAsync).toHaveBeenCalledTimes(2);
   });
+
+  it("defers background OTA checks while a native APK update is active", async () => {
+    const client = makeAvailableUpdateClient();
+    await runAppUpdateCheck({ client, shouldDefer: () => true });
+    expect(client.checkForUpdateAsync).not.toHaveBeenCalled();
+
+    const { environment } = makeUpdateEnvironment();
+    await runAppUpdateCheck({
+      applyMode: "immediate",
+      client,
+      deferral: createAppUpdateDeferral(),
+      environment,
+      shouldDefer: () => true,
+    });
+    expect(client.checkForUpdateAsync).toHaveBeenCalledOnce();
+    expect(client.reloadAsync).toHaveBeenCalledOnce();
+  });
 });
 
 describe("installAppUpdateChecks", () => {

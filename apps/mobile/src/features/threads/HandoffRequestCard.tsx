@@ -31,6 +31,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { useUiTranslation } from "../../lib/useUiTranslation";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { peerLinkEnvironment, useLinkableMachines } from "../../state/peerLinks";
 import { mintPairingCodeOn } from "../../state/peerPairingCode";
@@ -83,6 +84,7 @@ function PendingHandoffRequest(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const t = useUiTranslation();
   const { item } = props;
   const canMove = useCanMoveThreads(props.environmentId);
   const targets = useEnvironmentQuery(
@@ -255,7 +257,7 @@ function PendingHandoffRequest(props: {
                 <ListChoiceRow
                   key={option.environmentId}
                   label={option.label}
-                  {...(option.reason === null ? {} : { description: option.reason })}
+                  {...(option.reason === null ? {} : { description: t(option.reason) })}
                   selected={chosen?.environmentId === option.environmentId}
                   separated={index > 0}
                   disabled={
@@ -310,7 +312,9 @@ function PendingHandoffRequest(props: {
           {project.picker}
           {needsProject && project.picker === null && project.clone === undefined ? (
             <Text className="font-sans text-xs text-foreground-muted">
-              {chosen?.reason ?? gt`No project is available on this machine.`}
+              {chosen?.reason != null
+                ? t(chosen.reason)
+                : gt`No project is available on this machine.`}
             </Text>
           ) : null}
         </>

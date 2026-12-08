@@ -15,6 +15,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Ref from "effect/Ref";
 import {
   emptyProjection,
@@ -259,6 +260,7 @@ it.effect.each([
                         cause: "unknown checkout",
                       }),
                     ),
+              inspectIfRepository: (cwd) => Effect.succeed(identities.get(cwd) ?? null),
             }),
             Layer.mock(WorkspaceCheckout)({
               bind: (input) =>
@@ -348,5 +350,105 @@ it.effect.each([
         if (scenario === "branch-only") assert.equal(after.branch, "feature/actual");
         assert.isEmpty(refreshed);
       }
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+const plainThreadAndRun = () => {
+  const thread = {
+    ...workspaceThreadFixture(),
+    projectWorkspaceRoot: "/plain",
+    worktreePath: null,
+  };
+  const run: OrchestrationV2Run = {
+    id: RunId.make("run:plain"),
+    threadId: thread.id,
+    ordinal: 1,
+    providerInstanceId: thread.providerInstanceId,
+    modelSelection: thread.modelSelection,
+    providerThreadId: null,
+    userMessageId: MessageId.make("message:plain"),
+    rootNodeId: NodeId.make("root:plain"),
+    activeAttemptId: null,
+    status: "completed",
+    requestedAt: thread.createdAt,
+    startedAt: thread.createdAt,
+    completedAt: thread.updatedAt,
+    checkpointId: null,
+    contextHandoffId: null,
+  };
+  const projection = {
+    ...emptyProjection({
+      type: "thread.created",
+      id: EventId.make("created:plain"),
+      threadId: thread.id,
+      occurredAt: thread.createdAt,
+      payload: thread,
+    }),
+    runs: [run],
+  };
+  return { thread, run, projection };
+};
+
+it.effect.each(["non-git", "inspect-error"] as const)(
+  "returns without binding or warning unless inspection fails (%s)",
+  (scenario) =>
+    Effect.gen(function* () {
+      const { thread, run, projection: initial } = plainThreadAndRun();
+      const projection = yield* Ref.make(initial);
+      const binds = yield* Ref.make(0);
+      const logs: Array<{ readonly level: string; readonly args: ReadonlyArray<unknown> }> = [];
+      const logger = Logger.make(({ logLevel, message }) => {
+        logs.push({ level: logLevel, args: Array.isArray(message) ? message : [message] });
+      });
+      const layer = RunCheckoutReconciler.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProjectionStoreV2)({
+              getThreadRecords: () => Ref.get(projection),
+              getThreadShell: () => Ref.get(projection).pipe(Effect.map(threadShellFromProjection)),
+            }),
+            Layer.mock(WorkspaceRepositoryResolver)({
+              inspect: () => Effect.die("unexpected inspection"),
+              inspectIfRepository: (cwd) =>
+                scenario === "non-git"
+                  ? Effect.succeed(null)
+                  : Effect.fail(
+                      new WorkspaceRepositoryError({
+                        path: cwd,
+                        operation: "inspect",
+                        cause: "broken repository",
+                      }),
+                    ),
+            }),
+            Layer.mock(WorkspaceCheckout)({
+              bind: () =>
+                Ref.update(binds, (count) => count + 1).pipe(
+                  Effect.as({ branch: null, worktreePath: null }),
+                ),
+            }),
+          ),
+        ),
+      );
+      const refreshed = yield* Effect.gen(function* () {
+        const reconciler = yield* RunCheckoutReconciler.RunCheckoutReconciler;
+        return yield* reconciler.reconcile({
+          threadId: thread.id,
+          runId: run.id,
+          scope: { runId: run.id, kind: "root_run", cwd: "/plain" },
+        });
+      }).pipe(
+        Effect.provide(Layer.mergeAll(layer, Logger.layer([logger], { mergeWithExisting: false }))),
+      );
+      assert.isEmpty(refreshed);
+      assert.equal(yield* Ref.get(binds), 0);
+      if (scenario === "non-git") assert.isEmpty(logs);
+      else
+        assert.isTrue(
+          logs.some(
+            (entry) =>
+              entry.level === "Warn" &&
+              entry.args[0] === "Failed to reconcile agent checkout changes",
+          ),
+        );
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
