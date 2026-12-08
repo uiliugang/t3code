@@ -11,7 +11,7 @@ import {
   type EnvironmentId,
   type ThreadId,
 } from "@t3tools/contracts";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { ChevronDownIcon, MonitorIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -39,17 +39,21 @@ import { BotPetIcon } from "./BotPetIcon";
 
 export function BotPage() {
   const gt = useGT();
+  const navigate = useNavigate();
+  const routeEnvironmentId = useSearch({
+    from: "/_chat/bot",
+    select: (search) => search.env ?? null,
+  });
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { environments } = useEnvironments();
   const serverConfigs = useServerConfigs();
 
   const botTargets = listBotTargets({ connectedEnvironmentIds, serverConfigs });
-  const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<EnvironmentId | null>(null);
   const resolvedTarget = resolveBotTarget({
     connectedEnvironmentIds,
     serverConfigs,
-    preferredEnvironmentId: selectedEnvironmentId ?? primaryEnvironmentId,
+    preferredEnvironmentId: routeEnvironmentId ?? primaryEnvironmentId,
   });
 
   if (resolvedTarget === null) {
@@ -110,7 +114,13 @@ export function BotPage() {
                   key={candidate.environmentId}
                   value={candidate.environmentId}
                   closeOnClick
-                  onClick={() => setSelectedEnvironmentId(candidate.environmentId)}
+                  onClick={() =>
+                    void navigate({
+                      to: "/bot",
+                      search: { env: candidate.environmentId },
+                      replace: true,
+                    })
+                  }
                 >
                   {label}
                 </MenuRadioItem>

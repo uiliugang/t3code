@@ -965,6 +965,7 @@ function makeLocalCommandHarness(input: {
   readonly sideChat?: {
     readonly contextRun: "current" | "failed" | "cancelled" | "delivered";
     readonly unsentResume?: boolean;
+    readonly failedSourceRun?: boolean;
     readonly repeatedResume?: boolean;
     readonly acceptedResume?: boolean;
     readonly restartedResume?: boolean;
@@ -1340,7 +1341,7 @@ function makeLocalCommandHarness(input: {
       ],
     };
   }
-  if (input.sideChat?.unsentResume) {
+  if (input.sideChat?.unsentResume || input.sideChat?.failedSourceRun) {
     const originalMessageId = MessageId.make("original-unsent-message");
     projection = {
       ...projection,
@@ -1350,7 +1351,7 @@ function makeLocalCommandHarness(input: {
           id: RunId.make("stopped-run"),
           manualContinuationOfRunId: undefined,
           userMessageId: originalMessageId,
-          status: "interrupted",
+          status: input.sideChat.failedSourceRun ? "failed" : "interrupted",
           ordinal: 1,
         },
         ...projection.runs,
@@ -3793,6 +3794,21 @@ effectIt.effect("refuses unsupported resume instead of manufacturing a user prom
         }),
       ]),
     );
+  }),
+);
+
+effectIt.effect("prompts continuation when retrying a failed run without native resume", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "",
+      manualContinuation: true,
+      nativeResumeUnsupported: true,
+      sideChat: { contextRun: "delivered", failedSourceRun: true, acceptedResume: true },
+    });
+    yield* harness.start;
+    expect(harness.startTurn.mock.calls.map(([turn]) => turn.message.text)).toEqual([
+      "Continue where you left off.",
+    ]);
   }),
 );
 

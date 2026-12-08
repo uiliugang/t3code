@@ -19,11 +19,12 @@ describe("canManuallyContinueRun", () => {
     ["usage_limit", null, true],
     ["usage_limit", false, true],
     ["provider_error", null, true],
+    ["provider_error", false, true],
     ["transport_error", true, true],
+    ["transport_error", false, true],
+    ["permission_error", false, true],
     ["unknown", null, true],
-    ["provider_error", false, false],
-    ["transport_error", false, false],
-    ["permission_error", true, false],
+    ["unknown", false, true],
     ["validation_error", true, false],
   ] satisfies ReadonlyArray<
     readonly [OrchestrationV2ProviderFailureClass, boolean | null, boolean]

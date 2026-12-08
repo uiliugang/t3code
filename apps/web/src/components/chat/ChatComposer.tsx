@@ -4359,7 +4359,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           onToggleMenu={toggleStashMenuStable}
         />
         {backgroundThread || props.hideBotBadge ? null : (
-          <BotComposerBadge hasLeadingShoulder={stashQueue.length > 0} />
+          <BotComposerBadge
+            hasLeadingShoulder={stashQueue.length > 0}
+            environmentId={environmentId}
+          />
         )}
       </ComposerBanner.Dock>
       {showComposerAttachAction ? (

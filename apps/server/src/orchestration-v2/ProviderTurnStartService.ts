@@ -882,6 +882,9 @@ export const layer: Layer.Layer<
       }
       const manualResume =
         run.manualContinuationOfRunId !== undefined && attempt.reason !== "steering_restart";
+      const manualContinuationSource = manualResume
+        ? projection.runs.find((source) => source.id === run.manualContinuationOfRunId)
+        : undefined;
       const resumeSource = manualResume
         ? unsentManualContinuationSource(run, projection)
         : undefined;
@@ -2475,12 +2478,18 @@ export const layer: Layer.Layer<
           sideChatHandoff !== undefined ||
           restartNote !== "" ||
           noteContinuation;
+        const retryFailedWithoutNativeResume =
+          manualResume &&
+          unsentResumeMessage === undefined &&
+          session.resumeTurn === undefined &&
+          manualContinuationSource?.status === "failed";
         // Pending context turns the resume into a prompted turn, which needs no native resume.
         if (
           manualResume &&
           unsentResumeMessage === undefined &&
           session.resumeTurn === undefined &&
-          !carriesPendingContext
+          !carriesPendingContext &&
+          !retryFailedWithoutNativeResume
         ) {
           yield* settleStartFailure({
             signal: "resume-unsupported",
@@ -2772,7 +2781,8 @@ export const layer: Layer.Layer<
                       !turnInput.message.attachments.some((current) => current.id === missed.id),
                   );
             // Like pending history, pending images need a prompt; native resume carries none.
-            const prompted = context !== "" || missedAttachments.length > 0;
+            const prompted =
+              context !== "" || missedAttachments.length > 0 || retryFailedWithoutNativeResume;
             // A resume that must be prompted still needs a request, or the agent has nothing to do.
             const requestText =
               turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
@@ -2980,9 +2990,10 @@ export const layer: Layer.Layer<
                 }),
           ),
         );
-        const deliverySession = carriesPendingContext
-          ? makeDeliverySession(session, startWithHandoffs)
-          : session;
+        const deliverySession =
+          carriesPendingContext || retryFailedWithoutNativeResume
+            ? makeDeliverySession(session, startWithHandoffs)
+            : session;
         return runExecution.startRootRun({
           commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
           appThread: projection.thread,

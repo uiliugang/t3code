@@ -13,10 +13,10 @@ export function canManuallyContinueRun(
   if (run?.status !== "failed" || failure === null) return false;
   return (
     failure.class === "usage_limit" ||
-    (failure.retryable !== false &&
-      (failure.class === "provider_error" ||
-        failure.class === "transport_error" ||
-        failure.class === "unknown"))
+    failure.class === "provider_error" ||
+    failure.class === "transport_error" ||
+    failure.class === "permission_error" ||
+    failure.class === "unknown"
   );
 }
 

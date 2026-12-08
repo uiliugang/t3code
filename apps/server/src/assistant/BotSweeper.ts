@@ -7,6 +7,7 @@ import {
   type PullRequestListEntry,
   type ServerSettings,
   type ThreadId,
+  type ThreadPullRequestLink,
   TrimmedNonEmptyString,
   effectiveBotName,
 } from "@t3tools/contracts";
@@ -37,7 +38,12 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
-import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
+import {
+  normalizeThreadPullRequestKey,
+  threadPullRequestKeyOf,
+  threadPullRequestsOf,
+  visibleThreadPullRequests,
+} from "../sourceControl/threadPullRequests.ts";
 import * as BotService from "./BotService.ts";
 import { BOT_FOLDER, buildBotAgentsMd } from "./botCharter.ts";
 
@@ -192,8 +198,81 @@ const make = Effect.gen(function* () {
 
   const autoAttachedWatches = new Set<string>();
   const alertedStaleRuns = new Set<string>();
+  const unlinkingPullRequests = new Set<string>();
   let lastCharterFlags: CharterFlags | null = null;
   let lastSnapshot: SettingsSnapshot | null = null;
+
+  const unlinkMergedBotPullRequests = Effect.fn("BotSweeper.unlinkMergedBotPullRequests")(
+    function* (botThreadId: ThreadId, links: ReadonlyArray<ThreadPullRequestLink>) {
+      const pending: Array<{
+        readonly unlinkKey: string;
+        readonly key: ReturnType<typeof normalizeThreadPullRequestKey>;
+      }> = [];
+      for (const link of visibleThreadPullRequests(links)) {
+        // Leave watched links until PullRequestWatchReactor ends the watch and wakes Bot.
+        if (link.snapshot?.state !== "merged" || link.watch !== undefined) continue;
+        const key = normalizeThreadPullRequestKey(link);
+        const unlinkKey = `${botThreadId}\0${threadPullRequestKeyOf(key)}`;
+        if (unlinkingPullRequests.has(unlinkKey)) continue;
+        unlinkingPullRequests.add(unlinkKey);
+        pending.push({ unlinkKey, key });
+      }
+      if (pending.length === 0) return;
+      yield* Effect.forEach(
+        pending,
+        ({ unlinkKey, key }) =>
+          Effect.gen(function* () {
+            const uuid = yield* random.uuidV4().pipe(Effect.orDie);
+            yield* engine
+              .dispatch({
+                type: "thread.pull-request.unlink",
+                commandId: CommandId.make(`server:bot-pr-unlink:${botThreadId}:${uuid}`),
+                threadId: botThreadId,
+                ...key,
+              })
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Cause.hasInterruptsOnly(cause)
+                    ? Effect.interrupt
+                    : Effect.logWarning("unlinking merged Bot pull request failed", {
+                        botThreadId,
+                        pullRequest: threadPullRequestKeyOf(key),
+                        cause,
+                      }),
+                ),
+              );
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                unlinkingPullRequests.delete(unlinkKey);
+              }),
+            ),
+          ),
+        { discard: true },
+      ).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            for (const { unlinkKey } of pending) {
+              unlinkingPullRequests.delete(unlinkKey);
+            }
+          }),
+        ),
+      );
+    },
+  );
+
+  const pruneMergedBotPullRequests = Effect.fn("BotSweeper.pruneMergedBotPullRequests")(function* (
+    botThreadId: ThreadId,
+    shell?: OrchestrationV2ThreadShell,
+  ) {
+    const botShell =
+      shell ??
+      (yield* projections.getThreadShell(botThreadId).pipe(Effect.orElseSucceed(() => null)));
+    if (botShell === null || botShell.deletedAt !== null || botShell.archivedAt !== null) {
+      return;
+    }
+    yield* unlinkMergedBotPullRequests(botThreadId, threadPullRequestsOf(botShell));
+  });
 
   const resolveBotWorkspaceDir = Effect.fnUntraced(function* () {
     const scratchRoot = yield* managedFolders.scratchRoot;
@@ -288,6 +367,9 @@ const make = Effect.gen(function* () {
 
     if (settings.botThreadId !== null) {
       const botThreadId = settings.botThreadId;
+      if (prevSnapshot !== null && prevSnapshot.botThreadId !== botThreadId) {
+        yield* pruneMergedBotPullRequests(botThreadId);
+      }
       const nameChanged = prevSnapshot !== null && prevSnapshot.botName !== nextBotName;
       const modelSettingChanged =
         prevSnapshot !== null
@@ -389,6 +471,8 @@ const make = Effect.gen(function* () {
     if (botShell === null || botShell.deletedAt !== null || botShell.archivedAt !== null) {
       return;
     }
+
+    yield* pruneMergedBotPullRequests(botThreadId, botShell);
 
     const botWorkspaceDir = path.resolve(yield* resolveBotWorkspaceDir());
     const projectShells = yield* projects.listShells().pipe(Effect.orElseSucceed(() => []));
@@ -635,8 +719,53 @@ const make = Effect.gen(function* () {
       if (initial.botEnabled && initial.botThreadId === null) {
         yield* forkParked(botService.ensure({}).pipe(Effect.ignore));
       }
+      if (initial.botThreadId !== null) {
+        yield* forkParked(
+          pruneMergedBotPullRequests(initial.botThreadId).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.interrupt
+                : Effect.logWarning("Bot startup merged pull request prune failed", {
+                    botThreadId: initial.botThreadId,
+                    cause,
+                  }),
+            ),
+          ),
+        );
+      }
     }
 
+    yield* forkParked(
+      Stream.runForEach(engine.streamDomainEvents, (event) => {
+        if (
+          event.type !== "thread.pull-request-link-updated" &&
+          event.type !== "thread.pull-request-synced"
+        ) {
+          return Effect.void;
+        }
+        const botThreadId = lastSnapshot?.botThreadId ?? null;
+        if (botThreadId === null || event.threadId !== botThreadId) {
+          return Effect.void;
+        }
+        if (
+          event.type === "thread.pull-request-synced" &&
+          (event.payload.deletedAt !== null || event.payload.archivedAt !== null)
+        ) {
+          return Effect.void;
+        }
+        const links =
+          event.type === "thread.pull-request-link-updated"
+            ? [event.payload]
+            : threadPullRequestsOf(event.payload);
+        return unlinkMergedBotPullRequests(botThreadId, links);
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Bot merged pull request unlink stream failed", { cause }),
+        ),
+      ),
+    );
     yield* forkParked(
       Stream.runForEach(serverSettings.streamChanges, (settings) => syncSettings(settings)).pipe(
         Effect.catchCause((cause) =>

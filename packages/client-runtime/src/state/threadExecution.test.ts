@@ -394,6 +394,53 @@ describe("thread execution presentation", () => {
     expect(deriveResumableRunId(projection, null)).toBe(resumes ? stopped.id : null);
   });
 
+  it("offers manual retry for a failed provider turn even without native resume", () => {
+    const providerThreadId = ProviderThreadId.make("failed-acp-thread");
+    const sessionId = ProviderSessionId.make("failed-acp-session");
+    const attemptId = RunAttemptId.make("failed-acp-attempt");
+    const failed = {
+      ...run("failed-acp", 1, "failed"),
+      providerThreadId,
+      rootNodeId: NodeId.make("root"),
+      completedAt: now,
+    };
+    const item = {
+      id: TurnItemId.make("failed-acp-error"),
+      threadId: v2Projection.thread.id,
+      runId: failed.id,
+      nodeId: failed.rootNodeId,
+      providerThreadId,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      type: "error" as const,
+      status: "failed" as const,
+      title: "Provider error",
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      failure: {
+        class: "provider_error" as const,
+        message: "User location is not supported for the API use.",
+        code: "FAILED_PRECONDITION",
+        retryable: false,
+      },
+    };
+    const projection = {
+      ...v2Projection,
+      runs: [failed],
+      attempts: [{ id: attemptId, runId: failed.id, attemptOrdinal: 1, reason: "initial" }],
+      providerTurns: [{ runAttemptId: attemptId }],
+      providerThreads: [{ id: providerThreadId, providerSessionId: sessionId }],
+      providerSessions: [
+        { id: sessionId, capabilities: { turns: { supportsNativeResume: false } } },
+      ],
+      turnItems: [item],
+    } as unknown as typeof v2Projection;
+    expect(deriveResumableRunId(projection, null)).toBe(failed.id);
+  });
+
   it("keeps a subscription limit visible while later messages stay queued", () => {
     const failed = {
       ...run("limited", 1, "failed"),

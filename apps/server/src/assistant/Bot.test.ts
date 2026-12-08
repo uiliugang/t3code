@@ -1433,6 +1433,7 @@ describe("BotSweeper", () => {
           Layer.provide(Layer.mock(PullRequestWatchService.PullRequestWatchService)({})),
           Layer.provide(
             Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.empty,
               dispatch: (command) =>
                 Queue.offer(commands, command as OrchestrationV2Command).pipe(
                   Effect.as({ sequence: 1, storedEvents: [] } as never),
@@ -1718,6 +1719,7 @@ describe("BotSweeper", () => {
           ),
           Layer.provide(
             Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.empty,
               dispatch: (command) =>
                 command.type === "message.dispatch"
                   ? Queue.offer(wakes, command).pipe(
@@ -1870,6 +1872,7 @@ describe("BotSweeper", () => {
           Layer.provide(Layer.mock(PullRequestWatchService.PullRequestWatchService)({})),
           Layer.provide(
             Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.empty,
               dispatch: (command) =>
                 command.type === "message.dispatch"
                   ? Queue.offer(wakes, command).pipe(
@@ -1913,6 +1916,177 @@ describe("BotSweeper", () => {
           // Subsequent 5-minute tick must not alert again for the same stalled run.
           yield* TestClock.adjust("5 minutes");
           assert.equal(yield* Queue.size(wakes), 0);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "unlinks merged pull requests on Bot thread on startup and when PR link updates land",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-merged-pr-unlink-",
+        });
+        const botThreadId = ThreadId.make("thread:bot");
+        const otherThreadId = ThreadId.make("thread:other");
+        const projectId = ProjectId.make("project:app");
+
+        const makeLink = (
+          number: number,
+          state: "open" | "closed" | "merged",
+          options?: { readonly watched?: boolean; readonly dismissed?: boolean },
+        ): ThreadPullRequestLink => ({
+          host: TrimmedNonEmptyString.make("github.com"),
+          repository: TrimmedNonEmptyString.make("acme/app"),
+          number: PositiveInt.make(number),
+          url: TrimmedNonEmptyString.make(`https://github.com/acme/app/pull/${number}`),
+          source: options?.dismissed ? "stack-dismissed" : "agent",
+          linkedAt: NOW_ISO,
+          snapshot: {
+            state,
+            isDraft: false,
+            title: TrimmedNonEmptyString.make(`PR ${number}`),
+            headBranch: GitRefName.make(`feat/pr-${number}`),
+            baseBranch: GitRefName.make("main"),
+            updatedAt: NOW_ISO,
+            mergedAt: state === "merged" ? NOW_ISO : null,
+            closedAt: state === "closed" ? NOW_ISO : null,
+            additions: NonNegativeInt.make(1),
+            deletions: NonNegativeInt.make(0),
+            changedFiles: NonNegativeInt.make(1),
+            checksState: "passing",
+            mergeability: "mergeable",
+            reviewDecision: "approved",
+            syncedAt: NOW_ISO,
+          },
+          stack: null,
+          ...(options?.watched
+            ? {
+                watch: {
+                  startedAt: NOW_ISO,
+                  headSha: null,
+                  failedChecks: [],
+                  passed: false,
+                  passedChecks: [],
+                  remarksThrough: NOW_ISO,
+                  remarkIds: [],
+                  conflicting: false,
+                  wakes: NonNegativeInt.make(0),
+                },
+              }
+            : {}),
+        });
+
+        const botShell: OrchestrationV2ThreadShell = {
+          ...makeThreadShell({ id: botThreadId, projectId, title: "Bot" }),
+          pullRequests: [
+            makeLink(201, "merged"),
+            makeLink(202, "merged", { watched: true }),
+            makeLink(203, "open"),
+            makeLink(204, "closed"),
+            makeLink(205, "merged", { dismissed: true }),
+          ],
+        };
+
+        const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        const unlinks =
+          yield* Queue.unbounded<
+            Extract<OrchestrationV2Command, { readonly type: "thread.pull-request.unlink" }>
+          >();
+
+        const layer = BotSweeper.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              scratchRoot: Effect.succeedNone,
+            }),
+          ),
+          Layer.provide(Layer.mock(BotService.BotService)({})),
+          Layer.provide(
+            ServerSettings.layerTest({
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: false,
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+              shouldRunHostWork: Effect.succeed(false),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (id) => Effect.succeed(id === botThreadId ? botShell : null),
+            }),
+          ),
+          Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+          Layer.provide(Layer.mock(PullRequestService.PullRequestService)({})),
+          Layer.provide(Layer.mock(PullRequestWatchService.PullRequestWatchService)({})),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.fromQueue(domainEvents),
+              dispatch: (command) =>
+                command.type === "thread.pull-request.unlink"
+                  ? Queue.offer(unlinks, command).pipe(
+                      Effect.as({ sequence: 1, storedEvents: [] } as never),
+                    )
+                  : Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(ENV_ID),
+            }),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* BotSweeper.BotSweeper;
+          yield* sweeper.start();
+
+          // Startup prune unlinks only the unwatched merged PR.
+          const startupUnlink = yield* Queue.take(unlinks);
+          assert.equal(startupUnlink.threadId, botThreadId);
+          assert.equal(startupUnlink.number, 201);
+          yield* TestClock.adjust(0);
+          assert.equal(yield* Queue.size(unlinks), 0);
+
+          // Merged PRs on non-bot threads must not be unlinked.
+          yield* Queue.offer(domainEvents, {
+            id: EventId.make("evt:other-merged"),
+            type: "thread.pull-request-link-updated",
+            threadId: otherThreadId,
+            providerInstanceId: CODEX_INSTANCE_ID,
+            occurredAt: NOW_UTC,
+            payload: makeLink(206, "merged"),
+          });
+          // Watched merged PR on Bot thread waits until its watch ends.
+          yield* Queue.offer(domainEvents, {
+            id: EventId.make("evt:bot-watched-merged"),
+            type: "thread.pull-request-link-updated",
+            threadId: botThreadId,
+            providerInstanceId: CODEX_INSTANCE_ID,
+            occurredAt: NOW_UTC,
+            payload: makeLink(202, "merged", { watched: true }),
+          });
+          yield* TestClock.adjust(0);
+          assert.equal(yield* Queue.size(unlinks), 0);
+
+          // Once the watch ends, the merged PR is unlinked immediately.
+          yield* Queue.offer(domainEvents, {
+            id: EventId.make("evt:bot-unwatched-merged"),
+            type: "thread.pull-request-link-updated",
+            threadId: botThreadId,
+            providerInstanceId: CODEX_INSTANCE_ID,
+            occurredAt: NOW_UTC,
+            payload: makeLink(202, "merged"),
+          });
+          const liveUnlink = yield* Queue.take(unlinks);
+          assert.equal(liveUnlink.threadId, botThreadId);
+          assert.equal(liveUnlink.number, 202);
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );

@@ -1,4 +1,4 @@
-import { effectiveBotName } from "@t3tools/contracts";
+import { effectiveBotName, type EnvironmentId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
 import { memo } from "react";
@@ -14,6 +14,8 @@ import { BotPetIcon } from "./BotPetIcon";
 export const BotComposerBadge = memo(function BotComposerBadge(props: {
   /** Whether the stash badge already claims the left side of the shoulder row. */
   readonly hasLeadingShoulder: boolean;
+  /** The active thread's environment; scopes the badge to that environment's Bot. */
+  readonly environmentId?: EnvironmentId | null;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -27,7 +29,8 @@ export const BotComposerBadge = memo(function BotComposerBadge(props: {
   const target = resolveBotTarget({
     connectedEnvironmentIds,
     serverConfigs,
-    preferredEnvironmentId: primaryEnvironmentId,
+    preferredEnvironmentId: props.environmentId ?? primaryEnvironmentId,
+    strictPreferred: props.environmentId != null,
   });
   if (target === null || target.settings.botEntryPlacement !== "composer_top") return null;
 
@@ -80,7 +83,7 @@ export const BotComposerBadge = memo(function BotComposerBadge(props: {
           if (isOnBotPage) {
             void navigateToMainApp();
           } else {
-            void navigate({ to: "/bot" });
+            void navigate({ to: "/bot", search: { env: target.environmentId } });
           }
         }}
       >

@@ -509,8 +509,10 @@ export function deriveResumableRunId(
     (failure?.class === "usage_limit" && runtime?.lastErrorClass !== "usage_limit")
   )
     return null;
-  // Without native resume the server can only resend a message the provider never received.
+  // Without native resume the server can only resend a message the provider never received
+  // for an interrupted run; retrying a failed run prompts continuation on the session.
   if (
+    run.status === "interrupted" &&
     runProviderSession(projection, run)?.capabilities.turns.supportsNativeResume === false &&
     unsentManualContinuationSource({ manualContinuationOfRunId: run.id }, projection) === undefined
   ) {
