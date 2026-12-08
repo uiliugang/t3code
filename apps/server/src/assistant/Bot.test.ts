@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -170,6 +171,52 @@ function makeThreadShell(input: {
     settledOverride: input.settledOverride ?? null,
     autoSettleDisabledAt: input.autoSettleDisabledAt ?? null,
   } as unknown as OrchestrationV2ThreadShell;
+}
+
+function makePullRequestLink(
+  number: number,
+  state: "open" | "closed" | "merged",
+  options?: { readonly watched?: boolean; readonly endedWatch?: boolean },
+): ThreadPullRequestLink {
+  const watch = {
+    startedAt: NOW_ISO,
+    headSha: null,
+    failedChecks: [],
+    passed: false,
+    passedChecks: [],
+    remarksThrough: NOW_ISO,
+    remarkIds: [],
+    conflicting: false,
+    wakes: NonNegativeInt.make(0),
+  };
+  return {
+    host: TrimmedNonEmptyString.make("github.com"),
+    repository: TrimmedNonEmptyString.make("acme/app"),
+    number: PositiveInt.make(number),
+    url: TrimmedNonEmptyString.make(`https://github.com/acme/app/pull/${number}`),
+    source: "agent",
+    linkedAt: NOW_ISO,
+    snapshot: {
+      state,
+      isDraft: false,
+      title: TrimmedNonEmptyString.make(`PR ${number}`),
+      headBranch: GitRefName.make(`feat/pr-${number}`),
+      baseBranch: GitRefName.make("main"),
+      updatedAt: NOW_ISO,
+      mergedAt: state === "merged" ? NOW_ISO : null,
+      closedAt: state === "closed" ? NOW_ISO : null,
+      additions: NonNegativeInt.make(1),
+      deletions: NonNegativeInt.make(0),
+      changedFiles: NonNegativeInt.make(1),
+      checksState: "passing",
+      mergeability: "mergeable",
+      reviewDecision: "approved",
+      syncedAt: NOW_ISO,
+    },
+    stack: null,
+    ...(options?.watched ? { watch } : {}),
+    ...(options?.endedWatch ? { endedWatch: watch } : {}),
+  };
 }
 
 function makeUserMessageEvent(input: {
@@ -2089,6 +2136,237 @@ describe("BotSweeper", () => {
           assert.equal(liveUnlink.number, 202);
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "holds a merged PR unlink while a monitor wake is queued, then unlinks when that run ends",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-merged-pr-busy-",
+        });
+        const botThreadId = ThreadId.make("thread:bot-busy");
+        const projectId = ProjectId.make("project:app");
+        const monitorMessageId = MessageId.make("message:bot-monitor");
+        const monitorRun = { id: RunId.make("run:bot-monitor"), userMessageId: monitorMessageId };
+        let monitorRunStatus: "running" | "completed" = "running";
+        const botShell: OrchestrationV2ThreadShell = {
+          ...makeThreadShell({ id: botThreadId, projectId, title: "Bot" }),
+          pullRequests: [makePullRequestLink(301, "merged", { endedWatch: true })],
+        };
+        const monitorSource = {
+          kind: "monitor" as const,
+          pullRequest: {
+            host: "github.com",
+            repository: "acme/app",
+            number: 301,
+            watchStartedAt: NOW_ISO,
+            headSha: null,
+          },
+        };
+        const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        const unlinks =
+          yield* Queue.unbounded<
+            Extract<OrchestrationV2Command, { readonly type: "thread.pull-request.unlink" }>
+          >();
+        const getThreadProjection = vi.fn(() =>
+          Effect.succeed({
+            runs: [{ ...monitorRun, status: monitorRunStatus }],
+            messages: [
+              {
+                id: monitorMessageId,
+                notification: { source: monitorSource, outcome: "updated", summary: "Merged" },
+              },
+            ],
+          } as never),
+        );
+
+        const layer = BotSweeper.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              scratchRoot: Effect.succeedNone,
+            }),
+          ),
+          Layer.provide(Layer.mock(BotService.BotService)({})),
+          Layer.provide(
+            ServerSettings.layerTest({
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: false,
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+              shouldRunHostWork: Effect.succeed(false),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (id) => Effect.succeed(id === botThreadId ? botShell : null),
+              getThreadProjection,
+            }),
+          ),
+          Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+          Layer.provide(Layer.mock(PullRequestService.PullRequestService)({})),
+          Layer.provide(Layer.mock(PullRequestWatchService.PullRequestWatchService)({})),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.fromQueue(domainEvents),
+              dispatch: (command) =>
+                command.type === "thread.pull-request.unlink"
+                  ? Queue.offer(unlinks, command).pipe(
+                      Effect.as({ sequence: 1, storedEvents: [] } as never),
+                    )
+                  : Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(ENV_ID),
+            }),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* BotSweeper.BotSweeper;
+          yield* sweeper.start();
+          yield* TestClock.adjust(0);
+          assert.isAbove(getThreadProjection.mock.calls.length, 0);
+          assert.equal(yield* Queue.size(unlinks), 0);
+
+          // The run ends; the queued merged notice is delivered before the link goes away.
+          monitorRunStatus = "completed";
+          yield* Queue.offer(domainEvents, {
+            id: EventId.make("evt:bot-monitor-finished"),
+            type: "run.updated",
+            threadId: botThreadId,
+            providerInstanceId: CODEX_INSTANCE_ID,
+            occurredAt: NOW_UTC,
+            payload: { status: "completed" } as never,
+          });
+          const unlink = yield* Queue.take(unlinks);
+          assert.equal(unlink.threadId, botThreadId);
+          assert.equal(unlink.number, 301);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("prunes merged PRs on the periodic sweep with global supervision off", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "bot-merged-pr-periodic-",
+      });
+      const botThreadId = ThreadId.make("thread:bot-periodic");
+      const projectId = ProjectId.make("project:app");
+      const monitorMessageId = MessageId.make("message:bot-periodic-monitor");
+      let monitorRunStatus: "running" | "completed" = "running";
+      const botShell: OrchestrationV2ThreadShell = {
+        ...makeThreadShell({ id: botThreadId, projectId, title: "Bot" }),
+        pullRequests: [makePullRequestLink(401, "merged", { endedWatch: true })],
+      };
+      const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const unlinks =
+        yield* Queue.unbounded<
+          Extract<OrchestrationV2Command, { readonly type: "thread.pull-request.unlink" }>
+        >();
+
+      const layer = BotSweeper.layer.pipe(
+        Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+        Layer.provide(
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            scratchRoot: Effect.succeedNone,
+          }),
+        ),
+        Layer.provide(Layer.mock(BotService.BotService)({})),
+        Layer.provide(
+          ServerSettings.layerTest({
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+            shouldRunHostWork: Effect.succeed(true),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getThreadShell: (id) => Effect.succeed(id === botThreadId ? botShell : null),
+            getShellSnapshot: () => Effect.succeed({ threads: [] } as never),
+            getThreadProjection: () =>
+              Effect.succeed({
+                runs: [
+                  {
+                    id: RunId.make("run:bot-periodic-monitor"),
+                    status: monitorRunStatus,
+                    userMessageId: monitorMessageId,
+                  },
+                ],
+                messages: [
+                  {
+                    id: monitorMessageId,
+                    notification: {
+                      source: {
+                        kind: "monitor",
+                        pullRequest: {
+                          host: "github.com",
+                          repository: "acme/app",
+                          number: 401,
+                          watchStartedAt: NOW_ISO,
+                          headSha: null,
+                        },
+                      },
+                      outcome: "updated",
+                      summary: "Merged",
+                    },
+                  },
+                ],
+              } as never),
+          }),
+        ),
+        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+        Layer.provide(Layer.mock(PullRequestService.PullRequestService)({})),
+        Layer.provide(Layer.mock(PullRequestWatchService.PullRequestWatchService)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            streamDomainEvents: Stream.fromQueue(domainEvents),
+            dispatch: (command) =>
+              command.type === "thread.pull-request.unlink"
+                ? Queue.offer(unlinks, command).pipe(
+                    Effect.as({ sequence: 1, storedEvents: [] } as never),
+                  )
+                : Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(ENV_ID),
+          }),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const sweeper = yield* BotSweeper.BotSweeper;
+        yield* sweeper.start();
+        yield* TestClock.adjust(0);
+        assert.equal(yield* Queue.size(unlinks), 0);
+
+        // The wake ended between sweeps; the periodic prune still removes the merged link.
+        monitorRunStatus = "completed";
+        yield* TestClock.adjust("10 minutes");
+        const unlink = yield* Queue.take(unlinks);
+        assert.equal(unlink.threadId, botThreadId);
+        assert.equal(unlink.number, 401);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
 

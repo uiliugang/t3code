@@ -69,6 +69,7 @@ import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { withInlineContext } from "./ContextHandoffDelivery.ts";
+import { outputInstructions } from "./runOutput.ts";
 import * as EventSink from "./EventSink.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -947,6 +948,12 @@ function makeLocalCommandHarness(input: {
   readonly failReadsAfterRunning?: boolean;
   readonly missingProviderSession?: boolean;
   readonly recoveryReadFailure?: string;
+  /** Asks the run for data, which appends the output instructions to its prompt. */
+  readonly outputSchema?: OrchestrationV2ThreadProjection["runs"][number]["outputSchema"];
+  /** An output item the failed source run left before the retry. */
+  readonly failedSourceOutput?: "assistant" | "tool";
+  /** Two failed retries behind this run: failed source -> failed retry -> this run. */
+  readonly failedContinuationChain?: boolean;
   readonly previousTurn?: {
     readonly runStatus: "failed" | "completed" | "interrupted";
     readonly turnStatus: "running" | "completed" | "interrupted";
@@ -992,6 +999,7 @@ function makeLocalCommandHarness(input: {
   const messageId = MessageId.make("message-native-account-command");
   const run: OrchestrationV2ThreadProjection["runs"][number] = {
     ...(input.manualContinuation ? { manualContinuationOfRunId: RunId.make("stopped-run") } : {}),
+    ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
     id: runId,
     threadId,
     ordinal: 2,
@@ -1042,6 +1050,8 @@ function makeLocalCommandHarness(input: {
     createdAt: now,
     updatedAt: now,
   };
+  // Read only when checking what a failed source run produced, never as handoff history.
+  let sourceOutputItems: ReadonlyArray<OrchestrationV2TurnItem> = [];
   let projection: OrchestrationV2ThreadProjection = {
     thread: {
       id: threadId,
@@ -1418,6 +1428,92 @@ function makeLocalCommandHarness(input: {
       ],
     };
   }
+  if (input.failedSourceOutput !== undefined) {
+    const sourceBase = {
+      id: TurnItemId.make("failed-source-output"),
+      threadId,
+      runId: RunId.make("stopped-run"),
+      nodeId: rootNodeId,
+      providerThreadId,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed" as const,
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    };
+    const outputItem: OrchestrationV2TurnItem =
+      input.failedSourceOutput === "assistant"
+        ? {
+            ...sourceBase,
+            type: "assistant_message",
+            messageId: MessageId.make("failed-source-assistant-message"),
+            text: "I started on it.",
+            streaming: false,
+          }
+        : {
+            ...sourceBase,
+            type: "command_execution",
+            input: "ls",
+            output: "src",
+            exitCode: 0,
+          };
+    sourceOutputItems = [outputItem];
+  }
+  if (input.failedContinuationChain === true) {
+    const originalMessageId = MessageId.make("chain-original-message");
+    const retryMessageId = MessageId.make("chain-retry-message");
+    const originalRun: OrchestrationV2ThreadProjection["runs"][number] = {
+      ...run,
+      id: RunId.make("chain-original-run"),
+      manualContinuationOfRunId: undefined,
+      userMessageId: originalMessageId,
+      status: "failed",
+      ordinal: 1,
+    };
+    const retryRun: OrchestrationV2ThreadProjection["runs"][number] = {
+      ...run,
+      id: RunId.make("chain-retry-run"),
+      manualContinuationOfRunId: originalRun.id,
+      userMessageId: retryMessageId,
+      status: "failed",
+      ordinal: 2,
+    };
+    const acceptedAttempt = (source: OrchestrationV2ThreadProjection["runs"][number]) => ({
+      ...projection.attempts[0]!,
+      id: RunAttemptId.make(`accepted-${source.id}`),
+      runId: source.id,
+      providerThreadId: oldProviderThreadId,
+      status: "interrupted" as const,
+    });
+    projection = {
+      ...projection,
+      runs: [originalRun, retryRun, { ...run, manualContinuationOfRunId: retryRun.id, ordinal: 3 }],
+      messages: [
+        { ...message, id: originalMessageId, text: "Original request" },
+        { ...message, id: retryMessageId, text: "" },
+        ...projection.messages,
+      ],
+      attempts: [...projection.attempts, acceptedAttempt(originalRun), acceptedAttempt(retryRun)],
+      providerTurns: [
+        ...projection.providerTurns,
+        ...[originalRun, retryRun].map((source, index) => ({
+          id: ProviderTurnId.make(`accepted-${source.id}-turn`),
+          runAttemptId: RunAttemptId.make(`accepted-${source.id}`),
+          providerThreadId: oldProviderThreadId,
+          nodeId: rootNodeId,
+          ordinal: index + 1,
+          nativeTurnRef: null,
+          status: "interrupted" as const,
+          startedAt: now,
+          completedAt: now,
+        })),
+      ],
+    };
+  }
   if ("historyReadFailureAfterFallback" in input || "resumeFailure" in input) {
     const nativeThreadRef = {
       driver: providerThread.driver,
@@ -1774,7 +1870,11 @@ function makeLocalCommandHarness(input: {
     Effect.succeed({} as never),
   );
   const getThreadRecords = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>((id) =>
-    Effect.succeed(id === parentThreadId ? parentRecords : projection),
+    Effect.succeed(
+      id === parentThreadId
+        ? parentRecords
+        : { ...projection, turnItems: [...projection.turnItems, ...sourceOutputItems] },
+    ),
   );
   const prepareProviderHandoff = vi.fn<
     ContextHandoffService.ContextHandoffServiceV2["Service"]["prepareProviderHandoff"]
@@ -3797,17 +3897,79 @@ effectIt.effect("refuses unsupported resume instead of manufacturing a user prom
   }),
 );
 
-effectIt.effect("prompts continuation when retrying a failed run without native resume", () =>
+effectIt.effect(
+  "resends the original request when a failed run without native resume left no output",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "",
+        manualContinuation: true,
+        nativeResumeUnsupported: true,
+        sideChat: { contextRun: "delivered", failedSourceRun: true, acceptedResume: true },
+      });
+      yield* harness.start;
+      expect(harness.startTurn.mock.calls.map(([turn]) => turn.message.text)).toEqual([
+        "Original request",
+      ]);
+      expect(harness.startRootRun.mock.calls[0]?.[0].resume).toBe(false);
+    }),
+);
+
+effectIt.effect.each(["assistant", "tool"] as const)(
+  "prompts continuation when the failed run without native resume produced output: %s",
+  (failedSourceOutput) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "",
+        manualContinuation: true,
+        nativeResumeUnsupported: true,
+        failedSourceOutput,
+        sideChat: { contextRun: "delivered", failedSourceRun: true, acceptedResume: true },
+      });
+      yield* harness.start;
+      expect(harness.startTurn.mock.calls.map(([turn]) => turn.message.text)).toEqual([
+        "Continue where you left off.",
+      ]);
+      expect(harness.startRootRun.mock.calls[0]?.[0].resume).toBe(true);
+    }),
+);
+
+effectIt.effect(
+  "walks a failed retry chain back to the original request when nothing produced output",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "",
+        manualContinuation: true,
+        nativeResumeUnsupported: true,
+        failedContinuationChain: true,
+        sideChat: { contextRun: "delivered" },
+      });
+      yield* harness.start;
+      expect(harness.startTurn.mock.calls.map(([turn]) => turn.message.text)).toEqual([
+        "Original request",
+      ]);
+      expect(harness.startRootRun.mock.calls[0]?.[0].resume).toBe(false);
+    }),
+);
+
+effectIt.effect.each([
+  { failedSourceOutput: undefined, expected: "Original request" },
+  { failedSourceOutput: "assistant" as const, expected: "Continue where you left off." },
+])("keeps the output instructions after the retry prompt: %j", ({ failedSourceOutput, expected }) =>
   Effect.gen(function* () {
+    const outputSchema = { type: "object" };
     const harness = makeLocalCommandHarness({
       text: "",
       manualContinuation: true,
       nativeResumeUnsupported: true,
+      outputSchema,
+      ...(failedSourceOutput === undefined ? {} : { failedSourceOutput }),
       sideChat: { contextRun: "delivered", failedSourceRun: true, acceptedResume: true },
     });
     yield* harness.start;
     expect(harness.startTurn.mock.calls.map(([turn]) => turn.message.text)).toEqual([
-      "Continue where you left off.",
+      `${expected}\n\n${outputInstructions(outputSchema)}`,
     ]);
   }),
 );

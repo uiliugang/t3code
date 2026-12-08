@@ -3,6 +3,7 @@ import {
   MessageId,
   type ModelSelection,
   type OrchestrationProjectShell,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type PullRequestListEntry,
   type ServerSettings,
@@ -31,6 +32,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { isTerminalRunStatus } from "../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -41,6 +43,7 @@ import * as ServerSettingsService from "../serverSettings.ts";
 import {
   normalizeThreadPullRequestKey,
   threadPullRequestKeyOf,
+  threadPullRequestKeysEqual,
   threadPullRequestsOf,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
@@ -115,6 +118,25 @@ function isSupervisedTopLevelThread(
   if (!isTopLevelActiveThread(shell, settings.botThreadId)) return false;
   if (settings.botExcludedThreadIds.includes(shell.id)) return false;
   return settings.botGlobalSupervision || settings.botWatchedThreadIds.includes(shell.id);
+}
+
+/**
+ * Whether a live run of the Bot thread was woken by a monitor notice about this pull request.
+ * Ending the watch unlinks the link, so removing it now would make that run's wake look stale.
+ */
+function hasActiveMonitorWakeForPullRequest(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
+  key: ReturnType<typeof normalizeThreadPullRequestKey>,
+): boolean {
+  return projection.runs.some((run) => {
+    if (isTerminalRunStatus(run.status)) return false;
+    const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+    const source = message?.notification?.source;
+    if (source?.kind !== "monitor") return false;
+    return [source.pullRequest, ...(source.otherPullRequests ?? [])].some(
+      (stamp) => stamp !== undefined && threadPullRequestKeysEqual(key, stamp),
+    );
+  });
 }
 
 function actionableIssuesForPullRequest(pr: PullRequestListEntry): ReadonlyArray<string> {
@@ -208,10 +230,26 @@ const make = Effect.gen(function* () {
         readonly unlinkKey: string;
         readonly key: ReturnType<typeof normalizeThreadPullRequestKey>;
       }> = [];
+      let botProjection:
+        | Pick<OrchestrationV2ThreadProjection, "runs" | "messages">
+        | null
+        | undefined;
       for (const link of visibleThreadPullRequests(links)) {
         // Leave watched links until PullRequestWatchReactor ends the watch and wakes Bot.
         if (link.snapshot?.state !== "merged" || link.watch !== undefined) continue;
         const key = normalizeThreadPullRequestKey(link);
+        // A wake queued when the watch ended may still wait behind Bot's busy run. Unlinking now
+        // would make its monitor stamp stale and cancel it; prune again once that run ends.
+        if (link.endedWatch !== undefined) {
+          if (botProjection === undefined) {
+            botProjection = yield* projections
+              .getThreadProjection(botThreadId)
+              .pipe(Effect.orElseSucceed(() => null));
+          }
+          if (botProjection === null || hasActiveMonitorWakeForPullRequest(botProjection, key)) {
+            continue;
+          }
+        }
         const unlinkKey = `${botThreadId}\0${threadPullRequestKeyOf(key)}`;
         if (unlinkingPullRequests.has(unlinkKey)) continue;
         unlinkingPullRequests.add(unlinkKey);
@@ -454,25 +492,15 @@ const make = Effect.gen(function* () {
 
   const sweepAuthoredPullRequests = Effect.fn("BotSweeper.sweepAuthoredPullRequests")(function* () {
     const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
-    if (
-      settings === null ||
-      !settings.botEnabled ||
-      !settings.botGlobalSupervision ||
-      settings.botThreadId === null
-    ) {
+    if (settings === null || !settings.botEnabled || settings.botThreadId === null) {
       return;
     }
     if (!(yield* backgroundPolicy.shouldRunHostWork)) return;
 
     const botThreadId = settings.botThreadId;
-    const botShell = yield* projections
-      .getThreadShell(botThreadId)
-      .pipe(Effect.orElseSucceed(() => null));
-    if (botShell === null || botShell.deletedAt !== null || botShell.archivedAt !== null) {
-      return;
-    }
-
-    yield* pruneMergedBotPullRequests(botThreadId, botShell);
+    // Merged links are pruned even with global supervision off; it only gates discovery below.
+    yield* pruneMergedBotPullRequests(botThreadId);
+    if (!settings.botGlobalSupervision) return;
 
     const botWorkspaceDir = path.resolve(yield* resolveBotWorkspaceDir());
     const projectShells = yield* projects.listShells().pipe(Effect.orElseSucceed(() => []));
@@ -719,32 +747,24 @@ const make = Effect.gen(function* () {
       if (initial.botEnabled && initial.botThreadId === null) {
         yield* forkParked(botService.ensure({}).pipe(Effect.ignore));
       }
-      if (initial.botThreadId !== null) {
-        yield* forkParked(
-          pruneMergedBotPullRequests(initial.botThreadId).pipe(
-            Effect.catchCause((cause) =>
-              Cause.hasInterruptsOnly(cause)
-                ? Effect.interrupt
-                : Effect.logWarning("Bot startup merged pull request prune failed", {
-                    botThreadId: initial.botThreadId,
-                    cause,
-                  }),
-            ),
-          ),
-        );
-      }
     }
 
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) => {
+        const botThreadId = lastSnapshot?.botThreadId ?? null;
+        if (botThreadId === null || event.threadId !== botThreadId) {
+          return Effect.void;
+        }
+        // A merged wake holds its PR link until its run ends; prune as soon as it does.
+        if (event.type === "run.updated") {
+          return isTerminalRunStatus(event.payload.status)
+            ? pruneMergedBotPullRequests(botThreadId)
+            : Effect.void;
+        }
         if (
           event.type !== "thread.pull-request-link-updated" &&
           event.type !== "thread.pull-request-synced"
         ) {
-          return Effect.void;
-        }
-        const botThreadId = lastSnapshot?.botThreadId ?? null;
-        if (botThreadId === null || event.threadId !== botThreadId) {
           return Effect.void;
         }
         if (
@@ -775,6 +795,22 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
+    // Subscribe first, then prune existing links so no update lands in the gap.
+    if (initial?.botThreadId != null) {
+      const botThreadId = initial.botThreadId;
+      yield* forkParked(
+        pruneMergedBotPullRequests(botThreadId).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Bot startup merged pull request prune failed", {
+                  botThreadId,
+                  cause,
+                }),
+          ),
+        ),
+      );
+    }
     yield* forkParked(
       runPeriodicLoop(
         "Bot authored PR auto-discovery",
