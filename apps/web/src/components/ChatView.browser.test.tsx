@@ -508,6 +508,19 @@ it("a mounted thread view lets go of the thread structures it has replaced", asy
     items.push(update);
     await act(() => emitThreadEvent(updated.id, { type: "turn-item.updated", payload: update }));
     await expect.element(page.getByText(`Update ${round}.`)).toBeVisible();
+    if (round === 0) {
+      // Refresh an unrelated effect during round 0 so any serverProjection captured in ChatView's
+      // shared V8 closure scope stays pinned across later rounds instead of failing only under CI timing.
+      const area = document.querySelector<HTMLElement>('[data-workspace-area="conversation"]');
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File(["x"], "a.txt", { type: "text/plain" }));
+      await act(() => {
+        area?.dispatchEvent(new DragEvent("dragenter", { bubbles: true, dataTransfer }));
+      });
+      await act(() => {
+        window.dispatchEvent(new Event("dragend"));
+      });
+    }
     shown.push(new WeakRef(appAtomRegistry.get(structureAtom)!.projection));
     await open(other.id, "Answer 2 for other.");
   }
