@@ -36,7 +36,6 @@ export const THREAD_LIST_V2_ROW_STATUS_FONT_CLASS_NAME = "font-t3-bold";
 export const THREAD_LIST_V2_ROW_DURATION_FONT_WEIGHT: TextStyle["fontWeight"] = "700";
 export const THREAD_LIST_V2_FOLDER_ROW_CONTENT_CLASS_NAME = "pl-[45px] pr-5";
 export const THREAD_LIST_V2_SIDEBAR_FOLDER_ROW_CONTENT_CLASS_NAME = "pl-[38px] pr-3";
-export const THREAD_LIST_V2_ROW_DIVIDERS = true;
 export const THREAD_LIST_V2_SIDEBAR_ROW_STYLE = {
   borderRadius: 12,
   paddingHorizontal: 12,
