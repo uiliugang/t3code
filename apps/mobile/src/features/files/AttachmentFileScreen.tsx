@@ -240,7 +240,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
         subtitle={subtitle}
         sizeBytes={sizeBytes}
         uri={uri}
-        isLocal={localAttachment !== null || !!uri?.startsWith("file:")}
+        isLocal={localAttachment !== null}
         refresh={refresh}
         environmentId={environmentId}
         // Entries go to the thread's chat composer, also from a question-answer draft.

@@ -6,8 +6,6 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { sourceControlClients } from "./sourceControlClients.ts";
-
 import {
   findPromptLinkProjects,
   findPromptLinkPullRequestThread,
@@ -21,125 +19,111 @@ const github = (path: string) => ({
   url: `https://github.com/${path}`,
 });
 
-// This fork bundles only the GitHub, GitLab and Meituan source-control definitions, so the
-// Bitbucket cases below only run where that definition is present.
-const bitbucketSourceControlBundled =
-  sourceControlClients.findByPublicHost("bitbucket.org") !== undefined;
-
 describe("parseNewThreadLink", () => {
   const parse = (params: Record<string, string>) =>
     parseNewThreadLink(new URLSearchParams(params).toString());
 
-  it.skipIf(!bitbucketSourceControlBundled)(
-    "reads a repository by GitHub short form or by any known host's URL",
-    () => {
-      expect(
-        parseNewThreadLink(
-          "?prompt=Rate+me&repo=https://github.com/pingdotgg/t3code.git&provider=Codex&model=gpt-5",
-        ),
-      ).toEqual({
-        ok: true,
-        value: {
-          kind: "new",
-          prompt: { text: "Rate me", hiddenCharacters: 0 },
-          repository: github("pingdotgg/t3code"),
-          provider: "codex",
-          model: "gpt-5",
+  it("reads a repository by GitHub short form or by any known host's URL", () => {
+    expect(
+      parseNewThreadLink(
+        "?prompt=Rate+me&repo=https://github.com/pingdotgg/t3code.git&provider=Codex&model=gpt-5",
+      ),
+    ).toEqual({
+      ok: true,
+      value: {
+        kind: "new",
+        prompt: { text: "Rate me", hiddenCharacters: 0 },
+        repository: github("pingdotgg/t3code"),
+        provider: "codex",
+        model: "gpt-5",
+      },
+    });
+    for (const [repo, repository] of [
+      ["octocat/Hello-World", github("octocat/Hello-World")],
+      ["http://github.com/octocat/Hello-World", github("octocat/Hello-World")],
+      ["https://www.github.com/octocat/Hello-World", github("octocat/Hello-World")],
+      ["https://github.com/octocat/Hello-World?tab=readme-ov-file", github("octocat/Hello-World")],
+      ["https://github.com/octocat/Hello-World/#readme", github("octocat/Hello-World")],
+      ["https://github.com/octocat/Hello-World/tree/main", github("octocat/Hello-World")],
+      ["https://github.com/octocat/Hello-World/pull/3/files", github("octocat/Hello-World")],
+      [
+        "https://github.com/octocat/Hello-World/commit/0123456789abcdef0123456789abcdef01234567",
+        github("octocat/Hello-World"),
+      ],
+      [
+        "https://bitbucket.org/atlassian/radar/pull-requests/92",
+        {
+          host: "bitbucket.org",
+          path: "atlassian/radar",
+          url: "https://bitbucket.org/atlassian/radar",
         },
-      });
-      for (const [repo, repository] of [
-        ["octocat/Hello-World", github("octocat/Hello-World")],
-        ["http://github.com/octocat/Hello-World", github("octocat/Hello-World")],
-        ["https://www.github.com/octocat/Hello-World", github("octocat/Hello-World")],
-        [
-          "https://github.com/octocat/Hello-World?tab=readme-ov-file",
-          github("octocat/Hello-World"),
-        ],
-        ["https://github.com/octocat/Hello-World/#readme", github("octocat/Hello-World")],
-        ["https://github.com/octocat/Hello-World/tree/main", github("octocat/Hello-World")],
-        ["https://github.com/octocat/Hello-World/pull/3/files", github("octocat/Hello-World")],
-        [
-          "https://github.com/octocat/Hello-World/commit/0123456789abcdef0123456789abcdef01234567",
-          github("octocat/Hello-World"),
-        ],
-        [
-          "https://bitbucket.org/atlassian/radar/pull-requests/92",
-          {
-            host: "bitbucket.org",
-            path: "atlassian/radar",
-            url: "https://bitbucket.org/atlassian/radar",
-          },
-        ],
-        [
-          "https://gitlab.com/group/sub/project/-/merge_requests/4",
-          {
-            host: "gitlab.com",
-            path: "group/sub/project",
-            url: "https://gitlab.com/group/sub/project",
-          },
-        ],
-        [
-          "https://bitbucket.org/atlassian/python-bitbucket/src/main/README.md",
-          {
+      ],
+      [
+        "https://gitlab.com/group/sub/project/-/merge_requests/4",
+        {
+          host: "gitlab.com",
+          path: "group/sub/project",
+          url: "https://gitlab.com/group/sub/project",
+        },
+      ],
+      [
+        "https://bitbucket.org/atlassian/python-bitbucket/src/main/README.md",
+        {
+          host: "bitbucket.org",
+          path: "atlassian/python-bitbucket",
+          url: "https://bitbucket.org/atlassian/python-bitbucket",
+        },
+      ],
+      [
+        "https://dev.azure.com/org/project/_git/web.git",
+        {
+          host: "dev.azure.com",
+          path: "org/project/_git/web.git",
+          url: "https://dev.azure.com/org/project/_git/web.git",
+        },
+      ],
+      [
+        "https://gitlab.com/group/sub/project",
+        {
+          host: "gitlab.com",
+          path: "group/sub/project",
+          url: "https://gitlab.com/group/sub/project",
+        },
+      ],
+    ] as const) {
+      const link = parse({ prompt: "x", repo });
+      expect(link.ok && link.value.kind === "new" && link.value.repository).toEqual(repository);
+    }
+  });
+
+  it("reads a pull request by GitHub short form or by any known host's URL", () => {
+    const t3code = { repository: github("pingdotgg/t3code"), number: 42 };
+    for (const [pr, pullRequest] of [
+      ["pingdotgg/t3code/42", t3code],
+      ["pingdotgg/t3code#42", t3code],
+      ["https://github.com/pingdotgg/t3code/pull/42/files", t3code],
+      [
+        "https://bitbucket.org/atlassian/python-bitbucket/pull-requests/7/overview",
+        {
+          repository: {
             host: "bitbucket.org",
             path: "atlassian/python-bitbucket",
             url: "https://bitbucket.org/atlassian/python-bitbucket",
           },
-        ],
-        [
-          "https://dev.azure.com/org/project/_git/web.git",
-          {
-            host: "dev.azure.com",
-            path: "org/project/_git/web.git",
-            url: "https://dev.azure.com/org/project/_git/web.git",
-          },
-        ],
-        [
-          "https://gitlab.com/group/sub/project",
-          {
-            host: "gitlab.com",
-            path: "group/sub/project",
-            url: "https://gitlab.com/group/sub/project",
-          },
-        ],
-      ] as const) {
-        const link = parse({ prompt: "x", repo });
-        expect(link.ok && link.value.kind === "new" && link.value.repository).toEqual(repository);
-      }
-    },
-  );
-
-  it.skipIf(!bitbucketSourceControlBundled)(
-    "reads a pull request by GitHub short form or by any known host's URL",
-    () => {
-      const t3code = { repository: github("pingdotgg/t3code"), number: 42 };
-      for (const [pr, pullRequest] of [
-        ["pingdotgg/t3code/42", t3code],
-        ["pingdotgg/t3code#42", t3code],
-        ["https://github.com/pingdotgg/t3code/pull/42/files", t3code],
-        [
-          "https://bitbucket.org/atlassian/python-bitbucket/pull-requests/7/overview",
-          {
-            repository: {
-              host: "bitbucket.org",
-              path: "atlassian/python-bitbucket",
-              url: "https://bitbucket.org/atlassian/python-bitbucket",
-            },
-            number: 7,
-          },
-        ],
-      ] as const) {
-        const expected = {
-          ...pullRequest,
-          url: `${pullRequest.repository.url}/${pullRequest.repository.host === "github.com" ? "pull" : "pull-requests"}/${pullRequest.number}`,
-        };
-        expect(parse({ pr })).toEqual({
-          ok: true,
-          value: { kind: "pull-request", pullRequest: expected, prompt: null },
-        });
-      }
-    },
-  );
+          number: 7,
+        },
+      ],
+    ] as const) {
+      const expected = {
+        ...pullRequest,
+        url: `${pullRequest.repository.url}/${pullRequest.repository.host === "github.com" ? "pull" : "pull-requests"}/${pullRequest.number}`,
+      };
+      expect(parse({ pr })).toEqual({
+        ok: true,
+        value: { kind: "pull-request", pullRequest: expected, prompt: null },
+      });
+    }
+  });
 
   it("refuses repositories and pull requests it cannot read", () => {
     for (const repo of ["../etc", "https://example.test/a/b", "file:///etc/passwd", "a"]) {
@@ -186,23 +170,20 @@ describe("findPromptLinkProjects", () => {
     expect(ids("gitlab/x")).toEqual([]);
   });
 
-  it.skipIf(!bitbucketSourceControlBundled)(
-    "matches a Bitbucket checkout cloned over its SSH host",
-    () => {
-      const projects = [
-        { id: "ssh", repositoryIdentity: identity("altssh.bitbucket.org/acme/web") },
-        { id: "github", repositoryIdentity: identity("github.com/acme/web") },
-      ];
-      const repository = {
-        host: "bitbucket.org",
-        path: "Acme/Web",
-        url: "https://bitbucket.org/Acme/Web",
-      };
-      expect(findPromptLinkProjects(projects, repository).map((project) => project.id)).toEqual([
-        "ssh",
-      ]);
-    },
-  );
+  it("matches a Bitbucket checkout cloned over its SSH host", () => {
+    const projects = [
+      { id: "ssh", repositoryIdentity: identity("altssh.bitbucket.org/acme/web") },
+      { id: "github", repositoryIdentity: identity("github.com/acme/web") },
+    ];
+    const repository = {
+      host: "bitbucket.org",
+      path: "Acme/Web",
+      url: "https://bitbucket.org/Acme/Web",
+    };
+    expect(findPromptLinkProjects(projects, repository).map((project) => project.id)).toEqual([
+      "ssh",
+    ]);
+  });
 
   it("does not target an unrelated host with the same repository path", () => {
     const projects = [

@@ -39,7 +39,7 @@ import * as Persistence from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
 import {
   type EnvironmentRpcInput,
-  subscribeDynamicWithSession,
+  subscribeDynamicWithInput,
   subscriptionRetryDelay,
 } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
@@ -725,40 +725,62 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     });
 
     const applyItems = Effect.fn("EnvironmentShellState.applyItems", { attributes: routineSpan })(
-      function* (entries: ReadonlyArray<readonly [RpcSession, OrchestrationV2ShellStreamItem]>) {
+      function* (
+        entries: ReadonlyArray<readonly [ShellSubscribeInput, OrchestrationV2ShellStreamItem]>,
+      ) {
         // Buffer opening-session items until initialConfig validates environmentId and shell flags
         // so an unverified or wrong-environment socket cannot publish or cache rows under environmentId.
         const pending = yield* Ref.get(activeSubscription);
         if (
           pending?.verification !== undefined &&
-          entries.some(([session]) => session === pending.session)
+          pending.input !== undefined &&
+          entries.some(([input]) => input === pending.input)
         ) {
           yield* Deferred.await(pending.verification);
         }
         yield* snapshotWriteLock.withPermit(
           Effect.gen(function* () {
-            // Read under the lock: items buffered across a session change must not land on the
-            // rows the next session loaded.
+            // Read under the lock: items buffered across a disconnect, session, or attempt change
+            // must not land on the rows the next subscription loaded or mark a disconnected shell live.
             const subscription = yield* Ref.get(activeSubscription);
-            if (subscription?.verification !== undefined) {
+            if (
+              subscription === null ||
+              subscription.input === undefined ||
+              subscription.attemptId !== syncAttemptId ||
+              !(yield* isCurrentSession(subscription.session))
+            ) {
+              return;
+            }
+            if (subscription.verification !== undefined) {
               const settled = yield* pollOpeningVerification(subscription.verification);
               if (Option.isNone(settled) || settled.value.kind !== "matched") return;
             }
-            const matchedItems = entries.flatMap(([session, item]) =>
-              session === subscription?.session ? [item] : [],
+            const matchedItems = entries.flatMap(([input, item]) =>
+              input === subscription.input ? [item] : [],
             );
-            yield* applyLocked(
+            if (matchedItems.length === 0) return;
+            const receivedAuthoritativeSnapshot = yield* applyLocked(
               matchedItems,
-              subscription?.identity ?? null,
+              subscription.identity,
               undefined,
-              subscription?.session,
+              subscription.session,
+              subscription.input.afterSequence !== undefined &&
+                subscription.receivedAuthoritativeSnapshot !== true,
             );
-            if (matchedItems.length > 0 && subscription !== null) {
-              if (!(yield* Ref.get(awaitingCompletion))) {
-                yield* cancelSyncWatchdog();
-              } else {
-                yield* armSyncWatchdog(subscription.session, syncAttemptId);
-              }
+            if (receivedAuthoritativeSnapshot) {
+              yield* Ref.update(activeSubscription, (active) =>
+                active?.attemptId === subscription.attemptId
+                  ? { ...active, receivedAuthoritativeSnapshot: true }
+                  : active,
+              );
+            }
+            if (
+              !(yield* Ref.get(awaitingCompletion)) ||
+              (yield* Ref.get(activeSubscription))?.attemptId !== subscription.attemptId
+            ) {
+              yield* cancelSyncWatchdog(subscription.attemptId);
+            } else {
+              yield* armSyncWatchdog(subscription.session, subscription.attemptId);
             }
           }),
         );
@@ -984,7 +1006,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
 
     yield* setSynchronizing;
     yield* Effect.forkScoped(
-      subscribeDynamicWithSession(
+      subscribeDynamicWithInput(
         ORCHESTRATION_V2_WS_METHODS.subscribeShell,
         Effect.fn("EnvironmentShellState.makeSubscribeInput")(function* (session) {
           const previousSubscription = yield* Ref.get(activeSubscription);
@@ -1188,26 +1210,27 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           }
 
           const current = yield* SubscriptionRef.get(state);
-          if (
-            Option.isNone(current.snapshot) ||
-            !(resumingHeldRows || loaded?.kind === "snapshot")
-          ) {
-            return { ...omission, requestCompletionMarker: true as const };
-          }
-          return {
-            afterSequence: current.snapshot.value.snapshotSequence,
-            // Only rows the client already held may be refused; a cursor from the snapshot just
-            // loaded falls back to the socket snapshot, so a refusal cannot loop.
-            ...(resumingHeldRows && session.transport !== "noise"
-              ? { httpSnapshotFallback: true as const }
-              : {}),
-            // No stream item has touched the snapshot just loaded, so its identities still hold.
-            ...(loaded?.kind === "snapshot" && loaded.projectIdentities !== undefined
-              ? { knownProjectIdentities: loaded.projectIdentities }
-              : {}),
-            ...omission,
-            requestCompletionMarker: true as const,
-          };
+          const subscribeInput: ShellSubscribeInput =
+            Option.isNone(current.snapshot) || !(resumingHeldRows || loaded?.kind === "snapshot")
+              ? { ...omission, requestCompletionMarker: true as const }
+              : {
+                  afterSequence: current.snapshot.value.snapshotSequence,
+                  // Only rows the client already held may be refused; a cursor from the snapshot just
+                  // loaded falls back to the socket snapshot, so a refusal cannot loop.
+                  ...(resumingHeldRows && session.transport !== "noise"
+                    ? { httpSnapshotFallback: true as const }
+                    : {}),
+                  // No stream item has touched the snapshot just loaded, so its identities still hold.
+                  ...(loaded?.kind === "snapshot" && loaded.projectIdentities !== undefined
+                    ? { knownProjectIdentities: loaded.projectIdentities }
+                    : {}),
+                  ...omission,
+                  requestCompletionMarker: true as const,
+                };
+          yield* Ref.update(activeSubscription, (active) =>
+            active?.attemptId === attemptId ? { ...active, input: subscribeInput } : active,
+          );
+          return subscribeInput;
         }),
         {
           // A defect parks the stream, so resubscribe after a backoff rather than wait for a wakeup.

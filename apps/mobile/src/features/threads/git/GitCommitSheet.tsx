@@ -201,7 +201,10 @@ export function GitCommitSheet(props: GitCommitSheetProps) {
         <SheetHeader
           presentation={Platform.OS === "android" ? "inline" : "native"}
           title={t("Commit changes")}
-          subtitle={[repository?.name, gitStatus.data?.refName ?? gt`(detached HEAD)`]
+          subtitle={[
+            repository?.name,
+            commitStatus !== null ? (commitStatus.refName ?? gt`(detached HEAD)`) : null,
+          ]
             .filter(Boolean)
             .join(" · ")}
           onCancel={() => navigation.goBack()}

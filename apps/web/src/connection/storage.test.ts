@@ -105,8 +105,10 @@ describe("ConnectionStorage.makeCatalogStore", () => {
           endpointNeedsDiscovery: true,
         });
         yield* first.update((doc) => putRemoteDpopTokenInCatalog(doc, stale, token.accessToken));
-        expect(decodeCatalog(raw)).toEqual(emptyCatalog);
-        expect(yield* first.read).toEqual(emptyCatalog);
+        // This fork tombstones a removed environment so a stale tab cannot resurrect it.
+        const expected = { ...emptyCatalog, removedEnvironmentIds: [environmentId] };
+        expect(decodeCatalog(raw)).toEqual(expected);
+        expect(yield* first.read).toEqual(expected);
       }),
   );
 

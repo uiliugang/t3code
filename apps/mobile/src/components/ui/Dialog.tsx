@@ -16,13 +16,8 @@ function defaultButtonText(message: "Cancel" | "OK") {
   return translateUi(language, message);
 }
 
-export function alert(...[title, message, buttons, options]: Parameters<typeof Alert.alert>): void {
-  Alert.alert(
-    title,
-    message,
-    buttons?.length ? buttons : [{ text: defaultButtonText("OK") }],
-    options,
-  );
+export function alert(...args: Parameters<typeof Alert.alert>): void {
+  Alert.alert(...args);
 }
 
 export function confirm(request: ConfirmDialogRequest): void {

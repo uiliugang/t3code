@@ -59,6 +59,7 @@ import {
   AuthOrchestrationOperateScope,
   clampManagedRuntimeMode,
   effectiveBotName,
+  PRIMARY_LOCAL_ENVIRONMENT_ID,
   ProviderDriverKind,
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -2822,13 +2823,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return accepted;
   };
   const acceptPredictionStable = useStableCallback(acceptPrediction);
-  const expandMobileComposerOrAcceptPrediction = () => {
-    expandMobileComposer();
-    acceptPrediction();
-  };
-  const expandMobileComposerOrAcceptPredictionStable = useStableCallback(
-    expandMobileComposerOrAcceptPrediction,
-  );
   const canRecallPromptHistory = useStableCallback(
     (targetKey: string, edge: "start" | "end") =>
       composerDraftTargetKey === targetKey &&
@@ -3255,22 +3249,37 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
   };
 
-  const resolveFolderTarget = () =>
-    folderDropTarget({
+  const resolveFolderTarget = () => {
+    const bridge = window.desktopBridge;
+    // The WSL target only helps when the bridge can convert a Windows path for it.
+    const primaryRunsInWsl =
+      bridge?.toLocalBackendPath !== undefined &&
+      bridge
+        .getLocalEnvironmentBootstraps()
+        .some(
+          (bootstrap) =>
+            bootstrap.id === PRIMARY_LOCAL_ENVIRONMENT_ID &&
+            typeof bootstrap.runningDistro === "string",
+        );
+    return folderDropTarget({
       localEnvironmentDisabled: isLocalEnvironmentDisabled(),
       environmentId,
       primaryEnvironmentId,
       hostEnvironmentId: readHostEnvironmentId(),
       connection: readPreparedConnection(environmentId),
       isDesktopRenderer: window.desktopBridge !== undefined,
+      primaryRunsInWsl,
     });
+  };
 
   const resolveBackendPath = async (
     path: string,
     target: FolderDropTarget,
   ): Promise<string | null> => {
-    // This fork does not carry desktop WSL targets, so only local and remote paths resolve.
-    return typeof target === "string" ? path : null;
+    if (typeof target === "string") return path;
+    const pending = window.desktopBridge?.toLocalBackendPath?.(target.wslBackendId, path);
+    const converted = pending === undefined ? null : await pending.catch(() => null);
+    return typeof converted === "string" && converted.length > 0 ? converted : null;
   };
 
   const canUseLocalFileFallback = (target: FolderDropTarget = resolveFolderTarget()) =>
@@ -4392,12 +4401,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         : "text-placeholder",
                   )}
                   onPointerDown={(event) => event.preventDefault()}
-                  onClick={expandMobileComposerOrAcceptPredictionStable}
-                  aria-label={
-                    prediction.text
-                      ? `${t("Use prediction")}: ${prediction.text}`
-                      : t("Expand composer")
-                  }
+                  onClick={expandMobileComposerStable}
+                  aria-label={t("Expand composer")}
                 >
                   {prompt.trim() ? (
                     <CollapsedComposerPromptPreview

@@ -789,6 +789,7 @@ describe("environment shell cold start", () => {
         const subscription = yield* Queue.take(h.subscriptions);
         expect(subscription.input).toEqual({
           ...FAMILY_FLAGS,
+          ...SHELL_WIRE_FLAGS,
           requestCompletionMarker: true,
           ...(resumes ? { afterSequence: CACHED_SEQUENCE } : {}),
         });

@@ -31,6 +31,42 @@ import {
   visibleThreadPullRequests,
 } from "./threadPullRequests.ts";
 
+/**
+ * Public hosts whose URL shapes T3 Code reads without bundling their source-control integration.
+ * The link feature only needs to name the repository, not talk to the host.
+ */
+const BITBUCKET_PUBLIC_HOST = "bitbucket.org";
+const BITBUCKET_ROUTE =
+  /^\/([^/]+)\/([^/]+)(?:\/(?:pull-requests\/\d+|commits\/[0-9a-f]+|src(?:\/.*)?))?\/?$/iu;
+const AZURE_DEV_PUBLIC_HOST = "dev.azure.com";
+const AZURE_DEV_ROUTE = /^\/([^/]+)\/([^/]+)\/_git\/([^/]+?)\/?$/u;
+
+function genericRepository(value: string): PromptLinkRepository | null {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const host = url.hostname.toLowerCase();
+  if (host === BITBUCKET_PUBLIC_HOST) {
+    const match = BITBUCKET_ROUTE.exec(url.pathname);
+    if (match?.[1] === undefined || match[2] === undefined) return null;
+    const name = match[2].replace(/\.git$/iu, "");
+    if (name.length === 0) return null;
+    const path = `${match[1]}/${name}`;
+    return { host, path, url: `https://${host}/${path}` };
+  }
+  if (host === AZURE_DEV_PUBLIC_HOST) {
+    const match = AZURE_DEV_ROUTE.exec(url.pathname);
+    if (match?.[1] === undefined || match[2] === undefined || match[3] === undefined) return null;
+    const path = `${match[1]}/${match[2]}/_git/${match[3]}`;
+    return { host, path, url: `https://${host}/${path}` };
+  }
+  return null;
+}
+
 /** The repository URL a change request, commit or page URL is in; else the value itself. */
 function repositoryUrlOf(value: string): string {
   const changeRequest = sourceControlClients.parseChangeRequestUrl(value);
@@ -59,6 +95,8 @@ function isRepositoryRoot(kind: string, host: string, path: string, webUrl: stri
 function readRepository(value: string): PromptLinkRepository | null {
   // An issue's page reduces to its repository on some hosts; a link naming one is a mistake.
   if (sourceControlClients.parseIssueUrl(value) !== null) return null;
+  const generic = genericRepository(value);
+  if (generic !== null) return generic;
   let url: URL;
   try {
     url = new URL(repositoryUrlOf(value));
@@ -88,6 +126,26 @@ function readRepository(value: string): PromptLinkRepository | null {
 export const promptLinkSourceControl: PromptLinkSourceControl = {
   repository: readRepository,
   pullRequest: (value) => {
+    let pullRequestUrl: URL;
+    try {
+      pullRequestUrl = new URL(value);
+    } catch {
+      return null;
+    }
+    if (pullRequestUrl.hostname.toLowerCase() === BITBUCKET_PUBLIC_HOST) {
+      const match = /^\/([^/]+)\/([^/]+)\/pull-requests\/(\d+)(?:\/|$)/u.exec(
+        pullRequestUrl.pathname,
+      );
+      const repository =
+        match?.[1] === undefined || match[2] === undefined
+          ? null
+          : readRepository(`https://${BITBUCKET_PUBLIC_HOST}/${match[1]}/${match[2]}`);
+      if (repository === null || match?.[3] === undefined) return null;
+      const number = Number(match[3]);
+      return Number.isSafeInteger(number) && number > 0
+        ? { repository, number, url: `${repository.url}/pull-requests/${number}` }
+        : null;
+    }
     const parsed = sourceControlClients.parseChangeRequestUrl(value);
     if (parsed === null) return null;
     const { definition, link } = parsed;
@@ -111,8 +169,21 @@ export function parseNewThreadLink(
   return parseNewThreadLinkWith(search, promptLinkSourceControl, resolve, options);
 }
 
-const repositoryKey = (key: string) =>
-  sourceControlClients.canonicalRepositoryKey(key.toLowerCase());
+// Bitbucket Cloud also clones over its SSH hosts; a checkout cloned there is the same repository.
+const GENERIC_REPOSITORY_HOST_ALIASES: Readonly<Record<string, string>> = {
+  "altssh.bitbucket.org": BITBUCKET_PUBLIC_HOST,
+  "ssh.bitbucket.org": BITBUCKET_PUBLIC_HOST,
+};
+
+const repositoryKey = (key: string) => {
+  const lower = key.toLowerCase();
+  const slash = lower.indexOf("/");
+  const host = slash < 0 ? lower : lower.slice(0, slash);
+  const alias = GENERIC_REPOSITORY_HOST_ALIASES[host];
+  return sourceControlClients.canonicalRepositoryKey(
+    alias === undefined ? lower : `${alias}${lower.slice(slash)}`,
+  );
+};
 
 /**
  * The repository's projects in the order given. Callers pass projects most recently active

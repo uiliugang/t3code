@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock(import("~/state/server"), async () => {
   const { Atom } = await import("effect/reactivity");
   return {
+    // themePalette reads this at import time; keep it defined even though this test has no server.
+    themeServerEnvironmentThemesAtom: Atom.make(null),
     primaryServerKeybindingsAtom: Atom.make([
       {
         command: "thread.pin",
@@ -26,13 +28,16 @@ vi.mock(import("~/state/server"), async () => {
   } as never;
 });
 
-vi.mock(
-  import("~/connection/catalog"),
-  () =>
-    ({
-      environmentCatalog: { setPinned: {} },
-    }) as never,
-);
+vi.mock(import("~/connection/catalog"), async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    environmentCatalog: {
+      setPinned: {},
+      // primaryEnvironmentIdAtom reads this while modules import; an empty catalog targets none.
+      catalogValueAtom: Atom.make({ entries: new Map() }),
+    },
+  } as never;
+});
 
 vi.mock(import("~/state/use-atom-command"), () => ({
   useAtomCommand: (() => async (input: { environmentId: EnvironmentId; pinned: boolean }) => {

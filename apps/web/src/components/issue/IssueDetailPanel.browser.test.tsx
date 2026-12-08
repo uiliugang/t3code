@@ -95,6 +95,8 @@ vi.mock(import("~/state/issues"), async (original) => {
           url: `https://github.com/owner/repo/issues/${key}`,
           capabilities: { ...detail.capabilities, comment: true },
           viewerPermissions: { ...detail.viewerPermissions, comment: true },
+          // The draft test exercises the internal/public audience switch.
+          commentAudiences: true,
         }),
       ),
     ]),
@@ -207,10 +209,13 @@ describe("IssueDetailPanel", () => {
     await send.click();
     await expect.element(field).toHaveValue("");
     expect(state.comment.mock.calls.map(([value]) => value)).toEqual([
-      { environmentId: "env-1", input: { ...commentReference, body: "We have shipped a fix." } },
       {
         environmentId: "env-1",
-        input: { ...commentReference, body: "Customer confirmed on a call." },
+        input: { ...commentReference, body: "We have shipped a fix.", audience: "internal" },
+      },
+      {
+        environmentId: "env-1",
+        input: { ...commentReference, body: "Customer confirmed on a call.", audience: "internal" },
       },
     ]);
   });
@@ -272,7 +277,7 @@ describe("IssueDetailPanel", () => {
     await expect.element(field).toHaveFocus();
     expect(state.comment).toHaveBeenLastCalledWith({
       environmentId: "draft-env",
-      input: { ...reference, key: "8", body },
+      input: { ...reference, key: "8", body, audience: "public" },
     });
   });
 });

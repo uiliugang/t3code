@@ -2327,32 +2327,35 @@ function ComposerPromptEditorTiptapInner(
               onCutCapture={(event) => handleCopyCut(event, true)}
             />
             {showPrediction && prediction ? (
-              <button
-                id={predictionId}
-                type="button"
-                dir="auto"
-                tabIndex={-1}
-                aria-label={`${prediction.label}: ${prediction.text}`}
-                className={cn(
-                  "absolute inset-x-0 top-0 cursor-pointer text-start leading-relaxed text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
-                  prediction.collapsed && "leading-8",
-                )}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  if (editor?.isEditable && editor.isEmpty && !editor.view.composing) {
-                    prediction.onAccept();
-                  }
-                }}
-              >
-                <span
+              <div className="pointer-events-none absolute inset-x-0 top-0 leading-relaxed">
+                <button
+                  id={predictionId}
+                  type="button"
+                  dir="auto"
+                  tabIndex={-1}
+                  aria-label={`${prediction.label}: ${prediction.text}`}
                   className={cn(
-                    "line-clamp-2 whitespace-pre-wrap wrap-anywhere",
-                    prediction.collapsed && "line-clamp-1 whitespace-nowrap",
+                    "pointer-events-auto inline cursor-pointer text-start text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
+                    prediction.collapsed && "leading-8",
                   )}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    if (editor?.isEditable && editor.isEmpty && !editor.view.composing) {
+                      prediction.onAccept();
+                    }
+                  }}
                 >
-                  {prediction.text}
-                </span>
-              </button>
+                  <span
+                    className={cn(
+                      "line-clamp-2 whitespace-pre-wrap wrap-anywhere",
+                      prediction.collapsed && "line-clamp-1 whitespace-nowrap",
+                    )}
+                  >
+                    {prediction.text}
+                  </span>
+                </button>
+                {placeholderSuffix}
+              </div>
             ) : isEmpty && contextRecords.size === 0 && placeholder ? (
               <div
                 className={cn(
