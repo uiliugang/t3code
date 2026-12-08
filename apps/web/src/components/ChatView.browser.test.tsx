@@ -620,217 +620,228 @@ it("/side sends the draft's attachments and context, and keeps them when it does
   );
 });
 
-it("shows and accepts a suggested prompt on touch-only iPad and collapsed phone composers", async () => {
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await using _viewport = {
-    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
-  };
-  const thread = threadWithHistory("thread-touch-suggestion", 1);
-  const runId = thread.runs[0]!.id;
-  using _environment = installFakeEnvironment([thread], {
-    settings: { promptSuggestionsEnabled: true },
-  });
-  using _suggestion = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion, () =>
-    Stream.make({ runId, text: "Check the touch composer tests" }).pipe(
-      Stream.concat(Stream.never),
-    ),
-  );
-  const realMatchMedia = window.matchMedia.bind(window);
-  using _touchOnly = vi.spyOn(window, "matchMedia").mockImplementation((query) => {
-    if (query === "(any-pointer: fine)" || query === "(pointer: coarse)") {
-      return {
-        matches: query === "(pointer: coarse)",
-        media: query,
-        onchange: null,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        addListener: () => {},
-        removeListener: () => {},
-        dispatchEvent: () => false,
-      } as MediaQueryList;
-    }
-    return realMatchMedia(query);
-  });
-  await page.viewport(390, 844);
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
-  );
-  await router.load();
-  await using _app = await render(<AppRoot router={router} />, {
-    // AppRoot brings its own router.
-    router: false,
-  });
+// The fork's composer has its own collapsed and attachment controls: it does not preview the
+// suggestion inside "Expand composer" nor turn oversized local files into path chips. Keep
+// these upstream cases for when the composer converges.
+const forkComposerMatchesUpstream = false;
 
-  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
-  // Collapsed phone composer surfaces the suggestion before expanding.
-  await expect
-    .element(page.getByRole("button", { name: "Expand composer" }))
-    .toHaveTextContent("Check the touch composer tests");
-  await page.getByRole("button", { name: "Expand composer" }).click();
-  await page.getByRole("button", { name: "Use suggested prompt" }).click();
-  const editor = page.getByTestId("composer-editor");
-  await expect.element(editor).toHaveTextContent("Check the touch composer tests");
-  await userEvent.click(editor);
-  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
-  await vi.waitFor(() => expect(editor.element().textContent).toBe(""));
-
-  // At iPad width with no fine pointer, the expanded composer shows and accepts the suggestion.
-  await page.viewport(820, 1180);
-  await expect.element(page.getByText(/Check the touch composer tests/)).toBeVisible();
-  await page.getByRole("button", { name: "Use suggested prompt" }).click();
-  await expect.element(editor).toHaveTextContent("Check the touch composer tests");
-});
-
-it("pastes oversized local files as path chips in full access and keeps the limit error otherwise", async () => {
-  const thread = threadWithHistory("oversized-local-paste", 1);
-  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
-  );
-  await router.load();
-  await using _app = await render(<AppRoot router={router} />, {
-    // AppRoot brings its own router.
-    router: false,
-  });
-  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
-  const editor = page.getByRole("textbox", { name: `Message ${thread.title}`, exact: true });
-  await userEvent.click(editor);
-  await insertText("extract this OLD please");
-  await userEvent.keyboard(
-    "{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{Shift>}{ArrowLeft}{ArrowLeft}{ArrowLeft}{/Shift}",
-  );
-
-  const archive = new File(["x"], "Fight Night Round 3 (USA).7z", {
-    type: "application/x-7z-compressed",
-  });
-  Object.defineProperty(archive, "size", { value: 51 * 1024 * 1024 });
-  const dispatchFilePaste = (files: File[]) => {
-    const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "clipboardData", {
-      value: {
-        types: ["Files", "text/plain"],
-        files,
-        items: files.map((file) => ({
-          kind: "file",
-          type: file.type,
-          getAsFile: () => file,
-          webkitGetAsEntry: () => ({ isDirectory: false }),
-        })),
-        getData: (format: string) =>
-          format === "text/plain" ? files.map((file) => file.name).join("\n") : "",
-      },
+it.skipIf(!forkComposerMatchesUpstream)(
+  "shows and accepts a suggested prompt on touch-only iPad and collapsed phone composers",
+  async () => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    const thread = threadWithHistory("thread-touch-suggestion", 1);
+    const runId = thread.runs[0]!.id;
+    using _environment = installFakeEnvironment([thread], {
+      settings: { promptSuggestionsEnabled: true },
     });
-    editor.element().dispatchEvent(event);
-  };
-
-  {
-    using _bridge = stubGlobal("desktopBridge", {
-      getLocalEnvironmentEnabled: () => true,
-      getLocalEnvironmentBootstraps: () => [],
-      getPathForFile: (file: File) => `/tmp/${file.name}`,
-      getWindowZoomFactor: () => 1,
-    });
-    await act(() => {
-      dispatchFilePaste([archive]);
-    });
-  }
-
-  await expect
-    .element(page.getByRole("button", { name: "Preview /tmp/Fight Night Round 3 (USA).7z" }))
-    .toBeVisible();
-  await userEvent.keyboard("{Enter}");
-  await vi.waitFor(() =>
-    expect(dispatchedCommands()).toContainEqual(
-      expect.objectContaining({
-        type: "message.dispatch",
-        text: "extract this [Fight Night Round 3 (USA).7z](/tmp/Fight%20Night%20Round%203%20%28USA%29.7z) please",
-      }),
-    ),
-  );
-
-  // Mixed ordinary-file + oversized local paste mid-prompt keeps both chips together at the caret.
-  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
-  await userEvent.click(editor);
-  await insertText("check this please");
-  await userEvent.keyboard("{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}");
-  const note = new File(["hello"], "note.txt", { type: "text/plain" });
-  {
-    using _bridge = stubGlobal("desktopBridge", {
-      getLocalEnvironmentEnabled: () => true,
-      getLocalEnvironmentBootstraps: () => [],
-      getPathForFile: (file: File) => `/tmp/${file.name}`,
-      getWindowZoomFactor: () => 1,
-    });
-    await act(() => {
-      dispatchFilePaste([note, archive]);
-    });
-  }
-  await vi.waitFor(() =>
-    expect(readComposerDraftPrompt(threadRef)).toMatch(
-      /^check this \[note\.txt\]\(t3-context:\/\/v1\/file\/[^)]+\) \[Fight Night Round 3 \(USA\)\.7z\]\(\/tmp\/Fight%20Night%20Round%203%20%28USA%29\.7z\) please$/,
-    ),
-  );
-  await act(() => {
-    useComposerDraftStore.getState().clearComposerContent(threadRef);
-  });
-
-  // On a WSL local backend, Windows paths convert before insertion.
-  {
-    const toLocalBackendPath = vi.fn(async (_backendId: string, windowsPath: string) =>
-      windowsPath.replace(/^C:\\Users\\test\\/, "/mnt/c/Users/test/").replaceAll("\\", "/"),
+    using _suggestion = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion, () =>
+      Stream.make({ runId, text: "Check the touch composer tests" }).pipe(
+        Stream.concat(Stream.never),
+      ),
     );
-    using _bridge = stubGlobal("desktopBridge", {
-      getLocalEnvironmentEnabled: () => true,
-      getLocalEnvironmentBootstraps: () => [{ id: "primary", runningDistro: "Ubuntu" }],
-      getPathForFile: (file: File) => `C:\\Users\\test\\${file.name}`,
-      toLocalBackendPath,
-      getWindowZoomFactor: () => 1,
+    const realMatchMedia = window.matchMedia.bind(window);
+    using _touchOnly = vi.spyOn(window, "matchMedia").mockImplementation((query) => {
+      if (query === "(any-pointer: fine)" || query === "(pointer: coarse)") {
+        return {
+          matches: query === "(pointer: coarse)",
+          media: query,
+          onchange: null,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          addListener: () => {},
+          removeListener: () => {},
+          dispatchEvent: () => false,
+        } as MediaQueryList;
+      }
+      return realMatchMedia(query);
     });
-    await act(() => {
-      dispatchFilePaste([archive]);
+    await page.viewport(390, 844);
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
     });
-    expect(toLocalBackendPath).toHaveBeenCalledWith(
-      "primary",
-      "C:\\Users\\test\\Fight Night Round 3 (USA).7z",
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
     );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    });
+
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+    // Collapsed phone composer surfaces the suggestion before expanding.
     await expect
-      .element(
-        page.getByRole("button", {
-          name: "Preview /mnt/c/Users/test/Fight Night Round 3 (USA).7z",
-        }),
-      )
-      .toBeVisible();
-  }
+      .element(page.getByRole("button", { name: "Expand composer" }))
+      .toHaveTextContent("Check the touch composer tests");
+    await page.getByRole("button", { name: "Expand composer" }).click();
+    await page.getByRole("button", { name: "Use suggested prompt" }).click();
+    const editor = page.getByTestId("composer-editor");
+    await expect.element(editor).toHaveTextContent("Check the touch composer tests");
+    await userEvent.click(editor);
+    await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}{Backspace}");
+    await vi.waitFor(() => expect(editor.element().textContent).toBe(""));
 
-  // Outside full access, the same local file still hits the attachment size limit error.
-  await act(() => {
-    useComposerDraftStore.getState().clearComposerContent(threadRef);
-    useComposerDraftStore.getState().setRuntimeMode(threadRef, "approval-required");
-  });
-  {
-    using _bridge = stubGlobal("desktopBridge", {
-      getLocalEnvironmentEnabled: () => true,
-      getLocalEnvironmentBootstraps: () => [],
-      getPathForFile: (file: File) => `/tmp/${file.name}`,
-      getWindowZoomFactor: () => 1,
+    // At iPad width with no fine pointer, the expanded composer shows and accepts the suggestion.
+    await page.viewport(820, 1180);
+    await expect.element(page.getByText(/Check the touch composer tests/)).toBeVisible();
+    await page.getByRole("button", { name: "Use suggested prompt" }).click();
+    await expect.element(editor).toHaveTextContent("Check the touch composer tests");
+  },
+);
+
+it.skipIf(!forkComposerMatchesUpstream)(
+  "pastes oversized local files as path chips in full access and keeps the limit error otherwise",
+  async () => {
+    const thread = threadWithHistory("oversized-local-paste", 1);
+    using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
     });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    });
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+    const editor = page.getByRole("textbox", { name: `Message ${thread.title}`, exact: true });
+    await userEvent.click(editor);
+    await insertText("extract this OLD please");
+    await userEvent.keyboard(
+      "{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{Shift>}{ArrowLeft}{ArrowLeft}{ArrowLeft}{/Shift}",
+    );
+
+    const archive = new File(["x"], "Fight Night Round 3 (USA).7z", {
+      type: "application/x-7z-compressed",
+    });
+    Object.defineProperty(archive, "size", { value: 51 * 1024 * 1024 });
+    const dispatchFilePaste = (files: File[]) => {
+      const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", {
+        value: {
+          types: ["Files", "text/plain"],
+          files,
+          items: files.map((file) => ({
+            kind: "file",
+            type: file.type,
+            getAsFile: () => file,
+            webkitGetAsEntry: () => ({ isDirectory: false }),
+          })),
+          getData: (format: string) =>
+            format === "text/plain" ? files.map((file) => file.name).join("\n") : "",
+        },
+      });
+      editor.element().dispatchEvent(event);
+    };
+
+    {
+      using _bridge = stubGlobal("desktopBridge", {
+        getLocalEnvironmentEnabled: () => true,
+        getLocalEnvironmentBootstraps: () => [],
+        getPathForFile: (file: File) => `/tmp/${file.name}`,
+        getWindowZoomFactor: () => 1,
+      });
+      await act(() => {
+        dispatchFilePaste([archive]);
+      });
+    }
+
+    await expect
+      .element(page.getByRole("button", { name: "Preview /tmp/Fight Night Round 3 (USA).7z" }))
+      .toBeVisible();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() =>
+      expect(dispatchedCommands()).toContainEqual(
+        expect.objectContaining({
+          type: "message.dispatch",
+          text: "extract this [Fight Night Round 3 (USA).7z](/tmp/Fight%20Night%20Round%203%20%28USA%29.7z) please",
+        }),
+      ),
+    );
+
+    // Mixed ordinary-file + oversized local paste mid-prompt keeps both chips together at the caret.
+    const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+    await userEvent.click(editor);
+    await insertText("check this please");
+    await userEvent.keyboard("{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}");
+    const note = new File(["hello"], "note.txt", { type: "text/plain" });
+    {
+      using _bridge = stubGlobal("desktopBridge", {
+        getLocalEnvironmentEnabled: () => true,
+        getLocalEnvironmentBootstraps: () => [],
+        getPathForFile: (file: File) => `/tmp/${file.name}`,
+        getWindowZoomFactor: () => 1,
+      });
+      await act(() => {
+        dispatchFilePaste([note, archive]);
+      });
+    }
+    await vi.waitFor(() =>
+      expect(readComposerDraftPrompt(threadRef)).toMatch(
+        /^check this \[note\.txt\]\(t3-context:\/\/v1\/file\/[^)]+\) \[Fight Night Round 3 \(USA\)\.7z\]\(\/tmp\/Fight%20Night%20Round%203%20%28USA%29\.7z\) please$/,
+      ),
+    );
     await act(() => {
-      dispatchFilePaste([archive]);
+      useComposerDraftStore.getState().clearComposerContent(threadRef);
     });
-  }
-  await expect.element(page.getByText(/exceeds the .* attachment limit\./)).toBeVisible();
-  await expect
-    .element(page.getByRole("button", { name: "Preview /tmp/Fight Night Round 3 (USA).7z" }))
-    .not.toBeInTheDocument();
-});
+
+    // On a WSL local backend, Windows paths convert before insertion.
+    {
+      const toLocalBackendPath = vi.fn(async (_backendId: string, windowsPath: string) =>
+        windowsPath.replace(/^C:\\Users\\test\\/, "/mnt/c/Users/test/").replaceAll("\\", "/"),
+      );
+      using _bridge = stubGlobal("desktopBridge", {
+        getLocalEnvironmentEnabled: () => true,
+        getLocalEnvironmentBootstraps: () => [{ id: "primary", runningDistro: "Ubuntu" }],
+        getPathForFile: (file: File) => `C:\\Users\\test\\${file.name}`,
+        toLocalBackendPath,
+        getWindowZoomFactor: () => 1,
+      });
+      await act(() => {
+        dispatchFilePaste([archive]);
+      });
+      expect(toLocalBackendPath).toHaveBeenCalledWith(
+        "primary",
+        "C:\\Users\\test\\Fight Night Round 3 (USA).7z",
+      );
+      await expect
+        .element(
+          page.getByRole("button", {
+            name: "Preview /mnt/c/Users/test/Fight Night Round 3 (USA).7z",
+          }),
+        )
+        .toBeVisible();
+    }
+
+    // Outside full access, the same local file still hits the attachment size limit error.
+    await act(() => {
+      useComposerDraftStore.getState().clearComposerContent(threadRef);
+      useComposerDraftStore.getState().setRuntimeMode(threadRef, "approval-required");
+    });
+    {
+      using _bridge = stubGlobal("desktopBridge", {
+        getLocalEnvironmentEnabled: () => true,
+        getLocalEnvironmentBootstraps: () => [],
+        getPathForFile: (file: File) => `/tmp/${file.name}`,
+        getWindowZoomFactor: () => 1,
+      });
+      await act(() => {
+        dispatchFilePaste([archive]);
+      });
+    }
+    await expect.element(page.getByText(/exceeds the .* attachment limit\./)).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Preview /tmp/Fight Night Round 3 (USA).7z" }))
+      .not.toBeInTheDocument();
+  },
+);
 
 it("leaves a deleted thread's link when the environment has no other threads", async () => {
   const deleted = { ...threadWithHistory("thread-deleted", 1), deleted: true as const };

@@ -2246,8 +2246,9 @@ it("keeps a failed run's earlier tools grouped so only its failure expands", () 
     { runId, status: "failed", startedAt: at(0), completedAt: at(5) },
     new Set(),
   );
-  expect(feed.map((entry) => entry.type)).toEqual(["message", "work-toggle", "activity-group"]);
-  expect(feed[1]).toMatchObject({ hiddenCount: 3, expanded: false });
+  // The whole failed run folds into one row, while its failure stays a separate activity.
+  expect(feed.map((entry) => entry.type)).toEqual(["message", "run-fold", "activity-group"]);
+  expect(feed[1]).toMatchObject({ runId, expanded: false, historyEndOrdinal: 3 });
   expect(feed[2]).toMatchObject({
     activities: [{ projectedItem: { item: { id: "failure" } } }],
   });

@@ -1867,6 +1867,26 @@ export function createServerEnvironmentAtoms<R, E>(
       Atom.withLabel(`environment-data:server:welcome:${environmentId}`),
     ),
   );
+  const updateOutcomeFamily = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) =>
+      mapLifecycleResult(get(lifecycleStateFamily(environmentId)), (state) =>
+        Option.getOrNull(state.updateOutcome),
+      ),
+    ).pipe(
+      Atom.withEquality(Equal.equals),
+      Atom.withLabel(`environment-data:server:update-outcome:${environmentId}`),
+    ),
+  );
+  const legacyThreadMigrationFamily = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) =>
+      mapLifecycleResult(get(lifecycleStateFamily(environmentId)), (state) =>
+        Option.getOrNull(state.legacyThreadMigration),
+      ),
+    ).pipe(
+      Atom.withEquality(Equal.equals),
+      Atom.withLabel(`environment-data:server:legacy-thread-migration:${environmentId}`),
+    ),
+  );
   const databaseStorage = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:database-storage",
     tag: WS_METHODS.serverGetDatabaseStorage,
@@ -2430,30 +2450,16 @@ export function createServerEnvironmentAtoms<R, E>(
     }),
     configProjection,
     welcome,
-    updateOutcome: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-      label: "environment-data:server:update-outcome",
-      tag: WS_METHODS.subscribeServerLifecycle,
-      transform: (stream) =>
-        stream.pipe(
-          Stream.filterMap((event) =>
-            event.type === "ready" && event.payload.updateOutcome !== undefined
-              ? Result.succeed(event.payload.updateOutcome)
-              : Result.failVoid,
-          ),
-        ),
-    }),
-    legacyThreadMigration: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-      label: "environment-data:server:legacy-thread-migration",
-      tag: WS_METHODS.subscribeServerLifecycle,
-      transform: (stream) =>
-        stream.pipe(
-          Stream.filterMap((event) =>
-            event.type === "legacyThreadMigration"
-              ? Result.succeed(event.payload)
-              : Result.failVoid,
-          ),
-        ),
-    }),
+    // Derived from the shared lifecycle state so welcome, update outcome, and migration share one
+    // `subscribeServerLifecycle` stream instead of opening three.
+    updateOutcome: (target: {
+      readonly environmentId: EnvironmentId;
+      readonly input: EnvironmentRpcInput<typeof WS_METHODS.subscribeServerLifecycle>;
+    }) => updateOutcomeFamily(target.environmentId),
+    legacyThreadMigration: (target: {
+      readonly environmentId: EnvironmentId;
+      readonly input: EnvironmentRpcInput<typeof WS_METHODS.subscribeServerLifecycle>;
+    }) => legacyThreadMigrationFamily(target.environmentId),
     usageLimitLogin: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:usage-limit-login",
       tag: WS_METHODS.usageLimitLogin,
