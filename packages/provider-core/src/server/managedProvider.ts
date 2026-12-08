@@ -181,12 +181,19 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       if (state.enrichmentGeneration !== generation) {
         return [null, state] as const;
       }
-      // Ordinary enrichment must not revert a newer usage update. Losing the signed-in
-      // account is different: never publish that account's quota or label with a sign-out.
+      // Ordinary enrichment must not revert a newer usage update. Losing or switching the signed-in
+      // account is different: never carry the old account's quota or label across accounts.
       const signedOut =
         state.snapshot.auth.status !== "unauthenticated" &&
         nextSnapshot.auth.status === "unauthenticated";
-      const usageAuthLabel = signedOut ? undefined : state.usageAuthLabel;
+      const previousEmail = state.snapshot.auth.email?.toLowerCase();
+      const nextEmail = nextSnapshot.auth.email?.toLowerCase();
+      const switchedAccount =
+        (previousEmail !== undefined && nextEmail !== undefined && previousEmail !== nextEmail) ||
+        (state.snapshot.auth.workspaceId !== undefined &&
+          nextSnapshot.auth.workspaceId !== undefined &&
+          state.snapshot.auth.workspaceId !== nextSnapshot.auth.workspaceId);
+      const usageAuthLabel = signedOut || switchedAccount ? undefined : state.usageAuthLabel;
       const merged = withUsageLimits(
         usageAuthLabel === undefined
           ? nextSnapshot
@@ -194,7 +201,11 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
               ...nextSnapshot,
               auth: { ...nextSnapshot.auth, label: usageAuthLabel ?? undefined },
             },
-        signedOut ? undefined : state.snapshot.usageLimits,
+        signedOut
+          ? undefined
+          : switchedAccount
+            ? nextSnapshot.usageLimits
+            : state.snapshot.usageLimits,
       );
       if (state.published && Equal.equals(state.snapshot, merged)) {
         return [null, state] as const;
