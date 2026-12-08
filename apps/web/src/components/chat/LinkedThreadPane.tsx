@@ -42,27 +42,29 @@ function LinkedThreadComposer(props: {
   const { label, via } = props;
   const gt = useGT();
   return (
-    <div className="chat-composer-lane flex shrink-0 flex-col gap-1 pt-1.5 pb-4 sm:pt-2 sm:pb-5">
-      {props.notice ? <ComposerBannerStack items={[props.notice]} detached /> : null}
-      <ComposerSurface.Shell>
-        <ComposerSurface.Host>
-          <div className="relative z-10">
-            <ReadOnlyComposerBar actions={props.action}>
-              <ReadOnlyComposerLead>
-                <EyeIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 truncate font-medium text-foreground">
-                  <T>Read-only</T>
-                </span>
-              </ReadOnlyComposerLead>
-              <ReadOnlyComposerStatus role="status">
-                {props.working
-                  ? gt`On ${{ label }} via ${{ via }} · Working`
-                  : gt`On ${{ label }} via ${{ via }}`}
-              </ReadOnlyComposerStatus>
-            </ReadOnlyComposerBar>
-          </div>
-        </ComposerSurface.Host>
-      </ComposerSurface.Shell>
+    <div className="chat-composer-lane shrink-0 pt-1.5 pb-4 sm:pt-2 sm:pb-5">
+      <div className="chat-content-lane flex flex-col gap-2">
+        {props.notice ? <ComposerBannerStack items={[props.notice]} detached /> : null}
+        <ComposerSurface.Shell>
+          <ComposerSurface.Host>
+            <div className="relative z-10">
+              <ReadOnlyComposerBar actions={props.action}>
+                <ReadOnlyComposerLead>
+                  <EyeIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 truncate font-medium text-foreground">
+                    <T>Read-only</T>
+                  </span>
+                </ReadOnlyComposerLead>
+                <ReadOnlyComposerStatus role="status">
+                  {props.working
+                    ? gt`On ${{ label }} via ${{ via }} · Working`
+                    : gt`On ${{ label }} via ${{ via }}`}
+                </ReadOnlyComposerStatus>
+              </ReadOnlyComposerBar>
+            </div>
+          </ComposerSurface.Host>
+        </ComposerSurface.Shell>
+      </div>
     </div>
   );
 }
