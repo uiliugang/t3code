@@ -106,3 +106,43 @@ it.each(["http://ota.uiliugang.site/expo/manifest", "https://user:pass@ota.uiliu
     );
   },
 );
+
+it("disables updates for a fork Android package unless OTA is explicitly enabled", async () => {
+  vi.stubEnv("T3CODE_ANDROID_PACKAGE", "com.uiliugang.t3code");
+  const config = await loadConfig("production");
+  expect(config.updates?.enabled).toBe(false);
+});
+
+it("disables updates for a fork APK update source unless OTA is explicitly enabled", async () => {
+  vi.stubEnv("T3CODE_ANDROID_APK_UPDATE_URL", "https://example.com/android-update.json");
+  const config = await loadConfig("production");
+  expect(config.updates?.enabled).toBe(false);
+});
+
+it("requires the self-hosted OTA URL even when the fork sets the updates flag", async () => {
+  vi.stubEnv("T3CODE_ANDROID_APK_UPDATE_URL", "https://example.com/android-update.json");
+  vi.stubEnv("T3CODE_MOBILE_UPDATES_ENABLED", "1");
+  const config = await loadConfig("production");
+  expect(config.updates?.enabled).toBe(false);
+});
+
+it("requires the explicit OTA flag even when the fork sets the self-hosted URL", async () => {
+  vi.stubEnv("T3CODE_ANDROID_APK_UPDATE_URL", "https://example.com/android-update.json");
+  vi.stubEnv("T3CODE_MOBILE_UPDATES_URL", "https://ota.uiliugang.site/expo/manifest");
+  const config = await loadConfig("production");
+  expect(config.updates?.enabled).toBe(false);
+});
+
+it("enables self-hosted updates when the fork opts in explicitly", async () => {
+  vi.stubEnv("T3CODE_ANDROID_APK_UPDATE_URL", "https://example.com/android-update.json");
+  vi.stubEnv("T3CODE_MOBILE_UPDATES_ENABLED", "1");
+  vi.stubEnv("T3CODE_MOBILE_UPDATES_URL", "https://ota.uiliugang.site/expo/manifest");
+  const config = await loadConfig("production");
+  expect(config.updates?.enabled).toBe(true);
+  expect(config.updates?.url).toBe("https://ota.uiliugang.site/expo/manifest");
+});
+
+it("keeps updates enabled for the upstream default build", async () => {
+  const config = await loadConfig("production");
+  expect(config.updates?.enabled).toBe(true);
+});

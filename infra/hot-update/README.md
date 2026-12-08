@@ -73,12 +73,15 @@ envelope can be signed.
 ## Release workflow controls
 
 The `Fork macOS Linux and Android release` workflow chooses the Android mode from
-the certificate and whether the current fingerprint matches the latest
-`android-update.json`:
+the repository variable, the certificate, and whether the current fingerprint
+matches the latest `android-update.json`:
 
-- Native code unchanged and `EXPO_OTA_PRIVATE_KEY` present → sign and upload an
-  OTA envelope; no APK is built.
-- Native code changed, or no certificate → build a full signed APK.
+- `T3CODE_ANDROID_OTA_ENABLED` is `true`, the certificate is present, native code
+  is unchanged, and `EXPO_OTA_PRIVATE_KEY` is present → sign and upload an OTA
+  envelope; no APK is built.
+- `T3CODE_ANDROID_OTA_ENABLED` is not `true`, the certificate or private key is
+  missing, or native code changed → build a full signed APK. See
+  [Disable OTA by default](#disable-ota-by-default-repository-variable).
 
 Two `workflow_dispatch` inputs override the decision:
 
@@ -88,9 +91,34 @@ Two `workflow_dispatch` inputs override the decision:
   of building anything. It enumerates every `expo-android-*.envelope.json`
   currently in `hot-update-live`, signs a rollback for all active runtime
   versions (plus the checked-out source fingerprint), and uploads them with
-  `--clobber`. Missing certificate or `EXPO_OTA_PRIVATE_KEY` fails the run
-  instead of silently falling back to an APK build, so apps roll back to the
-  bundle embedded in their installed APK.
+  `--clobber`. A missing certificate or `EXPO_OTA_PRIVATE_KEY`, or
+  `T3CODE_ANDROID_OTA_ENABLED` not set to `true`, fails the run instead of
+  silently falling back to an APK build, so apps roll back to the bundle
+  embedded in their installed APK.
+
+## Disable OTA by default (repository variable)
+
+The self-hosted OTA pipeline is gated behind the repository variable
+`T3CODE_ANDROID_OTA_ENABLED`. Unless it is set to `true`, tagged releases
+**always build the full signed APK and update through GitHub Releases**, even
+when the certificate and `EXPO_OTA_PRIVATE_KEY` secret are configured. In that
+state `rollback_android_ota` fails instead of publishing rollback directives,
+and the prepare job explains the decision in the run summary.
+
+This keeps all OTA infrastructure (workflow steps, `infra/hot-update/*`,
+`.github/scripts/mobile-ota-pack.cjs`, and the certificate) in place while the
+Cloudflare Worker is not yet deployed.
+
+After deploying the Worker to `ota.uiliugang.site`, enable OTA from the GitHub
+repository Variables:
+
+```sh
+gh variable set T3CODE_ANDROID_OTA_ENABLED --body true
+```
+
+or add `T3CODE_ANDROID_OTA_ENABLED = true` under Settings → Secrets and
+variables → Actions → Variables. Setting it back to `false` (or deleting it)
+disables OTA again without touching the certificate or the workflow.
 
 ## Tests
 

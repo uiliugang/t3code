@@ -54,7 +54,7 @@ jobs:
       version_code: ${{ steps.version.outputs.version_code }}
       android_mode: ${{ steps.android_plan.outputs.android_mode }}
       android_fingerprint: ${{ steps.android_plan.outputs.android_fingerprint }}
-      has_ota_cert: ${{ steps.android_plan.outputs.has_ota_cert }}
+      ota_enabled: ${{ steps.android_plan.outputs.ota_enabled }}
     steps:
       - name: Debounce Android cache warmup
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -93,7 +93,7 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
       - uses: ./.github/actions/setup-ci-deps
-        if: steps.ota_cert.outputs.exists == 'true' && (github.ref_type == 'tag' || inputs.rollback_android_ota == true) && !inputs.android_only && !inputs.verify_cache
+        if: vars.T3CODE_ANDROID_OTA_ENABLED == 'true' && steps.ota_cert.outputs.exists == 'true' && (github.ref_type == 'tag' || inputs.rollback_android_ota == true) && !inputs.android_only && !inputs.verify_cache
         with:
           install-args: --filter=@t3tools/mobile...
       - id: android_plan
@@ -103,17 +103,26 @@ jobs:
           GH_REPO: ${{ github.repository }}
           IS_TAG: ${{ github.ref_type == 'tag' }}
           HAS_OTA_CERT: ${{ steps.ota_cert.outputs.exists }}
+          OTA_ENABLED_VAR: ${{ vars.T3CODE_ANDROID_OTA_ENABLED == 'true' }}
           HAS_OTA_KEY: ${{ secrets.EXPO_OTA_PRIVATE_KEY != '' }}
           FORCE_APK: ${{ inputs.force_android_apk == true }}
           ROLLBACK_OTA: ${{ inputs.rollback_android_ota == true }}
           ANDROID_ONLY: ${{ inputs.android_only == true }}
           VERIFY_CACHE: ${{ inputs.verify_cache == true }}
         run: |
-          echo "has_ota_cert=$HAS_OTA_CERT" >> "$GITHUB_OUTPUT"
+          ota_enabled=false
+          if [[ "$OTA_ENABLED_VAR" == true ]] && [[ "$HAS_OTA_CERT" == true ]]; then
+            ota_enabled=true
+          fi
+          echo "ota_enabled=$ota_enabled" >> "$GITHUB_OUTPUT"
 
           if [[ "$ROLLBACK_OTA" == true ]]; then
             if [[ "$ANDROID_ONLY" == true ]] || [[ "$VERIFY_CACHE" == true ]]; then
               echo "::error::Android OTA rollback cannot be combined with android_only or verify_cache. Re-run with a single mode." >&2
+              exit 1
+            fi
+            if [[ "$OTA_ENABLED_VAR" != true ]]; then
+              echo "::error::Android OTA rollback requires T3CODE_ANDROID_OTA_ENABLED=true. Configure the Cloudflare Worker ota.uiliugang.site and set the repository variable T3CODE_ANDROID_OTA_ENABLED=true first." >&2
               exit 1
             fi
             if [[ "$HAS_OTA_CERT" != true ]] || [[ "$HAS_OTA_KEY" != true ]]; then
@@ -122,10 +131,15 @@ jobs:
             fi
           fi
 
-          if [[ "$HAS_OTA_CERT" != true ]] || [[ "$ANDROID_ONLY" == true ]] || [[ "$VERIFY_CACHE" == true ]] || { [[ "$IS_TAG" != true ]] && [[ "$ROLLBACK_OTA" != true ]]; }; then
+          if [[ "$ota_enabled" != true ]] || [[ "$ANDROID_ONLY" == true ]] || [[ "$VERIFY_CACHE" == true ]] || { [[ "$IS_TAG" != true ]] && [[ "$ROLLBACK_OTA" != true ]]; }; then
             echo "android_mode=apk" >> "$GITHUB_OUTPUT"
             echo "android_fingerprint=" >> "$GITHUB_OUTPUT"
-            if [[ "$IS_TAG" == true ]] && [[ "$HAS_OTA_CERT" != true ]]; then
+            if [[ "$OTA_ENABLED_VAR" != true ]]; then
+              {
+                echo "### Android release mode: \`apk\`"
+                echo "- 仓库变量 \`T3CODE_ANDROID_OTA_ENABLED\` 未设为 \`true\`，Android OTA 已禁用，强制构建完整 APK"
+              } >> "$GITHUB_STEP_SUMMARY"
+            elif [[ "$IS_TAG" == true ]] && [[ "$HAS_OTA_CERT" != true ]]; then
               {
                 echo "### Android release mode: \`apk\`"
                 echo "- 未检测到 \`apps/mobile/certs/fork-ota-certificate.pem\`，Android 回退为完整 APK 构建"
@@ -278,11 +292,11 @@ jobs:
       T3CODE_ANDROID_GOOGLE_SERVICES_FILE: ${{ github.workspace }}/.github/config/google-services.fork.json
       T3CODE_ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
       T3CODE_MOBILE_VERSION: ${{ needs.prepare.outputs.version }}
-      T3CODE_MOBILE_UPDATES_ENABLED: ${{ needs.prepare.outputs.has_ota_cert == 'true' && '1' || '0' }}
-      T3CODE_MOBILE_UPDATES_URL: ${{ needs.prepare.outputs.has_ota_cert == 'true' && 'https://ota.uiliugang.site/expo/manifest' || '' }}
-      T3CODE_MOBILE_CODE_SIGNING_CERT: ${{ needs.prepare.outputs.has_ota_cert == 'true' && './certs/fork-ota-certificate.pem' || '' }}
-      T3CODE_ANDROID_APK_UPDATE_URL: ${{ needs.prepare.outputs.has_ota_cert == 'true' && 'https://ota.uiliugang.site/android/apk.json' || format('https://github.com/{0}/releases/latest/download/android-update.json', github.repository) }}
-      MOBILE_VERSION_POLICY: ${{ needs.prepare.outputs.has_ota_cert == 'true' && 'fingerprint' || 'appVersion' }}
+      T3CODE_MOBILE_UPDATES_ENABLED: ${{ needs.prepare.outputs.ota_enabled == 'true' && '1' || '0' }}
+      T3CODE_MOBILE_UPDATES_URL: ${{ needs.prepare.outputs.ota_enabled == 'true' && 'https://ota.uiliugang.site/expo/manifest' || '' }}
+      T3CODE_MOBILE_CODE_SIGNING_CERT: ${{ needs.prepare.outputs.ota_enabled == 'true' && './certs/fork-ota-certificate.pem' || '' }}
+      T3CODE_ANDROID_APK_UPDATE_URL: ${{ needs.prepare.outputs.ota_enabled == 'true' && 'https://ota.uiliugang.site/android/apk.json' || format('https://github.com/{0}/releases/latest/download/android-update.json', github.repository) }}
+      MOBILE_VERSION_POLICY: ${{ needs.prepare.outputs.ota_enabled == 'true' && 'fingerprint' || 'appVersion' }}
       EXPO_NO_GIT_STATUS: "1"
       NODE_OPTIONS: --max-old-space-size=4096
       CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -397,7 +411,7 @@ jobs:
         working-directory: apps/mobile
         run: vp exec expo prebuild --clean --platform android --no-install
       - name: Assert the APK resolves its runtimeVersion from the fingerprint
-        if: needs.prepare.outputs.android_mode == 'apk' && needs.prepare.outputs.has_ota_cert == 'true'
+        if: needs.prepare.outputs.android_mode == 'apk' && needs.prepare.outputs.ota_enabled == 'true'
         run: |
           # Under the fingerprint policy Expo only writes the file:fingerprint
           # reference here; the resolved hash lands in assets/fingerprint inside
@@ -429,11 +443,11 @@ jobs:
         if: needs.prepare.outputs.android_mode == 'apk'
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          HAS_OTA_CERT: ${{ needs.prepare.outputs.has_ota_cert }}
+          OTA_ENABLED: ${{ needs.prepare.outputs.ota_enabled }}
           ANDROID_FINGERPRINT: ${{ needs.prepare.outputs.android_fingerprint }}
         run: |
           apk=apps/mobile/android/app/build/outputs/apk/release/app-release.apk
-          if [[ "$HAS_OTA_CERT" == true && -n "$ANDROID_FINGERPRINT" ]]; then
+          if [[ "$OTA_ENABLED" == true && -n "$ANDROID_FINGERPRINT" ]]; then
             apk_fp="$(unzip -p "$apk" assets/fingerprint | tr -d '\r\n')"
             [[ "$apk_fp" == "$ANDROID_FINGERPRINT" ]] || {
               echo "APK assets/fingerprint ($apk_fp) does not match prepare fingerprint ($ANDROID_FINGERPRINT)." >&2

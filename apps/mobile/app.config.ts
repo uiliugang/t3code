@@ -125,6 +125,14 @@ if (mobileUpdatesUrl) {
 }
 const mobileCodeSigningCert = repoEnv.T3CODE_MOBILE_CODE_SIGNING_CERT?.trim() || undefined;
 const mobileCodeSigningKeyId = repoEnv.T3CODE_MOBILE_CODE_SIGNING_KEY_ID?.trim() || "main";
+const androidPackage = repoEnv.T3CODE_ANDROID_PACKAGE?.trim() || variant.androidPackage;
+// A fork-specific Android build (custom package or APK update source) must opt into
+// Expo updates explicitly so it never falls back to the upstream u.expo.dev endpoint.
+const isForkAndroidBuild =
+  Boolean(androidApkUpdateUrl) || androidPackage !== variant.androidPackage;
+const mobileUpdatesEnabled = isForkAndroidBuild
+  ? repoEnv.T3CODE_MOBILE_UPDATES_ENABLED === "1" && Boolean(mobileUpdatesUrl)
+  : repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0";
 if (
   androidVersionCode !== undefined &&
   (!Number.isInteger(androidVersionCode) ||
@@ -268,7 +276,7 @@ const config: ExpoConfig = {
   icon: variant.assets.appIcon,
   userInterfaceStyle: "automatic",
   updates: {
-    enabled: repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0",
+    enabled: mobileUpdatesEnabled,
     url: mobileUpdatesUrl ?? "https://u.expo.dev/d763fcb8-d37c-41ea-a773-b54a0ab4a454",
     checkAutomatically: "ON_LOAD",
     fallbackToCacheTimeout: 0,
@@ -330,7 +338,7 @@ const config: ExpoConfig = {
   },
   android: {
     icon: variant.assets.appIcon,
-    package: repoEnv.T3CODE_ANDROID_PACKAGE ?? variant.androidPackage,
+    package: androidPackage,
     ...(androidVersionCode === undefined ? {} : { versionCode: androidVersionCode }),
     ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }

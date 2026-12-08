@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off - Workflow tests execute checked-in shell and expressions.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeVM from "node:vm";
 import { assert, it } from "@effect/vitest";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
@@ -20,10 +22,12 @@ const decodeWorkflow = Schema.decodeUnknownSync(
       concurrency: Schema.Struct({ group: Schema.String, "cancel-in-progress": Schema.String }),
       jobs: Schema.Struct({
         prepare: Schema.Struct({
+          outputs: Schema.Record(Schema.String, Schema.String),
           steps: Schema.Array(workflowStep),
         }),
         android: Schema.Struct({
           needs: Schema.Union([Schema.String, Schema.Array(Schema.String)]),
+          env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
           steps: Schema.Array(workflowStep),
         }),
         macos: Schema.Struct({
@@ -63,9 +67,49 @@ const context = (
   inputs,
 });
 
+// GitHub's `format` helper is not a JavaScript global; workflow expressions use it for URLs.
+const githubFormat = (template: string, ...args: unknown[]) =>
+  template.replace(/\{(\d+)\}/g, (_, index: string) => String(args[Number(index)]));
+
 // These expressions use equality and boolean operators shared with JavaScript.
-const evaluate = (expression: string, input: ReturnType<typeof context>): unknown =>
-  NodeVM.runInNewContext(expression.replace(/^\$\{\{|\}\}$/g, "").trim(), input);
+const evaluate = (expression: string, input: object): unknown =>
+  NodeVM.runInNewContext(expression.replace(/^\$\{\{|\}\}$/g, "").trim(), {
+    format: githubFormat,
+    ...input,
+  });
+
+const runAndroidPlan = (env: Record<string, string>) => {
+  const workflow = readWorkflow();
+  const step = workflow.jobs.prepare.steps.find(
+    (candidate) => candidate.name === "Decide Android release mode (APK vs OTA)",
+  );
+  if (!step?.run) throw new Error("Expected the Android release mode step.");
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "android-plan-"));
+  const outputPath = NodePath.join(dir, "output");
+  const summaryPath = NodePath.join(dir, "summary");
+  NodeFS.writeFileSync(outputPath, "");
+  NodeFS.writeFileSync(summaryPath, "");
+  const result = NodeChildProcess.spawnSync("bash", ["-c", step.run], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GITHUB_OUTPUT: outputPath,
+      GITHUB_STEP_SUMMARY: summaryPath,
+      GH_REPO: "uiliugang/t3code",
+      ANDROID_ONLY: "false",
+      VERIFY_CACHE: "false",
+      FORCE_APK: "false",
+      ROLLBACK_OTA: "false",
+      ...env,
+    },
+  });
+  return {
+    ...result,
+    outputs: NodeFS.readFileSync(outputPath, "utf8"),
+    summary: NodeFS.readFileSync(summaryPath, "utf8"),
+    cleanup: () => NodeFS.rmSync(dir, { recursive: true, force: true }),
+  };
+};
 
 it("waits before checkout only for automatic main warmups and preserves release routing", () => {
   const workflow = readWorkflow();
@@ -148,7 +192,123 @@ it("hashes the release version into the prepare fingerprint and checks it inside
     verifyStep.env?.ANDROID_FINGERPRINT ?? "",
     /needs\.prepare\.outputs\.android_fingerprint/u,
   );
-  assert.match(verifyStep.env?.HAS_OTA_CERT ?? "", /needs\.prepare\.outputs\.has_ota_cert/u);
+  assert.match(verifyStep.env?.OTA_ENABLED ?? "", /needs\.prepare\.outputs\.ota_enabled/u);
+  assert.include(verifyStep.run, '"$OTA_ENABLED" == true');
+});
+
+it("installs OTA dev dependencies only when the repository variable enables OTA", () => {
+  const step = readWorkflow().jobs.prepare.steps.find(
+    (candidate) => candidate.if?.includes("steps.ota_cert.outputs.exists") === true,
+  );
+  if (!step?.if) throw new Error("Expected the setup-ci-deps condition.");
+  assert.include(step.if, "vars.T3CODE_ANDROID_OTA_ENABLED == 'true'");
+});
+
+it("disables OTA when the repository variable is off even with the certificate present", () => {
+  const result = runAndroidPlan({
+    OTA_ENABLED_VAR: "false",
+    HAS_OTA_CERT: "true",
+    HAS_OTA_KEY: "true",
+    IS_TAG: "true",
+  });
+  try {
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.outputs, /^ota_enabled=false$/mu);
+    assert.match(result.outputs, /^android_mode=apk$/mu);
+    assert.match(result.outputs, /^android_fingerprint=$/mu);
+    assert.include(result.summary, "T3CODE_ANDROID_OTA_ENABLED");
+    assert.include(result.summary, "Android OTA 已禁用");
+  } finally {
+    result.cleanup();
+  }
+});
+
+it("maps the repository variable into the plan step and its ota_enabled output", () => {
+  const workflow = readWorkflow();
+  assert.equal(
+    workflow.jobs.prepare.outputs.ota_enabled,
+    "${{ steps.android_plan.outputs.ota_enabled }}",
+  );
+  const planStep = workflow.jobs.prepare.steps.find((step) => step.name?.includes("APK vs OTA"));
+  if (!planStep?.env) throw new Error("Expected the Android release mode step.");
+  assert.equal(planStep.env.OTA_ENABLED_VAR, "${{ vars.T3CODE_ANDROID_OTA_ENABLED == 'true' }}");
+});
+
+it("keeps the APK path when OTA is enabled on a branch", () => {
+  const result = runAndroidPlan({
+    OTA_ENABLED_VAR: "true",
+    HAS_OTA_CERT: "true",
+    IS_TAG: "false",
+  });
+  try {
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.outputs, /^ota_enabled=true$/mu);
+    assert.match(result.outputs, /^android_mode=apk$/mu);
+  } finally {
+    result.cleanup();
+  }
+});
+
+it("refuses an OTA rollback when the repository variable is off", () => {
+  const result = runAndroidPlan({
+    OTA_ENABLED_VAR: "false",
+    HAS_OTA_CERT: "true",
+    HAS_OTA_KEY: "true",
+    ROLLBACK_OTA: "true",
+    IS_TAG: "true",
+  });
+  try {
+    assert.ifError(result.error);
+    assert.notEqual(result.status, 0);
+    assert.include(result.stderr, "T3CODE_ANDROID_OTA_ENABLED=true");
+  } finally {
+    result.cleanup();
+  }
+});
+
+it("falls back to GitHub Releases APK settings when OTA is disabled", () => {
+  const env = readWorkflow().jobs.android.env;
+  if (!env) throw new Error("Expected the android job env.");
+  const otaEnvKeys = [
+    "T3CODE_MOBILE_UPDATES_ENABLED",
+    "T3CODE_MOBILE_UPDATES_URL",
+    "T3CODE_MOBILE_CODE_SIGNING_CERT",
+    "T3CODE_ANDROID_APK_UPDATE_URL",
+    "MOBILE_VERSION_POLICY",
+  ] as const;
+  const evaluateEnv = (otaEnabled: string) =>
+    Object.fromEntries(
+      otaEnvKeys.map((key) => [
+        key,
+        evaluate(env[key] ?? "", {
+          github: { repository: "uiliugang/t3code" },
+          needs: { prepare: { outputs: { ota_enabled: otaEnabled } } },
+        }),
+      ]),
+    );
+
+  const disabled = evaluateEnv("false");
+  assert.equal(disabled.T3CODE_MOBILE_UPDATES_ENABLED, "0");
+  assert.equal(disabled.T3CODE_MOBILE_UPDATES_URL, "");
+  assert.equal(disabled.T3CODE_MOBILE_CODE_SIGNING_CERT, "");
+  assert.equal(
+    disabled.T3CODE_ANDROID_APK_UPDATE_URL,
+    "https://github.com/uiliugang/t3code/releases/latest/download/android-update.json",
+  );
+  assert.equal(disabled.MOBILE_VERSION_POLICY, "appVersion");
+  assert.notInclude(JSON.stringify(disabled), "ota.uiliugang.site");
+
+  const enabled = evaluateEnv("true");
+  assert.equal(enabled.T3CODE_MOBILE_UPDATES_ENABLED, "1");
+  assert.equal(enabled.T3CODE_MOBILE_UPDATES_URL, "https://ota.uiliugang.site/expo/manifest");
+  assert.equal(enabled.T3CODE_MOBILE_CODE_SIGNING_CERT, "./certs/fork-ota-certificate.pem");
+  assert.equal(
+    enabled.T3CODE_ANDROID_APK_UPDATE_URL,
+    "https://ota.uiliugang.site/android/apk.json",
+  );
+  assert.equal(enabled.MOBILE_VERSION_POLICY, "fingerprint");
 });
 
 it("replaces earlier main warmups without cancelling tag releases or manual cache checks", () => {

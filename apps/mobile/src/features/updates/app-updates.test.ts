@@ -191,4 +191,18 @@ describe("installAppUpdateChecks", () => {
 
     expect(remove).toHaveBeenCalledOnce();
   });
+
+  it("does nothing when expo-updates is disabled", async () => {
+    vi.mocked(AppState.addEventListener).mockClear();
+    const client = makeUpdateClient({ isEnabled: false });
+
+    const dispose = installAppUpdateChecks(client);
+    dispose();
+
+    expect(client.checkForUpdateAsync).not.toHaveBeenCalled();
+    expect(AppState.addEventListener).not.toHaveBeenCalled();
+
+    await runAppUpdateCheck({ client });
+    expect(client.checkForUpdateAsync).not.toHaveBeenCalled();
+  });
 });
