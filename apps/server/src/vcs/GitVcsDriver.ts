@@ -2877,7 +2877,18 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       if (topLevel === undefined || head === undefined || previous.head !== head) return false;
       if (prefix !== "" || indexPath === undefined) return false;
       if (yield* isWorkspaceIgnored(cwd, prefix)) return false;
-      const config = yield* readCheckpointConfig(cwd);
+      const [config, { stdout: headTree }] = yield* Effect.all(
+        [
+          readCheckpointConfig(cwd),
+          execute({
+            operation: VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
+            cwd,
+            args: ["rev-parse", "--verify", `${head}^{tree}`],
+          }),
+        ],
+        { concurrency: 2 },
+      );
+      if (headTree.trim() !== previous.tree) return false;
       if (
         !canProbeCheckoutStatus(config, true) ||
         config.stdoutInvalidUtf8 ||
@@ -2891,12 +2902,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       if (sparse !== undefined && CheckpointCaptureIndex.gitBool(sparse)) return false;
       const split = configValue("core.splitindex");
       if (split !== undefined && CheckpointCaptureIndex.gitBool(split)) return false;
-      const { stdout: headTree } = yield* execute({
-        operation: VcsProcess.CHECKPOINT_CAPTURE_OPERATION,
-        cwd,
-        args: ["rev-parse", "--verify", `${head}^{tree}`],
-      });
-      if (headTree.trim() !== previous.tree) return false;
       const probe = yield* probeCheckoutStatus(
         cwd,
         head,

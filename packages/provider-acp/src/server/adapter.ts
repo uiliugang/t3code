@@ -10055,13 +10055,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const pending = yield* Ref.get(pendingDeferredReset);
           if (pending === undefined) return;
           if (threadId !== null && pending.threadId !== threadId) {
-            yield* Ref.set(pendingDeferredReset, undefined);
+            yield* Ref.update(pendingDeferredReset, (current) =>
+              current === pending ? undefined : current,
+            );
             yield* cancelDeferredReset(pending);
             yield* spawnFreshRuntimeForThread(threadId);
             return;
           }
-          yield* Ref.set(pendingDeferredReset, undefined);
           const exit = yield* Deferred.await(pending.deferred).pipe(Effect.exit);
+          yield* Ref.update(pendingDeferredReset, (current) =>
+            current === pending ? undefined : current,
+          );
           if (Exit.isSuccess(exit)) return;
           // The pre-warm failed; the caller still needs a runtime it can use.
           yield* spawnFreshRuntimeForThread(threadId);
@@ -11677,8 +11681,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const startTurnUnlocked = Effect.fn("AcpAdapterV2.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
             yield* awaitRuntimeTeardown();
+            yield* awaitPendingDeferredReset(turnInput.threadId);
             if (turnInput.providerThread.nativeThreadRef === null) {
-              yield* awaitPendingDeferredReset(turnInput.threadId);
               const adoptedSessionId = yield* Ref.get(activeSessionId);
               if (adoptedSessionId === null) {
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
@@ -13437,6 +13441,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               return yield* runtimeTransitionPermit.withPermit(
                 Effect.gen(function* () {
                   yield* awaitRuntimeTeardown();
+                  yield* awaitPendingDeferredReset(snapshotInput.providerThread.appThreadId);
                   useProviderThreadIdentity(snapshotInput.providerThread);
                   yield* restartRuntimeAfterTeardownIfRequired(
                     snapshotInput.providerThread.appThreadId,

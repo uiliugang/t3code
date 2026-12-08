@@ -190,6 +190,7 @@ const recalledRewinds = new Map<
 // confirmation reuses them, and a cancelled dialog drops them.
 let prefetchedRevertedMessageAttachments:
   | {
+      readonly environmentId: EnvironmentId;
       readonly messageId: MessageId;
       readonly attachmentIds: ReadonlySet<string>;
       readonly files: Promise<ReadonlyMap<string, File>>;
@@ -224,6 +225,7 @@ export function prefetchRevertedMessageAttachments(input: {
   // A cancelled dialog may never await this; the confirmation still sees the rejection.
   void files.catch(() => {});
   prefetchedRevertedMessageAttachments = {
+    environmentId: input.environmentId,
     messageId: input.message.id,
     attachmentIds: new Set(attachments.map((attachment) => attachment.id)),
     files,
@@ -231,12 +233,14 @@ export function prefetchRevertedMessageAttachments(input: {
 }
 
 function takePrefetchedRevertedMessageAttachments(
+  environmentId: EnvironmentId,
   messageId: MessageId,
   requested: ReadonlyArray<{ readonly id: string }>,
 ): Promise<ReadonlyMap<string, File>> | undefined {
   const prefetched = prefetchedRevertedMessageAttachments;
   if (
     prefetched === undefined ||
+    prefetched.environmentId !== environmentId ||
     prefetched.messageId !== messageId ||
     !requested.every((attachment) => prefetched.attachmentIds.has(attachment.id))
   ) {
@@ -380,7 +384,11 @@ export async function rewindToMessage(input: {
       requested.length === 0
         ? []
         : await (async () => {
-            const prefetched = takePrefetchedRevertedMessageAttachments(message.id, requested);
+            const prefetched = takePrefetchedRevertedMessageAttachments(
+              environmentId,
+              message.id,
+              requested,
+            );
             if (prefetched !== undefined) {
               const prepared = await prefetched.catch(() => undefined);
               if (prepared !== undefined) {
