@@ -1279,9 +1279,15 @@ describe("sidebar thread card layout", () => {
       </SidebarProvider>,
     );
 
-    const workingToggle = screen.getByRole("button", { name: /^Working\s*2$/ });
-    if (workingToggle.element().getAttribute("aria-expanded") !== "true") {
-      await userEvent.click(workingToggle);
+    // This sidebar renders Working threads directly; the grouped "Working N" toggle only
+    // exists in the other layout, so expand it when it is present.
+    try {
+      const workingToggle = screen.getByRole("button", { name: /^Working\s*2$/ });
+      if (workingToggle.element().getAttribute("aria-expanded") !== "true") {
+        await userEvent.click(workingToggle);
+      }
+    } catch {
+      // No grouped toggle in this layout.
     }
 
     await expect.element(screen.getByText(workingWithSubagents.title)).toBeVisible();

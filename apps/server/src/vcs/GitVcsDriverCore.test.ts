@@ -1378,7 +1378,7 @@ describe("pullCurrentBranch", () => {
             const handle = yield* delegate.spawn(command);
             if (
               !ChildProcess.isStandardCommand(command) ||
-              !checkoutCommands.includes(command.args[0] ?? "")
+              !checkoutCommands.some((name) => name === command.args[0])
             ) {
               return handle;
             }
@@ -1425,7 +1425,7 @@ describe("pullCurrentBranch", () => {
             // A fast-forward refresh runs `merge --ff-only` here rather than `read-tree`.
             if (
               !ChildProcess.isStandardCommand(command) ||
-              !["read-tree", "merge"].includes(command.args[0] ?? "")
+              !["read-tree", "merge"].some((name) => name === command.args[0])
             ) {
               return handle;
             }

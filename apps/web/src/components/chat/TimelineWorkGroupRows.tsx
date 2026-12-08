@@ -87,6 +87,9 @@ export const WorkGroupSection = memo(function WorkGroupSection({
     const item = entry.projectedItem?.item;
     return (
       (item?.type === "approval_request" && pendingApprovals.has(item.requestId)) ||
+      // Keep every non-reasoning entry: a failed turn can leave a lone in-progress tool that
+      // still needs to render. Only reasoning rows need the visibility filter.
+      entry.itemType !== "reasoning" ||
       workEntryIsVisibleInGroup(entry, isExpandedToolGroup)
     );
   });

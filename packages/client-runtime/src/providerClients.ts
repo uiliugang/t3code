@@ -26,13 +26,6 @@ export const openRouterIcon: ProviderIcon = {
   ],
 };
 
-// ElevenLabs' two-bar mark from https://elevenlabs.io/brand.
-export const elevenLabsIcon: ProviderIcon = {
-  viewBox: "0 0 24 24",
-  fill: { light: "#000000", dark: "#FFFFFF" },
-  paths: [{ d: "M7 3h3.5v18H7zM13.5 3H17v18h-3.5z" }],
-};
-
 // xAI's mark, used by its speech APIs.
 export const xaiIcon: ProviderIcon = {
   viewBox: "0 0 24 24",

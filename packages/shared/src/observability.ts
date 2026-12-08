@@ -615,19 +615,6 @@ export const withoutRoutineSpans = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     return rest;
   });
 
-/** The local file tracer's routine sampling, for client spans that reach the trace file over OTLP. */
-export function isDroppableRoutineOtlpRecord(record: OtlpTraceRecord): boolean {
-  return (
-    record.attributes[ROUTINE_ATTRIBUTE] === true &&
-    // Effect's OTLP exporter sends success and interruption as Unset; interruption also sets this.
-    record.status?.code === "0" &&
-    record.attributes["effect.fiber.interrupted"] !== true &&
-    record.events.length === 0 &&
-    record.durationMs < Number(SLOW_ROUTINE_SPAN_NANOS) / 1_000_000 &&
-    !keepRoutineSample(record.spanId)
-  );
-}
-
 // Keyed per span: background fibers share the boot trace, and recurring ticks reuse one parent span.
 function shouldDropRoutineSpan(input: {
   readonly isRoutine: boolean;

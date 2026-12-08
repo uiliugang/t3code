@@ -4035,13 +4035,18 @@ const make = Effect.gen(function* () {
     });
     void broadcastViewport(tab).catch(constVoid);
     if (!streamPaused) {
-      const generationBeforeStart = liveFrameGeneration;
-      yield* Effect.promise(() => startScreencast(1));
-      // An idle page does not repaint for a new screencast, so the viewer
-      // starts from a still unless a live frame beat it.
-      if (!viewerClosed && !streamPaused && liveFrameGeneration === generationBeforeStart) {
-        yield* Effect.forkScoped(Effect.promise(() => pushStill(false)));
-      }
+      // A hidden desktop page can stall capture; it must not hold the viewer's WebSocket handshake.
+      yield* Effect.forkScoped(
+        Effect.gen(function* () {
+          const generationBeforeStart = liveFrameGeneration;
+          yield* Effect.promise(() => startScreencast(1));
+          // An idle page does not repaint for a new screencast, so the viewer
+          // starts from a still unless a live frame beat it.
+          if (!viewerClosed && !streamPaused && liveFrameGeneration === generationBeforeStart) {
+            yield* Effect.promise(() => pushStill(false));
+          }
+        }),
+      );
     }
     const setPaused: ServerBrowserViewer["setPaused"] = Effect.fn("ServerBrowser.setPaused")(
       (paused: boolean) =>
