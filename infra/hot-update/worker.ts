@@ -144,7 +144,7 @@ export async function handleRequest(
   const repo = env.GITHUB_REPO?.trim() || DEFAULT_GITHUB_REPO;
   const liveTag = env.LIVE_TAG?.trim() || DEFAULT_LIVE_TAG;
   const ttlSeconds = parseCacheTtl(env.CACHE_TTL_SECONDS);
-  const fetchImpl = deps?.fetchImpl ?? fetch;
+  const fetchImpl = deps?.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const cache = deps && "cache" in deps ? deps.cache : getDefaultCache();
 
   if (url.pathname === "/android/apk.json") {

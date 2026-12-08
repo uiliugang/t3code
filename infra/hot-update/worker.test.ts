@@ -34,18 +34,20 @@ const SIGNATURE = 'sig="dGVzdC1zaWc=", keyid="main", alg="rsa-v1_5-sha256"';
 
 describe("hot-update worker", () => {
   it("returns 200 with exact raw manifest bytes and Expo v1 headers", async () => {
-    const fetchImpl = vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({
-            kind: "manifest",
-            updateId: "11111111-2222-4333-8444-555555555555",
-            signature: SIGNATURE,
-            body: RAW_MANIFEST,
-          }),
-          { status: 200 },
-        ),
-    );
+    using fetchImpl = vi.spyOn(globalThis, "fetch").mockImplementation(async function (
+      this: unknown,
+    ) {
+      expect(this === globalThis).toBe(true);
+      return new Response(
+        JSON.stringify({
+          kind: "manifest",
+          updateId: "11111111-2222-4333-8444-555555555555",
+          signature: SIGNATURE,
+          body: RAW_MANIFEST,
+        }),
+        { status: 200 },
+      );
+    });
 
     const response = await handleRequest(
       new Request("https://ota.uiliugang.site/expo/manifest", {
@@ -57,7 +59,7 @@ describe("hot-update worker", () => {
       }),
       {},
       undefined,
-      { fetchImpl, cache: makeMemoryCache() },
+      { cache: makeMemoryCache() },
     );
 
     expect(response.status).toBe(200);
