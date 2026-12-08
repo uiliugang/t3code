@@ -6,7 +6,7 @@ import {
   type RuntimeMode,
 } from "@t3tools/contracts";
 
-import { desktopLocalBackendId, isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
+import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { isLoopbackHostname } from "~/environments/primary/target";
 
 export type FolderDropTarget = "local" | "remote" | { readonly wslBackendId: string };
@@ -30,10 +30,6 @@ export function folderDropTarget(input: {
       : "local";
   }
   if (!input.isDesktopRenderer) return "remote";
-  if (input.connection !== null) {
-    const backendId = desktopLocalBackendId(input.connection.target);
-    if (backendId?.startsWith("wsl:")) return { wslBackendId: backendId };
-  }
   if (input.hostEnvironmentId != null && input.environmentId === input.hostEnvironmentId) {
     return "local";
   }

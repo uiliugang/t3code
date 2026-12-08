@@ -316,7 +316,16 @@ const makeRegistry = Effect.fn("makeSourceControlProviderRegistry")(function* (i
                 : {}),
             };
           }),
-          Effect.orElseSucceed(() => resolved),
+          Effect.mapError(
+            (cause) =>
+              new SourceControlProviderError({
+                provider: kind,
+                operation: "get",
+                cwd: config.cwd,
+                detail: "Could not read integration settings.",
+                cause,
+              }),
+          ),
         );
       }),
     );

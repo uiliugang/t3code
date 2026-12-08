@@ -429,11 +429,11 @@ it("waits for a ready agent to start, and Start without an agent still finishes 
   using _now = setup();
   appAtomRegistry.set(state.providers as Atom.Writable<ReadonlyArray<ServerProvider>>, []);
   await using _screen = await mountWelcome();
-  expect(button("Import 2 projects and start").disabled).toBe(true);
+  expect(button("Start").disabled).toBe(true);
 
   await click("Start without an agent");
   await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
-  expect(state.createProject).toHaveBeenCalledTimes(2);
+  expect(state.createProject).not.toHaveBeenCalled();
 });
 
 it("blocks leaving the page until the imported projects have landed", async () => {
@@ -641,7 +641,7 @@ it("offers Update for a signed-in agent whose version is broken, and keeps Start
     (element) => element.textContent?.trim() === "Update",
   );
   expect(update?.getAttribute("href")).toContain("/settings/providers");
-  expect(button("Import 2 projects and start").disabled).toBe(true);
+  expect(button("Start").disabled).toBe(true);
 });
 
 it("checks an agent again once its install command finishes in the setup terminal", async () => {

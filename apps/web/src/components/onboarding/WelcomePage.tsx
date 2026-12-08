@@ -273,9 +273,8 @@ export function WelcomePage({
     holdPageRef,
     onDone: finish,
   });
-  // Without import permission, starting skips writing projects; the scan runs even while the
-  // projects section is hidden, so the default selection can still be imported then.
-  const selected = projectImport.canWrite ? projectImport.selected : [];
+  // Without import permission, or while the projects are hidden, starting skips them.
+  const selected = projectImport.canWrite && projectsOpen ? projectImport.selected : [];
   const newCount = selected.filter(projectImport.isNew).length;
   const start = () => {
     keepChoicesRef.current =
