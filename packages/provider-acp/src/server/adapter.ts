@@ -11756,10 +11756,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
             yield* awaitRuntimeTeardown();
             yield* awaitPendingDeferredReset(turnInput.threadId);
-            if ((yield* Ref.get(activeSessionId)) === null) {
-              yield* spawnFreshRuntimeForThread(turnInput.threadId);
-            }
             if (turnInput.providerThread.nativeThreadRef === null) {
+              // Rolled-back threads have no native session to resume: a failed deferred pre-warm
+              // or first fallback still needs a fresh runtime to adopt.
+              if ((yield* Ref.get(activeSessionId)) === null) {
+                yield* spawnFreshRuntimeForThread(turnInput.threadId);
+              }
               const adoptedSessionId = yield* Ref.get(activeSessionId);
               if (adoptedSessionId === null) {
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
