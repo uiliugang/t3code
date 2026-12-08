@@ -47,14 +47,27 @@ X.509 certificate:
 
 ```sh
 mkdir -p ~/.t3/secrets/expo-ota-keys apps/mobile/certs
-openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
   -subj "/CN=T3 Code OTA" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,digitalSignature,keyCertSign" \
+  -addext "extendedKeyUsage=critical,codeSigning" \
+  -addext "subjectKeyIdentifier=hash" \
   -keyout ~/.t3/secrets/expo-ota-keys/ota-private-key.pem \
   -out apps/mobile/certs/fork-ota-certificate.pem
 ```
 
+The `-addext` flags are required, not cosmetic. `expo-updates` on Android only
+accepts a code-signing certificate: `CertificateChain.isCodeSigningCertificate()`
+checks for X509v3 Key Usage: Digital Signature and Extended Key Usage: Code
+Signing (OID `1.3.6.1.5.5.7.3.3`). A certificate without them parses fine but
+every OTA and rollback is rejected at install time.
+
 - Commit `apps/mobile/certs/fork-ota-certificate.pem`. `apps/mobile/.gitignore`
   whitelists it explicitly.
+- The certificate is valid for 3650 days. Installed apps verify updates against
+  the certificate embedded in their APK, so renew before expiry and ship a new
+  APK; replacing either the key pair or the certificate also requires a new APK.
 - Store the private key as the `EXPO_OTA_PRIVATE_KEY` repository secret:
 
   ```sh

@@ -1,3 +1,7 @@
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
@@ -17,6 +21,71 @@ async function loadConfig(variant: string | undefined) {
   vi.resetModules();
   vi.stubEnv("APP_VARIANT", variant);
   return (await import("./app.config.ts")).default;
+}
+
+// expo-updates Android's CertificateChain.isCodeSigningCertificate() requires
+// X509v3 Key Usage digitalSignature and Extended Key Usage codeSigning. Node's
+// X509Certificate API does not expose the raw keyUsage bits, so parse the DER
+// directly; without them every OTA and rollback is rejected on device.
+const KEY_USAGE_OID = Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x0f]); // 2.5.29.15
+const CODE_SIGNING_EKU_OID = Buffer.from([
+  0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x03,
+]); // 1.3.6.1.5.5.7.3.3
+
+type DerTlv = { tag: number; contentStart: number; end: number };
+
+function readDerTlv(der: Buffer, offset: number): DerTlv | undefined {
+  if (offset + 2 > der.length) return undefined;
+  const tag = der[offset];
+  const firstLengthByte = der[offset + 1];
+  if (tag === undefined || firstLengthByte === undefined) return undefined;
+
+  let contentStart = offset + 2;
+  let length = firstLengthByte;
+  if ((length & 0x80) !== 0) {
+    const lengthByteCount = length & 0x7f;
+    if (
+      lengthByteCount === 0 ||
+      lengthByteCount > 4 ||
+      contentStart + lengthByteCount > der.length
+    ) {
+      return undefined;
+    }
+    length = 0;
+    for (let index = 0; index < lengthByteCount; index += 1) {
+      const byte = der[contentStart + index];
+      if (byte === undefined) return undefined;
+      length = length * 256 + byte;
+    }
+    contentStart += lengthByteCount;
+  }
+
+  const end = contentStart + length;
+  return end > der.length ? undefined : { tag, contentStart, end };
+}
+
+function hasDigitalSignatureKeyUsage(der: Buffer): boolean {
+  const oidOffset = der.indexOf(KEY_USAGE_OID);
+  if (oidOffset === -1) return false;
+
+  let value = readDerTlv(der, oidOffset + KEY_USAGE_OID.length);
+  if (value?.tag === 0x01) {
+    value = readDerTlv(der, value.end); // Skip the critical BOOLEAN.
+  }
+  if (value?.tag !== 0x04) return false; // extnValue OCTET STRING
+
+  const bitString = readDerTlv(der, value.contentStart);
+  if (bitString?.tag !== 0x03) return false;
+  const unusedBits = der[bitString.contentStart];
+  const firstDataByte = der[bitString.contentStart + 1];
+  if (unusedBits === undefined || firstDataByte === undefined) return false;
+
+  // Digital Signature is bit 0 of the keyUsage BIT STRING.
+  return (firstDataByte & 0x80) !== 0;
+}
+
+function hasCodeSigningExtendedKeyUsage(der: Buffer): boolean {
+  return der.indexOf(CODE_SIGNING_EKU_OID) !== -1;
 }
 
 it.each(["prod"])("rejects APP_VARIANT=%j before selecting production IDs", async (value) => {
@@ -95,6 +164,25 @@ it("configures self-hosted Expo updates with code signing", async () => {
     keyid: "main",
     alg: "rsa-v1_5-sha256",
   });
+});
+
+it("ships an expo-updates Android code-signing certificate", () => {
+  const certificatePath = NodePath.resolve(import.meta.dirname, "certs/fork-ota-certificate.pem");
+  const certificate = new NodeCrypto.X509Certificate(NodeFS.readFileSync(certificatePath));
+
+  // Without these two flags Android's CertificateChain rejects every OTA and
+  // rollback, so a regenerated certificate must keep them.
+  expect(hasDigitalSignatureKeyUsage(certificate.raw)).toBe(true);
+  expect(hasCodeSigningExtendedKeyUsage(certificate.raw)).toBe(true);
+
+  expect(certificate.subject).toBe(certificate.issuer);
+  expect(certificate.verify(certificate.publicKey)).toBe(true);
+  expect(new Date(certificate.validTo).getTime()).toBeGreaterThan(
+    new Date(certificate.validFrom).getTime(),
+  );
+  expect(certificate.publicKey.asymmetricKeyType).toBe("rsa");
+  expect(certificate.publicKey.asymmetricKeyDetails).toMatchObject({ modulusLength: 2048 });
+  expect(certificate.signatureAlgorithm).toBe("sha256WithRSAEncryption");
 });
 
 it.each(["http://ota.uiliugang.site/expo/manifest", "https://user:pass@ota.uiliugang.site/expo"])(
