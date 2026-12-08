@@ -95,6 +95,8 @@ vi.mock(import("~/state/issues"), async (original) => {
           url: `https://github.com/owner/repo/issues/${key}`,
           capabilities: { ...detail.capabilities, comment: true },
           viewerPermissions: { ...detail.viewerPermissions, comment: true },
+          // The draft test exercises the internal/public audience switch.
+          commentAudiences: true,
         }),
       ),
     ]),
@@ -207,10 +209,13 @@ describe("IssueDetailPanel", () => {
     await send.click();
     await expect.element(field).toHaveValue("");
     expect(state.comment.mock.calls.map(([value]) => value)).toEqual([
-      { environmentId: "env-1", input: { ...commentReference, body: "We have shipped a fix." } },
       {
         environmentId: "env-1",
-        input: { ...commentReference, body: "Customer confirmed on a call." },
+        input: { ...commentReference, body: "We have shipped a fix.", audience: "internal" },
+      },
+      {
+        environmentId: "env-1",
+        input: { ...commentReference, body: "Customer confirmed on a call.", audience: "internal" },
       },
     ]);
   });
@@ -251,7 +256,12 @@ describe("IssueDetailPanel", () => {
     await using screen = await render(panel("8"));
     const field = screen.getByRole("textbox", { name: "Add a comment" });
     const send = screen.getByRole("button", { name: "Comment", exact: true });
+    const internal = screen.getByRole("button", { name: "Internal note" });
     await userEvent.fill(field, body);
+    await userEvent.keyboard("{Control>}{Alt>}{Enter}{/Alt}{/Control}");
+    expect(state.comment).not.toHaveBeenCalled();
+    await internal.click();
+    await page.getByRole("menuitemradio", { name: "Reply to customer" }).click();
 
     await screen.rerender(panel("9"));
     await expect.element(field).toHaveValue("");
@@ -267,7 +277,7 @@ describe("IssueDetailPanel", () => {
     await expect.element(field).toHaveFocus();
     expect(state.comment).toHaveBeenLastCalledWith({
       environmentId: "draft-env",
-      input: { ...reference, key: "8", body },
+      input: { ...reference, key: "8", body, audience: "public" },
     });
   });
 });

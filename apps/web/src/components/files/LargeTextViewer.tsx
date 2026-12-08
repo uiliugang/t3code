@@ -11,6 +11,7 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { FileSurfaceFailure, FileSurfaceLoading, FileSurfaceNotice } from "./fileSurfaceChrome";
 import {
+  LARGE_TEXT_MAX_BYTES,
   LARGE_TEXT_MAX_COLUMNS,
   PREVIEW_PAGE_ROWS,
   type TextPreviewResult,
@@ -78,6 +79,7 @@ export default function LargeTextViewer(props: {
   readonly text?: string;
   readonly truncated?: boolean;
   readonly sizeBytes?: number;
+  readonly isLocalFile?: boolean;
   readonly onRetry?: () => void;
   readonly copyContents?: RefObject<(() => Promise<string>) | null>;
   readonly delimiter: "," | "\t" | null;
@@ -97,7 +99,9 @@ export default function LargeTextViewer(props: {
   });
   const [meta, setMeta] = useState<Meta | null>(initial?.meta ?? null);
   const [pages, setPages] = useState(initial?.pages ?? new Map<number, string[][]>());
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Extract<TextPreviewResult, { type: "error" }> | null>(null);
+  const [loadAnyway, setLoadAnyway] = useState(false);
+  const allowLargeFile = props.isLocalFile === true || loadAnyway;
   const worker = useRef<Worker | null>(null);
   const workerReady = useRef(false);
   const clipboardSession = useRef<{ writing: boolean; staged?: string }>({ writing: false });
@@ -145,7 +149,7 @@ export default function LargeTextViewer(props: {
         } else if (result.type === "error") {
           copyPending.current?.reject(new Error(previewFailureText(result)));
           copyPending.current = null;
-          if (result.operation !== "copy") setError(previewFailureText(result));
+          if (result.operation !== "copy") setError(result);
         } else if (result.type === "meta") {
           indexed = true;
           if (result.complete && !workerReady.current) {
@@ -188,7 +192,11 @@ export default function LargeTextViewer(props: {
         if (controller.signal.aborted) return;
         copyPending.current?.reject(new Error(m(msg("The text viewer stopped."))));
         copyPending.current = null;
-        setError(m(msg("Could not load the text viewer. Close the file and try again.")));
+        setError({
+          type: "error",
+          operation: "open",
+          message: m(msg("Could not load the text viewer. Close the file and try again.")),
+        });
       });
       engine.postMessage(
         {
@@ -197,6 +205,7 @@ export default function LargeTextViewer(props: {
           text: props.text,
           truncated: props.truncated,
           sizeBytes: props.sizeBytes,
+          allowLargeFile,
           delimiter: props.delimiter,
         },
         [],
@@ -209,7 +218,10 @@ export default function LargeTextViewer(props: {
     // Only this bounded prefix is parsed on the main thread. Indexing the full
     // file and fetching later pages remain in the worker.
     const cached = props.src === undefined ? undefined : recentFirstScreens.get(props.src);
-    if (props.sizeBytes === 0) {
+    if (
+      props.sizeBytes === 0 ||
+      (!allowLargeFile && (props.sizeBytes ?? 0) > LARGE_TEXT_MAX_BYTES)
+    ) {
       startWorker();
     } else if (cached) {
       paintFirstScreen(cached.text, cached.complete);
@@ -264,7 +276,7 @@ export default function LargeTextViewer(props: {
       clipboardSession.current = { writing: false };
       pending.current.clear();
     };
-  }, [props.src, props.text, props.truncated, props.delimiter, props.sizeBytes]);
+  }, [props.src, props.text, props.truncated, props.delimiter, props.sizeBytes, allowLargeFile]);
   const readContents = (waitForIndex: boolean) =>
     new Promise<string>((resolve, reject) => {
       if (!worker.current && !waitForIndex) {
@@ -326,7 +338,16 @@ export default function LargeTextViewer(props: {
   };
   if (error)
     return (
-      <FileSurfaceFailure message={error} {...(props.onRetry ? { onRetry: props.onRetry } : {})} />
+      <FileSurfaceFailure
+        message={previewFailureText(error, messages)}
+        onRetry={error.code === "document-too-large" ? undefined : props.onRetry}
+        downloadSize={{ src: props.src, sizeBytes: error.sizeBytes }}
+        onLoadAnyway={
+          error.code === "document-too-large" && !allowLargeFile
+            ? () => setLoadAnyway(true)
+            : undefined
+        }
+      />
     );
   if (!meta || (meta.count > 0 && !pages.has(0))) return <FileSurfaceLoading />;
   const header = props.delimiter ? pages.get(0)?.[0] : undefined;

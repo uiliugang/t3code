@@ -1,5 +1,6 @@
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
 import { Pressable } from "react-native";
+import type { ReactNode } from "react";
 import { AppActivityIndicator } from "./AppActivityIndicator";
 import { AppText } from "./AppText";
 import { cn } from "../../lib/cn";
@@ -8,6 +9,8 @@ export interface PressableButtonProps {
   readonly label: string;
   readonly accessibilityLabel?: string;
   readonly icon?: AppSymbolName;
+  /** A mark that is not a system symbol, such as a provider's logo; shown in place of `icon`. */
+  readonly leading?: ReactNode;
   readonly onPress: () => void;
   readonly disabled?: boolean;
   readonly accessibilityHint?: string;
@@ -54,6 +57,8 @@ export function PressableButton(props: PressableButtonProps) {
     >
       {props.loading ? (
         <AppActivityIndicator colorClassName="accent-foreground-muted" />
+      ) : props.leading ? (
+        props.leading
       ) : props.icon ? (
         <SymbolView
           name={props.icon}

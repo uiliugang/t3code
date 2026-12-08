@@ -193,6 +193,10 @@ it("loads a host image through the page's own route when there is no environment
     </HostImageUrlContext>,
   );
   await expect.element(screen.getByAltText("Shot")).toHaveAttribute("src", pixel);
+  // Loaded images can be dragged out of the thread into other apps.
+  await expect
+    .poll(() => (screen.getByAltText("Shot").element() as HTMLImageElement).draggable)
+    .toBe(true);
   expect(new Set(hostImageUrl.mock.calls.map(([path]) => path))).toEqual(
     new Set(["/work/my shot.png"]),
   );
@@ -407,6 +411,22 @@ describe("ChatMarkdown workspace file opens", () => {
         undefined,
       ),
     );
+  });
+});
+
+describe("ChatMarkdown model mentions", () => {
+  it("renders a model mention in a table cell as a chip, as in a paragraph", async () => {
+    setup();
+    await using screen = await renderText(
+      "Use model:codex/gpt-6.1 here.\n\n| Delegate | Score |\n| --- | --- |\n| model:codex/gpt-6.1 | 9.5/10 |",
+      { environmentId: EnvironmentId.make("models") },
+    );
+
+    const paragraph = screen.container.querySelector("p")!;
+    const cell = screen.container.querySelector("td")!;
+    expect(buttonsLabelled(paragraph, "Model GPT-6.1. Show details")).toHaveLength(1);
+    expect(buttonsLabelled(cell, "Model GPT-6.1. Show details")).toHaveLength(1);
+    expect(cell.textContent).not.toContain("model:codex/gpt-6.1");
   });
 });
 

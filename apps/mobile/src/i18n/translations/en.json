@@ -2630,7 +2630,6 @@
   "9e0bfb0117e752dd": "The environment URL is invalid.",
   "78b74c9039fcde9a": "Only saved bearer environments can be edited.",
   "3aebd53b885b54da": "The saved bearer credential is unavailable.",
-  "91944040850cf263": "Environment label cannot be empty.",
   "b621c5f18bf15dbe": ["Update T3 Code on ", ["host"], " manually; it cannot update itself."],
   "eb5348123c451d7e": [["host"], " did not come back on a compatible T3 Code version."],
   "3e56d4b4bdd9ceb9": "套接字已关闭。",
@@ -2750,6 +2749,11 @@
   ],
   "0711643f9d3fb731": "Relay rejected an expired agent activity publish proof.",
   "57a2b2f0a8bbe64e": ["Relay rejected the agent activity publish proof (", ["reason"], ")."],
+  "60b223a4ed49fb07": "This machine's key changed. Refresh and compare the code again.",
+  "93cd1976850fed52": ["Relay rejected the machine request (", ["reason"], ")."],
+  "2bd26446508bc312": "This machine request no longer exists.",
+  "c68e969fff89a16e": "This machine request was already handled.",
+  "6fc38d4f0413a5d5": "Too many machines are waiting for this address.",
   "95690dfe04bff138": ["Relay encountered an internal error (", ["reason"], ")."],
   "451052f59781a678": "Relay timed out before it finished the request (HTTP 504). Try again in a few minutes. If it keeps failing, copy the trace ID when you report it.",
   "cd1b7f7fe4209f60": ["Relay returned an unexpected HTTP ", ["status"], "."],
@@ -2770,6 +2774,9 @@
   "aac81e62cf8cd19b": "Relay T3 Chat link lookup timed out.",
   "fd16edb8e14be650": "Relay T3 Chat link request timed out.",
   "3757a7e7e6614061": "Relay T3 Chat unlinking timed out.",
+  "ee5ae0984a30bebf": "Loading machine requests timed out.",
+  "d9496b9763a7f3b3": "Adding the machine timed out.",
+  "54466884913fc9fd": "Rejecting the machine timed out.",
   "3972e190f347696f": "Relay URL must be a secure absolute HTTPS origin.",
   "ea5ada135b0ccf17": "Could not exchange relay DPoP access token.",
   "737d3906ffff5cc6": "Could not exchange relay DPoP access token:",
@@ -2801,6 +2808,12 @@
   "2a84feba2a5a0f50": "Could not start T3 Chat linking:",
   "2574c185a04794cc": "Could not unlink T3 Chat account.",
   "9aede2e3f482a399": "Could not unlink T3 Chat account:",
+  "3fee85a44fb6e14e": "Could not load machine requests.",
+  "56aab9a5adf8bd92": "Could not load machine requests:",
+  "64d07c90396d11ae": "Could not add the machine.",
+  "d94081fe7365f85b": "Could not add the machine:",
+  "a91876ba6f77c9da": "Could not reject the machine.",
+  "9d4f6d521e23b390": "Could not reject the machine:",
   "732a89aba392f0e2": "Relay granted unexpected DPoP access token scopes.",
   "5f452876d6f22e93": "Could not create relay token DPoP proof.",
   "5ccb5d6ac62fb4c4": "Could not create relay request DPoP proof.",
@@ -2810,6 +2823,7 @@
   "5dcd1920bf4390e5": "Sign in to T3 Connect before deregistering an environment.",
   "90eecee7de5a621f": "Sign in to T3 Connect before linking T3 Chat.",
   "165d0f587b040a74": "Sign in to T3 Connect before unlinking T3 Chat.",
+  "92ec6fee3f2afee1": "Sign in to T3 Connect before adding or rejecting a machine.",
   "4ab74e5b04bcbbdb": "Sign in to T3 Connect before loading relay data.",
   "f50c2c167df8c59e": "Could not load T3 Connect data.",
   "849d98121b8e81c5": [["host"], " is not connected."],
@@ -3181,6 +3195,8 @@
   "be0b1613de92e6ea": [["count"], "m"],
   "2623428ac6566efa": [["count"], "h"],
   "0494da6b334ce1dc": [["count"], "d"],
+  "99176868269d7231": "More",
+  "d45dc451f6f567a2": "Arrange",
   "768276567a03861e": "Settle",
   "9d8419ae066f8832": "Reorder",
   "a0e3354bdf2fe7d5": "Pin",
@@ -5511,6 +5527,11 @@
   "b787aa9ced655c64": "Laptop",
   "1dee05196915a0c0": "Mini PC",
   "e72aa4c8d6e56a06": "Workstation",
+  "206e7ded56e57bd0": "Saved to Photos",
+  "c8e72948aaef7156": "Saved",
+  "3d7f0127e2fee356": "Saving…",
+  "d7607321ec3bd1a8": "Save",
+  "f24e1d71b62d1ed7": "Media actions",
   "64419c6b039ed4f0": "The PDF could not be loaded.",
   "469b1233ac1c6d4a": "The PDF could not be rendered. It may be damaged.",
   "54b1dcb4f1e09e57": "Loading PDF...",
@@ -5560,6 +5581,8 @@
   "dc7e5a6180d4c3c2": ["Could not read '", ["name"], "'."],
   "272eb179bb3070e5": "The photo library is unavailable right now.",
   "a8f24103897e078c": ["You can attach up to ", ["max"], " attachments per message."],
+  "b3e9819921187846": "Could not open the camera.",
+  "9d66c6d090b00f0d": "Camera access was denied for this app. Open Settings to enable it.",
   "669bcd01847bdf30": "Could not open the photo library.",
   "ae8491fba28c9fc7": "Video attachments are unavailable here.",
   "7e6a42242727cb0a": ["Unsupported file type for '", ["name"], "'."],
@@ -6057,6 +6080,7 @@
   "629d11d746318d75": "Already up to date",
   "2376abb5040f2fe6": ["Pulled latest on ", ["branch"]],
   "9ca21d8f7622f31a": "Attachments are not ready",
+  "42e35a6d1296e101": "Too many attachments",
   "e8e508394f9ae7ab": "Wait for uploads to finish, or retry failed uploads.",
   "477da4673de3dc5d": "Too many context items",
   "b8e9427dcf37abec": "Remove some context from the draft and try again.",
@@ -6084,7 +6108,6 @@
   "023ea5007bca3f66": "Wait for draft changes to finish before saving.",
   "452f59906fb9d03b": "Add a message",
   "bbc3826324ee9807": "A queued message cannot be left empty.",
-  "42e35a6d1296e101": "Too many attachments",
   "f080d6e3b4b5fd44": ["Remove attachments until there are at most ", ["max"], "."],
   "84c79b5ed7054100": "Queued message not updated",
   "d73ffe0a484114e2": [
@@ -6379,6 +6402,26 @@
   "d3525873a1d4f72a": "New tab",
   "a7ddc2e3231f2462": "Refresh environments",
   "b7a9f45c51f95881": ["Sign in to your T3 account to set up ", ["product"], "."],
+  "f86e7e678621647e": "Could not add machine",
+  "8b883c038d6b98a6": "Could not reject machine",
+  "c8b8bfa02ce2575d": "Machines waiting to join",
+  "9a4c4e1a10272353": [
+    "Reported: ",
+    ["platform"],
+    " ",
+    ["arch"],
+    ", ",
+    ["product"],
+    " ",
+    ["version"]
+  ],
+  "e126665a344fb619": ["Seen from ", ["observed"]],
+  "ae12614ead202764": ["Requested ", ["time"]],
+  "f574e91662aef3a8": "Reject",
+  "01a419e11bbdf6df": "Add machine",
+  "53d86c6c1d6bd54c": "Add it only if the machine shows this code.",
+  "ed5a32eddd489a9d": "Waiting for the machine to connect",
+  "60886391b6fa0380": "This request's key does not match. Reject it.",
   "e6c774f715d65012": "Link date unavailable",
   "94faa9bf76c95da8": ["Linked ", ["date"]],
   "d72c13c30407b66f": "Managed tunnel",
@@ -6450,6 +6493,8 @@
   "c378c8beacc25fb8": ["Could not configure environment relay access: ", ["detail"]],
   "4bd35765a78a3771": ["Manage ", ["environment"]],
   "35d3aee0a3844ea9": ["Remove ", ["environment"], " from this device"],
+  "5ad6230195833b32": ["Unpin ", ["environment"]],
+  "d386d27d93fd803a": ["Pin ", ["environment"]],
   "25ac3bfd75b701a9": ["New device signed in to ", ["environment"]],
   "eafabd7f251f7a5b": [
     "New device signed in to ",
@@ -6525,6 +6570,8 @@
   "52e33943213027a8": ["Sign in to ", ["product"]],
   "215302adde97fdc9": "Reach your machines from anywhere, no network setup.",
   "5883004554464d02": "Close environments",
+  "3f48a92617b7e6ce": "Pinned",
+  "f505b62311ba6476": "Other environments",
   "8d43a9845a4ebde2": ["Waiting for ", ["environment"], " to approve this device"],
   "cb9df5ba8a245f8d": ["Connecting to ", ["environment"], "..."],
   "47f91f5f7d17acdf": ["Reconnecting to ", ["environment"], "..."],
@@ -6691,7 +6738,6 @@
   "17b6d4a362afabc4": "Refresh files",
   "403fdca2e97382a8": "Files unavailable",
   "774325636ca6ed11": "This thread does not have an active workspace path.",
-  "3d7f0127e2fee356": "Saving…",
   "9038266d0044fab2": "Save to device",
   "db0ba6dfd35ed1db": "Done selecting",
   "ee361b7450085f83": "Copy preview",
@@ -6700,7 +6746,7 @@
   "d7b9e42894b5f221": "Preparing image preview...",
   "1ab7e046a358fe79": "Environment",
   "0db4c2630cd8e7d9": "Preparing preview...",
-  "c93f1b3dfbe58a92": "Too large to browse here",
+  "ff043b6f11a3c75e": "This file is too large to preview.",
   "ea130b171ebcb8cd": "Download cancelled",
   "bde787813659d239": "The ZIP wasn't downloaded. Try again to list its files.",
   "b401dc3c2f7e61bb": "Couldn't download this ZIP",
@@ -6727,11 +6773,7 @@
     " on this connection."
   ],
   "38c6c6f018794713": "Downloading the ZIP so its files can be listed.",
-  "c1d2d725cc63205d": [
-    "Browsing works up to ",
-    ["size"],
-    ". Save the ZIP to open it in another app."
-  ],
+  "20bcb51b72f81d18": "Load anyway",
   "fecb660d5f347ef9": "Save ZIP",
   "d54c1e5dcbd19298": "Filter files in ZIP",
   "1b3dad9b33723237": [
@@ -6827,11 +6869,11 @@
   "59e5d2811cc6d5c8": "Force stop",
   "88f29e56d5447e8d": "Stopping...",
   "c153f5c952ec25fd": [["count"], " machines need attention"],
-  "3525064e6cf55976": ["Memory is slowing agents on ", ["count"], " machines"],
+  "dbf65348c52b51c2": [["count"], " machines are low on memory"],
   "a7bebb258ce00a08": [["count"], " machines are almost out of disk space"],
   "363c45212a7c270b": [["count"], " machines are overloaded"],
-  "847ec2ad5b53f900": "Memory is slowing agents down",
-  "4da3405f90f44f9a": ["Memory is slowing agents on ", ["name"]],
+  "a5f1381358ff85c4": "Low on memory",
+  "17cd422cc04c96ad": [["name"], " is low on memory"],
   "73c1c19ec2b2398d": "Almost out of disk space",
   "ac73cf5a2fe2e009": [["name"], " is almost out of disk space"],
   "d931ea4a823c5243": "Machine overloaded",
@@ -6851,6 +6893,36 @@
       {
         "one": [["count"], " core"],
         "other": [["count"], " cores"]
+      }
+    ]
+  ],
+  "2e7823c3a1ea0564": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Settled ", ["count"], " thread"],
+        "other": ["Settled ", ["count"], " threads"]
+      }
+    ]
+  ],
+  "665b0fefb5dad10b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Snoozed ", ["count"], " thread"],
+        "other": ["Snoozed ", ["count"], " threads"]
+      }
+    ]
+  ],
+  "30592e2c1fb19357": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Unpinned ", ["count"], " thread"],
+        "other": ["Unpinned ", ["count"], " threads"]
       }
     ]
   ],
@@ -6882,6 +6954,165 @@
   "909243eceb30cb0f": "Could not settle thread",
   "285a81db1c306669": "Could not un-settle thread",
   "aaf8d3347f250eb2": "Could not delete thread",
+  "d1d4186f433d5161": "Could not restore snooze",
+  "62665fcc9d0035d5": "Could not undo unpin",
+  "462b43405ff77a6b": "Could not undo settle",
+  "94a3b12ed12fc440": "The thread could not be snoozed.",
+  "e45dcf348dd8213e": "This connection cannot change threads.",
+  "00fd39155f15d018": "This environment's server does not support settling yet. Update the server to use Settle.",
+  "f47d10ffa0b3695e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Could not settle ", ["count"], " thread"],
+        "other": ["Could not settle ", ["count"], " threads"]
+      }
+    ]
+  ],
+  "039627a71a320b43": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Could not un-settle ", ["count"], " thread"],
+        "other": ["Could not un-settle ", ["count"], " threads"]
+      }
+    ]
+  ],
+  "2fe165f267edbf80": "This environment's server does not support snoozing yet. Update the server to use Snooze.",
+  "57496b93966ad0f7": "This thread is waiting on you. Respond to the pending request before snoozing it.",
+  "1e7db752035af50b": "This thread is still starting a turn. Try again once it's running.",
+  "1afc6188772d29dd": "Could not snooze thread",
+  "0d201fedf15c35be": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Could not snooze ", ["count"], " thread"],
+        "other": ["Could not snooze ", ["count"], " threads"]
+      }
+    ]
+  ],
+  "15addf845885ce67": "This environment's server does not support snoozing yet. Update the server to wake this thread.",
+  "62e60c21801387a4": "The thread could not be woken.",
+  "69b2b255571329bf": "Could not wake thread",
+  "767a48d6d8f93ee5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Could not wake ", ["count"], " thread"],
+        "other": ["Could not wake ", ["count"], " threads"]
+      }
+    ]
+  ],
+  "9ade536105186bfc": "This environment's server does not support pinning yet. Update the server to use Pin.",
+  "621572aad5273a78": "The thread could not be pinned.",
+  "f82afa7fcd46d6f0": "Could not pin thread",
+  "589c51f650ba0b4d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Could not pin ", ["count"], " thread"],
+        "other": ["Could not pin ", ["count"], " threads"]
+      }
+    ]
+  ],
+  "3dbe265bc0385cb2": "The thread could not be unpinned.",
+  "c677590697eb04bc": "Could not unpin thread",
+  "0ed2ab439be022b6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Could not unpin ", ["count"], " thread"],
+        "other": ["Could not unpin ", ["count"], " threads"]
+      }
+    ]
+  ],
+  "576d1af7592d38b6": "This environment's server does not support title regeneration yet. Update the server to regenerate thread titles.",
+  "c5f3c59f030f5efb": "The thread title could not be regenerated.",
+  "6ed54762d4e20404": "Could not regenerate title",
+  "a7d31a790bc73175": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Could not regenerate ", ["count"], " title"],
+        "other": ["Could not regenerate ", ["count"], " titles"]
+      }
+    ]
+  ],
+  "1bc98082547bea7b": "This thread is working. Interrupt it first, then try again.",
+  "892bb98d33e1ccf2": "The thread could not be marked unread.",
+  "4c0c891c91aca1dd": "Could not mark thread unread",
+  "a34a4a636f193311": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Could not mark ", ["count"], " thread unread"],
+        "other": ["Could not mark ", ["count"], " threads unread"]
+      }
+    ]
+  ],
+  "34967004640915a5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Could not archive ", ["count"], " thread"],
+        "other": ["Could not archive ", ["count"], " threads"]
+      }
+    ]
+  ],
+  "c81f48a1488d2e78": "Delete thread?",
+  "67b15904fced4288": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Delete ", ["count"], " thread?"],
+        "other": ["Delete ", ["count"], " threads?"]
+      }
+    ]
+  ],
+  "64030fb4a166c441": [
+    "“",
+    ["title"],
+    "” will be permanently deleted, including its terminal history."
+  ],
+  "46d17a7af9b7dd41": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "This ",
+          ["count"],
+          " thread will be permanently deleted, including its terminal history."
+        ],
+        "other": [
+          "These ",
+          ["count"],
+          " threads will be permanently deleted, including their terminal history."
+        ]
+      }
+    ]
+  ],
+  "b380e2b9067dce82": "Delete",
+  "5fb8231d1d42c797": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Could not delete ", ["count"], " thread"],
+        "other": ["Could not delete ", ["count"], " threads"]
+      }
+    ]
+  ],
   "ec7b0cdfbad3781b": "Recent searches",
   "864ca44018ff0359": "Clear search history",
   "6a66deb361123960": "Posting comment",
@@ -7035,7 +7266,6 @@
   "a2b6a9bf7a33afb7": "Change project folder",
   "e7bd97e7e42f893c": "Choose a workspace folder",
   "49d1fea9aeb4b81f": "Local folder",
-  "e45dcf348dd8213e": "This connection cannot change threads.",
   "39db243430e8a76e": "Use folder",
   "a0f6a0dbc5d114e1": "A message is still waiting to send from this device. Send or discard it first.",
   "e11db60f3e6c07ef": "Send or discard the unsent draft before moving.",
@@ -8409,6 +8639,8 @@
   "e71312b4146fa272": "Environment caches",
   "21909c9df33e218b": "Actions",
   "3bc87e304318762a": "The action could not be completed. Try again.",
+  "58781dc210c29b9b": "Pin",
+  "7e5ae6b7615b70f6": "Pinned environments come first in environment pickers.",
   "39105d3f5e8bb029": "Linking between environments",
   "e357a91fa644a1c3": "Enable linked environments",
   "004b2b37fbbf025e": ["Managed by ", ["organization"], "."],
@@ -8428,6 +8660,9 @@
   "e36ec1053d6d6d48": "Steer",
   "4f45df35356752d3": "Your message reaches the agent right away, changing what it is working on.",
   "c6b68b5251170cac": "While the agent is running",
+  "5963543c7c6a2c47": "Feedback",
+  "b5db608b982cf547": "Streaming haptics",
+  "83b0225b2d79b155": "Vibrate while replies stream in.",
   "f5293dc1049d47c1": "Composer",
   "fc05a1db28e1d2ff": "Show predicted messages",
   "bf76c8493c96bc7a": "Uses your text generation model and counts toward its usage when an environment follows this device's preferences.",
@@ -8497,6 +8732,9 @@
   "1cdde5b4c81d4040": "Keep separate",
   "d27dc4544061a91e": "Show every workspace as its own project.",
   "dc07aa37cbf0c321": "Project grouping",
+  "6274c9c302ffafc6": "Sidebar",
+  "62cddbc449120348": "Group threads into project folders",
+  "a715e112ad63332b": "Pinned threads stay on top, and Snoozed and Settled stay below the folders.",
   "29a061fbe49d10e2": "Failed to update project",
   "968bcc4426330d6d": "This connection can no longer change it.",
   "0a024541e6199e37": ["Failed to update \"", ["project"], "\""],
@@ -8746,7 +8984,6 @@
   "053874d81eaeaa89": "Usage limits",
   "c3f360650bc87130": "Auto-settle",
   "330452831840724c": "Across environments",
-  "6274c9c302ffafc6": "Sidebar",
   "bd96d1be6b0a3e4e": "New threads",
   "1fb72ef67210fc7b": "Enter a name for this account.",
   "a51bc05af73b61af": [
@@ -8958,6 +9195,10 @@
   "b20b211e83d282ce": "queue",
   "70e10e8240b25752": "steer",
   "29af836a9813fd87": "while the agent is running",
+  "d10ff70f121a7296": "haptics",
+  "b81bb062c27f461b": "streaming haptics",
+  "a1c25237e923958d": "vibration",
+  "0a118e17be80ac33": "vibrate",
   "56dd442cf27bf0b9": "archive",
   "298e2b4f7b736140": "archived",
   "7ad97e99a67c320a": "restore",
@@ -9045,6 +9286,10 @@
   "a931b140eb11a189": "Exited",
   "3dd825618f648e2b": "Error",
   "d541200967925ba0": "Not started",
+  "9ce481a7fc9fd402": "Start another shell for this thread",
+  "36e611becc48c0fc": "No project scripts",
+  "e4cc0c9d2dab4b7a": "This project has no saved scripts yet",
+  "e656320ba55dca04": "Terminal",
   "38686ba99bc82e59": "ChatGPT sharing is on",
   "7aa72bb35c3ece19": "Eligible usage uses your ChatGPT plan. Credit settings and limits are managed in ChatGPT.",
   "bb5a5ea74c0d66a4": "Fast and Ultrafast are unavailable with this ChatGPT connection. Use an existing Codex CLI login for speed options your account supports.",
@@ -9058,6 +9303,7 @@
   ],
   "43c5fbd02c6f330a": "Show less",
   "918cd5477d0c0e9b": "Show full message",
+  "56ef974c72b05473": "Take Photo",
   "9291d0f6e8eeb956": "Photo Library",
   "bff221736dc3a885": "Choose Files",
   "cfa7bb72203c70a8": "Add attachment",
@@ -9241,6 +9487,8 @@
   "22061afc7cad5f74": "Address of the page your browser opened",
   "08ace06c89b1257e": "Finish sign-in",
   "8aecbd38f1facf71": "Approve access in your browser. It then opens a page that may not load: copy that page's address and paste it here.",
+  "3b4b7b3a42fdd919": ["Unpin ", ["title"]],
+  "d026e4c5624bd14c": ["Pin ", ["title"]],
   "49c9b8a07b7e7cf2": ["Hide connection details for ", ["title"]],
   "c13537d20c3ff6a9": ["Show connection details for ", ["title"]],
   "ffc88aef160ace4a": "Could not switch branch",
@@ -9545,6 +9793,40 @@
   "980ec2f26bf88a09": "Try copying this context again.",
   "0eacc25529bfcee6": "Loading skipped activity…",
   "b305d7ec9afe74c5": "Load skipped activity",
+  "3d6039f3e56f6448": "Waiting for host state",
+  "9971ae2cae1008af": "Checking status",
+  "040125bbae5057f0": "Not a repo",
+  "fbbe7bcdb2d3a858": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " changed"],
+        "other": [["count"], " changed"]
+      }
+    ]
+  ],
+  "0ca0aac1e87c7b75": "Clean",
+  "12872ba12102e52f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " ahead"],
+        "other": [["count"], " ahead"]
+      }
+    ]
+  ],
+  "da1f23910319e734": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " behind"],
+        "other": [["count"], " behind"]
+      }
+    ]
+  ],
   "a788b88c997a29aa": "Git unavailable",
   "776aa8e1314f266d": "This workspace is not a git repository.",
   "9ca614fdc51fd59d": "This connection cannot change source control.",
@@ -9573,11 +9855,25 @@
   ],
   "cf20397fb465d00d": "Choose a feature branch",
   "94518658fce7d46b": "Switch branches before publishing changes from this draft.",
+  "b5140c5243da2f01": [
+    [
+      "term",
+      "select",
+      {
+        "cr": "Linked change requests",
+        "mr": "Linked merge requests",
+        "other": "Linked pull requests"
+      }
+    ]
+  ],
+  "62f99ca5873199c0": [["open"], " open · ", ["linked"], " linked"],
   "84d24bf68d37e3e5": "Repository worktrees",
   "724655f2f371ad8d": "Turn diffs",
   "6903fa29c0537efd": "Turn diffs and worktree changes",
   "2a91e070e09c10f2": "Commit, branches, repositories",
   "0bd50ddaa62021e1": "Commit, files, branches",
+  "2a2fa55f8a6965af": "Goal objective",
+  "a49ef781dc54ea85": "Copy goal",
   "c5385a5c132bc69a": "Stop sharing?",
   "cbd275d81dc7eb35": "The guest loses access and the link stops working.",
   "cf022fee5e77cd2f": "Stop sharing",
@@ -9636,10 +9932,10 @@
   "0338cb57c3622a74": "Send or discard the unsent draft before moving.",
   "7fa8a4d836b4d075": "This machine has no linked machines. Link one in Settings on desktop or web.",
   "e24e37b097fc521a": ["Open in ", ["editor"]],
-  "d2332b6459392f0d": [
+  "0470729a34dd357e": [
     "Using ",
     ["usage"],
-    " while memory is slowing agents down. Stopping it helps the rest."
+    " while this machine is low on memory. Stopping it helps the rest."
   ],
   "1b5ae1eb8c0df5a5": [
     "Using ",
@@ -9652,23 +9948,44 @@
   "8f9d7e25b9257659": "Retry audio",
   "7304ce075cc49112": "Play audio",
   "470e06009bb38fb8": "Unavailable · tap play to retry",
+  "9b51a3499fc09585": "Custom…",
+  "feb74aaaa671c005": "That snooze time has passed. Choose another time.",
+  "4155b76a259950e4": ["Settle (", ["count"], ")"],
+  "6b3182e820b112bf": ["Un-settle (", ["count"], ")"],
+  "9880288bddc83b5a": ["Archive (", ["count"], ")"],
+  "d49a2e7210b8429e": "Archive",
+  "09c559484f1464e3": ["Snooze (", ["count"], ")"],
+  "ac0e7f48d9a9bd7e": "Snooze",
+  "28fac855eaafbc19": ["Wake (", ["count"], ")"],
+  "9a51a5f0242574c1": "Wake",
+  "cf2eb95127c7b368": ["Pin (", ["count"], ")"],
+  "b94750dcbef2bb4d": ["Unpin (", ["count"], ")"],
+  "d5c00487eb087c4c": ["Regenerate titles (", ["count"], ")"],
+  "d16419640330f989": "Regenerate titles",
+  "0dd9c50df357f591": ["Mark unread (", ["count"], ")"],
+  "9d28d58651b90271": "Mark unread",
+  "fc5b2a4b55f5fcc0": ["Delete (", ["count"], ")"],
+  "52bae2226f9ab016": "Delete",
+  "eef86042b35e9374": "Select threads",
+  "8738fbeb3a1cf5db": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " selected"],
+        "other": [["count"], " selected"]
+      }
+    ]
+  ],
+  "80573729671bc914": "Cancel selection",
+  "6f083128b9828423": "Deselect all",
+  "ec4f6e28432c3506": "Snooze until",
   "9fe86c1eda93d28b": ["Image unavailable. ", ["detail"]],
   "e97a2d246812a23c": "Image unavailable",
   "5576fbfe6ee82d77": "Loading threads…",
   "265b5694c307f960": "Searching thread messages…",
   "234faf7d865dd9e7": "Couldn't search thread messages",
   "de4527462589ccca": ["No threads in ", ["project"]],
-  "b5140c5243da2f01": [
-    [
-      "term",
-      "select",
-      {
-        "cr": "Linked change requests",
-        "mr": "Linked merge requests",
-        "other": "Linked pull requests"
-      }
-    ]
-  ],
   "62c7726581979402": [
     [
       "term",
@@ -9851,6 +10168,7 @@
       }
     ]
   ],
+  "8a4854e7c82b6069": "Shows the goal objective and usage",
   "17b875b68b15c9d7": "Scroll to end",
   "0670e7f30dbecd48": "Awaiting device approval",
   "54749e4dbf685fcb": "Reconnecting…",
@@ -9916,9 +10234,7 @@
   "9a8534c8e2ca9b28": "Limited",
   "52faf41995975ee3": "Done",
   "ceaaa8a697aee9fd": "Goal",
-  "52bae2226f9ab016": "Delete",
   "b4ed06cfd051c3f4": "Wake thread",
-  "d49a2e7210b8429e": "Archive",
   "d5b0e09ba936e07b": "Working",
   "d6b473a058bd2034": [
     [
@@ -9959,6 +10275,10 @@
   "e7de49df44a55333": "Discard",
   "4eee0e126aaba815": "Dismiss Woke notification",
   "3b5b5a99c61ce092": "Woke",
+  "84efc629c189806a": [["project"], ", needs you"],
+  "0b27c2ea7684e0ce": [["project"], ", failed"],
+  "14f5d6a341385b4b": [["project"], ", done"],
+  "330909a8f9f827e3": [["project"], ", working"],
   "9d9449dceadb1b2c": [
     [
       "count",
@@ -9969,6 +10289,7 @@
       }
     ]
   ],
+  "a23adc330fb9a3a3": "Show less",
   "2901319785f41e37": ["Discard ", ["title"]],
   "70989c70aca57392": "Unsent",
   "6ca37631ec036fbf": "Opens the draft in the new task composer. Swipe left to discard.",
@@ -9985,20 +10306,15 @@
       }
     ]
   ],
-  "9b51a3499fc09585": "Custom…",
   "675a7f43fe2f3eea": "Rename",
-  "9d28d58651b90271": "Mark unread",
+  "48be2e3b88eaa9d1": "Select",
   "646a8bc95b317f8c": "Copy thread",
   "90b4f7b247511d54": "Copy thread ID",
-  "ac0e7f48d9a9bd7e": "Snooze",
   "76381aba1fa60acd": "Try copying this thread again.",
-  "1afc6188772d29dd": "Could not snooze thread",
-  "feb74aaaa671c005": "That snooze time has passed. Choose another time.",
   "b824dc7196e552ef": ["Archive ", ["title"]],
   "3f2c947ba5cd21d9": "Opens the thread. Swipe left to archive.",
   "efa198520bc8e843": "Opens the thread. Swipe left for archive and snooze actions.",
   "15261d0bfcaedaa1": ["Wake ", ["title"], " now"],
-  "9a51a5f0242574c1": "Wake",
   "5d62b7e79f946033": "Opens the thread. Swipe left to wake.",
   "3f8eed427c97803b": "Opens the thread. Swipe left for wake and snooze actions.",
   "a7795d3f8e482c38": ["Un-settle ", ["title"]],
@@ -10009,6 +10325,8 @@
   "b24786c2d168ef2b": "Opens the thread. Swipe left for settle and snooze actions.",
   "b457763e63509c34": ["Choose when to snooze ", ["title"]],
   "898d04352debc06e": "Opens the thread",
+  "aee6ee218f9a6d73": "Deselects this thread.",
+  "7e2ae05570ad9a39": "Selects this thread.",
   "b0ee53f27b5d15c8": ["New thread on ", ["branch"]],
   "ab1555e69ea98628": "New thread on branch",
   "b88b311fbef74019": "Supervised",
@@ -10081,8 +10399,6 @@
   "b93a0fc300745519": "Could not sync messages",
   "31bba4f1e8eedc76": "Syncing messages…",
   "df4264a13829e7f0": "Loading messages…",
-  "99176868269d7231": "More",
-  "d45dc451f6f567a2": "Arrange",
   "ed12ae36a17a12b7": [
     [
       "count",
@@ -10836,7 +11152,6 @@
   ],
   "a8820c942835b549": "Remove from this thread",
   "91a95f78cd6ddb01": "The repository stays tracked by the project",
-  "9971ae2cae1008af": "Checking status",
   "7972b771c0723991": "Not a Git repository",
   "807d91669205d59a": [["branch"], " · Clean"],
   "208c7decf40ae86b": [

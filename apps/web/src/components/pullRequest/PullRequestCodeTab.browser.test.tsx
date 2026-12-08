@@ -137,7 +137,8 @@ function deliverViewedPaths(paths: ReadonlySet<string> | null) {
 
 vi.mock(import("~/state/use-atom-command"), async (original) => ({
   ...(await original()),
-  useAtomCommand: (() => vi.fn()) as never,
+  // Thread commands resolve like Atom commands do; a bare vi.fn() would reject inside send().
+  useAtomCommand: (() => vi.fn(async () => ({ _tag: "Success", value: undefined }))) as never,
 }));
 vi.mock(import("./usePullRequestFilesViewed"), async () => {
   const { useSyncExternalStore } = await import("react");
@@ -185,6 +186,7 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
 });
 import { render } from "../../../test/render";
 import PullRequestCodeTab from "./PullRequestCodeTab";
+import { __resetUnsentRepliesForTests } from "./PullRequestReviewAnnotation";
 
 const detail: PullRequestDetailView = {
   provider: SourceControlProviderKind.make("github"),
@@ -240,6 +242,7 @@ const detail: PullRequestDetailView = {
 
 function setup({ paged }: { paged: boolean }) {
   window.localStorage.removeItem("t3code.diffHideTestFiles");
+  __resetUnsentRepliesForTests();
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
   mocks.paged = paged;
   mocks.shortPages = false;
@@ -1043,4 +1046,138 @@ it("follows whitespace setting changes until the tab toggle overrides it", async
     .element(screen.getByRole("button", { name: "Show whitespace changes" }))
     .toBeVisible();
   expect(changedLines()).toBe(0);
+});
+
+// An agent's push re-keys every file, which remounts the conversations drawn on their lines.
+it("keeps an unsent reply to a review conversation when a background refresh changes the diff", async () => {
+  setup({ paged: false });
+  mocks.withTestFile = true;
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: false });
+  using _preferences = {
+    [Symbol.dispose]() {
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    },
+  };
+  const reviewable: PullRequestDetailView = {
+    ...detail,
+    reviewThreads: [
+      {
+        id: "thread-1",
+        path: "early-0.ts",
+        line: 1,
+        side: "right",
+        isResolved: false,
+        isOutdated: false,
+        comments: [
+          {
+            id: "comment-1",
+            author: { login: "reviewer", name: null, avatarUrl: null },
+            body: "Please rename this.",
+            createdAt: "2026-09-01T00:00:00Z",
+            url: null,
+          },
+        ],
+      },
+    ],
+    capabilities: {
+      ...detail.capabilities,
+      review: { ...detail.capabilities.review, reply: true },
+    },
+    viewerPermissions: { ...detail.viewerPermissions, comment: true },
+  };
+  const reviewTab = (backgroundRefreshToken: number) => (
+    <PullRequestCodeTab
+      scrollerRef={() => {}}
+      environmentId={EnvironmentId.make("environment")}
+      reference={reviewable}
+      detail={reviewable}
+      selectedCommitOid={null}
+      onSelectedCommitChange={() => {}}
+      onRefresh={() => {}}
+      backgroundRefreshToken={backgroundRefreshToken}
+    />
+  );
+  const container = document.createElement("div");
+  container.className = "h-[700px] w-[900px]";
+  await using screen = await render(reviewTab(0), { container });
+  await screen.getByRole("button", { name: "Reply", exact: true }).click();
+  const input = () => screen.getByRole("textbox", { name: "Reply to this conversation" });
+  await input().fill("Unsent reply");
+
+  mocks.refreshed = true;
+  await screen.rerender(reviewTab(1));
+
+  await expect.element(screen.getByText("4 files", { exact: true })).toBeVisible();
+  await expect.element(input()).toHaveValue("Unsent reply");
+
+  // A reply the user cancelled stays closed through the next refresh.
+  await screen.getByRole("button", { name: "Cancel", exact: true }).click();
+  mocks.refreshed = false;
+  await screen.rerender(reviewTab(2));
+  await expect.element(screen.getByText("3 files", { exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Reply", exact: true })).toBeVisible();
+  await expect.element(input()).not.toBeInTheDocument();
+});
+
+it("keeps an unsaved edit to a review comment when a background refresh changes the diff", async () => {
+  setup({ paged: false });
+  mocks.withTestFile = true;
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: false });
+  using _preferences = {
+    [Symbol.dispose]() {
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    },
+  };
+  const reviewable: PullRequestDetailView = {
+    ...detail,
+    reviewThreads: [
+      {
+        id: "thread-1",
+        path: "early-0.ts",
+        line: 1,
+        side: "right",
+        isResolved: false,
+        isOutdated: false,
+        comments: [
+          {
+            id: "comment-1",
+            author: { login: "reviewer", name: null, avatarUrl: null },
+            body: "Please rename this.",
+            createdAt: "2026-09-01T00:00:00Z",
+            url: null,
+            canEdit: true,
+          },
+        ],
+      },
+    ],
+    capabilities: {
+      ...detail.capabilities,
+      edit: { changeRequest: false, comment: true },
+    },
+    viewerPermissions: { ...detail.viewerPermissions, comment: true },
+  };
+  const reviewTab = (backgroundRefreshToken: number) => (
+    <PullRequestCodeTab
+      scrollerRef={() => {}}
+      environmentId={EnvironmentId.make("environment")}
+      reference={reviewable}
+      detail={reviewable}
+      selectedCommitOid={null}
+      onSelectedCommitChange={() => {}}
+      onRefresh={() => {}}
+      backgroundRefreshToken={backgroundRefreshToken}
+    />
+  );
+  const container = document.createElement("div");
+  container.className = "h-[700px] w-[900px]";
+  await using screen = await render(reviewTab(0), { container });
+  await screen.getByRole("button", { name: "Edit comment", exact: true }).click();
+  const input = () => screen.getByRole("textbox", { name: "Edit comment" });
+  await input().fill("Please rename this to total.");
+
+  mocks.refreshed = true;
+  await screen.rerender(reviewTab(1));
+
+  await expect.element(screen.getByText("4 files", { exact: true })).toBeVisible();
+  await expect.element(input()).toHaveValue("Please rename this to total.");
 });

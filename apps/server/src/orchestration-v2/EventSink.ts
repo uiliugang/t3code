@@ -100,6 +100,8 @@ export interface ProjectCommandWrite {
   readonly commandType: string;
   readonly acceptedAt: DateTime.Utc;
   readonly event: UnsequencedProjectEvent;
+  /** Runs before a new command commits, outside the transaction; a failure commits nothing. */
+  readonly beforeCommit?: Effect.Effect<void, unknown>;
 }
 
 export interface ProjectCommandWriteResult {
@@ -273,6 +275,8 @@ export interface EventSinkV2Shape {
     readonly threadId?: ThreadId;
     readonly afterSequence?: number;
     readonly eventType?: AgentEventTypeFilter;
+    /** Ends at this sequence instead of following live events. */
+    readonly throughSequence?: number;
     /** Bound RPC subscribers; internal workers must not drop their subscription under load. */
     readonly bounded?: boolean;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;
@@ -963,76 +967,100 @@ const layerBase: Layer.Layer<
       );
     });
 
+    const usedByThreadCommand = (commandId: CommandId) =>
+      Effect.fail(`Command ${commandId} was already used by a thread command.` as const);
     const existingProjectReceipt = (commandId: CommandId) =>
       commandReceipts.getProjectByCommandId(commandId).pipe(
         Effect.flatMap(
           Option.match({
-            onNone: () =>
-              Effect.fail(`Command ${commandId} was already used by a thread command.` as const),
+            onNone: () => usedByThreadCommand(commandId),
             onSome: Effect.succeed,
           }),
         ),
       );
 
+    const commitProjectEvent = Effect.fnUntraced(function* (
+      input: ProjectCommandWrite,
+      workspaceRepair: Parameters<EventSinkV2Shape["commitProjectCommand"]>[1],
+    ) {
+      const result = yield* commitThenPublish(
+        workspaceRepair === undefined ? [] : projectedThreadIds(workspaceRepair.events),
+        Effect.gen(function* () {
+          const reserved: CommandReceiptStore.ProjectCommandReceiptV2 = {
+            commandId: input.commandId,
+            projectId: input.projectId,
+            commandType: input.commandType,
+            acceptedAt: input.acceptedAt,
+            resultSequence: 0,
+            status: "accepted",
+            error: null,
+          };
+          if (!(yield* commandReceipts.insertIfAbsent(reserved))) {
+            return {
+              receipt: yield* existingProjectReceipt(input.commandId),
+              event: undefined,
+              threadEvents: [],
+              outcomes: [],
+            };
+          }
+          if (workspaceRepair !== undefined && !(yield* workspaceRepair.validateThreads)) {
+            return yield* new EventSinkWriteError({
+              commandId: input.commandId,
+              eventCount: workspaceRepair.events.length,
+              cause: "The project's threads changed. Retry the repair.",
+            });
+          }
+          const event = yield* eventStore.appendProjectEvent(input.event);
+          yield* projectStore.apply(event);
+          const threadEvents =
+            workspaceRepair === undefined
+              ? []
+              : yield* eventStore.append({
+                  commandId: input.commandId,
+                  events: yield* normalizeEvents(workspaceRepair.events),
+                });
+          const outcomes = yield* applyStoredEvents(threadEvents);
+          if (workspaceRepair !== undefined) yield* effectOutbox.enqueue(workspaceRepair.effects);
+          const receipt = { ...reserved, resultSequence: event.sequence };
+          yield* commandReceipts.upsert(receipt);
+          return { receipt, event, threadEvents, outcomes };
+        }),
+        (result) =>
+          result.event === undefined
+            ? Effect.void
+            : Effect.gen(function* () {
+                yield* eventStore.publishCommitted([result.event]);
+                if (result.threadEvents.length > 0)
+                  yield* publishStoredEvents(result.threadEvents, result.outcomes);
+                if (workspaceRepair !== undefined && workspaceRepair.effects.length > 0) {
+                  yield* effectOutbox.notifyAvailable(workspaceRepair.effects.length);
+                }
+              }),
+      );
+      return { receipt: result.receipt, committed: result.event !== undefined };
+    });
+
+    // Project locks don't serialize one command id sent for two projects, so without this both
+    // could run beforeCommit and the one that loses the receipt would still have written.
+    const beforeCommitLane = yield* Semaphore.make(1);
+
     const commitProjectCommandEffect = Effect.fn("orchestrationV2.EventSink.commitProjectCommand")(
       function* (
         ...[input, workspaceRepair]: Parameters<EventSinkV2Shape["commitProjectCommand"]>
       ) {
-        const result = yield* commitThenPublish(
-          workspaceRepair === undefined ? [] : projectedThreadIds(workspaceRepair.events),
+        const { beforeCommit } = input;
+        if (beforeCommit === undefined) return yield* commitProjectEvent(input, workspaceRepair);
+        return yield* beforeCommitLane.withPermit(
           Effect.gen(function* () {
-            const reserved: CommandReceiptStore.ProjectCommandReceiptV2 = {
-              commandId: input.commandId,
-              projectId: input.projectId,
-              commandType: input.commandType,
-              acceptedAt: input.acceptedAt,
-              resultSequence: 0,
-              status: "accepted",
-              error: null,
-            };
-            if (!(yield* commandReceipts.insertIfAbsent(reserved))) {
-              return {
-                receipt: yield* existingProjectReceipt(input.commandId),
-                event: undefined,
-                threadEvents: [],
-                outcomes: [],
-              };
+            const existing = yield* commandReceipts.getProjectByCommandId(input.commandId);
+            if (Option.isSome(existing)) return { receipt: existing.value, committed: false };
+            if (Option.isSome(yield* commandReceipts.getByCommandId(input.commandId))) {
+              return yield* usedByThreadCommand(input.commandId);
             }
-            if (workspaceRepair !== undefined && !(yield* workspaceRepair.validateThreads)) {
-              return yield* new EventSinkWriteError({
-                commandId: input.commandId,
-                eventCount: workspaceRepair.events.length,
-                cause: "The project's threads changed. Retry the repair.",
-              });
-            }
-            const event = yield* eventStore.appendProjectEvent(input.event);
-            yield* projectStore.apply(event);
-            const threadEvents =
-              workspaceRepair === undefined
-                ? []
-                : yield* eventStore.append({
-                    commandId: input.commandId,
-                    events: yield* normalizeEvents(workspaceRepair.events),
-                  });
-            const outcomes = yield* applyStoredEvents(threadEvents);
-            if (workspaceRepair !== undefined) yield* effectOutbox.enqueue(workspaceRepair.effects);
-            const receipt = { ...reserved, resultSequence: event.sequence };
-            yield* commandReceipts.upsert(receipt);
-            return { receipt, event, threadEvents, outcomes };
+            yield* beforeCommit;
+            return yield* commitProjectEvent(input, workspaceRepair);
           }),
-          (result) =>
-            result.event === undefined
-              ? Effect.void
-              : Effect.gen(function* () {
-                  yield* eventStore.publishCommitted([result.event]);
-                  if (result.threadEvents.length > 0)
-                    yield* publishStoredEvents(result.threadEvents, result.outcomes);
-                  if (workspaceRepair !== undefined && workspaceRepair.effects.length > 0) {
-                    yield* effectOutbox.notifyAvailable(workspaceRepair.effects.length);
-                  }
-                }),
         );
-        return { receipt: result.receipt, committed: result.event !== undefined };
       },
     );
 
@@ -1111,6 +1139,12 @@ const layerBase: Layer.Layer<
           ...(input?.threadId === undefined ? {} : { threadId: input.threadId }),
           ...(input?.eventType === undefined ? {} : { eventType: input.eventType }),
         }).pipe(Stream.filter(matches));
+      if (input?.throughSequence !== undefined) {
+        const replayed = replay(input.throughSequence);
+        return input.bounded === true
+          ? replayed.pipe(Stream.map(projectStoredEventForWire))
+          : replayed;
+      }
       return Stream.unwrap(
         Effect.gen(function* () {
           let pubsub = liveEvents;

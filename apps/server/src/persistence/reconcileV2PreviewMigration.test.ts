@@ -58,6 +58,9 @@ describe("V2 preview upgrade", () => {
           [149, "RunRestartContinuationIndex"],
           [150, "PendingSettleScripts"],
           [151, "CleanMessageSearchIndex"],
+          [152, "WorkflowRunResultPreviews"],
+          [153, "DropCommandReceiptSequenceIndex"],
+          [154, "StripStoredToolOutputImageBytes"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -87,6 +90,9 @@ describe("V2 preview upgrade", () => {
             { name: "RunRestartContinuationIndex" },
             { name: "PendingSettleScripts" },
             { name: "CleanMessageSearchIndex" },
+            { name: "WorkflowRunResultPreviews" },
+            { name: "DropCommandReceiptSequenceIndex" },
+            { name: "StripStoredToolOutputImageBytes" },
           ],
         );
         assert.deepStrictEqual(
@@ -132,6 +138,9 @@ describe("V2 preview upgrade", () => {
                 [149, "RunRestartContinuationIndex"],
                 [150, "PendingSettleScripts"],
                 [151, "CleanMessageSearchIndex"],
+                [152, "WorkflowRunResultPreviews"],
+                [153, "DropCommandReceiptSequenceIndex"],
+                [154, "StripStoredToolOutputImageBytes"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -145,6 +154,9 @@ describe("V2 preview upgrade", () => {
                 [149, "RunRestartContinuationIndex"],
                 [150, "PendingSettleScripts"],
                 [151, "CleanMessageSearchIndex"],
+                [152, "WorkflowRunResultPreviews"],
+                [153, "DropCommandReceiptSequenceIndex"],
+                [154, "StripStoredToolOutputImageBytes"],
               ],
         );
         assert.deepStrictEqual(
@@ -162,6 +174,9 @@ describe("V2 preview upgrade", () => {
             { name: "RunRestartContinuationIndex" },
             { name: "PendingSettleScripts" },
             { name: "CleanMessageSearchIndex" },
+            { name: "WorkflowRunResultPreviews" },
+            { name: "DropCommandReceiptSequenceIndex" },
+            { name: "StripStoredToolOutputImageBytes" },
           ],
         );
         assert.deepStrictEqual(
@@ -280,6 +295,9 @@ describe("V2 preview upgrade", () => {
         [149, "RunRestartContinuationIndex"],
         [150, "PendingSettleScripts"],
         [151, "CleanMessageSearchIndex"],
+        [152, "WorkflowRunResultPreviews"],
+        [153, "DropCommandReceiptSequenceIndex"],
+        [154, "StripStoredToolOutputImageBytes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -459,6 +477,9 @@ describe("V2 preview upgrade", () => {
         [149, "RunRestartContinuationIndex"],
         [150, "PendingSettleScripts"],
         [151, "CleanMessageSearchIndex"],
+        [152, "WorkflowRunResultPreviews"],
+        [153, "DropCommandReceiptSequenceIndex"],
+        [154, "StripStoredToolOutputImageBytes"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

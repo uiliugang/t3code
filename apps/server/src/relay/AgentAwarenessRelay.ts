@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import {
   RelayApi,
+  RelayAuthInvalidError,
   type RelayAgentActivityPublishProofPayload,
   type RelayAgentActivityWakeProofPayload,
   type RelayAgentActivityState,
@@ -39,6 +40,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
@@ -223,6 +225,7 @@ const RELAY_AGENT_ACTIVITY_DETAIL_MAX_LENGTH = 160;
 const TERMINAL_ACTIVITY_TTL_MS = 15 * 60_000;
 const REDACTED_RELAY_AGENT_FAILURE_DETAIL = "The agent run failed.";
 const RELAY_AGENT_ACTIVITY_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000] as const;
+const isRelayAuthInvalidError = Schema.is(RelayAuthInvalidError);
 // Nothing else re-queues a thread when the network returns, so a lost terminal state is retried until it lands.
 const RELAY_AGENT_ACTIVITY_STEADY_RETRY_DELAY_MS = 60_000;
 // A 404/410 from the relay wake endpoint means this relay/environment does not support it right now;
@@ -594,6 +597,8 @@ export const make = Effect.gen(function* () {
   );
   let schedulePublishRetry: (threadId: ThreadId, minDelayMs?: number) => Effect.Effect<void> = () =>
     Effect.void;
+  // A not_authorized rejection is permanent for this credential; relinking stores a new one.
+  let rejectedEnvironmentCredential: string | undefined;
   let enqueueTopLevelPublish: (threadId: ThreadId) => Effect.Effect<void> = () => Effect.void;
   const clearActivityDetails = () => {
     activityInitialized = false;
@@ -754,6 +759,13 @@ export const make = Effect.gen(function* () {
       yield* cancelPublishRetries;
       yield* resetPublishedConnection;
       yield* Effect.logDebug("agent activity publish skipped; relay link credentials unavailable", {
+        threadId,
+      });
+      return false;
+    }
+    if (relayConfig.environmentCredential === rejectedEnvironmentCredential) {
+      yield* cancelPublishRetries;
+      yield* Effect.logDebug("agent activity publish skipped; relay rejected this link", {
         threadId,
       });
       return false;
@@ -1075,6 +1087,21 @@ export const make = Effect.gen(function* () {
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.void;
         return Effect.gen(function* () {
+          const error = Cause.findErrorOption(cause);
+          const rejectedCredential = publishedRelayConfig?.environmentCredential;
+          if (
+            rejectedCredential !== undefined &&
+            Option.isSome(error) &&
+            isRelayAuthInvalidError(error.value) &&
+            error.value.reason === "not_authorized"
+          ) {
+            rejectedEnvironmentCredential = rejectedCredential;
+            yield* Effect.logWarning(
+              "T3 Connect rejected this environment's link; agent activity publishing stops until it is linked again",
+            );
+            yield* cancelPublishRetries;
+            return;
+          }
           if (causeHasTransportFailure(cause)) {
             transportBlockedUntilNanos =
               (yield* Clock.monotonicTimeNanos) +
@@ -1143,15 +1170,27 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  const readActivitySnapshot = Effect.fn("AgentAwarenessRelay.readActivitySnapshot")(function* () {
+  const readActivitySnapshot = Effect.fn("AgentAwarenessRelay.readActivitySnapshot")(function* (
+    completedAfterMs?: number,
+  ) {
     const projectSnapshot = yield* projects.snapshot;
-    const activitySnapshot = yield* threads.getAgentAwarenessSnapshot();
-    const liveChildren = yield* Effect.forEach(
-      (yield* threads.listActiveShellIndex()).filter(
-        (thread) => thread.lineage.relationshipToParent === "subagent" && thread.mayBeLive,
-      ),
-      (thread) => readAwarenessThread(thread.id),
-    );
+    // With a cutoff the store narrows to catch-up candidates and already includes live subagents;
+    // without one this is the broad seed read, which still lists live children separately.
+    const activitySnapshot =
+      completedAfterMs === undefined
+        ? yield* threads.getAgentAwarenessSnapshot()
+        : yield* threads.getAgentAwarenessSnapshot(undefined, {
+            completedAfter: DateTime.formatIso(DateTime.makeUnsafe(completedAfterMs)),
+          });
+    const liveChildren =
+      completedAfterMs === undefined
+        ? yield* Effect.forEach(
+            (yield* threads.listActiveShellIndex()).filter(
+              (thread) => thread.lineage.relationshipToParent === "subagent" && thread.mayBeLive,
+            ),
+            (thread) => readAwarenessThread(thread.id),
+          )
+        : [];
     return {
       projects: projectSnapshot.projects,
       threads: [...activitySnapshot.threads, ...liveChildren.filter((thread) => thread !== null)],
@@ -1254,7 +1293,7 @@ export const make = Effect.gen(function* () {
     }
     const environmentId = yield* serverEnvironment.getEnvironmentId;
     yield* selectRelayConfig(relayConfig);
-    const snapshot = yield* readActivitySnapshot();
+    const snapshot = yield* readActivitySnapshot(startedAt);
     yield* activityBootstrap.withPermit(seedActivity(environmentId, snapshot));
     const activeThreadIds = resolveAgentAwarenessRelayActiveThreadIds({
       environmentId,

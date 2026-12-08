@@ -28,6 +28,7 @@ const emptyCatalog = {
   credentials: [],
   remoteDpopTokens: [],
   disabledEnvironmentIds: [],
+  pinnedEnvironmentIds: [],
 } as const;
 const decodeCatalog = Schema.decodeUnknownSync(Schema.fromJsonString(ConnectionCatalogDocument));
 const encodeCatalog = Schema.encodeSync(Schema.fromJsonString(ConnectionCatalogDocument));
@@ -104,8 +105,10 @@ describe("ConnectionStorage.makeCatalogStore", () => {
           endpointNeedsDiscovery: true,
         });
         yield* first.update((doc) => putRemoteDpopTokenInCatalog(doc, stale, token.accessToken));
-        expect(decodeCatalog(raw)).toEqual(emptyCatalog);
-        expect(yield* first.read).toEqual(emptyCatalog);
+        // This fork tombstones a removed environment so a stale tab cannot resurrect it.
+        const expected = { ...emptyCatalog, removedEnvironmentIds: [environmentId] };
+        expect(decodeCatalog(raw)).toEqual(expected);
+        expect(yield* first.read).toEqual(expected);
       }),
   );
 
@@ -121,6 +124,30 @@ describe("ConnectionStorage.makeCatalogStore", () => {
       });
 
       expect(yield* Effect.flip(store.read)).toBe(failure);
+    }),
+  );
+
+  it.effect("a write keeps what another tab stored after this tab last read", () =>
+    Effect.gen(function* () {
+      let stored = encodeCatalog(emptyCatalog);
+      const backend = {
+        read: Effect.sync(() => stored),
+        write: (raw: string) => Effect.sync(() => void (stored = raw)),
+      };
+      const first = yield* ConnectionStorage.makeCatalogStore(backend);
+      const second = yield* ConnectionStorage.makeCatalogStore(backend);
+      yield* second.read;
+      const removed = EnvironmentId.make("removed");
+
+      yield* first.update((document) => ({ ...document, removedEnvironmentIds: [removed] }));
+      yield* second.update((document) => ({ ...document, disabledEnvironmentIds: [removed] }));
+
+      expect(decodeCatalog(stored)).toMatchObject({
+        disabledEnvironmentIds: [removed],
+        removedEnvironmentIds: [removed],
+      });
+      expect((yield* first.read).disabledEnvironmentIds).toEqual([]);
+      expect((yield* first.readStored).disabledEnvironmentIds).toEqual([removed]);
     }),
   );
 });

@@ -224,6 +224,33 @@ it.effect(
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+it.effect("renames and removes a project added through a symlink by its real folder", () =>
+  Effect.gen(function* () {
+    const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-v2-project-cli-"));
+    const realRoot = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-v2-project-real-")),
+    );
+    const linkRoot = `${realRoot}-link`;
+    const otherLinkRoot = `${realRoot}-other-link`;
+    NodeFS.symlinkSync(realRoot, linkRoot, "dir");
+    NodeFS.symlinkSync(realRoot, otherLinkRoot, "dir");
+
+    yield* runCli(["project", "add", linkRoot, "--base-dir", baseDir]);
+    const duplicate = yield* runCli(["project", "add", otherLinkRoot, "--base-dir", baseDir]).pipe(
+      Effect.flip,
+    );
+    assert.instanceOf(duplicate, ProjectService.ProjectConflictError);
+    assert.equal((yield* readProjects(baseDir)).projects.length, 1);
+
+    // A shell inside the link reports the real folder, so `.` arrives as realRoot.
+    yield* runCli(["project", "rename", realRoot, "Beta", "--base-dir", baseDir]);
+    assert.equal((yield* readProjects(baseDir)).projects[0]?.title, "Beta");
+
+    yield* runCli(["project", "remove", realRoot, "--base-dir", baseDir]);
+    assert.deepEqual((yield* readProjects(baseDir)).projects, []);
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
 it.effect("does not send a token to whatever took over a dead server's port", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -560,14 +587,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         assert.equal((yield* readProjects(baseDir)).projects[0]?.title, "Normalized");
         const aliasPath = `${workspaceRoot}-alias`;
         NodeFS.symlinkSync(workspaceRoot, aliasPath, "junction");
-        const unknownAlias = yield* runCli([
-          "project",
-          "remove",
-          aliasPath,
-          "--base-dir",
-          baseDir,
-        ]).pipe(Effect.flip);
-        assert.include(unknownAlias.message, "No active project found");
         const conflict = yield* runCli(["project", "add", aliasPath, "--base-dir", baseDir]).pipe(
           Effect.flip,
         );
@@ -576,6 +595,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           (yield* readProjects(baseDir)).projects.map((entry) => entry.id),
           [project.id],
         );
+        yield* runCli(["project", "remove", aliasPath, "--base-dir", baseDir]);
+        assert.deepEqual((yield* readProjects(baseDir)).projects, []);
         assert.isTrue(NodeFS.existsSync(workspaceRoot));
       }),
     );

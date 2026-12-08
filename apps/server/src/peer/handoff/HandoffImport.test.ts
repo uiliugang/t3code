@@ -36,6 +36,7 @@ it.effect("checks bundle ownership before looking up the upload", () =>
         project,
         handoffId: "handoff",
         uploadOwner: "client:other",
+        fenced: false,
         bundle: { attachmentId, branch: null, tip: "", snapshot: "" },
       })
       .pipe(Effect.flip);

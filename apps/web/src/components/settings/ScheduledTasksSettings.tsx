@@ -1,4 +1,3 @@
-import type { UiTranslator } from "@t3tools/shared/uiLocale";
 import type { ReactNode } from "react";
 import type {
   EnvironmentId,
@@ -59,8 +58,6 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { msg, T, useGT, useLocale, useMessages, plural, part, type Msg } from "gt-react";
 import { m } from "../../i18n/messages";
-
-import { formatRelativeElapsed, relativeTimeElapsedMs } from "../../timestampFormat";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { getCustomModelOptionsByInstance, selectsPlanAgent } from "../../modelSelection";
 import { providerInstanceEntriesFor } from "../../providerInstances";
@@ -69,7 +66,7 @@ import { requestConfirmDialog } from "../../confirmDialog";
 import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
-import { useNowMinute } from "../../hooks/useNowMinute";
+import { ScheduledRelativeLabel } from "./ScheduledRelativeLabel";
 import { useEnvironment, useEnvironmentHttpBaseUrl } from "../../state/environments";
 import {
   useProjects,
@@ -102,6 +99,7 @@ import {
   changeDraftProject,
   moveDraftToThread,
   scheduleDraftErrors,
+  matchesDestinationQuery,
   scheduledTaskDestinationThreads,
   toDateTimeLocalValue,
   webhookDeliveryLabel,
@@ -346,31 +344,6 @@ function Field({
       {children}
     </div>
   );
-}
-
-/** formatRelativeTime handles only the past; upcoming runs need future labels. */
-function relativeLabel(value: string | null, nowMs: number, t: UiTranslator): string {
-  if (!value) return t("Not scheduled");
-  const diffMs = new Date(value).getTime() - nowMs;
-  if (diffMs <= 0) {
-    const elapsedMs = relativeTimeElapsedMs(value, nowMs);
-    const relative = elapsedMs === null ? null : formatRelativeElapsed(elapsedMs, t);
-    if (!relative) return t("Not scheduled");
-    return relative.suffix ? `${relative.value} ${relative.suffix}` : relative.value;
-  }
-  const minutes = Math.ceil(diffMs / 60_000);
-  if (minutes < 2) return t("in under a minute");
-  if (minutes < 60) return t("in {count}m", { count: minutes });
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return t("in {count}h", { count: hours });
-  return t("in {count}d", { count: Math.round(hours / 24) });
-}
-
-// Use the label's minute tick because the compiler caches render-time Date.now() on the timestamp.
-export function ScheduledRelativeLabel(props: { value: string | null }) {
-  const t = useUiTranslation();
-  const nowMinute = useNowMinute();
-  return relativeLabel(props.value, Date.parse(`${nowMinute}:00.000Z`), t);
 }
 
 function deliveryOutcomeVariant(outcome: string) {
@@ -1371,10 +1344,9 @@ function ScheduledTaskDestination({
     currentThreadId: threadId,
     query,
   });
-  const search = query.trim().toLocaleLowerCase();
   const items: ReadonlyArray<string> = [
-    ...(search ? [] : [NEW_THREAD_DESTINATION]),
-    ...(threadId !== null && currentLabel.toLocaleLowerCase().includes(search) ? [threadId] : []),
+    ...(query.trim() ? [] : [NEW_THREAD_DESTINATION]),
+    ...(threadId !== null && matchesDestinationQuery(currentLabel, query) ? [threadId] : []),
     ...threads.map((row) => row.id),
   ];
   const handleOpenChange = (next: boolean) => {

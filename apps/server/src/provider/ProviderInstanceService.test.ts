@@ -125,6 +125,7 @@ const fixture = Effect.fn("ProviderInstanceService.test.fixture")(function* (inp
     Layer.mock(ClaudeInstallation.ClaudeInstallation)({ remove: () => Effect.void }),
     Layer.mock(AntigravityInstallation.AntigravityInstallation)({
       managedDirectory: path.join(config.baseDir, "tools", "antigravity"),
+      supported: true,
       remove: () => Effect.void,
     }),
     Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({

@@ -28,6 +28,7 @@ import * as ProviderInstallation from "./providerInstallation.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as VendorCliInstallation from "./VendorCliInstallation.ts";
 
 const instanceId = ProviderInstanceId.make("antigravity");
 const driver = ProviderDriverKind.make("antigravity");
@@ -88,6 +89,17 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
   const dependencies = Layer.mergeAll(
     Layer.mock(SecretResolver.SecretResolver)({
       read: (references) => Effect.succeed(references.map(() => input.secretValue)),
+    }),
+    Layer.mock(VendorCliInstallation.VendorCliInstallation)({
+      start: ({ driver: vendorDriver, env }) =>
+        Effect.sync(() => {
+          installationEnvironment = env;
+          calls.push(`${vendorDriver}-vendor-start`);
+          return { ...state, driver: ProviderDriverKind.make(vendorDriver) };
+        }),
+      cancel: () => Effect.succeed(state),
+      state: () => Effect.succeed(state),
+      changes: () => Stream.succeed(state),
     }),
     Layer.mock(ClaudeInstallation.ClaudeInstallation)({
       start: (env) =>
@@ -178,6 +190,7 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
     }),
     Layer.mock(AntigravityInstallation.AntigravityInstallation)({
       managedDirectory: "/unused-managed-runtime",
+      supported: true,
       checkForUpdate: Effect.void,
       invalidateUpdateCheck: Effect.void,
       start: Effect.sync(() => {
@@ -258,22 +271,22 @@ describe("provider installation routing", () => {
             },
           },
         });
-        if (setupMode === "managed" && secretValue) {
-          assert.strictEqual((yield* harness.router.start({ instanceId: id })).driver, kind);
-          assert.deepEqual(harness.calls, ["claude-start"]);
-          assert.strictEqual(harness.installationEnvironment()?.NPM_TOKEN, secretValue);
-          assert.strictEqual(
-            harness.installationEnvironment()?.NPM_CONFIG_REGISTRY,
-            "https://registry.example.test",
-          );
-        } else {
+        if (setupMode === "managed" && !secretValue) {
           const error = yield* harness.router.start({ instanceId: id }).pipe(Effect.flip);
-          assert.include(
-            error.detail,
-            setupMode === "existing" ? "Choose managed setup" : "NPM_TOKEN",
-          );
+          assert.include(error.detail, "NPM_TOKEN");
           assert.deepEqual(harness.calls, []);
+          return;
         }
+        assert.strictEqual((yield* harness.router.start({ instanceId: id })).driver, kind);
+        // A managed setup downloads through T3; any other setup runs Claude's own installer.
+        assert.deepEqual(harness.calls, [
+          setupMode === "managed" ? "claude-start" : "claudeAgent-vendor-start",
+        ]);
+        assert.strictEqual(harness.installationEnvironment()?.NPM_TOKEN, secretValue);
+        assert.strictEqual(
+          harness.installationEnvironment()?.NPM_CONFIG_REGISTRY,
+          "https://registry.example.test",
+        );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
   it.effect.each([

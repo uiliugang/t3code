@@ -5,6 +5,9 @@
   // Disabled integrations retain their driver entry points so registration can be restored.
   "ignoreIssues": {
     "packages/source-control-gitlab/src/server/driver.ts": ["exports"],
+    // Re-exported from the public `./state/threadList` entry, so knip cannot see the barrel's
+    // consumers; the fork keeps the upstream thread-list V2 API surface intact.
+    "packages/client-runtime/src/state/threadListV2.ts": ["exports"],
   },
   // These executables are supplied by the OS or installed separately from npm.
   "ignoreBinaries": ["eas", "file", "mkfifo", "pkill", "pkg-config", "plutil", "sips"],
@@ -114,7 +117,8 @@
     },
     "apps/marketing": {
       // `astro check` runs from the typecheck task in vite.config.ts, which knip does not read.
-      "ignoreDependencies": ["@astrojs/check"],
+      // The build task in vite.config.ts depends on @t3tools/docs#build and copies its output.
+      "ignoreDependencies": ["@astrojs/check", "@t3tools/docs"],
     },
     "apps/mobile": {
       // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.

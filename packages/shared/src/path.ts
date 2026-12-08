@@ -11,6 +11,10 @@ export function isUncPath(value: string): boolean {
  * or device path. Touching one makes Windows sign in to that host with the
  * user's NTLM credentials, so agent-authored paths must not reach one.
  */
+export function isWslSharePath(value: string): boolean {
+  return /^[\\/]{2}(?:[?.][\\/]UNC[\\/])?wsl(?:\.localhost|\$)[\\/]/i.test(value.trim());
+}
+
 export function isNetworkPath(value: string): boolean {
   return /^[\\/]{2}/.test(value);
 }

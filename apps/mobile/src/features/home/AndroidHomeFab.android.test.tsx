@@ -31,9 +31,18 @@ vi.mock("react-native", () => ({
     return createElement("div", null, children);
   },
 }));
-vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: mocks.insetsBottom, left: 0 }),
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { isVisible: () => false },
+  KeyboardEvents: { addListener: () => ({ remove() {} }) },
 }));
+vi.mock("react-native-safe-area-context", async () => {
+  const React = await import("react");
+  return {
+    // The layout reports the content insets to descendants through this context.
+    SafeAreaInsetsContext: React.createContext({ top: 0, right: 0, bottom: 0, left: 0 }),
+    useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: mocks.insetsBottom, left: 0 }),
+  };
+});
 vi.mock("../../components/ScrollComposeButton.android", () => ({
   ScrollComposeButton: ({ size }: { size: number }) => {
     mocks.capturedFabSize = size;

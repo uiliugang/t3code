@@ -117,7 +117,7 @@ function setup(
     ),
     Layer.provide(
       Layer.mock(Providers.SourceControlProviderRegistry)({
-        resolveLink: () => undefined,
+        resolveLink: () => Effect.undefined,
         resolveHandle: ({ cwd }) =>
           Effect.succeed({
             provider: {

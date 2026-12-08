@@ -375,7 +375,7 @@ const make = Effect.gen(function* () {
             (project) =>
               Effect.gen(function* () {
                 const binding = bound.get(project.id);
-                const api = binding && registry.get(binding.tracker);
+                const api = binding ? yield* registry.get(binding.tracker) : null;
                 const standalone =
                   binding && api && isStandaloneIssueTracker(api)
                     ? issueTrackerBindingScopes(binding).map((scope) => ({
@@ -432,7 +432,7 @@ const make = Effect.gen(function* () {
               candidate.host !== filter.authority
             )
               continue;
-            const api = registry.get(candidate.tracker);
+            const api = yield* registry.get(candidate.tracker);
             if (api === null) {
               const counted = unimplemented.get(candidate.host);
               if (counted === undefined)
@@ -453,7 +453,7 @@ const make = Effect.gen(function* () {
   const pinCredential = Effect.fn("IssueService.pinCredential")(function* <
     P extends SupportedProject,
   >(project: P, operation: string) {
-    const tracker = registry.standalone.find((api) => api.kind === project.tracker);
+    const tracker = (yield* registry.standalone).find((api) => api.kind === project.tracker);
     if (tracker === undefined) return project;
     const credential = yield* tracker
       .snapshotCredential(operation)
@@ -533,8 +533,9 @@ const make = Effect.gen(function* () {
     options?: { readonly writeOperation?: string; readonly unboundReadOperation?: string },
   ): Effect.fn.Return<SupportedProject & { readonly writable: boolean }, IssueError> {
     const writeOperation = options?.writeOperation;
-    const standalone = ref.url ? findStandaloneIssueUrl(registry.standalone, ref.url) : null;
-    const standaloneTracker = registry.standalone.some((api) => api.kind === ref.tracker);
+    const standaloneApis = yield* registry.standalone;
+    const standalone = ref.url ? findStandaloneIssueUrl(standaloneApis, ref.url) : null;
+    const standaloneTracker = standaloneApis.some((api) => api.kind === ref.tracker);
     if (
       writeOperation !== undefined &&
       ref.url !== undefined &&
@@ -907,7 +908,9 @@ const make = Effect.gen(function* () {
 
   const detail: IssueService["Service"]["detail"] = Effect.fn("IssueService.detail")(
     function* (input) {
-      const standalone = input.url ? findStandaloneIssueUrl(registry.standalone, input.url) : null;
+      const standalone = input.url
+        ? findStandaloneIssueUrl(yield* registry.standalone, input.url)
+        : null;
       if (standalone !== null && standalone.tracker === input.tracker) {
         yield* validateStandaloneIssueRef(input, standalone, "detail");
         // A canonical URL must be checked against the current account before reusing a read.
@@ -1170,7 +1173,7 @@ const make = Effect.gen(function* () {
     function* (url, preferredProjectId) {
       const recognized = sourceControlDefinitions.parseIssueUrl(url);
       const standalone =
-        recognized === null ? findStandaloneIssueUrl(registry.standalone, url) : null;
+        recognized === null ? findStandaloneIssueUrl(yield* registry.standalone, url) : null;
       const gitHost = recognized ?? (standalone === null ? yield* parseOnProjectHost(url) : null);
       const parsed =
         gitHost === null

@@ -73,6 +73,10 @@ vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: AtomRegistry.make
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useSavedRemoteConnections: () => ({ savedConnectionsById }),
 }));
+// The route reads pinned environment ordering; the connection runtime behind it is native.
+vi.mock("../../connection/catalog", () => ({
+  environmentCatalog: { catalogValueAtom: Atom.make({ entries: new Map() }) },
+}));
 vi.mock("../../state/orchestration", () => ({
   orchestrationEnvironment: {
     archivedShellSnapshot: ({ environmentId }: { environmentId: EnvironmentId }) =>

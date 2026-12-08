@@ -55,7 +55,7 @@ export const makeLayerRealGit = (newWorktreesMainBranchOnly = true) =>
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
-          resolveLink: () => undefined,
+          resolveLink: () => Effect.undefined,
           resolve: ({ cwd }) =>
             Effect.fail(
               new SourceControlProviderError({
