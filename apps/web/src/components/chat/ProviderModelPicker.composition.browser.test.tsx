@@ -94,6 +94,9 @@ function MultiSelectPicker() {
         model={model}
         {...(selectedModels ? { selectedModels } : {})}
         onToggleModel={toggleModel}
+        getModelDisabledReason={(_, model) =>
+          model === "disabled" ? "Disabled model in this test" : null
+        }
         lockedProvider={null}
         instanceEntries={deriveProviderInstanceEntries([
           {
@@ -118,6 +121,7 @@ function MultiSelectPicker() {
                 { slug: "original", name: "Original model" },
                 { slug: "target", name: "Target model" },
                 { slug: "third", name: "Third model" },
+                { slug: "disabled", name: "Disabled model" },
               ],
             ],
           ])
@@ -137,8 +141,10 @@ it("toggles multiple models with Shift, Command, or Control on click and Enter",
   await page.getByRole("button", { name: "Choose model" }).click();
   const search = page.getByPlaceholder(/Search models\.\.\.|搜索模型…/);
   const selected = screen.getByRole("status", { name: "Selected models" });
+  const originalOption = page.getByRole("option", { name: /Original model/ });
   const targetOption = page.getByRole("option", { name: /Target model/ });
   const thirdOption = page.getByRole("option", { name: /Third model/ });
+  const disabledOption = page.getByRole("option", { name: /Disabled model/ });
 
   await expect.element(targetOption).toBeVisible();
   await expect.element(selected).toHaveTextContent("original");
@@ -162,6 +168,14 @@ it("toggles multiple models with Shift, Command, or Control on click and Enter",
   await thirdOption.click({ modifiers: [primaryModifier] });
   await expect.element(selected).toHaveTextContent("original");
 
+  // Command-click on the only selected model keeps it selected and the picker open.
+  await search.fill("Original");
+  await expect.element(search).toHaveFocus();
+  await originalOption.click({ modifiers: ["Meta"] });
+  await expect.element(selected).toHaveTextContent("original");
+  await expect.element(search).toBeVisible();
+  await expect.element(search).toHaveFocus();
+
   // Command+Enter toggles the highlighted model from search.
   await search.fill("Target");
   await expect.element(thirdOption).not.toBeInTheDocument();
@@ -176,10 +190,30 @@ it("toggles multiple models with Shift, Command, or Control on click and Enter",
   await expect.element(selected).toHaveTextContent("original");
   await expect.element(search).toBeVisible();
 
-  // A regular click returns to single-model selection and closes the picker.
+  // Shift+Enter adds it back, keeping the multi-model selection.
+  await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+  await expect.element(selected).toHaveTextContent("original,target");
+  await expect.element(search).toBeVisible();
+
+  // A regular click on a selected model leaves multi-select, keeps only that model, and closes.
   await targetOption.click();
   await expect.element(selected).toHaveTextContent("target");
   await expect.element(search).not.toBeInTheDocument();
+
+  // A disabled model cannot join the multi-selection.
+  await page.getByRole("button", { name: "Choose model" }).click();
+  await expect.element(search).toBeVisible();
+  await search.fill("Disabled");
+  await expect.element(disabledOption).toBeVisible();
+  await expect.element(disabledOption).toHaveAttribute("aria-disabled", "true");
+  // Playwright refuses to click a disabled control, so dispatch the modified click directly.
+  await act(() =>
+    disabledOption
+      .element()
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true })),
+  );
+  await expect.element(selected).toHaveTextContent("target");
+  await expect.element(search).toBeVisible();
 });
 
 it("keeps composition keys out of model selection and dismissal", async () => {
