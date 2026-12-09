@@ -7,6 +7,9 @@ const BOT_SUPERVISION_DROP_EVENT = "t3-bot-supervision-drop";
 
 const DROP_TARGET_ATTRIBUTE = "data-bot-supervision-drop";
 const DROP_OVER_ATTRIBUTE = "data-bot-supervision-over";
+const DROP_TARGET_ENVIRONMENT_ATTRIBUTE = "data-bot-supervision-target-environment";
+const DROP_TARGET_SUPERVISED_ATTRIBUTE = "data-bot-supervision-target-supervised";
+const DROP_TARGET_MANAGE_ATTRIBUTE = "data-bot-supervision-target-can-manage";
 const DRAG_SOURCE_ATTRIBUTE = "data-bot-supervision-drag-source";
 const BOT_DRAG_DISTANCE = 6;
 
@@ -16,10 +19,18 @@ export interface BotSupervisionDragPayload {
   readonly botIcon: BotIconId;
 }
 
+/** Why the target under the pointer can or cannot receive this Bot. */
+export type BotSupervisionTargetStatus =
+  | "can-supervise"
+  | "already-supervised"
+  | "environment-mismatch"
+  | "read-only";
+
 export interface BotSupervisionDragGhostState extends BotSupervisionDragPayload {
   readonly x: number;
   readonly y: number;
   readonly overTargetKey: string | null;
+  readonly targetStatus: BotSupervisionTargetStatus | null;
 }
 
 let ghost: BotSupervisionDragGhostState | null = null;
@@ -51,6 +62,22 @@ function findDropTarget(point: { x: number; y: number }): HTMLElement | null {
   return element.closest<HTMLElement>(`[${DROP_TARGET_ATTRIBUTE}]`) ?? null;
 }
 
+function resolveTargetStatus(
+  target: HTMLElement | null,
+  payload: BotSupervisionDragPayload,
+): BotSupervisionTargetStatus | null {
+  if (target === null) return null;
+  const targetEnvironmentId = target.getAttribute(DROP_TARGET_ENVIRONMENT_ATTRIBUTE);
+  if (targetEnvironmentId !== null && targetEnvironmentId !== payload.environmentId) {
+    return "environment-mismatch";
+  }
+  if (target.getAttribute(DROP_TARGET_MANAGE_ATTRIBUTE) !== "true") return "read-only";
+  if (target.getAttribute(DROP_TARGET_SUPERVISED_ATTRIBUTE) === "true") {
+    return "already-supervised";
+  }
+  return "can-supervise";
+}
+
 export function moveBotSupervisionDrag(
   point: { x: number; y: number },
   payload: BotSupervisionDragPayload,
@@ -67,6 +94,7 @@ export function moveBotSupervisionDrag(
     x: point.x,
     y: point.y,
     overTargetKey,
+    targetStatus: resolveTargetStatus(target, payload),
   });
 }
 
@@ -109,8 +137,22 @@ export function startBotSupervisionPointerDrag(
   });
 }
 
-export function botSupervisionDropTargetProps(targetKey: string) {
-  return { [DROP_TARGET_ATTRIBUTE]: targetKey } as const;
+export interface BotSupervisionDropTargetMeta {
+  readonly environmentId: EnvironmentId;
+  readonly alreadySupervised: boolean;
+  readonly canManage: boolean;
+}
+
+export function botSupervisionDropTargetProps(
+  targetKey: string,
+  meta: BotSupervisionDropTargetMeta,
+) {
+  return {
+    [DROP_TARGET_ATTRIBUTE]: targetKey,
+    [DROP_TARGET_ENVIRONMENT_ATTRIBUTE]: meta.environmentId,
+    [DROP_TARGET_SUPERVISED_ATTRIBUTE]: meta.alreadySupervised ? "true" : "false",
+    [DROP_TARGET_MANAGE_ATTRIBUTE]: meta.canManage ? "true" : "false",
+  } as const;
 }
 
 export function botSupervisionDragSourceProps() {

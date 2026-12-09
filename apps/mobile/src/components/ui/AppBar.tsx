@@ -126,14 +126,24 @@ export function AppBar(props: AppBarProps) {
   const trailingMenus = compactSearch ? (menus?.slice(1) ?? []) : (menus ?? []);
   // The Duo's vertical bar never overflows: items that don't fit slide under the workspace tabs,
   // and a Live Activity pushes them down further. More than one tool shares one menu there.
-  const groupTrailing =
+  const groupTrailingCandidate =
     usesNativeWorkspaceColumns &&
     isDuoDevice(deviceType) &&
     props.onClose === undefined &&
     (props.actions?.length ?? 0) + trailingMenus.length > 1;
+  // A supervision-active menu keeps its dot and status visible in the bar; only the rest fold in.
+  const directGroupedMenus = groupTrailingCandidate
+    ? trailingMenus.filter((menu) => menu.statusDot === "active")
+    : trailingMenus;
+  const foldedGroupedMenus = groupTrailingCandidate
+    ? trailingMenus.filter((menu) => menu.statusDot !== "active")
+    : [];
+  const groupTrailing =
+    groupTrailingCandidate && (props.actions?.length ?? 0) + foldedGroupedMenus.length > 0;
   const actions = groupTrailing ? [] : (props.actions ?? []);
   const visibleMenus: ReadonlyArray<AppBarMenu> = groupTrailing
     ? [
+        ...directGroupedMenus,
         {
           title: gt`More actions`,
           icon: "ellipsis",
@@ -148,11 +158,21 @@ export function AppBar(props: AppBarProps) {
               destructive: action.destructive,
               onPress: action.onPress,
             })),
-            ...trailingMenus.map((menu) => ({
+            ...foldedGroupedMenus.map((menu) => ({
               id: menu.title,
               title: menu.title,
               icon: iosIcon(menu.icon),
-              items: menu.items,
+              items: menu.status
+                ? [
+                    {
+                      id: `${menu.title}:status`,
+                      title: menu.status,
+                      disabled: true,
+                      onPress: () => {},
+                    },
+                    ...menu.items,
+                  ]
+                : menu.items,
             })),
           ],
         },

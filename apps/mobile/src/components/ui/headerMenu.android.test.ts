@@ -226,3 +226,43 @@ it("keeps nested menu state and sends selection only to the matching permitted a
   expect(review).not.toHaveBeenCalled();
   expect(busy).not.toHaveBeenCalled();
 });
+
+it("keeps only the leading compact primary menu when two would crowd the title", () => {
+  const bot: AppBarMenu = {
+    title: "Qixi",
+    icon: "cat",
+    statusDot: "active",
+    primaryInCompactAndroid: true,
+    items: [],
+  };
+  // 240dp beside a 144dp title fits two 48dp buttons; the overflow button needs the second one.
+  expect(
+    splitAndroidHeaderControls([file], [bot, git, terminal], {
+      windowWidth: 320,
+      availableWidth: 240,
+      titleFontSize: 18,
+      buttonWidth: 48,
+    }),
+  ).toEqual({
+    visibleActions: [],
+    visibleMenus: [bot],
+    overflowActions: [file],
+    overflowMenus: [git, terminal],
+  });
+});
+
+it("restores the original menu order when unwrapping a single overflow menu", () => {
+  expect(
+    splitAndroidHeaderControls([], [terminal, git], {
+      windowWidth: 320,
+      availableWidth: 240,
+      titleFontSize: 18,
+      buttonWidth: 48,
+    }),
+  ).toEqual({
+    visibleActions: [],
+    visibleMenus: [terminal, git],
+    overflowActions: [],
+    overflowMenus: [],
+  });
+});

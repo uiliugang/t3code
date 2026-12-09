@@ -284,11 +284,12 @@ import {
 import { useNowMinute } from "../hooks/useNowMinute";
 import { usePanelAnimationSettings, usePanelPresence } from "../panelAnimations";
 import {
-  buildBotSupervisionPatch,
+  canAcceptBotSupervisionDrop as isBotSupervisionDropTargetEligible,
   filterNonBotProjects,
   isBotSupervisionEligible,
   isThreadSupervisedByBot,
 } from "../lib/bot";
+import { updateBotSupervision } from "../lib/botSupervisionUpdates";
 import { BotPetIcon } from "./bot/BotPetIcon";
 import { BotSupervisionDropOverlay } from "./bot/BotSupervisionDragGhost";
 import {
@@ -690,9 +691,6 @@ export default function ChatView(props: ChatViewProps) {
   });
   const loadEarlierThreadHistory = useAtomCommand(threadEnvironment.loadEarlierHistory, {
     label: t("load earlier thread history"),
-    reportFailure: false,
-  });
-  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
   });
   const { environments } = useEnvironments();
@@ -1499,15 +1497,15 @@ export default function ChatView(props: ChatViewProps) {
     settings.botThreadId === activeThread?.id;
   const botSupervisionDropRef = useRef<HTMLDivElement>(null);
   const botSupervisionDragGhost = useBotSupervisionDragGhost();
-  const canAcceptBotSupervisionDrop =
-    !embedded &&
-    !botPage &&
-    !isActiveBot &&
-    activeThread !== undefined &&
-    activeThread.archivedAt === null &&
-    activeThread.lineage.relationshipToParent !== "subagent" &&
-    activeThread.lineage.sideChat !== true;
+  const canAcceptBotSupervisionDrop = isBotSupervisionDropTargetEligible({
+    isServerThread,
+    embedded,
+    botPage,
+    isActiveBot,
+    thread: activeThread,
+  });
   const isCurrentThreadSupervisedByBot =
+    isServerThread &&
     activeThread !== undefined &&
     isBotSupervisionEligible(activeThread, settings) &&
     isThreadSupervisedByBot(activeThread.id, settings);
@@ -1555,13 +1553,9 @@ export default function ChatView(props: ChatViewProps) {
       });
       return;
     }
-    const result = await updateServerSettings({
-      environmentId: targetEnvironmentId,
-      input: {
-        patch: buildBotSupervisionPatch(envSettings, targetThreadId, "resume"),
-      },
-    });
+    const result = await updateBotSupervision(targetEnvironmentId, targetThreadId, "resume");
     if (!isActive()) return;
+    if (result === null) return;
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
         toastManager.add({
@@ -1582,22 +1576,26 @@ export default function ChatView(props: ChatViewProps) {
         children: m(msg({ context: "verb, pause bot supervision" })`Pause`),
         onClick: () => {
           toastManager.close(toastId);
-          const latestSettings = readEnvironmentServerSettings(targetEnvironmentId);
-          if (latestSettings === null) return;
-          void updateServerSettings({
-            environmentId: targetEnvironmentId,
-            input: {
-              patch: buildBotSupervisionPatch(latestSettings, targetThreadId, "pause"),
+          if (!readEnvironmentScope(targetEnvironmentId, AuthSettingsWriteScope)) {
+            toastManager.add({
+              type: "error",
+              title: m(msg`Failed to update ${{ name: botName }} supervision`),
+              description: m(msg("This connection cannot change server settings.")),
+            });
+            return;
+          }
+          void updateBotSupervision(targetEnvironmentId, targetThreadId, "pause").then(
+            (pauseResult) => {
+              if (pauseResult === null) return;
+              if (pauseResult._tag === "Failure" && !isAtomCommandInterrupted(pauseResult)) {
+                toastManager.add({
+                  type: "error",
+                  title: m(msg`Failed to update ${{ name: botName }} supervision`),
+                  description: thrownErrorMessage(squashAtomCommandFailure(pauseResult)),
+                });
+              }
             },
-          }).then((pauseResult) => {
-            if (pauseResult._tag === "Failure" && !isAtomCommandInterrupted(pauseResult)) {
-              toastManager.add({
-                type: "error",
-                title: m(msg`Failed to update ${{ name: botName }} supervision`),
-                description: thrownErrorMessage(squashAtomCommandFailure(pauseResult)),
-              });
-            }
-          });
+          );
         },
       },
     });
@@ -4366,7 +4364,13 @@ export default function ChatView(props: ChatViewProps) {
 
         <div
           ref={botSupervisionDropRef}
-          {...(canAcceptBotSupervisionDrop ? botSupervisionDropTargetProps(routeThreadKey) : {})}
+          {...(canAcceptBotSupervisionDrop
+            ? botSupervisionDropTargetProps(routeThreadKey, {
+                environmentId,
+                alreadySupervised: isCurrentThreadSupervisedByBot,
+                canManage: readEnvironmentScope(environmentId, AuthSettingsWriteScope),
+              })
+            : {})}
           className="relative flex min-h-0 min-w-0 flex-1"
         >
           <ThreadFindCanvas
@@ -4401,10 +4405,7 @@ export default function ChatView(props: ChatViewProps) {
               <BotSupervisionDropOverlay
                 botName={botSupervisionDragGhost.botName}
                 botIcon={botSupervisionDragGhost.botIcon}
-                alreadySupervised={isCurrentThreadSupervisedByBot}
-                environmentMismatch={
-                  botSupervisionDragGhost.environmentId !== activeThread.environmentId
-                }
+                targetStatus={botSupervisionDragGhost.targetStatus}
               />
             ) : null}
             <ChatBannerLane

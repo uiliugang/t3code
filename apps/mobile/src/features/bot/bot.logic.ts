@@ -1,3 +1,4 @@
+import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -5,6 +6,7 @@ import type {
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   DEFAULT_BOT_ICON,
+  isListedThreadLineage,
   type BotIconId,
   type EnvironmentId,
   type ServerSettings,
@@ -100,20 +102,45 @@ export function isMobileBotThread(
   return settings?.botThreadId === thread.id || thread.id.startsWith("bot:");
 }
 
+/** The fields that decide whether a thread can be handed to the Bot at all. */
+export type MobileBotSupervisionThread = Pick<
+  EnvironmentThreadShell,
+  "id" | "archivedAt" | "lineage" | "handoff" | "settledOverride" | "settledAt"
+>;
+
+/** A settled thread has ended its work; supervision would never observe anything again. */
+function isMobileSettledThread(
+  thread: Pick<EnvironmentThreadShell, "settledOverride" | "settledAt">,
+): boolean {
+  return (
+    thread.settledOverride === "settled" ||
+    (thread.settledOverride !== "active" && thread.settledAt !== null)
+  );
+}
+
+/**
+ * Structural eligibility, independent of the environment's Bot switch, so lists and the header
+ * agree with the web client about `bot:` leftovers, unlisted lineages, moved copies and ended
+ * threads.
+ */
+export function isMobileBotSupervisionThreadEligible(thread: MobileBotSupervisionThread): boolean {
+  if (thread.id.startsWith("bot:")) return false;
+  return (
+    thread.archivedAt === null &&
+    isListedThreadLineage(thread.lineage) &&
+    !threadHandoffClosesComposer(thread.handoff) &&
+    !isMobileSettledThread(thread)
+  );
+}
+
 export function isMobileBotSupervisionEligible(
-  thread: {
-    readonly id: ThreadId;
-    readonly archivedAt: string | null;
-    readonly lineage: Pick<EnvironmentThreadShell["lineage"], "relationshipToParent" | "sideChat">;
-  },
+  thread: MobileBotSupervisionThread,
   settings: Pick<ServerSettings, "botEnabled" | "botThreadId">,
 ): boolean {
   return (
     settings.botEnabled === true &&
     settings.botThreadId !== thread.id &&
-    thread.archivedAt === null &&
-    thread.lineage.relationshipToParent !== "subagent" &&
-    thread.lineage.sideChat !== true
+    isMobileBotSupervisionThreadEligible(thread)
   );
 }
 
@@ -202,8 +229,7 @@ export function summarizeMobileBotStatus(input: {
       continue;
     }
     if (
-      thread.lineage.relationshipToParent === "subagent" ||
-      thread.lineage.sideChat === true ||
+      !isMobileBotSupervisionThreadEligible(thread) ||
       settings.botExcludedThreadIds.includes(thread.id)
     ) {
       continue;

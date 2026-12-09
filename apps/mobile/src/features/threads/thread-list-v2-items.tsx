@@ -33,24 +33,18 @@ import {
 
 function useBotSupervisionState(
   environmentId: EnvironmentId | null,
-  threadId: EnvironmentThreadShell["id"],
-  archivedAt: string | null,
-  relationshipToParent: EnvironmentThreadShell["lineage"]["relationshipToParent"],
-  sideChat: boolean | undefined,
+  thread: Pick<
+    EnvironmentThreadShell,
+    "id" | "archivedAt" | "lineage" | "handoff" | "settledOverride" | "settledAt"
+  >,
 ): "supervised" | "paused" | null {
   return useAtomValue(environmentServerConfigsAtom, (configs) => {
     if (environmentId === null) return null;
     const settings = configs.get(environmentId)?.settings;
-    if (
-      !settings ||
-      !isMobileBotSupervisionEligible(
-        { id: threadId, archivedAt, lineage: { relationshipToParent, sideChat } },
-        settings,
-      )
-    ) {
+    if (!settings || !isMobileBotSupervisionEligible(thread, settings)) {
       return null;
     }
-    return isMobileThreadSupervisedByBot(threadId, settings) ? "supervised" : "paused";
+    return isMobileThreadSupervisedByBot(thread.id, settings) ? "supervised" : "paused";
   });
 }
 
@@ -1368,10 +1362,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   );
   const botSupervisionState = useBotSupervisionState(
     props.preview ? null : thread.environmentId,
-    thread.id,
-    thread.archivedAt,
-    thread.lineage.relationshipToParent,
-    thread.lineage.sideChat,
+    thread,
   );
   const botName = useBotDisplayName(props.preview ? null : thread.environmentId);
   const botMenuIcon = useBotMenuIcon(props.preview ? null : thread.environmentId);

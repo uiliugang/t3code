@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Platform } from "react-native";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useGT } from "gt-react-native";
@@ -15,8 +15,8 @@ import { AsyncResult } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 
 import * as Dialog from "../../components/ui/Dialog";
-import { appAtomRegistry } from "../../state/atom-registry";
-import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
+import { setPreferredBotEnvironmentId } from "../../state/bot";
+import { serverEnvironment } from "../../state/server";
 import { shellEnvironment } from "../../state/shell";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -27,10 +27,10 @@ import { BotPetIcon } from "../bot/BotPetIcon";
 import {
   botNativeIosSfSymbol,
   botSymbolName,
-  buildMobileBotSupervisionPatch,
   isMobileBotSupervisionEligible,
   isMobileThreadSupervisedByBot,
 } from "../bot/bot.logic";
+import { updateMobileBotSupervision } from "../bot/botSupervisionUpdates";
 import {
   useAdaptiveWorkspaceLayout,
   useWorkspacePaneState,
@@ -61,7 +61,10 @@ const BOT_MENU_ICON_RENDERERS: Readonly<
 export function ThreadHeader(props: {
   readonly title: string;
   readonly subtitle: string;
-  readonly thread?: Pick<EnvironmentThreadShell, "id" | "archivedAt" | "lineage"> | null;
+  readonly thread?: Pick<
+    EnvironmentThreadShell,
+    "id" | "archivedAt" | "lineage" | "handoff" | "settledOverride" | "settledAt"
+  > | null;
   readonly gitControls: ThreadGitControlsProps;
   readonly onReturnToThread?: () => void;
   readonly draft?: boolean;
@@ -85,9 +88,7 @@ export function ThreadHeader(props: {
     serverEnvironment.updateSettings.permissionAtom(environmentId),
   );
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
-  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    reportFailure: false,
-  });
+  const [isUpdatingBotSupervision, setIsUpdatingBotSupervision] = useState(false);
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = props.hasThreadCwd
     ? [
@@ -132,20 +133,18 @@ export function ThreadHeader(props: {
     const isSupervised = isMobileThreadSupervisedByBot(botThread.id, serverSettings);
     const botName = effectiveBotName(serverSettings.botName);
     const botIcon = serverSettings.botIcon;
-    const botMenuItemIcon = botNativeIosSfSymbol(botIcon);
+    // Android's native menu wants Tabler names; iOS wants an SF Symbol (`cpu` for the robot).
+    const botMenuItemIcon =
+      Platform.OS === "ios" ? botNativeIosSfSymbol(botIcon) : botSymbolName(botIcon);
     const toggleBotSupervision = async (action: "pause" | "resume") => {
-      const latestSettings = appAtomRegistry
-        .get(environmentServerConfigsAtom)
-        .get(environmentId)?.settings;
-      if (!latestSettings) return;
+      if (isUpdatingBotSupervision) return;
+      setIsUpdatingBotSupervision(true);
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      const result = await updateServerSettings({
-        environmentId,
-        input: {
-          patch: buildMobileBotSupervisionPatch(latestSettings, botThread.id, action),
-        },
-      });
-      if (AsyncResult.isFailure(result)) {
+      const result = await updateMobileBotSupervision(environmentId, botThread.id, action).catch(
+        () => null,
+      );
+      setIsUpdatingBotSupervision(false);
+      if (result !== null && AsyncResult.isFailure(result)) {
         Dialog.alert(
           gt`Failed to update ${{ name: botName }} supervision`,
           String(Cause.squash(result.cause)),
@@ -168,7 +167,7 @@ export function ThreadHeader(props: {
               id: "bot:pause",
               title: gt`Pause ${{ name: botName }} supervision`,
               icon: "eye.slash",
-              disabled: !canUpdateBotSettings,
+              disabled: !canUpdateBotSettings || isUpdatingBotSupervision,
               onPress: () => {
                 void toggleBotSupervision("pause");
               },
@@ -177,7 +176,7 @@ export function ThreadHeader(props: {
               id: "bot:resume",
               title: gt`Resume ${{ name: botName }} supervision`,
               icon: botMenuItemIcon,
-              disabled: !canUpdateBotSettings,
+              disabled: !canUpdateBotSettings || isUpdatingBotSupervision,
               onPress: () => {
                 void toggleBotSupervision("resume");
               },
@@ -186,7 +185,11 @@ export function ThreadHeader(props: {
           id: "bot:open",
           title: gt`Open ${{ name: botName }}`,
           icon: botMenuItemIcon,
-          onPress: () => selectWorkspaceTab("bot"),
+          onPress: () => {
+            // Land the Bot page on the environment this thread belongs to, not the first one.
+            setPreferredBotEnvironmentId(environmentId);
+            selectWorkspaceTab("bot");
+          },
         },
       ],
     };

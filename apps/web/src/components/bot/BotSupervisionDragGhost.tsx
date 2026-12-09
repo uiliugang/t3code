@@ -3,13 +3,13 @@ import { createPortal } from "react-dom";
 
 import { cn } from "../../lib/utils";
 import { BotPetIcon } from "./BotPetIcon";
-import { useBotSupervisionDragGhost } from "./botSupervisionDrag";
+import { useBotSupervisionDragGhost, type BotSupervisionTargetStatus } from "./botSupervisionDrag";
 
 export function BotSupervisionDragGhost() {
   const gt = useGT();
   const ghost = useBotSupervisionDragGhost();
   if (ghost === null) return null;
-  const overTarget = ghost.overTargetKey !== null;
+  const overTarget = ghost.targetStatus !== null;
   return createPortal(
     <div
       aria-hidden="true"
@@ -24,7 +24,7 @@ export function BotSupervisionDragGhost() {
     >
       <BotPetIcon icon={ghost.botIcon} status={overTarget ? "working" : "idle"} />
       <span className="truncate font-medium">{ghost.botName}</span>
-      {overTarget ? (
+      {ghost.targetStatus === "can-supervise" ? (
         <span className="shrink-0 text-xs text-muted-foreground">{gt`Supervise`}</span>
       ) : null}
     </div>,
@@ -35,15 +35,18 @@ export function BotSupervisionDragGhost() {
 export function BotSupervisionDropOverlay(props: {
   readonly botName: string;
   readonly botIcon: Parameters<typeof BotPetIcon>[0]["icon"];
-  readonly alreadySupervised: boolean;
-  readonly environmentMismatch: boolean;
+  readonly targetStatus: BotSupervisionTargetStatus | null;
 }) {
   const gt = useGT();
-  const label = props.environmentMismatch
-    ? gt`${{ name: props.botName }} belongs to another environment`
-    : props.alreadySupervised
-      ? gt`${{ name: props.botName }} is already supervising this thread`
-      : gt`Drop to let ${{ name: props.botName }} supervise this thread`;
+  if (props.targetStatus === null) return null;
+  const label =
+    props.targetStatus === "environment-mismatch"
+      ? gt`${{ name: props.botName }} belongs to another environment`
+      : props.targetStatus === "already-supervised"
+        ? gt`${{ name: props.botName }} is already supervising this thread`
+        : props.targetStatus === "read-only"
+          ? gt`This connection cannot change server settings.`
+          : gt`Drop to let ${{ name: props.botName }} supervise this thread`;
   return (
     <div
       className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-2xl border-2 border-dashed border-primary/60 bg-primary/[0.035]"
@@ -55,7 +58,11 @@ export function BotSupervisionDropOverlay(props: {
       >
         <BotPetIcon
           icon={props.botIcon}
-          status={props.environmentMismatch ? "attention" : "working"}
+          status={
+            props.targetStatus === "environment-mismatch" || props.targetStatus === "read-only"
+              ? "attention"
+              : "working"
+          }
         />
         <span>{label}</span>
       </div>

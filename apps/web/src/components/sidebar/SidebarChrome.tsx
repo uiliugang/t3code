@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { useGT } from "gt-react";
 import type { ComponentProps, ReactNode } from "react";
-import { memo, useLayoutEffect, useRef } from "react";
+import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
@@ -283,6 +283,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   useLayoutEffect(() => {
     botTargetRef.current = botTarget;
   });
+  const pathnameRef = useRef(pathname);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stable drag callbacks must see the current route without being rebuilt
+  useLayoutEffect(() => {
+    pathnameRef.current = pathname;
+  });
+  const activeDragSensorRef = useRef<SidebarPointerSensor | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync, react/exhaustive-effect-dependencies -- a Bot drag sensor outlives its route; cancel it so its Ghost cannot target a page that is gone
+  useEffect(() => () => activeDragSensorRef.current?.cancel(), [pathname]);
   const pointerOutsideShortcutBar = (point: { x: number; y: number }) => {
     const rect = shortcutBarRef.current?.getBoundingClientRect();
     if (!rect) return false;
@@ -292,6 +300,9 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   };
   const activeBotDragPayload = () => {
     const target = botTargetRef.current;
+    // The Bot page has no conversation drop target; dragging from its footer would only show a
+    // Ghost with nowhere to go.
+    if (pathnameRef.current === "/bot") return null;
     if (activeShortcutIdRef.current !== "bot" || target === null) return null;
     return {
       environmentId: target.environmentId,
@@ -301,8 +312,12 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   };
   const pointerSensorOptions = {
     distance: 6,
-    onAttach: () => {},
+    commitReleasePosition: true,
+    onAttach: (sensor: SidebarPointerSensor) => {
+      activeDragSensorRef.current = sensor;
+    },
     onFinish: () => {
+      activeDragSensorRef.current = null;
       endBotSupervisionDrag();
       activeShortcutIdRef.current = null;
     },

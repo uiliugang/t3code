@@ -1,7 +1,7 @@
 import { effectiveBotName, type EnvironmentId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
-import { memo } from "react";
+import { memo, useEffect, useRef } from "react";
 
 import { resolveBotIndicatorState, resolveBotTarget, summarizeBotStatus } from "../../lib/bot";
 import { useServerConfigs, useVisibleThreadShells } from "../../state/entities";
@@ -29,6 +29,15 @@ export const BotComposerBadge = memo(function BotComposerBadge(props: {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const serverConfigs = useServerConfigs();
   const visibleThreads = useVisibleThreadShells();
+  const dragSensorRef = useRef<ReturnType<typeof startBotSupervisionPointerDrag> | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a Bot drag sensor survives a route change; cancel it so its Ghost cannot target the page that is gone
+  useEffect(
+    () => () => {
+      dragSensorRef.current?.cancel();
+      dragSensorRef.current = null;
+    },
+    [pathname],
+  );
 
   const target = resolveBotTarget({
     connectedEnvironmentIds,
@@ -86,11 +95,12 @@ export const BotComposerBadge = memo(function BotComposerBadge(props: {
         onPointerDown={(event) => {
           event.preventDefault();
           if (isOnBotPage) return;
-          startBotSupervisionPointerDrag(event.nativeEvent, {
-            environmentId: target.environmentId,
-            botName: name,
-            botIcon: target.settings.botIcon,
-          });
+          dragSensorRef.current =
+            startBotSupervisionPointerDrag(event.nativeEvent, {
+              environmentId: target.environmentId,
+              botName: name,
+              botIcon: target.settings.botIcon,
+            }) ?? null;
         }}
         onClick={() => {
           if (isOnBotPage) {
