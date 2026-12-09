@@ -843,8 +843,12 @@ describe("CloudManagedEndpointRuntime", () => {
         const runtime = yield* buildCloudManagedEndpointRuntime(fixture.spawner);
         yield* runtime.applyConfig(tunnelConfig);
         yield* fixture.observe(runtime, 0);
+        // Repeated transport warnings are aggregated, so only the burst's final line is guaranteed
+        // to be logged; waiting for it also proves every earlier line was observed.
         const send = (lines: string) =>
-          fixture.emit(0, lines).pipe(Effect.andThen(awaitObserved(observed, lines)));
+          fixture
+            .emit(0, lines)
+            .pipe(Effect.andThen(awaitObserved(observed, lines.trim().split("\n").at(-1)!)));
         // One connection that keeps dropping while the others stay up is not a QUIC stall.
         for (let flap = 0; flap < 5; flap++) {
           yield* send(quicStall([2]));

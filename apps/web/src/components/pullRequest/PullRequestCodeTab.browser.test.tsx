@@ -28,7 +28,7 @@ vi.mock(import("~/hooks/useUiTranslation"), async () => {
 
 const diffAtoms = await vi.hoisted(async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
-  const filePatch = (path: string, addition = "after()") =>
+  const filePatch = (path: string, addition = "after()", contextLines = 5) =>
     [
       `diff --git a/${path} b/${path}`,
       "index 1111111..2222222 100644",
@@ -42,6 +42,7 @@ const diffAtoms = await vi.hoisted(async () => {
       " three()",
       " four()",
       " five()",
+      ...Array.from({ length: Math.max(0, contextLines - 5) }, (_, index) => ` extra_${index}()`),
       "",
     ].join("\n");
   const firstPage: PullRequestDiffResult = {
@@ -49,11 +50,19 @@ const diffAtoms = await vi.hoisted(async () => {
     truncated: false,
     nextCursor: null,
   };
-  const pagedDiffAtom = Atom.family((shortPages: boolean) => {
+  // Keyed by the tall variant too: the family caches its pages across tests.
+  const pagedDiffAtom = Atom.family((variant: string) => {
+    const shortPages = variant.startsWith("short");
+    const tallFirstFile = variant.endsWith("tall");
     const pages: Record<string, PullRequestDiffResult> = {
       first: {
         patch: Array.from({ length: shortPages ? 2 : 40 }, (_, index) =>
-          filePatch(index === 1 ? "early-1.test.ts" : `early-${index}.ts`),
+          filePatch(
+            index === 1 ? "early-1.test.ts" : `early-${index}.ts`,
+            "after()",
+            // The preview shows one file at a time; make the first one tall enough to scroll.
+            index === 0 && tallFirstFile ? 120 : 5,
+          ),
         ).join(""),
         truncated: true,
         nextCursor: "page-2",
@@ -125,6 +134,7 @@ const mocks = vi.hoisted(() => ({
   whitespaceOnly: false,
   withLeadingSpaceFile: false,
   refreshed: false,
+  tallFirstFile: false,
   diffCommits: [] as Array<string | undefined>,
   viewedPaths: null as ReadonlySet<string> | null,
   viewedListeners: new Set<() => void>(),
@@ -175,7 +185,10 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
       ...actual.pullRequestEnvironment,
       diff: (({ input }: { input: { cursor?: string; commit?: string } }) => {
         mocks.diffCommits.push(input.commit);
-        if (mocks.paged) return pagedDiffAtom(mocks.shortPages)(input.cursor ?? "first");
+        if (mocks.paged)
+          return pagedDiffAtom(
+            `${mocks.shortPages ? "short" : "long"}-${mocks.tallFirstFile ? "tall" : "plain"}`,
+          )(input.cursor ?? "first");
         if (mocks.onlyTestFiles) return onlyTestFilesDiffAtom;
         if (mocks.whitespaceOnly) return whitespaceOnlyDiffAtom;
         if (mocks.withLeadingSpaceFile) return leadingSpaceDiffAtom;
@@ -246,6 +259,7 @@ function setup({ paged }: { paged: boolean }) {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
   mocks.paged = paged;
   mocks.shortPages = false;
+  mocks.tallFirstFile = false;
   mocks.withTestFile = false;
   mocks.onlyTestFiles = false;
   mocks.whitespaceOnly = false;
@@ -1196,6 +1210,13 @@ it("keeps an unsaved edit to a review comment when a background refresh changes 
 
 it("keeps an expanded file expanded when remounted, as after a thread switch", async () => {
   const { tab } = setup({ paged: false });
+  // The fork opens the file tree by default; this test needs the whole diff surface.
+  window.localStorage.setItem("t3code.pullRequestFileTreeOpen", "false");
+  using _tree = {
+    [Symbol.dispose]() {
+      window.localStorage.removeItem("t3code.pullRequestFileTreeOpen");
+    },
+  };
   {
     const container = document.createElement("div");
     container.className = "flex h-[700px] w-[900px]";
@@ -1217,10 +1238,30 @@ it("keeps an expanded file expanded when remounted, as after a thread switch", a
 
 it("comes back at the diff scroll position it left when remounted", async () => {
   const { tab } = setup({ paged: true });
+  // The fork previews one expanded file at a time, so that file carries the scroll here.
+  mocks.tallFirstFile = true;
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    diffFilesCollapsed: false,
+    uiLanguage: "en",
+  });
+  using _preferences = {
+    [Symbol.dispose]() {
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    },
+  };
+  // The fork opens the file tree by default; the diff needs its full height to scroll here.
+  window.localStorage.setItem("t3code.pullRequestFileTreeOpen", "false");
+  using _tree = {
+    [Symbol.dispose]() {
+      window.localStorage.removeItem("t3code.pullRequestFileTreeOpen");
+    },
+  };
   const surface = () => document.querySelector<HTMLElement>(".diff-render-surface")!;
   {
     await using screen = await render(tab(0), { container: pagedContainer() });
     await expect.element(screen.getByText("early-0.ts", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("five()", { exact: true })).toBeVisible();
     surface().scrollTop = 600;
     surface().dispatchEvent(new Event("scroll"));
     await vi.waitFor(() => expect(surface().scrollTop).toBe(600));

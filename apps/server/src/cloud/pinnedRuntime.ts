@@ -779,7 +779,7 @@ export const readPosixLauncherTarget = Effect.fn("cloud.pinned_runtime.read_posi
  * into this home's runtime/versions it was run through, if any, then, since a script execs the
  * executable and argv0 names it, every unedited {@link posixLauncherScript} that runs it, PATH first.
  */
-const findPosixLaunchers = Effect.fn("cloud.pinned_runtime.find_posix_launchers")(
+export const findPosixLaunchers = Effect.fn("cloud.pinned_runtime.find_posix_launchers")(
   function* (input: { readonly launchedAs: string; readonly versionsDir: string }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;

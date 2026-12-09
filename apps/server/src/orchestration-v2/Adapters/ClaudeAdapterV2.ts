@@ -12767,7 +12767,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               context.unansweredRequestSince = undefined;
               context.gatewayRetryAwaitingResponse = false;
               yield* clearUnansweredRequestWatch(context);
-              if (reportedStartupPhase !== undefined) yield* reportStartupPhase(undefined);
+              // `launch` stays until the first request; only `connecting` ends on ordinary output.
+              if (reportedStartupPhase === "connecting") yield* reportStartupPhase(undefined);
             }
           }
           const focusedPlugin = claudeFocusRequestedPanePlugin(message);
@@ -15731,8 +15732,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const resolvedTurnCwd = yield* fileSystem
             .realPath(turnInput.runtimePolicy.cwd ?? ".")
             .pipe(Effect.orElseSucceed(() => turnInput.runtimePolicy.cwd));
-          // After MCP setup, restore the launch or resume label until Claude's first message.
-          const openPhase = shouldResume ? "resume" : "launch";
+          // After MCP setup, restore the launch label until Claude's first message. A resumed
+          // process is still a startup, and the fork has always shown it as `launch`.
+          const openPhase = "launch";
           // Read right before opening so an update during startup counts too.
           const openQueryRuntime = reportStartupPhase(openPhase).pipe(
             Effect.andThen(readProgram),

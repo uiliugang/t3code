@@ -89,6 +89,7 @@ it("stops on a new press when the OS omitted keyup, but ignores autorepeat", asy
 });
 
 it("stops the draft that started a hold when the chord is released after its editor unmounts", async () => {
+  using _settings = setup();
   const speech = actions(true);
   const bound = { stop: vi.fn(async () => {}), cancel: vi.fn() };
   speech.bindRecording = () => bound;
@@ -102,6 +103,7 @@ it("stops the draft that started a hold when the chord is released after its edi
 });
 
 it("cancels the draft that started a hold on Escape after another editor replaced it", async () => {
+  using _settings = setup();
   const speech = actions(true);
   const bound = { stop: vi.fn(async () => {}), cancel: vi.fn() };
   speech.bindRecording = () => bound;

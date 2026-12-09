@@ -423,7 +423,13 @@ describe("resolvePullRequestPreviewTarget", () => {
       });
     expect(target(folder.id)).toEqual({
       environmentId,
-      input: { projectId: folder.id, host: "github.com", repository: "acme/other", number: 7 },
+      input: {
+        projectId: folder.id,
+        host: "github.com",
+        target: { provider: "github", origin: "https://github.com" },
+        repository: "acme/other",
+        number: 7,
+      },
     });
     expect(target(undefined)).toBeNull();
   });

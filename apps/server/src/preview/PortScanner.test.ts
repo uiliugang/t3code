@@ -658,7 +658,7 @@ effectIt.effect.each(["linux", "darwin"] as const)(
       "/proc/5000/environ": "PATH=/usr/bin\0",
     };
     const procAgent: Record<string, string> = {
-      "/proc/4242/stat": "4242 (node) S 4300 4300 4300 0",
+      "/proc/4242/stat": "4242 (node) S 4300 4242 4242 0",
       "/proc/4300/environ": `T3CODE_RESOURCE_OWNER=scanner-state\0${PortScanner.AGENT_THREAD_ENV}=thread-agent\0`,
       "/proc/4300/stat": `4300 (agy acp) S ${process.pid} 4300 4300 0`,
     };
@@ -895,7 +895,7 @@ effectIt.effect(
       "/proc/4301/environ": `T3CODE_RESOURCE_OWNER=scanner-state\0${PortScanner.AGENT_THREAD_ENV}=thread-claude\0`,
       "/proc/4301/stat": `4301 (claude) S ${process.pid} 4301 4301 0`,
       "/proc/4242/environ": `T3CODE_RESOURCE_OWNER=scanner-state\0${PortScanner.AGENT_THREAD_ENV}=thread-agy\0`,
-      "/proc/4242/stat": "4242 (node) S 4300 4300 4300 0",
+      "/proc/4242/stat": "4242 (node) S 4300 4242 4242 0",
     };
     const missing = FileSystem.makeNoop({});
     const layer = layerScanner().pipe(

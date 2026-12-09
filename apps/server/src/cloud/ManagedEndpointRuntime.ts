@@ -877,6 +877,7 @@ export const make = Effect.gen(function* () {
                 const now = Number(yield* Clock.monotonicTimeNanos) / 1_000_000;
                 const warning = transportWarnings.get(repeatedKind);
                 if (warning === undefined) {
+                  // The first line still warns; later ones are only counted until the interval.
                   transportWarnings.set(repeatedKind, { at: now, repeated: 0 });
                 } else {
                   warning.repeated++;
@@ -884,6 +885,8 @@ export const make = Effect.gen(function* () {
                     warning.at = now;
                     yield* flushWarnings(repeatedKind, warning);
                   }
+                  // The aggregated warning replaces the per-line one; logging both would spam.
+                  return;
                 }
               }
               if (isQuicRegistrationTimeoutOutput(line)) {

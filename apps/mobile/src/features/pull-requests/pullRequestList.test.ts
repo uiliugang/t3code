@@ -233,7 +233,7 @@ describe("mobile PR scan and filters", () => {
 
     // An offline environment's cached rows for a repository a connected environment listed are
     // stale (merged or closed PRs linger). Repositories that failed, live only offline, or sit in
-    // another Azure DevOps organization under the same short name keep their offline rows.
+    // another organization under the same short name keep their offline rows.
     const connected = new Set(["desktop"]);
     const covered = pullRequestListCoveredRepositories(
       [
@@ -247,14 +247,6 @@ describe("mobile PR scan and filters", () => {
                 kind: SourceControlProviderKind.make("github"),
                 searchesOnHost: true,
                 projectCount: 2,
-                configured: true,
-                detail: null,
-              },
-              {
-                host: "dev.azure.com",
-                kind: SourceControlProviderKind.make("azure-devops"),
-                searchesOnHost: false,
-                projectCount: 1,
                 configured: true,
                 detail: null,
               },
@@ -281,19 +273,21 @@ describe("mobile PR scan and filters", () => {
           repositoryIdentity: { canonicalKey: "github.com/org/errored" },
         },
         {
-          id: "desktop-azure",
+          id: "desktop-org-a",
           environmentId: "desktop",
-          repositoryIdentity: { canonicalKey: "dev.azure.com/org-a/project/_git/web" },
+          repositoryIdentity: { canonicalKey: "github.com/org-a/web" },
         },
       ],
       connected,
     );
-    const azure = (number: number, organization: string) => ({
+    // The server names an unselected repository by its short name, so two organizations can
+    // report the same `repository`; only the URL distinguishes them.
+    const github = (number: number, organization: string) => ({
       ...entry(number, {
-        provider: SourceControlProviderKind.make("azure-devops"),
-        host: "dev.azure.com",
+        provider: SourceControlProviderKind.make("github"),
+        host: "github.com",
         repository: "web",
-        url: `https://dev.azure.com/${organization}/project/_git/web/pullrequest/${number}`,
+        url: `https://github.com/${organization}/web/pull/${number}`,
       }),
       environmentId: "laptop",
     });
@@ -302,8 +296,8 @@ describe("mobile PR scan and filters", () => {
       { ...entry(2, { repository: "org/shared" }), environmentId: "laptop" },
       { ...entry(3, { repository: "org/errored" }), environmentId: "laptop" },
       { ...entry(4, { repository: "org/only-laptop" }), environmentId: "laptop" },
-      azure(5, "org-a"),
-      azure(6, "org-b"),
+      github(5, "org-a"),
+      github(6, "org-b"),
     ];
     expect(
       filterPullRequestList(
