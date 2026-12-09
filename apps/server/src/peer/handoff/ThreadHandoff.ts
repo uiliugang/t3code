@@ -182,6 +182,9 @@ const refusesArgument = (failure: OrchestratorMcpFailure, name: string) =>
     ?.split(", ")
     .includes(`"${name}"`) === true;
 
+// The destination proved the re-sent bundle lacks work the import declared (HandoffGit.apply).
+const MISSING_SENT_SUBAGENT_WORK = "The bundle does not hold the subagent work it was sent with.";
+
 type ImportedAttachment = NonNullable<OrchestratorMcpImportedMessage["attachments"]>[number];
 
 const importedMessageBytes = (message: OrchestratorMcpImportedMessage) =>
@@ -1104,10 +1107,10 @@ const make = Effect.gen(function* () {
                         ? {}
                         : { projectSubpath: packed.projectSubpath }),
                       // Always written, so an absent key means an older record made before it
-                      // existed rather than a move that carried no subagent branches.
+                      // existed rather than a move that carried no subagent branches or LFS.
                       subagentBranches: packedSubagentBranches,
-                      ...(packedLfs ? { lfs: true } : {}),
-                      ...(packedSubagentLfs ? { subagentLfs: true } : {}),
+                      lfs: packedLfs,
+                      subagentLfs: packedSubagentLfs,
                     },
               ),
               Effect.catch(orSentBundle),
@@ -1137,9 +1140,17 @@ const make = Effect.gen(function* () {
       const reportExtras = reusingSentBundle
         ? subagentBranches.map(({ branch, commit }) => {
             const packedExtra = packedExtras.find((extra) => extra.branch === branch);
-            return packedExtra === undefined
-              ? { branch, commit, uncommitted: false }
-              : { ...packedExtra, commit };
+            // Only this pack's report describes where this exact commit went. A different
+            // commit may have been `left` behind or `pushedCommit` elsewhere, so spreading it
+            // would contradict the branch the old bundle actually restores.
+            return packedExtra?.commit === commit
+              ? { ...packedExtra, commit }
+              : {
+                  branch,
+                  commit,
+                  uncommitted: false,
+                  ...(packedExtra?.cwd === undefined ? {} : { cwd: packedExtra.cwd }),
+                };
           })
         : packedExtras;
       const continuation =
@@ -1155,7 +1166,7 @@ const make = Effect.gen(function* () {
       const importedContinuationPrompt =
         continuation.slice(0, 120_000 - lfsNotice.length) + lfsNotice;
       sentContinuationPrompt = importedContinuationPrompt;
-      const importArgs = {
+      const importBase = {
         source: {
           environmentId: hereId,
           threadId,
@@ -1166,18 +1177,82 @@ const make = Effect.gen(function* () {
         modelSelection: thread.modelSelection,
         runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
         interactionMode: thread.interactionMode,
+        continuationPrompt: importedContinuationPrompt,
+      };
+      const importArgs = {
+        ...importBase,
+        ...(bundle === undefined ? {} : { bundle }),
         messages: yield* conversation({
           threadId,
           scope,
           resolved,
           reports: subagentReports(subagents, reportExtras),
         }),
-        continuationPrompt: importedContinuationPrompt,
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
-        ...(bundle === undefined ? {} : { bundle }),
       };
+      // A re-sent bundle recorded before `subagentBranches` existed can predate a subagent's
+      // newest commit, and the destination then refuses it as not holding that work. The
+      // rejected import also spends the re-sent bundle's upload, so the retry packs the thread
+      // alone and lands it without the branches, which stay on this machine.
+      const fallbackImportArgs =
+        reusingSentBundle &&
+        sentBundle?.subagentBranches === undefined &&
+        subagentBranches.length > 0
+          ? {
+              ...importBase,
+              messages: yield* conversation({
+                threadId,
+                scope,
+                resolved,
+                reports: subagentReports(subagents, []),
+              }),
+            }
+          : undefined;
       const importWith = (args: typeof importArgs & { readonly group?: ThreadGroup }) =>
         forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, args);
+      const importWithoutSubagentWork = Effect.fn("ThreadHandoff.importWithoutSubagentWork")(
+        function* (
+          args: typeof importArgs & { readonly group?: ThreadGroup },
+          refusal: OrchestratorMcpFailure,
+        ) {
+          const mainOnly = yield* git
+            .pack({
+              cwd,
+              handoffId: handoff.handoffId,
+              outDir: tempDir,
+              trackedFolders,
+              extras: [],
+            })
+            .pipe(Effect.orElseSucceed(() => undefined));
+          const reuploaded =
+            mainOnly === undefined
+              ? null
+              : yield* uploadFile({
+                  scope,
+                  environmentId: handoff.environmentId,
+                  resolved,
+                  filePath: mainOnly.bundlePath,
+                  type: "file",
+                  name: `${mainOnly.snapshot.slice(0, 12)}.bundle`,
+                  mimeType: "application/x-git-bundle",
+                  sizeBytes: mainOnly.bundleBytes,
+                  noiseLimit: "error",
+                }).pipe(Effect.orElseSucceed(() => null));
+          if (mainOnly === undefined || reuploaded === null) return yield* refusal;
+          return yield* importWith({
+            ...args,
+            bundle: {
+              attachmentId: reuploaded.attachmentId,
+              branch: mainOnly.branch,
+              tip: mainOnly.tip,
+              snapshot: mainOnly.snapshot,
+              ...(mainOnly.projectSubpath === ""
+                ? {}
+                : { projectSubpath: mainOnly.projectSubpath }),
+            },
+          });
+        },
+      );
       const group = thread.group;
       const importThere = group
         ? importWith({ ...importArgs, group }).pipe(
@@ -1188,6 +1263,16 @@ const make = Effect.gen(function* () {
             ),
           )
         : importWith(importArgs);
+      const sendImport =
+        fallbackImportArgs === undefined
+          ? importThere
+          : importThere.pipe(
+              Effect.catchIf(
+                (error) =>
+                  error.code === "invalid_request" && error.message === MISSING_SENT_SUBAGENT_WORK,
+                (error) => importWithoutSubagentWork(fallbackImportArgs, error),
+              ),
+            );
       // Persist the fence before sending an import whose reply may be lost.
       if (handoff.confirmingImport !== true) {
         yield* setHandoff(
@@ -1208,7 +1293,7 @@ const make = Effect.gen(function* () {
           Effect.uninterruptible,
         );
       }
-      const reply = yield* Effect.result(importThere);
+      const reply = yield* Effect.result(sendImport);
       if (reply._tag === "Success") return reply.success;
       if (reply.failure.code !== "orchestration_error") {
         // A retried import returns the thread an earlier one created, so a refusal means none landed.
@@ -1217,7 +1302,7 @@ const make = Effect.gen(function* () {
       }
       // The reply may have been lost after the import landed. Ask again; an `invalid_request`
       // proves the thread was never created there, so the move is definitely failed.
-      const retry = yield* Effect.result(importThere);
+      const retry = yield* Effect.result(sendImport);
       if (retry._tag === "Success") return retry.success;
       if (retry.failure.code === "invalid_request") {
         uncertain = false;
