@@ -1,17 +1,11 @@
-import { useAtom, useAtomValue } from "@effect/atom-react";
+import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  DEFAULT_BOT_NAME,
-  effectiveBotName,
-  type EnvironmentId,
-  type ServerSettings,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { effectiveBotName, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
@@ -28,12 +22,16 @@ import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
-import { preferredBotEnvironmentIdAtom } from "../../state/bot";
+import {
+  setPreferredBotEnvironmentId,
+  useActiveBotName,
+  useActiveBotTarget,
+  useActiveBotTargets,
+} from "../../state/bot";
 import { useEnvironmentQuery } from "../../state/query";
-import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
+import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ThreadSelectionOverrideContext } from "../../state/use-thread-selection";
-import { useWorkspaceState } from "../../state/workspace";
 import { useQuietThreadShell } from "../../state/entities";
 import { useAndroidWorkspaceBack } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import { ThreadRouteScreen, type BotTabChromeProps } from "../threads/ThreadRouteScreen";
@@ -49,12 +47,6 @@ const WECHAT_STATUS_ICONS: Readonly<Record<MobileWechatStatus, AppSymbolName>> =
   offline: "exclamationmark.triangle",
 };
 
-interface BotEnvironmentTarget {
-  readonly environmentId: EnvironmentId;
-  readonly label: string;
-  readonly settings: ServerSettings;
-}
-
 export function BotRouteScreen() {
   const gt = useGT();
   const m = useMessages();
@@ -63,32 +55,11 @@ export function BotRouteScreen() {
   const tabActivity = use(NativeWorkspaceTabActivityContext);
   const headerOnly = tabActivity?.headerOnly === true;
   const tabActive = tabActivity?.active ?? true;
-  const { environments } = useWorkspaceState();
-  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
-
-  const botTargets: BotEnvironmentTarget[] = [];
-  for (const environment of environments) {
-    if (environment.connectionState !== "connected") continue;
-    const config = serverConfigs.get(environment.environmentId);
-    if (config?.settings.botEnabled === true) {
-      botTargets.push({
-        environmentId: environment.environmentId,
-        label: config.environment.label,
-        settings: config.settings,
-      });
-    }
-  }
-
-  const [selectedEnvironmentId, setSelectedEnvironmentId] = useAtom(preferredBotEnvironmentIdAtom);
-  const activeTarget =
-    (selectedEnvironmentId !== null
-      ? botTargets.find((target) => target.environmentId === selectedEnvironmentId)
-      : undefined) ??
-    botTargets[0] ??
-    null;
+  const botTargets = useActiveBotTargets();
+  const activeTarget = useActiveBotTarget();
+  const botName = useActiveBotName();
 
   const activeEnvironmentId = activeTarget?.environmentId ?? null;
-  const botName = activeTarget ? effectiveBotName(activeTarget.settings.botName) : DEFAULT_BOT_NAME;
   const wechatEnabled = activeTarget?.settings.botWechatEnabled === true;
 
   const canEnsureBot = useAtomValue(
@@ -317,7 +288,7 @@ export function BotRouteScreen() {
         title: target.label,
         subtitle: effectiveBotName(target.settings.botName),
         selected: target.environmentId === activeTarget.environmentId,
-        onPress: () => setSelectedEnvironmentId(target.environmentId),
+        onPress: () => setPreferredBotEnvironmentId(target.environmentId),
       })),
     });
   }
