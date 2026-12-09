@@ -10,6 +10,7 @@ import {
   type PreviewSessionSnapshot,
   type PreviewViewportSetting,
 } from "@t3tools/contracts";
+import { supportsPreviewOperation } from "@t3tools/shared/preview";
 import { PREVIEW_VIEWPORT_PRESETS } from "@t3tools/shared/previewViewport";
 import { msg, useGT, useMessages } from "gt-react-native";
 
@@ -86,6 +87,8 @@ export function BrowserTabMenu({
       : tab.viewport._tag === "preset"
         ? `preset:${tab.viewport.presetId}`
         : "custom";
+  const canResize = supportsPreviewOperation(tab, "resize");
+  const canSetColorScheme = supportsPreviewOperation(tab, "setColorScheme");
 
   const closeAction: MenuAction = {
     id: "close",
@@ -98,6 +101,26 @@ export function BrowserTabMenu({
   const openOnDevice: MenuAction[] = deviceUrl
     ? [{ id: "open-on-device", title: gt`Open on this device`, image: "iphone" }]
     : [];
+  const appearanceAction: MenuAction = {
+    id: "appearance",
+    title: gt`Appearance`,
+    image: "circle.lefthalf.filled",
+    subactions: APPEARANCES.map((option) => ({
+      id: `appearance:${option.id}`,
+      title: resolveMessage(option.title),
+      state: option.id === colorScheme ? "on" : "off",
+    })),
+  };
+  const viewportAction: MenuAction = {
+    id: "viewport",
+    title: gt`Viewport`,
+    image: "rectangle.and.arrow.up.right.and.arrow.down.left",
+    subactions: VIEWPORTS.map((option) => ({
+      id: `viewport:${option.id}`,
+      title: resolveMessage(option.title),
+      state: option.id === viewportId ? "on" : "off",
+    })),
+  };
   const actions: MenuAction[] = [
     ...openOnDevice,
     ...(onPaste
@@ -107,16 +130,7 @@ export function BrowserTabMenu({
       ? [{ id: "release-control", title: gt`Release control`, image: "hand.raised" }]
       : []),
     { id: "hard-reload", title: gt`Hard reload`, image: "arrow.clockwise.circle" },
-    {
-      id: "appearance",
-      title: gt`Appearance`,
-      image: "circle.lefthalf.filled",
-      subactions: APPEARANCES.map((option) => ({
-        id: `appearance:${option.id}`,
-        title: resolveMessage(option.title),
-        state: option.id === colorScheme ? "on" : "off",
-      })),
-    },
+    ...(canSetColorScheme ? [appearanceAction] : []),
     {
       id: "zoom",
       title: gt`Zoom (${{ percent: Math.round(zoomFactor * 100) }}%)`,
@@ -127,16 +141,7 @@ export function BrowserTabMenu({
         { id: "zoom:reset", title: gt`Actual size`, image: "1.magnifyingglass" },
       ],
     },
-    {
-      id: "viewport",
-      title: gt`Viewport`,
-      image: "rectangle.and.arrow.up.right.and.arrow.down.left",
-      subactions: VIEWPORTS.map((option) => ({
-        id: `viewport:${option.id}`,
-        title: resolveMessage(option.title),
-        state: option.id === viewportId ? "on" : "off",
-      })),
-    },
+    ...(canResize ? [viewportAction] : []),
     {
       id: "site-data",
       title: gt`Site data`,

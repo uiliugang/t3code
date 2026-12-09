@@ -1550,6 +1550,27 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("preview color scheme light dark system os")],
   },
   {
+    id: "browser-connected-browsers",
+    title: msg("Connected browsers"),
+    to: "/settings/browser",
+    targetId: "browser-connected-browsers",
+    searchTerms: [msg("preview extension zen firefox bridge online offline containers")],
+  },
+  {
+    id: "browser-default-backend",
+    title: msg("Default web browser"),
+    to: "/settings/browser",
+    targetId: "browser-default-backend",
+    searchTerms: [msg("preview engine backend route chrome extension automatic")],
+  },
+  {
+    id: "browser-extension-pairing",
+    title: msg("Pair a browser extension"),
+    to: "/settings/browser",
+    targetId: "browser-extension-pairing",
+    searchTerms: [msg("preview zen firefox bridge code connect credential")],
+  },
+  {
     id: "browser-recording-frame-rate",
     title: msg("Browser recording frame rate"),
     to: "/settings/browser",

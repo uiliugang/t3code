@@ -1,10 +1,22 @@
-import type { BrowserSearchEngine } from "@t3tools/contracts";
+import type { BrowserSearchEngine, PreviewSessionSnapshot } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 import { isLocalLoopbackHost, isWildcardHost, normalizeHostname } from "./hostClassification.ts";
 
 const TAB_ID_PREFIX = "tab_";
 let nextPreviewTabSequence = 0;
+
+/**
+ * Older servers omit the capability list, so a missing list keeps every control available
+ * instead of hiding features the server still supports.
+ */
+export function supportsPreviewOperation(
+  snapshot: Pick<PreviewSessionSnapshot, "supportedOperations"> | null | undefined,
+  operation: string,
+): boolean {
+  const supported = snapshot?.supportedOperations;
+  return supported === undefined || supported.includes(operation);
+}
 
 export const NOISE_PREVIEW_ORIGIN = "https://noise-preview.invalid";
 export function previewPdfAssetUrl(rawUrl: string, httpBaseUrl: string | null): string | null {

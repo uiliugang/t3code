@@ -39,6 +39,7 @@ import { msg, T, useGT, useMessages } from "gt-react";
 
 import { AgentCursorMark } from "~/components/preview/AgentBrowserCursor";
 import { CommandBlock } from "~/components/CommandBlock";
+import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem } from "~/components/ui/menu";
@@ -203,6 +204,8 @@ export function ServerBrowserSurface(props: {
   readonly onControl?: (control: PreviewStreamControl | null) => void;
   readonly onPopup?: (tabId: string) => void;
   readonly onGone?: () => void;
+  /** An extension backend streams frames but keeps page input in the user's own browser. */
+  readonly readOnlyObservation?: boolean;
   readonly className?: string;
   readonly pdfUrl?: string | null;
   readonly ref?: Ref<ServerBrowserHandle>;
@@ -220,6 +223,7 @@ export function ServerBrowserSurface(props: {
     onControl,
     onPopup,
     onGone,
+    readOnlyObservation = false,
     className,
     pdfUrl = null,
     ref,
@@ -957,7 +961,11 @@ export function ServerBrowserSurface(props: {
         <span role="status" className="text-xs text-muted-foreground">
           {previewStreamControlLabel(control, resolve)}
         </span>
-        {control?.canOperate ? (
+        {readOnlyObservation ? (
+          <Badge variant="outline" aria-label={gt`Read-only observation`}>
+            {gt`Read-only observation`}
+          </Badge>
+        ) : control?.canOperate ? (
           <Button
             variant="outline"
             size="xs"

@@ -31,6 +31,7 @@ import {
   isPreviewUrlNormalizationError,
   resolveAddressBarInput,
   resolveSearchUrlTemplate,
+  supportsPreviewOperation,
 } from "@t3tools/shared/preview";
 import { useGT, useMessages } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
@@ -76,6 +77,7 @@ import { openPreviewSession } from "./openPreviewSession";
 import { showPreviewPopup } from "./showPreviewPopup";
 import { PreviewChromeRow } from "./PreviewChromeRow";
 import { PreviewEmptyState } from "./PreviewEmptyState";
+import { PreviewHandoffBanner } from "./PreviewHandoffBanner";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
 import { commitBrowserViewportChange } from "~/browser/browserViewportActions";
 import { browserResponsiveViewportForToggle, useBrowserDefaults } from "~/browser/browserDefaults";
@@ -239,8 +241,14 @@ export function PreviewView({
   const serverSurfaceBoxRef = useRef<HTMLDivElement | null>(null);
   const [serverAspectRatio, setServerAspectRatio] = useState<number | null>(null);
   const [serverToolbarWidth, setServerToolbarWidth] = useState(0);
+  const canRecord = supportsPreviewOperation(snapshot, "recordingStart");
+  const canResize = supportsPreviewOperation(snapshot, "resize");
+  const canSetColorScheme = supportsPreviewOperation(snapshot, "setColorScheme");
+  const readOnlyObservation = snapshot?.backendKind === "extension";
   const serverToolbarShown =
-    snapshot?.runtime === "server" && (snapshot.viewport ?? FILL_PREVIEW_VIEWPORT)._tag !== "fill";
+    canResize &&
+    snapshot?.runtime === "server" &&
+    (snapshot.viewport ?? FILL_PREVIEW_VIEWPORT)._tag !== "fill";
   const serverBodyRef = useRef<HTMLDivElement | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ResizeObserver on the server preview body sizes the viewport toolbar
   useEffect(() => {
@@ -1024,7 +1032,7 @@ export function PreviewView({
         onStopLoading={handleStopLoading}
         onSubmit={(next) => void handleSubmitUrl(next)}
         onOpenInBrowser={tabId ? handleOpenInBrowser : undefined}
-        onCapture={previewBridge && tabId && !isServerTab ? handleCapture : undefined}
+        onCapture={previewBridge && tabId && !isServerTab && canRecord ? handleCapture : undefined}
         captureDisabled={!desktopOverlay || isUnreachable}
         recording={recordingRuntimeTabId !== null}
         onPictureInPicture={
@@ -1076,16 +1084,20 @@ export function PreviewView({
               }
               deviceToolbarVisible={viewport._tag !== "fill"}
               onToggleDeviceToolbar={handleToggleDeviceToolbar}
+              canResize={canResize}
+              canSetColorScheme={canSetColorScheme}
               nativePictureInPicture={desktopOverlay?.pictureInPicture ?? false}
             />
           ) : null
         }
       />
 
+      <PreviewHandoffBanner threadRef={threadRef} snapshot={snapshot} />
+
       <div ref={serverBodyRef} className="relative min-h-0 flex-1 overflow-hidden">
         {runtimeTabId && snapshot && isServerTab ? (
           <>
-            {viewport._tag !== "fill" && !showEmptyState && !isUnreachable ? (
+            {canResize && viewport._tag !== "fill" && !showEmptyState && !isUnreachable ? (
               <div className="absolute inset-x-0 top-0 z-10">
                 <BrowserDeviceToolbar
                   setting={viewport}
@@ -1107,7 +1119,9 @@ export function PreviewView({
                 "absolute inset-x-0 bottom-0",
                 (showEmptyState || isUnreachable) && "invisible",
               )}
-              style={{ top: viewport._tag !== "fill" ? BROWSER_DEVICE_TOOLBAR_HEIGHT : 0 }}
+              style={{
+                top: canResize && viewport._tag !== "fill" ? BROWSER_DEVICE_TOOLBAR_HEIGHT : 0,
+              }}
             >
               <ServerBrowserSurface
                 key={runtimeTabId}
@@ -1117,6 +1131,7 @@ export function PreviewView({
                 tabId={snapshot.tabId}
                 pdfUrl={pdfUrl}
                 visible={visible}
+                readOnlyObservation={readOnlyObservation}
                 onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
                 onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
                 onControl={(control) =>

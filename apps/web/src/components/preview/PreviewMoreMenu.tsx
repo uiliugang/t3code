@@ -51,6 +51,9 @@ interface Props {
   colorScheme: DesktopPreviewColorScheme;
   deviceToolbarVisible: boolean;
   onToggleDeviceToolbar: () => void;
+  /** A backend without resize support keeps only the fit-to-page rendering. */
+  canResize?: boolean;
+  canSetColorScheme?: boolean;
   nativePictureInPicture: boolean;
   profileName: string | undefined;
   findShortcutLabel?: string | null;
@@ -82,6 +85,8 @@ export function PreviewMoreMenu({
   colorScheme,
   deviceToolbarVisible,
   onToggleDeviceToolbar,
+  canResize = true,
+  canSetColorScheme = true,
   nativePictureInPicture,
   profileName,
   findShortcutLabel,
@@ -119,24 +124,30 @@ export function PreviewMoreMenu({
           </MenuItem>
         ) : null}
         {move ? <MenuItem onClick={move.onMove}>{move.label}</MenuItem> : null}
-        <MenuItem onClick={onToggleDeviceToolbar} disabled={disabled}>
-          {t(deviceToolbarVisible ? "Hide device toolbar" : "Show device toolbar")}
-        </MenuItem>
-        <MenuSub>
-          <MenuSubTrigger disabled={disabled}>{t("Appearance")}</MenuSubTrigger>
-          <MenuSubPopup>
-            <MenuRadioGroup
-              value={colorScheme}
-              onValueChange={(value) => actions.setColorScheme(value as DesktopPreviewColorScheme)}
-            >
-              {COLOR_SCHEME_OPTIONS.map((option) => (
-                <MenuRadioItem key={option.value} value={option.value}>
-                  {m(option.label)}
-                </MenuRadioItem>
-              ))}
-            </MenuRadioGroup>
-          </MenuSubPopup>
-        </MenuSub>
+        {canResize ? (
+          <MenuItem onClick={onToggleDeviceToolbar} disabled={disabled}>
+            {t(deviceToolbarVisible ? "Hide device toolbar" : "Show device toolbar")}
+          </MenuItem>
+        ) : null}
+        {canSetColorScheme ? (
+          <MenuSub>
+            <MenuSubTrigger disabled={disabled}>{t("Appearance")}</MenuSubTrigger>
+            <MenuSubPopup>
+              <MenuRadioGroup
+                value={colorScheme}
+                onValueChange={(value) =>
+                  actions.setColorScheme(value as DesktopPreviewColorScheme)
+                }
+              >
+                {COLOR_SCHEME_OPTIONS.map((option) => (
+                  <MenuRadioItem key={option.value} value={option.value}>
+                    {m(option.label)}
+                  </MenuRadioItem>
+                ))}
+              </MenuRadioGroup>
+            </MenuSubPopup>
+          </MenuSub>
+        ) : null}
         <MenuSeparator />
         <MenuItem
           closeOnClick={false}

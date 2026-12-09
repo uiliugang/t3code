@@ -7,6 +7,7 @@ import {
   FILL_PREVIEW_VIEWPORT,
   ThreadId,
 } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { type ComponentProps } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -35,6 +36,9 @@ const mocks = vi.hoisted(() => ({
   loading: false,
   nativeServerTab: false,
   streamedServerTab: false,
+  supportedOperations: undefined as ReadonlyArray<string> | undefined,
+  backendKind: undefined as "extension" | undefined,
+  handoff: null as null | undefined,
   serverEpoch: null as string | null,
   servers: [] as PreviewableServer[],
   recordingTabIds: new Set<string>(),
@@ -147,10 +151,32 @@ vi.mock(import("~/previewStateStore"), async (original) => ({
               navStatus: { _tag: "Success", url: "http://example.com/", title: "Example" },
               canGoBack: false,
               canGoForward: false,
+              ...(mocks.supportedOperations === undefined
+                ? {}
+                : { supportedOperations: [...mocks.supportedOperations] }),
+              ...(mocks.backendKind === undefined ? {} : { backendKind: mocks.backendKind }),
+              ...(mocks.handoff === undefined ? {} : { handoff: mocks.handoff }),
               updatedAt: "2026-07-13T00:00:00.000Z",
             },
           },
   })) as never,
+}));
+vi.mock(import("~/state/preview"), async (original) => {
+  const module = await original();
+  return {
+    ...module,
+    previewEnvironment: {
+      ...module.previewEnvironment,
+      resolveHandoff: {
+        ...module.previewEnvironment.resolveHandoff,
+        permissionAtom: () => Atom.make(true),
+      },
+    },
+  } as never;
+});
+vi.mock(import("~/state/entities"), async (original) => ({
+  ...(await original()),
+  useEnvironmentSupportsServerBrowser: () => true,
 }));
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
@@ -191,8 +217,12 @@ vi.mock(import("~/browser/browserViewportActions"), { spy: true });
 // The real surface opens a preview stream to the server; only its box matters here.
 vi.mock(import("~/browser/ServerBrowserSurface"), async (original) => ({
   ...(await original()),
-  ServerBrowserSurface: ((props: { className?: string }) => (
-    <div data-testid="server-browser-surface" className={props.className} />
+  ServerBrowserSurface: ((props: { className?: string; readOnlyObservation?: boolean }) => (
+    <div
+      data-testid="server-browser-surface"
+      data-readonly-observation={props.readOnlyObservation ? "true" : "false"}
+      className={props.className}
+    />
   )) as never,
 }));
 
@@ -237,6 +267,9 @@ function setup() {
   mocks.loading = false;
   mocks.nativeServerTab = false;
   mocks.streamedServerTab = false;
+  mocks.supportedOperations = undefined;
+  mocks.backendKind = undefined;
+  mocks.handoff = null;
   mocks.serverEpoch = null;
   mocks.servers = [];
   mocks.recordingTabIds = new Set();
@@ -307,5 +340,38 @@ describe("PreviewView", () => {
       .element(page.getByText("Open the chat this capture came from and try again."))
       .toBeVisible();
     expect(mocks.readArtifact).toHaveBeenCalledOnce();
+  });
+
+  it("hides capture when the backend does not support recording", async () => {
+    setup();
+    mocks.supportedOperations = ["status", "snapshot"];
+    await using screen = await render(view());
+
+    expect(screen.getByRole("button", { name: "Capture screenshot" }).query()).toBeNull();
+  });
+
+  it("keeps capture when the server omits the capability list", async () => {
+    setup();
+    await using screen = await render(view());
+
+    await expect.element(screen.getByRole("button", { name: "Capture screenshot" })).toBeVisible();
+  });
+
+  it("marks extension tabs as read-only observation", async () => {
+    setup();
+    mocks.streamedServerTab = true;
+    mocks.backendKind = "extension";
+    mocks.supportedOperations = ["status", "snapshot"];
+    await using screen = await render(view());
+
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("server-browser-surface").query()).not.toBeNull(),
+    );
+    expect(
+      screen
+        .getByTestId("server-browser-surface")
+        .element()
+        .getAttribute("data-readonly-observation"),
+    ).toBe("true");
   });
 });
