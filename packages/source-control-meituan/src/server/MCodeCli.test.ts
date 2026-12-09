@@ -8,6 +8,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import * as MCodeCli from "./MCodeCli.ts";
+import { classifyMCodeCommand } from "./MCodeCli.ts";
 
 let runs = 0;
 
@@ -111,15 +112,23 @@ describe("MCodeCli read cache", () => {
       const cli = yield* MCodeCli.MCodeCli;
       yield* cli.run({ cwd: "/repo", operation: "first", args: readArgs });
       yield* cli.run({ cwd: "/repo", operation: "second", args: readArgs });
-      expect(runs).toBe(2);
+      yield* cli.run({ cwd: "/repo", operation: "third", args: readArgs });
+      expect(runs).toBe(3);
+
+      // The third, ordinary response is the first one worth keeping.
+      yield* cli.run({ cwd: "/repo", operation: "fourth", args: readArgs });
+      expect(runs).toBe(3);
     }).pipe(
       Effect.provide(
         layerFor(() => {
           runs++;
-          return Effect.succeed({
-            ...TestHost.processOutput("x".repeat(512 * 1024 + 1)),
-            stdoutTruncated: runs === 1,
-          });
+          if (runs === 1)
+            return Effect.succeed({
+              ...TestHost.processOutput("small"),
+              stdoutTruncated: true,
+            });
+          if (runs === 2) return Effect.succeed(TestHost.processOutput("x".repeat(512 * 1024 + 1)));
+          return Effect.succeed(TestHost.processOutput("ok"));
         }),
       ),
     ),
@@ -142,6 +151,38 @@ describe("MCodeCli read cache", () => {
         cwd: "/repo",
         operation: "associate",
         args: ["pr", "-R", "team/service", "create", "--title", "x"],
+      });
+      expect(runs).toBe(2);
+
+      yield* cli.run(read);
+      expect(runs).toBe(3);
+    }).pipe(
+      Effect.provide(
+        layerFor(() => {
+          runs++;
+          return Effect.succeed(TestHost.processOutput("ok"));
+        }),
+      ),
+    ),
+  );
+
+  it.effect("never caches a write whose flag value looks like a read subcommand", () =>
+    Effect.gen(function* () {
+      runs = 0;
+      const cli = yield* MCodeCli.MCodeCli;
+      const read = {
+        cwd: "/repo",
+        operation: "list",
+        args: ["repo", "-R", "team/service", "branch", "view", "main", "--json"],
+      };
+      yield* cli.run(read);
+      yield* cli.run(read);
+      expect(runs).toBe(1);
+
+      yield* cli.run({
+        cwd: "/repo",
+        operation: "delete",
+        args: ["repo", "-R", "team/service", "branch", "--target", "view", "delete"],
       });
       expect(runs).toBe(2);
 
@@ -202,5 +243,29 @@ describe("MCodeCli read cache", () => {
         }),
       ),
     );
+  });
+});
+
+describe("classifyMCodeCommand", () => {
+  it("reads the repository through both flag spellings", () => {
+    for (const flag of ["--repo=team/service", "-R=team/service"]) {
+      expect(classifyMCodeCommand(["pr", flag, "view", "22"])).toEqual({
+        cacheable: true,
+        scope: "repo:team/service",
+        repository: "team/service",
+        ignoreCwd: true,
+      });
+    }
+  });
+
+  it("fails closed when a flag value sits where a read subcommand belongs", () => {
+    expect(
+      classifyMCodeCommand(["repo", "-R", "team/service", "branch", "--target", "view", "delete"]),
+    ).toEqual({
+      cacheable: false,
+      scope: "global",
+      repository: "team/service",
+      ignoreCwd: false,
+    });
   });
 });

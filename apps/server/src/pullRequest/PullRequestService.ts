@@ -1287,18 +1287,20 @@ export const make = Effect.gen(function* () {
         const repository = sourceControlDefinitions.repositorySelector(project.repositoryIdentity);
         if (!identity || kind === undefined || repository === null) return null;
         const recognized = sourceControlDefinitions.recognizeRemote(identity.locator.remoteUrl);
-        if (
-          recognized !== null &&
-          isLoopbackRemote(recognized, identity.locator.remoteUrl, filter.host)
-        ) {
-          return null;
-        }
         const remote =
           recognized === null
             ? undefined
             : remoteHosts.get(remoteHostKey(recognized, identity.locator.remoteUrl));
         kind = remote?.kind ?? kind;
         const host = remote?.host ?? sourceControlDefinitions.changeRequestHost(identity, kind);
+        // A project can persist a loopback host even when its remote is not recognizable (an SSH
+        // alias, say); either way a forge CLI must never be asked about this machine.
+        if (
+          (recognized !== null && isLoopbackRemote(recognized, identity.locator.remoteUrl, host)) ||
+          isLoopbackHostLike(host)
+        ) {
+          return null;
+        }
         if (filter.host !== undefined && host !== filter.host.toLowerCase()) {
           return null;
         }

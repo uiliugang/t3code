@@ -4435,6 +4435,49 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("surfaces Git's failure when a truncated stat's fallback also fails", () =>
+      Effect.gen(function* () {
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const stderr = "fatal: unable to read tree 0000000";
+        const oversized = "x".repeat(16 * 1024 * 1024 + 1);
+        const statSpawner = ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command)) return delegate.spawn(command);
+          const args = command.args.map(String);
+          if (!args.includes("--numstat")) return delegate.spawn(command);
+          if (!args.includes("--raw")) return Effect.succeed(makeFailedHandle(stderr));
+          return Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              ...makeNonRepositoryHandle(),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+              exitStatus: Effect.succeed({
+                _tag: "Exited",
+                code: ChildProcessSpawner.ExitCode(1),
+              }),
+              stdout: Stream.encodeText(Stream.make(oversized)),
+              stderr: Stream.encodeText(Stream.make(stderr)),
+            }),
+          );
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, statSpawner),
+          Effect.provide(layerServerConfig),
+        );
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+        );
+        yield* writeTextFile(cwd, "README.md", "# changed\n");
+
+        const error = yield* driver.getReviewDiffPreview({ cwd }).pipe(Effect.flip);
+
+        assert.instanceOf(error, GitCommandError);
+        assert.include(error.detail, "stdoutTruncated=true");
+        assert.include(error.detail, `stderr: ${stderr}`);
+        assert.strictEqual(error.exitCode, 1);
+        assert.strictEqual(error.stderrLength, stderr.length);
+      }),
+    );
+
     it.effect("falls back to plain numstat when diff statistics overflow", () =>
       Effect.gen(function* () {
         const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;

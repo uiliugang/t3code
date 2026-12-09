@@ -154,42 +154,82 @@ export interface MCodeCommandClassification {
 
 const repositoryScope = (repository: string) => `repo:${repository.toLowerCase()}`;
 
+const GLOBAL_FLAGS = new Set(["--verbose", "-v"]);
+const REPOSITORY_FLAG = /^(?:-R|--repo)(?:=(.*))?$/u;
+
 /**
  * Whether a command only reads remote state, and the cache scope it belongs to. Everything else
  * (writes or unknown commands) is treated as a mutation and never cached.
  */
 export function classifyMCodeCommand(args: ReadonlyArray<string>): MCodeCommandClassification {
-  const positional: string[] = [];
+  const uncacheable = (repository: string | null): MCodeCommandClassification => ({
+    cacheable: false,
+    scope: "global",
+    repository,
+    ignoreCwd: false,
+  });
+  // Collect the repository wherever the selector appears before `--`: a write must still drop
+  // that repository's reads even though it is never cached itself.
   let repository: string | null = null;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
     if (arg === "--") break;
-    if (arg === "-R" || arg === "--repo") {
-      repository = args[index + 1]?.toLowerCase() || null;
-      index++;
+    const match = REPOSITORY_FLAG.exec(arg);
+    if (match === null) continue;
+    if (match[1] !== undefined) {
+      repository = match[1].toLowerCase() || null;
       continue;
     }
-    if (arg.startsWith("-")) continue;
-    positional.push(arg);
+    const value = args[index + 1];
+    if (value !== undefined && value !== "--" && !value.startsWith("-")) {
+      repository = value.toLowerCase() || null;
+      index++;
+    }
   }
+  // Read-only commands are recognized strictly by position: an unknown flag anywhere before a
+  // positional means the layout is not understood, so the result may not be cached.
+  let index = 0;
+  while (index < args.length && GLOBAL_FLAGS.has(args[index]!)) index++;
+  const command = args[index];
+  if (command === undefined || command.startsWith("-")) return uncacheable(repository);
+  index++;
+  const nextPositional = (): string | undefined => {
+    while (index < args.length) {
+      const match = REPOSITORY_FLAG.exec(args[index]!);
+      if (match === null) break;
+      if (match[1] !== undefined) {
+        index++;
+        continue;
+      }
+      const value = args[index + 1];
+      if (value === undefined || value === "--" || value.startsWith("-")) return undefined;
+      index += 2;
+    }
+    const value = args[index];
+    if (value === undefined || value === "--" || value.startsWith("-")) return undefined;
+    index++;
+    return value;
+  };
+  const subcommand = nextPositional();
   const read = (ignoreCwd: boolean): MCodeCommandClassification => ({
     cacheable: true,
     scope: repository ? repositoryScope(repository) : "global",
     repository,
     ignoreCwd,
   });
-  const [command, subcommand, nested] = positional;
   if (command === "auth" && subcommand === "status")
     return { cacheable: true, scope: "auth", repository: null, ignoreCwd: true };
   if (command === "pr" && subcommand !== undefined && PR_READ_SUBCOMMANDS.has(subcommand))
     return read(repository !== null);
-  if (
-    command === "repo" &&
-    ((subcommand !== undefined && REPO_READ_SUBCOMMANDS.has(subcommand)) ||
-      (subcommand === "branch" && (nested === "view" || nested === "default")))
-  )
-    return read(repository !== null);
-  return { cacheable: false, scope: "global", repository, ignoreCwd: false };
+  if (command === "repo") {
+    if (subcommand !== undefined && REPO_READ_SUBCOMMANDS.has(subcommand))
+      return read(repository !== null);
+    if (subcommand === "branch") {
+      const nested = nextPositional();
+      if (nested === "view" || nested === "default") return read(repository !== null);
+    }
+  }
+  return uncacheable(repository);
 }
 
 class MCodeReadKey {
@@ -312,11 +352,11 @@ const make = Effect.gen(function* () {
   const invalidate = (repository?: string): Effect.Effect<void> =>
     Effect.suspend(() => {
       if (repository === undefined) {
-        // Global invalidation is part of every key, so it drops repo-scoped reads too.
+        // Global invalidation is part of every key, so it drops repo-scoped reads too. Clear the
+        // whole cache: the bookkeeping set may have pruned keys that are still live.
         globalGeneration += 1;
-        const keys = [...keysByScope.values()].flatMap((set) => [...set]);
         keysByScope.clear();
-        return Effect.forEach(keys, (key) => Cache.invalidate(cache, key), { discard: true });
+        return Cache.invalidateAll(cache);
       }
       const scope = repositoryScope(repository);
       scopeGeneration.set(scope, (scopeGeneration.get(scope) ?? 0) + 1);

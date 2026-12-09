@@ -588,6 +588,17 @@ it.effect.each([
           provider: "github",
           remoteUrl,
         }),
+        // A persisted loopback host still means this machine, even when the remote is an SSH alias
+        // the forge cannot recognize.
+        project({
+          id: "persisted-loopback",
+          title: "persisted-loopback",
+          workspaceRoot: "/persisted-loopback",
+          repository: "acme/repo",
+          provider: "github",
+          host: "127.0.0.1:49941",
+          remoteUrl: "git@github-loopback:acme/repo.git",
+        }),
         project({
           id: "public",
           title: "public",

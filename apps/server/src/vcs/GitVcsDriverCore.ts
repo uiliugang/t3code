@@ -809,7 +809,9 @@ function reviewDiffStatErrorDetail(result: {
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
     .join(" | ")
-    .replace(/[\x00-\x1f\x7f]+/g, "")
+    .replace(/[\x00-\x1f\x7f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
     .slice(0, 240);
   return `Could not read complete diff statistics. stdoutTruncated=${result.stdoutTruncated}${summary.length > 0 ? ` stderr: ${summary}` : ""}`;
 }
@@ -7518,6 +7520,19 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       env?: NodeJS.ProcessEnv,
     ) {
       const args = [...diffArgs, "--raw", "--no-abbrev", "--numstat", "-z"];
+      const statCommandError = (failed: GitVcsDriver.ExecuteGitResult) => {
+        const reason = classifyGitFailure(failed.stderr);
+        return new GitCommandError({
+          operation: "GitVcsDriver.getReviewDiffPreview.stat",
+          cwd,
+          command: "git diff --numstat",
+          ...(reason === null ? {} : { reason }),
+          detail: reviewDiffStatErrorDetail(failed),
+          ...(failed.exitCode === null ? {} : { exitCode: failed.exitCode }),
+          stdoutLength: failed.stdout.length,
+          stderrLength: failed.stderr.length,
+        });
+      };
       // A truncated stat already lost records; plain numstat is small enough to still name the files.
       const readFallback = (fallbackRef: string) =>
         executeGit(
@@ -7530,20 +7545,32 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             appendTruncationMarker: true,
             env,
           },
-        ).pipe(
-          Effect.map((fallback) =>
-            fallback.exitCode === 0 && !fallback.stdoutTruncated
-              ? parseReviewNumstatWithMeta(fallback.stdout)
-              : undefined,
-          ),
         );
-      const degraded = (degradedRef: string) =>
+      type DegradedStat = {
+        readonly ref: string;
+        readonly files: ReviewDiffFileStat[] | undefined;
+        readonly truncated: boolean;
+      };
+      const degraded = (
+        degradedRef: string,
+        originalResult: GitVcsDriver.ExecuteGitResult,
+      ): Effect.Effect<DegradedStat, GitCommandError> =>
         readFallback(degradedRef).pipe(
-          Effect.map((parsed) =>
-            parsed === undefined
-              ? { ref: degradedRef, files: undefined, truncated: true }
-              : { ref: degradedRef, files: parsed.files, truncated: false },
-          ),
+          Effect.flatMap((fallback): Effect.Effect<DegradedStat, GitCommandError> => {
+            if (fallback.exitCode === 0 && !fallback.stdoutTruncated) {
+              return Effect.succeed({
+                ref: degradedRef,
+                files: parseReviewNumstatWithMeta(fallback.stdout).files,
+                truncated: false,
+              });
+            }
+            // The fallback overflowed too, or only the original output size was the problem.
+            if (fallback.stdoutTruncated || originalResult.exitCode === 0) {
+              return Effect.succeed({ ref: degradedRef, files: undefined, truncated: true });
+            }
+            // Both commands failed without truncation: surface Git's real diagnosis instead.
+            return Effect.fail(statCommandError(originalResult));
+          }),
         );
       const result = yield* executeGit(
         "GitVcsDriver.getReviewDiffPreview.stat",
@@ -7556,7 +7583,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           env,
         },
       );
-      if (result.stdoutTruncated) return yield* degraded(ref);
+      if (result.stdoutTruncated) return yield* degraded(ref, result);
       if (result.exitCode === 0) {
         return {
           ref,
@@ -7580,7 +7607,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             env,
           },
         );
-        if (unborn.stdoutTruncated) return yield* degraded(emptyTree);
+        if (unborn.stdoutTruncated) return yield* degraded(emptyTree, unborn);
         if (unborn.exitCode === 0) {
           return {
             ref: emptyTree,
@@ -7591,27 +7618,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             truncated: false,
           };
         }
-        return yield* new GitCommandError({
-          operation: "GitVcsDriver.getReviewDiffPreview.stat",
-          cwd,
-          command: "git diff --numstat",
-          ...(unborn.exitCode === null ? {} : { exitCode: unborn.exitCode }),
-          detail: reviewDiffStatErrorDetail(unborn),
-          stdoutLength: unborn.stdout.length,
-          stderrLength: unborn.stderr.length,
-        });
+        return yield* statCommandError(unborn);
       }
-      const reason = classifyGitFailure(result.stderr);
-      return yield* new GitCommandError({
-        operation: "GitVcsDriver.getReviewDiffPreview.stat",
-        cwd,
-        command: "git diff --numstat",
-        ...(reason === null ? {} : { reason }),
-        detail: reviewDiffStatErrorDetail(result),
-        ...(result.exitCode === null ? {} : { exitCode: result.exitCode }),
-        stdoutLength: result.stdout.length,
-        stderrLength: result.stderr.length,
-      });
+      return yield* statCommandError(result);
     });
     // A file the preview did not list as new is stat-ed against the real index first. `git diff`
     // lists an indexed path as anything but deleted, and `ls-files --others` never lists one.
