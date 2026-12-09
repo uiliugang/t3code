@@ -133,6 +133,8 @@ export class ThreadHandoff extends Context.Service<
     readonly cancel: (input: {
       readonly threadId: ThreadId;
       readonly turnItemId?: TurnItemId | undefined;
+      /** Limits it to that move, so a stale dismiss cannot end a newer one. */
+      readonly handoffId?: string | undefined;
     }) => Effect.Effect<void, ThreadHandoffError>;
     /**
      * Makes a thread that was moved here an ordinary thread of this environment, for a user
@@ -1391,7 +1393,13 @@ const make = Effect.gen(function* () {
         .getThreadRecords(input.threadId, [])
         .pipe(Effect.mapError(notFound));
       const handoff = thread.handoff;
-      if (handoff?.state !== "pending" && handoff?.state !== "departing") {
+      if (
+        handoff === undefined ||
+        (handoff.state !== "pending" &&
+          handoff.state !== "departing" &&
+          handoff.state !== "failed") ||
+        (input.handoffId !== undefined && handoff.handoffId !== input.handoffId)
+      ) {
         return yield* new ThreadHandoffError({
           reason: "refused",
           message: "This thread has no move to cancel.",
@@ -1406,7 +1414,13 @@ const make = Effect.gen(function* () {
         }
         recovering.delete(input.threadId);
       }
-      yield* setHandoff(input.threadId, handoff.state, null, "cancel", handoff.handoffId);
+      yield* setHandoff(
+        input.threadId,
+        handoff.state,
+        null,
+        handoff.state === "failed" ? "dismiss" : "cancel",
+        handoff.handoffId,
+      );
     },
   );
 

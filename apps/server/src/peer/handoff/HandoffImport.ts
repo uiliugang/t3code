@@ -42,6 +42,7 @@ export class HandoffImport extends Context.Service<
       /** True when the move arrived over a non-full-access peer link. */
       readonly fenced: boolean;
       readonly bundle: NonNullable<OrchestratorMcpThreadImportInput["bundle"]>;
+      readonly subagentBranches?: OrchestratorMcpThreadImportInput["subagentBranches"];
     }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
   }
 >()("t3/peer/handoff/HandoffImport") {}
@@ -137,6 +138,7 @@ const make = Effect.gen(function* () {
         snapshot: input.bundle.snapshot,
         submodules,
         fenced: input.fenced,
+        extras: input.subagentBranches,
         ...(input.bundle.projectSubpath === undefined
           ? {}
           : { projectSubpath: input.bundle.projectSubpath }),

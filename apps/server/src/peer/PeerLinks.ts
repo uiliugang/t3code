@@ -319,6 +319,8 @@ const make = Effect.gen(function* () {
     Effect.orDie,
   );
 
+  // Only the origin `peerOrigin` checked may receive a pairing code or token:
+  // a redirect could forward them anywhere, including plain http.
   const clientFor = (origin: string) =>
     HttpApiClient.make(PeerHttpApi, { baseUrl: origin }).pipe(
       Effect.provideService(HttpClient.HttpClient, httpClient),

@@ -10,6 +10,7 @@ import * as BootService from "../cloud/bootService.ts";
 import {
   findPosixLauncher,
   isVersionExecutable,
+  launcherOwnsVersionsDir,
   pinnedRuntimeVersionsDir,
   readPosixLauncherTarget,
   resolveLauncherPath,
@@ -97,6 +98,35 @@ export const findRecordedLaunchers = Effect.fn("cli.uninstall.find_recorded_laun
   return owned;
 });
 
+/**
+ * The `t3` launchers in the install bin dir and on PATH that point into this home's
+ * runtime/versions. Installs from before launchers were recorded left them unrecorded.
+ */
+const findUnrecordedLaunchers = Effect.fn("cli.uninstall.find_unrecorded_launchers")(function* (
+  versionsDir: string,
+) {
+  const path = yield* Path.Path;
+  const environment = yield* HostProcess.Environment;
+  const home = yield* HostProcess.HomeDirectory;
+  const candidates = [
+    // Resolved as `t3 install` resolves it.
+    path.resolve(environment["T3CODE_INSTALL_BIN_DIR"]?.trim() || path.join(home, ".local", "bin")),
+    // A relative PATH entry names a different folder in every working directory.
+    ...(environment["PATH"] ?? "")
+      .split(":")
+      .filter((directory) => path.isAbsolute(directory)),
+  ]
+    .map((directory) => path.join(directory, "t3"))
+    // A version's own entry on PATH goes with the runtime directory.
+    .filter((candidate) => !launcherOwnsVersionsDir(path, versionsDir, candidate));
+  const owned: Array<string> = [];
+  for (const launcher of new Set(candidates)) {
+    if (yield* ownsLauncher(launcher, versionsDir)) owned.push(launcher);
+  }
+  return owned;
+});
+
+
 const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
   readonly baseDir: string;
 }) {
@@ -123,6 +153,7 @@ const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
       ...new Set([
         ...(launchedFrom === undefined ? [] : [launchedFrom]),
         ...(yield* findRecordedLaunchers(versionsDir)),
+        ...(yield* findUnrecordedLaunchers(versionsDir)),
       ]),
     ],
     runtimeDir: (yield* fs.exists(runtimeDir).pipe(Effect.orElseSucceed(() => false)))

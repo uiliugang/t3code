@@ -168,23 +168,28 @@ export function resolvePullRequestPreviewTarget({
   pullRequestsEnabled,
   supportsWebTargets,
   url,
+  projectId,
 }: {
   environmentId: EnvironmentId | null;
   projects: ReadonlyArray<ChangeRequestProject>;
   pullRequestsEnabled: boolean;
   supportsWebTargets?: boolean;
   url: string;
+  projectId?: ProjectId | undefined;
 }): { environmentId: EnvironmentId; input: PullRequestRef } | null {
   if (!pullRequestsEnabled || environmentId === null) return null;
   const parsed = sourceControlClients.parseChangeRequestUrl(url);
   if (parsed === null) return null;
   const { definition, link } = parsed;
-  const project = findProjectForChangeRequest(
-    projects.filter((candidate) => candidate.environmentId === environmentId),
-    link,
-    definition.kind,
-    supportsWebTargets ? () => true : undefined,
-  );
+  const candidates = projects.filter((candidate) => candidate.environmentId === environmentId);
+  const project =
+    findProjectForChangeRequest(
+      candidates,
+      link,
+      definition.kind,
+      supportsWebTargets ? () => true : undefined,
+    ) ??
+    candidates.find((candidate) => candidate.id === projectId && !candidate.repositoryIdentity);
   if (project === undefined) return null;
   const host = link.authority ?? link.host;
   const target = changeRequestWebTarget(

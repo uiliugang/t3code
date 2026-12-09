@@ -447,6 +447,7 @@ export function SavedBackendListRow({
           })`${{ label: environment.label }} server`}
           fromVersion={lastDescriptor?.serverVersion}
           targetVersion={APP_VERSION}
+          switchedOn={environment.entry.enabled}
           label={t(serverUpdateState.status === "failed" ? "Retry update" : "Update")}
         />
       ) : null}

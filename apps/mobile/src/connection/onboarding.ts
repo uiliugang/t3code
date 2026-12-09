@@ -54,3 +54,16 @@ export const enrollEncryptedRelay = createRuntimeCommand(connectionAtomRuntime, 
   label: "mobile:connection:enroll-encrypted-relay",
   execute: enrollNoiseConnection,
 });
+
+export const pairRouteDirectly = createRuntimeCommand(connectionAtomRuntime, {
+  label: "mobile:connection:pair-route-directly",
+  scheduler: onboardingScheduler,
+  concurrency: {
+    mode: "singleFlight",
+    key: (input: ConnectionOnboarding.DirectPairingInput) => input.routeId,
+  },
+  execute: (input: ConnectionOnboarding.DirectPairingInput) =>
+    ConnectionOnboarding.ConnectionOnboarding.pipe(
+      Effect.flatMap((onboarding) => onboarding.pairDirectly(input)),
+    ),
+});

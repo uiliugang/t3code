@@ -465,6 +465,22 @@ export function usePullRequestList(targets: readonly ListTarget[]) {
     }
     return false;
   });
+  const answeredHeads = useMemo(
+    () =>
+      sources.flatMap(({ target, result, pages }) =>
+        pages === null || result._tag === "Failure"
+          ? []
+          : [
+              {
+                environmentId: target.environmentId,
+                projectId: target.input.projectId,
+                projectIds: target.input.projectIds,
+                head: pages.head,
+              },
+            ],
+      ),
+    [sources],
+  );
   const listing = {
     ...data,
     entries,
@@ -478,6 +494,7 @@ export function usePullRequestList(targets: readonly ListTarget[]) {
     meituanSignIns,
     reloadAfterMeituanSignIn,
     entries,
+    answeredHeads,
     error: errors.map((error) => error.message).join("\n") || null,
     isPending: sources.some(({ result }) => result.waiting) && !data.entries.length,
     continued: data.continued,

@@ -140,6 +140,7 @@ export function AndroidScreenHeader(props: {
   readonly title: string;
   readonly titleContent?: ReactNode;
   readonly subtitle?: string | null;
+  readonly subtitleAccent?: boolean;
   readonly actions?: ReadonlyArray<AppBarAction>;
   readonly menus?: ReadonlyArray<AppBarMenu>;
   readonly leading?: ReactNode;
@@ -231,14 +232,20 @@ export function AndroidScreenHeader(props: {
               >
                 {props.title}
               </NativeText>
-              <NativeText
-                color={colors["--color-foreground-muted"]}
-                maxLines={1}
-                overflow="ellipsis"
-                style={{ ...subtitleTypography, fontFamily: fontFamilies.regular }}
-              >
-                {props.subtitle}
-              </NativeText>
+              {props.subtitle ? (
+                <NativeText
+                  color={
+                    props.subtitleAccent
+                      ? colors["--color-primary-text"]
+                      : colors["--color-foreground-muted"]
+                  }
+                  maxLines={1}
+                  overflow="ellipsis"
+                  style={subtitleTypography}
+                >
+                  {props.subtitle}
+                </NativeText>
+              ) : null}
             </Column>
           )
         }
