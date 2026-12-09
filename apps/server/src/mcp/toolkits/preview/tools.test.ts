@@ -1,5 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import { Tool } from "effect/ai";
+import * as Exit from "effect/Exit";
+import * as Schema from "effect/Schema";
 
 import { PreviewToolkit } from "./tools.ts";
 
@@ -35,4 +37,11 @@ it("exports provider-compatible object schemas", () => {
       `${tool.name} must allow an explicit collaborative browser tab target`,
     ).toBeDefined();
   }
+});
+
+it("requires rootLocator when preview_snapshot scopes to a subtree", () => {
+  const decode = Schema.decodeUnknownExit(PreviewToolkit.tools.preview_snapshot.parametersSchema);
+  expect(Exit.isFailure(decode({ scope: "subtree" }))).toBe(true);
+  expect(Exit.isSuccess(decode({ scope: "subtree", rootLocator: "button" }))).toBe(true);
+  expect(Exit.isSuccess(decode({}))).toBe(true);
 });

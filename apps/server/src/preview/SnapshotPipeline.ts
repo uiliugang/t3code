@@ -62,8 +62,39 @@ const COLLAPSIBLE_ROLES = new Set(["generic", "container"]);
 
 const indentOf = (line: string) => INDENT.exec(line)![0].length;
 
+/**
+ * Playwright quotes a whole header it cannot emit as plain YAML, e.g.
+ * `- 'heading "Foo: Bar" [ref=e1]':`. The quote that ends the header is the first one whose
+ * remainder is empty or starts the value/children marker.
+ */
+const closingQuote = (content: string) => {
+  for (let index = 1; index < content.length; index += 1) {
+    if (content[index] !== "'") continue;
+    const rest = content.slice(index + 1);
+    if (rest.length === 0 || rest.startsWith(":")) return index;
+  }
+  return -1;
+};
+
+interface ParsedHeader {
+  readonly role: string;
+  readonly name: string | null;
+  readonly attrs: Array<string>;
+  readonly value: string | null;
+}
+
 /** Reads one node header: role, quoted or regex name, bracketed attributes, then a value. */
-const parseHeader = (content: string) => {
+const parseHeader = (content: string): ParsedHeader => {
+  if (content.startsWith("'")) {
+    const end = closingQuote(content);
+    if (end !== -1) {
+      const header = parseHeader(content.slice(1, end));
+      const rest = content.slice(end + 1);
+      if (!rest.startsWith(":")) return header;
+      const value = rest.slice(1).trim();
+      return value.length > 0 ? { ...header, value } : header;
+    }
+  }
   let index = 0;
   const readUntil = (stop: (char: string) => boolean) => {
     const start = index;
@@ -173,12 +204,33 @@ const boxOf = (node: TreeNode): { x: number; y: number; width: number; height: n
   return null;
 };
 
-const render = (node: TreeNode): string => {
+/**
+ * The tree's own depth, not the indent of the line it came from: collapsing a wrapper promotes
+ * its child, and the stale line indent would otherwise break the shape a later parse rebuilds.
+ */
+const depthOf = (node: TreeNode) => {
+  let depth = 0;
+  for (let current = node.parent; current !== null && current.role !== ""; current = current.parent)
+    depth += 1;
+  return depth;
+};
+
+const render = (node: TreeNode, depth: number): string => {
   const attrs = node.attrs.map((attr) => ` ${attr}`).join("");
   const name = node.name === null ? "" : ` ${node.name}`;
   const suffix = node.value !== null ? `: ${node.value}` : node.children.length > 0 ? ":" : "";
-  return `${" ".repeat(indentOf(node.line))}- ${node.role}${name}${attrs}${suffix}`;
+  return `${"  ".repeat(depth)}- ${node.role}${name}${attrs}${suffix}`;
 };
+
+const renderAtDepth = (node: TreeNode) => render(node, depthOf(node));
+
+const renderNode = (node: TreeNode, depth: number): Array<string> => [
+  render(node, depth),
+  ...node.children.flatMap((child) => renderNode(child, depth + 1)),
+];
+
+const renderTree = (node: TreeNode) =>
+  node.children.flatMap((child) => renderNode(child, 0)).join("\n");
 
 const walk = (node: TreeNode, visit: (node: TreeNode) => void) => {
   for (const child of node.children) {
@@ -198,7 +250,7 @@ const stripBoxes = (node: TreeNode) => {
     const attrs = child.attrs.filter((attr) => !BOX_ATTR.test(attr));
     if (attrs.length !== child.attrs.length) {
       child.attrs = attrs;
-      child.line = render(child);
+      child.line = renderAtDepth(child);
     }
   });
 };
@@ -252,6 +304,11 @@ const keepInteractive = (node: TreeNode) => {
     if (child.role === "heading" && child.parent !== null && kept.has(child.parent))
       kept.add(child);
   }
+  // A control's `/url`, `/placeholder` and similar metadata belongs to it; keep it with its parent.
+  for (const child of nodes) {
+    if (child.role.startsWith("/") && child.parent !== null && kept.has(child.parent))
+      kept.add(child);
+  }
   const prune = (parent: TreeNode) => {
     parent.children = parent.children.filter((child) => kept.has(child));
     for (const child of parent.children) prune(child);
@@ -299,11 +356,6 @@ const clipToViewport = (node: TreeNode, viewport: ViewportRect) => {
   prune(node, true);
 };
 
-const renderTree = (node: TreeNode) =>
-  flatten(node)
-    .map((child) => render(child))
-    .join("\n");
-
 export const compactAccessibilityTree = (tree: string, options: CompactOptions = {}): string => {
   if (tree.trim().length === 0) return tree;
   const root = parseTree(tree);
@@ -343,10 +395,14 @@ export const diffAccessibilityTree = (previousTree: string, currentTree: string)
   }
   const previous = parseTree(previousTree);
   const current = parseTree(currentTree);
-  const previousKeys = new Set(flatten(previous).map((node) => normalizeLine(render(node))));
-  const currentKeys = new Set(flatten(current).map((node) => normalizeLine(render(node))));
-  const changed = flatten(current).filter((node) => !previousKeys.has(normalizeLine(render(node))));
-  const removed = flatten(previous).filter((node) => !currentKeys.has(normalizeLine(render(node))));
+  const previousKeys = new Set(flatten(previous).map((node) => normalizeLine(renderAtDepth(node))));
+  const currentKeys = new Set(flatten(current).map((node) => normalizeLine(renderAtDepth(node))));
+  const changed = flatten(current).filter(
+    (node) => !previousKeys.has(normalizeLine(renderAtDepth(node))),
+  );
+  const removed = flatten(previous).filter(
+    (node) => !currentKeys.has(normalizeLine(renderAtDepth(node))),
+  );
   if ((changed.length + removed.length) / currentLines.length > 0.6) {
     return { tree: currentTree, isDiff: false };
   }
@@ -356,15 +412,15 @@ export const diffAccessibilityTree = (previousTree: string, currentTree: string)
   const out: Array<string> = [];
   let context: ReadonlyArray<string> = [];
   for (const node of changed) {
-    const ancestors = ancestorsOf(node)
-      .map((ancestor) => render(ancestor))
-      .filter((line) => !context.includes(line));
-    out.push(...ancestors);
-    context = [...context.filter((line) => ancestors.includes(line)), render(node)];
-    out.push(`+ ${render(node)}`);
+    // Compare and remember the full ancestor path: filtering the stored context by an already
+    // filtered path empties it, and consecutive siblings then reprint the same ancestors.
+    const fullAncestors = ancestorsOf(node).map((ancestor) => renderAtDepth(ancestor));
+    out.push(...fullAncestors.filter((line) => !context.includes(line)));
+    context = fullAncestors;
+    out.push(`+ ${renderAtDepth(node)}`);
   }
   // A removed line names what the page no longer shows; its ref is already stale.
-  for (const node of removed) out.push(`- ${render(node).replace(/^\s+/, "")}`);
+  for (const node of removed) out.push(`- ${renderAtDepth(node).replace(/^\s+/, "")}`);
   return { tree: out.join("\n"), isDiff: true };
 };
 
@@ -382,14 +438,22 @@ const isFailedNetwork = (entry: { readonly failed?: unknown; readonly status?: u
   entry.failed === true ||
   (typeof entry.status === "number" && Number.isFinite(entry.status) && entry.status >= 400);
 
-const sliceSince = <A>(entries: ReadonlyArray<A>, seen: number) =>
-  entries.slice(seen <= entries.length ? seen : 0);
+/**
+ * Entries sit in a fixed-size ring buffer, so a count stops being a cursor once it fills. The
+ * last committed entry's identity is stable until the buffer rolls past it.
+ */
+const unseenSince = <A>(entries: ReadonlyArray<A>, last: unknown): ReadonlyArray<A> => {
+  if (last === undefined) return entries;
+  const index = entries.lastIndexOf(last as A);
+  // The buffer rolled past (or reset) the last seen entry; everything now in it is new.
+  return index === -1 ? entries : entries.slice(index + 1);
+};
 
-/** Per-tab cursors: the previous compact tree and how many diagnostics the agent already saw. */
+/** Per-tab cursors: the previous compact tree and the diagnostics the agent already saw. */
 export class SnapshotTabState {
   private previousTree: string | null = null;
-  private consoleSeen = 0;
-  private networkSeen = 0;
+  private lastConsoleEntry: unknown;
+  private lastNetworkEntry: unknown;
 
   tree(compact: string, diff: boolean): DiffResult {
     if (!diff || this.previousTree === null) return { tree: compact, isDiff: false };
@@ -398,6 +462,11 @@ export class SnapshotTabState {
 
   commitTree(compact: string) {
     this.previousTree = compact;
+  }
+
+  /** A new document starts over; its tree must not be diffed against the previous page. */
+  resetTree() {
+    this.previousTree = null;
   }
 
   diagnostics<
@@ -415,19 +484,23 @@ export class SnapshotTabState {
       };
     }
     return {
-      consoleEntries: sliceSince(entries.consoleEntries, this.consoleSeen).filter(isErrorConsole),
-      networkEntries: sliceSince(entries.networkEntries, this.networkSeen).filter(isFailedNetwork),
+      consoleEntries: unseenSince(entries.consoleEntries, this.lastConsoleEntry).filter(
+        isErrorConsole,
+      ),
+      networkEntries: unseenSince(entries.networkEntries, this.lastNetworkEntry).filter(
+        isFailedNetwork,
+      ),
     };
   }
 
   commitDiagnostics(entries: DiagnosticsEntries<unknown, unknown>) {
-    this.consoleSeen = entries.consoleEntries.length;
-    this.networkSeen = entries.networkEntries.length;
+    this.lastConsoleEntry = entries.consoleEntries.at(-1);
+    this.lastNetworkEntry = entries.networkEntries.at(-1);
   }
 
   reset() {
-    this.previousTree = null;
-    this.consoleSeen = 0;
-    this.networkSeen = 0;
+    this.resetTree();
+    this.lastConsoleEntry = undefined;
+    this.lastNetworkEntry = undefined;
   }
 }

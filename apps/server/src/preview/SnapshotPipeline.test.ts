@@ -138,7 +138,71 @@ describe("SnapshotPipeline compaction", () => {
   });
 });
 
+describe("SnapshotPipeline structure", () => {
+  it("renders collapsed wrappers at their new depth so the tree reparses to the same shape", () => {
+    const nested = [
+      `- generic [ref=e1]:`,
+      `  - generic:`,
+      `    - generic:`,
+      `      - button "Deep" [ref=e2]`,
+      `      - link "Docs" [ref=e3]:`,
+      `        - /url: https://docs.example.test/`,
+    ].join("\n");
+    const compact = compactAccessibilityTree(nested, { includeBoxes: true });
+    expect(compact).toBe(
+      [
+        `- generic [ref=e1]:`,
+        `  - generic:`,
+        `    - button "Deep" [ref=e2]`,
+        `    - link "Docs" [ref=e3]:`,
+        `      - /url: https://docs.example.test/`,
+      ].join("\n"),
+    );
+    for (const line of compact.split("\n")) {
+      expect(line.length - line.trimStart().length).toBeGreaterThanOrEqual(0);
+      expect((line.length - line.trimStart().length) % 2).toBe(0);
+    }
+    // A reparse after compaction sees exactly the tree that was written.
+    expect(diffAccessibilityTree(compact, compact)).toMatchObject({ isDiff: true });
+    expect(compactAccessibilityTree(compact, { includeBoxes: true })).toBe(compact);
+  });
+
+  it("parses a header Playwright wrapped in single quotes without cutting its ref", () => {
+    const compact = compactAccessibilityTree(`- 'heading "Foo: Bar" [ref=e1]':`);
+    expect(compact).toBe(`- heading "Foo: Bar" [ref=e1]`);
+  });
+
+  it("keeps a linked control's /url metadata under interactiveOnly", () => {
+    const tree = [
+      `- navigation "Primary" [ref=e1]:`,
+      `  - link "Docs" [ref=e2]:`,
+      `    - /url: https://docs.example.test/`,
+      `  - link "Reports" [ref=e3]:`,
+      `    - /url: /reports`,
+    ].join("\n");
+    const compact = compactAccessibilityTree(tree, { interactiveOnly: true });
+    expect(compact).toContain(`link "Docs" [ref=e2]`);
+    expect(compact).toContain(`- /url: https://docs.example.test/`);
+    expect(compact).toContain(`- /url: /reports`);
+  });
+});
+
 describe("SnapshotPipeline diff", () => {
+  it("prints a shared ancestor once for consecutive sibling changes", () => {
+    const previous = [
+      `- list "Items" [ref=e1]:`,
+      ...Array.from({ length: 10 }, (_, i) =>
+        [`  - listitem "Item ${i + 1}" [ref=e${i + 2}]:`, `    - text: value ${i + 1}`].join("\n"),
+      ),
+    ].join("\n");
+    const current = previous.replace("value 1", "changed 1").replace("value 2", "changed 2");
+    const diff = diffAccessibilityTree(previous, current);
+    expect(diff.isDiff).toBe(true);
+    expect(diff.tree).toContain("changed 1");
+    expect(diff.tree).toContain("changed 2");
+    expect(diff.tree.match(/list "Items"/g)).toHaveLength(1);
+  });
+
   const compact = () => compactAccessibilityTree(rawTree());
 
   it("returns only the changed form region for a local edit", () => {
@@ -210,6 +274,50 @@ describe("SnapshotPipeline diagnostics", () => {
     ).toEqual({
       consoleEntries: [{ level: "error", text: "second failure" }],
       networkEntries: [{ url: "/boom", failed: true, status: null }],
+    });
+  });
+
+  it("still reports new failures after the bounded ring buffer starts shifting", () => {
+    const state = new SnapshotTabState();
+    const entries = (size: number) => ({
+      consoleEntries: Array.from({ length: size }, (_, i) => ({ level: "log", text: `line ${i}` })),
+      networkEntries: Array.from({ length: size }, (_, i) => ({
+        url: `/ok/${i}`,
+        failed: false,
+        status: 200,
+      })),
+    });
+    const buffer = entries(200);
+    state.commitDiagnostics(buffer);
+    // The server's buffers hold the newest 200 entries, so a new one pushes the oldest out.
+    buffer.consoleEntries.shift();
+    buffer.consoleEntries.push({ level: "error", text: "new failure" });
+    buffer.networkEntries.shift();
+    buffer.networkEntries.push({ url: "/boom", failed: true, status: 500 });
+    expect(state.diagnostics(buffer, "delta-errors")).toEqual({
+      consoleEntries: [{ level: "error", text: "new failure" }],
+      networkEntries: [{ url: "/boom", failed: true, status: 500 }],
+    });
+  });
+
+  it("reports every entry once the buffer has rolled past the last seen one", () => {
+    const state = new SnapshotTabState();
+    const buffer = {
+      consoleEntries: Array.from({ length: 200 }, (_, i) => ({ level: "log", text: `line ${i}` })),
+      networkEntries: Array.from({ length: 200 }, (_, i) => ({
+        url: `/ok/${i}`,
+        failed: false,
+        status: 200,
+      })),
+    };
+    state.commitDiagnostics(buffer);
+    buffer.consoleEntries.splice(0, 200);
+    buffer.networkEntries.splice(0, 200);
+    buffer.consoleEntries.push({ level: "error", text: "after rollover" });
+    buffer.networkEntries.push({ url: "/boom", failed: true, status: 500 });
+    expect(state.diagnostics(buffer, "delta-errors")).toEqual({
+      consoleEntries: [{ level: "error", text: "after rollover" }],
+      networkEntries: [{ url: "/boom", failed: true, status: 500 }],
     });
   });
 

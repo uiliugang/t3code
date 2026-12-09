@@ -11409,7 +11409,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               mcpSession !== undefined &&
               (mcpSession.capabilities === undefined || mcpSession.capabilities.has("preview")),
             nativeSubagents,
-            hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),
           } satisfies T3AcpInstructionState;
           const userText =

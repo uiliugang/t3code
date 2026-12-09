@@ -130,7 +130,11 @@ const refsFor = (page: Page) => {
   if (!state) {
     state = { generation: nextRefGeneration(), refs: new Map<string, string>() };
     pageRefs.set(page, state);
-    page.on("framenavigated", () => invalidateRefs(page));
+    page.on("framenavigated", (frame) => {
+      invalidateRefs(page);
+      // A new main-frame document is a different page, not a diff of the previous one.
+      if (frame === page.mainFrame()) snapshotStates.get(page)?.resetTree();
+    });
     page.on("framedetached", () => invalidateRefs(page));
   }
   return state;
@@ -735,6 +739,8 @@ type SnapshotInput = {
   readonly diff?: PreviewAutomationSnapshotInput["diff"];
 };
 
+const snapshotRef = (generation: string, nativeRef: string) => `t3-${generation}-${nativeRef}`;
+
 /** One compact-tree cache and diagnostics cursor set per page. */
 const snapshotStates = new WeakMap<Page, SnapshotTabState>();
 
@@ -861,11 +867,7 @@ const capture = async (
   // collapsed or clipped node never leaves a ref the caller can act on but the tree omits.
   const rawAccessibilityTree = (dotted ? maskTree(redacted, dotted) : redacted).replace(
     /\[ref=((?:f\d+)?e\d+)\]/g,
-    (_match, nativeRef: string) => {
-      const ref = `t3-${generation}-${nativeRef}`;
-      state.refs.set(ref, nativeRef);
-      return `[ref=${ref}]`;
-    },
+    (_match, nativeRef: string) => `[ref=${snapshotRef(generation, nativeRef)}]`,
   );
   return {
     ...page,
@@ -873,6 +875,7 @@ const capture = async (
     // Mask text before truncating so a value crossing the cut cannot leak its prefix.
     visibleText: mask(page.visibleText),
     rawAccessibilityTree,
+    refGeneration: generation,
     viewport,
     renderScale,
     consoleEntries: [...input.consoleEntries],
@@ -895,6 +898,22 @@ const capture = async (
 };
 
 type CapturedSnapshot = Awaited<ReturnType<typeof capture>>;
+
+/**
+ * Only a ref that survives clipping, compaction and truncation may resolve to an element:
+ * registering refs from the raw tree would leave the caller holding refs its tree never showed.
+ */
+const registerSnapshotRefs = (page: Page, generation: string, tree: string) => {
+  const state = refsFor(page);
+  // A navigation or takeover while the snapshot was shaped revoked this generation's refs.
+  if (state.generation !== generation) return;
+  const prefix = `t3-${generation}-`;
+  for (const match of tree.matchAll(/\[ref=(t3-[^\]\s]+)\]/g)) {
+    const ref = match[1]!;
+    if (!ref.startsWith(prefix)) continue;
+    state.refs.set(ref, ref.slice(prefix.length));
+  }
+};
 
 const finalizeSnapshot = (input: SnapshotInput, captured: CapturedSnapshot) => {
   const state = snapshotStateFor(input.page);
@@ -921,13 +940,16 @@ const finalizeSnapshot = (input: SnapshotInput, captured: CapturedSnapshot) => {
   });
   const {
     rawAccessibilityTree: _raw,
+    refGeneration,
     viewport: _viewport,
     renderScale: _renderScale,
     ...rest
   } = captured;
+  const accessibilityTree = tree.slice(0, MAX_VISIBLE_TEXT_LENGTH);
+  registerSnapshotRefs(input.page, refGeneration, accessibilityTree);
   return {
     ...rest,
-    accessibilityTree: tree.slice(0, MAX_VISIBLE_TEXT_LENGTH),
+    accessibilityTree,
     visibleText:
       input.includeVisibleText === true
         ? captured.visibleText.slice(0, MAX_VISIBLE_TEXT_LENGTH)

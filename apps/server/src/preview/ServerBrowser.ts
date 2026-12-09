@@ -1473,11 +1473,16 @@ const make = Effect.gen(function* () {
     page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
     const controlListeners = new Set<() => void>();
     const scriptAborts = new Set<AbortController>();
+    // Set once the tab exists; a control change before then cannot happen.
+    let controlTab: ServerTab | null = null;
     const control = new SessionControl(snapshot.automationOwner ?? null, () => {
       ServerBrowserPage.invalidateRefs(page);
       // Handoff waiters settle before scripts are killed so a takeover reports "resumed".
       for (const listener of controlListeners) listener();
-      for (const controller of scriptAborts) controller.abort();
+      // A human taking and releasing a handed-off step is the point of the handoff: the waiting
+      // script resumes rather than being killed as it would on an unrequested takeover.
+      if (controlTab === null || controlTab.closing || controlTab.handoff === null)
+        for (const controller of scriptAborts) controller.abort();
     });
     let pendingFileChooserOffer = Promise.resolve();
     const tab: ServerTab = {
@@ -1556,6 +1561,7 @@ const make = Effect.gen(function* () {
       captureLock: Promise.resolve(),
       capturing: 0,
     };
+    controlTab = tab;
     if (!desktop)
       cdp.on("Fetch.authRequired", (event) =>
         requestAuth(tab, event.requestId, event.authChallenge),
@@ -3042,9 +3048,13 @@ const make = Effect.gen(function* () {
           handoffWaiters.delete(key);
           resolve(value);
         };
+        // Taking control is not finishing: the human still needs time to sign in. Only a
+        // release after a take (or an explicit resolve) ends the handoff.
+        let humanTook = false;
         const listener = () => {
           if (tab.closing) settle("cancelled");
-          else if (tab.control.controller !== null) settle("resumed");
+          else if (tab.control.controller !== null) humanTook = true;
+          else if (humanTook) settle("resumed");
         };
         const onAbort = () => settle("cancelled");
         const timer = setTimeout(() => settle("timed_out"), timeoutMs);
@@ -3078,6 +3088,7 @@ const make = Effect.gen(function* () {
     tab: ServerTab,
     deadlineMs: number,
     signal: AbortSignal,
+    agentSessionId: string,
   ): BrowserBackend.BrowserTabDriver => {
     const remaining = () => Math.max(1, Math.floor(deadlineMs - performance.now()));
     const string = (value: unknown, name: string) => {
@@ -3120,65 +3131,133 @@ const make = Effect.gen(function* () {
         ? Math.max(1, Math.min(remaining(), Math.floor(raw)))
         : remaining();
     };
+    /**
+     * Each page action takes the input queue only for as long as it runs. A script that holds
+     * the whole queue would deadlock a human takeover while `page.handoff` waits for them.
+     */
+    const withAgent = <A>(operation: () => Promise<A>): Promise<A> => {
+      const generation = tab.control.generation;
+      return tab.control.agent(
+        agentSessionId,
+        async () => {
+          if (tab.dialog)
+            throw new BrowserControlInterrupted({
+              message:
+                "A browser dialog is pending. Read preview_status and use preview_dialog first.",
+              reason: "dialogPending",
+            });
+          tab.agentOperating = true;
+          updateFileChooserInterception(tab);
+          try {
+            return await operation();
+          } finally {
+            tab.agentOperating = false;
+            updateFileChooserInterception(tab);
+            if (generation !== tab.control.generation) ServerBrowserPage.invalidateRefs(tab.page);
+          }
+        },
+        deadlineMs,
+      );
+    };
+    const clickOptions = (value: unknown) => {
+      const record = (typeof value === "object" && value !== null ? value : {}) as Record<
+        string,
+        unknown
+      >;
+      const button = record.button;
+      if (button !== undefined && button !== "left" && button !== "right" && button !== "middle")
+        throw new Error("button must be 'left', 'right', or 'middle'.");
+      const clickCount = record.clickCount;
+      if (
+        clickCount !== undefined &&
+        (typeof clickCount !== "number" ||
+          !Number.isInteger(clickCount) ||
+          clickCount < 1 ||
+          clickCount > 3)
+      )
+        throw new Error("clickCount must be an integer from 1 to 3.");
+      return {
+        ...(button === undefined ? {} : { button: button as "left" | "right" | "middle" }),
+        ...(clickCount === undefined ? {} : { clickCount: clickCount as number }),
+      };
+    };
 
     return {
-      goto: async (url, options) => {
-        await navigate(
-          tab,
-          normalizePreviewUrl(string(url, "url")),
-          options?.readiness ?? "load",
-          timeoutOf(options),
-        );
-        return handoffStatus(tab);
-      },
-      snapshot: (options) =>
-        takeSnapshot(tab, {
-          ...(options?.scope === undefined ? {} : { scope: options.scope }),
-          ...(options?.rootLocator === undefined ? {} : { rootLocator: options.rootLocator }),
-          ...(options?.interactiveOnly === undefined
-            ? {}
-            : { interactiveOnly: options.interactiveOnly }),
-          ...(options?.diff === undefined ? {} : { diff: options.diff }),
-          includeVisibleText: options?.includeVisibleText ?? true,
-          pixelsRequired: false,
+      goto: async (url, options) =>
+        withAgent(async () => {
+          await navigate(
+            tab,
+            normalizePreviewUrl(string(url, "url")),
+            options?.readiness ?? "load",
+            timeoutOf(options),
+          );
+          return handoffStatus(tab);
         }),
+      snapshot: (options) =>
+        withAgent(() =>
+          takeSnapshot(tab, {
+            ...(options?.scope === undefined ? {} : { scope: options.scope }),
+            ...(options?.rootLocator === undefined ? {} : { rootLocator: options.rootLocator }),
+            ...(options?.interactiveOnly === undefined
+              ? {}
+              : { interactiveOnly: options.interactiveOnly }),
+            ...(options?.diff === undefined ? {} : { diff: options.diff }),
+            // The low-token default is no visible text; repeating the page would crowd the result cap.
+            ...(options?.includeVisibleText === undefined
+              ? {}
+              : { includeVisibleText: options.includeVisibleText }),
+            pixelsRequired: false,
+          }),
+        ),
       click: async (target, options) => {
-        await recordAction(tab, "click", () =>
-          ServerBrowserPage.click(
-            tab.page,
-            { ...numbers(target), ...options, timeoutMs: timeoutOf(options) },
-            pointerFor(tab),
+        const { button, clickCount } = clickOptions(options);
+        await withAgent(() =>
+          recordAction(tab, "click", () =>
+            ServerBrowserPage.click(
+              tab.page,
+              {
+                ...numbers(target),
+                ...(button === undefined ? {} : { button }),
+                ...(clickCount === undefined ? {} : { clickCount }),
+                timeoutMs: timeoutOf(options),
+              },
+              pointerFor(tab),
+            ),
           ),
         );
         return null;
       },
       fill: async (target, text, options) => {
-        await recordAction(tab, "type", () =>
-          ServerBrowserPage.type(tab.page, {
-            ...numbers(target),
-            text: typeof text === "string" ? text : string(text, "text"),
-            clear: options?.clear ?? true,
-            timeoutMs: timeoutOf(options),
-          }),
+        await withAgent(() =>
+          recordAction(tab, "type", () =>
+            ServerBrowserPage.type(tab.page, {
+              ...numbers(target),
+              text: typeof text === "string" ? text : string(text, "text"),
+              clear: options?.clear ?? true,
+              timeoutMs: timeoutOf(options),
+            }),
+          ),
         );
         return null;
       },
       press: async (key, modifiers) => {
-        await recordAction(tab, "press", () =>
-          ServerBrowserPage.press(tab.page, {
-            key: string(key, "key"),
-            ...(modifiers === undefined
-              ? {}
-              : {
-                  modifiers: (Array.isArray(modifiers) ? modifiers : []).filter(
-                    (modifier): modifier is "Alt" | "Control" | "Meta" | "Shift" =>
-                      modifier === "Alt" ||
-                      modifier === "Control" ||
-                      modifier === "Meta" ||
-                      modifier === "Shift",
-                  ),
-                }),
-          }),
+        await withAgent(() =>
+          recordAction(tab, "press", () =>
+            ServerBrowserPage.press(tab.page, {
+              key: string(key, "key"),
+              ...(modifiers === undefined
+                ? {}
+                : {
+                    modifiers: (Array.isArray(modifiers) ? modifiers : []).filter(
+                      (modifier): modifier is "Alt" | "Control" | "Meta" | "Shift" =>
+                        modifier === "Alt" ||
+                        modifier === "Control" ||
+                        modifier === "Meta" ||
+                        modifier === "Shift",
+                    ),
+                  }),
+            }),
+          ),
         );
         return null;
       },
@@ -3186,45 +3265,54 @@ const make = Effect.gen(function* () {
         if (!Array.isArray(values) || values.some((value) => typeof value !== "string")) {
           throw new Error("values must be an array of strings.");
         }
-        return recordAction(tab, "select", () =>
-          ServerBrowserPage.select(tab.page, {
-            ...numbers(target),
-            values: values as ReadonlyArray<string>,
-            timeoutMs: remaining(),
-          }),
+        return withAgent(() =>
+          recordAction(tab, "select", () =>
+            ServerBrowserPage.select(tab.page, {
+              ...numbers(target),
+              values: values as ReadonlyArray<string>,
+              timeoutMs: remaining(),
+            }),
+          ),
         );
       },
       scroll: (options) => {
         if (typeof options !== "object" || options === null) {
           throw new Error("scroll needs deltaX or deltaY.");
         }
-        return recordAction(tab, "scroll", () =>
-          ServerBrowserPage.scroll(tab.page, {
-            ...(typeof options.deltaX === "number" ? { deltaX: options.deltaX } : {}),
-            ...(typeof options.deltaY === "number" ? { deltaY: options.deltaY } : {}),
-            ...(typeof options.locator === "string" ? { locator: options.locator } : {}),
-            ...(typeof options.selector === "string" ? { selector: options.selector } : {}),
-          }),
+        return withAgent(() =>
+          recordAction(tab, "scroll", () =>
+            ServerBrowserPage.scroll(tab.page, {
+              ...(typeof options.deltaX === "number" ? { deltaX: options.deltaX } : {}),
+              ...(typeof options.deltaY === "number" ? { deltaY: options.deltaY } : {}),
+              ...(typeof options.locator === "string" ? { locator: options.locator } : {}),
+              ...(typeof options.selector === "string" ? { selector: options.selector } : {}),
+            }),
+          ),
         );
       },
       waitFor: (options) =>
-        recordAction(tab, "waitFor", () =>
-          ServerBrowserPage.waitFor(tab.page, {
-            ...(typeof options?.locator === "string" ? { locator: options.locator } : {}),
-            ...(typeof options?.selector === "string" ? { selector: options.selector } : {}),
-            ...(typeof options?.text === "string" ? { text: options.text } : {}),
-            ...(typeof options?.urlIncludes === "string"
-              ? { urlIncludes: options.urlIncludes }
-              : {}),
-            timeoutMs: timeoutOf(options),
-          }),
+        withAgent(() =>
+          recordAction(tab, "waitFor", () =>
+            ServerBrowserPage.waitFor(tab.page, {
+              ...(typeof options?.locator === "string" ? { locator: options.locator } : {}),
+              ...(typeof options?.selector === "string" ? { selector: options.selector } : {}),
+              ...(typeof options?.text === "string" ? { text: options.text } : {}),
+              ...(typeof options?.urlIncludes === "string"
+                ? { urlIncludes: options.urlIncludes }
+                : {}),
+              timeoutMs: timeoutOf(options),
+            }),
+          ),
         ),
       eval: (expression) =>
-        ServerBrowserPage.evaluate(
-          tab.cdp,
-          { expression: string(expression, "expression") },
-          remaining(),
+        withAgent(() =>
+          ServerBrowserPage.evaluate(
+            tab.cdp,
+            { expression: string(expression, "expression") },
+            remaining(),
+          ),
         ),
+      // Deliberately outside the queue: the human must be able to take the tab while this waits.
       handoff: (reason, kind) =>
         requestHandoff(tab, {
           reason: string(reason, "reason").slice(0, 500),
@@ -3492,6 +3580,7 @@ const make = Effect.gen(function* () {
       }
     }
     const tab = await requireTab(request);
+    const agentSessionId = request.agentSessionId!;
     // Closing must unblock an action waiting on a dialog, without queueing behind it.
     if (request.operation === "close") {
       if (tab.control.agentId === null)
@@ -3527,6 +3616,11 @@ const make = Effect.gen(function* () {
     }
     // Handoff must not hold the input queue: the human needs the tab while the agent waits.
     if (request.operation === "handoff") {
+      if (!tab.control.agentMayAct(agentSessionId))
+        throw new BrowserControlInterrupted({
+          message: "This tab belongs to another agent.",
+          reason: "agentMismatch",
+        });
       if (tab.control.controller !== null)
         throw new BrowserControlInterrupted({
           message: "A human already controls this tab.",
@@ -3539,7 +3633,26 @@ const make = Effect.gen(function* () {
         timeoutMs: handoffInput.timeoutMs,
       });
     }
-    const agentSessionId = request.agentSessionId!;
+    // A script holds the queue only around each page action, so a handoff inside it can let a
+    // human take the tab; holding the queue for the whole script would deadlock that takeover.
+    if (request.operation === "run") {
+      if (!tab.control.agentMayAct(agentSessionId))
+        throw new BrowserControlInterrupted({
+          message: "This tab belongs to another agent.",
+          reason: "agentMismatch",
+        });
+      if (tab.control.controller !== null)
+        throw new BrowserControlInterrupted({
+          message: "A human controls this tab.",
+          reason: "humanControl",
+        });
+      if (tab.dialog)
+        throw new BrowserControlInterrupted({
+          message: "A browser dialog is pending. Read preview_status and use preview_dialog first.",
+          reason: "dialogPending",
+        });
+      return executeTabOperation(tab, request, deadlineMs);
+    }
 
     if (READ_OPERATIONS.has(request.operation) && !tab.control.agentCanActNow(agentSessionId)) {
       return tab.control.observe(async () => {
@@ -3685,7 +3798,7 @@ const make = Effect.gen(function* () {
               script: runInput.script,
               timeoutMs: runInput.timeoutMs,
               signal: controller.signal,
-              host: scriptHostFor(tab, deadlineMs, controller.signal),
+              host: scriptHostFor(tab, deadlineMs, controller.signal, request.agentSessionId!),
             }),
           );
           const { url, title } = await handoffStatus(tab);

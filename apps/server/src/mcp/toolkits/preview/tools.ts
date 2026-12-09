@@ -171,11 +171,15 @@ export const PreviewSnapshotTool = safeBrowserTool(
         }),
       ),
     }).check(
-      Schema.makeFilter(
-        (input) =>
-          !(input.rootLocator !== undefined && input.scope !== "subtree") ||
-          "rootLocator requires scope 'subtree'.",
-      ),
+      Schema.makeFilter((input) => {
+        if (input.rootLocator !== undefined && input.scope !== "subtree") {
+          return "rootLocator requires scope 'subtree'.";
+        }
+        if (input.scope === "subtree" && input.rootLocator === undefined) {
+          return "scope 'subtree' requires rootLocator.";
+        }
+        return true;
+      }),
     ),
     success: Schema.Union([PreviewAutomationSnapshot, PreviewAutomationSnapshotMetadata]),
     failure: PreviewToolFailure,
