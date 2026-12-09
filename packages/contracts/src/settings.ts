@@ -1714,6 +1714,10 @@ export const ServerSettings = Schema.Struct({
   defaultBrowserBackendId: Schema.NullOr(BrowserBackendId).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** A loopback CDP endpoint for an external Chromium browser; discovered browsers need no setting. */
+  externalChromiumCdpEndpoint: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   /** Lets clients reach this machine's loopback ports over `/api/preview/tunnel`. */
   enablePreviewTunnel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   cloudSpeechCredentials: CloudSpeechCredentials.pipe(
@@ -2632,6 +2636,7 @@ export const ServerSettingsPatch = Schema.Struct({
   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
   defaultBrowserBackendId: Schema.optionalKey(Schema.NullOr(BrowserBackendId)),
+  externalChromiumCdpEndpoint: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   enablePreviewTunnel: Schema.optionalKey(Schema.Boolean),
   cloudSpeechCredentials: Schema.optionalKey(
     Schema.Struct({

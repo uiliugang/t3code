@@ -265,7 +265,6 @@ import { makePrepareTerminalLaunch } from "./workspace/restoreMissingWorktree.ts
 import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtocol.ts";
 import { withSocketHeartbeat } from "./socketHeartbeat.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
-import * as WebExtensionBackend from "./preview/WebExtensionBackend.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import { remoteSshDeviceHosts } from "./device/localSshDeviceHost.ts";
 import { makeNoisePreviewDocument } from "./preview/NoisePreviewDocument.ts";
@@ -2033,12 +2032,6 @@ export const layerWsRpc = (
 ) =>
   Layer.effectContext(
     Effect.gen(function* () {
-      const webExtensionOption = yield* Effect.serviceOption(
-        WebExtensionBackend.WebExtensionBackend,
-      );
-      const webExtension = Option.isSome(webExtensionOption)
-        ? webExtensionOption.value
-        : WebExtensionBackend.empty;
       const noiseHttp = makeNoiseHttpBridge(currentSession, router);
       const noiseAssetContext =
         currentSession.subject === SessionStore.NOISE_SESSION_SUBJECT
@@ -4581,7 +4574,9 @@ export const layerWsRpc = (
         [WS_METHODS.previewClearProfile]: (input) => serverBrowser.clearProfile(input.profileId),
         [WS_METHODS.previewReportProfiles]: (input) => reportProfiles(input),
         [WS_METHODS.previewReportStatus]: (input) => previewManager.reportStatus(input),
-        [WS_METHODS.previewListBackends]: () => webExtension.listBackends,
+        [WS_METHODS.previewListBackends]: () => serverBrowser.listBackends(),
+        [WS_METHODS.previewProbeChromiumCdp]: (input) =>
+          serverBrowser.probeChromiumCdp(input.endpoint),
         [WS_METHODS.previewResolveHandoff]: (input) =>
           serverBrowser
             .resolveHandoff(input.threadId, input.tabId, input.outcome)

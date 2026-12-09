@@ -1564,6 +1564,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("preview engine backend route chrome extension automatic")],
   },
   {
+    id: "browser-chromium-cdp",
+    title: msg("Chromium remote debugging (CDP)"),
+    to: "/settings/browser",
+    targetId: "browser-chromium-cdp",
+    searchTerms: [
+      msg("preview chrome edge brave arc vivaldi cdp remote debugging devtools endpoint loopback"),
+    ],
+  },
+  {
     id: "browser-extension-pairing",
     title: msg("Pair a browser extension"),
     to: "/settings/browser",

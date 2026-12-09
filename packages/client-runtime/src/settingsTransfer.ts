@@ -90,6 +90,7 @@ const applicationServerSettingsTransferPolicy = {
   requireConnectDeviceApproval: "portable",
   enableAgentBrowserAccess: "portable",
   defaultBrowserBackendId: "local",
+  externalChromiumCdpEndpoint: "local",
   cloudSpeechCredentials: "local",
   speechModelId: "portable",
   speechAcceleration: "local",

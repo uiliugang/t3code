@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import { EnvironmentId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { BrowserBackendId, BrowserBackendKind, PreviewTabId } from "./preview.ts";
 import {
+  PREVIEW_AUTOMATION_SERVER_OPERATIONS,
   PreviewAutomationConsoleEntry,
   PreviewAutomationNetworkEntry,
   PreviewAutomationOperation,
@@ -33,6 +34,12 @@ export const WEB_EXTENSION_SUPPORTED_OPERATIONS = [
 ] as const;
 
 export type WebExtensionSupportedOperation = (typeof WEB_EXTENSION_SUPPORTED_OPERATIONS)[number];
+
+/**
+ * An external Chromium browser driven over its DevTools protocol serves the same operations as the
+ * built-in Playwright engine, so preview tools behave the same on either backend.
+ */
+export const EXTERNAL_CDP_SUPPORTED_OPERATIONS = PREVIEW_AUTOMATION_SERVER_OPERATIONS;
 
 /** One browser container (Firefox/Zen's `cookieStoreId`), mapped to a preview profile. */
 export const BrowserBridgeContainer = Schema.Struct({
@@ -158,8 +165,28 @@ export const PreviewBackendSummary = Schema.Struct({
   supportedOperations: Schema.Array(PreviewAutomationOperation),
   profiles: Schema.Array(PreviewAutomationProfile),
   sessionId: Schema.optional(Schema.String),
+  /** The loopback CDP endpoint a discovered external Chromium browser listens on. */
+  endpoint: Schema.optional(Schema.String),
+  /** Why a configured external Chromium backend is offline. */
+  error: Schema.optional(Schema.String),
 });
 export type PreviewBackendSummary = typeof PreviewBackendSummary.Type;
+
+/** Probes one loopback Chromium DevTools endpoint before the user saves it. */
+export const PreviewProbeChromiumCdpInput = Schema.Struct({
+  /** Omit to probe the saved endpoint. */
+  endpoint: Schema.optional(TrimmedNonEmptyString),
+});
+export type PreviewProbeChromiumCdpInput = typeof PreviewProbeChromiumCdpInput.Type;
+
+export const PreviewProbeChromiumCdpResult = Schema.Struct({
+  ok: Schema.Boolean,
+  label: Schema.optional(Schema.String),
+  browserVersion: Schema.optional(Schema.String),
+  endpoint: Schema.optional(Schema.String),
+  error: Schema.optional(Schema.String),
+});
+export type PreviewProbeChromiumCdpResult = typeof PreviewProbeChromiumCdpResult.Type;
 
 export const PreviewListBackendsResult = Schema.Struct({
   backends: Schema.Array(PreviewBackendSummary),

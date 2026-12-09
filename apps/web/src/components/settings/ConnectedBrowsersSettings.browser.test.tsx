@@ -15,10 +15,13 @@ const environmentId = EnvironmentId.make("environment-1");
 const state = vi.hoisted(() => ({
   backends: null as PreviewListBackendsResult | null,
   defaultBackendId: null as string | null,
+  externalChromiumCdpEndpoint: null as string | null,
   permitted: true,
+  probeAtom: {},
   updateSettings: vi.fn(),
   refresh: vi.fn(),
   createPairingCredential: vi.fn(),
+  probeChromiumCdp: vi.fn(),
 }));
 
 vi.mock(import("./SettingsScopeContext"), async (original) => ({
@@ -33,7 +36,10 @@ vi.mock(import("~/state/environments"), async (original) => ({
 }));
 vi.mock(import("~/state/preview"), async (original) => ({
   ...(await original()),
-  previewEnvironment: { listBackends: () => null } as never,
+  previewEnvironment: {
+    listBackends: () => null,
+    probeChromiumCdp: state.probeAtom,
+  } as never,
 }));
 vi.mock(import("~/state/query"), async (original) => ({
   ...(await original()),
@@ -47,8 +53,15 @@ vi.mock(import("~/state/query"), async (original) => ({
 vi.mock(import("./useScopedSettings"), async (original) => ({
   ...(await original()),
   useScopedSettings: ((
-    selector: (settings: { defaultBrowserBackendId: string | null }) => unknown,
-  ) => selector({ defaultBrowserBackendId: state.defaultBackendId })) as never,
+    selector: (settings: {
+      defaultBrowserBackendId: string | null;
+      externalChromiumCdpEndpoint: string | null;
+    }) => unknown,
+  ) =>
+    selector({
+      defaultBrowserBackendId: state.defaultBackendId,
+      externalChromiumCdpEndpoint: state.externalChromiumCdpEndpoint,
+    })) as never,
   useUpdateScopedSettings: (() => state.updateSettings) as never,
 }));
 vi.mock(import("~/state/session"), async (original) => ({
@@ -57,7 +70,8 @@ vi.mock(import("~/state/session"), async (original) => ({
 }));
 vi.mock(import("~/state/use-atom-command"), async (original) => ({
   ...(await original()),
-  useAtomCommand: (() => state.createPairingCredential) as never,
+  useAtomCommand: ((atom: unknown) =>
+    atom === state.probeAtom ? state.probeChromiumCdp : state.createPairingCredential) as never,
 }));
 vi.mock(import("~/state/auth"), async (original) => ({
   ...(await original()),
@@ -111,6 +125,15 @@ const backends = (): PreviewListBackendsResult => ({
       supportedOperations: ["open"],
       profiles: [{ id: "container-work", name: "Work" }],
     },
+    {
+      id: "cdp:chrome",
+      kind: "external-cdp",
+      label: "Google Chrome",
+      available: true,
+      supportedOperations: ["open"],
+      profiles: [{ id: "cdp:chrome/default", name: "Google Chrome" }],
+      endpoint: "http://127.0.0.1:9222",
+    },
   ],
   defaultBackendId: null,
 });
@@ -123,6 +146,11 @@ function setup() {
   state.createPairingCredential.mockReset().mockResolvedValue({
     _tag: "Success",
     value: { credential: "ABCD-1234" },
+  });
+  state.externalChromiumCdpEndpoint = null;
+  state.probeChromiumCdp.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: { ok: true, label: "Google Chrome", endpoint: "http://127.0.0.1:9222" },
   });
   return {
     [Symbol.dispose]() {
@@ -138,9 +166,46 @@ describe("ConnectedBrowsersSettings", () => {
 
     await expect.element(screen.getByText("Server Chromium")).toBeVisible();
     await expect.element(screen.getByText("Zen Browser")).toBeVisible();
+    await expect.element(screen.getByText("Google Chrome")).toBeVisible();
     await expect.element(screen.getByText(/Work/)).toBeVisible();
-    await expect.element(screen.getByText("Online")).toBeVisible();
+    await expect.element(screen.getByText("Online").first()).toBeVisible();
     await expect.element(screen.getByText("Offline")).toBeVisible();
+  });
+
+  it("tests and saves a loopback Chromium CDP endpoint", async () => {
+    using _setup = setup();
+    await using screen = await render(<ConnectedBrowsersSettings />);
+
+    const input = screen.getByLabelText("CDP endpoint");
+    await userEvent.fill(input, "http://127.0.0.1:9222");
+    await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
+
+    expect(state.probeChromiumCdp).toHaveBeenCalledWith({
+      environmentId,
+      input: { endpoint: "http://127.0.0.1:9222" },
+    });
+    await expect.element(screen.getByText("Connected · Google Chrome")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(state.updateSettings).toHaveBeenCalledWith({
+      externalChromiumCdpEndpoint: "http://127.0.0.1:9222",
+    });
+  });
+
+  it("shows the probe error for a non-loopback endpoint", async () => {
+    using _setup = setup();
+    state.probeChromiumCdp.mockResolvedValue({
+      _tag: "Success",
+      value: { ok: false, error: "The endpoint must be a loopback address." },
+    });
+    await using screen = await render(<ConnectedBrowsersSettings />);
+
+    await userEvent.fill(screen.getByLabelText("CDP endpoint"), "http://192.168.1.5:9222");
+    await userEvent.click(screen.getByRole("button", { name: "Test connection" }));
+
+    await expect
+      .element(screen.getByText("The endpoint must be a loopback address."))
+      .toBeVisible();
   });
 
   it("switches the default web browser", async () => {

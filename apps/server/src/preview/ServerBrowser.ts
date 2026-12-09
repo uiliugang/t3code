@@ -15,6 +15,9 @@ import {
   type PreviewReportProfilesInput,
   type PreviewReportStatusInput,
   PREVIEW_AUTOMATION_SERVER_OPERATIONS,
+  EXTERNAL_CDP_SUPPORTED_OPERATIONS,
+  type PreviewListBackendsResult,
+  type PreviewProbeChromiumCdpResult,
   PreviewViewportSetting as PreviewViewportSettingSchema,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type PreviewAutomationActionEvent,
@@ -101,6 +104,7 @@ import * as BrowserBackend from "./BrowserBackend.ts";
 import * as BrowserBackendRegistry from "./BrowserBackendRegistry.ts";
 import { BrowserCookieReader } from "./BrowserCookieReader.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
+import * as ExternalChromiumBackend from "./ExternalChromiumBackend.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as PreviewManager from "./Manager.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
@@ -162,6 +166,21 @@ const DESKTOP_PAINT_CAPTURE = {
 const REVEAL_VIEWER_WAIT_MS = 1000;
 // A desktop panel's shown report waits on the renderer's layout, which a busy machine can push past a second.
 const REVEAL_DESKTOP_SHOWN_WAIT_MS = 3000;
+/** Operations that act on the page an external Chromium tab currently shows. */
+const EXTERNAL_CDP_INTERACTION_OPERATIONS: ReadonlySet<string> = new Set([
+  "click",
+  "type",
+  "press",
+  "scroll",
+  "hover",
+  "select",
+  "drag",
+  "upload",
+  "evaluate",
+  "waitFor",
+  "run",
+]);
+
 const NOT_VISIBLE_REASON =
   "No client has this tab on screen: the user is not looking at this thread, or its browser panel shows something else. The tab stays in this thread's browser panel. If the user should see it, tell them to open it there; opening it again will not show it.";
 
@@ -456,6 +475,11 @@ export class ServerBrowser extends Context.Service<
       tabId: string,
       outcome: "resumed" | "cancelled",
     ) => Effect.Effect<boolean>;
+
+    /** Every backend, after refreshing this machine's external Chromium browsers. */
+    readonly listBackends: () => Effect.Effect<PreviewListBackendsResult>;
+    /** Probes one loopback Chromium DevTools endpoint, or the saved one when omitted. */
+    readonly probeChromiumCdp: (endpoint?: string) => Effect.Effect<PreviewProbeChromiumCdpResult>;
   }
 >()("t3/preview/ServerBrowser") {}
 
@@ -546,6 +570,8 @@ interface ServerTab {
   readonly isolatedContext: boolean;
 
   readonly desktop: { readonly close: () => Promise<void> } | null;
+  /** An agent-created background tab in the user's external Chromium browser. */
+  readonly externalCdp: { readonly backendId: string; readonly close: () => Promise<void> } | null;
   /** A desktop app was connected but did not take the tab, so it runs without the user's profile. */
   readonly desktopMissed: boolean;
   readonly profileId: string | undefined;
@@ -797,6 +823,12 @@ const make = Effect.gen(function* () {
   const webExtension = Option.isSome(webExtensionOption)
     ? webExtensionOption.value
     : WebExtensionBackend.empty;
+  const externalChromiumOption = yield* Effect.serviceOption(
+    ExternalChromiumBackend.ExternalChromiumBackend,
+  );
+  const externalChromium = Option.isSome(externalChromiumOption)
+    ? externalChromiumOption.value
+    : ExternalChromiumBackend.empty;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const desktopChannel = yield* DesktopBrowserChannel.DesktopBrowserChannel;
@@ -1342,10 +1374,13 @@ const make = Effect.gen(function* () {
     clearAbortedNavigation(tab);
     // A desktop page outlives the connection unless its session closed with it.
     const end =
-      (tab.desktop || reopening) && !closeSession && sessionOpen(tab) ? "reconnect" : "gone";
+      !tab.externalCdp && (tab.desktop || reopening) && !closeSession && sessionOpen(tab)
+        ? "reconnect"
+        : "gone";
     for (const viewer of tab.viewers) viewer.push({ _tag: end });
     void tab.control.close().catch(constVoid);
-    if (tab.desktop) void tab.desktop.close().catch(constVoid);
+    if (tab.externalCdp) void tab.externalCdp.close().catch(constVoid);
+    else if (tab.desktop) void tab.desktop.close().catch(constVoid);
     else {
       const page = tab.page;
       // `runBeforeUnload` returns before the page closes, so closing an isolated context
@@ -1435,8 +1470,19 @@ const make = Effect.gen(function* () {
     if (isPrivateBrowserThread(snapshot.threadId) && !privateSession) {
       throw new ServerBrowserTabNotFoundError(snapshot);
     }
+    // An external Chromium tab is a fresh background tab the agent created in the user's browser.
+    const externalBackendId =
+      snapshot.backendKind === "external-cdp" ? snapshot.backendId : undefined;
+    const externalTarget =
+      externalBackendId !== undefined
+        ? await runPromise(externalChromium.openBackgroundPage(externalBackendId))
+        : null;
+    if (externalTarget !== null) opened.push(externalTarget.close);
     const desktop =
-      !privateSession && adopted === undefined && (await desktopRenders(snapshot))
+      externalTarget === null &&
+      !privateSession &&
+      adopted === undefined &&
+      (await desktopRenders(snapshot))
         ? await connectDesktop(snapshot)
         : null;
     if (desktop) opened.push(desktop.close);
@@ -1451,6 +1497,7 @@ const make = Effect.gen(function* () {
       );
     }
     const isolatedContext =
+      externalTarget === null &&
       !privateSession &&
       adopted === undefined &&
       desktop === null &&
@@ -1466,15 +1513,16 @@ const make = Effect.gen(function* () {
     };
     const existingContext =
       privateSession?.context ?? adopted?.page.context() ?? desktop?.page.context();
-    const page = existingContext
-      ? await createPage(existingContext)
-      : await contexts.withContext(
-          snapshot.profileId ?? "default",
-          isolatedContext ? tabKey(snapshot.threadId, snapshot.tabId) : undefined,
-          createPage,
-        );
-    const context = page.context();
-    const cdp = await context.newCDPSession(page);
+    const page = externalTarget
+      ? externalTarget.page
+      : existingContext
+        ? await createPage(existingContext)
+        : await contexts.withContext(
+            snapshot.profileId ?? "default",
+            isolatedContext ? tabKey(snapshot.threadId, snapshot.tabId) : undefined,
+            createPage,
+          );
+    const cdp = externalTarget ? externalTarget.cdp : await page.context().newCDPSession(page);
     page.setDefaultTimeout(NAVIGATION_TIMEOUT_MS);
     page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
     const controlListeners = new Set<() => void>();
@@ -1519,6 +1567,10 @@ const make = Effect.gen(function* () {
       },
       isolatedContext,
       desktop: desktop === null ? null : { close: desktop.close },
+      externalCdp:
+        externalTarget === null || externalBackendId === undefined
+          ? null
+          : { backendId: externalBackendId, close: externalTarget.close },
       desktopMissed: adopted?.desktopMissed ?? (desktopChannel.available && desktop === null),
       profileId: snapshot.profileId,
       openerTabId: adopted?.openerTabId,
@@ -1568,20 +1620,23 @@ const make = Effect.gen(function* () {
       capturing: 0,
     };
     controlTab = tab;
-    if (!desktop)
+    if (!desktop && externalTarget === null)
       cdp.on("Fetch.authRequired", (event) =>
         requestAuth(tab, event.requestId, event.authChallenge),
       );
-    // Desktop tabs keep the desktop shell's own handling of HTTP auth.
-    const noiseDocument = await runPromise(
-      manager.noiseDocumentFor(snapshot.threadId, snapshot.tabId),
-    );
-    if (noiseDocument) await installNoisePreviewDocument(page, noiseDocument);
-    else await installPdfDocumentNavigation(cdp, { handleAuthRequests: !desktop });
-    // The desktop's page is already a normal browser. A popup's first request
-    // precedes this override, so its Sec-CH-UA brands still name HeadlessChrome.
-    if (!desktop) await presentAsChrome(cdp, host);
-    if (!desktop) await recordCopies(cdp);
+    // Desktop tabs keep the desktop shell's own handling of HTTP auth; an external tab is the
+    // user's own browser, so its sign-in and PDF handling stay untouched.
+    if (externalTarget === null) {
+      const noiseDocument = await runPromise(
+        manager.noiseDocumentFor(snapshot.threadId, snapshot.tabId),
+      );
+      if (noiseDocument) await installNoisePreviewDocument(page, noiseDocument);
+      else await installPdfDocumentNavigation(cdp, { handleAuthRequests: !desktop });
+      // The desktop's page is already a normal browser. A popup's first request
+      // precedes this override, so its Sec-CH-UA brands still name HeadlessChrome.
+      if (!desktop) await presentAsChrome(cdp, host);
+      if (!desktop) await recordCopies(cdp);
+    }
     if (!desktop) {
       await page.setViewportSize(fixedViewportSize(tab.setting) ?? UNATTACHED_FILL_VIEWPORT);
     }
@@ -2563,7 +2618,11 @@ const make = Effect.gen(function* () {
           ).then((title) => title || null),
     ]);
     const visible = isVisible(tab);
-    const backendKind = tab.desktop ? ("desktop" as const) : ("headless" as const);
+    const backendKind = tab.externalCdp
+      ? ("external-cdp" as const)
+      : tab.desktop
+        ? ("desktop" as const)
+        : ("headless" as const);
     const backend =
       (await runPromise(backendRegistry.descriptors)).find(
         (descriptor) => descriptor.kind === backendKind,
@@ -2571,8 +2630,8 @@ const make = Effect.gen(function* () {
     return {
       available: true,
       visible,
-      backendId: backend?.id ?? BrowserBackend.BUILTIN_BACKEND_ID,
-      backendKind: backend?.kind ?? backendKind,
+      backendId: tab.externalCdp?.backendId ?? backend?.id ?? BrowserBackend.BUILTIN_BACKEND_ID,
+      backendKind: tab.externalCdp === null ? (backend?.kind ?? backendKind) : "external-cdp",
       handoff: tab.handoff,
       ...(visible ? {} : { notVisibleReason: NOT_VISIBLE_REASON }),
       ...(tab.desktopMissed ? { profileWarning: DESKTOP_MISSED_WARNING } : {}),
@@ -3177,6 +3236,9 @@ const make = Effect.gen(function* () {
                 "A browser dialog is pending. Read preview_status and use preview_dialog first.",
               reason: "dialogPending",
             });
+          // A redirect could land a script on a privileged page; never drive one.
+          if (tab.externalCdp !== null)
+            ExternalChromiumBackend.assertExternalCdpUrlAllowed(tab.page.url());
           tab.agentOperating = true;
           updateFileChooserInterception(tab);
           try {
@@ -3216,12 +3278,9 @@ const make = Effect.gen(function* () {
     return {
       goto: async (url, options) =>
         withAgent(async () => {
-          await navigate(
-            tab,
-            normalizePreviewUrl(string(url, "url")),
-            options?.readiness ?? "load",
-            timeoutOf(options),
-          );
+          const target = normalizePreviewUrl(string(url, "url"));
+          if (tab.externalCdp !== null) ExternalChromiumBackend.assertExternalCdpUrlAllowed(target);
+          await navigate(tab, target, options?.readiness ?? "load", timeoutOf(options));
           return handoffStatus(tab);
         }),
       snapshot: (options) =>
@@ -3483,6 +3542,17 @@ const make = Effect.gen(function* () {
             }),
           );
         }
+        const externalTarget =
+          extensionTarget === null
+            ? await runPromise(
+                externalChromium.resolveOpenTarget({
+                  ...(open.profileId === undefined ? {} : { profileId: open.profileId }),
+                  ...(url === undefined ? {} : { url }),
+                }),
+              )
+            : null;
+        if (externalTarget !== null && url !== undefined)
+          ExternalChromiumBackend.assertExternalCdpUrlAllowed(url);
         const reuse = open.reuseExistingTab ?? true;
         if (
           reuse &&
@@ -3527,7 +3597,8 @@ const make = Effect.gen(function* () {
             ? found
             : undefined;
         const navigationTimeout = Math.min(request.timeoutMs, NAVIGATION_TIMEOUT_MS);
-        const profileId = existing ? undefined : resolveOpenProfile(open.profileId);
+        const profileId =
+          existing || externalTarget !== null ? undefined : resolveOpenProfile(open.profileId);
         if (!existing) closeIdleAgentTabs();
         const tab =
           existing ??
@@ -3537,6 +3608,13 @@ const make = Effect.gen(function* () {
                 threadId: request.threadId,
                 ...(url ? { url } : {}),
                 ...(profileId === undefined ? {} : { profileId }),
+                ...(externalTarget === null
+                  ? {}
+                  : {
+                      backendId: externalTarget.backendId,
+                      backendKind: "external-cdp" as const,
+                      supportedOperations: EXTERNAL_CDP_SUPPORTED_OPERATIONS,
+                    }),
                 runtime: "server",
                 reveal: false,
                 automationOwner: request.agentSessionId,
@@ -3763,13 +3841,18 @@ const make = Effect.gen(function* () {
     deadlineMs: number,
   ) => {
     const input = request.input;
+    if (tab.externalCdp !== null && EXTERNAL_CDP_INTERACTION_OPERATIONS.has(request.operation))
+      ExternalChromiumBackend.assertExternalCdpUrlAllowed(tab.page.url());
     switch (request.operation) {
       case "navigate": {
         const navigateInput = input as PreviewAutomationNavigateInput;
+        const targetUrl = resolveNavigationUrl(navigateInput);
+        if (tab.externalCdp !== null)
+          ExternalChromiumBackend.assertExternalCdpUrlAllowed(targetUrl);
         await recordAction(tab, "navigate", () =>
           navigate(
             tab,
-            resolveNavigationUrl(navigateInput),
+            targetUrl,
             navigateInput.readiness ?? "load",
             navigateInput.timeoutMs ?? request.timeoutMs,
           ),
@@ -4990,6 +5073,27 @@ const make = Effect.gen(function* () {
     Effect.mapError((cause) => new ServerBrowserLaunchError({ cause })),
   );
 
+  // Refresh before reading so a browser started with remote debugging shows up without a restart.
+  const listBackends: ServerBrowser["Service"]["listBackends"] = Effect.fn(
+    "ServerBrowser.listBackends",
+  )(function* () {
+    yield* externalChromium.refresh.pipe(Effect.ignore);
+    const base = yield* webExtension.listBackends;
+    const external = yield* externalChromium.summaries;
+    const externalById = new Map(external.map((backend) => [backend.id, backend]));
+    const merged = base.backends.map((backend) => {
+      const detail = externalById.get(backend.id);
+      return detail === undefined ? backend : { ...backend, ...detail };
+    });
+    for (const backend of external) {
+      if (!merged.some((candidate) => candidate.id === backend.id)) merged.push(backend);
+    }
+    return { backends: merged, defaultBackendId: base.defaultBackendId };
+  });
+
+  const probeChromiumCdp: ServerBrowser["Service"]["probeChromiumCdp"] = (endpoint) =>
+    externalChromium.probeEndpoint(endpoint);
+
   const cookieReader = yield* BrowserCookieReader;
   const readPlaywrightCookies = Effect.fn("ServerBrowser.readPlaywrightCookies")(function* (
     urls: ReadonlyArray<string>,
@@ -5036,6 +5140,8 @@ const make = Effect.gen(function* () {
     openDownload,
     answerFileChooser,
     resolveHandoff,
+    listBackends,
+    probeChromiumCdp,
   });
 });
 
