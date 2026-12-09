@@ -20,11 +20,17 @@ import {
   deriveProviderInstanceEntries,
   hasInstanceBadge,
 } from "../../providerInstances";
-import { useProjects, useQuietThreadShells, useServerConfigs } from "../../state/entities";
+import {
+  useDelegatedUnderParent,
+  useProjects,
+  useQuietThreadShells,
+  useServerConfigs,
+} from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { ProjectLabel } from "../ProjectLabel";
 import { ThreadDetailsControl } from "../chat/ThreadDetailsControl";
 import { ThreadDetailsSection } from "../chat/ThreadDetailsSection";
 import {
@@ -107,6 +113,7 @@ export function BotSupervisedThreadsPanel({
   const settings = serverConfig?.settings;
   const threads = useQuietThreadShells();
   const projects = useProjects();
+  const delegatedUnderParent = useDelegatedUnderParent();
   const providersByEnvironment = useEnvironmentProviders();
   const canManage = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
@@ -122,15 +129,16 @@ export function BotSupervisedThreadsPanel({
     environmentId,
     settings,
     threads,
+    delegatedUnderParent,
   });
   const providers = providersByEnvironment.get(environmentId);
   const derivedProviderEntries = deriveProviderInstanceEntries(providers ?? []);
   const providerEntries = applyProviderInstanceSettings(derivedProviderEntries, settings, null);
   const anyInstanceBadge = hasInstanceBadge(providerEntries);
-  const projectTitlesById = new Map(
+  const projectsById = new Map(
     projects
       .filter((project) => project.environmentId === environmentId)
-      .map((project) => [project.id, project.title]),
+      .map((project) => [project.id, project]),
   );
 
   const openThread = (threadId: ThreadId) => {
@@ -168,7 +176,7 @@ export function BotSupervisedThreadsPanel({
     );
     const status = supervisedThreadStatus(thread);
     const statusLabel = threadRelationshipStatusLabel(status, m);
-    const projectTitle = projectTitlesById.get(thread.projectId);
+    const project = projectsById.get(thread.projectId);
     const isBusy = busyThreadId === thread.id;
     const actionLabel =
       action === "pause"
@@ -225,10 +233,10 @@ export function BotSupervisedThreadsPanel({
             <span data-privacy="title" className="block font-medium">
               {thread.title}
             </span>
-            {projectTitle || thread.branch ? (
+            {project || thread.branch ? (
               <span className="block text-muted-foreground">
-                {projectTitle ? <span data-privacy="project">{projectTitle}</span> : null}
-                {projectTitle && thread.branch ? " · " : null}
+                {project ? <ProjectLabel name={project.title} project={project} /> : null}
+                {project && thread.branch ? " · " : null}
                 {thread.branch ? <span>{thread.branch}</span> : null}
               </span>
             ) : null}

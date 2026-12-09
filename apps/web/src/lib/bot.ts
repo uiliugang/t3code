@@ -4,6 +4,7 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import { type EnvironmentId, type ServerSettings, type ThreadId } from "@t3tools/contracts";
 
 export interface BotEnvironmentTarget {
@@ -152,6 +153,8 @@ export function isBotSupervisionEligible(
   return (
     settings.botEnabled === true &&
     settings.botThreadId !== thread.id &&
+    // A leftover internal `bot:` session is Bot itself, not a thread it supervises.
+    !thread.id.startsWith("bot:") &&
     thread.archivedAt === null &&
     thread.lineage.relationshipToParent !== "subagent" &&
     thread.lineage.sideChat !== true
@@ -238,6 +241,16 @@ export interface BotSupervisedThreadsView {
   readonly paused: ReadonlyArray<EnvironmentThreadShell>;
 }
 
+/** A settle pins `settledAt`; an explicit unsettle pins the thread active and clears it. */
+function isSettledSupervisionCandidate(
+  thread: Pick<EnvironmentThreadShell, "settledOverride" | "settledAt">,
+): boolean {
+  return (
+    thread.settledOverride === "settled" ||
+    (thread.settledOverride !== "active" && thread.settledAt !== null)
+  );
+}
+
 function supervisedPriorityTier(thread: EnvironmentThreadShell): number {
   if (thread.hasPendingApprovals || thread.hasPendingUserInput) return 0;
   if (isThreadWorking(thread)) return 1;
@@ -257,14 +270,21 @@ export function selectBotSupervisedThreads(input: {
     | "botWatchedThreadIds"
   >;
   readonly threads: readonly EnvironmentThreadShell[];
+  readonly delegatedUnderParent?: ReadonlySet<string>;
 }): BotSupervisedThreadsView {
-  const { environmentId, settings, threads } = input;
+  const { environmentId, settings, threads, delegatedUnderParent } = input;
   const supervised: EnvironmentThreadShell[] = [];
   const paused: EnvironmentThreadShell[] = [];
+  // Only list what the ordinary thread lists show: not archived, not nested under a listed
+  // parent, and not a departed handoff copy whose continuation is also listed.
+  const visibleThreads = filterVisibleThreadListThreads(threads, {
+    environmentId,
+    delegatedUnderParent,
+  });
 
-  for (const thread of threads) {
-    if (thread.environmentId !== environmentId) continue;
+  for (const thread of visibleThreads) {
     if (!isBotSupervisionEligible(thread, settings)) continue;
+    if (isSettledSupervisionCandidate(thread)) continue;
     if (isThreadSupervisedByBot(thread.id, settings)) {
       supervised.push(thread);
     } else if (settings.botGlobalSupervision && settings.botExcludedThreadIds.includes(thread.id)) {

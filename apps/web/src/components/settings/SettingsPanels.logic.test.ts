@@ -100,6 +100,38 @@ describe("getChangedBrowserSettingLabels", () => {
 });
 
 describe("getChangedUnifiedSettingLabels", () => {
+  it("reports Bot details after changing its visible items or order", () => {
+    const clean = getChangedUnifiedSettingLabels({
+      settings: DEFAULT_UNIFIED_SETTINGS,
+      theme: "system",
+      followSystem: true,
+      hasThemeHalves: false,
+    });
+    expect(clean).not.toContain("Bot details");
+
+    const changedVisibility = getChangedUnifiedSettingLabels({
+      settings: {
+        ...DEFAULT_UNIFIED_SETTINGS,
+        botDetailsItems: { lineage: false },
+      },
+      theme: "system",
+      followSystem: true,
+      hasThemeHalves: false,
+    });
+    expect(changedVisibility).toContain("Bot details");
+
+    const changedOrder = getChangedUnifiedSettingLabels({
+      settings: {
+        ...DEFAULT_UNIFIED_SETTINGS,
+        botDetailsOrder: ["tasks", "lineage", "supervisedThreads", "machineLoad"],
+      },
+      theme: "system",
+      followSystem: true,
+      hasThemeHalves: false,
+    });
+    expect(changedOrder).toContain("Bot details");
+  });
+
   it("lists each changed setting once and translates fork setting labels", () => {
     const labels = getChangedUnifiedSettingLabels(
       {

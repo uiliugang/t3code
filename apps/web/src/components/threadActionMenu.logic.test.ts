@@ -353,6 +353,9 @@ describe("buildThreadActionMenuItems", () => {
         projectId: ProjectId.make("proj:1"),
         title: id,
         archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        handoff: null,
         hasPendingApprovals: false,
         hasPendingUserInput: false,
         latestRun: null,
@@ -430,5 +433,123 @@ describe("buildThreadActionMenuItems", () => {
     });
     expect(optInView.supervised.map((thread) => thread.id)).toEqual(["idle-older"]);
     expect(optInView.paused).toEqual([]);
+  });
+
+  it("excludes settled, leftover bot:, and nested supervised threads", () => {
+    const envId = EnvironmentId.make("env:local");
+    const botThreadId = ThreadId.make("thread:bot:stored");
+    const makeShell = (
+      id: string,
+      overrides: Partial<EnvironmentThreadShell> = {},
+    ): EnvironmentThreadShell =>
+      ({
+        environmentId: envId,
+        id: ThreadId.make(id),
+        projectId: ProjectId.make("proj:1"),
+        title: id,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        handoff: null,
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        latestRun: null,
+        runtime: null,
+        pullRequests: [],
+        updatedAt: "2026-08-07T10:00:00Z",
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          sideChat: false,
+        },
+        source: { status: "idle" },
+        ...overrides,
+      }) as unknown as EnvironmentThreadShell;
+
+    const settledOverrideThread = makeShell("settled-override", {
+      settledOverride: "settled",
+    });
+    const settledAtThread = makeShell("settled-at", {
+      settledAt: "2026-08-07T09:00:00Z",
+    });
+    const legacyBotThread = makeShell("bot:legacy");
+    const nestedThread = makeShell("nested-delegated", {
+      lineage: {
+        rootThreadId: ThreadId.make("parent-thread"),
+        parentThreadId: ThreadId.make("parent-thread"),
+        relationshipToParent: null,
+        sideChat: false,
+      },
+    });
+    const supervisedThread = makeShell("supervised-thread");
+
+    const view = selectBotSupervisedThreads({
+      environmentId: envId,
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botGlobalSupervision: true,
+        botExcludedThreadIds: [],
+        botWatchedThreadIds: [],
+      },
+      threads: [
+        // The stored Bot thread is not a `bot:` id, but its namespace sibling still is Bot itself.
+        makeShell(botThreadId),
+        settledOverrideThread,
+        settledAtThread,
+        legacyBotThread,
+        nestedThread,
+        supervisedThread,
+      ],
+      delegatedUnderParent: new Set([
+        `env:local\u0000${ThreadId.make("nested-delegated")}`,
+        `env:local\u0000${botThreadId}`,
+      ]),
+    });
+
+    expect(view.supervised.map((thread) => thread.id)).toEqual(["supervised-thread"]);
+    expect(view.paused).toEqual([]);
+  });
+
+  it("keeps an explicitly active thread that still carries a settled timestamp", () => {
+    const envId = EnvironmentId.make("env:local");
+    const thread = {
+      environmentId: envId,
+      id: ThreadId.make("pinned-active"),
+      projectId: ProjectId.make("proj:1"),
+      title: "pinned-active",
+      archivedAt: null,
+      settledOverride: "active" as const,
+      settledAt: "2026-08-07T09:00:00Z",
+      handoff: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      latestRun: null,
+      runtime: null,
+      pullRequests: [],
+      updatedAt: "2026-08-07T10:00:00Z",
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        sideChat: false,
+      },
+      source: { status: "idle" },
+    } as unknown as EnvironmentThreadShell;
+
+    const view = selectBotSupervisedThreads({
+      environmentId: envId,
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId: null,
+        botGlobalSupervision: true,
+        botExcludedThreadIds: [],
+        botWatchedThreadIds: [],
+      },
+      threads: [thread],
+    });
+
+    expect(view.supervised.map((entry) => entry.id)).toEqual(["pinned-active"]);
   });
 });

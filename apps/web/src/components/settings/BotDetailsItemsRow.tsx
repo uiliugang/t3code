@@ -26,6 +26,7 @@ export function BotDetailsItemsRow() {
   return (
     <SettingsRow
       {...searchableSetting("bot-details-items")}
+      devicePreference
       description={gt`Choose what the Bot details card shows, independently of regular threads. On the card, right-click for this list or drag an item to move it.`}
       resetAction={
         isDefaultBotDetailsVisibility(visibility) && isDefaultBotDetailsOrder(order) ? null : (
