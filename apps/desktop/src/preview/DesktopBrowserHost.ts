@@ -18,6 +18,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as BrowserSession from "./BrowserSession.ts";
+import * as ZenCookieAutoSync from "./BrowserImport/ZenCookieAutoSync.ts";
 import { createCdpRelayConnection, type CdpRelayConnection } from "./CdpRelay.ts";
 import {
   type FrameDetachWatch,
@@ -989,6 +990,17 @@ export const make = Effect.gen(function* () {
     const service = browserSession.value;
     runFork(
       Effect.gen(function* () {
+        // Opt-in Zen/Firefox sync: the server reads these cookies next, so refresh them first.
+        yield* Effect.serviceOption(ZenCookieAutoSync.ZenCookieAutoSync).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.void,
+              onSome: (sync) => sync.syncBeforeNavigate(partitionScope.scope),
+            }),
+          ),
+          Effect.timeoutOption("2 seconds"),
+          Effect.ignore,
+        );
         const electronSession = yield* service.getSession(
           partitionScope.scope,
           partitionScope.persistent,

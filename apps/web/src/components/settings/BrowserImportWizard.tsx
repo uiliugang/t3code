@@ -50,6 +50,7 @@ interface BrowserImportWizardProps {
   readonly canCreateProfile: boolean;
   readonly onImport: (input: {
     readonly sourceProfileDirectory: string;
+    readonly sourceContainerId: number;
     readonly target: WizardTarget;
   }) => Promise<ImportOutcome>;
   readonly onRefreshSource: () => Promise<BrowserImportSource | undefined>;
@@ -75,6 +76,8 @@ export function BrowserImportWizard({
   const [sourceProfileDirectory, setSourceProfileDirectory] = useState(
     () => initialSource.profiles[0]?.directory ?? "",
   );
+  // Firefox/Zen containers: 0 is the default container and always importable.
+  const [sourceContainerId, setSourceContainerId] = useState(0);
   const [target, setTarget] = useState<WizardTargetSelection>(() =>
     initialTargetSelection(canCreateProfile, targetProfiles),
   );
@@ -96,7 +99,7 @@ export function BrowserImportWizard({
     setTargetError(undefined);
     importInFlight.current = true;
     setStep({ step: "importing" });
-    void onImport({ sourceProfileDirectory, target: chosen })
+    void onImport({ sourceProfileDirectory, sourceContainerId, target: chosen })
       .then((outcome) => setStep(outcomeToStep(outcome)))
       .catch(() => setStep({ step: "blocked", reason: "readFailed" }))
       .finally(() => {
@@ -171,7 +174,12 @@ export function BrowserImportWizard({
             targetProfiles={targetProfiles}
             canCreateProfile={canCreateProfile}
             sourceProfileDirectory={sourceProfileDirectory}
-            onSourceProfileChange={setSourceProfileDirectory}
+            onSourceProfileChange={(directory) => {
+              setSourceProfileDirectory(directory);
+              setSourceContainerId(0);
+            }}
+            sourceContainerId={sourceContainerId}
+            onSourceContainerChange={setSourceContainerId}
             target={target}
             onTargetChange={(selection) => {
               setTarget(selection);
@@ -236,6 +244,8 @@ type ConfigureStepProps = {
   readonly canCreateProfile: boolean;
   readonly sourceProfileDirectory: string;
   readonly onSourceProfileChange: (directory: string) => void;
+  readonly sourceContainerId: number;
+  readonly onSourceContainerChange: (userContextId: number) => void;
   readonly target: WizardTargetSelection;
   readonly targetError: string | undefined;
   readonly onTargetChange: (target: WizardTargetSelection) => void;
@@ -345,6 +355,8 @@ function ConfigureStep({
   canCreateProfile,
   sourceProfileDirectory,
   onSourceProfileChange,
+  sourceContainerId,
+  onSourceContainerChange,
   target,
   targetError,
   onTargetChange,
@@ -353,6 +365,11 @@ function ConfigureStep({
 }: ConfigureStepProps) {
   const t = useUiTranslation();
   const gt = useGT();
+  const selectedProfile = source.profiles.find(
+    (profile) => profile.directory === sourceProfileDirectory,
+  );
+  const containers = selectedProfile?.containers ?? [];
+  const showContainers = containers.length > 1;
   const targetMissing =
     target.kind === "existing" &&
     !targetProfiles.some((profile) => profile.id === target.profileId);
@@ -389,6 +406,21 @@ function ConfigureStep({
                 onSelect={() => onSourceProfileChange(profile.directory)}
               />
             ))}
+            {showContainers ? (
+              <div className="space-y-2 pt-2">
+                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                  {t("Container")}
+                </p>
+                {containers.map((container) => (
+                  <SelectableTile
+                    key={container.userContextId}
+                    selected={sourceContainerId === container.userContextId}
+                    title={container.name}
+                    onSelect={() => onSourceContainerChange(container.userContextId)}
+                  />
+                ))}
+              </div>
+            ) : null}
           </section>
           <div className="flex shrink-0 items-center justify-center text-muted-foreground">
             <ArrowDownIcon className="size-4 sm:hidden" />

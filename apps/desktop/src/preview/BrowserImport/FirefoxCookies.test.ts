@@ -181,6 +181,45 @@ describe("readFirefoxCookies", () => {
     ),
   );
 
+  it.effect("reads exactly one container and keeps 1 distinct from 10", () =>
+    run(
+      Effect.gen(function* () {
+        const base = {
+          host: "mail.test",
+          value: "v",
+          path: "/",
+          expiry: 1_800_000_000,
+          isSecure: 1,
+          isHttpOnly: 0,
+          sameSite: 1,
+        };
+        const file = yield* writeFirefoxCookieDatabase([
+          { ...base, name: "default", originAttributes: "" },
+          { ...base, name: "container-1", originAttributes: "^userContextId=1" },
+          {
+            ...base,
+            name: "container-1-extra",
+            originAttributes: "^userContextId=1&firstPartyDomain=example.com",
+          },
+          { ...base, name: "container-10", originAttributes: "^userContextId=10" },
+        ]);
+
+        const names = (cookies: ReadonlyArray<{ readonly name: string }>) =>
+          cookies.map((cookie) => cookie.name).sort();
+
+        expect(names(yield* readFirefoxCookies(file))).toEqual(["default"]);
+        expect(names(yield* readFirefoxCookies(file, { userContextId: 0 }))).toEqual(["default"]);
+        expect(names(yield* readFirefoxCookies(file, { userContextId: 1 }))).toEqual([
+          "container-1",
+          "container-1-extra",
+        ]);
+        expect(names(yield* readFirefoxCookies(file, { userContextId: 10 }))).toEqual([
+          "container-10",
+        ]);
+      }),
+    ),
+  );
+
   it.effect("imports only the default container", () =>
     run(
       Effect.gen(function* () {

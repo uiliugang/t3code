@@ -14898,6 +14898,32 @@
   "111dbc8f88feacff": "No languages match.",
   "1119a2b45988a069": "On this Mac",
   "f679a90b37c71003": "Creation",
+  "d7f409c39c1e17dc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " cookie imported"],
+        "other": [["count"], " cookies imported"]
+      }
+    ]
+  ],
+  "d87348a7dcd769e6": "No new cookies to sync",
+  "89d2292044cf0809": "Cookie sync failed",
+  "649b76aa854ebd18": "Zen cookie sync",
+  "19505dd46e0ae49e": "Optional and off by default. When on, T3 Code copies cookies from a running Zen or Firefox profile into a built-in browser profile without quitting the browser or asking for Keychain access. It is one way and cookies only: nothing is written back to Zen, and localStorage and passkeys are never copied. For Chromium browsers, use remote debugging (CDP) instead.",
+  "df27e65fc1ecb880": "No mappings yet. Add one to choose which Zen profile and container go to which browser profile.",
+  "5fdc516bdcaf4f25": ["to ", ["target"]],
+  "a9f246ac0f3bb0ec": "Remove mapping",
+  "7b08129f007f9f49": "Source profile",
+  "d2aa91649c4023ba": "No Zen or Firefox profiles found",
+  "0388ce3b724f93d2": "Container",
+  "2eb846cf56bffaac": "Browser profile",
+  "860180ad56f26b37": "Add mapping",
+  "8f761dd2e82d6d3d": "Syncing…",
+  "ea9332c4741b2afe": "Sync now",
+  "df77f42e14e64da4": ["Last synced ", ["time"]],
+  "c1ea97de9fefd04a": "Not synced yet",
   "91cc78b8513ee55c": [["domains"], " and ", ["last"]],
   "ef7f1a8e77e6e07d": [
     [
@@ -15264,6 +15290,7 @@
   "7dd0daae65d145de": "Default browser zoom",
   "c46600b6a15c453d": "preview page scale tabs percent",
   "c0eb1c4b52f1ef0f": "preview color scheme light dark system os",
+  "3b56c575c1d1a674": "firefox container cookies import automatic one way localstorage passkeys",
   "e3fcddcf2fad20e2": "preview extension zen firefox bridge online offline containers",
   "793aaf2554ef5067": "preview engine backend route chrome extension automatic",
   "0d1bb202bd4a864f": "preview chrome edge brave arc vivaldi cdp remote debugging devtools endpoint loopback",

@@ -24,6 +24,7 @@ import {
   isSourceInstalled,
   isSourceRunning,
   listSourceProfiles,
+  parseFirefoxContainers,
   sourcePathContext,
 } from "./Sources.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
@@ -81,6 +82,86 @@ const writeFirefoxCookieDatabase = (
     for (let index = 0; index < containerCount; index += 1) insert.run("^userContextId=2");
     database.close();
   });
+
+describe("parseFirefoxContainers", () => {
+  it("keeps the default container first and reads public identities", () => {
+    const containers = parseFirefoxContainers(
+      JSON.stringify({
+        identities: [
+          {
+            userContextId: 2,
+            public: true,
+            name: "Clients",
+            color: "blue",
+            icon: "briefcase",
+          },
+          { userContextId: 3, public: true, l10nId: "userContextWork.label" },
+          { userContextId: 4, public: true, l10nID: "userContextShopping.label" },
+          { userContextId: 5, public: false, name: "Private" },
+          { userContextId: 6, public: false, l10nId: "userContextBanking.label" },
+          { userContextId: 7, public: true },
+        ],
+      }),
+    );
+    assert.deepEqual(containers, [
+      { userContextId: 0, name: "Default" },
+      { userContextId: 2, name: "Clients", color: "blue", icon: "briefcase" },
+      { userContextId: 3, name: "Work" },
+      { userContextId: 4, name: "Shopping" },
+      { userContextId: 7, name: "Container 7" },
+    ]);
+  });
+
+  it("falls back to the default container for malformed or empty metadata", () => {
+    assert.deepEqual(parseFirefoxContainers("not json"), [{ userContextId: 0, name: "Default" }]);
+    assert.deepEqual(parseFirefoxContainers("{}"), [{ userContextId: 0, name: "Default" }]);
+  });
+
+  it.effect("attaches containers to listed Firefox profiles", () =>
+    run(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-containers-" });
+        const context = yield* sourcePathContext.pipe(
+          Effect.provideService(HostProcess.Environment, { HOME: home }),
+          Effect.provideService(HostProcess.Platform, "darwin"),
+        );
+        const root = firefox.userDataDirectory(context)!;
+        const directory = path.join(root, "Profiles", "containers.default");
+        yield* fileSystem.makeDirectory(directory, { recursive: true });
+        yield* writeFirefoxCookieDatabase(path.join(directory, "cookies.sqlite"), 1, 0);
+        yield* fileSystem.writeFileString(
+          path.join(root, "profiles.ini"),
+          [
+            "[Profile0]",
+            "Name=Containers",
+            "IsRelative=1",
+            "Path=Profiles/containers.default",
+          ].join("\n"),
+        );
+        yield* fileSystem.writeFileString(
+          path.join(directory, "containers.json"),
+          JSON.stringify({
+            identities: [{ userContextId: 1, public: true, name: "Work" }],
+          }),
+        );
+
+        assert.deepEqual(yield* listSourceProfiles(firefox, context), [
+          {
+            directory: path.join("Profiles", "containers.default"),
+            name: "Containers",
+            cookieCount: 1,
+            containers: [
+              { userContextId: 0, name: "Default" },
+              { userContextId: 1, name: "Work" },
+            ],
+          },
+        ]);
+      }),
+    ),
+  );
+});
 
 describe("isSourceRunning", () => {
   it.effect.skipIf(!symlinksSupported)(

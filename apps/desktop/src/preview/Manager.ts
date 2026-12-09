@@ -67,6 +67,7 @@ import { msg } from "gt-i18n";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
+import * as ZenCookieAutoSync from "./BrowserImport/ZenCookieAutoSync.ts";
 import { m } from "../i18n/messages.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import {
@@ -2334,6 +2335,18 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     }
     yield* leaveBusyPage(wc);
     leavingGuests.add(wc.id);
+    // Opt-in Zen/Firefox sync refreshes cookies before the page reads them. It is best-effort:
+    // the service's fingerprint check makes an unchanged database a no-op, and navigation never waits long.
+    yield* Effect.serviceOption(ZenCookieAutoSync.ZenCookieAutoSync).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.void,
+          onSome: (service) => service.syncBeforeNavigate(),
+        }),
+      ),
+      Effect.timeoutOption("2 seconds"),
+      Effect.ignore,
+    );
     if (wc.getURL() === url) {
       yield* attempt({ operation: "navigate.reload", tabId, webContentsId: wc.id }, () =>
         wc.reload(),

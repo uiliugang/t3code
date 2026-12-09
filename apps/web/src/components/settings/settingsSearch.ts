@@ -1550,6 +1550,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("preview color scheme light dark system os")],
   },
   {
+    id: "browser-zen-cookie-sync",
+    title: msg("Zen cookie sync"),
+    to: "/settings/browser",
+    targetId: "browser-zen-cookie-sync",
+    searchTerms: [msg("firefox container cookies import automatic one way localstorage passkeys")],
+  },
+  {
     id: "browser-connected-browsers",
     title: msg("Connected browsers"),
     to: "/settings/browser",

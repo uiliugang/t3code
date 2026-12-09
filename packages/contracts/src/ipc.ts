@@ -8,6 +8,9 @@ import type {
   BrowserImportResult,
   BrowserImportSource,
   BrowserImportSourceId,
+  ZenCookieAutoSyncConfigureInput,
+  ZenCookieAutoSyncNowResult,
+  ZenCookieAutoSyncStatus,
 } from "./browserImport.ts";
 import { AuthAccessTokenResult, AuthSessionState } from "./auth.ts";
 import { AdvertisedEndpoint } from "./remoteAccess.ts";
@@ -1268,7 +1271,12 @@ export interface DesktopPreviewBridge {
     readonly sourceId: BrowserImportSourceId;
     readonly sourceProfileDirectory: string;
     readonly targetProfileId: string;
+    readonly sourceContainerId?: number;
   }) => Promise<BrowserImportResult>;
+  /** Starts or stops the opt-in Zen/Firefox cookie watcher in the main process. */
+  configureZenCookieAutoSync: (input: ZenCookieAutoSyncConfigureInput) => Promise<void>;
+  getZenCookieAutoSyncStatus: () => Promise<ZenCookieAutoSyncStatus>;
+  syncZenCookiesNow: () => Promise<ZenCookieAutoSyncNowResult>;
   setAnnotationTheme: (theme: DesktopPreviewAnnotationTheme) => Promise<void>;
   setAnnotationSendEnabled: (tabId: string, enabled: boolean) => Promise<void>;
   annotationVoice: {

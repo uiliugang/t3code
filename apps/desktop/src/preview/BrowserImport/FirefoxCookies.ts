@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { cookieScope, snapshotCookieDatabase, type ImportedCookie } from "./CookieDatabase.ts";
+import { cookieScope, copySqliteWithWal, type ImportedCookie } from "./CookieDatabase.ts";
 
 export class FirefoxCookieReadError extends Schema.TaggedError<
   FirefoxCookieReadError,
@@ -63,9 +63,17 @@ const expiryToSeconds = (expiry: number, schemaVersion: number): number | undefi
   return schemaVersion >= FIREFOX_EXPIRY_MILLISECONDS_SCHEMA ? Math.floor(expiry / 1000) : expiry;
 };
 
+export interface ReadFirefoxCookiesOptions {
+  /**
+   * Firefox/Zen container to read. Omitted or 0 selects the default container
+   * (`originAttributes = ''`); a positive value selects that `userContextId` only.
+   */
+  readonly userContextId?: number | undefined;
+}
+
 export const readFirefoxCookies = Effect.fn("FirefoxCookies.readFirefoxCookies")(
-  function* (cookieDatabasePath: string) {
-    const snapshotPath = yield* snapshotCookieDatabase(cookieDatabasePath);
+  function* (cookieDatabasePath: string, options?: ReadFirefoxCookiesOptions) {
+    const snapshotPath = yield* copySqliteWithWal(cookieDatabasePath);
 
     const { rows, schemaVersion } = yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -74,18 +82,24 @@ export const readFirefoxCookies = Effect.fn("FirefoxCookies.readFirefoxCookies")
       const hasRawSameSite =
         schemaVersion >= FIREFOX_RAW_SAMESITE_FIRST_SCHEMA &&
         schemaVersion <= FIREFOX_RAW_SAMESITE_LAST_SCHEMA;
-      // Electron cannot represent Firefox containers/private windows; importing them would collapse distinct sessions.
+      // Match exactly one container. `userContextId=1` must never match `userContextId=10`, and a
+      // container's origin attributes carry more fields after `&`, such as `^userContextId=1&firstPartyDomain=`.
+      const userContextId = options?.userContextId;
+      const container =
+        userContextId === undefined || userContextId === 0
+          ? sql`originAttributes = ''`
+          : sql`(originAttributes = ${`^userContextId=${userContextId}`} or originAttributes like ${`^userContextId=${userContextId}&%`})`;
       const raw = hasRawSameSite
         ? yield* sql`
           select host, name, value, path, expiry, isSecure, isHttpOnly, sameSite, rawSameSite
             from moz_cookies
-           where originAttributes = ''
+           where ${container}
         `
         : yield* sql`
           select host, name, value, path, expiry, isSecure, isHttpOnly, sameSite,
                  null as rawSameSite
             from moz_cookies
-           where originAttributes = ''
+           where ${container}
         `;
       return { rows: yield* decodeCookieRows(raw), schemaVersion };
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: snapshotPath, readonly: true })));
@@ -106,7 +120,7 @@ export const readFirefoxCookies = Effect.fn("FirefoxCookies.readFirefoxCookies")
       } satisfies ImportedCookie;
     });
   },
-  (effect, cookieDatabasePath) =>
+  (effect, cookieDatabasePath, _options: ReadFirefoxCookiesOptions = {}) =>
     effect.pipe(
       Effect.mapError((cause) => new FirefoxCookieReadError({ cookieDatabasePath, cause })),
     ),

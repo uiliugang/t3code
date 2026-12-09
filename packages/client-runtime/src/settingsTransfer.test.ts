@@ -523,6 +523,17 @@ describe("settings transfer", () => {
         ...source,
         requireConnectDeviceApproval: true,
         enablePreviewTunnel: false,
+        zenCookieAutoSync: {
+          enabled: true,
+          mappings: [
+            {
+              sourceId: "zen",
+              sourceProfileDirectory: "Profiles/zen.default",
+              sourceContainerId: 0,
+              targetProfileId: "default",
+            },
+          ],
+        },
         defaultTheme: "private-theme",
         defaultThemeSetAt: "2026-11-14T00:00:00.000Z",
         defaultAppearance: "dark",
@@ -553,6 +564,7 @@ describe("settings transfer", () => {
     expect(contents).not.toContain("private-device-microphone-id");
     expect(file.clientSettings).not.toHaveProperty("voiceMicrophone");
     expect(file.server).not.toHaveProperty("enablePreviewTunnel");
+    expect(file.server).not.toHaveProperty("zenCookieAutoSync");
     const encoded = JSON.parse(contents);
     expect(
       parseSettingsFile(

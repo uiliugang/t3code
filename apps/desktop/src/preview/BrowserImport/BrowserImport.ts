@@ -137,7 +137,10 @@ const unavailableReason = Effect.fn("BrowserImport.unavailableReason")(function*
 > {
   if (!definition.platforms.includes(context.platform)) return "unsupportedPlatform";
   if (!(yield* isSourceInstalled(definition, context))) return "notInstalled";
-  if (yield* isSourceRunning(definition, context)) return "browserRunning";
+  // Firefox/Zen WAL data is copied read-only, so a running browser no longer blocks import.
+  if (definition.engine !== "firefox" && (yield* isSourceRunning(definition, context))) {
+    return "browserRunning";
+  }
   // TCC permits stat without Full Disk Access, so a listed Safari jar may still be unreadable.
   if (definition.engine === "safari") {
     const jar = yield* resolveCookieDatabase(definition, context, ".");
@@ -262,6 +265,17 @@ export const make = Effect.gen(function* BrowserImportMake() {
       });
     }
 
+    const requestedContainerId = input.input.sourceContainerId;
+    if (
+      requestedContainerId !== undefined &&
+      (!Number.isInteger(requestedContainerId) || requestedContainerId < 0)
+    ) {
+      return yield* new BrowserImportFailedError({
+        sourceId: definition.id,
+        reason: "readFailed",
+      });
+    }
+
     // IPC profile paths must match the source's listing to prevent traversal outside browser user-data.
     const sourceProfiles = yield* listSourceProfiles(definition, pathContext).pipe(
       Effect.provide(platformServices),
@@ -296,7 +310,7 @@ export const make = Effect.gen(function* BrowserImportMake() {
             Effect.map((cookies) => ({ cookies, undecryptable: 0, undecryptableHosts: [] })),
           )
         : definition.engine === "firefox"
-          ? readFirefoxCookies(databasePath).pipe(
+          ? readFirefoxCookies(databasePath, { userContextId: requestedContainerId }).pipe(
               Effect.map((cookies) => ({ cookies, undecryptable: 0, undecryptableHosts: [] })),
             )
           : readChromiumCookies({
