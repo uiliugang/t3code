@@ -4,6 +4,7 @@ import {
   ProviderInteractionMode,
   isRuntimeModeAbove,
   MessageId,
+  type ModelSelection,
   type NodeId,
   type OrchestrationV2ThreadProjection,
   type RunId,
@@ -1360,6 +1361,7 @@ const make = Effect.gen(function* () {
       function* (input) {
         const project = yield* requireProject(input.projectId);
         let context = input.context?.trim() ?? "";
+        let sessionModelSelection: ModelSelection | undefined;
         if (input.threadId !== undefined) {
           const thread = yield* threads.getThreadShell(input.threadId);
           if (thread === null || thread.deletedAt !== null)
@@ -1372,6 +1374,12 @@ const make = Effect.gen(function* () {
               code: "invalid_request",
               message: "The conversation does not belong to this project.",
             });
+          if (thread.modelSelection) {
+            sessionModelSelection = {
+              instanceId: thread.modelSelection.instanceId,
+              model: thread.modelSelection.model,
+            };
+          }
           const records = yield* threads.getThreadRecords(input.threadId, ["messages"]);
           const transcript = records.messages
             .filter((message) => !message.streaming && message.text.trim().length > 0)
@@ -1410,6 +1418,7 @@ const make = Effect.gen(function* () {
           cwd: project.workspaceRoot,
           projectTitle: project.title,
           modelSelection: resolved.textGenerationModelSelection,
+          ...(sessionModelSelection ? { sessionModelSelection } : {}),
         });
       },
       Effect.mapError((cause) =>

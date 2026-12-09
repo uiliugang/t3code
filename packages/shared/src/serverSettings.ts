@@ -33,7 +33,11 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { deepMerge } from "./Struct.ts";
-import { resolveVirtualModel, virtualModelReference } from "./virtualModels.ts";
+import {
+  resolveVirtualModel,
+  resolveVirtualModelTarget,
+  virtualModelReference,
+} from "./virtualModels.ts";
 import { fromLenientJson } from "./schemaJson.ts";
 import { createModelSelection, readCustomModelEntries } from "./model.ts";
 import {
@@ -66,11 +70,16 @@ export const loadVirtualGeneratorCatalog = Effect.fn(
   list: (id: ProviderInstanceId) => Effect.Effect<ListTextGeneratorModelsResult, E>,
 ) {
   const ids = new Set<ProviderInstanceId>();
-  for (const [id, { binding }] of Object.entries(models ?? {})) {
-    if (target.virtualModels?.[id]?.binding != null || !binding || typeof binding === "string")
-      continue;
-    const generator = target.textGenerators[binding.instanceId];
-    if (generator?.enabled && !generator.model) ids.add(binding.instanceId);
+  for (const [id, { binding, fallbackBinding }] of Object.entries(models ?? {})) {
+    if (target.virtualModels?.[id]?.binding != null) continue;
+    for (const candidate of [
+      binding && typeof binding !== "string" ? binding : null,
+      fallbackBinding ?? null,
+    ]) {
+      if (!candidate) continue;
+      const generator = target.textGenerators[candidate.instanceId];
+      if (generator?.enabled && !generator.model) ids.add(candidate.instanceId);
+    }
   }
   return new Map(
     yield* Effect.forEach(
@@ -94,29 +103,40 @@ export function importVirtualBindings(
   generators?: ReadonlyMap<ProviderInstanceId, readonly string[]>,
 ) {
   const additions: [string, VirtualModel][] = [];
+  const isBindingAvailable = (candidate: Exclude<VirtualModel["binding"], string | null>) => {
+    const { instanceId, model } = candidate;
+    const generator = target.textGenerators[instanceId];
+    const config = target.providerInstances[instanceId]?.config as
+      | { customModels?: unknown }
+      | undefined;
+    return (
+      !target.removedProviderInstances?.includes(instanceId) &&
+      matches(instanceId) &&
+      (generator
+        ? generator.enabled &&
+          (generator.model === model || !!generators?.get(instanceId)?.includes(model))
+        : !providers ||
+          !!providers
+            .find((p) => p.instanceId === instanceId)
+            ?.models.some((m) => m.slug === model) ||
+          readCustomModelEntries(config?.customModels).some((m) => m.slug === model))
+    );
+  };
   for (const [id, entry] of Object.entries(models ?? {})) {
     if (target.virtualModels?.[id]?.binding != null) continue;
     const binding = entry.binding;
-    let available = true;
-    if (binding && typeof binding !== "string") {
-      const { instanceId, model } = binding;
-      const generator = target.textGenerators[instanceId];
-      const config = target.providerInstances[instanceId]?.config as
-        | { customModels?: unknown }
-        | undefined;
-      available =
-        !target.removedProviderInstances?.includes(instanceId) &&
-        matches(instanceId) &&
-        (generator
-          ? generator.enabled &&
-            (generator.model === model || !!generators?.get(instanceId)?.includes(model))
-          : !providers ||
-            !!providers
-              .find((p) => p.instanceId === instanceId)
-              ?.models.some((m) => m.slug === model) ||
-            readCustomModelEntries(config?.customModels).some((m) => m.slug === model));
-    }
-    additions.push([id, available ? entry : { ...entry, binding: null }]);
+    const available = !binding || typeof binding === "string" || isBindingAvailable(binding);
+    const fallbackAvailable =
+      entry.fallbackBinding !== undefined && isBindingAvailable(entry.fallbackBinding);
+    const { fallbackBinding: _ignoredFallback, ...entryWithoutFallback } = entry;
+    const imported: VirtualModel = {
+      ...entryWithoutFallback,
+      binding: available ? entry.binding : null,
+      ...(fallbackAvailable && entry.fallbackBinding
+        ? { fallbackBinding: entry.fallbackBinding }
+        : {}),
+    };
+    additions.push([id, imported]);
   }
   return additions.length ? { importVirtualModels: Object.fromEntries(additions) } : {};
 }
@@ -237,6 +257,50 @@ function isTextGenerationTargetUsable(
   );
 }
 
+function isVirtualTargetUsable(
+  settings: ServerSettings,
+  providers: ReadonlyArray<ServerProvider> | undefined,
+  projectId: ProjectId | null,
+  selection: ModelSelection,
+  checkEnabled: (
+    settings: ServerSettings,
+    projectId: ProjectId | null,
+    selection: ModelSelection,
+  ) => boolean,
+): boolean {
+  const target = resolveVirtualModelTarget(settings, selection);
+  if (target.selection.virtualModelId) return true;
+  if (
+    checkEnabled(settings, projectId, target.selection) &&
+    isTextGenerationTargetUsable(settings, providers, target.selection.instanceId)
+  ) {
+    return true;
+  }
+  return (
+    target.fallbackBinding !== null &&
+    checkEnabled(settings, projectId, target.fallbackBinding) &&
+    isTextGenerationTargetUsable(settings, providers, target.fallbackBinding.instanceId)
+  );
+}
+
+/** Preserves virtual model references so TextGeneration can apply fallback and error cooldowns. */
+export function selectSourceControlWriterModelSelection(
+  settings: ServerSettings,
+  providers: ReadonlyArray<ServerProvider> | undefined,
+  projectId: ProjectId | null,
+): ModelSelection {
+  const configured = settings.sourceControlWriterModelSelection;
+  if (
+    configured &&
+    isVirtualTargetUsable(settings, providers, projectId, configured, (s, pid, sel) =>
+      resolveTextGenerationSelectionEnabled(s, pid, sel.instanceId),
+    )
+  ) {
+    return configured;
+  }
+  return settings.textGenerationModelSelection;
+}
+
 export function resolveSourceControlWriterModelSelection(
   settings: ServerSettings,
   providers: ReadonlyArray<ServerProvider> | undefined,
@@ -265,6 +329,23 @@ export function resolveReviewGuideModelSelection(
     isTextGenerationTargetUsable(settings, providers, selection.instanceId)
     ? selection
     : resolveSourceControlWriterModelSelection(settings, providers, projectId);
+}
+
+/** Preserves virtual model references so TextGeneration can apply fallback and error cooldowns. */
+export function selectSpeechPostProcessingModelSelection(
+  settings: ServerSettings,
+  providers?: ReadonlyArray<ServerProvider>,
+): ModelSelection {
+  const configured = settings.speechPostProcessingModelSelection;
+  if (
+    configured &&
+    isVirtualTargetUsable(settings, providers, null, configured, (s, _pid, sel) =>
+      isModelSelectionProviderEnabled(s, sel),
+    )
+  ) {
+    return configured;
+  }
+  return settings.textGenerationModelSelection;
 }
 
 /** Transcript cleanup follows the text generation model unless its own usable model is set. */

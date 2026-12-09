@@ -1,8 +1,14 @@
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  bindingProviders,
   migrateVirtualModels,
   resolveVirtualModel,
+  resolveVirtualModelTarget,
   virtualModelReference,
   virtualModelFitsRole,
 } from "./virtualModels.ts";
@@ -85,5 +91,44 @@ describe("virtual model settings", () => {
         "textGenerationModelSelection",
       ),
     ).toBe(false);
+  });
+
+  it("resolves fallback binding and cooldown through inherited virtual models and collects fallback providers", () => {
+    const fallback = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4-mini" };
+    const base = migrateVirtualModels({
+      ...DEFAULT_SERVER_SETTINGS,
+      textGenerationModelSelection: text,
+    });
+    const configured = {
+      ...base,
+      virtualModels: {
+        ...base.virtualModels,
+        textGenerationModelSelection: {
+          binding: text,
+          fallbackBinding: fallback,
+          errorCooldownSeconds: 45,
+        },
+      },
+    };
+    expect(
+      resolveVirtualModelTarget(
+        configured,
+        virtualModelReference("sourceControlWriterModelSelection"),
+      ),
+    ).toEqual({
+      selection: text,
+      virtualModelId: "textGenerationModelSelection",
+      fallbackBinding: fallback,
+      errorCooldownSeconds: 45,
+    });
+    expect(
+      resolveVirtualModelTarget(base, virtualModelReference("textGenerationModelSelection")),
+    ).toEqual({
+      selection: text,
+      virtualModelId: "textGenerationModelSelection",
+      fallbackBinding: null,
+      errorCooldownSeconds: DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS,
+    });
+    expect(bindingProviders(configured.virtualModels)).toContain(fallback.instanceId);
   });
 });

@@ -17,6 +17,7 @@ import { applyServerSettingsPatch } from "./serverSettings.ts";
 import {
   bindingEditError,
   settingModelLabel,
+  virtualModelDescription,
   virtualModelEdit,
   virtualModelEditorParent,
   virtualModelUsage,
@@ -99,6 +100,97 @@ it("includes project review references and rejects inheritance cycles introduced
   expect(bindingEditError(settings, id, " Default ", null, t)).toBe(
     "This virtual model name is already in use.",
   );
+});
+
+it("validates, persists, and describes fallback model and primary error cooldown", () => {
+  const fallback = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4-mini" };
+  expect(
+    bindingEditError(settings, "textGenerationModelSelection", "Text generation", physical, t, {
+      fallbackBinding: physical,
+      errorCooldownSeconds: 60,
+    }),
+  ).toBe("Fallback model must be different from the primary model.");
+  expect(
+    bindingEditError(settings, "textGenerationModelSelection", "Text generation", physical, t, {
+      fallbackBinding: fallback,
+      errorCooldownSeconds: -1,
+    }),
+  ).toBe("Enter a whole number of seconds between 0 and 86400.");
+  expect(
+    virtualModelEdit(
+      settings.virtualModels?.textGenerationModelSelection,
+      "textGenerationModelSelection",
+      "Text generation",
+      physical,
+      t,
+      { fallbackBinding: fallback, errorCooldownSeconds: 120 },
+    ),
+  ).toEqual({
+    expected: settings.virtualModels?.textGenerationModelSelection,
+    save: {
+      binding: physical,
+      fallbackBinding: fallback,
+      errorCooldownSeconds: 120,
+    },
+  });
+  expect(
+    virtualModelDescription(
+      {
+        ...settings,
+        virtualModels: {
+          ...settings.virtualModels,
+          textGenerationModelSelection: {
+            binding: physical,
+            fallbackBinding: fallback,
+            errorCooldownSeconds: 120,
+          },
+        },
+      },
+      "textGenerationModelSelection",
+      providers,
+      t,
+    ),
+  ).toBe("claudeAgent · sonnet · Fallback: codex · gpt-5.4-mini (120s)");
+});
+
+it("drops a default cooldown when the fallback binding is cleared but keeps custom cooldowns", () => {
+  const fallback = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4-mini" };
+  const initial = {
+    binding: physical,
+    fallbackBinding: fallback,
+    errorCooldownSeconds: 60,
+  };
+
+  expect(
+    virtualModelEdit(initial, "textGenerationModelSelection", "Text generation", physical, t, {
+      fallbackBinding: null,
+      errorCooldownSeconds: 60,
+    }),
+  ).toEqual({ expected: initial, save: { binding: physical } });
+
+  const clearedSettings = {
+    ...settings,
+    virtualModels: {
+      ...settings.virtualModels,
+      textGenerationModelSelection: { binding: physical },
+    },
+  };
+  expect(
+    virtualModelDescription(clearedSettings, "textGenerationModelSelection", providers, t),
+  ).toBe("claudeAgent · sonnet");
+
+  // Without a fallback, a non-default cooldown still applies to the session model fallback.
+  for (const seconds of [0, 120]) {
+    expect(
+      virtualModelEdit(initial, "textGenerationModelSelection", "Text generation", physical, t, {
+        fallbackBinding: null,
+        errorCooldownSeconds: seconds,
+      }),
+    ).toEqual({
+      expected: initial,
+      save: { binding: physical, errorCooldownSeconds: seconds },
+    });
+  }
 });
 
 describe("settingModelLabel", () => {

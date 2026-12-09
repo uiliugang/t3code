@@ -1,6 +1,12 @@
-import type { EnvironmentId, ServerProvider, UnifiedSettings } from "@t3tools/contracts";
+import {
+  DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS,
+  MAX_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS,
+  type EnvironmentId,
+  type ServerProvider,
+  type UnifiedSettings,
+} from "@t3tools/contracts";
 import { virtualModelName } from "@t3tools/shared/virtualModels";
-import { CornerDownRight, Cpu, Link2, MoreVertical, Plus, Unlink } from "lucide-react";
+import { CornerDownRight, Cpu, Link2, MoreVertical, Plus, Unlink, X } from "lucide-react";
 import { useState } from "react";
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
@@ -14,6 +20,13 @@ import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import {
+  NumberField,
+  NumberFieldDecrement,
+  NumberFieldGroup,
+  NumberFieldIncrement,
+  NumberFieldInput,
+} from "../ui/number-field";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -35,7 +48,9 @@ import {
 import { SettingsSection, SettingsRow, SETTINGS_PICKER_TRIGGER_CLASSNAME } from "./settingsLayout";
 import {
   bindingEditError,
+  physicalModelSelectionEquals,
   settingModelLabel,
+  virtualModelBindingEquals,
   virtualModelDescription,
   virtualModelEdit,
   virtualModelEditorParent,
@@ -183,6 +198,10 @@ function BindingEditor({
   const [selected, setBinding] = useState(
     typeof existing?.binding === "object" ? existing.binding : null,
   );
+  const [fallbackSelected, setFallbackBinding] = useState(existing?.fallbackBinding ?? null);
+  const initialCooldown =
+    initial?.errorCooldownSeconds ?? DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS;
+  const [cooldownSeconds, setCooldownSeconds] = useState<number | null>(initialCooldown);
   const [inherit, setInherit] = useState(typeof existing?.binding === "string");
   const [confirm, setConfirm] = useState<"discard" | "unbind" | null>(null);
   const [saving, setSaving] = useState(false);
@@ -193,9 +212,16 @@ function BindingEditor({
     providers,
     settings,
     projectId: null,
-    selections: [selected],
+    selections: [selected, fallbackSelected],
   });
   const { agent, review } = virtualModelUsage(settings, id);
+  const supportsFallback = !agent && !(inherit && parent);
+  const fallbackConfig = supportsFallback
+    ? {
+        fallbackBinding: fallbackSelected,
+        errorCooldownSeconds: cooldownSeconds,
+      }
+    : undefined;
   const entries = targets.entries.filter(
     (e) =>
       (!agent || !settings.textGenerators[e.instanceId]) &&
@@ -204,11 +230,24 @@ function BindingEditor({
   const options = (
     agent ? getCustomModelOptionsByInstance : getTextGenerationModelOptionsByInstance
   )(settings, agent ? providers : targets.providers, selected?.instanceId, selected?.model);
+  const fallbackModelOptions = getTextGenerationModelOptionsByInstance(
+    settings,
+    targets.providers,
+    fallbackSelected?.instanceId,
+    fallbackSelected?.model,
+  );
   const active = entries.find((e) => e.instanceId === selected?.instanceId);
-  const error = bindingEditError(settings, id, name, binding, t);
+  const fallbackActive = entries.find((e) => e.instanceId === fallbackSelected?.instanceId);
+  const error = bindingEditError(settings, id, name, binding, t, fallbackConfig);
+  const dirty =
+    name !== initialName ||
+    !virtualModelBindingEquals(binding, initial?.binding ?? null) ||
+    (supportsFallback &&
+      (!physicalModelSelectionEquals(fallbackSelected, initial?.fallbackBinding ?? null) ||
+        cooldownSeconds !== initialCooldown));
   const close = () => {
     if (saving) return;
-    if (name !== initialName || binding !== (initial?.binding ?? null)) setConfirm("discard");
+    if (dirty) setConfirm("discard");
     else onClose();
   };
   const persist = (entry: ReturnType<typeof virtualModelEdit> | "unbind") => {
@@ -263,40 +302,126 @@ function BindingEditor({
             {inherit && parent ? (
               <p className="text-sm">{settingModelLabel(settings, parent, providers, t, true)}</p>
             ) : (
-              <div className="grid justify-items-start gap-2">
-                {entries.length ? (
-                  <ProviderModelPicker
-                    environmentId={environmentId}
-                    activeInstanceId={selected?.instanceId ?? entries[0]!.instanceId}
-                    model={selected?.model ?? ""}
-                    lockedProvider={null}
-                    instanceEntries={entries}
-                    modelOptionsByInstance={options}
-                    {...(selected ? {} : { triggerLabel: t("Choose real model") })}
-                    onInstanceModelChange={(instanceId, model) => setBinding({ instanceId, model })}
-                  />
-                ) : (
-                  <p className="text-sm text-muted-foreground">{t("No models found")}</p>
-                )}
-                {active && selected ? (
-                  <div className="hidden gap-1.5 has-[button]:grid">
-                    <span className="text-sm">{t("Model parameters")}</span>
-                    <TraitsPicker
-                      provider={active.driverKind}
-                      models={active.models}
-                      model={selected.model}
-                      modelOptions={selected.options ?? []}
-                      allowPromptInjectedEffort={false}
-                      triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                      onModelOptionsChange={(options) =>
-                        setBinding({
-                          instanceId: selected.instanceId,
-                          model: selected.model,
-                          ...(options ? { options } : {}),
-                        })
+              <div className="grid gap-4">
+                <div className="grid justify-items-start gap-2">
+                  {supportsFallback ? <span className="text-sm">{t("Primary model")}</span> : null}
+                  {entries.length ? (
+                    <ProviderModelPicker
+                      environmentId={environmentId}
+                      activeInstanceId={selected?.instanceId ?? entries[0]!.instanceId}
+                      model={selected?.model ?? ""}
+                      lockedProvider={null}
+                      instanceEntries={entries}
+                      modelOptionsByInstance={options}
+                      {...(selected ? {} : { triggerLabel: t("Choose real model") })}
+                      onInstanceModelChange={(instanceId, model) =>
+                        setBinding({ instanceId, model })
                       }
                     />
-                  </div>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">{t("No models found")}</p>
+                  )}
+                  {active && selected ? (
+                    <div className="hidden gap-1.5 has-[button]:grid">
+                      <span className="text-sm">{t("Model parameters")}</span>
+                      <TraitsPicker
+                        provider={active.driverKind}
+                        models={active.models}
+                        model={selected.model}
+                        modelOptions={selected.options ?? []}
+                        allowPromptInjectedEffort={false}
+                        triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                        onModelOptionsChange={(options) =>
+                          setBinding({
+                            instanceId: selected.instanceId,
+                            model: selected.model,
+                            ...(options ? { options } : {}),
+                          })
+                        }
+                      />
+                    </div>
+                  ) : null}
+                </div>
+                {supportsFallback ? (
+                  <>
+                    <div className="grid justify-items-start gap-2">
+                      <span className="text-sm">{t("Fallback model")}</span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {entries.length ? (
+                          <ProviderModelPicker
+                            environmentId={environmentId}
+                            activeInstanceId={
+                              fallbackSelected?.instanceId ?? entries[0]!.instanceId
+                            }
+                            model={fallbackSelected?.model ?? ""}
+                            lockedProvider={null}
+                            instanceEntries={entries}
+                            modelOptionsByInstance={fallbackModelOptions}
+                            {...(fallbackSelected
+                              ? {}
+                              : { triggerLabel: t("Current session model") })}
+                            onInstanceModelChange={(instanceId, model) =>
+                              setFallbackBinding({ instanceId, model })
+                            }
+                          />
+                        ) : (
+                          <p className="text-sm text-muted-foreground">{t("No models found")}</p>
+                        )}
+                        {fallbackSelected ? (
+                          <Button
+                            variant="ghost-muted"
+                            size="icon-sm"
+                            aria-label={t("Clear fallback model")}
+                            title={t("Clear fallback model")}
+                            onClick={() => setFallbackBinding(null)}
+                          >
+                            <X />
+                          </Button>
+                        ) : null}
+                      </div>
+                      {fallbackActive && fallbackSelected ? (
+                        <div className="hidden gap-1.5 has-[button]:grid">
+                          <span className="text-sm">{t("Model parameters")}</span>
+                          <TraitsPicker
+                            provider={fallbackActive.driverKind}
+                            models={fallbackActive.models}
+                            model={fallbackSelected.model}
+                            modelOptions={fallbackSelected.options ?? []}
+                            allowPromptInjectedEffort={false}
+                            triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                            onModelOptionsChange={(options) =>
+                              setFallbackBinding({
+                                instanceId: fallbackSelected.instanceId,
+                                model: fallbackSelected.model,
+                                ...(options ? { options } : {}),
+                              })
+                            }
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                    <div className="grid justify-items-start gap-2">
+                      <label htmlFor="virtual-model-error-cooldown" className="text-sm">
+                        {t("Primary error cooldown (seconds)")}
+                      </label>
+                      <NumberField
+                        id="virtual-model-error-cooldown"
+                        value={cooldownSeconds}
+                        min={0}
+                        max={MAX_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS}
+                        step={10}
+                        size="sm"
+                        className="w-36"
+                        onValueChange={(next) => setCooldownSeconds(next)}
+                      >
+                        <NumberFieldGroup>
+                          <NumberFieldDecrement aria-label={t("Decrease primary error cooldown")} />
+                          <NumberFieldInput aria-label={t("Primary error cooldown (seconds)")} />
+                          <NumberFieldIncrement aria-label={t("Increase primary error cooldown")} />
+                        </NumberFieldGroup>
+                      </NumberField>
+                    </div>
+                  </>
                 ) : null}
               </div>
             )}
@@ -329,7 +454,7 @@ function BindingEditor({
               (initial != null && !existing) ||
               (existing?.binding != null && !binding)
             }
-            onClick={() => persist(virtualModelEdit(initial, id, name, binding, t))}
+            onClick={() => persist(virtualModelEdit(initial, id, name, binding, t, fallbackConfig))}
           >
             {t(existing ? "Save binding" : "Add")}
           </Button>

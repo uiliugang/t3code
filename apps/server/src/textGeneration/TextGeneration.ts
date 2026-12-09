@@ -1,10 +1,13 @@
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
 import type {
   SettingsModelSelection as ModelSelection,
   ProjectId,
   ProviderInstanceId,
+  ServerSettings as ServerSettingsType,
 } from "@t3tools/contracts";
 import {
   isProviderAvailable,
@@ -14,7 +17,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
-import { resolveVirtualModel } from "@t3tools/shared/virtualModels";
+import { resolveVirtualModel, resolveVirtualModelTarget } from "@t3tools/shared/virtualModels";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as ServerSettings from "../serverSettings.ts";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
@@ -79,6 +82,65 @@ const resolveInstance = (
 // Review guides investigate the checkout read-only; the other drivers reject that request.
 const INVESTIGATING_DRIVERS = new Set(["codex", "claudeAgent"]);
 
+// A user or caller cancellation is not a primary model failure; it must not cool down or fall back.
+const CANCELLATION_DETAIL_PATTERN =
+  /\b(?:was cancelled|was canceled|was aborted|request aborted)\b/iu;
+const MAX_CANCELLATION_CAUSE_DEPTH = 5;
+
+const isCancellationCause = (value: unknown, depth = 0): boolean => {
+  if (value === null || value === undefined || depth > MAX_CANCELLATION_CAUSE_DEPTH) return false;
+  if (typeof value !== "object") return false;
+  const candidate = value as {
+    readonly name?: unknown;
+    readonly code?: unknown;
+    readonly _tag?: unknown;
+    readonly reason?: unknown;
+    readonly providerErrorName?: unknown;
+    readonly cause?: unknown;
+  };
+  if (candidate.name === "AbortError") return true;
+  if (candidate.code === "ABORT_ERR") return true;
+  if (candidate._tag === "RequestError" && candidate.reason === "Aborted") return true;
+  if (candidate.providerErrorName === "MessageAbortedError") return true;
+  if (candidate._tag === "Interrupt") return true;
+  if (Cause.isCause(value)) {
+    if (value.reasons.some(Cause.isInterruptReason)) return true;
+    if (isCancellationCause(Cause.squash(value), depth + 1)) return true;
+  }
+  return isCancellationCause(candidate.cause, depth + 1);
+};
+
+const isCancellationError = (error: TextGenerationError): boolean =>
+  CANCELLATION_DETAIL_PATTERN.test(error.detail) || isCancellationCause(error.cause);
+
+type PrimaryCooldown = {
+  failedAt: number | null;
+  succeededAt: number;
+};
+
+const canonicalOptions = (selection: ModelSelection): ReadonlyArray<unknown> => {
+  const options: unknown = selection.options;
+  if (options === undefined) return [];
+  const entries: Array<readonly [string, unknown]> = Array.isArray(options)
+    ? options.map(
+        (option: { readonly id: string; readonly value: unknown }) =>
+          [option.id, option.value] as const,
+      )
+    : Object.entries(options as Record<string, unknown>);
+  return entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+};
+
+const cooldownKey = (virtualModelId: string, selection: ModelSelection): string =>
+  JSON.stringify([
+    virtualModelId,
+    selection.instanceId,
+    selection.model,
+    canonicalOptions(selection),
+  ]);
+
+const isSameModel = (left: ModelSelection, right: ModelSelection): boolean =>
+  left.instanceId === right.instanceId && left.model === right.model;
+
 /** @public */
 export const make = Effect.gen(function* () {
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -86,43 +148,83 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const textGenerators = yield* TextGenerators.TextGenerators;
-  const generate = Effect.fn("TextGeneration.generate")(function* <A>(
+  const primaryCooldowns = new Map<string, PrimaryCooldown>();
+
+  const isPrimaryCoolingDown = (
+    virtualModelId: string,
+    primary: ModelSelection,
+    cooldownSeconds: number,
+    now: number,
+  ): boolean => {
+    if (cooldownSeconds <= 0) return false;
+    const key = cooldownKey(virtualModelId, primary);
+    const cooldown = primaryCooldowns.get(key);
+    if (cooldown === undefined || cooldown.failedAt === null) return false;
+    if (now - cooldown.failedAt < cooldownSeconds * 1_000) return true;
+    primaryCooldowns.set(key, { ...cooldown, failedAt: null });
+    return false;
+  };
+
+  const markPrimaryFailed = (
+    virtualModelId: string,
+    primary: ModelSelection,
+    cooldownSeconds: number,
+    failedAt: number,
+    attemptStartedAt: number,
+  ) => {
+    if (cooldownSeconds <= 0) return;
+    const key = cooldownKey(virtualModelId, primary);
+    const previous = primaryCooldowns.get(key);
+    // A request that began before the primary last succeeded must not cool it down again.
+    if (previous !== undefined && attemptStartedAt < previous.succeededAt) return;
+    primaryCooldowns.set(key, {
+      failedAt: Math.max(previous?.failedAt ?? 0, failedAt),
+      succeededAt: previous?.succeededAt ?? Number.NEGATIVE_INFINITY,
+    });
+  };
+
+  const markPrimarySucceeded = (
+    virtualModelId: string,
+    primary: ModelSelection,
+    succeededAt: number,
+  ) => {
+    const key = cooldownKey(virtualModelId, primary);
+    const previous = primaryCooldowns.get(key);
+    primaryCooldowns.set(key, {
+      failedAt: null,
+      succeededAt: Math.max(previous?.succeededAt ?? Number.NEGATIVE_INFINITY, succeededAt),
+    });
+  };
+
+  // Shares the enclosing TextGeneration.generate span across primary and fallback attempts.
+  const runCandidate = Effect.fnUntraced(function* <A>(
     operation: TextGenerationOp,
-    selection: ModelSelection,
+    candidate: ModelSelection,
     projectId: ProjectId | null | undefined,
+    scopedSettings: ServerSettingsType | null,
+    allowAutoFallback: boolean,
+    isPrimary: boolean,
     invoke: (
       service: ProviderTextGeneration,
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
   ) {
-    if (selection.virtualModelId) {
-      const settings = yield* serverSettings.getSettings.pipe(
-        Effect.mapError(
-          (cause) =>
-            new TextGenerationError({
-              operation,
-              detail: "Could not read virtual model settings.",
-              cause,
-            }),
-        ),
-      );
-      selection = resolveVirtualModel(
-        resolveProjectSettings(settings, projectId ?? null).settings,
-        selection,
-      );
-      if (selection.virtualModelId)
-        return yield* new TextGenerationError({
-          operation,
-          detail: `Virtual model '${settings.virtualModels?.[selection.virtualModelId]?.name ?? selection.virtualModelId}' is not bound. Configure it in Settings → Providers.`,
-        });
-      if (
-        !resolveProjectProviderInstanceEnabled(settings, projectId ?? null, selection.instanceId) &&
-        !settings.textGenerators[selection.instanceId]?.enabled
-      )
-        return yield* new TextGenerationError({
-          operation,
-          detail: "The provider bound to the virtual model is disabled.",
-        });
+    let selection = candidate;
+    if (
+      scopedSettings !== null &&
+      !resolveProjectProviderInstanceEnabled(
+        scopedSettings,
+        projectId ?? null,
+        selection.instanceId,
+      ) &&
+      !scopedSettings.textGenerators[selection.instanceId]?.enabled
+    ) {
+      return yield* new TextGenerationError({
+        operation,
+        detail: isPrimary
+          ? "The provider bound to the virtual model is disabled."
+          : `Provider '${selection.instanceId}' is disabled.`,
+      });
     }
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     // A review guide reaches a text generator only through a fallback; it needs an agent instead.
@@ -153,42 +255,68 @@ export const make = Effect.gen(function* () {
             ?.supportsTextGeneration === false ||
           (selected.status === "error" &&
             (!selected.installed || selected.auth.status === "unauthenticated"))));
-    if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
-      const settings = yield* serverSettings.getSettings.pipe(
-        Effect.mapError(
-          (cause) =>
-            new TextGenerationError({
-              operation,
-              detail: "Could not read fallback model settings.",
-              cause,
-            }),
-        ),
-      );
-      const rejected = selection;
-      const fallbackWhere = (sameInstance: boolean) =>
-        fallbackTextGenerationModelSelection(
-          settings.providerInstances,
-          (instanceId, driver, model) => {
-            const provider = snapshots.find((candidate) => candidate.instanceId === instanceId);
-            return (
-              (sameInstance ? model !== rejected.model : instanceId !== rejected.instanceId) &&
-              provider?.enabled === true &&
-              resolveProjectProviderInstanceEnabled(settings, projectId ?? null, instanceId) &&
-              provider.installed &&
-              provider.auth.status !== "unauthenticated" &&
-              provider.status !== "error" &&
-              isProviderAvailable(provider) &&
-              isProviderTextGenerationCapable(provider) &&
-              provider.models.find((candidate) => candidate.slug === model)
-                ?.supportsTextGeneration !== false &&
-              (operation !== "generateReviewGuide" || INVESTIGATING_DRIVERS.has(driver)) &&
-              !exhaustedUsageWindow(provider, now, model)
-            );
-          },
-          { defaultModelSelection: resolveVirtualModel(settings, settings.defaultModelSelection) },
-        );
-      // Another instance first; the rejected instance's other models only when none qualifies.
-      selection = fallbackWhere(false) ?? fallbackWhere(true) ?? selection;
+    const exhausted = exhaustedUsageWindow(selected, now, selection.model);
+    if (unusable || exhausted) {
+      if (allowAutoFallback) {
+        const settings =
+          scopedSettings ??
+          (yield* serverSettings.getSettings.pipe(
+            Effect.mapError(
+              (cause) =>
+                new TextGenerationError({
+                  operation,
+                  detail: "Could not read fallback model settings.",
+                  cause,
+                }),
+            ),
+          ));
+        const rejected = selection;
+        const fallbackWhere = (sameInstance: boolean) =>
+          fallbackTextGenerationModelSelection(
+            settings.providerInstances,
+            (instanceId, driver, model) => {
+              const provider = snapshots.find((candidate) => candidate.instanceId === instanceId);
+              return (
+                (sameInstance ? model !== rejected.model : instanceId !== rejected.instanceId) &&
+                provider?.enabled === true &&
+                resolveProjectProviderInstanceEnabled(settings, projectId ?? null, instanceId) &&
+                provider.installed &&
+                provider.auth.status !== "unauthenticated" &&
+                provider.status !== "error" &&
+                isProviderAvailable(provider) &&
+                isProviderTextGenerationCapable(provider) &&
+                provider.models.find((candidate) => candidate.slug === model)
+                  ?.supportsTextGeneration !== false &&
+                (operation !== "generateReviewGuide" || INVESTIGATING_DRIVERS.has(driver)) &&
+                !exhaustedUsageWindow(provider, now, model)
+              );
+            },
+            {
+              defaultModelSelection: resolveVirtualModel(settings, settings.defaultModelSelection),
+            },
+          );
+        // Another instance first; the rejected instance's other models only when none qualifies.
+        selection = fallbackWhere(false) ?? fallbackWhere(true) ?? selection;
+      } else if (textGeneratorCannotRun) {
+        return yield* new TextGenerationError({
+          operation,
+          detail:
+            "Review guides need a coding agent that can read the checkout. None is ready. Pick Codex or Claude as the review guide model in Settings → Source control & issues.",
+        });
+      } else if (selectedDisabled) {
+        return yield* new TextGenerationError({
+          operation,
+          detail:
+            "No text generation provider is available. Enable a provider that can generate text in Settings → Providers.",
+        });
+      } else {
+        return yield* new TextGenerationError({
+          operation,
+          detail: exhausted
+            ? `Model '${selection.model}' on provider '${selection.instanceId}' has exhausted its usage window.`
+            : `Model '${selection.model}' on provider '${selection.instanceId}' is unavailable for text generation.`,
+        });
+      }
     }
     if (textGeneratorCannotRun && selection.instanceId === textGeneratorId) {
       return yield* new TextGenerationError({
@@ -211,12 +339,178 @@ export const make = Effect.gen(function* () {
       ),
     );
   });
+
+  const generate = Effect.fn("TextGeneration.generate")(function* <A>(
+    operation: TextGenerationOp,
+    selection: ModelSelection,
+    projectId: ProjectId | null | undefined,
+    sessionModelSelection: ModelSelection | undefined,
+    invoke: (
+      service: ProviderTextGeneration,
+      modelSelection: ModelSelection,
+    ) => Effect.Effect<A, TextGenerationError>,
+  ) {
+    let scopedSettings: ServerSettingsType | null = null;
+    let primary = selection;
+    let virtualModelId: string | null = null;
+    let fallbackBinding: ModelSelection | null = null;
+    let cooldownSeconds = 0;
+
+    if (selection.virtualModelId || sessionModelSelection?.virtualModelId) {
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(
+          (cause) =>
+            new TextGenerationError({
+              operation,
+              detail: "Could not read virtual model settings.",
+              cause,
+            }),
+        ),
+      );
+      scopedSettings = resolveProjectSettings(settings, projectId ?? null).settings;
+      if (selection.virtualModelId) {
+        const target = resolveVirtualModelTarget(scopedSettings, selection);
+        if (target.selection.virtualModelId) {
+          return yield* new TextGenerationError({
+            operation,
+            detail: `Virtual model '${settings.virtualModels?.[target.selection.virtualModelId]?.name ?? target.selection.virtualModelId}' is not bound. Configure it in Settings → Providers.`,
+          });
+        }
+        primary = target.selection;
+        virtualModelId = target.virtualModelId;
+        fallbackBinding = target.fallbackBinding;
+        cooldownSeconds = target.errorCooldownSeconds;
+      }
+    }
+
+    const resolvedSession =
+      sessionModelSelection === undefined
+        ? null
+        : sessionModelSelection.virtualModelId && scopedSettings !== null
+          ? resolveVirtualModel(scopedSettings, sessionModelSelection)
+          : sessionModelSelection;
+    const sessionTarget: ModelSelection | null =
+      resolvedSession && !resolvedSession.virtualModelId
+        ? { instanceId: resolvedSession.instanceId, model: resolvedSession.model }
+        : null;
+
+    const fallbacks: ModelSelection[] = [];
+    if (fallbackBinding && !isSameModel(fallbackBinding, primary)) {
+      fallbacks.push(fallbackBinding);
+    }
+    if (
+      sessionTarget &&
+      !isSameModel(sessionTarget, primary) &&
+      !fallbacks.some((candidate) => isSameModel(candidate, sessionTarget))
+    ) {
+      fallbacks.push(sessionTarget);
+    }
+
+    const runFallbacks = Effect.fnUntraced(function* (initialError: TextGenerationError | null) {
+      let lastError = initialError;
+      for (let index = 0; index < fallbacks.length; index++) {
+        const candidate = fallbacks[index]!;
+        const result = yield* runCandidate(
+          operation,
+          candidate,
+          projectId,
+          scopedSettings,
+          false,
+          false,
+          invoke,
+        ).pipe(Effect.result);
+        if (Result.isSuccess(result)) {
+          return result.success;
+        }
+        // A cancellation stops the chain instead of trying another provider.
+        if (isCancellationError(result.failure)) {
+          return yield* result.failure;
+        }
+        lastError = result.failure;
+        const nextFallback = fallbacks[index + 1];
+        yield* Effect.logWarning("Text generation fallback model failed", {
+          operation,
+          virtualModelId,
+          instanceId: candidate.instanceId,
+          model: candidate.model,
+          nextFallback: nextFallback ? `${nextFallback.instanceId}/${nextFallback.model}` : null,
+          detail: result.failure.detail,
+        });
+      }
+      return yield* (
+        lastError ??
+        new TextGenerationError({
+          operation,
+          detail: "Text generation failed.",
+        })
+      );
+    });
+
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    if (
+      virtualModelId !== null &&
+      fallbacks.length > 0 &&
+      isPrimaryCoolingDown(virtualModelId, primary, cooldownSeconds, now)
+    ) {
+      yield* Effect.logDebug("Primary text generation model in error cooldown; using fallback", {
+        operation,
+        virtualModelId,
+        instanceId: primary.instanceId,
+        model: primary.model,
+        cooldownSeconds,
+      });
+      return yield* runFallbacks(null);
+    }
+
+    const attemptStartedAt = DateTime.toEpochMillis(yield* DateTime.now);
+    const primaryResult = yield* runCandidate(
+      operation,
+      primary,
+      projectId,
+      scopedSettings,
+      fallbacks.length === 0,
+      true,
+      invoke,
+    ).pipe(Effect.result);
+    if (Result.isSuccess(primaryResult)) {
+      if (virtualModelId !== null) {
+        const succeededAt = DateTime.toEpochMillis(yield* DateTime.now);
+        markPrimarySucceeded(virtualModelId, primary, succeededAt);
+      }
+      return primaryResult.success;
+    }
+
+    // Caller interruption is not an upstream failure: keep the primary warm and stop here.
+    if (isCancellationError(primaryResult.failure)) {
+      return yield* primaryResult.failure;
+    }
+
+    if (virtualModelId !== null) {
+      const failedAt = DateTime.toEpochMillis(yield* DateTime.now);
+      markPrimaryFailed(virtualModelId, primary, cooldownSeconds, failedAt, attemptStartedAt);
+    }
+    if (fallbacks.length === 0) {
+      return yield* primaryResult.failure;
+    }
+    yield* Effect.logWarning("Primary text generation model failed; switching to fallback", {
+      operation,
+      virtualModelId,
+      instanceId: primary.instanceId,
+      model: primary.model,
+      cooldownSeconds,
+      nextFallback: `${fallbacks[0]!.instanceId}/${fallbacks[0]!.model}`,
+      detail: primaryResult.failure.detail,
+    });
+    return yield* runFallbacks(primaryResult.failure);
+  });
+
   return TextGeneration.of({
     generateWorkItemDraft: Effect.fn("TextGeneration.generateWorkItemDraft")(function (input) {
       return generate(
         "generateWorkItemDraft",
         input.modelSelection,
         input.projectId,
+        input.sessionModelSelection,
         (service, modelSelection) => service.generateWorkItemDraft({ ...input, modelSelection }),
       );
     }),
@@ -226,6 +520,7 @@ export const make = Effect.gen(function* () {
           "generatePredictedMessage",
           input.modelSelection,
           input.projectId,
+          input.sessionModelSelection,
           (service, modelSelection) =>
             service.generatePredictedMessage({ ...input, modelSelection }),
         );
@@ -236,6 +531,7 @@ export const make = Effect.gen(function* () {
         "generateCommitMessage",
         input.modelSelection,
         input.projectId,
+        input.sessionModelSelection,
         (service, modelSelection) => service.generateCommitMessage({ ...input, modelSelection }),
       );
     }),
@@ -244,6 +540,7 @@ export const make = Effect.gen(function* () {
         "generatePrContent",
         input.modelSelection,
         input.projectId,
+        input.sessionModelSelection,
         (service, modelSelection) => service.generatePrContent({ ...input, modelSelection }),
       );
     }),
@@ -252,6 +549,7 @@ export const make = Effect.gen(function* () {
         "generateBranchName",
         input.modelSelection,
         input.projectId,
+        input.sessionModelSelection,
         (service, modelSelection) => service.generateBranchName({ ...input, modelSelection }),
       );
     }),
@@ -260,6 +558,7 @@ export const make = Effect.gen(function* () {
         "generateReviewGuide",
         input.modelSelection,
         input.projectId,
+        undefined,
         (service, modelSelection) => service.generateReviewGuide({ ...input, modelSelection }),
       );
     }),
@@ -270,6 +569,7 @@ export const make = Effect.gen(function* () {
         "generateTranscriptionPostProcessing",
         input.modelSelection,
         null,
+        input.sessionModelSelection,
         (service, modelSelection) =>
           service.generateTranscriptionPostProcessing({ ...input, modelSelection }),
       );
@@ -279,6 +579,7 @@ export const make = Effect.gen(function* () {
         "generateThreadTitle",
         input.modelSelection,
         input.projectId,
+        input.sessionModelSelection,
         (textGeneration, modelSelection) =>
           Effect.gen(function* () {
             const linkedContext =

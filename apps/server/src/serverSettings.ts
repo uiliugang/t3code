@@ -1,4 +1,8 @@
-import { migrateVirtualModels, resolveVirtualModel } from "@t3tools/shared/virtualModels";
+import {
+  migrateVirtualModels,
+  resolveVirtualModel,
+  resolveVirtualModelTarget,
+} from "@t3tools/shared/virtualModels";
 import {
   createDefaultProviderDelegationProfile,
   DEFAULT_SERVER_SETTINGS,
@@ -104,6 +108,7 @@ import {
 export {
   resolveReviewGuideModelSelection,
   resolveSourceControlWriterModelSelection,
+  selectSourceControlWriterModelSelection,
 } from "@t3tools/shared/serverSettings";
 
 const encodeServerSettings = Schema.encodeEffect(ServerSettings);
@@ -1115,11 +1120,18 @@ function resolveTextGenerationProvider(
   settings: ServerSettings,
   isDriverAllowed: DriverAllowed = anyDriver,
 ): ServerSettings {
-  const selection = resolveVirtualModel(settings, settings.textGenerationModelSelection);
-  if (selection.virtualModelId) return settings;
-  return isTextGenerationSelectionAllowed(settings, selection, isDriverAllowed)
-    ? settings
-    : fallbackTextGenerationProvider(settings, isDriverAllowed);
+  const target = resolveVirtualModelTarget(settings, settings.textGenerationModelSelection);
+  if (target.selection.virtualModelId) return settings;
+  // Keep the virtual model reference so TextGeneration can apply its configured fallback and
+  // cooldown, even when the primary binding's provider is disabled but the fallback still runs.
+  if (
+    isTextGenerationSelectionAllowed(settings, target.selection, isDriverAllowed) ||
+    (target.fallbackBinding !== null &&
+      isTextGenerationSelectionAllowed(settings, target.fallbackBinding, isDriverAllowed))
+  ) {
+    return settings;
+  }
+  return fallbackTextGenerationProvider(settings, isDriverAllowed);
 }
 
 function fallbackTextGenerationProvider(

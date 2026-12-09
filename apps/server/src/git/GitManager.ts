@@ -157,6 +157,7 @@ export type GitBranchPullRequest = NonNullable<VcsStatusResult["pr"]> & {
 interface SourceControlTextGenerationSettings {
   readonly language?: GitRunStackedActionInput["language"];
   readonly modelSelection: ModelSelection;
+  readonly sessionModelSelection?: ModelSelection | undefined;
   readonly projectId: ProjectId | null;
   readonly style: SourceControlWritingStyleSettings;
 }
@@ -3183,6 +3184,9 @@ export const make = Effect.gen(function* () {
           ...(input.includeBranch ? { includeBranch: true } : {}),
           ...(policy ? { policy } : {}),
           modelSelection: input.settings.modelSelection,
+          ...(input.settings.sessionModelSelection
+            ? { sessionModelSelection: input.settings.sessionModelSelection }
+            : {}),
           projectId: input.settings.projectId,
         })
         .pipe(
@@ -3551,6 +3555,9 @@ export const make = Effect.gen(function* () {
             producedBy,
             ...(policy ? { policy } : {}),
             modelSelection: settings.modelSelection,
+            ...(settings.sessionModelSelection
+              ? { sessionModelSelection: settings.sessionModelSelection }
+              : {}),
             projectId: settings.projectId,
           });
         }),
@@ -5216,22 +5223,34 @@ export const make = Effect.gen(function* () {
         let commitMessageForStep = input.commitMessage;
         let preResolvedCommitSuggestion: CommitAndBranchSuggestion | undefined = undefined;
 
+        const threadShell =
+          input.threadId !== undefined
+            ? yield* threads.getThreadShell(input.threadId).pipe(Effect.orElseSucceed(() => null))
+            : null;
+        const sessionModelSelection = threadShell?.modelSelection
+          ? {
+              instanceId: threadShell.modelSelection.instanceId,
+              model: threadShell.modelSelection.model,
+            }
+          : undefined;
         const textGenerationSettings = yield* projectSettingsFor(input).pipe(
           Effect.flatMap(({ settings, projectId }) =>
             settings.sourceControlWriterModelSelection === null
               ? Effect.succeed({
                   modelSelection: settings.textGenerationModelSelection,
+                  ...(sessionModelSelection ? { sessionModelSelection } : {}),
                   projectId,
                   style: settings.sourceControlWritingStyle,
                   language: input.language,
                 })
               : providerRegistry.getProviders.pipe(
                   Effect.map((providers) => ({
-                    modelSelection: ServerSettings.resolveSourceControlWriterModelSelection(
+                    modelSelection: ServerSettings.selectSourceControlWriterModelSelection(
                       settings,
                       providers,
                       projectId,
                     ),
+                    ...(sessionModelSelection ? { sessionModelSelection } : {}),
                     projectId,
                     style: settings.sourceControlWritingStyle,
                     language: input.language,

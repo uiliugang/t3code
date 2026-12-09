@@ -1,4 +1,11 @@
-import type { ServerProvider, ServerSettings, VirtualModel } from "@t3tools/contracts";
+import {
+  DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS,
+  MAX_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS,
+  type ModelSelection as PhysicalModelSelection,
+  type ServerProvider,
+  type ServerSettings,
+  type VirtualModel,
+} from "@t3tools/contracts";
 import type { UiTranslator } from "./uiLocale.ts";
 import {
   inheritedModelRole,
@@ -8,6 +15,34 @@ import {
   virtualModelRoles,
   type VirtualModelRole,
 } from "./virtualModels.ts";
+
+export interface VirtualModelFallbackOptions {
+  readonly fallbackBinding?: PhysicalModelSelection | null;
+  readonly errorCooldownSeconds?: number | null;
+}
+
+export function physicalModelSelectionEquals(
+  left: PhysicalModelSelection | null | undefined,
+  right: PhysicalModelSelection | null | undefined,
+): boolean {
+  if (!left || !right) return (left ?? null) === (right ?? null);
+  if (left.instanceId !== right.instanceId || left.model !== right.model) return false;
+  const leftOptions = left.options ?? [];
+  const rightOptions = right.options ?? [];
+  if (leftOptions.length !== rightOptions.length) return false;
+  return leftOptions.every(
+    (option, index) =>
+      option.id === rightOptions[index]?.id && option.value === rightOptions[index]?.value,
+  );
+}
+
+export function virtualModelBindingEquals(
+  left: VirtualModel["binding"] | undefined,
+  right: VirtualModel["binding"] | undefined,
+): boolean {
+  if (typeof left === "string" || typeof right === "string") return left === right;
+  return physicalModelSelectionEquals(left, right);
+}
 
 export function virtualModelUsage(settings: ServerSettings, id: string) {
   const referenced = (key: VirtualModelRole) =>
@@ -30,6 +65,7 @@ export function bindingEditError(
   name: string,
   binding: VirtualModel["binding"],
   t: UiTranslator,
+  fallback?: VirtualModelFallbackOptions,
 ) {
   if (!name.trim()) return t("Enter a virtual model name.");
   if (
@@ -38,7 +74,30 @@ export function bindingEditError(
     )
   )
     return t("This virtual model name is already in use.");
-  if (typeof binding !== "string") return null;
+  if (typeof binding !== "string") {
+    if (
+      fallback?.fallbackBinding &&
+      binding &&
+      fallback.fallbackBinding.instanceId === binding.instanceId &&
+      fallback.fallbackBinding.model === binding.model
+    ) {
+      return t("Fallback model must be different from the primary model.");
+    }
+    if (fallback && fallback.errorCooldownSeconds !== undefined) {
+      const seconds = fallback.errorCooldownSeconds;
+      if (
+        seconds === null ||
+        !Number.isInteger(seconds) ||
+        seconds < 0 ||
+        seconds > MAX_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS
+      ) {
+        return t("Enter a whole number of seconds between 0 and {max}.", {
+          max: MAX_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS,
+        });
+      }
+    }
+    return null;
+  }
   const virtualModels = { ...settings.virtualModels, [id]: { binding } };
   const cycle = [undefined, ...Object.values(settings.projectSettingsOverrides)].some((project) => {
     const unresolved = resolveVirtualModel(
@@ -69,13 +128,42 @@ export function virtualModelEdit(
   name: string,
   binding: VirtualModel["binding"],
   t: UiTranslator,
+  fallback?: VirtualModelFallbackOptions,
 ) {
   const label = name.trim();
-  const save =
-    virtualModelRoles.some((role) => role === id) && label === virtualModelName(id, t)
-      ? { binding }
-      : { name: label, binding };
+  const fallbackBinding =
+    typeof binding !== "string" && fallback?.fallbackBinding ? fallback.fallbackBinding : undefined;
+  const errorCooldownSeconds =
+    typeof binding !== "string" &&
+    fallback &&
+    typeof fallback.errorCooldownSeconds === "number" &&
+    (fallbackBinding !== undefined ||
+      fallback.errorCooldownSeconds !== DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS)
+      ? fallback.errorCooldownSeconds
+      : undefined;
+  const save: VirtualModel = {
+    ...(virtualModelRoles.some((role) => role === id) && label === virtualModelName(id, t)
+      ? {}
+      : { name: label }),
+    binding,
+    ...(fallbackBinding !== undefined ? { fallbackBinding } : {}),
+    ...(errorCooldownSeconds !== undefined ? { errorCooldownSeconds } : {}),
+  };
   return initial ? { expected: initial, save } : save;
+}
+
+function formatPhysicalBinding(
+  settings: ServerSettings,
+  value: PhysicalModelSelection,
+  providers: readonly ServerProvider[],
+) {
+  return [
+    settings.textGenerators[value.instanceId]?.label ??
+      providers.find((p) => p.instanceId === value.instanceId)?.displayName ??
+      value.instanceId,
+    value.model,
+    ...(value.options ?? []).map((o) => `${o.id}: ${o.value}`),
+  ].join(" · ");
 }
 
 export function virtualModelDescription(
@@ -84,17 +172,26 @@ export function virtualModelDescription(
   providers: readonly ServerProvider[],
   t: UiTranslator,
 ) {
-  const binding = settings.virtualModels?.[id]?.binding;
+  const entry = settings.virtualModels?.[id];
+  const binding = entry?.binding;
   const value = resolveVirtualModel(settings, virtualModelReference(id));
   if (!binding || value.virtualModelId) return t("Not bound");
   if (typeof binding === "string") return settingModelLabel(settings, binding, providers, t, true);
-  return [
-    settings.textGenerators[value.instanceId]?.label ??
-      providers.find((p) => p.instanceId === value.instanceId)?.displayName ??
-      value.instanceId,
-    value.model,
-    ...(value.options ?? []).map((o) => `${o.id}: ${o.value}`),
-  ].join(" · ");
+  const primary = formatPhysicalBinding(settings, value, providers);
+  if (entry?.fallbackBinding) {
+    const fallback = formatPhysicalBinding(settings, entry.fallbackBinding, providers);
+    const seconds = entry.errorCooldownSeconds ?? DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS;
+    return seconds > 0
+      ? t("{primary} · Fallback: {fallback} ({seconds}s)", { primary, fallback, seconds })
+      : t("{primary} · Fallback: {fallback}", { primary, fallback });
+  }
+  if (entry?.errorCooldownSeconds !== undefined && entry.errorCooldownSeconds > 0) {
+    return t("{primary} · Cooldown: {seconds}s", {
+      primary,
+      seconds: entry.errorCooldownSeconds,
+    });
+  }
+  return primary;
 }
 
 export function settingModelLabel(

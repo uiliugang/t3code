@@ -1467,6 +1467,9 @@ export const CloudSpeechCredentials = Schema.Struct({
   openrouter: CloudSpeechCredential,
 });
 
+export const DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS = 60;
+export const MAX_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS = 86_400;
+
 export const VirtualModel = Schema.Struct({
   name: Schema.optionalKey(TrimmedNonEmptyString),
   binding: Schema.NullOr(
@@ -1474,6 +1477,12 @@ export const VirtualModel = Schema.Struct({
       PhysicalModelSelection,
       Schema.Literals(["textGenerationModelSelection", "sourceControlWriterModelSelection"]),
     ]),
+  ),
+  fallbackBinding: Schema.optionalKey(PhysicalModelSelection),
+  errorCooldownSeconds: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isBetween({ minimum: 0, maximum: MAX_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS }),
+    ),
   ),
 });
 export type VirtualModel = typeof VirtualModel.Type;

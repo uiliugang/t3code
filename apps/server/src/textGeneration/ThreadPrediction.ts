@@ -9,7 +9,7 @@ import {
   type ThreadPredictionResult,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { resolveVirtualModel } from "@t3tools/shared/virtualModels";
+import { resolveVirtualModelTarget } from "@t3tools/shared/virtualModels";
 import { threadPredictionSourceRun } from "@t3tools/shared/threadPrediction";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
@@ -38,7 +38,6 @@ export class ThreadPrediction extends Context.Service<
 class PredictionCacheKey extends Data.Class<ThreadPredictionInput & { readonly model: string }> {}
 
 const encodeModel = Schema.encodeEffect(Schema.fromJsonString(ModelSelection));
-const decodeModel = Schema.decodeUnknownEffect(Schema.fromJsonString(ModelSelection));
 const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
@@ -78,6 +77,14 @@ const make = Effect.gen(function* () {
         !messages.some((message) => message.role === "user")
       )
         return null;
+      const server = yield* settings.getSettings;
+      const scoped = resolveProjectSettings(server, shell.projectId).settings;
+      const sessionModelSelection = shell.modelSelection
+        ? {
+            instanceId: shell.modelSelection.instanceId,
+            model: shell.modelSelection.model,
+          }
+        : undefined;
       const result = yield* generation
         .generatePredictedMessage({
           cwd: shell.worktreePath ?? project.value.workspaceRoot,
@@ -86,7 +93,8 @@ const make = Effect.gen(function* () {
             role: message.role as "user" | "assistant",
             text: message.text.slice(-3_000),
           })),
-          modelSelection: yield* decodeModel(input.model),
+          modelSelection: scoped.textGenerationModelSelection,
+          ...(sessionModelSelection ? { sessionModelSelection } : {}),
         })
         .pipe(Effect.timeoutOption("20 seconds"));
       return Option.isSome(result) ? result.value.text?.trim() || null : null;
@@ -112,14 +120,17 @@ const make = Effect.gen(function* () {
       }
       const model = Effect.gen(function* () {
         const scoped = resolveProjectSettings(server, shell.projectId).settings;
-        const modelSelection = resolveVirtualModel(scoped, scoped.textGenerationModelSelection);
-        if (modelSelection.virtualModelId) return null;
+        const target = resolveVirtualModelTarget(scoped, scoped.textGenerationModelSelection);
+        if (target.selection.virtualModelId) return null;
+        const cacheKeyModel = target.fallbackBinding
+          ? `${yield* encodeModel(target.selection)}|${yield* encodeModel(target.fallbackBinding)}`
+          : yield* encodeModel(target.selection);
         return yield* Cache.get(
           cache,
           new PredictionCacheKey({
             threadId: input.threadId,
             sourceRunId: input.sourceRunId,
-            model: yield* encodeModel(modelSelection),
+            model: cacheKeyModel,
           }),
         );
       });
