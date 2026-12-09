@@ -10,7 +10,7 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
-import { use, useMemo, useRef, useState, type ReactNode } from "react";
+import { use, useRef, useState, type ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { Keyboard, Platform, Pressable, View } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
@@ -197,27 +197,20 @@ export function PullRequestsScreen(
   };
   const allProjects = useProjects();
   const savedControls = listControls.controlsFor(environmentId);
-  const controls = useMemo(
-    () => withoutScratchProjectScope(savedControls, allProjects),
-    [allProjects, savedControls],
-  );
-  const targets = useMemo(
-    () =>
-      environments
-        .filter(
-          (environment) =>
-            configs.get(environment.environmentId) !== undefined &&
-            (environmentId === null || environment.environmentId === environmentId) &&
-            (!controls.projectEnvironmentId ||
-              environment.environmentId === controls.projectEnvironmentId),
-        )
-        .sort((left, right) => left.environmentId.localeCompare(right.environmentId))
-        .map((environment) => ({
-          environmentId: environment.environmentId,
-          input: pullRequestListInput(controls, query),
-        })),
-    [environments, environmentId, configs, controls, query],
-  );
+  const controls = withoutScratchProjectScope(savedControls, allProjects);
+  const targets = environments
+    .filter(
+      (environment) =>
+        configs.get(environment.environmentId) !== undefined &&
+        (environmentId === null || environment.environmentId === environmentId) &&
+        (!controls.projectEnvironmentId ||
+          environment.environmentId === controls.projectEnvironmentId),
+    )
+    .sort((left, right) => left.environmentId.localeCompare(right.environmentId))
+    .map((environment) => ({
+      environmentId: environment.environmentId,
+      input: pullRequestListInput(controls, query),
+    }));
   const result = usePullRequestList(targets);
   const connectedTargets = targets.filter((target) =>
     environments.some(
@@ -234,37 +227,33 @@ export function PullRequestsScreen(
   const sidebar = props.sidebar === true || (primaryColumn !== null && paneRole === "sidebar");
   const selectedKey = props.selectedPullRequestKey ?? primaryColumn?.selectedPullRequestKey;
   const connectedKey = connectedTargets.map((target) => target.environmentId).join("\n");
-  const connectedEnvironmentIds = useMemo(
-    () => new Set(connectedKey ? connectedKey.split("\n") : []),
-    [connectedKey],
+  const connectedEnvironmentIds = new Set(connectedKey ? connectedKey.split("\n") : []);
+  const coveredRepositories = pullRequestListCoveredRepositories(
+    result.answeredHeads,
+    allProjects,
+    connectedEnvironmentIds,
   );
-  const coveredRepositories = useMemo(
-    () =>
-      pullRequestListCoveredRepositories(
-        result.answeredHeads,
-        allProjects,
-        connectedEnvironmentIds,
-      ),
-    [result.answeredHeads, allProjects, connectedEnvironmentIds],
-  );
-  const entries = useMemo(
-    () =>
-      filterPullRequestList(
-        result.entries,
-        controls,
-        result.data?.viewers ?? {},
-        query,
-        result.data.localSearchHosts,
-        connectedEnvironmentIds,
-        coveredRepositories,
-      ),
-    [result.entries, controls, query, result.data, connectedEnvironmentIds, coveredRepositories],
+  const entries = filterPullRequestList(
+    result.entries,
+    controls,
+    result.data?.viewers ?? {},
+    query,
+    result.data.localSearchHosts,
+    connectedEnvironmentIds,
+    coveredRepositories,
   );
   const facets = pullRequestListFacets(result.entries);
-  const [knownFacets, setKnownFacets] = useState({ environmentId, source: facets, ...facets });
-  if (knownFacets.environmentId !== environmentId || knownFacets.source !== facets) {
+  // Track the entries array itself, not the facets derived from it: `pullRequestListFacets`
+  // returns a fresh object on every render, so comparing against it never settled and React
+  // aborted with "Too many re-renders". The entries reference only changes when the data does.
+  const [knownFacets, setKnownFacets] = useState({
+    environmentId,
+    source: result.entries,
+    ...facets,
+  });
+  if (knownFacets.environmentId !== environmentId || knownFacets.source !== result.entries) {
     setKnownFacets((previous) => ({
-      source: facets,
+      source: result.entries,
       environmentId,
       authors: distinctIgnoringCase([
         ...(previous.environmentId === environmentId ? previous.authors : []),
