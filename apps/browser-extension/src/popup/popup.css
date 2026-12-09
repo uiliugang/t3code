@@ -1,0 +1,211 @@
+:root {
+  color-scheme: dark;
+  --bg: #111214;
+  --card: #1a1c1f;
+  --line: #2b2e33;
+  --text: #f2f3f5;
+  --muted: #9aa0a8;
+  --accent: #4f8cff;
+  --ok: #3ecf8e;
+  --warn: #f5b84d;
+  --bad: #f26363;
+  --radius: 10px;
+  --font: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  width: 360px;
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.45 var(--font);
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.title {
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.status-connected {
+  color: var(--ok);
+}
+
+.status-connecting,
+.status-pairing {
+  color: var(--warn);
+}
+
+.status-revoked {
+  color: var(--bad);
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+input[type="url"],
+input[type="text"],
+textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #0d0e10;
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+
+input:focus,
+textarea:focus {
+  border-color: var(--accent);
+}
+
+textarea {
+  resize: vertical;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+}
+
+button {
+  padding: 7px 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button.primary {
+  flex: 1;
+  background: var(--accent);
+  color: #fff;
+}
+
+button.secondary {
+  flex: 1;
+  border-color: var(--line);
+  background: transparent;
+  color: var(--text);
+}
+
+button.wide {
+  width: 100%;
+}
+
+button:hover {
+  filter: brightness(1.08);
+}
+
+.error {
+  margin: 0;
+  color: var(--bad);
+  font-size: 12px;
+}
+
+.section-title {
+  font-weight: 650;
+}
+
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.switch input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--bad);
+}
+
+.hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.containers {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.containers li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.containers label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.containers input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+}
+
+.containers .empty {
+  color: var(--muted);
+}
