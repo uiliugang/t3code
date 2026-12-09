@@ -14,6 +14,7 @@ import {
   type PreviewAutomationSelectInput,
   type PreviewAutomationSelectResult,
   type PreviewAutomationSnapshot,
+  type PreviewAutomationSnapshotInput,
   type PreviewAutomationSnapshotMetadata,
   type PreviewAutomationSnapshotStage,
   type PreviewAutomationTypeInput,
@@ -26,6 +27,11 @@ import type { CDPSession, ConsoleMessage, Frame, Locator, Page } from "playwrigh
 import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
 import { BrowserControlInterrupted } from "./SessionControl.ts";
+import {
+  clipAccessibilityTreeToViewport,
+  compactAccessibilityTree,
+  SnapshotTabState,
+} from "./SnapshotPipeline.ts";
 
 const isBrowserControlInterrupted = Schema.is(BrowserControlInterrupted);
 
@@ -720,6 +726,25 @@ type SnapshotInput = {
   readonly consoleEntries: ReadonlyArray<PreviewAutomationConsoleEntry>;
   readonly networkEntries: ReadonlyArray<PreviewAutomationNetworkEntry>;
   readonly actionTimeline: PreviewAutomationSnapshot["actionTimeline"];
+  readonly scope?: PreviewAutomationSnapshotInput["scope"];
+  readonly rootLocator?: PreviewAutomationSnapshotInput["rootLocator"];
+  readonly interactiveOnly?: PreviewAutomationSnapshotInput["interactiveOnly"];
+  readonly includeBoxes?: PreviewAutomationSnapshotInput["includeBoxes"];
+  readonly includeVisibleText?: PreviewAutomationSnapshotInput["includeVisibleText"];
+  readonly diagnosticsMode?: PreviewAutomationSnapshotInput["diagnosticsMode"];
+  readonly diff?: PreviewAutomationSnapshotInput["diff"];
+};
+
+/** One compact-tree cache and diagnostics cursor set per page. */
+const snapshotStates = new WeakMap<Page, SnapshotTabState>();
+
+const snapshotStateFor = (page: Page) => {
+  let state = snapshotStates.get(page);
+  if (!state) {
+    state = new SnapshotTabState();
+    snapshotStates.set(page, state);
+  }
+  return state;
 };
 
 /** The scale a page renders at and its viewport in device-independent pixels. */
@@ -779,14 +804,11 @@ const capture = async (
           Pick<PreviewAutomationSnapshot, "url" | "title" | "loading" | "visibleText">
         >,
     ),
-    // A cheap real frame still sizes the screenshot; computing it from metrics drifted from the PNG.
-    track("screenshot", () =>
-      metadataOnly
-        ? captureViewport(input.cdp, { format: "jpeg", quality: 10 }).then((data) => ({
-            data,
-            full: undefined,
-          }))
-        : captureViewport(input.cdp, { format: "png" }).then(async (full) =>
+    // A metadata-only snapshot sizes its screenshot from the metrics; no pixels are needed.
+    metadataOnly
+      ? Promise.resolve(null)
+      : track("screenshot", () =>
+          captureViewport(input.cdp, { format: "png" }).then(async (full) =>
             scale < 1
               ? {
                   data: await shrinkPng(input.cdp, full, scale),
@@ -794,17 +816,24 @@ const capture = async (
                 }
               : { data: full, full: undefined },
           ),
-    ),
+        ),
   ]);
   void pageAndScreenshot.catch(constVoid);
   // Leaves time for the second read; a frame that never loads holds the tree until then.
-  const tree = await track("accessibility tree", () =>
-    input.page.ariaSnapshot({
-      mode: "ai",
-      boxes: true,
-      timeout: Math.max(1, deadline - Date.now() - 2_000),
-    }),
-  );
+  const snapshotTimeout = () => Math.max(1, deadline - Date.now() - 2_000);
+  const tree = await track("accessibility tree", () => {
+    if (input.scope !== "subtree") {
+      return input.page.ariaSnapshot({ mode: "ai", boxes: true, timeout: snapshotTimeout() });
+    }
+    const root = targetLocator(input.page, { locator: input.rootLocator });
+    if (root === null) {
+      throw new ServerBrowserOperationError({
+        tag: "PreviewAutomationInvalidSelectorError",
+        message: "scope 'subtree' needs a rootLocator that names an element.",
+      });
+    }
+    return root.ariaSnapshot({ mode: "ai", boxes: true, timeout: snapshotTimeout() });
+  });
   const after = await track("frames", () => read(before));
   // A value that changed meanwhile may be in the tree under neither reading.
   if (after.some((values, i) => values && JSON.stringify(values) !== JSON.stringify(before[i])))
@@ -822,33 +851,90 @@ const capture = async (
     void iframe.dispose().catch(constVoid);
     if (frame && unread.includes(frame)) throw frameUnanswered();
   }
-  const [page, { full, data }] = await pageAndScreenshot;
+  const [page, shot] = await pageAndScreenshot;
   if (state.generation !== generation) throw pageChanged();
   const mask = (text: string) => (dotted ? text.replace(dotted, MASKED_VALUE) : text);
   // Redacted before the cut, so a payload crossing it can't leave its start showing, and before
   // masking, which could hide the `data:` scheme behind a password value's dots.
   const redacted = withoutTreeDataPayloads(tree);
-  const accessibilityTree = (dotted ? maskTree(redacted, dotted) : redacted)
-    .slice(0, MAX_VISIBLE_TEXT_LENGTH)
-    .replace(/\[ref=((?:f\d+)?e\d+)\]/g, (_match, nativeRef: string) => {
+  // Shaping and truncation happen after redaction and masking; refs are rewritten last so a
+  // collapsed or clipped node never leaves a ref the caller can act on but the tree omits.
+  const rawAccessibilityTree = (dotted ? maskTree(redacted, dotted) : redacted).replace(
+    /\[ref=((?:f\d+)?e\d+)\]/g,
+    (_match, nativeRef: string) => {
       const ref = `t3-${generation}-${nativeRef}`;
       state.refs.set(ref, nativeRef);
       return `[ref=${ref}]`;
-    });
+    },
+  );
   return {
     ...page,
     url: withoutDataPayload(page.url),
     // Mask text before truncating so a value crossing the cut cannot leak its prefix.
-    visibleText: mask(page.visibleText).slice(0, MAX_VISIBLE_TEXT_LENGTH),
-    accessibilityTree,
+    visibleText: mask(page.visibleText),
+    rawAccessibilityTree,
+    viewport,
+    renderScale,
     consoleEntries: [...input.consoleEntries],
     networkEntries: [...input.networkEntries],
     actionTimeline: [...input.actionTimeline],
-    // Reports the size the PNG path would have shrunk to.
+    // A metadata-only snapshot reports the size the PNG path would have shrunk to.
     screenshot: metadataOnly
-      ? scaledSize(jpegSize(data), scale)
-      : { mimeType: "image/png" as const, data, ...pngSize(data) },
-    ...(full !== undefined ? { fullScreenshot: { data: full, ...pngSize(full) } } : {}),
+      ? scaledSize(
+          {
+            width: Math.round(viewport.width * renderScale),
+            height: Math.round(viewport.height * renderScale),
+          },
+          scale,
+        )
+      : { mimeType: "image/png" as const, data: shot!.data, ...pngSize(shot!.data) },
+    ...(shot?.full !== undefined
+      ? { fullScreenshot: { data: shot.full, ...pngSize(shot.full) } }
+      : {}),
+  };
+};
+
+type CapturedSnapshot = Awaited<ReturnType<typeof capture>>;
+
+const finalizeSnapshot = (input: SnapshotInput, captured: CapturedSnapshot) => {
+  const state = snapshotStateFor(input.page);
+  const clipped =
+    input.scope === "viewport"
+      ? clipAccessibilityTreeToViewport(captured.rawAccessibilityTree, captured.viewport)
+      : captured.rawAccessibilityTree;
+  const compact = compactAccessibilityTree(clipped, {
+    includeBoxes: input.includeBoxes,
+    interactiveOnly: input.interactiveOnly,
+  });
+  const { tree, isDiff } = state.tree(compact, input.diff === true);
+  state.commitTree(compact);
+  const diagnostics = state.diagnostics(
+    {
+      consoleEntries: captured.consoleEntries,
+      networkEntries: captured.networkEntries,
+    },
+    input.diagnosticsMode ?? "delta-errors",
+  );
+  state.commitDiagnostics({
+    consoleEntries: captured.consoleEntries,
+    networkEntries: captured.networkEntries,
+  });
+  const {
+    rawAccessibilityTree: _raw,
+    viewport: _viewport,
+    renderScale: _renderScale,
+    ...rest
+  } = captured;
+  return {
+    ...rest,
+    accessibilityTree: tree.slice(0, MAX_VISIBLE_TEXT_LENGTH),
+    visibleText:
+      input.includeVisibleText === true
+        ? captured.visibleText.slice(0, MAX_VISIBLE_TEXT_LENGTH)
+        : "",
+    consoleEntries: diagnostics.consoleEntries,
+    networkEntries: diagnostics.networkEntries,
+    ...(isDiff ? { isDiff: true } : {}),
   };
 };
 
@@ -881,11 +967,16 @@ const runSnapshot = async (input: SnapshotInput, metadataOnly: boolean) => {
   }
 };
 
-export const snapshot = (input: SnapshotInput) =>
-  runSnapshot(input, false) as Promise<PreviewAutomationSnapshot>;
+export const snapshot = async (input: SnapshotInput): Promise<PreviewAutomationSnapshot> =>
+  finalizeSnapshot(input, await runSnapshot(input, false)) as unknown as PreviewAutomationSnapshot;
 
-export const snapshotMetadata = (input: SnapshotInput) =>
-  runSnapshot(input, true) as Promise<PreviewAutomationSnapshotMetadata>;
+export const snapshotMetadata = async (
+  input: SnapshotInput,
+): Promise<PreviewAutomationSnapshotMetadata> =>
+  finalizeSnapshot(
+    input,
+    await runSnapshot(input, true),
+  ) as unknown as PreviewAutomationSnapshotMetadata;
 
 /** Return when a dialog opens; waiting for the action to finish would block until dialog resolution. */
 export const click = async (

@@ -140,6 +140,7 @@ import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewTunnel from "./preview/PreviewTunnel.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as PreviewAgentActivity from "./preview/PreviewAgentActivity.ts";
+import * as BrowserBackendRegistry from "./preview/BrowserBackendRegistry.ts";
 import * as BrowserCookieReader from "./preview/BrowserCookieReader.ts";
 import * as DesktopBrowserChannel from "./preview/DesktopBrowserChannel.ts";
 import * as ServerBrowserStream from "./preview/ServerBrowserStream.ts";
@@ -1495,7 +1496,12 @@ const layerMakeServer = Layer.unwrap(
           ),
         ),
         Layer.provide(UsageLimitLogin.layer),
-        Layer.provide(ServerBrowser.layer.pipe(Layer.provide(PreviewAgentActivity.layer))),
+        Layer.provide(
+          ServerBrowser.layer.pipe(
+            Layer.provide(PreviewAgentActivity.layer),
+            Layer.provide(BrowserBackendRegistry.layer),
+          ),
+        ),
         Layer.provide(PreviewBrowser.layer),
         Layer.provide(PreviewAutomationBroker.layer),
         Layer.provideMerge(layerRuntimeServices),

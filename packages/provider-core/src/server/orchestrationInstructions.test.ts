@@ -160,4 +160,34 @@ describe("T3 device instructions", () => {
     });
     assert.include(switched, "use your native tool");
   });
+
+  it("leaves out browser notes when the session has no preview capability", () => {
+    const state = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: false,
+    } as const;
+    const withoutBrowser = t3AcpPromptWithInstructions({ prompt: "Fix the bug.", state });
+    assert.notInclude(withoutBrowser, "## T3 Code browser");
+    assert.include(withoutBrowser, T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim());
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt: "Again.", state, previousState: state }),
+      "Again.",
+    );
+
+    // Turning access on mid-thread resends the notes the first turn omitted.
+    const enabled = t3AcpPromptWithInstructions({
+      prompt: "Open the page.",
+      state: { ...state, hasBrowserTools: true },
+      previousState: state,
+    });
+    assert.include(enabled, "## T3 Code browser");
+    // An older state without the flag keeps the always-on behavior.
+    const legacy = t3AcpPromptWithInstructions({
+      prompt: "Open the page.",
+      state: { interactionMode: "default", hasT3Mcp: true, hasDeviceTools: false },
+    });
+    assert.include(legacy, "## T3 Code browser");
+  });
 });

@@ -11404,6 +11404,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasT3Mcp: mcpSession !== undefined,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
+            // A session issued before capabilities existed injected the browser notes; keep that.
+            hasBrowserTools:
+              mcpSession !== undefined &&
+              (mcpSession.capabilities === undefined || mcpSession.capabilities.has("preview")),
             nativeSubagents,
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),

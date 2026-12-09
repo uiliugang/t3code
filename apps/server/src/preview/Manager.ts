@@ -2,6 +2,7 @@ import {
   type PreviewCloseInput,
   type PreviewEvent,
   type PreviewError,
+  type PreviewHandoffState,
   PreviewInvalidUrlError,
   type PreviewListInput,
   type PreviewListResult,
@@ -12,6 +13,7 @@ import {
   FILL_PREVIEW_VIEWPORT,
   PreviewSessionLookupError,
   type PreviewSessionSnapshot,
+  type ThreadId,
 } from "@t3tools/contracts";
 import {
   isPreviewUrlNormalizationError,
@@ -66,6 +68,12 @@ export class PreviewManager extends Context.Service<
     readonly adjust: (
       input: PreviewAdjustInput,
     ) => Effect.Effect<PreviewSessionSnapshot, PreviewError>;
+    /** Publishes or clears the human-takeover request for a tab. */
+    readonly setHandoff: (input: {
+      readonly threadId: ThreadId;
+      readonly tabId: string;
+      readonly handoff: PreviewHandoffState | null;
+    }) => Effect.Effect<void, PreviewError>;
     readonly close: (input: PreviewCloseInput) => Effect.Effect<void, PreviewError>;
     /** Runs before closed events publish, while clients still own their page surfaces. */
     readonly registerBeforeClose: (
@@ -417,6 +425,34 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     },
   );
 
+  const setHandoff: PreviewManager["Service"]["setHandoff"] = Effect.fn(
+    "PreviewManager.setHandoff",
+  )(function* (input) {
+    yield* mutateExistingSession(
+      input.threadId,
+      input.tabId,
+      Effect.fn("PreviewManager.setSessionHandoff")(function* (session) {
+        const snapshot: PreviewSessionSnapshot = {
+          ...session.snapshot,
+          handoff: input.handoff,
+          updatedAt: yield* currentIsoTimestamp,
+        };
+        return {
+          next: { ...session, snapshot },
+          // Clients learn about a takeover request through the usual session event.
+          emit: {
+            type: "resized",
+            threadId: session.threadId,
+            tabId: session.tabId,
+            createdAt: snapshot.updatedAt,
+            snapshot,
+          },
+          result: undefined,
+        };
+      }),
+    );
+  });
+
   const close: PreviewManager["Service"]["close"] = Effect.fn("PreviewManager.close")(
     function* (input) {
       // Unload runs outside the state lock; tabs opened meanwhile belong to a later close.
@@ -520,6 +556,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     announce,
     resize,
     adjust,
+    setHandoff,
     close,
     registerBeforeClose,
     list,

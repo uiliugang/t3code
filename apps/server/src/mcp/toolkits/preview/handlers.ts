@@ -13,9 +13,11 @@ import {
   type ToolActivityIcon,
   type ThreadId,
   type PreviewAutomationOperation,
+  type PreviewAutomationHandoffResult,
   type PreviewAutomationOpenInput,
   type PreviewAutomationRecordingStatus,
   type PreviewAutomationResizeResult,
+  type PreviewAutomationRunResult,
   type PreviewAutomationSetColorSchemeResult,
   type PreviewAutomationSnapshot,
   type PreviewAutomationSnapshotMetadata,
@@ -268,6 +270,17 @@ const handlers = {
   ),
   preview_wait_for: McpToolAccess.readsAsCaller((input) =>
     invokeTargeted<object>("waitFor", input, input.timeoutMs),
+  ),
+  // The broker's wait must outlast the script's own deadline by the host response grace.
+  preview_run: McpToolAccess.actsAsCaller((input) =>
+    invokeTargeted<PreviewAutomationRunResult>("run", input, (input.timeoutMs ?? 30_000) + 5_000),
+  ),
+  preview_handoff: McpToolAccess.actsAsCaller((input) =>
+    invokeTargeted<PreviewAutomationHandoffResult>(
+      "handoff",
+      input,
+      (input.timeoutMs ?? 60_000) + 5_000,
+    ),
   ),
   preview_recording_start: McpToolAccess.actsAsCaller((input) =>
     invokeTargeted<PreviewAutomationRecordingStatus>("recordingStart", input ?? {}).pipe(

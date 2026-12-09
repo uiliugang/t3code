@@ -152,6 +152,7 @@ describe("server browser element refs", () => {
       page,
       cdp,
       renderScale: 1,
+      includeVisibleText: true,
       consoleEntries: [],
       networkEntries: [],
       actionTimeline: [],
