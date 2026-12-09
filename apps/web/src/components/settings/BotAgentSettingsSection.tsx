@@ -52,6 +52,7 @@ import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { BotDetailsItemsRow } from "./BotDetailsItemsRow";
 import { useSettingsScope } from "./SettingsScopeContext";
 import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
@@ -375,6 +376,8 @@ function BotAgentSettingsSection({
             </div>
           }
         />
+
+        <BotDetailsItemsRow />
 
         <SettingsRow
           serverScoped

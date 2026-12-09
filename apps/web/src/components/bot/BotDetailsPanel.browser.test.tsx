@@ -1,0 +1,242 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
+import type * as React from "react";
+import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
+
+const state = vi.hoisted(() => ({
+  configs: null as unknown,
+  threads: [] as unknown[],
+  projects: [] as unknown[],
+  delegated: new Set<string>(),
+  settings: null as Record<string, unknown> | null,
+}));
+
+vi.mock(import("@tanstack/react-router"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useNavigate: () => vi.fn(),
+}));
+// The permission atom resolves through the app registry, which this test does not build.
+vi.mock(import("@effect/atom-react"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useAtomValue: (() => true) as never,
+}));
+vi.mock(import("../../state/entities"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useServerConfigs: (() => state.configs) as never,
+  useQuietThreadShells: (() => state.threads) as never,
+  useProjects: (() => state.projects) as never,
+  useDelegatedUnderParent: (() => state.delegated) as never,
+}));
+vi.mock(import("../../state/environments"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useEnvironmentProviders: (() => new Map()) as never,
+}));
+vi.mock(import("../../state/use-atom-command"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  // Applying the patch in place lets a rerender observe the new supervision settings.
+  useAtomCommand: (() => (call: { readonly input: { readonly patch: object } }) => {
+    if (state.settings !== null) Object.assign(state.settings, call.input.patch);
+    return Promise.resolve({ _tag: "Success" });
+  }) as never,
+}));
+// The card's popover and its measuring effects are covered elsewhere; rendering its body keeps
+// these assertions about which Bot sections exist and what the context menu offers.
+vi.mock(import("../chat/ThreadDetailsCard"), () => ({
+  ThreadDetailsCard: ({
+    children,
+    onContextMenu,
+  }: {
+    children: (density: "full") => React.ReactNode;
+    onContextMenu?: React.MouseEventHandler<HTMLDivElement>;
+  }) => (
+    <div data-thread-details-card onContextMenu={onContextMenu}>
+      {children("full")}
+    </div>
+  ),
+}));
+// The other cards need projections this test does not build; markers prove the Bot card rendered them.
+vi.mock(import("../chat/ThreadRelationshipsControl"), () => ({
+  ThreadRelationshipsPanel: () => <div data-testid="bot-lineage">Lineage</div>,
+}));
+vi.mock(import("../chat/ThreadDetailsMachineLoad"), () => ({
+  ThreadDetailsMachineLoad: () => <div data-testid="bot-machine-load">Machine load</div>,
+}));
+
+import { act, render } from "../../../test/render";
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { PopoverCreateHandle } from "../ui/popover";
+import { BotDetailsPanel } from "./BotDetailsPanel";
+import { BotSupervisedThreadsPanel } from "./BotSupervisedThreadsPanel";
+
+const ENV = EnvironmentId.make("env:local");
+const THREAD = ThreadId.make("bot-thread");
+
+function shell(
+  id: string,
+  overrides: Partial<EnvironmentThreadShell> = {},
+): EnvironmentThreadShell {
+  return {
+    environmentId: ENV,
+    id: ThreadId.make(id),
+    projectId: ProjectId.make("proj:1"),
+    title: id,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    handoff: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    latestRun: null,
+    runtime: null,
+    pullRequests: [],
+    updatedAt: "2026-08-07T10:00:00Z",
+    lineage: { parentThreadId: null, relationshipToParent: null, sideChat: false },
+    source: { status: "idle" },
+    ...overrides,
+  } as unknown as EnvironmentThreadShell;
+}
+
+function setupState(settings: Record<string, unknown>) {
+  // Reset client settings so a case cannot inherit another case's panel preferences.
+  __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+  state.settings = settings;
+  state.configs = new Map([[ENV, { settings }]]);
+  state.threads = [shell("alpha", { title: "Alpha" })];
+  state.projects = [];
+  state.delegated = new Set();
+}
+
+function setClientSettings(overrides: Partial<typeof DEFAULT_CLIENT_SETTINGS>) {
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    ...overrides,
+    uiLanguage: "en",
+  });
+}
+
+function renderBotDetailsPanel() {
+  return render(
+    <BotDetailsPanel
+      environmentId={ENV}
+      threadId={THREAD}
+      taskList={null}
+      anchor={{ current: null }}
+      handle={PopoverCreateHandle()}
+    />,
+  );
+}
+
+it("renders Bot details items independently of regular thread details items", async () => {
+  setupState({
+    ...DEFAULT_SERVER_SETTINGS,
+    botEnabled: true,
+    botThreadId: null,
+    botGlobalSupervision: true,
+    botExcludedThreadIds: [],
+    botWatchedThreadIds: [],
+  });
+  setClientSettings({
+    threadDetailsItems: { lineage: false, tasks: false, machineLoad: false },
+    botDetailsItems: {},
+  });
+
+  await using _screen = await renderBotDetailsPanel();
+
+  // The Bot card shows its own sections even though the regular details card hides all three.
+  await expect.element(page.getByTestId("bot-lineage")).toBeVisible();
+  await expect.element(page.getByTestId("bot-machine-load")).toBeVisible();
+  await expect.element(page.getByRole("region", { name: "Supervised threads" })).toBeVisible();
+
+  const card = document.querySelector("[data-thread-details-card]");
+  await act(async () => {
+    card?.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 40 }),
+    );
+  });
+
+  for (const name of ["Lineage", "Supervised threads", "Agent tasks", "Machine load"]) {
+    await expect.element(page.getByRole("menuitemcheckbox", { name })).toBeVisible();
+  }
+  await expect.element(page.getByRole("menuitem", { name: "Reset to default" })).toBeVisible();
+  expect(page.getByRole("menuitemcheckbox", { name: "Automations" }).query()).toBeNull();
+});
+
+it("offers Choose what to show when every Bot item is hidden and restores one", async () => {
+  setupState({
+    ...DEFAULT_SERVER_SETTINGS,
+    botEnabled: true,
+    botThreadId: null,
+  });
+  setClientSettings({
+    botDetailsItems: {
+      lineage: false,
+      supervisedThreads: false,
+      tasks: false,
+      machineLoad: false,
+    },
+  });
+
+  await using _screen = await renderBotDetailsPanel();
+
+  const choose = page.getByText("Choose what to show");
+  await expect.element(choose).toBeVisible();
+  await choose.click();
+
+  const lineage = page.getByRole("menuitemcheckbox", { name: "Lineage" });
+  await expect.element(lineage).not.toBeChecked();
+  await lineage.click();
+
+  await expect.element(page.getByTestId("bot-lineage")).toBeVisible();
+});
+
+it("pauses and resumes supervision from the Bot details card", async () => {
+  setupState({
+    ...DEFAULT_SERVER_SETTINGS,
+    botEnabled: true,
+    botThreadId: null,
+    botGlobalSupervision: true,
+    botExcludedThreadIds: [],
+    botWatchedThreadIds: [],
+  });
+
+  await using screen = await render(<BotSupervisedThreadsPanel environmentId={ENV} />);
+
+  await expect.element(page.getByText("Alpha", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Pause Bot supervision" }).click();
+  await screen.rerender(<BotSupervisedThreadsPanel environmentId={ENV} />);
+
+  await expect.element(page.getByText("No active threads to supervise.")).toBeVisible();
+  const pausedGroup = page.getByRole("button", { name: /Paused/ });
+  await expect.element(pausedGroup).toBeVisible();
+
+  await pausedGroup.click();
+  await expect.element(page.getByRole("button", { name: "Resume Bot supervision" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Resume Bot supervision" }).click();
+  await screen.rerender(<BotSupervisedThreadsPanel environmentId={ENV} />);
+
+  await expect.element(page.getByText("Alpha", { exact: true })).toBeVisible();
+  expect(page.getByRole("button", { name: /Paused/ }).query()).toBeNull();
+});
+
+it("explains how to opt in when no thread is supervised", async () => {
+  setupState({
+    ...DEFAULT_SERVER_SETTINGS,
+    botEnabled: true,
+    botThreadId: null,
+    botGlobalSupervision: false,
+  });
+
+  await using _screen = await render(<BotSupervisedThreadsPanel environmentId={ENV} />);
+
+  await expect.element(page.getByText(/No supervised threads yet/)).toBeVisible();
+  await expect.element(page.getByText(/Mention @Bot in a thread/)).toBeVisible();
+});

@@ -91,6 +91,7 @@ import {
 } from "../../modelSelection";
 import { useTextGenerationTargets } from "../../textGenerators";
 import { ensureLocalApi, readLocalApi } from "../../localApi";
+import { RESET_BOT_DETAILS_ITEMS } from "../bot/botDetailsItems";
 import { RESET_THREAD_DETAILS_ITEMS } from "../chat/threadDetailsItems";
 import { isMacPlatform } from "../../lib/utils";
 import {
@@ -709,6 +710,7 @@ function useSettingsRestore(onRestored: () => void) {
       threadTitleInstructions: DEFAULT_UNIFIED_SETTINGS.threadTitleInstructions,
       sidebarRowLayout: DEFAULT_UNIFIED_SETTINGS.sidebarRowLayout,
       ...RESET_THREAD_DETAILS_ITEMS,
+      ...RESET_BOT_DETAILS_ITEMS,
       fontFamilySans: DEFAULT_UNIFIED_SETTINGS.fontFamilySans,
       fontFamilyComposer: DEFAULT_UNIFIED_SETTINGS.fontFamilyComposer,
       fontFamilyCode: DEFAULT_UNIFIED_SETTINGS.fontFamilyCode,

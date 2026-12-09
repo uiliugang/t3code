@@ -5,6 +5,7 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import {
   isListedThreadLineage,
   type EnvironmentId,
@@ -288,6 +289,65 @@ export function summarizeBotStatus(input: {
     pendingSupervisedCount,
     workingSupervisedCount,
   };
+}
+
+export interface BotSupervisedThreadsView {
+  readonly supervised: ReadonlyArray<EnvironmentThreadShell>;
+  readonly paused: ReadonlyArray<EnvironmentThreadShell>;
+}
+
+function supervisedPriorityTier(thread: EnvironmentThreadShell): number {
+  if (thread.hasPendingApprovals || thread.hasPendingUserInput) return 0;
+  if (isThreadWorking(thread)) return 1;
+  if (thread.source.status === "failed") return 2;
+  if (thread.pullRequests.some((pr) => pr.watch != null)) return 3;
+  return 4;
+}
+
+export function selectBotSupervisedThreads(input: {
+  readonly environmentId: EnvironmentId;
+  readonly settings: Pick<
+    ServerSettings,
+    | "botEnabled"
+    | "botThreadId"
+    | "botGlobalSupervision"
+    | "botExcludedThreadIds"
+    | "botWatchedThreadIds"
+  >;
+  readonly threads: readonly EnvironmentThreadShell[];
+  readonly delegatedUnderParent?: ReadonlySet<string>;
+}): BotSupervisedThreadsView {
+  const { environmentId, settings, threads, delegatedUnderParent } = input;
+  const supervised: EnvironmentThreadShell[] = [];
+  const paused: EnvironmentThreadShell[] = [];
+  // Only list what the ordinary thread lists show: not archived, not nested under a listed
+  // parent, and not a departed handoff copy whose continuation is also listed. Do not scope by
+  // environment here: a cross-environment handoff continuation lives elsewhere, so filtering it
+  // out first would hide the local departed copy's continuation and leave the copy listed.
+  const visibleThreads = filterVisibleThreadListThreads(threads, { delegatedUnderParent });
+
+  for (const thread of visibleThreads) {
+    if (thread.environmentId !== environmentId) continue;
+    // Eligibility already excludes settled threads through `isSettledThread`, the same helper the
+    // action menus use, so both paths agree on what supervision may observe.
+    if (!isBotSupervisionEligible(thread, settings)) continue;
+    if (isThreadSupervisedByBot(thread.id, settings)) {
+      supervised.push(thread);
+    } else if (settings.botGlobalSupervision && settings.botExcludedThreadIds.includes(thread.id)) {
+      paused.push(thread);
+    }
+  }
+
+  const byUpdatedDesc = (left: EnvironmentThreadShell, right: EnvironmentThreadShell) =>
+    Date.parse(right.updatedAt) - Date.parse(left.updatedAt);
+
+  supervised.sort(
+    (left, right) =>
+      supervisedPriorityTier(left) - supervisedPriorityTier(right) || byUpdatedDesc(left, right),
+  );
+  paused.sort(byUpdatedDesc);
+
+  return { supervised, paused };
 }
 
 export function resolveBotIndicatorState(status: BotStatusSummary): BotIndicatorState {

@@ -1,4 +1,3 @@
-import { DEFAULT_BOT_ACTIVITY_WINDOW } from "@t3tools/contracts";
 import type { EditorId } from "@t3tools/contracts";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { ProjectId } from "@t3tools/contracts";
@@ -105,8 +104,6 @@ interface ThreadDetailsPanelProps extends Pick<
   onDeleteProjectScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
   usage: ThreadDetailsUsageInput;
   taskList: TaskListPlan | null;
-  /** The Bot thread has no git workspace, so only its relationships, automations, and usage show. */
-  isBotThread?: boolean;
 }
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
@@ -252,155 +249,154 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
     >
       {(density) => {
         // Section flags follow the rows that will render, so no empty section steals the divider rule.
-        const botThread = props.isBotThread === true;
         const show = {
           // The inline toolbar also owns composer controls while the duplicate strip is hidden.
           environment:
-            !botThread &&
-            (density === "full" || props.branchToolbarRef !== undefined) &&
-            visible.environment,
+            (density === "full" || props.branchToolbarRef !== undefined) && visible.environment,
           openIn:
-            !botThread &&
             visible.openIn &&
             ((density !== "essential" && props.showOpenInPicker) ||
               (showTerminalButton && props.gitCwd !== null)),
-          scripts: !botThread && visible.scripts && props.activeProjectScripts !== undefined,
-          branch: !botThread && offersGit && folderIsRepo && visible.branch,
+          scripts: visible.scripts && props.activeProjectScripts !== undefined,
+          branch: offersGit && folderIsRepo && visible.branch,
           // Without a branch selector, linked pull requests still need somewhere to show.
-          pullRequests: !botThread && !(offersGit && folderIsRepo) && visible.branch,
+          pullRequests: !(offersGit && folderIsRepo) && visible.branch,
           // A plain folder that tracks repositories is not asked to become one itself.
           git:
-            !botThread &&
             offersGit &&
             props.activeProjectName !== undefined &&
             (folderIsRepo || (!tracksFolders && taskFolder === null)) &&
             (visible.gitActions || (visible.changes && folderIsRepo)),
           // Also for a project that tracks nothing: a thread can change a submodule.
-          repositories: !botThread && offersGit && density !== "essential" && visible.gitActions,
+          repositories: offersGit && density !== "essential" && visible.gitActions,
         };
         const blocks: Record<ThreadDetailsBlockId, ReactNode> = {
-          environment: botThread ? null : show.environment ||
-            (!workspace && configuredRoots && configuredRoots.length > 1) ? (
-            <>
-              {!workspace && configuredRoots && configuredRoots.length > 1 ? (
-                <div className="border-b border-border px-4 py-3 text-xs text-muted-foreground">
-                  <p className="font-medium text-foreground">
-                    {configuredRoots.map((root) => root.alias).join(" · ")}
-                  </p>
-                  <p className="mt-1">
-                    {t(
-                      props.envMode === "worktree"
-                        ? "Creates one worktree per repository. The task starts when all repositories are ready."
-                        : "This task uses all configured repositories in their current directories.",
-                    )}
-                  </p>
-                </div>
-              ) : null}
-              {show.environment ? (
-                <BranchToolbar
-                  layout="panel"
-                  panelSection="workspace"
-                  availableEnvironments={props.availableEnvironments}
-                  {...(props.onEnvironmentChange
-                    ? { onEnvironmentChange: props.onEnvironmentChange }
-                    : {})}
-                  autoEnvironmentLabel={props.autoEnvironmentLabel}
-                  onAutoEnvironment={props.onAutoEnvironment}
-                  {...branchToolbarProps}
-                  // Workspace modes follow the composer's rule, not this folder's own status.
-                  showGitControls={props.offersWorkspaceModes}
-                />
-              ) : null}
-            </>
-          ) : null,
-          openIn: botThread ? null : show.openIn && !workspace ? (
-            <OpenInPicker
-              keybindings={props.keybindings}
-              environmentId={props.environmentId}
-              availableEditors={props.availableEditors}
-              openInCwd={props.gitCwd}
-              enableShortcut={props.openInShortcutEnabled}
-              displayMode="panel"
-              canOpenTerminal={terminals.canWrite()}
-              onOpenTerminal={
-                showTerminalButton && props.gitCwd
-                  ? () => {
-                      if (!props.gitCwd) return;
-                      const launched = terminals.launchTerminal({
-                        location: {
-                          cwd: props.gitCwd,
-                          worktreePath: props.worktreePath,
-                        },
-                        place: (terminalId) =>
-                          useRightPanelStore.getState().openTerminal(activeThreadRef, terminalId),
-                      });
-                      if (launched) void launched.result;
-                    }
-                  : undefined
-              }
-            />
-          ) : null,
-          scripts: botThread ? null : show.scripts && props.activeProjectScripts ? (
-            <ProjectScriptsControl
-              environmentId={props.environmentId}
-              displayMode="panel"
-              scripts={props.activeProjectScripts}
-              repositories={project?.workspaceConfig?.roots}
-              fileScripts={t3File.scripts}
-              onActionsMenuOpen={t3File.refresh}
-              preferredScriptId={props.preferredScriptId}
-              onRunScript={props.onRunProjectScript}
-              onAddScript={props.onAddProjectScript}
-              onUpdateScript={props.onUpdateProjectScript}
-              onDeleteScript={props.onDeleteProjectScript}
-            />
-          ) : null,
-          branch: botThread ? null : !workspace &&
+          environment:
+            show.environment || (!workspace && configuredRoots && configuredRoots.length > 1) ? (
+              <>
+                {!workspace && configuredRoots && configuredRoots.length > 1 ? (
+                  <div className="border-b border-border px-4 py-3 text-xs text-muted-foreground">
+                    <p className="font-medium text-foreground">
+                      {configuredRoots.map((root) => root.alias).join(" · ")}
+                    </p>
+                    <p className="mt-1">
+                      {t(
+                        props.envMode === "worktree"
+                          ? "Creates one worktree per repository. The task starts when all repositories are ready."
+                          : "This task uses all configured repositories in their current directories.",
+                      )}
+                    </p>
+                  </div>
+                ) : null}
+                {show.environment ? (
+                  <BranchToolbar
+                    layout="panel"
+                    panelSection="workspace"
+                    availableEnvironments={props.availableEnvironments}
+                    {...(props.onEnvironmentChange
+                      ? { onEnvironmentChange: props.onEnvironmentChange }
+                      : {})}
+                    autoEnvironmentLabel={props.autoEnvironmentLabel}
+                    onAutoEnvironment={props.onAutoEnvironment}
+                    {...branchToolbarProps}
+                    // Workspace modes follow the composer's rule, not this folder's own status.
+                    showGitControls={props.offersWorkspaceModes}
+                  />
+                ) : null}
+              </>
+            ) : null,
+          openIn:
+            show.openIn && !workspace ? (
+              <OpenInPicker
+                keybindings={props.keybindings}
+                environmentId={props.environmentId}
+                availableEditors={props.availableEditors}
+                openInCwd={props.gitCwd}
+                enableShortcut={props.openInShortcutEnabled}
+                displayMode="panel"
+                canOpenTerminal={terminals.canWrite()}
+                onOpenTerminal={
+                  showTerminalButton && props.gitCwd
+                    ? () => {
+                        if (!props.gitCwd) return;
+                        const launched = terminals.launchTerminal({
+                          location: {
+                            cwd: props.gitCwd,
+                            worktreePath: props.worktreePath,
+                          },
+                          place: (terminalId) =>
+                            useRightPanelStore.getState().openTerminal(activeThreadRef, terminalId),
+                        });
+                        if (launched) void launched.result;
+                      }
+                    : undefined
+                }
+              />
+            ) : null,
+          scripts:
+            show.scripts && props.activeProjectScripts ? (
+              <ProjectScriptsControl
+                environmentId={props.environmentId}
+                displayMode="panel"
+                scripts={props.activeProjectScripts}
+                repositories={project?.workspaceConfig?.roots}
+                fileScripts={t3File.scripts}
+                onActionsMenuOpen={t3File.refresh}
+                preferredScriptId={props.preferredScriptId}
+                onRunScript={props.onRunProjectScript}
+                onAddScript={props.onAddProjectScript}
+                onUpdateScript={props.onUpdateProjectScript}
+                onDeleteScript={props.onDeleteProjectScript}
+              />
+            ) : null,
+          branch:
+            !workspace &&
             (show.branch ||
               show.pullRequests ||
               (props.gitCwd && showIssues && issuesPlacement === "inline")) ? (
-            <>
-              {show.branch ? (
-                <BranchToolbar
-                  layout="panel"
-                  panelSection="branch"
-                  {...(props.branchToolbarRef ? { ref: props.branchToolbarRef } : {})}
-                  {...branchToolbarProps}
-                />
-              ) : null}
-              {show.pullRequests ? (
-                <ThreadDetailsThreadPrRows
-                  threadRef={activeThreadRef}
-                  project={project}
-                  composerTarget={props.composerDraftTarget}
-                />
-              ) : null}
-              {!workspace && props.gitCwd && showIssues && issuesPlacement === "inline" ? (
-                <div className="space-y-1">
-                  <BranchIssuesPanel
-                    environmentId={props.environmentId}
-                    cwd={props.gitCwd}
-                    projectId={props.projectId}
-                    {...(props.isServerThread ? { threadId: props.threadId } : {})}
+              <>
+                {show.branch ? (
+                  <BranchToolbar
+                    layout="panel"
+                    panelSection="branch"
+                    {...(props.branchToolbarRef ? { ref: props.branchToolbarRef } : {})}
+                    {...branchToolbarProps}
                   />
-                </div>
-              ) : null}
-            </>
-          ) : null,
-          git: botThread ? null : !workspace && show.git && props.gitCwd ? (
-            <GitActionsControl
-              compact={density !== "full"}
-              showActions={visible.gitActions}
-              showChanges={visible.changes}
-              gitCwd={props.gitCwd}
-              name={props.activeProjectName ?? ""}
-              workspaceMutationId={props.workspaceMutationId}
-              activeThreadRef={activeThreadRef}
-              {...(props.draftId ? { draftId: props.draftId } : {})}
-              {...(props.onOpenChanges ? { onOpenChanges: props.onOpenChanges } : {})}
-            />
-          ) : null,
-          repositories: botThread ? null : workspace ? (
+                ) : null}
+                {show.pullRequests ? (
+                  <ThreadDetailsThreadPrRows
+                    threadRef={activeThreadRef}
+                    project={project}
+                    composerTarget={props.composerDraftTarget}
+                  />
+                ) : null}
+                {!workspace && props.gitCwd && showIssues && issuesPlacement === "inline" ? (
+                  <div className="space-y-1">
+                    <BranchIssuesPanel
+                      environmentId={props.environmentId}
+                      cwd={props.gitCwd}
+                      projectId={props.projectId}
+                      {...(props.isServerThread ? { threadId: props.threadId } : {})}
+                    />
+                  </div>
+                ) : null}
+              </>
+            ) : null,
+          git:
+            !workspace && show.git && props.gitCwd ? (
+              <GitActionsControl
+                compact={density !== "full"}
+                showActions={visible.gitActions}
+                showChanges={visible.changes}
+                gitCwd={props.gitCwd}
+                name={props.activeProjectName ?? ""}
+                workspaceMutationId={props.workspaceMutationId}
+                activeThreadRef={activeThreadRef}
+                {...(props.draftId ? { draftId: props.draftId } : {})}
+                {...(props.onOpenChanges ? { onOpenChanges: props.onOpenChanges } : {})}
+              />
+            ) : null,
+          repositories: workspace ? (
             <>
               {workspace.resources.map((resource) => (
                 <RepositoryDetails
@@ -453,39 +449,23 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
             />
           ) : null,
           servers:
-            !botThread && density === "full" && !props.draftId && visible.servers ? (
+            density === "full" && !props.draftId && visible.servers ? (
               <ThreadServersPanel environmentId={props.environmentId} threadId={props.threadId} />
             ) : null,
           automations:
-            !props.draftId && visible.automations && (botThread || density === "full") ? (
+            !props.draftId && visible.automations && density === "full" ? (
               <ThreadAutomationsPanel
                 environmentId={props.environmentId}
                 threadId={props.threadId}
-                {...(botThread
-                  ? {
-                      isBotThread: true,
-                      botActivityWindow:
-                        serverConfig?.settings.botActivityWindow ?? DEFAULT_BOT_ACTIVITY_WINDOW,
-                    }
-                  : {})}
               />
             ) : null,
           relationships:
-            !props.draftId &&
-            (visible.lineage || visible.sideChats) &&
-            (botThread || density === "full") ? (
+            !props.draftId && (visible.lineage || visible.sideChats) && density === "full" ? (
               <ThreadRelationshipsPanel
                 environmentId={props.environmentId}
                 threadId={props.threadId}
                 showLineage={visible.lineage}
                 showSideChats={visible.sideChats}
-                {...(botThread
-                  ? {
-                      isBotThread: true,
-                      botActivityWindow:
-                        serverConfig?.settings.botActivityWindow ?? DEFAULT_BOT_ACTIVITY_WINDOW,
-                    }
-                  : {})}
               />
             ) : null,
           tasks:

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  BOT_DETAILS_ITEMS,
+  moveBotDetailsBlock,
+  resolveBotDetailsOrder,
+  resolveBotDetailsVisibility,
+  setBotDetailsItem,
+} from "../bot/botDetailsItems";
+import {
   moveThreadDetailsBlock,
   resolveThreadDetailsOrder,
   resolveThreadDetailsVisibility,
@@ -57,5 +64,42 @@ describe("thread details items", () => {
       "openIn",
       "environment",
     ]);
+  });
+});
+
+describe("bot details items", () => {
+  it("resolves visibility and stores only non-default overrides", () => {
+    const defaults = resolveBotDetailsVisibility({ botDetailsItems: {} });
+    expect(defaults).toEqual({
+      lineage: true,
+      supervisedThreads: true,
+      tasks: true,
+      machineLoad: true,
+    });
+
+    const machineLoadItem = BOT_DETAILS_ITEMS.find((item) => item.id === "machineLoad")!;
+    const hidden = setBotDetailsItem({ botDetailsItems: {} }, machineLoadItem, false);
+    expect(hidden).toEqual({ machineLoad: false });
+    expect(resolveBotDetailsVisibility({ botDetailsItems: hidden }).machineLoad).toBe(false);
+    expect(setBotDetailsItem({ botDetailsItems: hidden }, machineLoadItem, true)).toEqual({});
+  });
+
+  it("orders Bot blocks independently and saves default order as empty", () => {
+    expect(
+      resolveBotDetailsOrder({
+        botDetailsOrder: ["machineLoad", "retired", "lineage", "machineLoad"],
+      }),
+    ).toEqual(["machineLoad", "lineage", "supervisedThreads", "tasks"]);
+
+    const order = resolveBotDetailsOrder({ botDetailsOrder: [] });
+    const moved = moveBotDetailsBlock(order, "machineLoad", "lineage");
+    expect(moved).toEqual(["machineLoad", "lineage", "supervisedThreads", "tasks"]);
+    expect(
+      moveBotDetailsBlock(
+        resolveBotDetailsOrder({ botDetailsOrder: moved }),
+        "machineLoad",
+        "tasks",
+      ),
+    ).toEqual([]);
   });
 });
