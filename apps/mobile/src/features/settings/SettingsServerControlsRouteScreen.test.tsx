@@ -163,7 +163,11 @@ function environment(environmentId: string, label: string) {
         sidebarAutoSettleOnMerge: false,
       },
       environment: {
-        capabilities: { projectSettingsOverrides: true, threadAutoSettlement: true },
+        capabilities: {
+          projectSettingsOverrides: true,
+          threadAutoSettlement: true,
+          threadGroups: false,
+        },
       },
     },
   };
@@ -221,5 +225,34 @@ describe("SettingsServerControlsRouteScreen", () => {
       (button) => button.textContent === "Auto-settle merged threads",
     )!;
     expect(autoSettle.disabled).toBe(true);
+  });
+
+  it("toggles thread groups only for machines that support them", () => {
+    const local = environment("local", "Local");
+    local.serverConfig.environment.capabilities.threadGroups = true;
+    mocks.targets = [local];
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+
+    const threadGroups = [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find(
+      (button) => button.textContent === "Enable thread groups",
+    );
+    expect(threadGroups).toBeDefined();
+
+    act(() => threadGroups!.click());
+
+    expect(mocks.updateSettings).toHaveBeenCalledWith({
+      environmentId: "local",
+      input: { patch: { threadGroupsEnabled: true } },
+    });
+  });
+
+  it("hides thread groups when the machine does not support them", () => {
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+
+    expect(
+      [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].some(
+        (button) => button.textContent === "Enable thread groups",
+      ),
+    ).toBe(false);
   });
 });
