@@ -833,7 +833,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
         closingSession = true;
       }),
     );
-    const initialConfig = Effect.raceFirst(
+    const initialConfigSource = Effect.raceFirst(
       Deferred.await(initialConfigDeferred),
       Deferred.await(serverConfigExit).pipe(
         Effect.mapError(mapRpcError),
@@ -850,6 +850,10 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       ),
       Effect.withSpan("environment.initialSync"),
     );
+    // Cache the first resolution: consumers reuse this effect whenever they read
+    // `initialConfig`, `ready`, `probe`, or subscribe, and each fresh evaluation
+    // would otherwise emit a duplicate `environment.initialSync` span.
+    const initialConfig = yield* Effect.cached(initialConfigSource);
     const serverConfigEvents = Stream.unwrap(
       Effect.gen(function* () {
         const subscription = yield* PubSub.subscribe(serverConfigUpdates);

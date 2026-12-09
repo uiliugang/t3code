@@ -945,6 +945,69 @@ const namedTargetTimeout = async (
   });
 };
 
+const pageEventErrors = {
+  closed: () =>
+    new ServerBrowserOperationError({
+      tag: "PreviewAutomationExecutionError",
+      message: "The page closed before the click completed.",
+    }),
+  crashed: () =>
+    new ServerBrowserOperationError({
+      tag: "PreviewAutomationExecutionError",
+      message: "The page crashed before the click completed.",
+    }),
+  navigatedBeforeClick: () =>
+    new ServerBrowserOperationError({
+      tag: "PreviewAutomationExecutionError",
+      message:
+        "The page navigated before the click was dispatched. Take a fresh snapshot and retry.",
+    }),
+};
+
+const canWatchPageEvents = (page: Page) =>
+  typeof page.on === "function" &&
+  typeof page.off === "function" &&
+  typeof page.mainFrame === "function";
+
+/**
+ * Locator work must stop as soon as the page it targets navigates away or closes. A
+ * coordinate click is allowed to navigate the page, so it watches only close and crash.
+ */
+const watchTargetPoint = (
+  page: Page,
+  mainFrame: Frame,
+  options: { readonly navigation: boolean },
+): { readonly raced: Promise<never>; readonly dispose: () => void } => {
+  let dispose = constVoid;
+  const raced = new Promise<never>((_, reject) => {
+    const onNavigate = (frame: Frame) => {
+      if (frame !== mainFrame) return;
+      dispose();
+      reject(pageEventErrors.navigatedBeforeClick());
+    };
+    const onClose = () => {
+      dispose();
+      reject(pageEventErrors.closed());
+    };
+    const onCrash = () => {
+      dispose();
+      reject(pageEventErrors.crashed());
+    };
+    dispose = () => {
+      page.off("framenavigated", onNavigate);
+      page.off("close", onClose);
+      page.off("crash", onCrash);
+    };
+    if (options.navigation) page.on("framenavigated", onNavigate);
+    page.on("close", onClose);
+    page.on("crash", onCrash);
+  });
+  return { raced, dispose };
+};
+
+/** Synchronous pointer work must not wait on a page that already closed. */
+const pageAlreadyClosed = (page: Page) => typeof page.isClosed === "function" && page.isClosed();
+
 const clickTarget = async (
   page: Page,
   locator: Locator | null,
@@ -952,22 +1015,89 @@ const clickTarget = async (
   timeout: () => number,
   pointer: PointerReporter,
 ) => {
-  const point = await targetPoint(page, locator, input, timeout);
-  await pointer(point, "click");
+  if (pageAlreadyClosed(page)) throw pageEventErrors.closed();
+  const mainFrame = canWatchPageEvents(page) ? page.mainFrame() : undefined;
+  const pointAttempt = targetPoint(page, locator, input, timeout);
+  // A lifecycle event can win the race below, so handle the point attempt's rejection here too.
+  void pointAttempt.catch(constVoid);
+  // Live until the click is dispatched: the pointer may wait on a cursor animation, and a
+  // navigation or close during that wait would otherwise be seen only after the click timeout.
+  const pointWatch =
+    mainFrame === undefined
+      ? undefined
+      : watchTargetPoint(page, mainFrame, { navigation: locator !== null });
+  let point: { readonly x: number; readonly y: number };
+  try {
+    point =
+      pointWatch === undefined
+        ? await pointAttempt
+        : await Promise.race([pointAttempt, pointWatch.raced]);
+    const pointerAttempt = pointer(point, "click");
+    // The watch may win the race; a late pointer rejection must not go unhandled.
+    void pointerAttempt.catch(constVoid);
+    await (pointWatch === undefined
+      ? pointerAttempt
+      : Promise.race([pointerAttempt, pointWatch.raced]));
+  } finally {
+    pointWatch?.dispose();
+  }
   const options = { button: input.button ?? "left", clickCount: input.clickCount ?? 1 } as const;
   const clicked =
     locator === null
       ? page.mouse.click(point.x, point.y, options)
-      : locator.click({ ...options, timeout: timeout() });
-  let onDialog = constVoid;
-  const dialogOpened = new Promise<"dialog">((resolve) => {
-    onDialog = () => resolve("dialog");
-    page.once("dialog", onDialog);
+      : locator.click({ ...options, noWaitAfter: true, timeout: timeout() });
+  // The race may return before Playwright settles; its late rejection must not go unhandled.
+  void clicked.catch(constVoid);
+  const cleanups: Array<() => void> = [];
+  const settled = new Promise<"dialog" | "navigated" | "closed" | "crashed">((resolve) => {
+    if (typeof page.once === "function" && typeof page.off === "function") {
+      const onDialog = () => resolve("dialog");
+      page.once("dialog", onDialog);
+      cleanups.push(() => page.off("dialog", onDialog));
+    }
+    if (mainFrame !== undefined) {
+      const onNavigate = (frame: Frame) => {
+        if (frame === mainFrame) resolve("navigated");
+      };
+      const onClose = () => resolve("closed");
+      const onCrash = () => resolve("crashed");
+      page.on("framenavigated", onNavigate);
+      page.on("close", onClose);
+      page.on("crash", onCrash);
+      cleanups.push(() => {
+        page.off("framenavigated", onNavigate);
+        page.off("close", onClose);
+        page.off("crash", onCrash);
+      });
+    }
   });
+  // A coordinate click returns no signal when the document unloads and drops the CDP reply.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const coordinateTimeoutMs = locator === null ? timeout() : undefined;
+  const timedOut =
+    coordinateTimeoutMs === undefined
+      ? undefined
+      : new Promise<"timeout">((resolve) => {
+          timer = setTimeout(() => resolve("timeout"), coordinateTimeoutMs);
+        });
   try {
-    if ((await Promise.race([clicked, dialogOpened])) === "dialog") void clicked.catch(constVoid);
+    const result = await Promise.race([
+      clicked.then(() => "clicked" as const),
+      settled,
+      ...(timedOut === undefined ? [] : [timedOut]),
+    ]);
+    if (result === "closed") throw pageEventErrors.closed();
+    if (result === "crashed") throw pageEventErrors.crashed();
+    if (result === "timeout") {
+      throw new ServerBrowserOperationError({
+        tag: "PreviewAutomationTimeoutError",
+        message: `The click did not finish within ${coordinateTimeoutMs ?? timeout()}ms.`,
+        detail: { timeoutMs: coordinateTimeoutMs ?? timeout() },
+      });
+    }
   } finally {
-    page.off("dialog", onDialog);
+    if (timer !== undefined) clearTimeout(timer);
+    for (const cleanup of cleanups) cleanup();
   }
   return point;
 };

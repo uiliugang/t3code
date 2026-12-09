@@ -37,6 +37,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Socket from "effect/socket/Socket";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -495,6 +496,51 @@ describe("RpcSessionFactory", () => {
       expect(sockets).toHaveLength(1);
     }),
   );
+
+  it.effect("reports environment.initialSync once however often config consumers read it", () => {
+    const spans: Array<Tracer.NativeSpan> = [];
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        spans.push(span);
+        return span;
+      },
+    });
+    return Effect.gen(function* () {
+      const { factory, sockets } = yield* makeFactory();
+      const session = yield* factory.connect(PREPARED);
+      // Both consumers race for the first snapshot, then keep reading the same config.
+      const readyFiber = yield* Effect.forkChild(session.ready);
+      const initialConfigFiber = yield* Effect.forkChild(session.initialConfig);
+      const socket = yield* awaitSocket(sockets);
+      socket.open();
+      yield* completeInitialConfig(socket);
+      yield* Fiber.join(readyFiber);
+      expect(yield* Fiber.join(initialConfigFiber)).toEqual(SERVER_CONFIG);
+
+      expect(yield* session.initialConfig).toEqual(SERVER_CONFIG);
+      expect(yield* session.initialConfig).toEqual(SERVER_CONFIG);
+      yield* session.ready;
+
+      const probeFiber = yield* Effect.forkChild(session.probe);
+      const probeRequest = yield* awaitRequest(socket, 1);
+      socket.serverMessage(
+        encodeJson({
+          _tag: "Exit",
+          requestId: probeRequest.id,
+          exit: { _tag: "Success", value: {} },
+        }),
+      );
+      yield* Fiber.join(probeFiber);
+
+      const subscription = yield* session
+        .subscribeServerConfig()
+        .pipe(Stream.take(1), Stream.runHead);
+      expect(Option.isSome(subscription)).toBe(true);
+
+      expect(spans.filter((span) => span.name === "environment.initialSync")).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.withTracer(tracer));
+  });
 
   it.effect("counts every inbound frame, including ones that answer no request", () =>
     Effect.gen(function* () {
