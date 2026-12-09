@@ -17,6 +17,7 @@ import { workspaceConnections } from "./workspace";
  * a thread lands on that thread's environment instead of whichever one happens to come first.
  */
 export const preferredBotEnvironmentIdAtom = Atom.make<EnvironmentId | null>(null).pipe(
+  Atom.keepAlive,
   Atom.withLabel("mobile:preferred-bot-environment-id"),
 );
 
