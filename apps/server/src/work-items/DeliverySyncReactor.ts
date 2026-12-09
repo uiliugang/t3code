@@ -47,6 +47,14 @@ const isMcmError = Schema.is(Mcm.McmReleaseError);
 const isNonRetryableForVersion = (cause: unknown): boolean =>
   isMcmError(cause) && cause.reason === "invalid-plan";
 
+// A missing or unauthorized plan may be a transient lookup or a stale dependency, so it retries a
+// few times. A plan that stays missing or forbidden is unlikely to recover without a new version
+// or an explicit refresh, so this version is parked once the threshold is reached.
+const MAX_TERMINAL_MCM_FAILURE_ATTEMPTS = 3;
+
+const isConfirmableTerminalMcmFailure = (cause: unknown): boolean =>
+  isMcmError(cause) && (cause.reason === "not-found" || cause.reason === "forbidden");
+
 const syncErrorMessage = (error: unknown): string => {
   if (isIssueError(error)) {
     const operation = error.operation === "setState" ? "setState" : "read";
@@ -91,14 +99,14 @@ export const layer = Layer.effect(
         scope: delivery.issue.repository,
         id: delivery.issue.id,
       };
-      const detail = yield* issues.read(target);
+      let detail = yield* issues.read({ ...target, includeTransitions: false });
       if (delivery.reopenRequest) {
         if (delivery.reopenRequest.scopeRevision !== scope.revision) return;
         const current = yield* items.get(item.id);
         if (current.version !== item.version) return;
         if (detail.stateCategory === "done")
           yield* issues.setState({ ...target, state: delivery.reopenRequest.state });
-        const verified = yield* issues.read(target);
+        const verified = yield* issues.read({ ...target, includeTransitions: false });
         if (verified.stateCategory === "done")
           return yield* new WorkItemError({
             code: "execution",
@@ -144,6 +152,14 @@ export const layer = Layer.effect(
         evidence.anomaly =
           "The external issue was reopened. Confirm before resuming automatic completion.";
       const decision = decideDelivery(delivery.issue.provider, scope, evidence);
+      // ONES needs the full transition list only when it is about to close the issue, so that the
+      // completed-state choice and the write can be derived from the current workflow.
+      if (
+        delivery.issue.provider === "meituan" &&
+        decision.nextAction === "complete_external" &&
+        detail.stateCategory !== "done"
+      )
+        detail = yield* issues.read({ ...target, includeTransitions: true });
       const completedTransitions = detail.transitions.filter(
         (transition) => transition.category === "DONE",
       );
@@ -239,7 +255,7 @@ export const layer = Layer.effect(
         )
           return;
         yield* issues.setState({ ...target, state });
-        const verified = yield* issues.read(target);
+        const verified = yield* issues.read({ ...target, includeTransitions: false });
         if (verified.stateCategory !== "done")
           return yield* new WorkItemError({
             code: "execution",
@@ -258,7 +274,12 @@ export const layer = Layer.effect(
     const SYNC_FAILURE_MAX_BACKOFF_MS = 15 * 60_000;
     const failureBackoffByItemId = new Map<
       WorkItemId,
-      { readonly attempts: number; readonly nextAttemptAtMs: number; readonly version: number }
+      {
+        readonly attempts: number;
+        readonly consecutiveTerminalMcmAttempts: number;
+        readonly nextAttemptAtMs: number;
+        readonly version: number;
+      }
     >();
     let lastDrainedId: WorkItemId | undefined;
 
@@ -326,11 +347,23 @@ export const layer = Layer.effect(
                             }
                             const attempts =
                               backoff?.version === item.version ? backoff.attempts + 1 : 1;
-                            // Only a new item version can fix a permanently invalid plan,
-                            // so park this version instead of polling it forever.
-                            if (isNonRetryableForVersion(cause)) {
+                            const consecutiveTerminalMcmAttempts = isConfirmableTerminalMcmFailure(
+                              cause,
+                            )
+                              ? (backoff?.version === item.version
+                                  ? backoff.consecutiveTerminalMcmAttempts
+                                  : 0) + 1
+                              : 0;
+                            // Only a new item version can fix a permanently invalid plan, and an
+                            // MCM plan that stays missing or forbidden is unlikely to recover on
+                            // its own, so park this version instead of polling it forever.
+                            if (
+                              isNonRetryableForVersion(cause) ||
+                              consecutiveTerminalMcmAttempts >= MAX_TERMINAL_MCM_FAILURE_ATTEMPTS
+                            ) {
                               failureBackoffByItemId.set(item.id, {
                                 attempts,
+                                consecutiveTerminalMcmAttempts,
                                 nextAttemptAtMs: Number.POSITIVE_INFINITY,
                                 version: current.version,
                               });
@@ -342,6 +375,7 @@ export const layer = Layer.effect(
                             );
                             failureBackoffByItemId.set(item.id, {
                               attempts,
+                              consecutiveTerminalMcmAttempts,
                               nextAttemptAtMs: (yield* Clock.currentTimeMillis) + delayMs,
                               version: current.version,
                             });

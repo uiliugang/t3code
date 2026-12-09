@@ -178,57 +178,61 @@ export const make = Effect.gen(function* () {
           operation: "branchIssues",
           detail: "Select a Meituan Code repository.",
         });
-      if (input.action === "associate") {
-        yield* run(input.cwd, [
-          "branch",
-          "associate",
-          "-i",
-          input.issue.id,
-          "-s",
-          input.issue.repository,
-          "--repo",
-          `ssh://git@git.sankuai.com/${repo}.git`,
-          "--branch-name",
-          input.branch,
-          "--yes",
-          "--json",
-        ]);
-        return;
-      }
-      let page = 1;
-      while (true) {
-        const result = yield* run(input.cwd, [
-          "branch",
-          "list",
-          "-i",
-          input.issue.id,
-          "--page",
-          String(page),
-          "--page-size",
-          "100",
-          "--json",
-        ]);
-        const branches = yield* json(result.stdout, Branches, input.cwd);
-        const matches = branches.items.filter(
-          (item) => item.name === input.branch && repositoryKey(item.repoAddress) === repository,
-        );
-        for (const branch of matches)
+      const apply = Effect.gen(function* () {
+        if (input.action === "associate") {
           yield* run(input.cwd, [
             "branch",
-            "disassociate",
+            "associate",
             "-i",
             input.issue.id,
             "-s",
             input.issue.repository,
-            "--branch-id",
-            String(branch.id),
+            "--repo",
+            `ssh://git@git.sankuai.com/${repo}.git`,
+            "--branch-name",
+            input.branch,
             "--yes",
             "--json",
           ]);
-        if (matches.length > 0 || page * 100 >= branches.total || branches.items.length === 0)
           return;
-        page++;
-      }
+        }
+        let page = 1;
+        while (true) {
+          const result = yield* run(input.cwd, [
+            "branch",
+            "list",
+            "-i",
+            input.issue.id,
+            "--page",
+            String(page),
+            "--page-size",
+            "100",
+            "--json",
+          ]);
+          const branches = yield* json(result.stdout, Branches, input.cwd);
+          const matches = branches.items.filter(
+            (item) => item.name === input.branch && repositoryKey(item.repoAddress) === repository,
+          );
+          for (const branch of matches)
+            yield* run(input.cwd, [
+              "branch",
+              "disassociate",
+              "-i",
+              input.issue.id,
+              "-s",
+              input.issue.repository,
+              "--branch-id",
+              String(branch.id),
+              "--yes",
+              "--json",
+            ]);
+          if (matches.length > 0 || page * 100 >= branches.total || branches.items.length === 0)
+            return;
+          page++;
+        }
+      });
+      // The association changed; drop cached `repo branch view` reads so the next list is fresh.
+      yield* apply.pipe(Effect.ensuring(cli.invalidate(repo)));
     }),
   } satisfies NonNullable<SourceControlProvider.SourceControlProvider["Service"]["issues"]>;
 });

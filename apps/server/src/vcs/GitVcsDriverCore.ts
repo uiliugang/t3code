@@ -799,6 +799,23 @@ function isUnbornHeadStderr(stderr: string): boolean {
   );
 }
 
+// Stat failures otherwise all read the same; keep Git's own diagnosis and whether output was cut.
+function reviewDiffStatErrorDetail(result: {
+  readonly stderr: string;
+  readonly stdoutTruncated: boolean;
+}): string {
+  const summary = result.stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .join(" | ")
+    .replace(/[\x00-\x1f\x7f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+  return `Could not read complete diff statistics. stdoutTruncated=${result.stdoutTruncated}${summary.length > 0 ? ` stderr: ${summary}` : ""}`;
+}
+
 // Git reports missing worktree registrations and registered-but-deleted paths differently.
 function isMissingWorktreeStderr(stderr: string): boolean {
   const normalized = stderr.toLowerCase();
@@ -7503,12 +7520,70 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       env?: NodeJS.ProcessEnv,
     ) {
       const args = [...diffArgs, "--raw", "--no-abbrev", "--numstat", "-z"];
+      const statCommandError = (failed: GitVcsDriver.ExecuteGitResult) => {
+        const reason = classifyGitFailure(failed.stderr);
+        return new GitCommandError({
+          operation: "GitVcsDriver.getReviewDiffPreview.stat",
+          cwd,
+          command: "git diff --numstat",
+          ...(reason === null ? {} : { reason }),
+          detail: reviewDiffStatErrorDetail(failed),
+          ...(failed.exitCode === null ? {} : { exitCode: failed.exitCode }),
+          stdoutLength: failed.stdout.length,
+          stderrLength: failed.stderr.length,
+        });
+      };
+      // A truncated stat already lost records; plain numstat is small enough to still name the files.
+      const readFallback = (fallbackRef: string) =>
+        executeGit(
+          "GitVcsDriver.getReviewDiffPreview.statFallback",
+          cwd,
+          [...diffArgs, "--numstat", "-z", fallbackRef, "--", ...pathArgs],
+          {
+            allowNonZeroExit: true,
+            maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
+            appendTruncationMarker: true,
+            env,
+          },
+        );
+      type DegradedStat = {
+        readonly ref: string;
+        readonly files: ReviewDiffFileStat[] | undefined;
+        readonly truncated: boolean;
+      };
+      const degraded = (
+        degradedRef: string,
+        originalResult: GitVcsDriver.ExecuteGitResult,
+      ): Effect.Effect<DegradedStat, GitCommandError> =>
+        readFallback(degradedRef).pipe(
+          Effect.flatMap((fallback): Effect.Effect<DegradedStat, GitCommandError> => {
+            if (fallback.exitCode === 0 && !fallback.stdoutTruncated) {
+              return Effect.succeed({
+                ref: degradedRef,
+                files: parseReviewNumstatWithMeta(fallback.stdout).files,
+                truncated: false,
+              });
+            }
+            // The fallback overflowed too, or only the original output size was the problem.
+            if (fallback.stdoutTruncated || originalResult.exitCode === 0) {
+              return Effect.succeed({ ref: degradedRef, files: undefined, truncated: true });
+            }
+            // Both commands failed without truncation: surface Git's real diagnosis instead.
+            return Effect.fail(statCommandError(originalResult));
+          }),
+        );
       const result = yield* executeGit(
         "GitVcsDriver.getReviewDiffPreview.stat",
         cwd,
         [...args, ref, "--", ...pathArgs],
-        { allowNonZeroExit: true, maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES, env },
+        {
+          allowNonZeroExit: true,
+          maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
+          appendTruncationMarker: true,
+          env,
+        },
       );
+      if (result.stdoutTruncated) return yield* degraded(ref, result);
       if (result.exitCode === 0) {
         return {
           ref,
@@ -7516,31 +7591,36 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             comparesWorktree: true,
             env,
           }),
+          truncated: false,
         };
       }
       if (ref === "HEAD" && isUnbornHeadStderr(result.stderr)) {
         const emptyTree = yield* readEmptyTreeHash(cwd);
-        const stdout = yield* runGitStdoutWithOptions(
+        const unborn = yield* executeGit(
           "GitVcsDriver.getReviewDiffPreview.unbornStat",
           cwd,
           [...args, emptyTree, "--", ...pathArgs],
-          { maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES, env },
-        );
-        return {
-          ref: emptyTree,
-          files: yield* attachFileFingerprints(parseReviewNumstatWithMeta(stdout), {
-            comparesWorktree: true,
+          {
+            allowNonZeroExit: true,
+            maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
+            appendTruncationMarker: true,
             env,
-          }),
-        };
+          },
+        );
+        if (unborn.stdoutTruncated) return yield* degraded(emptyTree, unborn);
+        if (unborn.exitCode === 0) {
+          return {
+            ref: emptyTree,
+            files: yield* attachFileFingerprints(parseReviewNumstatWithMeta(unborn.stdout), {
+              comparesWorktree: true,
+              env,
+            }),
+            truncated: false,
+          };
+        }
+        return yield* statCommandError(unborn);
       }
-      return yield* new GitCommandError({
-        operation: "GitVcsDriver.getReviewDiffPreview.stat",
-        cwd,
-        command: "git diff --numstat",
-        detail: "Could not read complete diff statistics.",
-        exitCode: result.exitCode,
-      });
+      return yield* statCommandError(result);
     });
     // A file the preview did not list as new is stat-ed against the real index first. `git diff`
     // lists an indexed path as anything but deleted, and `ls-files --others` never lists one.
@@ -7550,7 +7630,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         : null;
     const indexedStat = indexedRef === null ? undefined : yield* readStats(indexedRef);
     const indexed =
-      indexedStat?.files.some(
+      indexedStat?.files?.some(
         (file) =>
           file.path === input.file?.path &&
           file.changeType !== undefined &&
@@ -7566,7 +7646,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         env === undefined && ref === indexedRef && indexedStat !== undefined
           ? indexedStat
           : yield* readStats(ref, env);
-      if (metadataOnly || stat.files.length === 0) {
+      if (
+        !stat.truncated &&
+        stat.files !== undefined &&
+        (metadataOnly || stat.files.length === 0)
+      ) {
         return { stdout: "", stdoutTruncated: false, files: stat.files };
       }
       const patch = yield* executeGit(
@@ -7575,14 +7659,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         [...diffArgs, ...patchArgs, stat.ref, "--", ...pathArgs],
         { maxOutputBytes: patchLimit, appendTruncationMarker: true, env },
       );
-      if (input.file === undefined) return { ...patch, files: stat.files };
+      if (stat.files === undefined) {
+        return { ...patch, stdoutTruncated: true, files: undefined };
+      }
+      const stdoutTruncated = patch.stdoutTruncated || stat.truncated;
+      if (input.file === undefined) return { ...patch, stdoutTruncated, files: stat.files };
       const files = yield* confirmFingerprints(
         stat.files,
         patch.stdout,
-        readStats(stat.ref, env).pipe(Effect.map((next) => next.files)),
+        readStats(stat.ref, env).pipe(Effect.map((next) => next.files ?? [])),
         env,
       );
-      return { ...patch, files };
+      return { ...patch, stdoutTruncated, files };
     });
     const [dirtyTrackedResult, baseResult, completionUnchanged] = yield* Effect.gen(function* () {
       const untracked =

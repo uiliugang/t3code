@@ -160,4 +160,55 @@ describe("MEP issue adapter", () => {
         ]);
       }),
   );
+
+  it.effect("refreshes cached branch associations after an update", () => {
+    const ref2 = parseBranchIssueUrl(
+      "https://mep.sankuai.com/app/ones/space/123/workItem/requirement/detail/789",
+    )!;
+    let linked = [{ id: "456", name: "feature/search", state: "In progress", link: ref.url }];
+    let branchViews = 0;
+    return Effect.gen(function* () {
+      const issues = yield* Issues.make;
+      expect(
+        (yield* issues.list({ cwd, branch: "feature/search", context })).map((i) => i.id),
+      ).toEqual(["456"]);
+      yield* issues.update({
+        cwd,
+        branch: "feature/search",
+        context,
+        issue: ref,
+        action: "associate",
+      });
+      expect(
+        (yield* issues.list({ cwd, branch: "feature/search", context })).map((i) => i.id),
+      ).toEqual(["789"]);
+      expect(branchViews).toBe(2);
+    }).pipe(
+      Effect.provide(
+        MCodeCli.layer.pipe(
+          Layer.provideMerge(
+            TestHost.layer({
+              process: {
+                run: (input) => {
+                  if (input.args.includes("associate")) {
+                    linked = [
+                      { id: "789", name: "feature/search", state: "In progress", link: ref2.url },
+                    ];
+                    return Effect.succeed(TestHost.processOutput("Success"));
+                  }
+                  if (input.args.includes("view")) {
+                    branchViews++;
+                    return Effect.succeed(
+                      TestHost.processOutput(JSON.stringify({ issues: linked })),
+                    );
+                  }
+                  return Effect.succeed(TestHost.processOutput("Success"));
+                },
+              },
+            }),
+          ),
+        ),
+      ),
+    );
+  });
 });

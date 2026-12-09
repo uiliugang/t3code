@@ -1,5 +1,10 @@
+import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
+import * as Exit from "effect/Exit";
+import * as Hash from "effect/Hash";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { MeituanCodeSignInIssue } from "@t3tools/contracts";
@@ -127,14 +132,141 @@ export class MCodeCli extends Context.Service<
       input: CommandInput,
       schema: Schema.Codec<A, unknown, never, never>,
     ) => Effect.Effect<A, MCodeError>;
+    /** Drop cached read results for one repository, or every scope when omitted. */
+    readonly invalidate: (repository?: string) => Effect.Effect<void>;
   }
 >()("@t3tools/source-control-meituan/server/MCodeCli") {}
 
 const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
+const READ_CACHE_TTL = Duration.seconds(15);
+const READ_CACHE_CAPACITY = 256;
+const MAX_CACHED_OUTPUT_BYTES = 512 * 1024;
+const PR_READ_SUBCOMMANDS = new Set(["view", "list", "checks", "diff", "comments"]);
+const REPO_READ_SUBCOMMANDS = new Set(["view", "settings", "reviewers"]);
+
+export interface MCodeCommandClassification {
+  readonly cacheable: boolean;
+  readonly scope: string;
+  readonly repository: string | null;
+  readonly ignoreCwd: boolean;
+}
+
+const repositoryScope = (repository: string) => `repo:${repository.toLowerCase()}`;
+
+const GLOBAL_FLAGS = new Set(["--verbose", "-v"]);
+const REPOSITORY_FLAG = /^(?:-R|--repo)(?:=(.*))?$/u;
+
+/**
+ * Whether a command only reads remote state, and the cache scope it belongs to. Everything else
+ * (writes or unknown commands) is treated as a mutation and never cached.
+ */
+export function classifyMCodeCommand(args: ReadonlyArray<string>): MCodeCommandClassification {
+  const uncacheable = (repository: string | null): MCodeCommandClassification => ({
+    cacheable: false,
+    scope: "global",
+    repository,
+    ignoreCwd: false,
+  });
+  // Collect the repository wherever the selector appears before `--`: a write must still drop
+  // that repository's reads even though it is never cached itself.
+  let repository: string | null = null;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    if (arg === "--") break;
+    const match = REPOSITORY_FLAG.exec(arg);
+    if (match === null) continue;
+    if (match[1] !== undefined) {
+      repository = match[1].toLowerCase() || null;
+      continue;
+    }
+    const value = args[index + 1];
+    if (value !== undefined && value !== "--" && !value.startsWith("-")) {
+      repository = value.toLowerCase() || null;
+      index++;
+    }
+  }
+  // Read-only commands are recognized strictly by position: an unknown flag anywhere before a
+  // positional means the layout is not understood, so the result may not be cached.
+  let index = 0;
+  while (index < args.length && GLOBAL_FLAGS.has(args[index]!)) index++;
+  const command = args[index];
+  if (command === undefined || command.startsWith("-")) return uncacheable(repository);
+  index++;
+  const nextPositional = (): string | undefined => {
+    while (index < args.length) {
+      const match = REPOSITORY_FLAG.exec(args[index]!);
+      if (match === null) break;
+      if (match[1] !== undefined) {
+        index++;
+        continue;
+      }
+      const value = args[index + 1];
+      if (value === undefined || value === "--" || value.startsWith("-")) return undefined;
+      index += 2;
+    }
+    const value = args[index];
+    if (value === undefined || value === "--" || value.startsWith("-")) return undefined;
+    index++;
+    return value;
+  };
+  const subcommand = nextPositional();
+  const read = (ignoreCwd: boolean): MCodeCommandClassification => ({
+    cacheable: true,
+    scope: repository ? repositoryScope(repository) : "global",
+    repository,
+    ignoreCwd,
+  });
+  if (command === "auth" && subcommand === "status")
+    return { cacheable: true, scope: "auth", repository: null, ignoreCwd: true };
+  if (command === "pr" && subcommand !== undefined && PR_READ_SUBCOMMANDS.has(subcommand))
+    return read(repository !== null);
+  if (command === "repo") {
+    if (subcommand !== undefined && REPO_READ_SUBCOMMANDS.has(subcommand))
+      return read(repository !== null);
+    if (subcommand === "branch") {
+      const nested = nextPositional();
+      if (nested === "view" || nested === "default") return read(repository !== null);
+    }
+  }
+  return uncacheable(repository);
+}
+
+class MCodeReadKey {
+  readonly globalGeneration: number;
+  readonly scopeGeneration: number;
+  readonly cwd: string;
+  readonly maxOutputBytes: number;
+  readonly argsJson: string;
+  readonly input: CommandInput;
+  constructor(globalGeneration: number, scopeGeneration: number, cwd: string, input: CommandInput) {
+    this.globalGeneration = globalGeneration;
+    this.scopeGeneration = scopeGeneration;
+    this.cwd = cwd;
+    this.maxOutputBytes = input.maxOutputBytes ?? 2_000_000;
+    this.argsJson = JSON.stringify(input.args);
+    this.input = input;
+  }
+  [Equal.symbol](that: unknown): boolean {
+    return (
+      that instanceof MCodeReadKey &&
+      this.globalGeneration === that.globalGeneration &&
+      this.scopeGeneration === that.scopeGeneration &&
+      this.cwd === that.cwd &&
+      this.maxOutputBytes === that.maxOutputBytes &&
+      this.argsJson === that.argsJson
+    );
+  }
+  [Hash.symbol](): number {
+    return Hash.string(
+      `${this.globalGeneration}:${this.scopeGeneration}:${this.cwd}:${this.maxOutputBytes}:${this.argsJson}`,
+    );
+  }
+}
+
 const make = Effect.gen(function* () {
   const host = yield* SourceControlHost.SourceControlHost;
-  const run = Effect.fn("MCodeCli.run")(function* (input: CommandInput) {
+  const execute = Effect.fn("MCodeCli.execute")(function* (input: CommandInput) {
     let signInIssue: MeituanCodeSignInIssue | undefined;
     return yield* host.process
       .run({
@@ -184,6 +316,85 @@ const make = Effect.gen(function* () {
         ),
       );
   });
+  let globalGeneration = 0;
+  const scopeGeneration = new Map<string, number>();
+  const keysByScope = new Map<string, Set<MCodeReadKey>>();
+  const cache = yield* Cache.makeWith((key: MCodeReadKey) => execute(key.input), {
+    capacity: READ_CACHE_CAPACITY,
+    // Never reuse a failure, a truncated response, or one too large to keep in memory.
+    timeToLive: (exit) =>
+      Exit.isSuccess(exit) &&
+      !exit.value.stdoutTruncated &&
+      !exit.value.stderrTruncated &&
+      exit.value.stdout.length + exit.value.stderr.length <= MAX_CACHED_OUTPUT_BYTES
+        ? READ_CACHE_TTL
+        : Duration.zero,
+  });
+  const readKey = (classified: MCodeCommandClassification, input: CommandInput) =>
+    new MCodeReadKey(
+      globalGeneration,
+      scopeGeneration.get(classified.scope) ?? 0,
+      classified.ignoreCwd ? "" : input.cwd,
+      input,
+    );
+  const trackKey = (classified: MCodeCommandClassification, key: MCodeReadKey) => {
+    const keys = keysByScope.get(classified.scope) ?? new Set<MCodeReadKey>();
+    keysByScope.set(classified.scope, keys);
+    keys.add(key);
+    // Bound the bookkeeping set; the cache itself already caps live entries.
+    while (keys.size > READ_CACHE_CAPACITY) {
+      const oldest = keys.values().next().value;
+      if (oldest === undefined) break;
+      keys.delete(oldest);
+    }
+    return key;
+  };
+  const invalidate = (repository?: string): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (repository === undefined) {
+        // Global invalidation is part of every key, so it drops repo-scoped reads too. Clear the
+        // whole cache: the bookkeeping set may have pruned keys that are still live.
+        globalGeneration += 1;
+        keysByScope.clear();
+        return Cache.invalidateAll(cache);
+      }
+      const scope = repositoryScope(repository);
+      scopeGeneration.set(scope, (scopeGeneration.get(scope) ?? 0) + 1);
+      const keys = [...(keysByScope.get(scope) ?? [])];
+      keysByScope.delete(scope);
+      return Effect.forEach(keys, (key) => Cache.invalidate(cache, key), { discard: true });
+    });
+  const run = Effect.fn("MCodeCli.run")(function* (input: CommandInput) {
+    const classified = classifyMCodeCommand(input.args);
+    const repository = classified.repository ?? undefined;
+    if (!classified.cacheable) {
+      // Bracket the mutation so reads started before it never seed the post-write cache.
+      yield* invalidate(repository);
+      return yield* execute(input).pipe(Effect.ensuring(invalidate(repository)));
+    }
+    const key = trackKey(classified, readKey(classified, input));
+    return yield* Cache.get(cache, key).pipe(
+      Effect.catchTags({
+        // A concurrent caller may share the pending lookup; report this caller's operation.
+        MCodeError: (error) =>
+          Effect.fail(
+            error.operation === input.operation
+              ? error
+              : new MCodeError({
+                  operation: input.operation,
+                  reason: error.reason,
+                  ...(error.cause === undefined ? {} : { cause: error.cause }),
+                  ...(error.meituanSignIn === undefined
+                    ? {}
+                    : { meituanSignIn: error.meituanSignIn }),
+                  ...(error.userFacingDetail === undefined
+                    ? {}
+                    : { userFacingDetail: error.userFacingDetail }),
+                }),
+          ),
+      }),
+    );
+  });
   const json = <A>(input: CommandInput, schema: Schema.Codec<A, unknown, never, never>) =>
     run(input).pipe(
       Effect.flatMap((output) =>
@@ -203,7 +414,7 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
-  return MCodeCli.of({ run, json });
+  return MCodeCli.of({ run, json, invalidate });
 });
 
 export const layer = Layer.effect(MCodeCli, make);

@@ -83,6 +83,7 @@ import {
   SourceControlProviderKind,
   type ThreadPullRequestKey,
 } from "@t3tools/contracts";
+import { isLocalLoopbackHost, normalizeHostname } from "@t3tools/shared/hostClassification";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { parseUrl } from "@t3tools/shared/url";
 import { remoteWebOrigin } from "@t3tools/source-control-core/shared/definition";
@@ -870,6 +871,50 @@ function httpRemoteHost(remoteUrl: string): string | null {
   }
 }
 
+/** The hostname out of `host`, `host:port`, `[ipv6]:port`, `user@host:port`, or a bare IPv6. */
+function hostnameFromHostLike(value: string): string {
+  const trimmed = value.trim();
+  const withoutUser = trimmed.includes("@") ? trimmed.slice(trimmed.lastIndexOf("@") + 1) : trimmed;
+  if (withoutUser.startsWith("[")) {
+    const end = withoutUser.indexOf("]");
+    return end < 0 ? withoutUser.slice(1) : withoutUser.slice(1, end);
+  }
+  const colons = withoutUser.split(":").length - 1;
+  if (colons > 1) return withoutUser;
+  return colons === 1 ? withoutUser.slice(0, withoutUser.indexOf(":")) : withoutUser;
+}
+
+/**
+ * Whether a host a project or the user names is this machine. Local fixture remotes loop back
+ * here, and asking a forge CLI about them would only spawn `gh` / `glab` for nothing.
+ */
+function isLoopbackHostLike(value: string | null | undefined): boolean {
+  if (value === null || value === undefined) return false;
+  const hostname = hostnameFromHostLike(value);
+  if (hostname.length === 0) return false;
+  const normalized = normalizeHostname(hostname);
+  return (
+    isLocalLoopbackHost(normalized) ||
+    normalized.endsWith(".localhost") ||
+    /^::ffff:(?:127\.|7f[\da-f]{2}:)/i.test(normalized)
+  );
+}
+
+/** Whether any name a recognized remote goes by points at a loopback address. */
+function isLoopbackRemote(
+  recognized: SourceControlProviderInfo,
+  remoteUrl: string,
+  candidateHost?: string,
+): boolean {
+  return [
+    parseUrl(recognized.baseUrl)?.hostname,
+    parseUrl(remoteUrl)?.hostname,
+    recognized.name,
+    httpRemoteHost(remoteUrl),
+    candidateHost,
+  ].some(isLoopbackHostLike);
+}
+
 /** Whether `expected` names `head`: the full SHA, or a hex prefix of at least 7 characters. */
 export const isHeadSha = (head: string, expected: string) => {
   const wanted = expected.toLowerCase();
@@ -984,6 +1029,9 @@ export const make = Effect.gen(function* () {
       const { remoteName, remoteUrl } = identity.locator;
       const recognized = sourceControlDefinitions.recognizeRemote(remoteUrl);
       if (recognized === null) continue;
+      // Local fixture remotes (including ones persisted with a concrete provider) never reach a
+      // forge CLI, whatever provider the identity already names.
+      if (isLoopbackRemote(recognized, remoteUrl, host)) continue;
       const candidate = {
         project,
         context: {
@@ -993,7 +1041,9 @@ export const make = Effect.gen(function* () {
               : { ...recognized, kind: identity.provider },
           remoteName,
           remoteUrl,
-          ...(filter.host !== undefined && isSshRemoteUrl(remoteUrl)
+          ...(filter.host !== undefined &&
+          isSshRemoteUrl(remoteUrl) &&
+          !isLoopbackHostLike(filter.host)
             ? { requestedHost: filter.host }
             : {}),
         },
@@ -1243,6 +1293,14 @@ export const make = Effect.gen(function* () {
             : remoteHosts.get(remoteHostKey(recognized, identity.locator.remoteUrl));
         kind = remote?.kind ?? kind;
         const host = remote?.host ?? sourceControlDefinitions.changeRequestHost(identity, kind);
+        // A project can persist a loopback host even when its remote is not recognizable (an SSH
+        // alias, say); either way a forge CLI must never be asked about this machine.
+        if (
+          (recognized !== null && isLoopbackRemote(recognized, identity.locator.remoteUrl, host)) ||
+          isLoopbackHostLike(host)
+        ) {
+          return null;
+        }
         if (filter.host !== undefined && host !== filter.host.toLowerCase()) {
           return null;
         }

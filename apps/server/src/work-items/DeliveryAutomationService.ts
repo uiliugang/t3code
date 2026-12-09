@@ -263,7 +263,7 @@ export const layer = Layer.effect(
                 code: "invalid_request",
                 message: "Use an issue URL from this task's configured destination.",
               });
-            yield* issues.read({ ...target, id: parsed.id });
+            yield* issues.read({ ...target, id: parsed.id, includeTransitions: false });
             issue = parsed;
           } else {
             const claimed = yield* sql<{
