@@ -7,6 +7,7 @@ import * as NetService from "@t3tools/shared/Net";
 import { expect, it } from "@effect/vitest";
 import * as NodeNet from "node:net";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -16,6 +17,8 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as LoopbackTunnel from "./LoopbackTunnel.ts";
@@ -95,6 +98,7 @@ const makeTunnel = (
   /** A function answers each access request with its current value. */
   tunnelUrl: string | null | (() => string | null),
   host?: HostLayer,
+  tracer?: Tracer.Tracer,
 ) =>
   Effect.gen(function* () {
     const accessRequests = yield* Queue.unbounded<string>();
@@ -113,6 +117,7 @@ const makeTunnel = (
               currentMainOrFirst: Effect.succeedSome(window as unknown as Electron.BrowserWindow),
             }),
             host ?? Layer.empty,
+            tracer === undefined ? Layer.empty : Layer.succeed(Tracer.Tracer, tracer),
             SecureRandom.layerWebCrypto,
             NetService.layer,
           ),
@@ -546,6 +551,60 @@ it.effect(
     }),
 );
 
+it.effect("reuses the sharesLoopback answer for five minutes, then probes again", () =>
+  Effect.gen(function* () {
+    const endpoint = yield* listenEndpoint;
+    const tunnel = yield* makeTunnel(
+      `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel`,
+    );
+    const environmentId = EnvironmentId.make("remote");
+
+    expect(yield* tunnel.sharesLoopback(environmentId)).toBe(false);
+    expect(endpoint.requests.length).toBe(1);
+    // A reconnect or a second forward must not repeat the access request and probe.
+    expect(yield* tunnel.sharesLoopback(environmentId)).toBe(false);
+    expect(endpoint.requests.length).toBe(1);
+
+    yield* TestClock.adjust(Duration.minutes(5));
+    expect(yield* tunnel.sharesLoopback(environmentId)).toBe(false);
+    expect(endpoint.requests.length).toBe(2);
+  }),
+);
+
+it.effect("does not cache a sharesLoopback miss while the environment is unreachable", () =>
+  Effect.gen(function* () {
+    const endpoint = yield* listenEndpoint;
+    let access: string | null = null;
+    const tunnel = yield* makeTunnel(() => access);
+    const environmentId = EnvironmentId.make("remote");
+
+    const unavailable = yield* tunnel.sharesLoopback(environmentId).pipe(Effect.flip);
+    expect(unavailable._tag).toBe("LoopbackTunnelUnavailableError");
+
+    // The failure must not stick: once the tunnel is reachable the very next ask probes again.
+    access = `ws://127.0.0.1:${addressPort(endpoint.server)}/api/preview/tunnel`;
+    expect(yield* tunnel.sharesLoopback(environmentId)).toBe(false);
+  }),
+);
+
+/** Records the exit status of every ended span, so a test can tell an answer from a failure. */
+const spanRecorder = () => {
+  const spans: Array<Tracer.NativeSpan> = [];
+  return {
+    tracer: Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        spans.push(span);
+        return span;
+      },
+    }),
+    exits: (name: string) =>
+      spans
+        .filter((span) => span.name === name)
+        .map((span) => (span.status._tag === "Ended" ? span.status.exit._tag : "Started")),
+  };
+};
+
 /** The environment's tunnel route refusing every port with a 502, as for a port nothing listens on. */
 const listenRefusingEndpoint = (headers: Record<string, string>) =>
   Effect.acquireRelease(
@@ -565,29 +624,38 @@ const listenRefusingEndpoint = (headers: Record<string, string>) =>
     closeServer,
   );
 
-it.effect.each([{ case: "the environment reports nothing on the probe port", refused: true }])(
-  "decides a forward's machine only on proof: $case",
-  ({ refused }) =>
-    Effect.gen(function* () {
-      const endpoint = yield* listenRefusingEndpoint(
-        refused ? { "x-t3-tunnel-port-refused": "1" } : {},
+it.effect.each([
+  { case: "the environment reports nothing on the probe port", refused: true },
+  { case: "the environment answers a plain 502", refused: false },
+])("decides a forward's machine only on proof: $case", ({ refused }) =>
+  Effect.gen(function* () {
+    const endpoint = yield* listenRefusingEndpoint(
+      refused ? { "x-t3-tunnel-port-refused": "1" } : {},
+    );
+    const remotePort = yield* unusedPort;
+    const record = spanRecorder();
+    const tunnel = yield* makeTunnel(
+      `ws://127.0.0.1:${addressPort(endpoint)}/api/preview/tunnel`,
+      undefined,
+      record.tracer,
+    );
+    const result = yield* tunnel
+      .forward({ environmentId: EnvironmentId.make("remote"), remotePort })
+      .pipe(Effect.result);
+    const dialExits = record.exits("LoopbackTunnel.dialDestination");
+    if (refused) {
+      expect(Result.isSuccess(result)).toBe(true);
+      // A refused port is proof the environment was reached, so the dial span stays a success.
+      expect(dialExits).toEqual(["Success"]);
+    } else {
+      expect(Result.isFailure(result) && result.failure._tag).toBe(
+        "LoopbackTunnelUnavailableError",
       );
-      const remotePort = yield* unusedPort;
-      const tunnel = yield* makeTunnel(
-        `ws://127.0.0.1:${addressPort(endpoint)}/api/preview/tunnel`,
-      );
-      const result = yield* tunnel
-        .forward({ environmentId: EnvironmentId.make("remote"), remotePort })
-        .pipe(Effect.result);
-      if (refused) {
-        expect(Result.isSuccess(result)).toBe(true);
-      } else {
-        expect(Result.isFailure(result) && result.failure._tag).toBe(
-          "LoopbackTunnelUnavailableError",
-        );
-        expect(yield* refusesConnections(remotePort)).toBe(true);
-      }
-    }),
+      expect(yield* refusesConnections(remotePort)).toBe(true);
+      // A 502 with no refusal header is an unexplained network failure and stays one.
+      expect(dialExits).toEqual(["Failure"]);
+    }
+  }),
 );
 
 it.effect("closes connections beyond a forward's limit without tunnelling them", () =>

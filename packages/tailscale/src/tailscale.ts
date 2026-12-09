@@ -236,6 +236,24 @@ interface TailscaleSpawnOptions {
   readonly bypassMissingExecutableCache?: boolean;
 }
 
+/**
+ * A missing executable is an expected answer for a background probe, not a failure: the caller
+ * decides whether to surface it. Kept private so knip does not treat it as an unused export.
+ */
+type TailscaleMissingExecutableResult = {
+  readonly _tag: "missingExecutable";
+  readonly error: TailscaleCommandSpawnError;
+  readonly cached: boolean;
+};
+
+type TailscaleSpawnResult =
+  | { readonly _tag: "spawned"; readonly child: ChildProcessSpawner.ChildProcessHandle }
+  | TailscaleMissingExecutableResult;
+
+type TailscaleOutputResult =
+  | { readonly _tag: "output"; readonly stdout: string }
+  | TailscaleMissingExecutableResult;
+
 const tailscaleCommandContext = (
   subcommand: "status" | "serve" | "debug",
   args: readonly string[],
@@ -253,20 +271,26 @@ const spawnTailscale = Effect.fnUntraced(function* (
   commandContext: ReturnType<typeof tailscaleCommandContext>,
   args: readonly string[],
   options?: TailscaleSpawnOptions,
-) {
+): Effect.fn.Return<
+  TailscaleSpawnResult,
+  TailscaleCommandSpawnError,
+  ChildProcessSpawner.ChildProcessSpawner | Scope.Scope
+> {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const environment = yield* HostProcess.Environment;
   const pathEnv = environment.PATH ?? "";
   const now = yield* Clock.currentTimeMillis;
+  const bypassCache = options?.bypassMissingExecutableCache === true;
   // The negative cache only protects background read probes. A user-triggered command must dial
   // again: installing the binary into an existing PATH directory does not change PATH, so the
   // cache key cannot notice the install and would otherwise fail for the full 5 minutes.
-  const cached =
-    options?.bypassMissingExecutableCache === true
-      ? undefined
-      : readMissingExecutableCache(spawner, pathEnv, now);
+  const cached = bypassCache ? undefined : readMissingExecutableCache(spawner, pathEnv, now);
   if (cached !== undefined) {
-    return yield* new TailscaleCommandSpawnError({ ...commandContext, cause: cached.cause });
+    return {
+      _tag: "missingExecutable" as const,
+      error: new TailscaleCommandSpawnError({ ...commandContext, cause: cached.cause }),
+      cached: true,
+    };
   }
   return yield* spawner
     .spawn(
@@ -276,15 +300,32 @@ const spawnTailscale = Effect.fnUntraced(function* (
     )
     .pipe(
       Effect.tap(() => Effect.sync(() => forgetMissingExecutable(spawner))),
-      Effect.mapError((cause) => {
+      Effect.map((child): TailscaleSpawnResult => ({ _tag: "spawned" as const, child })),
+      Effect.catch((cause) => {
         recordSpawnFailure(spawner, pathEnv, cause, now);
-        return new TailscaleCommandSpawnError({ ...commandContext, cause });
+        // A background probe treats a missing binary as an answer, so its span stays a success.
+        // An explicit command keeps failing: the user asked for it and must see why it did not run.
+        if (!bypassCache && isMissingExecutableCause(cause)) {
+          return Effect.succeed({
+            _tag: "missingExecutable" as const,
+            error: new TailscaleCommandSpawnError({ ...commandContext, cause }),
+            cached: false,
+          });
+        }
+        return Effect.fail(new TailscaleCommandSpawnError({ ...commandContext, cause }));
       }),
       // Spawning can also fail as a defect rather than a typed error - a
       // non-directory entry on PATH makes node throw ENOTDIR synchronously.
-      // `mapError` never sees that, so it would escape as an uncaught error.
+      // `catch` never sees that, so it would escape as an uncaught error.
       Effect.catchDefect((cause) => {
         recordSpawnFailure(spawner, pathEnv, cause, now);
+        if (!bypassCache && isMissingExecutableCause(cause)) {
+          return Effect.succeed({
+            _tag: "missingExecutable" as const,
+            error: new TailscaleCommandSpawnError({ ...commandContext, cause }),
+            cached: false,
+          });
+        }
         return Effect.fail(new TailscaleCommandSpawnError({ ...commandContext, cause }));
       }),
     );
@@ -341,10 +382,24 @@ const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function*
   subcommand: "status" | "serve" | "debug",
   args: readonly string[],
   options?: TailscaleSpawnOptions,
-) {
+): Effect.fn.Return<
+  TailscaleOutputResult,
+  TailscaleCommandError,
+  ChildProcessSpawner.ChildProcessSpawner
+> {
   const commandContext = tailscaleCommandContext(subcommand, args);
   return yield* Effect.gen(function* () {
-    const child = yield* spawnTailscale(commandContext, args, options);
+    const spawned = yield* spawnTailscale(commandContext, args, options);
+    // A missing executable is an expected background answer, so the span stays a success; the
+    // caller unwraps the error only when it actually needs the output.
+    if (spawned._tag === "missingExecutable") {
+      yield* Effect.annotateCurrentSpan({
+        "tailscale.unavailable": "missing-executable",
+        "tailscale.negativeCacheHit": spawned.cached,
+      });
+      return spawned;
+    }
+    const child = spawned.child;
     const [stdout, stderr, exitCode] = yield* Effect.all(
       [
         collectStdout(child.stdout),
@@ -366,7 +421,7 @@ const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function*
           : {}),
       });
     }
-    return stdout;
+    return { _tag: "output" as const, stdout };
   }).pipe(
     Effect.scoped,
     Effect.timeout(TAILSCALE_STATUS_TIMEOUT),
@@ -383,8 +438,15 @@ const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function*
   );
 });
 
+/** Restores the plain stdout/error contract the public readers expose. */
+const unwrapTailscaleOutput = (
+  result: TailscaleOutputResult,
+): Effect.Effect<string, TailscaleCommandSpawnError> =>
+  result._tag === "output" ? Effect.succeed(result.stdout) : Effect.fail(result.error);
+
 const readStatus = (options?: TailscaleSpawnOptions) =>
   readTailscaleOutput("status", ["status", "--json"], options).pipe(
+    Effect.flatMap(unwrapTailscaleOutput),
     Effect.flatMap(parseTailscaleStatus),
   );
 
@@ -439,6 +501,7 @@ const parseTailscaleExitNode = (
   );
 
 export const readTailscaleExitNode = readTailscaleOutput("status", ["status", "--json"]).pipe(
+  Effect.flatMap(unwrapTailscaleOutput),
   Effect.flatMap(parseTailscaleExitNode),
 );
 
@@ -462,6 +525,7 @@ const parseTailscaleSshEnabled = (
   );
 
 export const readTailscaleSshEnabled = readTailscaleOutput("debug", ["debug", "prefs"]).pipe(
+  Effect.flatMap(unwrapTailscaleOutput),
   Effect.flatMap(parseTailscaleSshEnabled),
 );
 
@@ -485,9 +549,12 @@ const runTailscaleCommand = Effect.fn("tailscale.runTailscaleCommand")(function*
   const timeout = Duration.fromInputUnsafe(timeoutInput);
   const commandContext = tailscaleCommandContext("serve", args);
   return yield* Effect.gen(function* () {
-    const child = yield* spawnTailscale(commandContext, args, {
+    const spawned = yield* spawnTailscale(commandContext, args, {
       bypassMissingExecutableCache: true,
     });
+    // Bypassing the cache keeps the original failure semantics for explicit commands.
+    if (spawned._tag === "missingExecutable") return yield* spawned.error;
+    const child = spawned.child;
     // An unread stdout pipe fills on a long success summary and blocks the child before it exits.
     const [, stderr, exitCode] = yield* Effect.all(
       [
@@ -754,6 +821,7 @@ export const readTailscaleServeRoutesTo = (target: {
   readonly port: number;
 }) =>
   readTailscaleOutput("serve", ["serve", "status", "--json"]).pipe(
+    Effect.flatMap(unwrapTailscaleOutput),
     Effect.flatMap((status) => {
       const routes = parseTailscaleServeRoutesTo(status, target);
       return routes === undefined
@@ -807,14 +875,25 @@ export const parseTailscaleServeRootHolders = (
  * Who holds the root of `servePort`: nobody, the server at `target`, only dead loopback ports (an
  * unclean exit leaves one), or another live server or app, whose route must be left alone.
  */
-export const readTailscaleServeRootHolder = Effect.fn("tailscale.readTailscaleServeRootHolder")(
+type TailscaleServeRootHolderStatus = "none" | "ours" | "other" | "dead";
+
+/**
+ * The holder status, or the missing-executable answer kept on the success channel so the
+ * background route check does not record a failure span. The exported reader unwraps it.
+ */
+const readTailscaleServeRootHolderResult = Effect.fn("tailscale.readTailscaleServeRootHolder")(
   function* (
     servePort: number,
     target: { readonly host: string; readonly port: number },
     options?: TailscaleSpawnOptions,
-  ) {
-    const status = yield* readTailscaleOutput("serve", ["serve", "status", "--json"], options);
-    const holders = parseTailscaleServeRootHolders(status, servePort, target);
+  ): Effect.fn.Return<
+    TailscaleServeRootHolderStatus | TailscaleMissingExecutableResult,
+    TailscaleCommandError | TailscaleStatusParseError,
+    ChildProcessSpawner.ChildProcessSpawner | NetService.NetService
+  > {
+    const output = yield* readTailscaleOutput("serve", ["serve", "status", "--json"], options);
+    if (output._tag === "missingExecutable") return output;
+    const holders = parseTailscaleServeRootHolders(output.stdout, servePort, target);
     if (holders === undefined)
       return yield* new TailscaleStatusParseError({ cause: "unreadable serve status" });
     if (holders.length === 0) return "none" as const;
@@ -828,6 +907,20 @@ export const readTailscaleServeRootHolder = Effect.fn("tailscale.readTailscaleSe
     return live.includes(true) ? ("other" as const) : ("dead" as const);
   },
 );
+
+const unwrapServeRootHolderResult = (
+  result: TailscaleServeRootHolderStatus | TailscaleMissingExecutableResult,
+): Effect.Effect<TailscaleServeRootHolderStatus, TailscaleCommandSpawnError> =>
+  typeof result === "string" ? Effect.succeed(result) : Effect.fail(result.error);
+
+export const readTailscaleServeRootHolder = (
+  servePort: number,
+  target: { readonly host: string; readonly port: number },
+  options?: TailscaleSpawnOptions,
+) =>
+  readTailscaleServeRootHolderResult(servePort, target, options).pipe(
+    Effect.flatMap(unwrapServeRootHolderResult),
+  );
 
 const TAILSCALE_SERVE_REPAIR_INTERVAL = Duration.seconds(30);
 
