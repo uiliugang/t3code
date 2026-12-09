@@ -10,6 +10,7 @@ import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 
@@ -20,6 +21,7 @@ import {
   parseTailscaleServeRoutesTo,
   parseTailscaleStatus,
   probeTailscaleHttpsEndpoint,
+  readFreshTailscaleStatus,
   readTailscaleServeRootHolder,
   readTailscaleSshEnabled,
   readTailscaleStatus,
@@ -29,6 +31,24 @@ import {
 } from "./tailscale.ts";
 
 const encoder = new TextEncoder();
+
+/** Records the exit status of every ended span, so a test can tell success from failure spans. */
+function spanRecorder() {
+  const spans: Array<Tracer.NativeSpan> = [];
+  return {
+    tracer: Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        spans.push(span);
+        return span;
+      },
+    }),
+    exits: (name: string) =>
+      spans
+        .filter((span) => span.name === name)
+        .map((span) => (span.status._tag === "Ended" ? span.status.exit._tag : "Started")),
+  };
+}
 
 function assertCarriesNoSecret(error: object, secret: string): void {
   const seen = new WeakSet<object>();
@@ -309,6 +329,7 @@ describe("tailscale", () => {
         }),
       ),
     );
+    const record = spanRecorder();
 
     return Effect.gen(function* () {
       const statusError = yield* readTailscaleStatus.pipe(Effect.flip, Effect.provide(layer));
@@ -329,7 +350,71 @@ describe("tailscale", () => {
         Effect.provide(layer),
       );
       assert.equal(degraded, null);
-    });
+
+      // ENOTDIR is not a missing binary, so every probe span is a real failure.
+      const exits = record.exits("tailscale.readTailscaleOutput");
+      assert.isAbove(exits.length, 0);
+      assert.isTrue(exits.every((tag) => tag === "Failure"));
+    }).pipe(Effect.provideService(Tracer.Tracer, record.tracer));
+  });
+
+  it.effect("keeps background probe spans successful when tailscale is missing", () => {
+    let spawns = 0;
+    const layer = layerSpawner(
+      ChildProcessSpawner.make(() =>
+        Effect.sync(() => {
+          spawns += 1;
+        }).pipe(
+          Effect.andThen(
+            Effect.fail(
+              PlatformError.systemError({
+                _tag: "NotFound",
+                module: "ChildProcess",
+                method: "spawn",
+                pathOrDescriptor: "tailscale",
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+    const record = spanRecorder();
+    const target = { host: "localhost", port: 3773 };
+
+    return Effect.gen(function* () {
+      // The default probe and the cached miss still return the spawn error to their caller...
+      const first = yield* readTailscaleStatus.pipe(Effect.flip);
+      assert.instanceOf(first, TailscaleCommandSpawnError);
+      const cached = yield* readTailscaleStatus.pipe(Effect.flip);
+      assert.instanceOf(cached, TailscaleCommandSpawnError);
+      const holder = yield* readTailscaleServeRootHolder(443, target, {
+        bypassMissingExecutableCache: false,
+      }).pipe(Effect.flip);
+      assert.instanceOf(holder, TailscaleCommandSpawnError);
+      assert.equal(spawns, 1, "the route check reuses the miss");
+
+      // ...but neither records a failure span: no binary is an expected answer, not an error.
+      assert.deepEqual(record.exits("tailscale.readTailscaleOutput"), [
+        "Success",
+        "Success",
+        "Success",
+      ]);
+      assert.deepEqual(record.exits("tailscale.readTailscaleServeRootHolder"), ["Success"]);
+
+      // An explicit command bypasses the cache and is a real failure for its caller and span.
+      const fresh = yield* readFreshTailscaleStatus.pipe(Effect.flip);
+      assert.instanceOf(fresh, TailscaleCommandSpawnError);
+      assert.equal(spawns, 2, "the explicit probe dials again");
+      assert.deepEqual(record.exits("tailscale.readTailscaleOutput"), [
+        "Success",
+        "Success",
+        "Success",
+        "Failure",
+      ]);
+    }).pipe(
+      Effect.provideService(Tracer.Tracer, record.tracer),
+      Effect.provide(Layer.merge(layer, NetService.layer)),
+    );
   });
 
   it.effect("remembers a missing tailscale executable for five minutes", () => {

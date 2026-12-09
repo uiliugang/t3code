@@ -20,6 +20,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import { collectLimitAccounts } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -1262,3 +1263,239 @@ it.effect(
     );
   },
 );
+
+const passthroughSecrets = Layer.succeed(SecretResolver.SecretResolver, {
+  label: (provider) => Effect.succeed(provider),
+  read: (references) => Effect.succeed(references.map(() => undefined)),
+  invalidate: () => Effect.void,
+});
+
+it.effect(
+  "backs off a failing HTTP source exponentially while healthy sources keep polling",
+  () => {
+    const badReadsAt: number[] = [];
+    let goodReads = 0;
+    let badFailing = true;
+    const client = HttpClient.make((request, url) =>
+      Effect.gen(function* () {
+        const atMs = DateTime.toEpochMillis(yield* DateTime.now);
+        if (url.host === "bad.test") {
+          badReadsAt.push(atMs);
+          return HttpClientResponse.fromWeb(
+            request,
+            badFailing
+              ? new Response("boom", { status: 500 })
+              : Response.json({ version: 1, accounts: [] }),
+          );
+        }
+        goodReads += 1;
+        return HttpClientResponse.fromWeb(request, Response.json({ version: 1, accounts: [] }));
+      }),
+    );
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(0);
+      const sources = yield* UsageLimitSources.make;
+      const emissions = yield* Queue.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>();
+      yield* sources.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.length > 0),
+        Stream.runForEach((snapshot) => Queue.offer(emissions, snapshot)),
+        Effect.forkScoped,
+      );
+      yield* Queue.take(emissions);
+      expect(badReadsAt).toEqual([0]);
+      expect(goodReads).toBe(1);
+
+      // Seven five-minute polls, one per adjust. The failing source retries at 5, 15 and 35 minutes,
+      // its gaps growing 5m -> 10m -> 20m, while the healthy one keeps its normal cadence.
+      yield* TestClock.adjust(Duration.minutes(5)); // t=5m, first failure backs off 10m
+      expect(badReadsAt).toEqual([0, 5 * 60_000]);
+      expect(goodReads).toBe(2);
+
+      yield* TestClock.adjust(Duration.minutes(5)); // t=10m, still cooling down
+      expect(badReadsAt).toEqual([0, 5 * 60_000]);
+      expect(goodReads).toBe(3);
+
+      yield* TestClock.adjust(Duration.minutes(5)); // t=15m, retry backs off 20m
+      expect(badReadsAt).toEqual([0, 5 * 60_000, 15 * 60_000]);
+      expect(goodReads).toBe(4);
+
+      for (let minute = 20; minute <= 30; minute += 5) {
+        yield* TestClock.adjust(Duration.minutes(5)); // t=20m..30m, still cooling down
+        expect(badReadsAt).toEqual([0, 5 * 60_000, 15 * 60_000]);
+        expect(goodReads).toBe(minute / 5 + 1);
+      }
+
+      // t=35m: the 20m backoff elapsed and the endpoint has recovered.
+      badFailing = false;
+      yield* TestClock.adjust(Duration.minutes(5));
+      expect(badReadsAt).toEqual([0, 5 * 60_000, 15 * 60_000, 35 * 60_000]);
+      expect(goodReads).toBe(8);
+
+      // The recovered read cleared the backoff, so the next background poll probes at once.
+      yield* TestClock.adjust(Duration.minutes(5)); // t=40m
+      expect(badReadsAt).toEqual([0, 5 * 60_000, 15 * 60_000, 35 * 60_000, 40 * 60_000]);
+      expect(goodReads).toBe(9);
+    }).pipe(
+      Effect.provide([
+        passthroughSecrets,
+        ServerSettings.layerTest({
+          usageLimitSources: {
+            [UsageLimitSourceId.make("bad")]: {
+              kind: "http",
+              url: "https://bad.test/v1",
+              managementKey: "test-token",
+              enabled: true,
+            },
+            [UsageLimitSourceId.make("good")]: {
+              kind: "http",
+              url: "https://good.test/v1",
+              managementKey: "test-token",
+              enabled: true,
+            },
+          },
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(true),
+        }),
+        Layer.succeed(HttpClient.HttpClient, client),
+        NodeCrypto.layer,
+      ]),
+    );
+  },
+);
+
+it.effect("lets a manual refresh probe through a backoff and clears it on recovery", () => {
+  let reads = 0;
+  let failing = true;
+  const client = HttpClient.make((request) =>
+    Effect.sync(() => {
+      reads += 1;
+      return HttpClientResponse.fromWeb(
+        request,
+        failing
+          ? new Response("boom", { status: 500 })
+          : Response.json({ version: 1, accounts: [] }),
+      );
+    }),
+  );
+  const sourceId = UsageLimitSourceId.make("quota");
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(0);
+    const sources = yield* UsageLimitSources.make;
+    const emissions = yield* Queue.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>();
+    yield* sources.streamChanges.pipe(
+      Stream.filter((snapshot) => snapshot.length > 0),
+      Stream.runForEach((snapshot) => Queue.offer(emissions, snapshot)),
+      Effect.forkScoped,
+    );
+    yield* Queue.take(emissions);
+    expect(reads).toBe(1);
+
+    // Inside the first five-minute backoff, both manual entry points still probe right away.
+    yield* TestClock.adjust(Duration.minutes(1));
+    yield* sources.refresh;
+    expect(reads).toBe(2);
+    yield* sources.refreshSource(sourceId);
+    expect(reads).toBe(3);
+
+    // Recovery clears the backoff, so the next background poll reads instead of skipping it.
+    failing = false;
+    yield* sources.refresh;
+    expect(reads).toBe(4);
+    expect((yield* sources.current)[0]?.error).toBeUndefined();
+    yield* TestClock.adjust(Duration.minutes(5));
+    expect(reads).toBe(5);
+  }).pipe(
+    Effect.provide([
+      passthroughSecrets,
+      ServerSettings.layerTest({
+        usageLimitSources: {
+          [sourceId]: {
+            kind: "http",
+            url: "https://quota.test/v1",
+            managementKey: "test-token",
+            enabled: true,
+          },
+        },
+      }),
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunScopeWork: () => Effect.succeed(true),
+      }),
+      Layer.succeed(HttpClient.HttpClient, client),
+      NodeCrypto.layer,
+    ]),
+  );
+});
+
+it.effect("clears a failing source's backoff and probes at once when its config changes", () => {
+  let reads = 0;
+  const client = HttpClient.make((request) =>
+    Effect.sync(() => {
+      reads += 1;
+      return HttpClientResponse.fromWeb(request, new Response("boom", { status: 500 }));
+    }),
+  );
+  const sourceId = UsageLimitSourceId.make("quota");
+  const initial: ServerSettingsValue = {
+    ...DEFAULT_SERVER_SETTINGS,
+    usageLimitSources: {
+      [sourceId]: {
+        kind: "http",
+        url: "https://quota.test/v1",
+        managementKey: "test-token",
+        enabled: true,
+      },
+    },
+  };
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(0);
+    let currentSettings: ServerSettingsValue = initial;
+    const settingsChanges = yield* Queue.unbounded<ServerSettingsValue>();
+    const settingsPulled = yield* Queue.unbounded<void>();
+    const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
+      getSettings: Effect.sync(() => currentSettings),
+      subscribeChanges: Effect.succeed(
+        Stream.fromQueue(settingsChanges).pipe(
+          Stream.tap(() => Queue.offer(settingsPulled, undefined)),
+        ),
+      ),
+    });
+    const sources = yield* UsageLimitSources.make.pipe(Effect.provide(settingsLayer));
+    const emissions = yield* Queue.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>();
+    yield* sources.streamChanges.pipe(
+      Stream.filter((snapshot) => snapshot.length > 0),
+      Stream.runForEach((snapshot) => Queue.offer(emissions, snapshot)),
+      Effect.forkScoped,
+    );
+    yield* Queue.take(emissions);
+    expect(reads).toBe(1);
+
+    // Within the initial five-minute backoff, changing the config triggers an immediate probe.
+    yield* TestClock.adjust(Duration.minutes(1));
+    currentSettings = {
+      ...initial,
+      usageLimitSources: {
+        [sourceId]: { ...initial.usageLimitSources[sourceId]!, label: "Renamed" },
+      },
+    };
+    yield* Queue.offer(settingsChanges, currentSettings);
+    yield* Queue.take(settingsPulled);
+    const renamed = yield* Queue.take(emissions);
+    expect(renamed[0]?.label).toBe("Renamed");
+    expect(reads).toBe(2);
+
+    // The first failure's t=5m deadline is gone; the reset 5m backoff ends at t=6m, so the t=5m
+    // background poll skips instead of retrying.
+    yield* TestClock.adjust(Duration.minutes(4));
+    expect(reads).toBe(2);
+  }).pipe(
+    Effect.provide([
+      passthroughSecrets,
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunScopeWork: () => Effect.succeed(true),
+      }),
+      Layer.succeed(HttpClient.HttpClient, client),
+      NodeCrypto.layer,
+    ]),
+  );
+});
