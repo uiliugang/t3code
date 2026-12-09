@@ -1,4 +1,5 @@
 import {
+  AuthSettingsWriteScope,
   DEFAULT_ZEN_COOKIE_AUTO_SYNC,
   type BrowserImportSource,
   type ZenCookieAutoSyncMapping,
@@ -9,7 +10,7 @@ import {
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { part, plural, useGT, useMessages } from "gt-react";
+import { part, plural, T, useGT, useMessages } from "gt-react";
 
 import { previewBridge } from "~/components/preview/previewBridge";
 import {
@@ -19,6 +20,7 @@ import {
 } from "~/hooks/useSettings";
 import { usePrimaryEnvironment } from "~/state/environments";
 import { usePrimaryManagedPolicy } from "~/state/managedPolicy";
+import { useEnvironmentScope } from "~/state/session";
 import { formatDateTimeTimestamp } from "~/timestampFormat";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -55,7 +57,10 @@ export function ZenCookieSyncSettings() {
   const [draftTarget, setDraftTarget] = useState("");
 
   const current = settings ?? DEFAULT_ZEN_COOKIE_AUTO_SYNC;
-  const writeDisabled = denial !== undefined || environmentId === null;
+  // Writing this device's setting over another environment's connection needs the same permission
+  // as every other settings write, not just a readable policy.
+  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const writeDisabled = denial !== undefined || environmentId === null || !canWriteSettings;
   const bridge = previewBridge;
   const canLoad = bridge !== null && current.enabled && denial === undefined;
 
@@ -143,26 +148,44 @@ export function ZenCookieSyncSettings() {
   const syncNow = async () => {
     if (syncing) return;
     setSyncing(true);
-    const outcome = await bridge.syncZenCookiesNow().then(
-      (result) => ({ ok: true as const, result }),
-      (cause: unknown) => ({ ok: false as const, cause }),
-    );
-    if (outcome.ok) {
-      setStatus(await bridge.getZenCookieAutoSyncStatus());
-      toastManager.add({
-        type: outcome.result.skipped > 0 ? "warning" : "success",
-        title:
-          outcome.result.imported > 0
-            ? gt`${plural({ count: outcome.result.imported }, { one: part`${{ count: outcome.result.imported }} cookie imported`, other: part`${{ count: outcome.result.imported }} cookies imported` })}`
-            : gt`No new cookies to sync`,
-      });
-    } else {
+    try {
+      // A mapping added a moment ago may not have reached the main process through the bridge's
+      // effect yet. Push the current configuration first so `Sync now` sees it.
+      if (environmentId !== null) {
+        await bridge.configureZenCookieAutoSync({
+          environmentId,
+          enabled: current.enabled && denial === undefined,
+          mappings: [...current.mappings],
+        });
+      }
+      const outcome = await bridge.syncZenCookiesNow().then(
+        (result) => ({ ok: true as const, result }),
+        (cause: unknown) => ({ ok: false as const, cause }),
+      );
+      if (outcome.ok) {
+        setStatus(await bridge.getZenCookieAutoSyncStatus());
+        toastManager.add({
+          type: outcome.result.skipped > 0 ? "warning" : "success",
+          title:
+            outcome.result.imported > 0
+              ? gt`${plural({ count: outcome.result.imported }, { one: part`${{ count: outcome.result.imported }} cookie imported`, other: part`${{ count: outcome.result.imported }} cookies imported` })}`
+              : gt`No new cookies to sync`,
+        });
+      } else {
+        toastManager.add({
+          type: "error",
+          title: gt`Cookie sync failed`,
+          description: outcome.cause instanceof Error ? outcome.cause.message : undefined,
+        });
+      }
+    } catch (cause) {
       toastManager.add({
         type: "error",
         title: gt`Cookie sync failed`,
-        description: outcome.cause instanceof Error ? outcome.cause.message : undefined,
+        description: cause instanceof Error ? cause.message : undefined,
       });
     }
+    // The React Compiler rejects `finally`, so every path above must clear the spinner.
     setSyncing(false);
   };
 
@@ -200,6 +223,11 @@ export function ZenCookieSyncSettings() {
     >
       {current.enabled && denial === undefined ? (
         <div className="mt-3 space-y-3">
+          {canWriteSettings ? null : (
+            <p className="text-sm text-muted-foreground">
+              <T>This connection lacks permission to change settings.</T>
+            </p>
+          )}
           {current.mappings.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               {gt`No mappings yet. Add one to choose which Zen profile and container go to which browser profile.`}
@@ -221,6 +249,7 @@ export function ZenCookieSyncSettings() {
                     size="icon-xs"
                     variant="ghost-muted"
                     aria-label={gt`Remove mapping`}
+                    disabled={writeDisabled}
                     onClick={() => removeMapping(index)}
                   >
                     <Trash2 />
@@ -313,7 +342,7 @@ export function ZenCookieSyncSettings() {
             <Button
               size="sm"
               variant="outline"
-              disabled={draft === undefined || draftTarget === ""}
+              disabled={writeDisabled || draft === undefined || draftTarget === ""}
               onClick={addMapping}
             >
               <Plus />

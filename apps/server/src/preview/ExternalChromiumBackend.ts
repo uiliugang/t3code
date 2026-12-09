@@ -467,7 +467,7 @@ const make = (options: ExternalChromiumBackendOptions) =>
       if (configured !== null) {
         const outcome = yield* Effect.promise(() => probe(configured));
         const label = outcome.ok && outcome.label !== undefined ? outcome.label : "Chromium CDP";
-        next.set(CUSTOM_BACKEND_ID, stateForProbe(CUSTOM_BACKEND_ID, label, null, outcome));
+        next.set(CUSTOM_BACKEND_ID, stateForProbe(CUSTOM_BACKEND_ID, label, configured, outcome));
       }
       for (const id of backends.keys()) {
         if (next.has(id)) continue;
@@ -530,13 +530,22 @@ const make = (options: ExternalChromiumBackendOptions) =>
         { backendId },
       );
 
+    // A saved default endpoint outlives the process: after a restart `backends` is empty until the
+    // first listing refresh, so a direct `preview_open` must discover the browser itself.
+    const ensureDiscovered = Effect.fnUntraced(function* (backendId: string) {
+      const current = backends.get(backendId);
+      if (current !== undefined && current.available && current.wsEndpoint !== null) return current;
+      yield* refresh().pipe(Effect.ignore);
+      return backends.get(backendId);
+    });
+
     const resolveOpenTarget: ExternalChromiumBackend["Service"]["resolveOpenTarget"] = Effect.fn(
       "ExternalChromiumBackend.resolveOpenTarget",
     )(function* (input) {
       if (input.profileId !== undefined) {
         const backendId = splitExternalProfile(input.profileId);
         if (backendId !== undefined) {
-          const state = backends.get(backendId);
+          const state = yield* ensureDiscovered(backendId);
           if (state === undefined || !state.available || state.wsEndpoint === null)
             return yield* unavailable(backendId, state);
           return { backendId };
@@ -560,7 +569,7 @@ const make = (options: ExternalChromiumBackendOptions) =>
         isLocalLoopbackHost(parsed.hostname)
       )
         return null;
-      const state = backends.get(defaultBackendId);
+      const state = yield* ensureDiscovered(defaultBackendId);
       if (state === undefined || !state.available || state.wsEndpoint === null)
         return yield* unavailable(defaultBackendId, state);
       return { backendId: defaultBackendId };
@@ -580,7 +589,10 @@ const make = (options: ExternalChromiumBackendOptions) =>
       wsEndpoint: string,
     ): Promise<ConnectionState> => {
       const existing = connections.get(backendId);
-      if (existing !== undefined) return existing;
+      // The external browser outlives this client: a closed or restarted Chrome leaves a cached
+      // browser that can never open tabs, so that connection must be replaced.
+      if (existing !== undefined && existing.browser.isConnected?.() !== false) return existing;
+      if (existing !== undefined) connections.delete(backendId);
       const pending = connecting.get(backendId);
       if (pending !== undefined) return pending;
       const promise = (async () => {
@@ -588,6 +600,9 @@ const make = (options: ExternalChromiumBackendOptions) =>
         const browserCdp = await browser.newBrowserCDPSession();
         const connection: ConnectionState = { browser, browserCdp, refs: 0 };
         connections.set(backendId, connection);
+        browser.once?.("disconnected", () => {
+          if (connections.get(backendId) === connection) connections.delete(backendId);
+        });
         return connection;
       })().finally(() => connecting.delete(backendId));
       connecting.set(backendId, promise);
@@ -609,10 +624,18 @@ const make = (options: ExternalChromiumBackendOptions) =>
         await connection.browserCdp.send("Target.closeTarget", { targetId }).catch(() => {});
         page = await context.newPage();
       }
-      const cdp = await context.newCDPSession(page);
-      // A background tab still runs input; emulating focus keeps click, type, and keys working
-      // without the browser switching to the tab and stealing the user's focus.
-      await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+      let cdp: CDPSession;
+      try {
+        cdp = await context.newCDPSession(page);
+        // A background tab still runs input; emulating focus keeps click, type, and keys working
+        // without the browser switching to the tab and stealing the user's focus.
+        await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+      } catch (cause) {
+        // Nothing holds the page or the connection yet, so a half-opened tab must clean both up.
+        await page.close().catch(() => {});
+        if (connection.refs === 0) await detachConnection(backendId, connection);
+        throw cause;
+      }
       connection.refs += 1;
       let closed = false;
       return {
@@ -655,6 +678,22 @@ const make = (options: ExternalChromiumBackendOptions) =>
           ),
       });
     });
+
+    // The layer owns every registration scope and Playwright connection; releasing them keeps a
+    // reloaded server from leaking registry entries or CDP clients.
+    yield* Effect.addFinalizer(() =>
+      Effect.gen(function* () {
+        for (const scope of registrations.values()) yield* Scope.close(scope, Exit.void);
+        registrations.clear();
+        for (const connection of connections.values()) {
+          yield* Effect.promise(async () => {
+            await connection.browserCdp.detach().catch(() => {});
+            await connection.browser.close().catch(() => {});
+          });
+        }
+        connections.clear();
+      }),
+    );
 
     return ExternalChromiumBackend.of({
       refresh: refresh(),

@@ -211,6 +211,37 @@ describe("ExternalChromiumBackend", () => {
     ),
   );
 
+  it.effect("discovers an explicit cdp backend without a prior refresh", () =>
+    withTempCandidate("9222\n/devtools/browser/abc\n", (candidate) =>
+      program(
+        Effect.gen(function* () {
+          const backend = yield* ExternalChromiumBackend.ExternalChromiumBackend;
+          const target = yield* backend.resolveOpenTarget({
+            profileId: "cdp:chrome/default",
+            url: "https://example.com",
+          });
+          expect(target).toEqual({ backendId: "cdp:chrome" });
+        }),
+        { candidates: [candidate], probe: onlineProbe },
+      ),
+    ),
+  );
+
+  it.effect("discovers the saved default cdp backend without a prior refresh", () =>
+    withTempCandidate("9222\n/devtools/browser/abc\n", (candidate) =>
+      program(
+        Effect.gen(function* () {
+          const backend = yield* ExternalChromiumBackend.ExternalChromiumBackend;
+          expect(yield* backend.resolveOpenTarget({ url: "https://example.com" })).toEqual({
+            backendId: "cdp:chrome",
+          });
+        }),
+        { candidates: [candidate], probe: onlineProbe },
+        { defaultBrowserBackendId: "cdp:chrome" },
+      ),
+    ),
+  );
+
   it.effect("uses a configured default cdp backend only for public http(s) pages", () =>
     withTempCandidate("9222\n/devtools/browser/abc\n", (candidate) =>
       program(
@@ -286,6 +317,75 @@ describe("ExternalChromiumBackend", () => {
           yield* Effect.promise(() => second.close());
           expect(pages[1]?.close).toHaveBeenCalledTimes(1);
           expect(browser.close).toHaveBeenCalledTimes(1);
+        }),
+        { candidates: [candidate], probe: onlineProbe, connectOverCDP },
+      );
+    }),
+  );
+
+  it.effect("reconnects after the external browser disconnects", () =>
+    withTempCandidate("9222\n/devtools/browser/abc\n", (candidate) => {
+      const pages: Array<{ url: () => string; close: ReturnType<typeof vi.fn> }> = [];
+      const pageCdp = { send: vi.fn(async () => ({})) };
+      function makeFakePage() {
+        return { url: () => "about:blank", close: vi.fn(async () => {}) };
+      }
+      const context = {
+        pages: () => pages,
+        newCDPSession: async () => pageCdp,
+        newPage: async () => {
+          const page = makeFakePage();
+          pages.push(page);
+          return page;
+        },
+      };
+      const connections: Array<{ readonly fireDisconnect: () => void }> = [];
+      const connectOverCDP = vi.fn(async () => {
+        let connected = true;
+        let onDisconnect: (() => void) | undefined;
+        const browserCdp = {
+          send: vi.fn(async (method: string) => {
+            if (method === "Target.createTarget") {
+              pages.push(makeFakePage());
+              return { targetId: "target-1" };
+            }
+            return {};
+          }),
+          detach: vi.fn(async () => {}),
+        };
+        const browser = {
+          isConnected: () => connected,
+          once: (event: string, handler: () => void) => {
+            if (event === "disconnected") onDisconnect = handler;
+          },
+          contexts: () => [context],
+          newBrowserCDPSession: async () => browserCdp,
+          newContext: async () => context,
+          close: vi.fn(async () => {}),
+        };
+        connections.push({
+          fireDisconnect: () => {
+            connected = false;
+            onDisconnect?.();
+          },
+        });
+        return browser as never;
+      });
+
+      return program(
+        Effect.gen(function* () {
+          const backend = yield* ExternalChromiumBackend.ExternalChromiumBackend;
+          yield* backend.refresh;
+          const first = yield* backend.openBackgroundPage("cdp:chrome");
+          expect(connectOverCDP).toHaveBeenCalledTimes(1);
+
+          // The user quit or restarted Chrome; the cached connection can never open a tab again.
+          connections[0]!.fireDisconnect();
+          const second = yield* backend.openBackgroundPage("cdp:chrome");
+          expect(connectOverCDP).toHaveBeenCalledTimes(2);
+
+          yield* Effect.promise(() => first.close());
+          yield* Effect.promise(() => second.close());
         }),
         { candidates: [candidate], probe: onlineProbe, connectOverCDP },
       );

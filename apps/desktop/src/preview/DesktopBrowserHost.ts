@@ -237,6 +237,8 @@ export class DesktopBrowserHost extends Context.Service<
 
 export const make = Effect.gen(function* () {
   const browserSession = yield* Effect.serviceOption(BrowserSession.BrowserSession);
+  // Optional: captured once at construction instead of from an ambient context per cookie read.
+  const cookieAutoSync = yield* Effect.serviceOption(ZenCookieAutoSync.ZenCookieAutoSync);
   const outbox = yield* PubSub.unbounded<DesktopBrowserEventType>();
   const pointers = yield* PubSub.sliding<{
     readonly key: DesktopBrowserTabKey;
@@ -991,16 +993,10 @@ export const make = Effect.gen(function* () {
     runFork(
       Effect.gen(function* () {
         // Opt-in Zen/Firefox sync: the server reads these cookies next, so refresh them first.
-        yield* Effect.serviceOption(ZenCookieAutoSync.ZenCookieAutoSync).pipe(
-          Effect.flatMap(
-            Option.match({
-              onNone: () => Effect.void,
-              onSome: (sync) => sync.syncBeforeNavigate(partitionScope.scope),
-            }),
-          ),
-          Effect.timeoutOption("2 seconds"),
-          Effect.ignore,
-        );
+        yield* Option.match(cookieAutoSync, {
+          onNone: () => Effect.void,
+          onSome: (sync) => sync.syncBeforeNavigate(partitionScope.scope),
+        }).pipe(Effect.timeoutOption("2 seconds"), Effect.ignore);
         const electronSession = yield* service.getSession(
           partitionScope.scope,
           partitionScope.persistent,

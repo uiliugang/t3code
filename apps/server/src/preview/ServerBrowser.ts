@@ -179,6 +179,7 @@ const EXTERNAL_CDP_INTERACTION_OPERATIONS: ReadonlySet<string> = new Set([
   "evaluate",
   "waitFor",
   "run",
+  "snapshot",
 ]);
 
 const NOT_VISIBLE_REASON =
@@ -3554,12 +3555,18 @@ const make = Effect.gen(function* () {
         if (externalTarget !== null && url !== undefined)
           ExternalChromiumBackend.assertExternalCdpUrlAllowed(url);
         const reuse = open.reuseExistingTab ?? true;
+        // A tab can only serve this open when it belongs to the same backend: a built-in tab does
+        // not carry the user's sign-ins and an external CDP tab is not the built-in browser.
+        const matchesTargetBackend = (tab: ServerTab) =>
+          (tab.externalCdp?.backendId ?? null) === (externalTarget?.backendId ?? null);
         if (
           reuse &&
           !request.tabIdExplicit &&
           [...tabs.values()].filter(
             (tab) =>
-              tab.threadId === request.threadId && tab.control.agentId === request.agentSessionId,
+              tab.threadId === request.threadId &&
+              tab.control.agentId === request.agentSessionId &&
+              matchesTargetBackend(tab),
           ).length > 1
         )
           throw new BrowserControlInterrupted({
@@ -3567,7 +3574,7 @@ const make = Effect.gen(function* () {
             reason: "tabRequired",
           });
 
-        const found =
+        const foundCandidate =
           reuse && request.tabId !== undefined
             ? await runPromise(
                 findTab(request.threadId, request.tabId).pipe(
@@ -3576,6 +3583,12 @@ const make = Effect.gen(function* () {
                   }),
                 ),
               )
+            : undefined;
+        // An explicit tabId keeps its old semantics; an implicit reuse must hit this open's backend.
+        const found =
+          foundCandidate !== undefined &&
+          (request.tabIdExplicit || matchesTargetBackend(foundCandidate))
+            ? foundCandidate
             : undefined;
         if (reuse && request.tabIdExplicit && !found) {
           const { sessions } = await runPromise(

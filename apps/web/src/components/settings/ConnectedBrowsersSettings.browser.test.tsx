@@ -185,11 +185,25 @@ describe("ConnectedBrowsersSettings", () => {
       input: { endpoint: "http://127.0.0.1:9222" },
     });
     await expect.element(screen.getByText("Connected · Google Chrome")).toBeVisible();
+    // A successful probe may have just enabled remote debugging; refresh the backend list.
+    expect(state.refresh).toHaveBeenCalledTimes(1);
 
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(state.updateSettings).toHaveBeenCalledWith({
       externalChromiumCdpEndpoint: "http://127.0.0.1:9222",
     });
+    expect(state.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes the backend list after resetting the CDP endpoint", async () => {
+    using _setup = setup();
+    state.externalChromiumCdpEndpoint = "http://127.0.0.1:9222";
+    await using screen = await render(<ConnectedBrowsersSettings />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Reset" }));
+
+    expect(state.updateSettings).toHaveBeenCalledWith({ externalChromiumCdpEndpoint: null });
+    expect(state.refresh).toHaveBeenCalledTimes(1);
   });
 
   it("shows the probe error for a non-loopback endpoint", async () => {

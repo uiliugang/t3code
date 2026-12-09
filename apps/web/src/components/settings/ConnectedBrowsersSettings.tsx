@@ -90,8 +90,11 @@ export function ConnectedBrowsersSettings() {
     setCdpProbe({ status: "testing" });
     const result = await probeChromiumCdp({ environmentId, input: { endpoint } });
     if (result._tag === "Success") {
-      if (result.value.ok) setCdpProbe({ status: "ok", label: result.value.label ?? gt`Chromium` });
-      else
+      if (result.value.ok) {
+        setCdpProbe({ status: "ok", label: result.value.label ?? gt`Chromium` });
+        // The probe may have just enabled remote debugging; show the backend as online now.
+        backends.refresh();
+      } else
         setCdpProbe({
           status: "error",
           detail: result.value.error ?? gt`The endpoint did not answer.`,
@@ -114,12 +117,16 @@ export function ConnectedBrowsersSettings() {
     updateSettings({
       externalChromiumCdpEndpoint: endpoint.length === 0 ? null : endpoint,
     });
+    setCdpEndpointDraft(null);
+    // The saved endpoint is discovered by the server on refresh; show it without a manual reload.
+    backends.refresh();
   };
 
   const resetCdpEndpoint = () => {
     updateSettings({ externalChromiumCdpEndpoint: null });
     setCdpEndpointDraft(null);
     setCdpProbe({ status: "idle" });
+    backends.refresh();
   };
 
   const discovered = backends.data?.backends ?? null;

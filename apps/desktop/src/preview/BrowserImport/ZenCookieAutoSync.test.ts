@@ -7,6 +7,7 @@ import type { CookiesSetDetails, Session } from "electron";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
 import * as NodeSqlite from "node:sqlite";
 
 import * as DesktopManagedPolicy from "../../app/DesktopManagedPolicy.ts";
@@ -96,6 +97,7 @@ const withService = <A, E>(
     readonly home: string;
     readonly session: Session;
     readonly policy: ManagedPolicyDocument;
+    readonly policyLayer?: Layer.Layer<DesktopManagedPolicy.DesktopManagedPolicy>;
   },
   use: (service: ZenCookieAutoSync.ZenCookieAutoSync["Service"]) => Effect.Effect<A, E>,
 ) =>
@@ -106,7 +108,7 @@ const withService = <A, E>(
     Effect.provide(
       ZenCookieAutoSync.layer.pipe(
         Layer.provide(browserSessionLayer(input.session)),
-        Layer.provide(DesktopManagedPolicy.layerTest(input.policy)),
+        Layer.provide(input.policyLayer ?? DesktopManagedPolicy.layerTest(input.policy)),
         Layer.provide(Layer.succeed(HostProcess.Environment, { HOME: input.home })),
         Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
         Layer.provide(NodeServices.layer),
@@ -130,6 +132,36 @@ const zenFixture = Effect.fnUntraced(function* () {
     { name: "two", value: "v2" },
   ]);
   return { home, profile, database: `${profile}/cookies.sqlite` };
+});
+
+const zenTwoProfileFixture = Effect.fnUntraced(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-zen-sync-" });
+  const root = `${home}/Library/Application Support/zen`;
+  const personal = `${root}/Profiles/zen.default`;
+  const work = `${root}/Profiles/zen.work`;
+  yield* fileSystem.makeDirectory(personal, { recursive: true });
+  yield* fileSystem.makeDirectory(work, { recursive: true });
+  yield* fileSystem.writeFileString(
+    `${root}/profiles.ini`,
+    [
+      "[Profile0]",
+      "Name=Personal",
+      "IsRelative=1",
+      "Path=Profiles/zen.default",
+      "[Profile1]",
+      "Name=Work",
+      "IsRelative=1",
+      "Path=Profiles/zen.work",
+      "",
+    ].join("\n"),
+  );
+  yield* writeDatabase(`${personal}/cookies.sqlite`, [
+    { name: "one", value: "v1" },
+    { name: "two", value: "v2" },
+  ]);
+  yield* writeDatabase(`${work}/cookies.sqlite`, [{ name: "three", value: "v3" }]);
+  return { home };
 });
 
 describe("ZenCookieAutoSync", () => {
@@ -198,6 +230,86 @@ describe("ZenCookieAutoSync", () => {
             assert.lengthOf(fake.written, 3);
           }),
       );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refuses a mapping whose profile directory is not in the source listing", () =>
+    Effect.gen(function* () {
+      const fixture = yield* zenFixture();
+      const fake = cookieSession();
+      yield* withService(
+        { home: fixture.home, session: fake.session, policy: allow() },
+        (service) =>
+          Effect.gen(function* () {
+            yield* service.configure({
+              environmentId: "env1",
+              enabled: true,
+              mappings: [{ ...mapping, sourceProfileDirectory: "../../../etc" }],
+            });
+            // The saved path is rejected before any watcher, database read, or cookie write.
+            assert.equal((yield* service.syncNow()).imported, 0);
+            yield* service.syncBeforeNavigate("env1");
+          }),
+      );
+      assert.lengthOf(fake.written, 0);
+      assert.equal(fake.flushes(), 0);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("stops syncing when the policy changes to forbid cookie import", () =>
+    Effect.gen(function* () {
+      const fixture = yield* zenFixture();
+      const fake = cookieSession();
+      const policyRef = yield* Ref.make(allow());
+      const policyLayer = Layer.succeed(
+        DesktopManagedPolicy.DesktopManagedPolicy,
+        DesktopManagedPolicy.DesktopManagedPolicy.of({
+          read: Ref.get(policyRef).pipe(
+            Effect.map((document) => ({ source: "/test/policy.json", document })),
+          ),
+        }),
+      );
+      yield* withService(
+        { home: fixture.home, session: fake.session, policy: allow(), policyLayer },
+        (service) =>
+          Effect.gen(function* () {
+            yield* service.configure({
+              environmentId: "env1",
+              enabled: true,
+              mappings: [mapping],
+            });
+            assert.equal((yield* service.syncNow()).imported, 2);
+
+            yield* Ref.set(policyRef, deny());
+            const blocked = yield* service.syncNow();
+            assert.equal(blocked.imported, 0);
+            assert.isFalse((yield* service.getStatus).enabled);
+          }),
+      );
+      assert.lengthOf(fake.written, 2);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("reports the total imported count across every mapping", () =>
+    Effect.gen(function* () {
+      const fixture = yield* zenTwoProfileFixture();
+      const fake = cookieSession();
+      yield* withService(
+        { home: fixture.home, session: fake.session, policy: allow() },
+        (service) =>
+          Effect.gen(function* () {
+            yield* service.configure({
+              environmentId: "env1",
+              enabled: true,
+              mappings: [mapping, { ...mapping, sourceProfileDirectory: "Profiles/zen.work" }],
+            });
+            const result = yield* service.syncNow();
+            assert.equal(result.imported, 3);
+            // A later mapping that imports fewer cookies must not replace the aggregate.
+            assert.equal((yield* service.getStatus).lastImported, 3);
+          }),
+      );
+      assert.lengthOf(fake.written, 3);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

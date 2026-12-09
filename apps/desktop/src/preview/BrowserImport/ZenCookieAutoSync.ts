@@ -25,6 +25,7 @@ import type { ImportedCookie } from "./CookieDatabase.ts";
 import { readFirefoxCookies } from "./FirefoxCookies.ts";
 import {
   BROWSER_IMPORT_SOURCES,
+  listSourceProfiles,
   resolveCookieDatabase,
   sourcePathContext,
   type BrowserImportSourceDefinition,
@@ -149,11 +150,20 @@ const make = Effect.gen(function* () {
   const databasePath = Effect.fnUntraced(function* (mapping: ZenCookieAutoSyncMapping) {
     const definition = definitionFor(mapping.sourceId);
     if (definition === undefined) return undefined;
-    return yield* resolveCookieDatabase(
-      definition,
-      pathContext,
-      mapping.sourceProfileDirectory,
-    ).pipe(Effect.provide(platformContext));
+    if (!Number.isInteger(mapping.sourceContainerId) || mapping.sourceContainerId < 0)
+      return undefined;
+    // The mapping arrives over IPC and from saved settings; only a listed profile may be watched,
+    // so a relative `../` or absolute path cannot point at an arbitrary database.
+    const profiles = yield* listSourceProfiles(definition, pathContext).pipe(
+      Effect.provide(platformContext),
+    );
+    const profile = profiles.find(
+      (candidate) => candidate.directory === mapping.sourceProfileDirectory,
+    );
+    if (profile === undefined) return undefined;
+    return yield* resolveCookieDatabase(definition, pathContext, profile.directory).pipe(
+      Effect.provide(platformContext),
+    );
   });
 
   const fileFingerprint = Effect.fn("ZenCookieAutoSync.fileFingerprint")(function* (
@@ -274,17 +284,29 @@ const make = Effect.gen(function* () {
   const recordFailure = (cause: unknown) =>
     Ref.update(statusRef, (status) => ({ ...status, lastError: errorMessage(cause) }));
 
-  const runEntry = Effect.fnUntraced(function* (entry: ManagedMapping, force: boolean) {
+  const runEntry = Effect.fnUntraced(function* (
+    entry: ManagedMapping,
+    force: boolean,
+    record = true,
+  ) {
+    // The managed policy is re-read on every sync, so a watcher that fires after an admin denies
+    // cookie import must stop the watchers instead of copying more cookies.
+    if (!(yield* policyAllowed)) {
+      stopAll();
+      yield* Ref.set(statusRef, disabledStatus());
+      return { imported: 0, skipped: 0, changed: false, failed: true };
+    }
     const outcome = yield* syncEntry(entry, force).pipe(
       Effect.map((result) => ({ ok: true as const, result })),
       Effect.catch((cause) => Effect.succeed({ ok: false as const, cause })),
     );
     if (outcome.ok) {
-      if (outcome.result.changed || force) yield* recordSuccess(outcome.result.imported);
-      return outcome.result;
+      if (record && (outcome.result.changed || force))
+        yield* recordSuccess(outcome.result.imported);
+      return { ...outcome.result, failed: false };
     }
     yield* recordFailure(outcome.cause);
-    return { imported: 0, skipped: 0, changed: false };
+    return { imported: 0, skipped: 0, changed: false, failed: true };
   });
 
   const scheduleSync = (entry: ManagedMapping) => {
@@ -367,7 +389,10 @@ const make = Effect.gen(function* () {
   const syncBeforeNavigate = Effect.fn("ZenCookieAutoSync.syncBeforeNavigate")(function* (
     scopeKey?: string,
   ) {
-    if (!(yield* policyAllowed) || !settings.enabled || mappings.length === 0) {
+    // Every ordinary navigation calls this; a disabled sync must cost one branch, not a policy
+    // read and a status write.
+    if (!settings.enabled || mappings.length === 0) return;
+    if (!(yield* policyAllowed)) {
       stopAll();
       yield* Ref.set(statusRef, disabledStatus());
       return;
@@ -392,7 +417,9 @@ const make = Effect.gen(function* () {
   });
 
   const syncNow = Effect.fn("ZenCookieAutoSync.syncNow")(function* () {
-    if (!(yield* policyAllowed) || !settings.enabled || mappings.length === 0) {
+    if (!settings.enabled || mappings.length === 0)
+      return { imported: 0, skipped: 0, syncedAt: nowIso() };
+    if (!(yield* policyAllowed)) {
       stopAll();
       yield* Ref.set(statusRef, disabledStatus());
       return { imported: 0, skipped: 0, syncedAt: nowIso() };
@@ -400,11 +427,16 @@ const make = Effect.gen(function* () {
     yield* Ref.update(statusRef, (status) => ({ ...status, syncing: true }));
     let imported = 0;
     let skipped = 0;
+    let failed = false;
     for (const entry of mappings) {
-      const result = yield* runEntry(entry, true);
+      const result = yield* runEntry(entry, true, false);
       imported += result.imported;
       skipped += result.skipped;
+      failed ||= result.failed;
     }
+    // One aggregate write: a later mapping that imports nothing must not zero an earlier count,
+    // and a failed mapping keeps its recorded error instead of a success clearing it.
+    if (!failed) yield* recordSuccess(imported);
     const syncedAt = nowIso();
     yield* Ref.update(statusRef, (status) => ({ ...status, syncing: false }));
     return { imported, skipped, syncedAt };

@@ -36,6 +36,7 @@ const sources = (): ReadonlyArray<BrowserImportSource> => [
 const state = vi.hoisted(() => ({
   zen: { enabled: false, mappings: [] as ReadonlyArray<unknown> },
   policy: undefined as { readonly limits?: { readonly browserCookieImport?: boolean } } | undefined,
+  permitted: true,
   updateSettings: vi.fn(),
   configure: vi.fn(() => Promise.resolve()),
   status: vi.fn(() => Promise.resolve(status())),
@@ -50,6 +51,10 @@ vi.mock(import("~/state/managedPolicy"), async (original) => ({
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
   usePrimaryEnvironment: (() => ({ environmentId: "environment-1" })) as never,
+}));
+vi.mock(import("~/state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: (() => state.permitted) as never,
 }));
 vi.mock(import("~/hooks/useSettings"), async (original) => ({
   ...(await original()),
@@ -106,6 +111,7 @@ vi.mock(import("./settingsSearch"), async (original) => ({
 const reset = () => {
   state.zen = { enabled: false, mappings: [] };
   state.policy = undefined;
+  state.permitted = true;
   state.updateSettings.mockClear();
   state.configure.mockClear();
   state.status.mockClear();
@@ -166,6 +172,70 @@ describe("ZenCookieSyncSettings", () => {
         ],
       },
     });
+  });
+
+  it("disables writes without the settings write scope", async () => {
+    reset();
+    state.permitted = false;
+    state.zen = { enabled: true, mappings: [] };
+    await using _screen = await render(
+      <>
+        <ZenCookieSyncSettings />
+        <ZenCookieAutoSyncBridge />
+      </>,
+    );
+
+    await expect.element(page.getByRole("switch")).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Add mapping" })).toBeDisabled();
+    await expect
+      .element(page.getByText("This connection lacks permission to change settings."))
+      .toBeVisible();
+    expect(state.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("sends the current mappings before syncing now", async () => {
+    reset();
+    state.zen = {
+      enabled: true,
+      mappings: [
+        {
+          sourceId: "zen",
+          sourceProfileDirectory: "Profiles/zen.default",
+          sourceContainerId: 0,
+          targetProfileId: "profile-work",
+        },
+      ],
+    };
+    await using _screen = await render(
+      <>
+        <ZenCookieSyncSettings />
+        <ZenCookieAutoSyncBridge />
+      </>,
+    );
+
+    await vi.waitFor(() => expect(state.configure).toHaveBeenCalled());
+    state.configure.mockClear();
+    state.syncNow.mockClear();
+
+    await userEvent.click(page.getByRole("button", { name: "Sync now" }));
+
+    await vi.waitFor(() => expect(state.syncNow).toHaveBeenCalledTimes(1));
+    expect(state.configure).toHaveBeenCalledWith({
+      environmentId: "environment-1",
+      enabled: true,
+      mappings: [
+        {
+          sourceId: "zen",
+          sourceProfileDirectory: "Profiles/zen.default",
+          sourceContainerId: 0,
+          targetProfileId: "profile-work",
+        },
+      ],
+    });
+    // The bridge's effect may not have reached the main process yet; Sync now must configure first.
+    expect(state.configure.mock.invocationCallOrder[0]).toBeLessThan(
+      state.syncNow.mock.invocationCallOrder[0]!,
+    );
   });
 
   it("disables the switch and stops syncing when the policy forbids cookie import", async () => {
