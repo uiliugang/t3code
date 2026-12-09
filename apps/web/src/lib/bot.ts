@@ -233,6 +233,57 @@ export function summarizeBotStatus(input: {
   };
 }
 
+export interface BotSupervisedThreadsView {
+  readonly supervised: ReadonlyArray<EnvironmentThreadShell>;
+  readonly paused: ReadonlyArray<EnvironmentThreadShell>;
+}
+
+function supervisedPriorityTier(thread: EnvironmentThreadShell): number {
+  if (thread.hasPendingApprovals || thread.hasPendingUserInput) return 0;
+  if (isThreadWorking(thread)) return 1;
+  if (thread.source.status === "failed") return 2;
+  if (thread.pullRequests.some((pr) => pr.watch != null)) return 3;
+  return 4;
+}
+
+export function selectBotSupervisedThreads(input: {
+  readonly environmentId: EnvironmentId;
+  readonly settings: Pick<
+    ServerSettings,
+    | "botEnabled"
+    | "botThreadId"
+    | "botGlobalSupervision"
+    | "botExcludedThreadIds"
+    | "botWatchedThreadIds"
+  >;
+  readonly threads: readonly EnvironmentThreadShell[];
+}): BotSupervisedThreadsView {
+  const { environmentId, settings, threads } = input;
+  const supervised: EnvironmentThreadShell[] = [];
+  const paused: EnvironmentThreadShell[] = [];
+
+  for (const thread of threads) {
+    if (thread.environmentId !== environmentId) continue;
+    if (!isBotSupervisionEligible(thread, settings)) continue;
+    if (isThreadSupervisedByBot(thread.id, settings)) {
+      supervised.push(thread);
+    } else if (settings.botGlobalSupervision && settings.botExcludedThreadIds.includes(thread.id)) {
+      paused.push(thread);
+    }
+  }
+
+  const byUpdatedDesc = (left: EnvironmentThreadShell, right: EnvironmentThreadShell) =>
+    Date.parse(right.updatedAt) - Date.parse(left.updatedAt);
+
+  supervised.sort(
+    (left, right) =>
+      supervisedPriorityTier(left) - supervisedPriorityTier(right) || byUpdatedDesc(left, right),
+  );
+  paused.sort(byUpdatedDesc);
+
+  return { supervised, paused };
+}
+
 export function resolveBotIndicatorState(status: BotStatusSummary): BotIndicatorState {
   if (status.botNeedsInput || status.pendingSupervisedCount > 0) return "attention";
   if (status.botWorking || status.workingSupervisedCount > 0) return "working";

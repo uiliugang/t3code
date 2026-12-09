@@ -749,6 +749,19 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "bot-details-items",
+    title: msg("Bot details"),
+    to: "/settings/bot",
+    targetId: "bot-details-items",
+    botOnly: true,
+    searchTerms: [
+      msg(
+        "bot details card panel customize show hide lineage agent tasks machine load supervised threads",
+      ),
+      "详情 卡片 右侧 派生关系 代理任务 机器负载 监督会话",
+    ],
+  },
+  {
     id: "bot-activity-window",
     title: msg("Subagent and side chat history"),
     to: "/settings/bot",

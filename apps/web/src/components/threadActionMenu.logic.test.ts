@@ -1,3 +1,4 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { DEFAULT_SERVER_SETTINGS, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -6,6 +7,7 @@ import {
   filterNonBotProjects,
   isBotThread,
   isThreadSupervisedByBot,
+  selectBotSupervisedThreads,
 } from "../lib/bot";
 import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
 
@@ -333,5 +335,100 @@ describe("buildThreadActionMenuItems", () => {
       serverConfigs,
     );
     expect(filtered.map((project) => project.id)).toEqual([scratchProjectId]);
+  });
+
+  it("selects, prioritizes, and separates paused supervised threads", () => {
+    const envId = EnvironmentId.make("env:local");
+    const otherEnvId = EnvironmentId.make("env:remote");
+    const botThreadId = ThreadId.make("bot:1");
+    const makeShell = (
+      id: string,
+      overrides: Partial<EnvironmentThreadShell> & {
+        sourceStatus?: EnvironmentThreadShell["source"]["status"];
+      } = {},
+    ): EnvironmentThreadShell =>
+      ({
+        environmentId: envId,
+        id: ThreadId.make(id),
+        projectId: ProjectId.make("proj:1"),
+        title: id,
+        archivedAt: null,
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        latestRun: null,
+        runtime: null,
+        pullRequests: [],
+        updatedAt: "2026-08-07T10:00:00Z",
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          sideChat: false,
+        },
+        source: { status: overrides.sourceStatus ?? "idle" },
+        ...overrides,
+      }) as unknown as EnvironmentThreadShell;
+
+    const threads = [
+      makeShell("bot:1"),
+      makeShell("idle-older", { updatedAt: "2026-08-07T09:00:00Z" }),
+      makeShell("idle-newer", { updatedAt: "2026-08-07T11:00:00Z" }),
+      makeShell("failed-thread", { sourceStatus: "failed", updatedAt: "2026-08-07T08:00:00Z" }),
+      makeShell("working-thread", {
+        latestRun: { status: "running" } as EnvironmentThreadShell["latestRun"],
+        runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+        updatedAt: "2026-08-07T07:00:00Z",
+      }),
+      makeShell("attention-thread", {
+        hasPendingUserInput: true,
+        updatedAt: "2026-08-07T06:00:00Z",
+      }),
+      makeShell("paused-thread", { updatedAt: "2026-08-07T12:00:00Z" }),
+      makeShell("archived-thread", { archivedAt: "2026-08-07T12:00:00Z" }),
+      makeShell("subagent-thread", {
+        lineage: {
+          rootThreadId: botThreadId,
+          parentThreadId: botThreadId,
+          relationshipToParent: "subagent",
+          sideChat: false,
+        },
+      }),
+      makeShell("other-env-thread", { environmentId: otherEnvId }),
+    ];
+
+    const globalView = selectBotSupervisedThreads({
+      environmentId: envId,
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botGlobalSupervision: true,
+        botExcludedThreadIds: [ThreadId.make("paused-thread")],
+        botWatchedThreadIds: [],
+      },
+      threads,
+    });
+    expect(globalView.supervised.map((thread) => thread.id)).toEqual([
+      "attention-thread",
+      "working-thread",
+      "failed-thread",
+      "idle-newer",
+      "idle-older",
+    ]);
+    expect(globalView.paused.map((thread) => thread.id)).toEqual(["paused-thread"]);
+
+    const optInView = selectBotSupervisedThreads({
+      environmentId: envId,
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botGlobalSupervision: false,
+        botExcludedThreadIds: [ThreadId.make("paused-thread")],
+        botWatchedThreadIds: [ThreadId.make("idle-older")],
+      },
+      threads,
+    });
+    expect(optInView.supervised.map((thread) => thread.id)).toEqual(["idle-older"]);
+    expect(optInView.paused).toEqual([]);
   });
 });

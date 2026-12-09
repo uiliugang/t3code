@@ -10,7 +10,7 @@ import {
 } from "@dnd-kit/core";
 import { restrictToFirstScrollableAncestor, restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import { SortableContext, sortableKeyboardCoordinates, useSortable } from "@dnd-kit/sortable";
-import { useGT, useMessages } from "gt-react";
+import { useGT, useMessages, type Msg } from "gt-react";
 import { GripVerticalIcon } from "lucide-react";
 import { memo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -25,7 +25,11 @@ import {
   type ThreadDetailsBlockId,
 } from "./threadDetailsItems";
 
-type Block = (typeof THREAD_DETAILS_BLOCKS)[number];
+export interface DetailsBlockDefinition<Id extends string = string> {
+  readonly id: Id;
+  readonly group: "workspace" | "versionControl" | null;
+  readonly label: string | Msg;
+}
 
 // A new items array re-renders every grip through the sortable context, and the card renders
 // often, so each list of ids is reused while it stays the same.
@@ -40,25 +44,30 @@ function sameIdsAsBefore(ids: string[]) {
 }
 
 /** Renders the card's blocks in the saved order; each one drags by the grip in its left gutter. */
-export function ThreadDetailsBlocks(props: {
-  readonly order: ReadonlyArray<ThreadDetailsBlockId>;
-  readonly blocks: Readonly<Record<ThreadDetailsBlockId, ReactNode>>;
+export function ThreadDetailsBlocks<Id extends string = ThreadDetailsBlockId>(props: {
+  readonly order: ReadonlyArray<Id>;
+  readonly blocks: Readonly<Record<Id, ReactNode>>;
   readonly density: "full" | "compact" | "essential";
+  readonly definitions?: ReadonlyArray<DetailsBlockDefinition<Id>>;
+  readonly onMoveBlock?: (activeId: Id, overId: Id) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
+  const definitions = (props.definitions ?? THREAD_DETAILS_BLOCKS) as ReadonlyArray<
+    DetailsBlockDefinition<Id>
+  >;
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
   const listRef = useRef<HTMLDivElement>(null);
   const [hiddenWhileDragging, setHiddenWhileDragging] = useState<ReadonlySet<string>>(new Set());
-  const [dragged, setDragged] = useState<Block | null>(null);
+  const [dragged, setDragged] = useState<DetailsBlockDefinition<Id> | null>(null);
   const shown = props.order
     .filter((id) => props.blocks[id] !== null)
-    .map((id) => THREAD_DETAILS_BLOCKS.find((block) => block.id === id)!);
+    .map((id) => definitions.find((block) => block.id === id)!);
   // Neighbors of one group share a section, as the card laid them out before blocks could move.
-  const runs: Block[][] = [];
+  const runs: DetailsBlockDefinition<Id>[][] = [];
   for (const block of shown) {
     const last = runs.at(-1);
     if (last && block.group !== null && last[0]!.group === block.group) last.push(block);
@@ -81,9 +90,13 @@ export function ThreadDetailsBlocks(props: {
     setHiddenWhileDragging(new Set());
     setDragged(null);
     if (event.over === null || event.active.id === event.over.id) return;
+    if (props.onMoveBlock) {
+      props.onMoveBlock(event.active.id as Id, event.over.id as Id);
+      return;
+    }
     updateClientSettings({
       threadDetailsOrder: moveThreadDetailsBlock(
-        props.order,
+        props.order as ReadonlyArray<ThreadDetailsBlockId>,
         event.active.id as ThreadDetailsBlockId,
         event.over.id as ThreadDetailsBlockId,
       ),
@@ -94,7 +107,7 @@ export function ThreadDetailsBlocks(props: {
     shown.map((block) => block.id).filter((id) => !hiddenWhileDragging.has(id)),
   );
   const blockName = (id: string | number) => {
-    const block = THREAD_DETAILS_BLOCKS.find((candidate) => candidate.id === id);
+    const block = definitions.find((candidate) => candidate.id === id);
     return block ? m(block.label) : String(id);
   };
 
@@ -126,7 +139,7 @@ export function ThreadDetailsBlocks(props: {
       modifiers={[restrictToVerticalAxis, restrictToFirstScrollableAncestor]}
       onDragStart={(event) => {
         syncHiddenBlocks();
-        setDragged(THREAD_DETAILS_BLOCKS.find((block) => block.id === event.active.id) ?? null);
+        setDragged(definitions.find((block) => block.id === event.active.id) ?? null);
       }}
       onDragMove={syncHiddenBlocks}
       onDragEnd={handleDragEnd}
@@ -216,7 +229,7 @@ export function ThreadDetailsBlocks(props: {
 
 // Memoized: grips are built in a loop, where the compiler cannot cache their elements.
 const BlockGrip = memo(function BlockGrip(props: {
-  readonly block: Block;
+  readonly block: DetailsBlockDefinition;
   readonly inset: "section" | "row";
   readonly disabled: boolean;
 }) {

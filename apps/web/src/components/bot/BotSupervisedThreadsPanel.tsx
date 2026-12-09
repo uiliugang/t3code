@@ -1,0 +1,331 @@
+import { useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
+import { effectiveBotName, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
+import { useGT, useMessages } from "gt-react";
+import { ChevronDownIcon, EyeIcon, EyeOffIcon, MessageSquareIcon, PlusIcon } from "lucide-react";
+import { useRef, useState } from "react";
+
+import { buildBotSupervisionPatch, selectBotSupervisedThreads } from "../../lib/bot";
+import { cn } from "../../lib/utils";
+import {
+  applyProviderInstanceSettings,
+  deriveProviderInstanceEntries,
+  hasInstanceBadge,
+} from "../../providerInstances";
+import { useProjects, useQuietThreadShells, useServerConfigs } from "../../state/entities";
+import { useEnvironmentProviders } from "../../state/environments";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { buildThreadRouteParams } from "../../threadRoutes";
+import { ThreadDetailsControl } from "../chat/ThreadDetailsControl";
+import { ThreadDetailsSection } from "../chat/ThreadDetailsSection";
+import {
+  ThreadRelationshipIcon,
+  threadRelationshipStatusLabel,
+} from "../chat/ThreadRelationshipIcon";
+import {
+  THREAD_DETAILS_PANEL_CHEVRON_CLASS,
+  THREAD_DETAILS_PANEL_ICON_CLASS,
+  THREAD_DETAILS_PANEL_LABEL_CLASS,
+  THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+} from "../chat/threadDetailsPanelStyles";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { Spinner } from "../ui/spinner";
+import { stackedThreadToast, toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
+
+const INITIAL_VISIBLE_COUNT = 6;
+const PAGE_INCREMENT = 12;
+
+function supervisedThreadStatus(
+  thread: EnvironmentThreadShell,
+): "attention" | "running" | "failed" | "idle" {
+  if (thread.hasPendingApprovals || thread.hasPendingUserInput) return "attention";
+  if (isThreadWorking(thread)) return "running";
+  if (thread.source.status === "failed") return "failed";
+  return "idle";
+}
+
+function SupervisedThreadsList(props: {
+  readonly ariaLabel: string;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly renderRow: (thread: EnvironmentThreadShell) => React.ReactNode;
+}) {
+  const gt = useGT();
+  const listRef = useRef<HTMLUListElement>(null);
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
+  const visibleThreads = props.threads.slice(0, visibleCount);
+  const hiddenCount = props.threads.length - visibleThreads.length;
+
+  const showMore = () => {
+    const exhausting = hiddenCount <= PAGE_INCREMENT;
+    setVisibleCount((count) => count + PAGE_INCREMENT);
+    if (exhausting) listRef.current?.focus({ preventScroll: true });
+  };
+
+  return (
+    <>
+      <ul
+        ref={listRef}
+        tabIndex={-1}
+        aria-label={props.ariaLabel}
+        className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+      >
+        {visibleThreads.map((thread) => props.renderRow(thread))}
+      </ul>
+      {hiddenCount > 0 ? (
+        <button
+          type="button"
+          onClick={showMore}
+          className={`flex h-8 w-full cursor-pointer items-center rounded-lg ${THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS} text-sm font-medium text-muted-foreground/70 hover:bg-black/[0.055] hover:text-foreground/80 dark:hover:bg-white/[0.075]`}
+        >
+          <PlusIcon aria-hidden className="size-4 shrink-0" />
+          {gt`Show ${{ count: Math.min(hiddenCount, PAGE_INCREMENT) }} more`}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
+export function BotSupervisedThreadsPanel({
+  environmentId,
+}: {
+  readonly environmentId: EnvironmentId;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const navigate = useNavigate();
+  const serverConfig = useServerConfigs().get(environmentId);
+  const settings = serverConfig?.settings;
+  const threads = useQuietThreadShells();
+  const projects = useProjects();
+  const providersByEnvironment = useEnvironmentProviders();
+  const canManage = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: false,
+  });
+  const [busyThreadId, setBusyThreadId] = useState<ThreadId | null>(null);
+  const [pausedExpanded, setPausedExpanded] = useState(false);
+
+  if (settings === undefined) return null;
+
+  const botName = effectiveBotName(settings.botName);
+  const { supervised, paused } = selectBotSupervisedThreads({
+    environmentId,
+    settings,
+    threads,
+  });
+  const providers = providersByEnvironment.get(environmentId);
+  const derivedProviderEntries = deriveProviderInstanceEntries(providers ?? []);
+  const providerEntries = applyProviderInstanceSettings(derivedProviderEntries, settings, null);
+  const anyInstanceBadge = hasInstanceBadge(providerEntries);
+  const projectTitlesById = new Map(
+    projects
+      .filter((project) => project.environmentId === environmentId)
+      .map((project) => [project.id, project.title]),
+  );
+
+  const openThread = (threadId: ThreadId) => {
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
+    });
+  };
+
+  const toggleSupervision = async (threadId: ThreadId, action: "pause" | "resume") => {
+    if (!canManage || busyThreadId !== null) return;
+    setBusyThreadId(threadId);
+    const result = await updateSettings({
+      environmentId,
+      input: {
+        patch: buildBotSupervisionPatch(settings, threadId, action),
+      },
+    });
+    setBusyThreadId(null);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Failed to update ${{ name: botName }} supervision`,
+          description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+        }),
+      );
+    }
+  };
+
+  const renderRow = (thread: EnvironmentThreadShell, action: "pause" | "resume") => {
+    const provider = providers?.find(
+      (candidate) => candidate.instanceId === thread.providerInstanceId,
+    );
+    const status = supervisedThreadStatus(thread);
+    const statusLabel = threadRelationshipStatusLabel(status, m);
+    const projectTitle = projectTitlesById.get(thread.projectId);
+    const isBusy = busyThreadId === thread.id;
+    const actionLabel =
+      action === "pause"
+        ? gt`Pause ${{ name: botName }} supervision`
+        : gt`Resume ${{ name: botName }} supervision`;
+    const trailingVisibilityClass = canManage
+      ? "transition-opacity group-hover:opacity-0 group-focus-within:opacity-0 pointer-coarse:opacity-0 [@media(hover:none)]:opacity-0"
+      : "";
+
+    return (
+      <li key={thread.id} className="group relative flex h-8 items-center rounded-lg">
+        <Tooltip>
+          <TooltipTrigger
+            delay={200}
+            render={
+              <ThreadDetailsControl
+                size="sm"
+                variant="ghost"
+                part="row"
+                aria-label={`${thread.title} ${statusLabel}`}
+                onClick={() => openThread(thread.id)}
+              />
+            }
+          >
+            <ThreadRelationshipIcon
+              driver={provider?.driver}
+              provider={provider}
+              providerEntries={providerEntries}
+              anyInstanceBadge={anyInstanceBadge}
+              status={status}
+              fallbackIcon={MessageSquareIcon}
+            />
+            <span
+              data-privacy="title"
+              className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}
+            >
+              {thread.title}
+            </span>
+            <span
+              className={cn(
+                "shrink-0 text-2xs",
+                status === "attention"
+                  ? "text-warning-foreground"
+                  : status === "failed"
+                    ? "text-destructive"
+                    : "text-muted-foreground",
+                trailingVisibilityClass,
+              )}
+            >
+              {statusLabel}
+            </span>
+          </TooltipTrigger>
+          <TooltipPopup side="left" className="max-w-72">
+            <span data-privacy="title" className="block font-medium">
+              {thread.title}
+            </span>
+            {projectTitle || thread.branch ? (
+              <span className="block text-muted-foreground">
+                {projectTitle ? <span data-privacy="project">{projectTitle}</span> : null}
+                {projectTitle && thread.branch ? " · " : null}
+                {thread.branch ? <span>{thread.branch}</span> : null}
+              </span>
+            ) : null}
+            <span className="block text-muted-foreground">{gt`Open thread`}</span>
+          </TooltipPopup>
+        </Tooltip>
+        {canManage ? (
+          <div className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
+            <SharedTooltipTrigger
+              label={actionLabel}
+              side="left"
+              render={
+                <ThreadDetailsControl
+                  size="icon-xs"
+                  variant="ghost"
+                  part="icon"
+                  aria-label={actionLabel}
+                  disabled={busyThreadId !== null}
+                  onClick={() => void toggleSupervision(thread.id, action)}
+                >
+                  {isBusy ? (
+                    <Spinner size="xs" />
+                  ) : action === "pause" ? (
+                    <EyeOffIcon className="size-3.5" aria-hidden />
+                  ) : (
+                    <EyeIcon className="size-3.5" aria-hidden />
+                  )}
+                </ThreadDetailsControl>
+              }
+            />
+          </div>
+        ) : null}
+      </li>
+    );
+  };
+
+  return (
+    <TooltipProvider>
+      <ThreadDetailsSection
+        headingId="bot-details-supervised-threads-heading"
+        title={gt`Supervised threads`}
+        data-bot-supervised-threads-panel
+        actions={
+          supervised.length > 0 ? (
+            <span className="text-2xs font-medium tabular-nums text-muted-foreground">
+              {supervised.length}
+            </span>
+          ) : null
+        }
+      >
+        {supervised.length > 0 ? (
+          <SupervisedThreadsList
+            ariaLabel={gt`Supervised threads`}
+            threads={supervised}
+            renderRow={(thread) => renderRow(thread, "pause")}
+          />
+        ) : (
+          <p className="px-2.5 py-1 text-xs text-muted-foreground">
+            {settings.botGlobalSupervision
+              ? gt`No active threads to supervise.`
+              : gt`No supervised threads yet. Mention @${{ name: botName }} in a thread to supervise it.`}
+          </p>
+        )}
+        {paused.length > 0 ? (
+          <div>
+            <ThreadDetailsControl
+              aria-expanded={pausedExpanded}
+              onClick={() => setPausedExpanded((value) => !value)}
+            >
+              <EyeOffIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+              <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
+                {gt({ context: "paused supervised threads group" })`Paused`}
+              </span>
+              {pausedExpanded ? null : (
+                <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">
+                  {paused.length}
+                </span>
+              )}
+              <ChevronDownIcon
+                aria-hidden
+                className={cn(
+                  THREAD_DETAILS_PANEL_CHEVRON_CLASS,
+                  "transition-transform",
+                  !pausedExpanded && "-rotate-90",
+                )}
+              />
+            </ThreadDetailsControl>
+            {pausedExpanded ? (
+              <SupervisedThreadsList
+                ariaLabel={gt`Paused threads`}
+                threads={paused}
+                renderRow={(thread) => renderRow(thread, "resume")}
+              />
+            ) : null}
+          </div>
+        ) : null}
+      </ThreadDetailsSection>
+    </TooltipProvider>
+  );
+}
