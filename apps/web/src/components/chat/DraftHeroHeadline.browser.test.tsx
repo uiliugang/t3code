@@ -260,7 +260,7 @@ it("selects multiple repositories in the new-thread command palette before start
   await userEvent.keyboard("{Enter}");
   await expect.element(beta).toHaveAttribute("aria-checked", "true");
   await expect.element(page.getByRole("button", { name: "Start (2)", exact: true })).toBeEnabled();
-  await page.getByRole("button", { name: "Start (2)", exact: true }).click();
+  await userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}");
   await vi.waitFor(() => {
     expect(
       Object.values(useComposerDraftStore.getState().draftThreadsByThreadKey).some(

@@ -2327,17 +2327,19 @@ function ComposerPromptEditorTiptapInner(
               onCutCapture={(event) => handleCopyCut(event, true)}
             />
             {showPrediction && prediction ? (
-              <div className="pointer-events-none absolute inset-x-0 top-0 leading-relaxed">
+              <div
+                className={cn(
+                  "pointer-events-none absolute inset-x-0 top-0 flex items-center leading-relaxed",
+                  prediction.collapsed && "leading-8",
+                )}
+              >
                 <button
                   id={predictionId}
                   type="button"
                   dir="auto"
                   tabIndex={-1}
                   aria-label={`${prediction.label}: ${prediction.text}`}
-                  className={cn(
-                    "pointer-events-auto inline cursor-pointer text-start text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
-                    prediction.collapsed && "leading-8",
-                  )}
+                  className="pointer-events-auto min-w-0 cursor-pointer text-start text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => {
                     if (editor?.isEditable && editor.isEmpty && !editor.view.composing) {
@@ -2354,7 +2356,9 @@ function ComposerPromptEditorTiptapInner(
                     {prediction.text}
                   </span>
                 </button>
-                {placeholderSuffix}
+                {placeholderSuffix ? (
+                  <span className="inline-flex shrink-0">{placeholderSuffix}</span>
+                ) : null}
               </div>
             ) : isEmpty && contextRecords.size === 0 && placeholder ? (
               <div

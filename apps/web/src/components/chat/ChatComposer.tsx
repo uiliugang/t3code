@@ -4646,7 +4646,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             if (accepted !== null) applyPromptReplacementStable(0, 0, accepted);
                           }}
                         >
-                          <span className="pointer-coarse:hidden">
+                          <span className="inline-flex pointer-coarse:hidden">
                             <Kbd variant="outline">⇥ Tab</Kbd>
                           </span>
                           <span
