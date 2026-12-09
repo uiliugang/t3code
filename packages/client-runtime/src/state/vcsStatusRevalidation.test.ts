@@ -75,6 +75,220 @@ describe("createVcsStatusRevalidationAtomFamily", () => {
       vi.useRealTimers();
     }
   });
+  it("shares one wake listener across checkouts and refreshes a checkout once", () => {
+    vi.useFakeTimers();
+    try {
+      const wakes = new Set<() => void>();
+      let subscriptions = 0;
+      const run = vi.fn(() => Effect.succeed(null));
+      const family = createVcsStatusRevalidationAtomFamily({
+        refreshStatus: { label: "refresh-status", run },
+        subscribeWake: (wake: () => void) => {
+          subscriptions++;
+          wakes.add(wake);
+          return () => wakes.delete(wake);
+        },
+        wakeDebounceMs: 0,
+      });
+      const registry = AtomRegistry.make();
+      const a = registry.mount(family({ environmentId, cwd: "/a" }));
+      const aAgain = registry.mount(family({ environmentId, cwd: "/a" }));
+      const b = registry.mount(family({ environmentId, cwd: "/b" }));
+
+      expect(subscriptions).toBe(1);
+      expect(wakes.size).toBe(1);
+      expect(run).not.toHaveBeenCalled();
+
+      for (const listener of wakes) listener();
+      vi.runAllTimers();
+      // /a and /b each refresh once; the duplicate /a mount does not double it.
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(
+        (run.mock.calls as Array<ReadonlyArray<unknown>>)
+          .map((call) => (call[1] as { input: { cwd: string } }).input.cwd)
+          .sort(),
+      ).toEqual(["/a", "/b"]);
+
+      a();
+      aAgain();
+      expect(run).toHaveBeenCalledTimes(2);
+      b();
+      vi.runAllTimers();
+      expect(wakes.size).toBe(0);
+      registry.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("applies the wake cooldown while letting reconnects refresh immediately", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(0);
+      const connectedAtom = Atom.make(false);
+      const wakes = new Set<() => void>();
+      const run = vi.fn(() => Effect.succeed(null));
+      const family = createVcsStatusRevalidationAtomFamily({
+        refreshStatus: { label: "refresh-status", run },
+        connected: () => connectedAtom,
+        subscribeWake: (wake: () => void) => {
+          wakes.add(wake);
+          return () => wakes.delete(wake);
+        },
+        wakeDebounceMs: 0,
+        wakeCooldownMs: 1_000,
+      });
+      const registry = AtomRegistry.make();
+      const wake = () => {
+        for (const listener of wakes) listener();
+      };
+      const unmount = registry.mount(family({ environmentId, cwd: "/repo" }));
+      expect(run).not.toHaveBeenCalled();
+
+      wake();
+      await vi.runAllTimersAsync();
+      expect(run).toHaveBeenCalledTimes(1);
+
+      wake();
+      await vi.runAllTimersAsync();
+      expect(run).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      wake();
+      await vi.runAllTimersAsync();
+      expect(run).toHaveBeenCalledTimes(2);
+
+      // A reconnect bypasses the cooldown.
+      registry.set(connectedAtom, true);
+      await vi.runAllTimersAsync();
+      expect(run).toHaveBeenCalledTimes(3);
+
+      unmount();
+      registry.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps concurrent wake refreshes and skips checkouts unmounted while queued", async () => {
+    vi.useFakeTimers();
+    try {
+      const wakes = new Set<() => void>();
+      const resolvers: Array<() => void> = [];
+      let active = 0;
+      let peak = 0;
+      const run = vi.fn(() =>
+        Effect.promise(
+          () =>
+            new Promise<void>((resolve) => {
+              active++;
+              peak = Math.max(peak, active);
+              resolvers.push(() => {
+                active--;
+                resolve();
+              });
+            }),
+        ),
+      );
+      const family = createVcsStatusRevalidationAtomFamily({
+        refreshStatus: { label: "refresh-status", run },
+        subscribeWake: (wake: () => void) => {
+          wakes.add(wake);
+          return () => wakes.delete(wake);
+        },
+        wakeDebounceMs: 0,
+        wakeMaxConcurrency: 2,
+      });
+      const registry = AtomRegistry.make();
+      const cwds = ["/a", "/b", "/c", "/d", "/e"] as const;
+      const unmounts = cwds.map((cwd) => registry.mount(family({ environmentId, cwd })));
+      const flush = async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      };
+
+      for (const listener of wakes) listener();
+      vi.runAllTimers();
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(peak).toBe(2);
+
+      // Finish /a: the next queued checkout (/c) starts, still capped at 2.
+      resolvers[0]!();
+      await flush();
+      expect(run).toHaveBeenCalledTimes(3);
+      expect(peak).toBe(2);
+
+      // Unmount the still-queued /d and /e before their turn.
+      unmounts[3]!();
+      unmounts[4]!();
+      vi.runAllTimers();
+      await flush();
+      resolvers[1]!();
+      await flush();
+      expect(run).toHaveBeenCalledTimes(3);
+      const refreshed = (run.mock.calls as Array<ReadonlyArray<unknown>>).map(
+        (call) => (call[1] as { input: { cwd: string } }).input.cwd,
+      );
+      expect(refreshed).not.toContain("/d");
+      expect(refreshed).not.toContain("/e");
+
+      resolvers[2]!();
+      await flush();
+      for (const unmount of unmounts) unmount();
+      expect(peak).toBeLessThanOrEqual(2);
+      registry.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not re-enter a checkout that is already refreshing when another wake arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      const wakes = new Set<() => void>();
+      const resolvers: Array<() => void> = [];
+      const run = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolvers.push(resolve);
+          }),
+      );
+      const refreshRun = vi.fn(() => Effect.promise(() => run()));
+      const family = createVcsStatusRevalidationAtomFamily({
+        refreshStatus: { label: "refresh-status", run: refreshRun },
+        subscribeWake: (wake: () => void) => {
+          wakes.add(wake);
+          return () => wakes.delete(wake);
+        },
+        wakeDebounceMs: 0,
+      });
+      const registry = AtomRegistry.make();
+      const unmount = registry.mount(family({ environmentId, cwd: "/repo" }));
+      const flush = async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      };
+
+      for (const listener of wakes) listener();
+      vi.runAllTimers();
+      expect(refreshRun).toHaveBeenCalledTimes(1);
+
+      // The refresh is still in flight, so a second wake must not start another.
+      for (const listener of wakes) listener();
+      vi.runAllTimers();
+      expect(refreshRun).toHaveBeenCalledTimes(1);
+
+      resolvers[0]!();
+      await flush();
+      for (const listener of wakes) listener();
+      vi.runAllTimers();
+      expect(refreshRun).toHaveBeenCalledTimes(2);
+
+      unmount();
+      registry.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("forwards custom refresh inputs built by makeInput", () => {
     const connectedAtom = Atom.make(true);
     const run = vi.fn(() => Effect.succeed(null));

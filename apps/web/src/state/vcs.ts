@@ -58,4 +58,8 @@ export const vcsBranchRevalidation = createVcsStatusRevalidationAtomFamily({
   refreshStatus: vcsEnvironment.refreshBranch,
   subscribeWake: subscribeDocumentReturn,
   wakeDebounceMs: 250,
+  // Branch refreshes fan out across every visible sidebar row, so coalesce
+  // across a cooldown and cap how many can run at once.
+  wakeCooldownMs: 15_000,
+  wakeMaxConcurrency: 3,
 });

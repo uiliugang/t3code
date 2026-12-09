@@ -568,6 +568,139 @@ describe("server browser drag", () => {
 });
 
 describe("server browser click", () => {
+  const hang = () => new Promise<never>(() => {});
+
+  const makeClickPage = (options: {
+    readonly click?: (options: unknown) => Promise<unknown>;
+    readonly mouseClick?: (x: number, y: number, options: unknown) => Promise<unknown>;
+    readonly scroll?: () => Promise<void>;
+  }) => {
+    const frame = {};
+    const listeners = new Map<string, Set<(...args: Array<unknown>) => void>>();
+    const on = (event: string, handler: (...args: Array<unknown>) => void) => {
+      let set = listeners.get(event);
+      if (set === undefined) {
+        set = new Set();
+        listeners.set(event, set);
+      }
+      set.add(handler);
+    };
+    const off = (event: string, handler: (...args: Array<unknown>) => void) => {
+      listeners.get(event)?.delete(handler);
+    };
+    const emit = (event: string, value?: unknown) => {
+      for (const handler of listeners.get(event) ?? []) handler(value);
+    };
+    const listenerCount = (event: string) => listeners.get(event)?.size ?? 0;
+    const page = {
+      mainFrame: () => frame,
+      on,
+      off,
+      once: on,
+      mouse: {
+        click: options.mouseClick ?? (async () => undefined),
+      },
+      locator: () => ({
+        scrollIntoViewIfNeeded: options.scroll ?? (async () => undefined),
+        boundingBox: async () => ({ x: 0, y: 0, width: 20, height: 20 }),
+        click: options.click ?? (async () => undefined),
+        count: async () => 1,
+      }),
+    } as unknown as Page;
+    return { page, frame, emit, listenerCount };
+  };
+
+  it("passes noWaitAfter and returns once the click navigates the main frame", async () => {
+    let clickOptions: unknown;
+    const { page, frame, emit, listenerCount } = makeClickPage({
+      click: (options) => {
+        clickOptions = options;
+        queueMicrotask(() => emit("framenavigated", frame));
+        return hang();
+      },
+    });
+
+    await expect(
+      ServerBrowserPage.click(page, { selector: "#save", timeoutMs: 15_000 }),
+    ).resolves.toEqual({ x: 10, y: 10 });
+    expect(clickOptions).toMatchObject({ noWaitAfter: true });
+    // Listeners from both the target-point and click-dispatch stages are gone.
+    for (const event of ["framenavigated", "close", "crash", "dialog"]) {
+      expect(listenerCount(event)).toBe(0);
+    }
+  });
+
+  it.each(["close", "crash"] as const)(
+    "fails fast with an execution error when the page fires %s during the click",
+    async (event) => {
+      const { page, emit } = makeClickPage({
+        click: () => {
+          queueMicrotask(() => emit(event));
+          return hang();
+        },
+      });
+      await expect(
+        ServerBrowserPage.click(page, { selector: "#save", timeoutMs: 15_000 }),
+      ).rejects.toMatchObject({
+        tag: "PreviewAutomationExecutionError",
+        message: expect.stringContaining(event === "close" ? "closed" : "crashed"),
+      });
+    },
+  );
+
+  it("fails fast when the page navigates before the click is dispatched", async () => {
+    const clicks: Array<unknown> = [];
+    const { page, frame, emit } = makeClickPage({
+      scroll: () => {
+        queueMicrotask(() => emit("framenavigated", frame));
+        return Promise.resolve();
+      },
+      click: async (options) => {
+        clicks.push(options);
+      },
+    });
+
+    await expect(
+      ServerBrowserPage.click(page, { selector: "#save", timeoutMs: 15_000 }),
+    ).rejects.toMatchObject({
+      tag: "PreviewAutomationExecutionError",
+      message: expect.stringContaining("navigated before the click"),
+    });
+    expect(clicks).toHaveLength(0);
+  });
+
+  it("bounds a hanging coordinate click with its timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const { page } = makeClickPage({ mouseClick: () => hang() });
+      const settled = ServerBrowserPage.click(page, {
+        x: 5,
+        y: 6,
+        timeoutMs: 1_000,
+      }).catch((cause: unknown) => cause);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await settled).toMatchObject({
+        tag: "PreviewAutomationTimeoutError",
+        detail: { timeoutMs: 1_000 },
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("returns a coordinate click promptly when the page navigates", async () => {
+    const { page, frame, emit } = makeClickPage({
+      mouseClick: () => {
+        queueMicrotask(() => emit("framenavigated", frame));
+        return hang();
+      },
+    });
+    await expect(ServerBrowserPage.click(page, { x: 5, y: 6, timeoutMs: 15_000 })).resolves.toEqual(
+      { x: 5, y: 6 },
+    );
+  });
+
   it("clicks a target the page replaced while it was being scrolled into view", async () => {
     let scrolls = 0;
     const clicks: Array<unknown> = [];
