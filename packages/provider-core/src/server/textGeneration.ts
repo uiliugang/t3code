@@ -20,6 +20,7 @@ export interface CommitMessageGenerationInput {
   includeBranch?: boolean;
   policy?: TextGenerationPolicy | undefined;
   modelSelection: ModelSelection;
+  sessionModelSelection?: ModelSelection | undefined;
   projectId?: ProjectId | null | undefined;
 }
 
@@ -41,6 +42,7 @@ export interface PrContentGenerationInput {
   producedBy?: ReadonlyArray<ChangeProducer> | undefined;
   policy?: TextGenerationPolicy | undefined;
   modelSelection: ModelSelection;
+  sessionModelSelection?: ModelSelection | undefined;
   projectId?: ProjectId | null | undefined;
 }
 
@@ -55,6 +57,7 @@ export interface BranchNameGenerationInput {
   message: string;
   attachments?: ReadonlyArray<ChatAttachment> | undefined;
   modelSelection: ModelSelection;
+  sessionModelSelection?: ModelSelection | undefined;
   projectId?: ProjectId | null | undefined;
 }
 
@@ -72,6 +75,7 @@ export interface ThreadTitleGenerationInput {
   attachments?: ReadonlyArray<ChatAttachment> | undefined;
   instructions?: string | undefined;
   modelSelection: ModelSelection;
+  sessionModelSelection?: ModelSelection | undefined;
   projectId?: ProjectId | null | undefined;
 }
 
@@ -113,6 +117,7 @@ export interface PredictedMessageGenerationInput {
   cwd: string;
   messages: ReadonlyArray<{ readonly role: "user" | "assistant"; readonly text: string }>;
   modelSelection: ModelSelection;
+  sessionModelSelection?: ModelSelection | undefined;
   projectId?: ProjectId | null | undefined;
 }
 
@@ -120,6 +125,7 @@ export interface TranscriptionPostProcessingInput {
   cwd: string;
   prompt: string;
   modelSelection: ModelSelection;
+  sessionModelSelection?: ModelSelection | undefined;
 }
 
 export interface TranscriptionPostProcessingResult {
@@ -133,6 +139,7 @@ export interface ProviderTextGeneration {
     projectTitle: string;
     projectId: ProjectId;
     modelSelection: ModelSelection;
+    sessionModelSelection?: ModelSelection | undefined;
   }) => Effect.Effect<WorkItemDraft, TextGenerationError>;
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,

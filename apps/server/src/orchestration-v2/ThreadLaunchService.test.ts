@@ -3463,8 +3463,8 @@ it.effect.each([false, true])(
     }),
 );
 
-it.effect.each(["success", "both-fail", "same-model"] as const)(
-  "falls back to the current thread model when the naming model fails (%s)",
+it.effect.each(["success", "failure"] as const)(
+  "passes the current thread model (without thread options) as session fallback for branch naming (%s)",
   (outcome) =>
     Effect.gen(function* () {
       const threadSelection = {
@@ -3477,19 +3477,17 @@ it.effect.each(["success", "both-fail", "same-model"] as const)(
       const harness = makeHarness({
         serverSettings: {
           branchNamePrefix: "t3",
-          textGenerationModelSelection:
-            outcome === "same-model" ? threadSelection : claudeModelSelection,
+          textGenerationModelSelection: claudeModelSelection,
         },
-        generateBranchName: (input) =>
-          outcome !== "success" ||
-          input.modelSelection?.instanceId === claudeModelSelection.instanceId
-            ? Effect.fail(
+        generateBranchName: () =>
+          outcome === "success"
+            ? Effect.succeed({ branch: "fallback-name" })
+            : Effect.fail(
                 new TextGenerationError({
                   operation: "generateBranchName",
                   detail: "Unsupported model",
                 }),
-              )
-            : Effect.succeed({ branch: "fallback-name" }),
+              ),
       });
       yield* Effect.gen(function* () {
         const launches = yield* ThreadLaunch.ThreadLaunchService;
@@ -3513,8 +3511,11 @@ it.effect.each(["success", "both-fail", "same-model"] as const)(
         if (outcome === "success") assert.equal(projection.thread.branch, "fallback-name");
         else assert.match(projection.thread.branch!, /^t3\//);
         assert.deepEqual(
-          harness.generateBranchName.mock.calls.map(([input]) => input.modelSelection),
-          outcome === "same-model" ? [threadSelection] : [claudeModelSelection, modelSelection],
+          harness.generateBranchName.mock.calls.map(([input]) => ({
+            modelSelection: input.modelSelection,
+            sessionModelSelection: input.sessionModelSelection,
+          })),
+          [{ modelSelection: claudeModelSelection, sessionModelSelection: modelSelection }],
         );
         assert.deepEqual(projection.thread.modelSelection, threadSelection);
       }).pipe(Effect.provide(harness.layer));

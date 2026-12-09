@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { type StaticScreenProps, useNavigation, usePreventRemove } from "@react-navigation/native";
 import {
   AuthProvidersManageScope,
+  DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS,
   ProviderInstanceId,
   type EnvironmentId,
   type ServerConfig,
@@ -10,7 +11,9 @@ import {
 } from "@t3tools/contracts";
 import {
   bindingEditError,
+  physicalModelSelectionEquals,
   settingModelLabel,
+  virtualModelBindingEquals,
   virtualModelEdit,
   virtualModelEditorParent,
   virtualModelUsage,
@@ -99,10 +102,16 @@ function BindingEditor({
   const [selected, setSelected] = useState<Physical | null>(
     typeof initial?.binding === "object" ? initial.binding : null,
   );
+  const [fallbackSelected, setFallbackSelected] = useState<Physical | null>(
+    initial?.fallbackBinding ?? null,
+  );
+  const initialCooldown =
+    initial?.errorCooldownSeconds ?? DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS;
+  const [cooldownText, setCooldownText] = useState(String(initialCooldown));
   const parent = virtualModelEditorParent(id, initial?.binding);
   const [inherit, setInherit] = useState(typeof initial?.binding === "string");
   const binding = inherit && parent ? parent : selected;
-  const [picking, setPicking] = useState(false);
+  const [picking, setPicking] = useState<"primary" | "fallback" | null>(null);
   const [query, setQuery] = useState("");
   const [discovered, setDiscovered] = useState<Choice[]>([]);
   const [loading, setLoading] = useState(false);
@@ -113,6 +122,16 @@ function BindingEditor({
   const saved = useRef(false);
   const [saveError, setSaveError] = useState("");
   const { agent, review } = virtualModelUsage(settings, id);
+  const supportsFallback = !agent && !(inherit && parent);
+  const parsedCooldown = /^\d+$/.test(cooldownText.trim())
+    ? Number.parseInt(cooldownText.trim(), 10)
+    : null;
+  const fallbackConfig = supportsFallback
+    ? {
+        fallbackBinding: fallbackSelected,
+        errorCooldownSeconds: parsedCooldown,
+      }
+    : undefined;
   const providers = config.providers;
   const models = useMemo(() => {
     const eligible = providers.filter(
@@ -137,21 +156,35 @@ function BindingEditor({
   const catalogModel = models.find(
     (m) => m.selection.instanceId === selected?.instanceId && m.selection.model === selected.model,
   );
+  const fallbackCatalogModel = models.find(
+    (m) =>
+      m.selection.instanceId === fallbackSelected?.instanceId &&
+      m.selection.model === fallbackSelected.model,
+  );
   const descriptors = resolveProviderOptionDescriptors({
     capabilities: catalogModel?.capabilities,
     selections: selected?.options,
   });
-  const invalid = bindingEditError(settings, id, name, binding, t);
-  const dirty = name !== initialName || binding !== (initial?.binding ?? null);
-  const prevent = picking || dirty || saving;
+  const fallbackDescriptors = resolveProviderOptionDescriptors({
+    capabilities: fallbackCatalogModel?.capabilities,
+    selections: fallbackSelected?.options,
+  });
+  const invalid = bindingEditError(settings, id, name, binding, t, fallbackConfig);
+  const dirty =
+    name !== initialName ||
+    !virtualModelBindingEquals(binding, initial?.binding ?? null) ||
+    (supportsFallback &&
+      (!physicalModelSelectionEquals(fallbackSelected, initial?.fallbackBinding ?? null) ||
+        parsedCooldown !== initialCooldown));
+  const prevent = picking !== null || dirty || saving;
   usePreventRemove(prevent, ({ data }) => {
     if (saved.current) {
       navigation.dispatch(data.action);
       return;
     }
     if (busy.current) return;
-    if (picking) {
-      setPicking(false);
+    if (picking !== null) {
+      setPicking(null);
       return;
     }
     Dialog.confirm({
@@ -182,9 +215,13 @@ function BindingEditor({
     const options = applyProviderOptionSelection(descriptors, { id: key, value });
     if (options && selected) setSelected({ ...selected, options });
   }
-  async function openPicker() {
+  function changeFallbackOption(key: string, value: string | boolean) {
+    const options = applyProviderOptionSelection(fallbackDescriptors, { id: key, value });
+    if (options && fallbackSelected) setFallbackSelected({ ...fallbackSelected, options });
+  }
+  async function openPicker(target: "primary" | "fallback") {
     setQuery("");
-    setPicking(true);
+    setPicking(target);
     setDiscoveryError("");
     const request = ++catalogRequest.current;
     const generators = agent
@@ -218,7 +255,8 @@ function BindingEditor({
     setDiscoveryError(results.flatMap((r) => (r.error ? [r.error] : [])).join("\n"));
     setLoading(false);
   }
-  if (picking) {
+  if (picking !== null) {
+    const activeSelection = picking === "fallback" ? fallbackSelected : selected;
     const needle = query.trim().toLocaleLowerCase();
     const choices: Choice[] = [...models, ...discovered].filter((m) =>
       [m.label, m.providerLabel, m.selection.model, m.selection.instanceId].some((value) =>
@@ -226,7 +264,10 @@ function BindingEditor({
       ),
     );
     return (
-      <SettingsScreen guardBack title={t("Choose real model")}>
+      <SettingsScreen
+        guardBack
+        title={t(picking === "fallback" ? "Fallback model" : "Choose real model")}
+      >
         <View className="px-4 py-2">
           <AppTextInput
             autoFocus
@@ -238,12 +279,24 @@ function BindingEditor({
         </View>
         <LegendList
           renderScrollComponent={NativeScrollView}
-          extraData={selected}
+          extraData={activeSelection}
           estimatedItemSize={64}
           data={choices}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
           keyExtractor={(item) => JSON.stringify([item.selection.instanceId, item.selection.model])}
+          ListHeaderComponent={
+            picking === "fallback" && !needle ? (
+              <ListChoiceRow
+                label={t("Current session model")}
+                selected={fallbackSelected === null}
+                onPress={() => {
+                  setFallbackSelected(null);
+                  setPicking(null);
+                }}
+              />
+            ) : null
+          }
           ListEmptyComponent={
             <Text className="p-4 text-foreground-muted">
               {t(loading ? "Loading…" : "No models found")}
@@ -259,17 +312,25 @@ function BindingEditor({
               label={item.label}
               description={item.providerLabel}
               selected={
-                selected?.instanceId === item.selection.instanceId &&
-                selected.model === item.selection.model
+                activeSelection?.instanceId === item.selection.instanceId &&
+                activeSelection.model === item.selection.model
               }
               onPress={() => {
-                if (
-                  selected?.instanceId !== item.selection.instanceId ||
-                  selected.model !== item.selection.model
-                )
-                  setSelected(item.selection);
-                setInherit(false);
-                setPicking(false);
+                if (picking === "fallback") {
+                  if (
+                    fallbackSelected?.instanceId !== item.selection.instanceId ||
+                    fallbackSelected.model !== item.selection.model
+                  )
+                    setFallbackSelected(item.selection);
+                } else {
+                  if (
+                    selected?.instanceId !== item.selection.instanceId ||
+                    selected.model !== item.selection.model
+                  )
+                    setSelected(item.selection);
+                  setInherit(false);
+                }
+                setPicking(null);
               }}
             />
           )}
@@ -312,17 +373,20 @@ function BindingEditor({
         {inherit && parent ? (
           <Text>{settingModelLabel(settings, parent, providers, t, true)}</Text>
         ) : (
-          <ListRow
-            icon="link"
-            label={catalogModel?.label ?? selected?.model ?? t("Choose real model")}
-            description={
-              catalogModel?.providerLabel ??
-              (selected
-                ? (settings.textGenerators[selected.instanceId]?.label ?? selected.instanceId)
-                : undefined)
-            }
-            onPress={() => void openPicker()}
-          />
+          <View className="gap-2">
+            {supportsFallback ? <Text>{t("Primary model")}</Text> : null}
+            <ListRow
+              icon="link"
+              label={catalogModel?.label ?? selected?.model ?? t("Choose real model")}
+              description={
+                catalogModel?.providerLabel ??
+                (selected
+                  ? (settings.textGenerators[selected.instanceId]?.label ?? selected.instanceId)
+                  : undefined)
+              }
+              onPress={() => void openPicker("primary")}
+            />
+          </View>
         )}
         {!inherit && descriptors.length > 0 ? (
           <SettingsSection title={t("Model parameters")}>
@@ -358,6 +422,74 @@ function BindingEditor({
             )}
           </SettingsSection>
         ) : null}
+        {supportsFallback ? (
+          <>
+            <View className="gap-2">
+              <Text>{t("Fallback model")}</Text>
+              <ListRow
+                icon="link"
+                label={
+                  fallbackCatalogModel?.label ??
+                  fallbackSelected?.model ??
+                  t("Current session model")
+                }
+                description={
+                  fallbackCatalogModel?.providerLabel ??
+                  (fallbackSelected
+                    ? (settings.textGenerators[fallbackSelected.instanceId]?.label ??
+                      fallbackSelected.instanceId)
+                    : undefined)
+                }
+                onPress={() => void openPicker("fallback")}
+              />
+            </View>
+            {fallbackDescriptors.length > 0 ? (
+              <SettingsSection title={t("Model parameters")}>
+                {fallbackDescriptors.map((d) =>
+                  d.type === "boolean" ? (
+                    <ListToggleRow
+                      key={d.id}
+                      label={t(d.label)}
+                      value={d.currentValue ?? false}
+                      onValueChange={(value) => changeFallbackOption(d.id, value)}
+                    />
+                  ) : (
+                    <Menu
+                      key={d.id}
+                      accessibilityLabel={t(d.label)}
+                      actions={d.options
+                        .filter((o) => !d.promptInjectedValues?.includes(o.id))
+                        .map((o) => ({
+                          id: o.id,
+                          title: t(o.label),
+                          state: d.currentValue === o.id ? "on" : "off",
+                        }))}
+                      onPressAction={({ nativeEvent }) =>
+                        changeFallbackOption(d.id, nativeEvent.event)
+                      }
+                    >
+                      <View className="min-h-12 flex-row items-center justify-between gap-2 px-4">
+                        <Text>{t(d.label)}</Text>
+                        <Text className="shrink text-foreground-muted">
+                          {t(d.options.find((o) => o.id === d.currentValue)?.label ?? "Default")}
+                        </Text>
+                      </View>
+                    </Menu>
+                  ),
+                )}
+              </SettingsSection>
+            ) : null}
+            <View className="gap-2">
+              <Text>{t("Primary error cooldown (seconds)")}</Text>
+              <AppTextInput
+                keyboardType="number-pad"
+                value={cooldownText}
+                onChangeText={setCooldownText}
+                accessibilityLabel={t("Primary error cooldown (seconds)")}
+              />
+            </View>
+          </>
+        ) : null}
         {saveError || (invalid && name) ? (
           <Text className="text-danger-foreground">{saveError ? t(saveError) : invalid}</Text>
         ) : null}
@@ -391,7 +523,9 @@ function BindingEditor({
           tone="primary"
           loading={saving}
           disabled={!!invalid || (existing?.binding != null && !binding)}
-          onPress={() => void persist(virtualModelEdit(initial, id, name, binding, t))}
+          onPress={() =>
+            void persist(virtualModelEdit(initial, id, name, binding, t, fallbackConfig))
+          }
         />
       </View>
     </SettingsScreen>

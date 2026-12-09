@@ -727,11 +727,18 @@ const make = Effect.gen(function* () {
       const modelSelection =
         settings.sourceControlWriterModelSelection === null
           ? settings.textGenerationModelSelection
-          : ServerSettings.resolveSourceControlWriterModelSelection(
+          : ServerSettings.selectSourceControlWriterModelSelection(
               settings,
               yield* providerRegistry.getProviders,
               input.projectId,
             );
+      const current = yield* threads.getThreadShell(threadId);
+      const sessionModelSelection = current
+        ? {
+            instanceId: current.modelSelection.instanceId,
+            model: current.modelSelection.model,
+          }
+        : undefined;
       const namingInput = {
         naming: {
           mode: settings.branchNamingMode,
@@ -744,44 +751,28 @@ const make = Effect.gen(function* () {
         ...(message.context ? { context: message.context } : {}),
         projectId: input.projectId,
       };
-      return yield* textGeneration.generateBranchName({ ...namingInput, modelSelection }).pipe(
-        Effect.catch((cause) =>
-          Effect.gen(function* () {
-            const current = yield* threads.getThreadShell(threadId);
-            if (
-              !current ||
-              (modelSelection?.instanceId === current.modelSelection.instanceId &&
-                modelSelection.model === current.modelSelection.model)
-            )
-              return yield* cause;
-            yield* Effect.logWarning("Branch naming failed; retrying with the thread model", {
-              threadId,
-              cause,
-            });
-            return yield* textGeneration.generateBranchName({
-              ...namingInput,
-              modelSelection: {
-                instanceId: current.modelSelection.instanceId,
-                model: current.modelSelection.model,
-              },
-            });
+      return yield* textGeneration
+        .generateBranchName({
+          ...namingInput,
+          modelSelection,
+          ...(sessionModelSelection ? { sessionModelSelection } : {}),
+        })
+        .pipe(
+          Effect.timeoutOrElse({
+            duration: BRANCH_NAME_TIMEOUT,
+            orElse: () =>
+              Effect.fail(
+                new TextGenerationError({
+                  operation: "generateBranchName",
+                  detail: `Timed out after ${BRANCH_NAME_TIMEOUT}.`,
+                }),
+              ),
           }),
-        ),
-        Effect.timeoutOrElse({
-          duration: BRANCH_NAME_TIMEOUT,
-          orElse: () =>
-            Effect.fail(
-              new TextGenerationError({
-                operation: "generateBranchName",
-                detail: `Timed out after ${BRANCH_NAME_TIMEOUT}.`,
-              }),
-            ),
-        }),
-        Effect.map((result) => ({
-          branch: result.branch,
-          exactName: settings.branchNamingMode === "custom",
-        })),
-      );
+          Effect.map((result) => ({
+            branch: result.branch,
+            exactName: settings.branchNamingMode === "custom",
+          })),
+        );
     });
 
     const renameBranchForThreads = Effect.fn("ThreadLaunchService.renameBranchForThreads")(

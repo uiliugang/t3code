@@ -6,7 +6,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import { resolveSpeechPostProcessingModelSelection } from "@t3tools/shared/serverSettings";
+import { selectSpeechPostProcessingModelSelection } from "@t3tools/shared/serverSettings";
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -49,7 +49,7 @@ const make = Effect.gen(function* () {
             input.draft,
             input.options.speechCorrectionWord,
           ),
-          modelSelection: resolveSpeechPostProcessingModelSelection(settings, providers),
+          modelSelection: selectSpeechPostProcessingModelSelection(settings, providers),
         });
         const text = generated.transcription.trim();
         return {

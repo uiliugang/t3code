@@ -1,5 +1,7 @@
 import {
+  DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS,
   ProviderInstanceId,
+  type ModelSelection as PhysicalModelSelection,
   type ProjectId,
   resolveProjectProviderInstanceEnabled,
   resolveTextGenerationSelectionEnabled,
@@ -92,9 +94,10 @@ export function projectVirtualModels(settings: ProjectSettingsOverrides, source:
 }
 
 export function bindingProviders(models: ServerSettings["virtualModels"]) {
-  return Object.values(models ?? {}).flatMap(({ binding }) =>
-    binding && typeof binding !== "string" ? [binding.instanceId] : [],
-  );
+  return Object.values(models ?? {}).flatMap(({ binding, fallbackBinding }) => [
+    ...(binding && typeof binding !== "string" ? [binding.instanceId] : []),
+    ...(fallbackBinding ? [fallbackBinding.instanceId] : []),
+  ]);
 }
 
 export function migrateVirtualModels(
@@ -111,6 +114,68 @@ export function migrateVirtualModels(
       next[key] = virtualModelReference(key);
   }
   return next;
+}
+
+export interface ResolvedVirtualModelTarget {
+  readonly selection: ModelSelection;
+  readonly virtualModelId: string | null;
+  readonly fallbackBinding: PhysicalModelSelection | null;
+  readonly errorCooldownSeconds: number;
+}
+
+export function resolveVirtualModelTarget(
+  settings: ServerSettings,
+  selection: ModelSelection,
+): ResolvedVirtualModelTarget {
+  if (!selection.virtualModelId) {
+    return {
+      selection,
+      virtualModelId: null,
+      fallbackBinding: null,
+      errorCooldownSeconds: 0,
+    };
+  }
+  let current = selection;
+  const seen = new Set<string>();
+  while (current.virtualModelId) {
+    const id = current.virtualModelId;
+    if (seen.has(id)) {
+      return {
+        selection: current,
+        virtualModelId: id,
+        fallbackBinding: null,
+        errorCooldownSeconds: 0,
+      };
+    }
+    seen.add(id);
+    const entry = settings.virtualModels?.[id];
+    const binding = entry?.binding;
+    if (!binding) {
+      return {
+        selection: current,
+        virtualModelId: id,
+        fallbackBinding: null,
+        errorCooldownSeconds: 0,
+      };
+    }
+    if (typeof binding === "string") {
+      current = settings[binding] ?? settings.textGenerationModelSelection;
+    } else {
+      return {
+        selection: binding,
+        virtualModelId: id,
+        fallbackBinding: entry.fallbackBinding ?? null,
+        errorCooldownSeconds:
+          entry.errorCooldownSeconds ?? DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS,
+      };
+    }
+  }
+  return {
+    selection: current,
+    virtualModelId: null,
+    fallbackBinding: null,
+    errorCooldownSeconds: 0,
+  };
 }
 
 /** Keep the unresolved ID so a missing binding never turns into automatic selection. */
