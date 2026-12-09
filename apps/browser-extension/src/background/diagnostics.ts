@@ -5,6 +5,8 @@ import { withoutDataPayload } from "../shared/values.ts";
 
 const MAX_ENTRIES = 200;
 const MAX_URL_LENGTH = 2048;
+// Firefox MV3 rejects a webRequest listener without a filter; every URL is filtered in `record`.
+const REQUEST_FILTER = { urls: ["<all_urls>"] } as const;
 
 export interface DiagnosticsTarget {
   readonly threadId: string;
@@ -56,11 +58,11 @@ export class DiagnosticsRecorder {
     const onError = (details: WebRequestDetails) => {
       this.record(details, null, true);
     };
-    this.options.api.webRequest.onCompleted.addListener(onCompleted);
-    this.options.api.webRequest.onErrorOccurred.addListener(onError);
+    this.options.api.webRequest.onCompleted.addListener(onCompleted, REQUEST_FILTER);
+    this.options.api.webRequest.onErrorOccurred.addListener(onError, REQUEST_FILTER);
     this.uninstall = () => {
-      this.options.api.webRequest.onCompleted.removeListener?.(onCompleted);
-      this.options.api.webRequest.onErrorOccurred.removeListener?.(onError);
+      this.options.api.webRequest.onCompleted.removeListener?.(onCompleted, REQUEST_FILTER);
+      this.options.api.webRequest.onErrorOccurred.removeListener?.(onError, REQUEST_FILTER);
       this.uninstall = null;
     };
     return this.uninstall;

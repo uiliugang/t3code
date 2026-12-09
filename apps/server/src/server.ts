@@ -1499,13 +1499,7 @@ const layerMakeServer = Layer.unwrap(
           ),
         ),
         Layer.provide(UsageLimitLogin.layer),
-        Layer.provide(
-          ServerBrowser.layer.pipe(
-            Layer.provide(PreviewAgentActivity.layer),
-            Layer.provide(BrowserBackendRegistry.layer),
-            Layer.provide(WebExtensionBackend.layer),
-          ),
-        ),
+        Layer.provide(ServerBrowser.layer.pipe(Layer.provide(PreviewAgentActivity.layer))),
         Layer.provide(WebExtensionBackend.layer),
         Layer.provide(BrowserBackendRegistry.layer),
         Layer.provide(PreviewBrowser.layer),

@@ -113,14 +113,17 @@ const makeHandler = Effect.fnUntraced(function* (
       const hello = yield* readHello;
       if (hello === null) return HttpServerResponse.empty();
 
-      const registration = yield* backend.register({
-        bridgeId: hello.bridgeId,
-        browserName: hello.browserName,
-        ...(hello.browserVersion === undefined ? {} : { browserVersion: hello.browserVersion }),
-        ...(hello.platform === undefined ? {} : { platform: hello.platform }),
-        supportedOperations: hello.supportedOperations,
-        containers: hello.containers,
-      });
+      const registration = yield* backend.register(
+        {
+          bridgeId: hello.bridgeId,
+          browserName: hello.browserName,
+          ...(hello.browserVersion === undefined ? {} : { browserVersion: hello.browserVersion }),
+          ...(hello.platform === undefined ? {} : { platform: hello.platform }),
+          supportedOperations: hello.supportedOperations,
+          containers: hello.containers,
+        },
+        { sessionId: session.sessionId },
+      );
       yield* write({
         type: "bridge.welcome",
         backendId: registration.backendId as never,

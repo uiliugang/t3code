@@ -243,8 +243,17 @@ export const clickElement = (input: TargetInput): null => {
   const target = resolvePointTarget(input);
   assertActionable(target.element, input);
   if (input.x === undefined) scrollIntoView(target.element);
+  const button = buttonIndex(input["button"]);
+  // A real click leaves the target focused; do the same so a follow-up `press` reaches it.
+  if (button === 0 && target.element instanceof HTMLElement) {
+    try {
+      target.element.focus();
+    } catch {
+      // Some focusable-checked hosts reject focus on non-focusable elements.
+    }
+  }
   const point = input.x === undefined ? pointOf(target.element) : { x: target.x, y: target.y };
-  clickSequence(target.element, point.x, point.y, buttonIndex(input["button"]), clickCount(input));
+  clickSequence(target.element, point.x, point.y, button, clickCount(input));
   return null;
 };
 

@@ -84,6 +84,17 @@ describe("snapshotPage", () => {
     expect(snapshot.accessibilityTree).not.toContain("Long explanation copy.");
   });
 
+  it("quotes values that start with YAML-significant characters", () => {
+    document.body.innerHTML = `
+      <p>{foo}</p>
+      <p>- item</p>
+      <p>plain text</p>`;
+    const snapshot = snapshotPage();
+    expect(snapshot.accessibilityTree).toContain('- paragraph: "{foo}"');
+    expect(snapshot.accessibilityTree).toContain('- paragraph: "- item"');
+    expect(snapshot.accessibilityTree).toContain("- paragraph: plain text");
+  });
+
   it("scopes the walk to a CSS subtree root", () => {
     document.body.innerHTML = `
       <button id="outside">Outside</button>

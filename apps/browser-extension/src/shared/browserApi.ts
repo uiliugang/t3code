@@ -7,6 +7,8 @@ export interface BrowserTab {
   readonly id?: number;
   readonly url?: string;
   readonly title?: string;
+  /** `"loading"` or `"complete"`; used to skip the navigation wait for an already-loaded tab. */
+  readonly status?: string;
   readonly cookieStoreId?: string;
   readonly windowId?: number;
 }
@@ -65,6 +67,8 @@ export interface ScriptInjection {
 export interface ScriptInjectionResult {
   readonly frameId?: number;
   readonly result?: unknown;
+  /** Set when the injected function threw; the browser reports the failure here, not by rejecting. */
+  readonly error?: unknown;
 }
 
 export interface BrowserStorageArea {
@@ -76,6 +80,16 @@ export interface BrowserStorageArea {
 export interface BrowserEvent<TArgs extends readonly unknown[]> {
   addListener(listener: (...args: TArgs) => void): void;
   removeListener?(listener: (...args: TArgs) => void): void;
+}
+
+/** Firefox MV3 requires a filter for `webRequest` listeners; omitting it throws at startup. */
+export interface WebRequestFilter {
+  readonly urls: readonly string[];
+}
+
+export interface WebRequestEvent<TArgs extends readonly unknown[]> {
+  addListener(listener: (...args: TArgs) => void, filter: WebRequestFilter): void;
+  removeListener?(listener: (...args: TArgs) => void, filter?: WebRequestFilter): void;
 }
 
 export interface RuntimeMessageSender {
@@ -112,8 +126,8 @@ export interface BrowserApi {
     readonly onErrorOccurred: BrowserEvent<[details: WebNavigationDetails]>;
   };
   readonly webRequest: {
-    readonly onCompleted: BrowserEvent<[details: WebRequestDetails]>;
-    readonly onErrorOccurred: BrowserEvent<[details: WebRequestDetails]>;
+    readonly onCompleted: WebRequestEvent<[details: WebRequestDetails]>;
+    readonly onErrorOccurred: WebRequestEvent<[details: WebRequestDetails]>;
   };
   readonly scripting: {
     executeScript(injection: ScriptInjection): Promise<ScriptInjectionResult[]>;

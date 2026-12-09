@@ -160,6 +160,22 @@ const evaluateInPage = async (browserTabId: number, input: Record<string, unknow
     },
     args: [expression, awaitPromise],
   });
+  const failure = results[0]?.error;
+  if (failure !== undefined) {
+    const message =
+      failure instanceof Error
+        ? failure.message
+        : typeof failure === "string"
+          ? failure
+          : String((failure as { message?: unknown })?.message ?? failure);
+    const csp = failure instanceof Error && failure.name === "EvalError";
+    throw executionError(
+      csp
+        ? `The page's Content Security Policy refused to evaluate the expression: ${message}`
+        : `The page could not evaluate the expression: ${message}`,
+      { csp },
+    );
+  }
   const value = results[0]?.result ?? null;
   const encoded = JSON.stringify(value) ?? "null";
   if (encoded.length > MAX_EVALUATE_BYTES) {
@@ -183,6 +199,7 @@ const dispatch = async (request: BridgeRequest): Promise<unknown> => {
         tabId,
         url: typeof input.url === "string" ? input.url : undefined,
         containerId: typeof input.profileId === "string" ? input.profileId : undefined,
+        timeoutMs: request.timeoutMs,
       });
     }
     case "navigate": {
@@ -369,6 +386,8 @@ const handleRuntimeMessage = async (
     if (sender.tab?.id !== undefined) registry.emitHumanInput(sender.tab.id);
     return undefined;
   }
+  // Popup messages carry pairing/privileged policy; no page or content script may send them.
+  if (sender.tab !== undefined) return undefined;
   await ready;
   return handlePopupMessage(message);
 };

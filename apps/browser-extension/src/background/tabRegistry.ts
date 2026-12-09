@@ -107,6 +107,7 @@ export class TabRegistry {
     readonly tabId: string;
     readonly url?: string | undefined;
     readonly containerId?: string | undefined;
+    readonly timeoutMs?: number | undefined;
   }): Promise<{ readonly url: string; readonly title: string }> {
     const cookieStoreId = await this.resolveContainer(input.containerId);
     const created = await this.options.api.tabs.create({
@@ -130,7 +131,15 @@ export class TabRegistry {
     this.byKey.set(tabKey(tab.threadId, tab.tabId), tab);
     this.byBrowserTab.set(browserTabId, tab);
     this.latestByThread.set(tab.threadId, tab.tabId);
-    void this.injectContent(tab);
+    // Wait for the first navigation so an immediate snapshot does not hit about:blank or a
+    // document whose content script has not been injected yet.
+    if (input.url !== undefined && created.status !== "complete") {
+      await this.waitForLoad(browserTabId, input.timeoutMs ?? 30_000);
+      const refreshed = await this.options.api.tabs.get(browserTabId).catch(() => undefined);
+      if (refreshed?.url !== undefined) tab.url = refreshed.url;
+      if (refreshed?.title !== undefined) tab.title = refreshed.title;
+    }
+    await this.injectContent(tab);
     void this.groupTab(tab, created.windowId);
     return { url: tab.url ?? "", title: tab.title ?? "" };
   }

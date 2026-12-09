@@ -33,6 +33,8 @@ import * as Stream from "effect/Stream";
 import type * as Scope from "effect/Scope";
 import * as NodeCrypto from "node:crypto";
 
+import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
+
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -88,6 +90,7 @@ interface ViewerState {
   readonly id: string;
   readonly push: (frame: ExtensionFrame) => void;
   readonly lastSize: { width: number; height: number } | null;
+  readonly onGone?: () => void;
   paused: boolean;
 }
 
@@ -115,6 +118,8 @@ interface BridgeConnection {
   readonly bridgeId: string;
   readonly backendId: string;
   readonly connectionId: string;
+  /** The authenticated server session, when the socket carried one. */
+  readonly sessionId: string | undefined;
   readonly hello: BrowserBridgeHello;
   containers: ReadonlyArray<BrowserBridgeContainer>;
   readonly operations: ReadonlySet<PreviewAutomationOperation>;
@@ -194,6 +199,8 @@ export interface ExtensionViewerInput {
   readonly maxHeight: number;
   readonly quality: number;
   readonly push: (frame: ExtensionFrame) => void;
+  /** Called when the tab disappears, so the stream can close instead of hanging. */
+  readonly onGone?: () => void;
 }
 
 export class WebExtensionBackend extends Context.Service<
@@ -201,6 +208,7 @@ export class WebExtensionBackend extends Context.Service<
   {
     readonly register: (
       hello: BrowserBridgeHello,
+      options?: { readonly sessionId?: string | undefined },
     ) => Effect.Effect<WebExtensionRegistration, never, Scope.Scope>;
     readonly isOnline: (backendId: string) => Effect.Effect<boolean>;
     readonly listBackends: Effect.Effect<PreviewListBackendsResult>;
@@ -297,12 +305,33 @@ const make = Effect.gen(function* () {
       { discard: true },
     ).pipe(Effect.andThen(Effect.sync(() => connection.pending.clear())));
 
+  /**
+   * Removes one extension tab and releases everything attached to it: running scripts, a
+   * pending handoff, the control queue, and every viewer (which must be told the tab is gone).
+   * The identity check keeps a reconnected tab that reused this key from being torn down.
+   */
+  const teardownTab = (tab: ExtensionTabState): void => {
+    const key = tabKey(tab.threadId, tab.tabId);
+    if (tabs.get(key) !== tab) return;
+    tabs.delete(key);
+    for (const controller of tab.scriptAborts) controller.abort();
+    tab.scriptAborts.clear();
+    tab.handoffWaiter?.("cancelled");
+    tab.handoffWaiter = null;
+    void tab.control.close().catch(() => {});
+    for (const [viewerId, viewer] of tab.viewers) {
+      viewerBounds.delete(viewerId);
+      viewer.onGone?.();
+    }
+    tab.viewers.clear();
+  };
+
   const closeConnectionTabs = Effect.fn("WebExtensionBackend.closeConnectionTabs")(function* (
     connection: BridgeConnection,
   ) {
     for (const tab of tabs.values()) {
-      if (tab.connection.backendId !== connection.backendId) continue;
-      tabs.delete(tabKey(tab.threadId, tab.tabId));
+      if (tab.connection.connectionId !== connection.connectionId) continue;
+      teardownTab(tab);
       yield* manager
         .close({ threadId: tab.threadId, tabId: tab.tabId })
         .pipe(Effect.ignore, Effect.forkScoped);
@@ -311,7 +340,7 @@ const make = Effect.gen(function* () {
 
   const register: WebExtensionBackend["Service"]["register"] = Effect.fn(
     "WebExtensionBackend.register",
-  )(function* (hello) {
+  )(function* (hello, options) {
     const environmentId = yield* environment.getEnvironmentId;
     connectionSequence += 1;
     const connectionId = `${hello.bridgeId}-${connectionSequence}`;
@@ -322,6 +351,7 @@ const make = Effect.gen(function* () {
       bridgeId: hello.bridgeId,
       backendId,
       connectionId,
+      sessionId: options?.sessionId,
       hello,
       containers: hello.containers,
       operations: readOperations(hello),
@@ -435,9 +465,7 @@ const make = Effect.gen(function* () {
           });
         }
         case "closed": {
-          tabs.delete(tabKey(tab.threadId, tab.tabId));
-          tab.handoffWaiter?.("cancelled");
-          tab.handoffWaiter = null;
+          teardownTab(tab);
           return manager.close({ threadId: tab.threadId, tabId: tab.tabId }).pipe(Effect.ignore);
         }
       }
@@ -538,11 +566,19 @@ const make = Effect.gen(function* () {
     if (
       defaultBackendId !== null &&
       defaultBackendId.startsWith(EXTENSION_BACKEND_PREFIX) &&
-      input.url !== undefined &&
-      /^https?:\/\//i.test(input.url)
+      input.url !== undefined
     ) {
-      const connection = findConnection(defaultBackendId);
-      if (connection) return { connection, containerId: undefined };
+      // Local dev servers stay in the built-in browser: routing localhost into Zen would break
+      // the common case where the user's external browser is the general-purpose default.
+      const parsed = URL.parse(input.url);
+      if (
+        parsed !== null &&
+        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+        !isLocalLoopbackHost(parsed.hostname)
+      ) {
+        const connection = findConnection(defaultBackendId);
+        if (connection) return { connection, containerId: undefined };
+      }
     }
     return null;
   });
@@ -606,7 +642,9 @@ const make = Effect.gen(function* () {
         url: candidate.url,
         owner: controlOwner(candidate),
         visible: [...candidate.viewers.values()].some((viewer) => !viewer.paused),
-        ...(candidate.containerId === undefined ? {} : { profileId: candidate.containerId }),
+        ...(candidate.containerId === undefined
+          ? {}
+          : { profileId: `${candidate.connection.backendId}/${candidate.containerId}` }),
       })),
     profiles: profilesFor(tab.connection),
   });
@@ -730,6 +768,30 @@ const make = Effect.gen(function* () {
     } as unknown as PreviewAutomationSnapshot;
   };
 
+  /** The one snapshot path, shared by `preview_snapshot` and a script's `page.snapshot()`. */
+  const takeSnapshot = Effect.fn("WebExtensionBackend.takeSnapshot")(function* (
+    tab: ExtensionTabState,
+    snapshotInput: PreviewAutomationSnapshotInput,
+    requestInput: unknown,
+    timeoutMs: number,
+  ) {
+    const raw = yield* sendRequest(tab.connection, {
+      threadId: tab.threadId,
+      tabId: tab.tabId,
+      operation: "snapshot",
+      input: requestInput,
+      timeoutMs,
+    });
+    const snapshot = shapeSnapshot(tab, snapshotInput, raw);
+    const rawRecord = asRecord(raw);
+    if (rawRecord) {
+      tab.url = withoutDataPayload(stringOf(rawRecord.url, tab.url ?? ""));
+      tab.title = stringOf(rawRecord.title, tab.title ?? "");
+      tab.loading = rawRecord.loading === true;
+    }
+    return snapshot;
+  });
+
   const requestHandoff = Effect.fn("WebExtensionBackend.requestHandoff")(function* (
     tab: ExtensionTabState,
     input: PreviewAutomationHandoffInput,
@@ -799,8 +861,13 @@ const make = Effect.gen(function* () {
     return {
       goto: (url, options) =>
         request("navigate", { url, readiness: options?.readiness, timeoutMs: options?.timeoutMs }),
-      snapshot: (options) =>
-        request("snapshot", {
+      snapshot: (options) => {
+        if (signal.aborted) {
+          return Promise.reject(
+            new BrowserControlInterrupted({ message: "Browser control changed." }),
+          );
+        }
+        const snapshotInput: PreviewAutomationSnapshotInput = {
           ...(options?.scope === undefined ? {} : { scope: options.scope }),
           ...(options?.rootLocator === undefined ? {} : { rootLocator: options.rootLocator }),
           ...(options?.interactiveOnly === undefined
@@ -810,7 +877,11 @@ const make = Effect.gen(function* () {
           ...(options?.includeVisibleText === undefined
             ? {}
             : { includeVisibleText: options.includeVisibleText }),
-        }),
+          // Script snapshots never need pixels; the compact tree is the point.
+          pixelsRequired: false,
+        };
+        return Effect.runPromise(takeSnapshot(tab, snapshotInput, snapshotInput, 15_000));
+      },
       click: (target, options) =>
         request("click", {
           ...targetOf(target),
@@ -911,21 +982,7 @@ const make = Effect.gen(function* () {
       }
       case "snapshot": {
         const snapshotInput = (input ?? {}) as PreviewAutomationSnapshotInput;
-        const raw = yield* sendRequest(tab.connection, {
-          threadId: tab.threadId,
-          tabId: tab.tabId,
-          operation: "snapshot",
-          input,
-          timeoutMs: remainingMs(),
-        });
-        const snapshot = shapeSnapshot(tab, snapshotInput, raw);
-        const rawRecord = asRecord(raw);
-        if (rawRecord) {
-          tab.url = withoutDataPayload(stringOf(rawRecord.url, tab.url ?? ""));
-          tab.title = stringOf(rawRecord.title, tab.title ?? "");
-          tab.loading = rawRecord.loading === true;
-        }
-        return snapshot;
+        return yield* takeSnapshot(tab, snapshotInput, input, remainingMs());
       }
       case "run": {
         const runInput = input as PreviewAutomationRunInput;
@@ -972,7 +1029,7 @@ const make = Effect.gen(function* () {
           input: {},
           timeoutMs: remainingMs(),
         }).pipe(Effect.ignore);
-        tabs.delete(tabKey(tab.threadId, tab.tabId));
+        teardownTab(tab);
         yield* manager.close({ threadId: tab.threadId, tabId: tab.tabId }).pipe(Effect.ignore);
         return undefined;
       }
@@ -1027,22 +1084,6 @@ const make = Effect.gen(function* () {
               ? cause.message
               : "The extension tab could not be opened.",
             cause,
-          ),
-        ),
-      );
-    yield* manager
-      .markBackend({
-        threadId: input.threadId,
-        tabId: snapshot.tabId,
-        backendId: target.connection.backendId,
-        backendKind: "extension",
-        supportedOperations: [...target.connection.operations],
-      })
-      .pipe(
-        Effect.mapError(() =>
-          operationError(
-            "PreviewAutomationExecutionError",
-            "The extension tab could not be recorded.",
           ),
         ),
       );
@@ -1146,6 +1187,7 @@ const make = Effect.gen(function* () {
       id: viewerId,
       push: input.push,
       lastSize: null,
+      ...(input.onGone === undefined ? {} : { onGone: input.onGone }),
       paused: input.paused,
     };
     viewerBounds.set(viewerId, {
@@ -1217,7 +1259,7 @@ const make = Effect.gen(function* () {
         available: descriptor.available,
         supportedOperations: [...descriptor.capabilities.operations],
         profiles: connection ? [...profilesFor(connection)] : [],
-        ...(connection === undefined ? {} : { sessionId: connection.connectionId }),
+        ...(connection?.sessionId === undefined ? {} : { sessionId: connection.sessionId }),
       };
     });
     return { backends: summaries, defaultBackendId };
@@ -1239,9 +1281,7 @@ const make = Effect.gen(function* () {
       if (event.type !== "closed") return;
       const tab = tabs.get(tabKey(event.threadId, event.tabId));
       if (!tab) return;
-      tabs.delete(tabKey(event.threadId, event.tabId));
-      tab.handoffWaiter?.("cancelled");
-      tab.handoffWaiter = null;
+      teardownTab(tab);
       void Effect.runPromise(
         sendRequest(tab.connection, {
           threadId: tab.threadId,

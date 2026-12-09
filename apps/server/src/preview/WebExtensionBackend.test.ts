@@ -13,8 +13,8 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import type * as Scope from "effect/Scope";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -69,6 +69,11 @@ const manager = Layer.mock(PreviewManager.PreviewManager, {
 const dependencies = Layer.mergeAll(registryLayer, settings(), environment, manager);
 
 const layer = WebExtensionBackend.layer.pipe(Layer.provideMerge(dependencies));
+
+const layerWithDefault = (backendId: string | null) =>
+  WebExtensionBackend.layer.pipe(
+    Layer.provideMerge(Layer.mergeAll(registryLayer, settings(backendId), environment, manager)),
+  );
 
 const program = <A, E>(
   effect: Effect.Effect<
@@ -169,6 +174,50 @@ describe("WebExtensionBackend", () => {
         expect(status.tabId).toBe("tab-1");
         expect(status.url).toBe("https://example.com");
         expect(status.profiles).toEqual([{ id: "ext:zen/work", name: "Zen · Work" }]);
+        expect(status.tabs?.[0]?.profileId).toBe("ext:zen/work");
+      }),
+    ),
+  );
+
+  it.effect("script page.snapshot requests no pixels and returns the compacted tree", () =>
+    program(
+      Effect.gen(function* () {
+        const { backend, registration } = yield* openExtensionTab;
+        const pending = yield* backend
+          .runOperation({
+            threadId,
+            tabId: "tab-1",
+            operation: "run",
+            input: {
+              script:
+                "const snap = await page.snapshot({ interactiveOnly: true }); return snap.accessibilityTree;",
+            },
+            agentSessionId: "agent-1",
+            timeoutMs: 10_000,
+          })
+          .pipe(Effect.forkChild);
+        const request = yield* takeMessage(registration, "bridge.request");
+        expect(request.operation).toBe("snapshot");
+        expect(request.input).toMatchObject({ interactiveOnly: true, pixelsRequired: false });
+        yield* respond(registration, request.requestId, {
+          url: "https://example.com",
+          title: "Example",
+          loading: false,
+          visibleText: "",
+          maskedValues: [],
+          accessibilityTree: [
+            "- generic:",
+            '  - button "Save" [ref=e1]',
+            "  - text: Long explanation copy.",
+          ].join("\n"),
+          consoleEntries: [],
+          networkEntries: [],
+          actionTimeline: [],
+          screenshot: { mimeType: "image/png", data: "", width: 1, height: 1 },
+        });
+        const result = (yield* Fiber.join(pending)) as { value: string };
+        expect(result.value).toContain('button "Save"');
+        expect(result.value).not.toContain("Long explanation copy.");
       }),
     ),
   );
@@ -363,6 +412,128 @@ describe("WebExtensionBackend", () => {
           height: 480,
         });
         expect(frames).toEqual([{ data: "AA==", width: 640, height: 480, mimeType: "image/jpeg" }]);
+      }),
+    ),
+  );
+
+  it.effect("disconnecting cancels a pending handoff and tells viewers the tab is gone", () =>
+    program(
+      Effect.gen(function* () {
+        const backend = yield* WebExtensionBackend.WebExtensionBackend;
+        const scope = yield* Scope.make();
+        const registration = yield* backend
+          .register(hello())
+          .pipe(Effect.provideService(Scope.Scope, scope));
+        const opened = yield* backend
+          .openTab({
+            threadId,
+            url: "https://example.com",
+            profileId: "ext:zen/work",
+            agentSessionId: "agent-1",
+          })
+          .pipe(Effect.forkChild);
+        const openRequest = yield* takeMessage(registration, "bridge.request");
+        yield* respond(registration, openRequest.requestId, {
+          tabId: "tab-1",
+          url: "https://example.com",
+          title: "Example",
+        });
+        yield* Fiber.join(opened);
+
+        let gone = false;
+        yield* backend.addViewer({
+          threadId,
+          tabId: "tab-1",
+          paused: true,
+          maxWidth: 800,
+          maxHeight: 600,
+          quality: 60,
+          push: () => undefined,
+          onGone: () => {
+            gone = true;
+          },
+        });
+
+        handoffStarted = Promise.withResolvers<void>();
+        const pending = yield* backend
+          .runOperation({
+            threadId,
+            tabId: "tab-1",
+            operation: "handoff",
+            input: { reason: "Sign in", kind: "login", timeoutMs: 60_000 },
+            agentSessionId: "agent-1",
+            timeoutMs: 60_000,
+          })
+          .pipe(Effect.forkChild);
+        yield* Effect.promise(() => handoffStarted.promise);
+
+        yield* Scope.close(scope, Exit.void);
+
+        const result = yield* Fiber.join(pending);
+        expect(result).toMatchObject({ resumed: false, outcome: "cancelled" });
+        expect(gone).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect("old connection teardown does not close a reconnected bridge's tab", () =>
+    program(
+      Effect.gen(function* () {
+        const backend = yield* WebExtensionBackend.WebExtensionBackend;
+        const first = yield* Scope.make();
+        yield* backend.register(hello()).pipe(Effect.provideService(Scope.Scope, first));
+        const registration = yield* backend.register(hello());
+
+        const opened = yield* backend
+          .openTab({
+            threadId,
+            url: "https://example.com",
+            profileId: "ext:zen/work",
+            agentSessionId: "agent-1",
+          })
+          .pipe(Effect.forkChild);
+        const openRequest = yield* takeMessage(registration, "bridge.request");
+        yield* respond(registration, openRequest.requestId, {
+          tabId: "tab-1",
+          url: "https://example.com",
+          title: "Example",
+        });
+        yield* Fiber.join(opened);
+
+        yield* Scope.close(first, Exit.void);
+
+        expect(yield* backend.hasTab(threadId, "tab-1")).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect("keeps loopback URLs in the built-in browser under a default extension backend", () =>
+    Effect.gen(function* () {
+      const backend = yield* WebExtensionBackend.WebExtensionBackend;
+      yield* backend.register(hello());
+      const remote = yield* backend.resolveOpenTarget({ url: "https://example.com" });
+      expect(remote?.connection.backendId).toBe("ext:zen");
+      const loopback = yield* backend.resolveOpenTarget({ url: "http://localhost:3000" });
+      expect(loopback).toBeNull();
+      const loopbackIp = yield* backend.resolveOpenTarget({ url: "http://127.0.0.1:5173" });
+      expect(loopbackIp).toBeNull();
+    }).pipe(Effect.scoped, Effect.provide(layerWithDefault("ext:zen"))),
+  );
+
+  it.effect("exposes the authenticated session id instead of a forged connection id", () =>
+    program(
+      Effect.gen(function* () {
+        const backend = yield* WebExtensionBackend.WebExtensionBackend;
+        const summary = () =>
+          backend.listBackends.pipe(
+            Effect.map((listed) => listed.backends.find((item) => item.id === "ext:zen")),
+          );
+
+        yield* backend.register(hello(), { sessionId: "session-1" });
+        expect((yield* summary())?.sessionId).toBe("session-1");
+
+        yield* backend.register(hello());
+        expect((yield* summary())?.sessionId).toBeUndefined();
       }),
     ),
   );

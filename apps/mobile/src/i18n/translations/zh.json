@@ -5846,7 +5846,7 @@
   "bbccc32bc6dea243": "需要操作",
   "f77c8b19d177dfae": "无法将标签页交还给 Agent",
   "3986ce9d9623ea06": ["Agent 需要你完成此步骤：", ["reason"]],
-  "341405b845be7c14": "Complete it in the matching tab in Zen Browser on your computer, then hand the tab back to the agent.",
+  "341405b845be7c14": "在电脑上的 Zen 浏览器对应标签页中完成此步骤，然后将标签页交还给 Agent。",
   "5d4b16777d8d0444": "正在取消…",
   "65094c2d07c1d8c8": "正在交还…",
   "9030a18b54b3694c": "已完成，交还 Agent",

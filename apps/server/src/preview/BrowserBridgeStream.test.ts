@@ -45,6 +45,7 @@ interface FakeBridge {
   readonly receivedSignal: Promise<void>;
   readonly registrations: Array<{
     readonly hello: BrowserBridgeHello;
+    readonly sessionId: string | undefined;
     readonly messages: Queue.Queue<BrowserBridgeServerMessage>;
   }>;
 }
@@ -54,10 +55,10 @@ const makeBridge = (): FakeBridge => {
   const registrations: FakeBridge["registrations"] = [];
   const firstReceived = Promise.withResolvers<void>();
   const service = WebExtensionBackend.WebExtensionBackend.of({
-    register: (hello) =>
+    register: (hello, options) =>
       Effect.gen(function* () {
         const messages = yield* Queue.unbounded<BrowserBridgeServerMessage>();
-        registrations.push({ hello, messages });
+        registrations.push({ hello, sessionId: options?.sessionId, messages });
         return {
           connectionId: "bridge-connection",
           backendId: "ext:zen",
@@ -195,6 +196,8 @@ it.effect("accepts a hello and exchanges bridge messages", () =>
         environmentId: "environment-1",
       });
       expect(bridge.registrations[0]?.hello).toMatchObject(hello);
+      // The bridge forwards the authenticated session so revocation and status can identify it.
+      expect(bridge.registrations[0]?.sessionId).toBe("bridge-test");
 
       yield* sendJson(socket, {
         type: "bridge.tabEvent",

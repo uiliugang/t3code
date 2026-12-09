@@ -528,7 +528,7 @@ const maskSecrets = (value: string, secrets: ReadonlySet<string>): string => {
 
 const formatValue = (value: string): string => {
   if (value.length === 0) return JSON.stringify("");
-  if (/[\n\r]/.test(value) || /^[[]\]{}&*#|>'"%@`!-]/.test(value) || value.includes(": ")) {
+  if (/[\n\r]/.test(value) || /^[[\]{}&*#|>'"%@`!-]/.test(value) || value.includes(": ")) {
     return JSON.stringify(value);
   }
   return value;

@@ -29,6 +29,7 @@ import {
   type PreviewAutomationNetworkEntry,
   type PreviewAutomationOpenInput,
   type PreviewAutomationPressInput,
+  type PreviewAutomationProfile,
   type PreviewAutomationHandoffInput,
   type PreviewAutomationHandoffResult,
   type PreviewAutomationRunInput,
@@ -2453,6 +2454,25 @@ const make = Effect.gen(function* () {
     };
   };
 
+  /**
+   * Built-in and desktop profiles first, then any connected extension backend's containers,
+   * so `preview_status` shows the Zen containers before the agent has opened a tab there.
+   */
+  const statusProfiles = async (): Promise<{
+    profiles: PreviewAutomationProfile[];
+    defaultProfileId?: string;
+  }> => {
+    const local = profileStatus();
+    const external = await runPromise(backendRegistry.profiles).catch(
+      () => [] as ReadonlyArray<PreviewAutomationProfile>,
+    );
+    const seen = new Set(local.profiles.map((profile) => profile.id));
+    return {
+      profiles: [...local.profiles, ...external.filter((profile) => !seen.has(profile.id))],
+      ...(local.defaultProfileId === undefined ? {} : { defaultProfileId: local.defaultProfileId }),
+    };
+  };
+
   const resolveOpenProfile = (requested: string | undefined): string | undefined => {
     if (requested === undefined) return reportedProfiles?.defaultProfileId;
     const profiles = reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES;
@@ -2524,11 +2544,12 @@ const make = Effect.gen(function* () {
         url: null,
         title: null,
         loading: false,
-        ...profileStatus(),
+        ...(await statusProfiles()),
       };
     }
     const loadError = loadErrorOf(tab);
     const statusUrl = statusUrlOf(tab, loadError);
+    const profiles = await statusProfiles();
     const [viewport, title] = await Promise.all([
       // A late measurement still lands in desktopViewport for the next status.
       tab.desktop
@@ -2582,7 +2603,7 @@ const make = Effect.gen(function* () {
           visible: isVisible(candidate),
           ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
         })),
-      ...profileStatus(),
+      ...profiles,
       downloads: tab.downloads.map(({ fileName, path, sizeBytes, url, completedAt }) => ({
         fileName,
         path,
@@ -4348,6 +4369,10 @@ const make = Effect.gen(function* () {
               data: Buffer.from(frame.data, "base64"),
               ack: Effect.void,
             });
+          },
+          // `ServerBrowserStream` closes on `gone`; without it a dropped tab hangs the viewer.
+          onGone: () => {
+            Queue.offerUnsafe(output, { _tag: "gone" });
           },
         })
         .pipe(
