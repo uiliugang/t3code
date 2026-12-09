@@ -8,10 +8,12 @@ import {
   GitCommandError,
   OrchestrationV2AppThread,
   ThreadId,
+  type OrchestrationV2ThreadShell,
   type ThreadWorkspaceRevision,
   type TerminalSummary,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -139,6 +141,8 @@ const fixture = Effect.fn("test.fixture")(function* (remounted = false, containe
   const openTerminals = yield* Ref.make<ReadonlyArray<TerminalSummary>>([]);
   const terminalLists = yield* Ref.make(0);
   const threadRecordReads = yield* Ref.make(0);
+  const threadShellReads = yield* Ref.make(0);
+  const backgroundShellThreads = yield* Ref.make<ReadonlySet<string>>(new Set());
   const layer = ManagedWorktrees.layer.pipe(
     Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
     Layer.provide(
@@ -173,7 +177,18 @@ const fixture = Effect.fn("test.fixture")(function* (remounted = false, containe
             Ref.updateAndGet(threadRecordReads, (count) => count + 1).pipe(
               Effect.andThen(Ref.get(projection)),
             ),
-          getThreadShell: () => Effect.succeed(null),
+          getThreadShell: (id: ThreadId) =>
+            Ref.updateAndGet(threadShellReads, (count) => count + 1).pipe(
+              Effect.andThen(Ref.get(backgroundShellThreads)),
+              Effect.map((pending) =>
+                pending.has(id)
+                  ? ({
+                      id,
+                      pendingBackgroundTasks: [{ taskId: "task", kind: "command" }],
+                    } as unknown as OrchestrationV2ThreadShell)
+                  : null,
+              ),
+            ),
         }),
         Layer.mock(Orchestrator.OrchestratorV2)({
           dispatch: (command) =>
@@ -221,6 +236,8 @@ const fixture = Effect.fn("test.fixture")(function* (remounted = false, containe
     openTerminals,
     terminalLists,
     threadRecordReads,
+    threadShellReads,
+    backgroundShellThreads,
     layer,
   };
 });
@@ -1321,5 +1338,119 @@ it.live(
             }).pipe(Effect.andThen(git.resolveCommit(input))),
         }),
       );
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("lists without reading per-thread projection shells when nothing is pending", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const [group] = yield* service.list({});
+      assert.equal(group?.status, "ready");
+      assert.equal(yield* Ref.get(context.threadShellReads), 0);
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("blocks a group with a pending background task without scanning every thread", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const { sql, thread } = context;
+    yield* sql`INSERT INTO orchestration_v2_projection_provider_threads (provider_thread_id, thread_id, provider, status, updated_at, payload_json) VALUES ('provider-thread-1', ${thread.id}, 'codex', 'ready', 'now', ${JSON.stringify({ pendingBackgroundTasks: [{ taskId: "task-1", kind: "command" }] })})`;
+    yield* Ref.set(context.backgroundShellThreads, new Set([thread.id]));
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const [group] = yield* service.list({});
+      assert.equal(group?.status, "blocked");
+      assert.equal(group?.reason, `${thread.title}: background tasks are still running.`);
+      // One indexed candidate was confirmed through the projection store.
+      assert.equal(yield* Ref.get(context.threadShellReads), 1);
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live("blocks a group with an active pull request watch from memory", () =>
+  Effect.gen(function* () {
+    const context = yield* fixture();
+    const linkedAt = DateTime.formatIso(context.thread.createdAt);
+    yield* context.persist({
+      ...context.thread,
+      pullRequests: [
+        {
+          host: "github.com",
+          repository: "owner/repo",
+          number: 1,
+          url: "https://github.com/owner/repo/pull/1",
+          source: "agent",
+          linkedAt,
+          snapshot: null,
+          stack: null,
+          watch: {
+            startedAt: linkedAt,
+            headSha: null,
+            failedChecks: [],
+            passed: false,
+            passedChecks: [],
+            remarksThrough: linkedAt,
+            remarkIds: [],
+            conflicting: false,
+            wakes: 0,
+          },
+        },
+      ],
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ManagedWorktrees.ManagedWorktrees;
+      const [group] = yield* service.list({});
+      assert.equal(group?.status, "blocked");
+      assert.equal(group?.reason, `${context.thread.title}: background tasks are still running.`);
+      assert.equal(yield* Ref.get(context.threadShellReads), 0);
+    }).pipe(Effect.provide(context.layer));
+  }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "skips blocked checkout git inspection for automatic cleanup but keeps manual inspection",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { resources, workspace, thread, persist, resolver } = context;
+      yield* persist({
+        ...thread,
+        workspace: {
+          ...workspace,
+          resources: workspace.resources.map((resource) => ({
+            ...resource,
+            ownership: "borrowed" as const,
+          })),
+        },
+      });
+      let inspectCalls = 0;
+      const layer = context.layer.pipe(
+        Layer.provide(
+          Layer.succeed(
+            WorkspaceRepositoryResolver.WorkspaceRepositoryResolver,
+            WorkspaceRepositoryResolver.WorkspaceRepositoryResolver.of({
+              ...resolver,
+              inspect: (cwd) =>
+                Effect.sync(() => {
+                  inspectCalls += 1;
+                }).pipe(Effect.andThen(resolver.inspect(cwd))),
+            }),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const [automatic] = yield* service.list({ skipBlockedInspection: true });
+        assert.equal(automatic?.status, "blocked");
+        assert.include(automatic?.reason ?? "", "Borrowed repositories");
+        assert.equal(inspectCalls, 0);
+        inspectCalls = 0;
+        const [manual] = yield* service.list({});
+        assert.include(manual?.reason ?? "", "Borrowed repositories");
+        assert.equal(inspectCalls, resources.length);
+      }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );

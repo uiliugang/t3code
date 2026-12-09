@@ -76,6 +76,7 @@ const initial: SkillCatalog = {
     },
   ],
 };
+const STORAGE_GC_FALLBACK_INTERVAL_MS = 60 * 60 * 1_000;
 export class SkillManager extends Context.Service<
   SkillManager,
   {
@@ -145,12 +146,20 @@ const make = Effect.gen(function* () {
   const populatedTargets = yield* Ref.make<ReadonlySet<string>>(new Set());
   const scannedAt = yield* Ref.make<string | undefined>(undefined);
   const operation = yield* Ref.make<string | null>(null);
+  const gcDirty = yield* Ref.make(true);
+  const lastGcAt = yield* Ref.make<number | null>(null);
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
-  const save = Effect.fn("SkillManager.save")(function* (next: SkillCatalog) {
+  const save = Effect.fn("SkillManager.save")(function* (
+    next: SkillCatalog,
+    options?: { readonly markGcDirty?: boolean },
+  ) {
     yield* writeLock.withPermits(1)(
       Effect.gen(function* () {
         yield* store.saveCatalog(next);
         yield* Ref.set(state, { ...next, jobs: (yield* Ref.get(state)).jobs ?? [] });
+        // Set inside the lock, after the write, so a GC that clears the flag while this save
+        // waits cannot swallow the dirty signal.
+        if (options?.markGcDirty !== false) yield* Ref.set(gcDirty, true);
         yield* SubscriptionRef.update(revision, (n) => n + 1);
       }),
     );
@@ -163,6 +172,9 @@ const make = Effect.gen(function* () {
         const current = yield* Ref.get(state);
         const { retained, pruned } = yield* store.saveJobs(update(current.jobs ?? []));
         yield* Ref.set(state, { ...current, jobs: retained });
+        // Set inside the lock, after the write, so a GC that clears the flag while this save
+        // waits cannot swallow the dirty signal.
+        yield* Ref.set(gcDirty, true);
         yield* SubscriptionRef.update(revision, (n) => n + 1);
         for (const job of pruned) {
           if (job.input.type === "copy")
@@ -2297,7 +2309,15 @@ const make = Effect.gen(function* () {
       const idleForGc =
         (yield* Ref.get(runningJob)) === null &&
         !(gcSnapshot.jobs ?? []).some((job) => job.status === "queued" || job.status === "running");
-      if (idleForGc) {
+      const gcTime = yield* Clock.currentTimeMillis;
+      const lastGc = yield* Ref.get(lastGcAt);
+      const gcDue =
+        (yield* Ref.get(gcDirty)) ||
+        lastGc === null ||
+        gcTime - lastGc >= STORAGE_GC_FALLBACK_INTERVAL_MS;
+      if (idleForGc && gcDue) {
+        // Clear before collecting so mutations racing the GC re-mark it dirty.
+        yield* Ref.set(gcDirty, false);
         const gcResult = yield* storageGc.collect({ root, skills: gcSnapshot.skills }).pipe(
           Effect.orElseSucceed(() => ({
             removedWorking: 0,
@@ -2306,15 +2326,19 @@ const make = Effect.gen(function* () {
             trimmedVersions: new Map<string, ManagedSkill["versions"]>(),
           })),
         );
+        yield* Ref.set(lastGcAt, gcTime);
         if (gcResult.trimmedVersions.size > 0) {
           const latest = yield* Ref.get(state);
-          yield* save({
-            ...latest,
-            skills: latest.skills.map((skill) => {
-              const trimmed = gcResult.trimmedVersions.get(skill.id);
-              return trimmed ? { ...skill, versions: trimmed } : skill;
-            }),
-          });
+          yield* save(
+            {
+              ...latest,
+              skills: latest.skills.map((skill) => {
+                const trimmed = gcResult.trimmedVersions.get(skill.id);
+                return trimmed ? { ...skill, versions: trimmed } : skill;
+              }),
+            },
+            { markGcDirty: false },
+          );
         }
       }
     }

@@ -26,13 +26,13 @@ export const makeSkillStorageGc = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
-  const list = Effect.fn("SkillStorageGc.list")(function* (directory: string) {
+  const list = Effect.fnUntraced(function* (directory: string) {
     return yield* fs
       .readDirectory(directory)
       .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
   });
 
-  const removeTree = Effect.fn("SkillStorageGc.removeTree")(function* (target: string) {
+  const removeTree = Effect.fnUntraced(function* (target: string) {
     return yield* fs.remove(target, { recursive: true, force: true }).pipe(
       Effect.as(true),
       Effect.orElseSucceed(() => false),

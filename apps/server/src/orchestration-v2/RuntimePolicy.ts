@@ -10,18 +10,24 @@ import {
   ProviderInstanceId,
   RuntimeMode,
   ThreadId,
+  type WorkspaceCheckoutIdentity,
 } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import { makeHasGitDirectory } from "../worktreesDirectory.ts";
 import { worktreeDependencyEnvironment } from "../workspace/worktreeDependencyEnvironment.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<
@@ -171,6 +177,128 @@ export const layerFromProjectStore: Layer.Layer<
     const serverSettings = yield* ServerSettings.ServerSettingsService;
     const { managedPolicy } = serverSettings;
     const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
+    // Real servers and SQLite-backed tests narrow the busy-thread scan in the database; a store
+    // mock without SQL falls back to its full shell snapshot.
+    const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
+    const fsOption = yield* Effect.serviceOption(FileSystem.FileSystem);
+    const pathOption = yield* Effect.serviceOption(Path.Path);
+    // Resolved once per policy instance; each repository probe would otherwise rebuild it.
+    const hasGitDirectory =
+      Option.isSome(fsOption) && Option.isSome(pathOption)
+        ? yield* makeHasGitDirectory.pipe(
+            Effect.provideService(FileSystem.FileSystem, fsOption.value),
+            Effect.provideService(Path.Path, pathOption.value),
+          )
+        : undefined;
+
+    const selectBusyCandidateThreadIds = (sql: SqlClient.SqlClient, excludedThreadId: ThreadId) =>
+      sql<{ readonly thread_id: string }>`
+        SELECT DISTINCT t.thread_id
+        FROM orchestration_v2_projection_threads t
+        WHERE t.deleted_at IS NULL
+          AND t.thread_id != ${excludedThreadId}
+          AND COALESCE(
+            CASE WHEN json_valid(t.payload_json)
+              THEN json_extract(t.payload_json, '$.lineage.sideChat') END,
+            0
+          ) != 1
+          AND COALESCE(
+            CASE WHEN json_valid(t.payload_json)
+              THEN json_extract(t.payload_json, '$.lineage.readOnlyWorkspace') END,
+            0
+          ) != 1
+          AND (
+            t.thread_id IN (
+              SELECT thread_id FROM orchestration_v2_projection_runs
+              WHERE status IN ('preparing', 'starting', 'running', 'waiting')
+            )
+            OR t.thread_id IN (
+              SELECT thread_id FROM orchestration_v2_projection_provider_threads
+              WHERE thread_id IS NOT NULL
+                AND CASE WHEN json_valid(payload_json)
+                  THEN json_array_length(payload_json, '$.pendingBackgroundTasks') > 0
+                  ELSE 0 END
+            )
+            OR t.thread_id IN (
+              SELECT i.thread_id
+              FROM orchestration_v2_projection_turn_items i
+              LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = i.run_id
+              WHERE i.type IN ('command_execution', 'dynamic_tool', 'subagent')
+                AND i.status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
+                AND (i.run_id IS NULL OR r.status <> 'rolled_back')
+            )
+            OR t.thread_id IN (
+              SELECT task.thread_id
+              FROM orchestration_v2_projection_subagents task
+              JOIN orchestration_v2_projection_runs r ON r.run_id = task.run_id
+              JOIN orchestration_v2_projection_turn_items i
+                ON i.node_id = task.subagent_id
+                AND i.thread_id = task.thread_id
+                AND i.type = 'subagent'
+              WHERE task.status IN ('completed', 'interrupted', 'failed', 'cancelled')
+                AND r.status <> 'rolled_back'
+                AND task.completion_delivery_state IN ('claimed', 'pending')
+                AND task.origin = 'app_owned'
+                AND i.status IN ('completed', 'interrupted', 'failed', 'cancelled')
+                AND CASE WHEN json_valid(r.payload_json)
+                  THEN json_extract(r.payload_json, '$.delegatedCompletion.disposition') END = 'open'
+                AND CASE WHEN json_valid(r.payload_json)
+                  THEN json_extract(r.payload_json, '$.delegatedCompletion.delivery.messageId') END IS NOT NULL
+            )
+            OR (
+              json_type(t.payload_json, '$.pullRequests') = 'array'
+              AND EXISTS (
+                SELECT 1 FROM json_each(t.payload_json, '$.pullRequests') pr
+                WHERE json_extract(pr.value, '$.watch') IS NOT NULL
+                  AND COALESCE(json_extract(pr.value, '$.source'), '') != 'stack-dismissed'
+              )
+            )
+          )
+      `;
+
+    const selectWorkspaceCandidateThreadIds = (
+      sql: SqlClient.SqlClient,
+      excludedThreadId: ThreadId,
+    ) =>
+      sql<{ readonly thread_id: string }>`
+        SELECT thread_id
+        FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL
+          AND thread_id != ${excludedThreadId}
+          AND CASE WHEN json_valid(payload_json)
+            THEN json_extract(payload_json, '$.workspace') END IS NOT NULL
+          AND COALESCE(
+            CASE WHEN json_valid(payload_json)
+              THEN json_extract(payload_json, '$.lineage.sideChat') END,
+            0
+          ) != 1
+          AND COALESCE(
+            CASE WHEN json_valid(payload_json)
+              THEN json_extract(payload_json, '$.lineage.readOnlyWorkspace') END,
+            0
+          ) != 1
+      `;
+
+    // A directory that exists but has no Git directory cannot be another task's checkout, so it
+    // is skipped without a git subprocess or an inspect failure span.
+    const inspectRepositoryIfPresent = Effect.fnUntraced(function* (cwd: string) {
+      if (!Option.isSome(repositoryResolver)) return Option.none<WorkspaceCheckoutIdentity>();
+      if (Option.isSome(fsOption) && hasGitDirectory !== undefined) {
+        const exists = yield* fsOption.value.exists(cwd).pipe(Effect.orElseSucceed(() => false));
+        if (exists && !(yield* hasGitDirectory(cwd).pipe(Effect.orElseSucceed(() => true)))) {
+          return Option.none<WorkspaceCheckoutIdentity>();
+        }
+      }
+      const resolver = repositoryResolver.value;
+      // Layer.mock fills omitted members with a callable defect, so check the own keys.
+      return Object.hasOwn(resolver, "inspectIfRepository")
+        ? yield* resolver.inspectIfRepository(cwd).pipe(
+            Effect.map(Option.fromNullOr),
+            Effect.orElseSucceed(() => Option.none()),
+          )
+        : yield* resolver.inspect(cwd).pipe(Effect.option);
+    });
+
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
@@ -204,73 +332,110 @@ export const layerFromProjectStore: Layer.Layer<
           instance === undefined
             ? undefined
             : (yield* instance.snapshot.getSnapshot).supportedRuntimeModes;
+        // One probe per directory for the whole pass: busy Bot or scratch threads share a cwd.
+        const inspectedRepositories = new Map<string, Option.Option<WorkspaceCheckoutIdentity>>();
+        const inspectRepositoryOnce = (cwd: string) => {
+          const cached = inspectedRepositories.get(cwd);
+          if (cached !== undefined) return Effect.succeed(cached);
+          return inspectRepositoryIfPresent(cwd).pipe(
+            Effect.tap((checkout) =>
+              Effect.sync(() => {
+                inspectedRepositories.set(cwd, checkout);
+              }),
+            ),
+          );
+        };
         if (input.thread.workspace !== undefined) {
           const workspace = input.thread.workspace;
           if (!readOnly && !input.preparingWorkspace && Option.isSome(projections)) {
-            const shell = yield* projections.value.getShellSnapshot().pipe(
-              Effect.mapError(
-                (cause) =>
-                  new RuntimePolicyResolveError({
+            const candidateThreadIds = Option.isSome(sqlOption)
+              ? yield* selectBusyCandidateThreadIds(sqlOption.value, input.thread.id).pipe(
+                  NodeSqliteClient.readOnly,
+                  Effect.map((rows) => rows.map((row) => ThreadId.make(row.thread_id))),
+                  Effect.mapError(
+                    (cause) =>
+                      new RuntimePolicyResolveError({
+                        projectId: input.thread.projectId,
+                        providerInstanceId: input.modelSelection.instanceId,
+                        cause,
+                      }),
+                  ),
+                )
+              : undefined;
+            // With SQL available, only busy candidate threads hydrate; none means no snapshot.
+            if (candidateThreadIds === undefined || candidateThreadIds.length > 0) {
+              const shell = yield* projections.value
+                .getShellSnapshot(
+                  candidateThreadIds === undefined ? undefined : { threadIds: candidateThreadIds },
+                )
+                .pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new RuntimePolicyResolveError({
+                        projectId: input.thread.projectId,
+                        providerInstanceId: input.modelSelection.instanceId,
+                        cause,
+                      }),
+                  ),
+                );
+              const resourceIds = new Set(workspace.resources.map((resource) => resource.id));
+              const checkoutRoots = new Set(
+                workspace.resources.map((resource) => resource.checkoutRoot),
+              );
+              for (const thread of [...shell.threads, ...shell.archivedThreads]) {
+                // In-place forks inherit the parent's workspace revision and share its worktree.
+                const sharesInheritedWorkspace =
+                  thread.lineage.rootThreadId === input.thread.lineage.rootThreadId &&
+                  thread.workspace?.id === workspace.id;
+                if (
+                  thread.id === input.thread.id ||
+                  sharesInheritedWorkspace ||
+                  thread.lineage.sideChat === true ||
+                  thread.lineage.readOnlyWorkspace === true ||
+                  thread.deletedAt !== null ||
+                  (!["preparing", "starting", "running", "waiting"].includes(thread.status) &&
+                    (thread.pendingBackgroundTasks?.length ?? 0) === 0)
+                )
+                  continue;
+                let shared =
+                  thread.workspace?.resources.some(
+                    (resource) =>
+                      resourceIds.has(resource.id) || checkoutRoots.has(resource.checkoutRoot),
+                  ) ?? false;
+                // A thread that already matched by resource id, or owns a workspace, needs no lookup.
+                if (!shared && !thread.workspace && Option.isSome(repositoryResolver)) {
+                  const cwd =
+                    thread.worktreePath ??
+                    thread.projectWorkspaceRoot ??
+                    Option.getOrUndefined(
+                      yield* projects.get(thread.projectId).pipe(
+                        Effect.mapError(
+                          (cause) =>
+                            new RuntimePolicyResolveError({
+                              projectId: input.thread.projectId,
+                              providerInstanceId: input.modelSelection.instanceId,
+                              cause,
+                            }),
+                        ),
+                      ),
+                    )?.workspaceRoot;
+                  if (cwd !== undefined) {
+                    const checkout = yield* inspectRepositoryOnce(cwd);
+                    shared =
+                      Option.isSome(checkout) &&
+                      workspace.resources.some(
+                        (resource) => resource.identity.gitDir === checkout.value.gitDir,
+                      );
+                  }
+                }
+                if (shared)
+                  return yield* new RuntimePolicyResolveError({
                     projectId: input.thread.projectId,
                     providerInstanceId: input.modelSelection.instanceId,
-                    cause,
-                  }),
-              ),
-            );
-            const resourceIds = new Set(workspace.resources.map((resource) => resource.id));
-            const checkoutRoots = new Set(
-              workspace.resources.map((resource) => resource.checkoutRoot),
-            );
-            for (const thread of [...shell.threads, ...shell.archivedThreads]) {
-              // In-place forks inherit the parent's workspace revision and share its worktree.
-              const sharesInheritedWorkspace =
-                thread.lineage.rootThreadId === input.thread.lineage.rootThreadId &&
-                thread.workspace?.id === workspace.id;
-              if (
-                thread.id === input.thread.id ||
-                sharesInheritedWorkspace ||
-                thread.lineage.sideChat === true ||
-                thread.lineage.readOnlyWorkspace === true ||
-                thread.deletedAt !== null ||
-                (!["preparing", "starting", "running", "waiting"].includes(thread.status) &&
-                  (thread.pendingBackgroundTasks?.length ?? 0) === 0)
-              )
-                continue;
-              let shared =
-                thread.workspace?.resources.some(
-                  (resource) =>
-                    resourceIds.has(resource.id) || checkoutRoots.has(resource.checkoutRoot),
-                ) ?? false;
-              const cwd =
-                thread.worktreePath ??
-                thread.projectWorkspaceRoot ??
-                Option.getOrUndefined(
-                  yield* projects.get(thread.projectId).pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new RuntimePolicyResolveError({
-                          projectId: input.thread.projectId,
-                          providerInstanceId: input.modelSelection.instanceId,
-                          cause,
-                        }),
-                    ),
-                  ),
-                )?.workspaceRoot;
-              if (!thread.workspace && cwd && Option.isSome(repositoryResolver)) {
-                const checkout = yield* repositoryResolver.value.inspect(cwd).pipe(Effect.option);
-                shared =
-                  Option.isSome(checkout) &&
-                  workspace.resources.some(
-                    (resource) => resource.identity.gitDir === checkout.value.gitDir,
-                  );
+                    cause:
+                      "A repository is currently used by another task. Create an isolated worktree group or wait for that task to stop.",
+                  });
               }
-              if (shared)
-                return yield* new RuntimePolicyResolveError({
-                  projectId: input.thread.projectId,
-                  providerInstanceId: input.modelSelection.instanceId,
-                  cause:
-                    "A repository is currently used by another task. Create an isolated worktree group or wait for that task to stop.",
-                });
             }
           }
           if (Option.isSome(workspaceRestore))
@@ -370,7 +535,17 @@ export const layerFromProjectStore: Layer.Layer<
           Option.isSome(repositoryResolver)
         ) {
           const check = Effect.gen(function* () {
-            const shell = yield* projections.value.getShellSnapshot();
+            const candidateThreadIds = Option.isSome(sqlOption)
+              ? yield* selectWorkspaceCandidateThreadIds(sqlOption.value, input.thread.id).pipe(
+                  NodeSqliteClient.readOnly,
+                  Effect.map((rows) => rows.map((row) => ThreadId.make(row.thread_id))),
+                )
+              : undefined;
+            // With SQL available, no workspace thread means neither a snapshot load nor a probe.
+            if (candidateThreadIds !== undefined && candidateThreadIds.length === 0) return;
+            const shell = yield* projections.value.getShellSnapshot(
+              candidateThreadIds === undefined ? undefined : { threadIds: candidateThreadIds },
+            );
             const configured = [...shell.threads, ...shell.archivedThreads].filter(
               (thread) =>
                 thread.id !== input.thread.id &&
@@ -380,7 +555,7 @@ export const layerFromProjectStore: Layer.Layer<
                 thread.workspace !== undefined,
             );
             if (configured.length === 0) return;
-            const identity = yield* repositoryResolver.value.inspect(cwd).pipe(Effect.option);
+            const identity = yield* inspectRepositoryOnce(cwd);
             if (Option.isNone(identity)) return;
             for (const thread of configured) {
               if (
