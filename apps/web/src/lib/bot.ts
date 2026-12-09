@@ -147,7 +147,9 @@ export function filterNonBotProjects<
 }
 
 export function isBotSupervisionEligible(
-  thread: Pick<EnvironmentThreadShell, "id" | "archivedAt" | "lineage">,
+  thread: Pick<EnvironmentThreadShell, "id" | "archivedAt" | "lineage"> & {
+    readonly handoff?: EnvironmentThreadShell["handoff"];
+  },
   settings: Pick<ServerSettings, "botEnabled" | "botThreadId">,
 ): boolean {
   return (
@@ -156,6 +158,8 @@ export function isBotSupervisionEligible(
     // A leftover internal `bot:` session is Bot itself, not a thread it supervises.
     !thread.id.startsWith("bot:") &&
     thread.archivedAt === null &&
+    // A departed handoff copy is a read-only source; its continuation carries the conversation.
+    thread.handoff?.state !== "departed" &&
     thread.lineage.relationshipToParent !== "subagent" &&
     thread.lineage.sideChat !== true
   );
@@ -276,13 +280,13 @@ export function selectBotSupervisedThreads(input: {
   const supervised: EnvironmentThreadShell[] = [];
   const paused: EnvironmentThreadShell[] = [];
   // Only list what the ordinary thread lists show: not archived, not nested under a listed
-  // parent, and not a departed handoff copy whose continuation is also listed.
-  const visibleThreads = filterVisibleThreadListThreads(threads, {
-    environmentId,
-    delegatedUnderParent,
-  });
+  // parent, and not a departed handoff copy whose continuation is also listed. Do not scope by
+  // environment here: a cross-environment handoff continuation lives elsewhere, so filtering it
+  // out first would hide the local departed copy's continuation and leave the copy listed.
+  const visibleThreads = filterVisibleThreadListThreads(threads, { delegatedUnderParent });
 
   for (const thread of visibleThreads) {
+    if (thread.environmentId !== environmentId) continue;
     if (!isBotSupervisionEligible(thread, settings)) continue;
     if (isSettledSupervisionCandidate(thread)) continue;
     if (isThreadSupervisedByBot(thread.id, settings)) {

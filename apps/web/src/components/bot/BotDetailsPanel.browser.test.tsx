@@ -104,6 +104,8 @@ function shell(
 }
 
 function setupState(settings: Record<string, unknown>) {
+  // Reset client settings so a case cannot inherit another case's panel preferences.
+  __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   state.settings = settings;
   state.configs = new Map([[ENV, { settings }]]);
   state.threads = [shell("alpha", { title: "Alpha" })];

@@ -512,6 +512,83 @@ describe("buildThreadActionMenuItems", () => {
     expect(view.paused).toEqual([]);
   });
 
+  it("excludes departed handoff source copies even when the continuation is elsewhere", () => {
+    const envId = EnvironmentId.make("env:local");
+    const otherEnvId = EnvironmentId.make("env:remote");
+    const botThreadId = ThreadId.make("bot:1");
+    const makeShell = (
+      id: string,
+      overrides: Partial<EnvironmentThreadShell> = {},
+    ): EnvironmentThreadShell =>
+      ({
+        environmentId: envId,
+        id: ThreadId.make(id),
+        projectId: ProjectId.make("proj:1"),
+        title: id,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        handoff: null,
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        latestRun: null,
+        runtime: null,
+        pullRequests: [],
+        updatedAt: "2026-08-07T10:00:00Z",
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          sideChat: false,
+        },
+        source: { status: "idle" },
+        ...overrides,
+      }) as unknown as EnvironmentThreadShell;
+
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      botEnabled: true,
+      botThreadId,
+      botGlobalSupervision: true,
+      botExcludedThreadIds: [],
+      botWatchedThreadIds: [],
+    };
+    // A source copy that moved to another machine stays read-only; the conversation continues
+    // under the target environment's thread instead.
+    const departedSource = makeShell("moved-source", {
+      handoff: {
+        state: "departed",
+        handoffId: "handoff:1",
+        environmentId: otherEnvId,
+        label: "Remote",
+        threadId: ThreadId.make("moved-continuation"),
+      },
+    });
+    const ordinaryThread = makeShell("ordinary-thread");
+
+    const withContinuation = selectBotSupervisedThreads({
+      environmentId: envId,
+      settings,
+      threads: [
+        makeShell(botThreadId),
+        departedSource,
+        ordinaryThread,
+        // The continuation lives in the target environment and is online there.
+        makeShell("moved-continuation", { environmentId: otherEnvId }),
+      ],
+    });
+    expect(withContinuation.supervised.map((thread) => thread.id)).toEqual(["ordinary-thread"]);
+    expect(withContinuation.paused).toEqual([]);
+
+    const withoutContinuation = selectBotSupervisedThreads({
+      environmentId: envId,
+      settings,
+      threads: [makeShell(botThreadId), departedSource, ordinaryThread],
+    });
+    // The target environment being offline must not resurrect the local read-only source copy.
+    expect(withoutContinuation.supervised.map((thread) => thread.id)).toEqual(["ordinary-thread"]);
+    expect(withoutContinuation.paused).toEqual([]);
+  });
+
   it("keeps an explicitly active thread that still carries a settled timestamp", () => {
     const envId = EnvironmentId.make("env:local");
     const thread = {
