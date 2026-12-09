@@ -4403,6 +4403,100 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("reports Git's own diagnosis when diff statistics fail", () =>
+      Effect.gen(function* () {
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const stderr = "fatal: unable to read tree 0000000";
+        const statSpawner = ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command)) return delegate.spawn(command);
+          const args = command.args.map(String);
+          return args.includes("--numstat") && args.includes("--raw")
+            ? Effect.succeed(makeFailedHandle(stderr))
+            : delegate.spawn(command);
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, statSpawner),
+          Effect.provide(layerServerConfig),
+        );
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+        );
+        yield* writeTextFile(cwd, "README.md", "# changed\n");
+
+        const error = yield* driver.getReviewDiffPreview({ cwd }).pipe(Effect.flip);
+
+        assert.instanceOf(error, GitCommandError);
+        assert.include(error.detail, "Could not read complete diff statistics.");
+        assert.include(error.detail, "stdoutTruncated=false");
+        assert.include(error.detail, `stderr: ${stderr}`);
+        assert.strictEqual(error.exitCode, 1);
+        assert.strictEqual(error.stderrLength, stderr.length);
+      }),
+    );
+
+    it.effect("falls back to plain numstat when diff statistics overflow", () =>
+      Effect.gen(function* () {
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const oversized = "x".repeat(16 * 1024 * 1024 + 1);
+        const statSpawner = ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command)) return delegate.spawn(command);
+          const args = command.args.map(String);
+          if (!args.includes("--numstat")) return delegate.spawn(command);
+          return Effect.succeed(
+            makeSuccessfulHandle(args.includes("--raw") ? oversized : "1\t0\tREADME.md\0"),
+          );
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, statSpawner),
+          Effect.provide(layerServerConfig),
+        );
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+        );
+        yield* writeTextFile(cwd, "README.md", "# changed\n");
+
+        const preview = yield* driver.getReviewDiffPreview({ cwd });
+        const dirty = preview.sources.find((source) => source.kind === "working-tree")!;
+
+        assert.deepStrictEqual(
+          dirty.files?.map((file) => file.path),
+          ["README.md"],
+        );
+        assert.isFalse(dirty.truncated);
+      }),
+    );
+
+    it.effect("keeps a bounded patch when even the numstat fallback overflows", () =>
+      Effect.gen(function* () {
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const oversized = "x".repeat(16 * 1024 * 1024 + 1);
+        const statSpawner = ChildProcessSpawner.make((command) => {
+          if (!ChildProcess.isStandardCommand(command)) return delegate.spawn(command);
+          return command.args.includes("--numstat")
+            ? Effect.succeed(makeSuccessfulHandle(oversized))
+            : delegate.spawn(command);
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, statSpawner),
+          Effect.provide(layerServerConfig),
+        );
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+        );
+        yield* writeTextFile(cwd, "README.md", "# changed\n");
+
+        const preview = yield* driver.getReviewDiffPreview({ cwd });
+        const dirty = preview.sources.find((source) => source.kind === "working-tree")!;
+
+        assert.isUndefined(dirty.files);
+        assert.isTrue(dirty.truncated);
+        assert.include(dirty.diff, "+# changed");
+      }),
+    );
+
     it.effect.each(["fails", "exceeds the output limit"] as const)(
       "keeps tracked changes visible when untracked discovery %s",
       (scenario) =>

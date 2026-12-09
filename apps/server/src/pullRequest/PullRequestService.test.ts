@@ -341,6 +341,7 @@ function makeService(input: {
   readonly onListShells?: () => void;
   readonly topologyRevision?: () => number;
   readonly onReadCacheInvalidate?: (scope: string) => Effect.Effect<void>;
+  readonly sourceControlProvider?: SourceControlProvider["Service"];
 }) {
   // Build in the test scope; per-call Effect.provide would close the marks database on service acquisition.
   return Effect.flatMap(
@@ -358,7 +359,8 @@ function makeService(input: {
           resolveLink: () => Effect.undefined,
           resolveHandle:
             input.resolveHandle ?? (() => Effect.die("Unexpected provider refinement")),
-          get: () => Effect.succeed({} as SourceControlProvider["Service"]),
+          get: () =>
+            Effect.succeed(input.sourceControlProvider ?? ({} as SourceControlProvider["Service"])),
         }),
         Layer.mock(ProjectService.ProjectService)({
           listShells: (options) =>
@@ -555,6 +557,73 @@ it.effect("keeps a repository's line counts apart from its mirror on another hos
       "gitlab.com +20",
     ]);
     assert.deepStrictEqual((yield* service.listStats({ refs: [ref] })).stats, []);
+  }),
+);
+
+it.effect.each([
+  "http://127.0.0.1:49941/acme/repo.git",
+  "http://localhost:8080/acme/repo.git",
+  "http://[::1]:8080/acme/repo.git",
+  "ssh://git@127.0.0.1:2222/acme/repo.git",
+])("never asks a forge about the local fixture remote %s", (remoteUrl) =>
+  Effect.gen(function* () {
+    const listed: string[] = [];
+    const webReads: string[] = [];
+    const service = yield* makeService({
+      projects: [
+        // An unrecognized local remote and one persisted with a concrete provider both stay local.
+        project({
+          id: "unknown",
+          title: "unknown",
+          workspaceRoot: "/unknown",
+          repository: "acme/repo",
+          provider: "unknown",
+          remoteUrl,
+        }),
+        project({
+          id: "github",
+          title: "github",
+          workspaceRoot: "/github",
+          repository: "acme/repo",
+          provider: "github",
+          remoteUrl,
+        }),
+        project({
+          id: "public",
+          title: "public",
+          workspaceRoot: "/public",
+          repository: "acme/ok",
+        }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: ({ repository }) => {
+            listed.push(repository);
+            return Effect.succeed({
+              items: [changeRequest(1, "2026-07-02T00:00:00Z")],
+              truncated: false,
+              continues: false,
+            });
+          },
+        }),
+      ],
+      sourceControlProvider: {
+        resolveRemoteWebHost: ({ cwd }: { readonly cwd: string }) => {
+          webReads.push(cwd);
+          return Effect.succeed(null);
+        },
+      } as unknown as SourceControlProvider["Service"],
+    });
+
+    const result = yield* service.list({ state: "open" });
+
+    // The loopback remotes are dropped before any candidate is built, so only the public one asks.
+    assert.deepStrictEqual(
+      result.entries.map(({ repository }) => repository),
+      ["acme/ok"],
+    );
+    assert.deepStrictEqual(listed, ["acme/ok"]);
+    assert.deepStrictEqual(webReads, ["/public"]);
   }),
 );
 
