@@ -70,6 +70,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadShell,
+  type PullRequestListResult,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { storageCleanupPullRequestMerged, storageCleanupThreadIdle } from "./storageCleanup.ts";
@@ -404,6 +405,9 @@ const cleanupFixture = (
     };
     let events: Stream.Stream<OrchestrationV2DomainEvent> = Stream.empty;
     let merges: Stream.Stream<PullRequestService.PullRequestMergeEvent> = Stream.empty;
+    // Undefined keeps a mock without `list`: branch cleanup falls back to per-branch lookups.
+    let pullRequestListResult: PullRequestListResult | undefined;
+    let pullRequestListCalls = 0;
     let moveBranchBeforeDelete = false;
     let fetchCalls = 0;
     let workspaceRemovals = 0;
@@ -597,6 +601,27 @@ const cleanupFixture = (
       } as unknown as Orchestrator.OrchestratorV2["Service"]),
       Effect.provideService(PullRequestService.PullRequestService, {
         subscribeMerges: Effect.succeed(Stream.suspend(() => merges)),
+        // An unavailable listing keeps the per-branch fallback for fixtures that do not set one.
+        list: () =>
+          Effect.sync(() => {
+            pullRequestListCalls += 1;
+            return (
+              pullRequestListResult ?? {
+                viewers: {},
+                providers: [],
+                entries: [],
+                errors: [
+                  {
+                    projectId: ProjectId.make("project-1"),
+                    projectTitle: "Project",
+                    message: "unavailable",
+                  },
+                ],
+                truncated: false,
+                nextCursors: {},
+              }
+            );
+          }),
       } as unknown as PullRequestService.PullRequestService["Service"]),
       Effect.provideService(
         SqlClient.SqlClient,
@@ -779,6 +804,10 @@ const cleanupFixture = (
       clearBranchPullRequestCalls: () => {
         branchPullRequestCalls.length = 0;
       },
+      setPullRequestListResult: (next: PullRequestListResult) => {
+        pullRequestListResult = next;
+      },
+      pullRequestListCalls: () => pullRequestListCalls,
       backgroundGitWorkFlags: () => [...backgroundGitWorkFlags],
       clearBackgroundGitWorkFlags: () => {
         backgroundGitWorkFlags.length = 0;
@@ -2274,6 +2303,9 @@ describe("merged local branch cleanup", () => {
           const fixture = yield* cleanupFixture();
           fixture.disable();
           fixture.setSettings({ autoDeleteMergedBranches: true });
+          // A merged pull request implies the branch was pushed, so give the repo a remote;
+          // cleanup now skips pull request lookups entirely for remote-less repositories.
+          yield* fixture.command(fixture.repo, ["remote", "add", "origin", fixture.repo]);
           yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "squashed work\n");
           yield* fixture.command(fixture.worktree, ["add", "."]);
           yield* fixture.command(fixture.worktree, ["commit", "-m", "feature"]);
@@ -6681,6 +6713,8 @@ it.effect(
           { ...disabledCleanup, worktreeOnMerge: true, worktreeUnchanged: true },
           { autoDeleteMergedBranches: true },
         );
+        // Pull request lookups only run for repositories with a remote.
+        yield* fixture.command(fixture.repo, ["remote", "add", "origin", fixture.repo]);
         yield* fixture.fs.writeFileString(`${fixture.worktree}/unmerged.txt`, "wip\n");
         yield* fixture.command(fixture.worktree, ["add", "unmerged.txt"]);
         yield* fixture.command(fixture.worktree, ["commit", "-m", "unmerged"]);
@@ -6876,5 +6910,299 @@ it.effect("retries an occupancy-blocked workspace group when its terminal closes
       yield* fixture.service.drain;
       expect(fixture.workspaceRemovals()).toBe(1);
     }),
+  ),
+);
+
+/** A complete managed workspace whose checkouts point at the fixture's two worktrees. */
+const workspaceOnFixture = (fixture: {
+  repo: string;
+  worktree: string;
+  config: { worktreesDir: string };
+}) => {
+  const base = workspaceFixture();
+  const second = `${fixture.config.worktreesDir}/second`;
+  return {
+    second,
+    workspace: {
+      ...base,
+      projectId: ProjectId.make("project-1"),
+      resources: base.resources.map((resource, index) => ({
+        ...resource,
+        checkoutRoot: index === 0 ? fixture.worktree : second,
+      })),
+      bindings: base.bindings.map((binding, index) => ({
+        ...binding,
+        sourcePathAtBind: fixture.repo,
+        executionPath: index === 0 ? fixture.worktree : second,
+        launchBranch: index === 0 ? "feature" : "second",
+      })),
+    },
+    base,
+  };
+};
+
+it.effect("skips worktree inventory when no automatic cleanup rule is due", () =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({ ...disabledCleanup, worktreeAfterDays: 8 });
+      const { second, workspace } = workspaceOnFixture(fixture);
+      yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
+      fixture.setThreads([
+        shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          workspace,
+          status: "completed",
+          createdAt: at(-DAY_MS),
+        }),
+      ]);
+      const report = yield* fixture.service.runNow;
+      expect(fixture.workspaceListCalls()).toBe(0);
+      expect(fixture.workspaceRemovals()).toBe(0);
+      expect(report.entries).toContainEqual(
+        expect.objectContaining({
+          kind: "worktree",
+          outcome: "kept",
+          reason: "No cleanup rule is due",
+        }),
+      );
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  ),
+);
+
+it.effect("skips worktree inventory for borrowed workspace checkouts", () =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({ ...disabledCleanup, worktreeUnchanged: true });
+      const { second, workspace } = workspaceOnFixture(fixture);
+      yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
+      fixture.setThreads([
+        shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          workspace: {
+            ...workspace,
+            resources: workspace.resources.map((resource) => ({
+              ...resource,
+              ownership: "borrowed" as const,
+            })),
+          },
+          status: "completed",
+          settledAt: at(-2 * DAY_MS),
+        }),
+      ]);
+      const report = yield* fixture.service.runNow;
+      expect(fixture.workspaceListCalls()).toBe(0);
+      expect(fixture.workspaceRemovals()).toBe(0);
+      expect(report.entries).toContainEqual(
+        expect.objectContaining({
+          kind: "worktree",
+          outcome: "kept",
+          reason: "Borrowed repositories cannot be removed.",
+        }),
+      );
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  ),
+);
+
+it.effect(
+  "skips worktree inventory while a terminal holds the workspace and retries after it closes",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({ ...disabledCleanup, worktreeUnchanged: true });
+        const { second, workspace } = workspaceOnFixture(fixture);
+        yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
+        fixture.setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            workspace,
+            status: "completed",
+            settledAt: at(-2 * DAY_MS),
+          }),
+        ]);
+        yield* fixture.setTerminals([
+          {
+            threadId: ThreadId.make("thread-1"),
+            terminalId: "term-workspace",
+            cwd: fixture.worktree,
+            worktreePath: fixture.worktree,
+            status: "running",
+            pid: 1,
+            exitCode: null,
+            exitSignal: null,
+            hasRunningSubprocess: false,
+            label: "Terminal",
+            updatedAt: DateTime.formatIso(at(0)),
+          },
+        ]);
+        const first = yield* fixture.service.runNow;
+        expect(fixture.workspaceListCalls()).toBe(0);
+        expect(first.entries).toContainEqual(
+          expect.objectContaining({ kind: "worktree", outcome: "kept", reason: "Open terminal" }),
+        );
+        // Closing the terminal schedules a retry sweep; no extra manual sweep should be needed.
+        yield* fixture.closeTerminal(ThreadId.make("thread-1"), "term-workspace");
+        yield* fixture.service.drain;
+        expect(fixture.workspaceRemovals()).toBe(1);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect("skips worktree inventory when every workspace checkout is missing", () =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({ ...disabledCleanup, worktreeUnchanged: true });
+      const base = workspaceFixture();
+      fixture.setThreads([
+        shell({
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          workspace: {
+            ...base,
+            projectId: ProjectId.make("project-1"),
+            resources: base.resources.map((resource) => ({
+              ...resource,
+              checkoutRoot: `${fixture.config.worktreesDir}/missing-${resource.name}`,
+            })),
+          },
+          status: "completed",
+          settledAt: at(-2 * DAY_MS),
+        }),
+      ]);
+      const report = yield* fixture.service.runNow;
+      expect(fixture.workspaceListCalls()).toBe(0);
+      expect(fixture.workspaceRemovals()).toBe(0);
+      expect(report.entries.some((entry) => entry.threadId === ThreadId.make("thread-1"))).toBe(
+        false,
+      );
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  ),
+);
+
+const mergedPullRequestList = (
+  entries: ReadonlyArray<{ headBranch: string }>,
+  truncated = false,
+): PullRequestListResult =>
+  ({
+    viewers: {},
+    providers: [
+      {
+        host: "github.com",
+        kind: "github",
+        searchesOnHost: true,
+        projectCount: 1,
+        configured: true,
+        detail: null,
+      },
+    ],
+    entries: entries.map((entry, index) => ({
+      provider: "github",
+      host: "github.com",
+      projectId: ProjectId.make("project-1"),
+      projectTitle: "Project",
+      repository: "owner/repo",
+      number: index + 1,
+      title: "Merged",
+      url: `https://github.com/owner/repo/pull/${index + 1}`,
+      author: null,
+      headBranch: entry.headBranch,
+      baseBranch: "main",
+      state: "merged",
+      isDraft: false,
+      mergeability: "mergeable",
+      additions: 0,
+      deletions: 0,
+      createdAt: DateTime.formatIso(at(-DAY_MS)),
+      updatedAt: DateTime.formatIso(at(-DAY_MS)),
+      viewerReviewRequested: false,
+      labels: [],
+    })),
+    errors: [],
+    truncated,
+    nextCursors: {},
+  }) as unknown as PullRequestListResult;
+
+it.effect("skips per-branch pull request lookups for branches absent from the merged list", () =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture();
+      fixture.disable();
+      fixture.setSettings({ autoDeleteMergedBranches: true });
+      yield* fixture.command(fixture.repo, ["remote", "add", "origin", fixture.repo]);
+      yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "wip\n");
+      yield* fixture.command(fixture.worktree, ["add", "."]);
+      yield* fixture.command(fixture.worktree, ["commit", "-m", "wip"]);
+      fixture.setPullRequestListResult(mergedPullRequestList([]));
+      yield* fixture.service.runNow;
+      expect(fixture.pullRequestListCalls()).toBe(1);
+      expect(fixture.branchPullRequestCalls()).toHaveLength(0);
+      expect(
+        (yield* fixture.command(fixture.repo, ["branch", "--list", "feature"])).stdout,
+      ).toContain("feature");
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  ),
+);
+
+it.effect("skips branch pull request lookups for repositories without a remote", () =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture();
+      fixture.disable();
+      fixture.setSettings({ autoDeleteMergedBranches: true });
+      yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "wip\n");
+      yield* fixture.command(fixture.worktree, ["add", "."]);
+      yield* fixture.command(fixture.worktree, ["commit", "-m", "wip"]);
+      // Even a listing that names the branch cannot make a remote-less repo delete it.
+      fixture.setPullRequestListResult(mergedPullRequestList([{ headBranch: "feature" }]));
+      yield* fixture.service.runNow;
+      expect(fixture.pullRequestListCalls()).toBe(0);
+      expect(fixture.branchPullRequestCalls()).toHaveLength(0);
+      expect(
+        (yield* fixture.command(fixture.repo, ["branch", "--list", "feature"])).stdout,
+      ).toContain("feature");
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  ),
+);
+
+it.effect("reclaims the oldest provider logs above the total quota while keeping recent ones", () =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture();
+      fixture.disable();
+      fixture.enableFiles();
+      const directory = fixture.config.providerLogsDir;
+      yield* fixture.fs.makeDirectory(directory, { recursive: true });
+      const mebibyte = 1024 * 1024;
+      const writes = [
+        { name: "events.old.log", ageDays: 3 },
+        { name: "events.mid.log", ageDays: 2 },
+        { name: "events.recent.log", ageDays: 0 },
+      ];
+      for (const { name, ageDays } of writes) {
+        const file = `${directory}/${name}`;
+        yield* fixture.fs.writeFileString(file, "");
+        // Sparse files keep the 50 MiB sizes instant to create.
+        yield* fixture.fs.truncate(file, 50 * mebibyte);
+        const seconds = NOW_MS / 1000 - (ageDays * DAY_MS) / 1000 - 60;
+        yield* fixture.fs.utimes(file, seconds, seconds);
+      }
+      const report = yield* fixture.service.runNow;
+      // 150 MiB is above the 128 MiB quota, so only the oldest file goes.
+      expect(yield* fixture.fs.exists(`${directory}/events.old.log`)).toBe(false);
+      expect(yield* fixture.fs.exists(`${directory}/events.mid.log`)).toBe(true);
+      expect(yield* fixture.fs.exists(`${directory}/events.recent.log`)).toBe(true);
+      expect(report.entries.filter((entry) => entry.kind === "logs")).toMatchObject([
+        { outcome: "removed", files: 1 },
+      ]);
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
   ),
 );

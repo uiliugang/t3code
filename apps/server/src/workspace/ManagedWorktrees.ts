@@ -118,6 +118,8 @@ const hasProtectedFiles = (
 /** `threadIds` narrows the expensive per-group inspection to the given threads. */
 export type ManagedWorktreesListOptions = ManagedWorktreesListInput & {
   readonly threadIds?: ReadonlySet<ThreadId>;
+  /** Automatic cleanup already proved nothing can be removed; skip worktree git inspection. */
+  readonly skipBlockedInspection?: boolean;
 };
 
 export class ManagedWorktrees extends Context.Service<
@@ -265,11 +267,14 @@ const make = Effect.gen(function* () {
     readonly liveSessionCwds: ReadonlyArray<string>;
     readonly busyThreadIds: ReadonlySet<string>;
     readonly pendingRestoreThreadIds: ReadonlySet<string>;
+    readonly pendingBackgroundTaskThreadIds: ReadonlySet<string>;
   }
   // One read-only snapshot per listing pass: `inspect` runs for every group, so the live queries
   // below must not be repeated per group. Removal and recovery re-check with `assertIdle` instead.
   const loadIdleSnapshot = Effect.fn("ManagedWorktrees.loadIdleSnapshot")(function* (
     resolveCanonical: typeof canonical,
+    threads: ReadonlyArray<CleanupThread>,
+    targetThreadIds?: ReadonlySet<string>,
   ) {
     const serverDirectory = yield* canonical(workingDirectory);
     const openTerminals = yield* terminals.listMetadata;
@@ -311,12 +316,66 @@ const make = Effect.gen(function* () {
     }>`SELECT DISTINCT thread_id FROM workspace_restores WHERE stage != 'complete'`.pipe(
       NodeSqliteClient.readOnly,
     );
+    const busyThreadIds = new Set([...busyRows, ...pendingRequests].map((row) => row.thread_id));
+    const pendingBackgroundTaskThreadIds = new Set<string>();
+    for (const thread of threads) {
+      if (thread.deletedAt !== null) continue;
+      if (
+        thread.pullRequests?.some(
+          (link) => link.watch !== undefined && link.source !== "stack-dismissed",
+        )
+      )
+        pendingBackgroundTaskThreadIds.add(thread.id);
+    }
+    // One indexed query finds the few threads whose projected background work is still open;
+    // only those are confirmed through the projection store instead of per thread.
+    const backgroundCandidates = yield* sql<{
+      thread_id: string;
+    }>`
+      SELECT thread_id FROM orchestration_v2_projection_provider_threads
+      WHERE thread_id IS NOT NULL
+        AND CASE WHEN json_valid(payload_json)
+          THEN json_array_length(payload_json, '$.pendingBackgroundTasks') > 0
+          ELSE 0 END
+      UNION
+      SELECT i.thread_id FROM orchestration_v2_projection_turn_items i
+      LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = i.run_id
+      WHERE i.type IN ('command_execution', 'dynamic_tool', 'subagent')
+        AND i.status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
+        AND (i.run_id IS NULL OR r.status <> 'rolled_back')
+      UNION
+      SELECT task.thread_id FROM orchestration_v2_projection_subagents task
+      JOIN orchestration_v2_projection_runs r ON r.run_id = task.run_id
+      JOIN orchestration_v2_projection_turn_items i ON i.node_id = task.subagent_id
+        AND i.thread_id = task.thread_id AND i.type = 'subagent'
+      WHERE task.status IN ('completed', 'interrupted', 'failed', 'cancelled')
+        AND r.status <> 'rolled_back'
+        AND task.completion_delivery_state IN ('claimed', 'pending')
+        AND task.origin = 'app_owned'
+        AND i.status IN ('completed', 'interrupted', 'failed', 'cancelled')
+        AND json_extract(r.payload_json, '$.delegatedCompletion.disposition') = 'open'
+        AND json_extract(r.payload_json, '$.delegatedCompletion.delivery.messageId') IS NOT NULL
+    `.pipe(NodeSqliteClient.readOnly);
+    const threadsById = new Map<string, CleanupThread>(
+      threads.map((thread): [string, CleanupThread] => [thread.id, thread]),
+    );
+    for (const row of backgroundCandidates) {
+      if (targetThreadIds !== undefined && !targetThreadIds.has(row.thread_id)) continue;
+      const thread = threadsById.get(row.thread_id);
+      if (!thread || thread.deletedAt !== null) continue;
+      if (busyThreadIds.has(row.thread_id) || pendingBackgroundTaskThreadIds.has(row.thread_id))
+        continue;
+      const shell = yield* projections.getThreadShell(ThreadId.make(row.thread_id));
+      if ((shell?.pendingBackgroundTasks?.length ?? 0) > 0)
+        pendingBackgroundTaskThreadIds.add(row.thread_id);
+    }
     return {
       serverDirectory,
       activeTerminalCwds: activeTerminalCwds.flat(),
       liveSessionCwds,
-      busyThreadIds: new Set([...busyRows, ...pendingRequests].map((row) => row.thread_id)),
+      busyThreadIds,
       pendingRestoreThreadIds: new Set(restoring.map((row) => row.thread_id)),
+      pendingBackgroundTaskThreadIds,
     };
   });
   const assertIdle = Effect.fn("ManagedWorktrees.assertIdle")(function* (
@@ -411,8 +470,7 @@ const make = Effect.gen(function* () {
         return yield* new ManagedWorktreeError({
           detail: `${thread.title}: stop the task and cancel queued messages first.`,
         });
-      const shell = yield* projections.getThreadShell(thread.id);
-      if ((shell?.pendingBackgroundTasks?.length ?? 0) > 0)
+      if (snapshot.pendingBackgroundTaskThreadIds.has(thread.id))
         return yield* new ManagedWorktreeError({
           detail: `${thread.title}: background tasks are still running.`,
         });
@@ -466,6 +524,7 @@ const make = Effect.gen(function* () {
   const inspectionContext = Effect.fn("ManagedWorktrees.inspectionContext")(function* (options?: {
     readonly threads?: ReadonlyArray<CleanupThread>;
     readonly targetGroupIds?: ReadonlySet<string>;
+    readonly targetThreadIds?: ReadonlySet<string>;
   }) {
     const resolveCanonical = makeCanonicalCache();
     const projectRows = yield* projects.list({ includeDeleted: true });
@@ -612,7 +671,7 @@ const make = Effect.gen(function* () {
       existsCached,
       verifyRepositoryCached,
       verifyCached,
-      idleSnapshot: yield* loadIdleSnapshot(resolveCanonical),
+      idleSnapshot: yield* loadIdleSnapshot(resolveCanonical, threads, options?.targetThreadIds),
       managedRoots: yield* roots(resolveCanonical),
     };
   });
@@ -621,6 +680,7 @@ const make = Effect.gen(function* () {
     group: Group,
     context: Effect.Success<ReturnType<typeof inspectionContext>>,
     keepWhen?: WorktreeKeepWhen,
+    skipBlockedInspection = false,
   ) {
     const { projectRows, projectPaths, scopes, managedRoots } = context;
     const owner = group.threads.find((thread) => thread.deletedAt === null) ?? group.threads[0]!;
@@ -637,6 +697,13 @@ const make = Effect.gen(function* () {
     let ordinaryDirectories = 0;
     const idle = yield* assertIdleFromSnapshot(group, context.idleSnapshot).pipe(Effect.result);
     if (idle._tag === "Failure") reason = failure(idle.failure).message;
+    for (const scope of scopes) {
+      if (group.threads.some((thread) => thread.id === scope.threadId)) continue;
+      if (scope.paths.some((target) => group.paths.some((root) => contains(root, target))))
+        reason ??= "Another task's history still uses this worktree.";
+    }
+    if (saved?.resources.some((resource) => resource.restoredIdentity !== undefined))
+      reason ??= "Finish rebuilding this group before cleaning it again.";
     for (const checkout of group.paths) {
       const present = yield* context.existsCached(checkout);
       const previous = saved?.resources.find(
@@ -685,11 +752,14 @@ const make = Effect.gen(function* () {
           reason ??= "Worktree metadata is missing. Files in this directory were retained.";
           continue;
         }
+        if (!context.registeredPaths.has(checkout))
+          reason ??= "This checkout is not registered with its repository.";
+        // Automatic cleanup never removes a group it already has a reason to keep, so the
+        // per-checkout git commands below only run when the group could still be removed.
+        if (skipBlockedInspection && reason !== null) continue;
         const checked = yield* Effect.gen(function* () {
           const identity = yield* resolver.inspect(checkout);
           resource.inspection = "linked";
-          if (!context.registeredPaths.has(checkout))
-            reason ??= "This checkout is not registered with its repository.";
           if (identity.checkoutRoot !== checkout || identity.gitDir === identity.commonDir) {
             resource.inspection = "non-git";
             reason ??= "The main repository cannot be removed.";
@@ -790,14 +860,7 @@ const make = Effect.gen(function* () {
         reason ??= "Some working directories are missing and have no cleanup snapshot.";
       }
     }
-    for (const scope of scopes) {
-      if (group.threads.some((thread) => thread.id === scope.threadId)) continue;
-      if (scope.paths.some((target) => group.paths.some((root) => contains(root, target))))
-        reason ??= "Another task's history still uses this worktree.";
-    }
     const missing = resources.filter((resource) => !resource.present).length;
-    if (saved?.resources.some((resource) => resource.restoredIdentity !== undefined))
-      reason ??= "Finish rebuilding this group before cleaning it again.";
     let restorable = saved !== undefined && idle._tag === "Success";
     if (restorable && saved) {
       const recovery = yield* Effect.forEach(saved.resources, (resource) =>
@@ -894,14 +957,20 @@ const make = Effect.gen(function* () {
         (input.threadIds === undefined ||
           group.threads.some((thread) => input.threadIds!.has(thread.id))),
     );
+    if (filteredGroups.length === 0) return [];
     const context = yield* inspectionContext({
       threads,
       targetGroupIds: new Set(filteredGroups.map((group) => group.id)),
+      targetThreadIds: new Set(
+        filteredGroups.flatMap((group) =>
+          group.threads.filter((thread) => thread.deletedAt === null).map((thread) => thread.id),
+        ),
+      ),
     });
     return yield* Effect.forEach(
       filteredGroups,
       (group) =>
-        inspect(group, context).pipe(
+        inspect(group, context, undefined, input.skipBlockedInspection).pipe(
           Effect.map((result) => (result.excluded ? null : result.report)),
           Effect.catch((cause) =>
             Effect.succeed({
@@ -974,6 +1043,11 @@ const make = Effect.gen(function* () {
                 const checkedContext = yield* inspectionContext({
                   threads: currentThreads,
                   targetGroupIds: new Set([current.id]),
+                  targetThreadIds: new Set(
+                    current.threads
+                      .filter((thread) => thread.deletedAt === null)
+                      .map((thread) => thread.id),
+                  ),
                 });
                 const checked = yield* inspect(current, checkedContext, options?.keepWhen);
                 if (checked.report.fingerprint !== target.fingerprint)
