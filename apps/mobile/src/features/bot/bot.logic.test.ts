@@ -1,6 +1,23 @@
-import type { EnvironmentId, ProjectId, ServerSettings, ThreadId } from "@t3tools/contracts";
+import type {
+  BotIconId,
+  EnvironmentId,
+  ProjectId,
+  ServerSettings,
+  ThreadId,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { filterMobileNonBotProjects, isMobileBotThread, mobileWechatHeader } from "./bot.logic";
+import {
+  BOT_SYMBOL_BY_ICON,
+  botNativeIosSfSymbol,
+  botSymbolName,
+  buildMobileBotSupervisionPatch,
+  filterMobileNonBotProjects,
+  isMobileBotSupervisionEligible,
+  isMobileBotSupervisionThreadEligible,
+  isMobileBotThread,
+  isMobileThreadSupervisedByBot,
+  mobileWechatHeader,
+} from "./bot.logic";
 
 const ENVIRONMENT_ID = "env-1" as EnvironmentId;
 
@@ -195,5 +212,252 @@ describe("filterMobileNonBotProjects", () => {
         serverConfigs({ botEnabled: false, botThreadId: null }),
       ).map((entry) => entry.id),
     ).toEqual(["real-bot"]);
+  });
+});
+
+const BASE_THREAD_ID = "thread-1" as ThreadId;
+const BASE_LINEAGE = {
+  parentThreadId: null,
+  relationshipToParent: null,
+  rootThreadId: BASE_THREAD_ID,
+} as const;
+
+function supervisionThread(overrides: Record<string, unknown> = {}) {
+  return {
+    id: BASE_THREAD_ID,
+    archivedAt: null,
+    lineage: BASE_LINEAGE,
+    handoff: null,
+    settledOverride: null,
+    settledAt: null,
+    ...overrides,
+  } as unknown as Parameters<typeof isMobileBotSupervisionEligible>[0];
+}
+
+function botSettings(
+  overrides: Partial<{
+    botEnabled: boolean;
+    botThreadId: ThreadId | null;
+    botGlobalSupervision: boolean;
+    botExcludedThreadIds: ThreadId[];
+    botWatchedThreadIds: ThreadId[];
+  }> = {},
+): Parameters<typeof isMobileBotSupervisionEligible>[1] &
+  Parameters<typeof isMobileThreadSupervisedByBot>[1] {
+  return {
+    botEnabled: true,
+    botThreadId: null,
+    botGlobalSupervision: false,
+    botExcludedThreadIds: [],
+    botWatchedThreadIds: [],
+    ...overrides,
+  } as unknown as Parameters<typeof isMobileBotSupervisionEligible>[1] &
+    Parameters<typeof isMobileThreadSupervisedByBot>[1];
+}
+
+const OTHER_THREAD_ID = "thread-2" as ThreadId;
+
+describe("isMobileBotSupervisionThreadEligible", () => {
+  it("accepts an ordinary active thread", () => {
+    expect(isMobileBotSupervisionThreadEligible(supervisionThread())).toBe(true);
+  });
+
+  it("rejects legacy bot, archived and unlisted lineages", () => {
+    expect(
+      isMobileBotSupervisionThreadEligible(supervisionThread({ id: "bot:123" as ThreadId })),
+    ).toBe(false);
+    expect(
+      isMobileBotSupervisionThreadEligible(
+        supervisionThread({ archivedAt: "2026-01-01T00:00:00.000Z" }),
+      ),
+    ).toBe(false);
+    expect(
+      isMobileBotSupervisionThreadEligible(
+        supervisionThread({
+          lineage: { ...BASE_LINEAGE, relationshipToParent: "subagent" },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isMobileBotSupervisionThreadEligible(
+        supervisionThread({ lineage: { ...BASE_LINEAGE, sideChat: true } }),
+      ),
+    ).toBe(false);
+    expect(
+      isMobileBotSupervisionThreadEligible(
+        supervisionThread({ lineage: { ...BASE_LINEAGE, workflowStep: true } }),
+      ),
+    ).toBe(false);
+    // A fork stays in the list and remains eligible.
+    expect(
+      isMobileBotSupervisionThreadEligible(
+        supervisionThread({ lineage: { ...BASE_LINEAGE, relationshipToParent: "fork" } }),
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects threads that are moving away or that have ended", () => {
+    expect(
+      isMobileBotSupervisionThreadEligible(
+        supervisionThread({
+          handoff: {
+            state: "departing",
+            handoffId: "handoff-1",
+            environmentId: ENVIRONMENT_ID,
+            label: "Remote",
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isMobileBotSupervisionThreadEligible(
+        supervisionThread({
+          handoff: {
+            state: "departed",
+            handoffId: "handoff-1",
+            environmentId: ENVIRONMENT_ID,
+            label: "Remote",
+            threadId: OTHER_THREAD_ID,
+          },
+        }),
+      ),
+    ).toBe(false);
+    // A pending handoff has not left yet, so supervision is still meaningful.
+    expect(
+      isMobileBotSupervisionThreadEligible(
+        supervisionThread({
+          handoff: {
+            state: "pending",
+            handoffId: "handoff-1",
+            environmentId: ENVIRONMENT_ID,
+            label: "Remote",
+          },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isMobileBotSupervisionThreadEligible(supervisionThread({ settledOverride: "settled" })),
+    ).toBe(false);
+    expect(
+      isMobileBotSupervisionThreadEligible(
+        supervisionThread({ settledAt: "2026-01-01T00:00:00.000Z" }),
+      ),
+    ).toBe(false);
+    // Re-activating a settled thread keeps it eligible.
+    expect(
+      isMobileBotSupervisionThreadEligible(
+        supervisionThread({
+          settledOverride: "active",
+          settledAt: "2026-01-01T00:00:00.000Z",
+        }),
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("isMobileBotSupervisionEligible", () => {
+  it("requires the Bot switch and excludes its own thread", () => {
+    expect(isMobileBotSupervisionEligible(supervisionThread(), botSettings())).toBe(true);
+    expect(
+      isMobileBotSupervisionEligible(supervisionThread(), botSettings({ botEnabled: false })),
+    ).toBe(false);
+    expect(
+      isMobileBotSupervisionEligible(
+        supervisionThread(),
+        botSettings({ botThreadId: BASE_THREAD_ID }),
+      ),
+    ).toBe(false);
+    expect(isMobileBotSupervisionEligible(supervisionThread(), botSettings())).toBe(true);
+  });
+});
+
+describe("isMobileThreadSupervisedByBot", () => {
+  it("covers global, manual and excluded modes", () => {
+    expect(
+      isMobileThreadSupervisedByBot(BASE_THREAD_ID, botSettings({ botGlobalSupervision: true })),
+    ).toBe(true);
+    expect(
+      isMobileThreadSupervisedByBot(
+        BASE_THREAD_ID,
+        botSettings({ botWatchedThreadIds: [BASE_THREAD_ID] }),
+      ),
+    ).toBe(true);
+    expect(isMobileThreadSupervisedByBot(BASE_THREAD_ID, botSettings())).toBe(false);
+    expect(
+      isMobileThreadSupervisedByBot(
+        BASE_THREAD_ID,
+        botSettings({
+          botGlobalSupervision: true,
+          botExcludedThreadIds: [BASE_THREAD_ID],
+        }),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("buildMobileBotSupervisionPatch", () => {
+  it("pauses under global supervision by excluding the thread without touching the watch list", () => {
+    expect(
+      buildMobileBotSupervisionPatch(
+        botSettings({
+          botGlobalSupervision: true,
+          botWatchedThreadIds: [BASE_THREAD_ID],
+        }),
+        BASE_THREAD_ID,
+        "pause",
+      ),
+    ).toEqual({
+      botExcludedThreadIds: [BASE_THREAD_ID],
+      botWatchedThreadIds: [],
+    });
+  });
+
+  it("pauses under manual supervision by dropping the watch entry only", () => {
+    expect(
+      buildMobileBotSupervisionPatch(
+        botSettings({ botWatchedThreadIds: [BASE_THREAD_ID, OTHER_THREAD_ID] }),
+        BASE_THREAD_ID,
+        "pause",
+      ),
+    ).toEqual({
+      botExcludedThreadIds: [],
+      botWatchedThreadIds: [OTHER_THREAD_ID],
+    });
+  });
+
+  it("resumes by clearing the exclusion and watching the thread once", () => {
+    expect(
+      buildMobileBotSupervisionPatch(
+        botSettings({
+          botExcludedThreadIds: [BASE_THREAD_ID],
+          botWatchedThreadIds: [BASE_THREAD_ID],
+        }),
+        BASE_THREAD_ID,
+        "resume",
+      ),
+    ).toEqual({
+      botExcludedThreadIds: [],
+      botWatchedThreadIds: [BASE_THREAD_ID],
+    });
+    expect(buildMobileBotSupervisionPatch(botSettings(), BASE_THREAD_ID, "resume")).toEqual({
+      botExcludedThreadIds: [],
+      botWatchedThreadIds: [BASE_THREAD_ID],
+    });
+  });
+});
+
+describe("Bot icon mapping", () => {
+  it("maps every BotIconId on Android and falls back to cpu on iOS", () => {
+    const icons = Object.keys(BOT_SYMBOL_BY_ICON) as BotIconId[];
+    expect(icons).toHaveLength(9);
+    for (const icon of icons) {
+      expect(botSymbolName(icon)).toBe(BOT_SYMBOL_BY_ICON[icon]);
+    }
+    expect(BOT_SYMBOL_BY_ICON.bot).toBe("robot");
+    expect(botSymbolName("bot")).toBe("robot");
+    expect(botSymbolName(undefined)).toBe(BOT_SYMBOL_BY_ICON.cat);
+    // The custom "robot" glyph has no SF Symbol, so iOS uses the system cpu icon.
+    expect(botNativeIosSfSymbol("bot")).toBe("cpu");
+    expect(botNativeIosSfSymbol("cat")).toBe("cat");
   });
 });

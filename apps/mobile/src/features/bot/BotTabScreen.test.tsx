@@ -14,6 +14,8 @@ const { Children, mocks } = vi.hoisted(() => ({
     configsAtom: { kind: "configs" },
     dispatch: vi.fn(),
     navigate: vi.fn(),
+    selectedEnvironmentId: null as string | null,
+    setSelectedEnvironmentId: vi.fn(),
   },
 }));
 
@@ -22,6 +24,7 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: unknown) => (atom === mocks.configsAtom ? mocks.serverConfigs : false),
+  useAtom: () => [mocks.selectedEnvironmentId, mocks.setSelectedEnvironmentId],
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ dispatch: mocks.dispatch, navigate: mocks.navigate }),
@@ -64,9 +67,17 @@ vi.mock("../../components/ui/AppBar", () => ({
   AppBar: ({
     title,
     actions,
+    menus,
   }: {
     title: string;
     actions?: ReadonlyArray<{ accessibilityLabel: string; onPress: () => void }>;
+    menus?: ReadonlyArray<{
+      title: string;
+      items: ReadonlyArray<
+        | { id: string; title: string; onPress: () => void }
+        | { id: string; title: string; items: ReadonlyArray<unknown> }
+      >;
+    }>;
   }) => (
     <div>
       <span data-testid="appbar-title">{title}</span>
@@ -78,6 +89,17 @@ vi.mock("../../components/ui/AppBar", () => ({
         >
           {action.accessibilityLabel}
         </button>
+      ))}
+      {(menus ?? []).map((menu) => (
+        <div key={menu.title} data-testid={`menu-${menu.title}`}>
+          {menu.items.map((item) =>
+            "items" in item ? null : (
+              <button key={item.id} aria-label={item.title} onClick={item.onPress}>
+                {item.title}
+              </button>
+            ),
+          )}
+        </div>
       ))}
     </div>
   ),
@@ -100,6 +122,8 @@ beforeEach(() => {
   container = document.createElement("div");
   root = createRoot(container);
   mocks.dispatch.mockClear();
+  mocks.setSelectedEnvironmentId.mockClear();
+  mocks.selectedEnvironmentId = null;
   mocks.environments = [];
   mocks.serverConfigs.clear();
 });
@@ -140,4 +164,26 @@ it("pushes Bot settings without an environment when no Bot is enabled", () => {
     type: "PUSH",
     payload: { name: "SettingsBot", params: { environmentId: undefined } },
   });
+});
+
+it("opens on the preferred environment and switches it from the environment menu", () => {
+  mocks.environments = [
+    { environmentId: "env-a", connectionState: "connected" },
+    { environmentId: "env-b", connectionState: "connected" },
+  ];
+  mocks.serverConfigs.set("env-a", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "Alpha" },
+    environment: { label: "Machine A" },
+  });
+  mocks.serverConfigs.set("env-b", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "Beta" },
+    environment: { label: "Machine B" },
+  });
+
+  mocks.selectedEnvironmentId = "env-b";
+  act(() => root.render(<BotRouteScreen />));
+  expect(container.querySelector('[data-testid="appbar-title"]')?.textContent).toBe("Beta");
+
+  act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Machine A"]')!.click());
+  expect(mocks.setSelectedEnvironmentId).toHaveBeenCalledWith("env-a");
 });

@@ -328,6 +328,8 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "plus.bubble": IconMessagePlus,
   "ellipsis.bubble": IconMessageDots,
   robot: IconRobot,
+  // The iOS Bot menu uses `cpu` for the custom "robot" glyph; Android falls back to the same icon.
+  cpu: IconRobot,
   "text.word.spacing": IconLetterSpacing,
   textformat: IconLetterCase,
   "textformat.size": IconTypography,

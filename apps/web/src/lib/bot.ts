@@ -1,11 +1,17 @@
 import { scopedProjectKey } from "@t3tools/client-runtime/environment";
+import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
-import { type EnvironmentId, type ServerSettings, type ThreadId } from "@t3tools/contracts";
+import {
+  isListedThreadLineage,
+  type EnvironmentId,
+  type ServerSettings,
+  type ThreadId,
+} from "@t3tools/contracts";
 
 export interface BotEnvironmentTarget {
   readonly environmentId: EnvironmentId;
@@ -146,22 +152,67 @@ export function filterNonBotProjects<
   });
 }
 
+/**
+ * The fields that decide whether a thread can be handed to the Bot at all. Draft threads are not
+ * `EnvironmentThreadShell`s, so callers must also require a server-backed thread.
+ */
+export type BotSupervisionThread = Pick<
+  EnvironmentThreadShell,
+  "id" | "archivedAt" | "lineage" | "handoff" | "settledOverride" | "settledAt"
+>;
+
+/** A settled thread has ended its work; supervision would never observe anything again. */
+function isSettledThread(
+  thread: Pick<EnvironmentThreadShell, "settledOverride" | "settledAt">,
+): boolean {
+  return (
+    thread.settledOverride === "settled" ||
+    (thread.settledOverride !== "active" && thread.settledAt !== null)
+  );
+}
+
+/**
+ * Structural Bot supervision eligibility, independent of the target environment's Bot switch.
+ * Used by the drop target so a Bot dragged in from another environment still shows its mismatch
+ * or read-only state instead of silently disappearing, and by the action menus.
+ */
+export function isBotSupervisionThreadEligible(thread: BotSupervisionThread): boolean {
+  // Leftover `bot:` sessions do not belong to the ordinary thread list.
+  if (thread.id.startsWith("bot:")) return false;
+  return (
+    thread.archivedAt === null &&
+    isListedThreadLineage(thread.lineage) &&
+    !threadHandoffClosesComposer(thread.handoff) &&
+    !isSettledThread(thread)
+  );
+}
+
+/** Whether a conversation view may present itself as a Bot supervision drop target. */
+export function canAcceptBotSupervisionDrop(input: {
+  readonly isServerThread: boolean;
+  readonly embedded: boolean;
+  readonly botPage: boolean;
+  readonly isActiveBot: boolean;
+  readonly thread: BotSupervisionThread | undefined;
+}): boolean {
+  return (
+    input.isServerThread &&
+    !input.embedded &&
+    !input.botPage &&
+    !input.isActiveBot &&
+    input.thread !== undefined &&
+    isBotSupervisionThreadEligible(input.thread)
+  );
+}
+
 export function isBotSupervisionEligible(
-  thread: Pick<EnvironmentThreadShell, "id" | "archivedAt" | "lineage"> & {
-    readonly handoff?: EnvironmentThreadShell["handoff"];
-  },
+  thread: BotSupervisionThread,
   settings: Pick<ServerSettings, "botEnabled" | "botThreadId">,
 ): boolean {
   return (
     settings.botEnabled === true &&
     settings.botThreadId !== thread.id &&
-    // A leftover internal `bot:` session is Bot itself, not a thread it supervises.
-    !thread.id.startsWith("bot:") &&
-    thread.archivedAt === null &&
-    // A departed handoff copy is a read-only source; its continuation carries the conversation.
-    thread.handoff?.state !== "departed" &&
-    thread.lineage.relationshipToParent !== "subagent" &&
-    thread.lineage.sideChat !== true
+    isBotSupervisionThreadEligible(thread)
   );
 }
 
@@ -245,16 +296,6 @@ export interface BotSupervisedThreadsView {
   readonly paused: ReadonlyArray<EnvironmentThreadShell>;
 }
 
-/** A settle pins `settledAt`; an explicit unsettle pins the thread active and clears it. */
-function isSettledSupervisionCandidate(
-  thread: Pick<EnvironmentThreadShell, "settledOverride" | "settledAt">,
-): boolean {
-  return (
-    thread.settledOverride === "settled" ||
-    (thread.settledOverride !== "active" && thread.settledAt !== null)
-  );
-}
-
 function supervisedPriorityTier(thread: EnvironmentThreadShell): number {
   if (thread.hasPendingApprovals || thread.hasPendingUserInput) return 0;
   if (isThreadWorking(thread)) return 1;
@@ -287,8 +328,9 @@ export function selectBotSupervisedThreads(input: {
 
   for (const thread of visibleThreads) {
     if (thread.environmentId !== environmentId) continue;
+    // Eligibility already excludes settled threads through `isSettledThread`, the same helper the
+    // action menus use, so both paths agree on what supervision may observe.
     if (!isBotSupervisionEligible(thread, settings)) continue;
-    if (isSettledSupervisionCandidate(thread)) continue;
     if (isThreadSupervisedByBot(thread.id, settings)) {
       supervised.push(thread);
     } else if (settings.botGlobalSupervision && settings.botExcludedThreadIds.includes(thread.id)) {

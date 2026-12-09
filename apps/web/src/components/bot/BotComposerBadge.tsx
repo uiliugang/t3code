@@ -1,7 +1,7 @@
 import { effectiveBotName, type EnvironmentId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
-import { memo } from "react";
+import { memo, useEffect, useRef } from "react";
 
 import { resolveBotIndicatorState, resolveBotTarget, summarizeBotStatus } from "../../lib/bot";
 import { useServerConfigs, useVisibleThreadShells } from "../../state/entities";
@@ -10,6 +10,10 @@ import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { cn } from "../../lib/utils";
 import { ComposerBanner } from "../chat/ComposerBanner";
 import { BotPetIcon } from "./BotPetIcon";
+import {
+  botSupervisionDragSourceProps,
+  startBotSupervisionPointerDrag,
+} from "./botSupervisionDrag";
 
 export const BotComposerBadge = memo(function BotComposerBadge(props: {
   /** Whether the stash badge already claims the left side of the shoulder row. */
@@ -25,6 +29,15 @@ export const BotComposerBadge = memo(function BotComposerBadge(props: {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const serverConfigs = useServerConfigs();
   const visibleThreads = useVisibleThreadShells();
+  const dragSensorRef = useRef<ReturnType<typeof startBotSupervisionPointerDrag> | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a Bot drag sensor survives a route change; cancel it so its Ghost cannot target the page that is gone
+  useEffect(
+    () => () => {
+      dragSensorRef.current?.cancel();
+      dragSensorRef.current = null;
+    },
+    [pathname],
+  );
 
   const target = resolveBotTarget({
     connectedEnvironmentIds,
@@ -67,6 +80,7 @@ export const BotComposerBadge = memo(function BotComposerBadge(props: {
       density="comfortable"
       width="content"
       data-composer-shoulder-tab
+      {...botSupervisionDragSourceProps()}
       className={cn(!props.hasLeadingShoulder && "ml-auto")}
     >
       <ComposerBanner.Row
@@ -78,7 +92,16 @@ export const BotComposerBadge = memo(function BotComposerBadge(props: {
           "transition-colors duration-200",
           isOnBotPage ? "text-foreground" : "text-muted-foreground hover:text-foreground",
         )}
-        onPointerDown={(event) => event.preventDefault()}
+        onPointerDown={(event) => {
+          event.preventDefault();
+          if (isOnBotPage) return;
+          dragSensorRef.current =
+            startBotSupervisionPointerDrag(event.nativeEvent, {
+              environmentId: target.environmentId,
+              botName: name,
+              botIcon: target.settings.botIcon,
+            }) ?? null;
+        }}
         onClick={() => {
           if (isOnBotPage) {
             void navigateToMainApp();

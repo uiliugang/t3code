@@ -72,6 +72,37 @@ it.each([
   });
 });
 
+it("keeps a supervised Bot menu visible alongside Git on compact Android and folds an unsupervised one into overflow", () => {
+  const layout = { windowWidth: 412, availableWidth: 348, titleFontSize: 18, buttonWidth: 48 };
+  const supervisedBot: AppBarMenu = {
+    title: "Qixi",
+    icon: "cat",
+    statusDot: "active",
+    primaryInCompactAndroid: true,
+    items: [],
+  };
+  const unsupervisedBot: AppBarMenu = {
+    title: "Qixi",
+    icon: "cat",
+    statusDot: "inactive",
+    primaryInCompactAndroid: false,
+    items: [],
+  };
+
+  expect(splitAndroidHeaderControls([file], [supervisedBot, git, terminal], layout)).toEqual({
+    visibleActions: [],
+    visibleMenus: [supervisedBot, git],
+    overflowActions: [file],
+    overflowMenus: [terminal],
+  });
+  expect(splitAndroidHeaderControls([file], [unsupervisedBot, git, terminal], layout)).toEqual({
+    visibleActions: [],
+    visibleMenus: [git],
+    overflowActions: [file],
+    overflowMenus: [unsupervisedBot, terminal],
+  });
+});
+
 it("keeps a single overflowOnly action inside the overflow menu", () => {
   const refresh = { ...file, accessibilityLabel: "Refresh", overflowOnly: true };
   expect(
@@ -194,4 +225,68 @@ it("keeps nested menu state and sends selection only to the matching permitted a
   expect(openTerminal).toHaveBeenCalledOnce();
   expect(review).not.toHaveBeenCalled();
   expect(busy).not.toHaveBeenCalled();
+});
+
+it("keeps only the leading compact primary menu when two would crowd the title", () => {
+  const bot: AppBarMenu = {
+    title: "Qixi",
+    icon: "cat",
+    statusDot: "active",
+    primaryInCompactAndroid: true,
+    items: [],
+  };
+  // 240dp beside a 144dp title fits two 48dp buttons; the overflow button needs the second one.
+  expect(
+    splitAndroidHeaderControls([file], [bot, git, terminal], {
+      windowWidth: 320,
+      availableWidth: 240,
+      titleFontSize: 18,
+      buttonWidth: 48,
+    }),
+  ).toEqual({
+    visibleActions: [],
+    visibleMenus: [bot],
+    overflowActions: [file],
+    overflowMenus: [git, terminal],
+  });
+});
+
+it("counts a direct action toward the overflow slot so two primary menus cannot crowd a narrow row", () => {
+  const supervisedBot: AppBarMenu = {
+    title: "Qixi",
+    icon: "cat",
+    statusDot: "active",
+    primaryInCompactAndroid: true,
+    items: [],
+  };
+  // 240dp beside a 144dp title fits two 48dp buttons; one goes to the action/overflow button.
+  expect(
+    splitAndroidHeaderControls([file], [supervisedBot, git], {
+      windowWidth: 320,
+      availableWidth: 240,
+      titleFontSize: 18,
+      buttonWidth: 48,
+    }),
+  ).toEqual({
+    visibleActions: [],
+    visibleMenus: [supervisedBot],
+    overflowActions: [file],
+    overflowMenus: [git],
+  });
+});
+
+it("restores the original menu order when unwrapping a single overflow menu", () => {
+  expect(
+    splitAndroidHeaderControls([], [terminal, git], {
+      windowWidth: 320,
+      availableWidth: 240,
+      titleFontSize: 18,
+      buttonWidth: 48,
+    }),
+  ).toEqual({
+    visibleActions: [],
+    visibleMenus: [terminal, git],
+    overflowActions: [],
+    overflowMenus: [],
+  });
 });

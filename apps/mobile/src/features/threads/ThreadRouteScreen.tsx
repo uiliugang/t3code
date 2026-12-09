@@ -1555,6 +1555,7 @@ function ThreadRouteContent(
           ) : (
             <ThreadRouteHeader
               title={selectedThread.title}
+              thread={selectedThread}
               project={selectedThreadProject}
               statusLabel={threadStatusLabel}
               environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
