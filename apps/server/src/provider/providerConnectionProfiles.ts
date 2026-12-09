@@ -30,7 +30,10 @@ export function switchProviderConnection(
   // Moving a materialized secret to a different slot must write its value there.
   const environment = (values: ProviderInstanceConfig["environment"]) =>
     (values ?? []).map(({ valueRedacted: _redacted, ...entry }) => entry);
-  profiles[current] = { config: instance.config, environment: environment(instance.environment) };
+  profiles[current] = {
+    ...(instance.config !== undefined ? { config: instance.config } : {}),
+    environment: environment(instance.environment),
+  };
   const defaults =
     instance.driver === "codex"
       ? {
@@ -66,11 +69,12 @@ export function providerConnectionConfigurations(
   instance: ProviderInstanceConfig,
 ): ProviderInstanceConfig[] {
   const { connectionProfiles, ...active } = instance;
+  const { config: _activeConfig, ...base } = active;
   return [
     active,
     ...Object.values(connectionProfiles ?? {}).map((profile) => ({
-      ...active,
-      config: profile.config,
+      ...base,
+      ...(profile.config !== undefined ? { config: profile.config } : {}),
       environment: profile.environment ?? [],
     })),
   ];

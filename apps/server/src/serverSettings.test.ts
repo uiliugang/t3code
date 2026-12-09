@@ -40,11 +40,13 @@ import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
+import { providerConnectionConfigurations } from "./provider/providerConnectionProfiles.ts";
 import * as ServerSettingsModule from "./serverSettings.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
+const encodeServerSettingsCodecJson = Schema.encodeSync(Schema.toCodecJson(ServerSettings));
 // Clients from before HTTP sources decode only "cliproxy" and reject the whole settings payload.
 const decodePreHttpUsageLimitSources = Schema.decodeUnknownSync(
   Schema.Record(
@@ -355,6 +357,36 @@ it.effect("keeps each provider connection and secret independent across switches
       ),
     ),
   ),
+);
+
+it.effect(
+  "does not write an explicit undefined config for a default codex connection profile",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const instanceId = ProviderInstanceId.make("codex");
+      const byok = yield* service.updateProviderInstance({
+        operation: "switch-connection",
+        instanceId,
+        connectionMode: "byok",
+        expectedConnectionMode: "existing",
+      });
+      const instance = byok.providerInstances[instanceId]!;
+      const existingProfile = instance.connectionProfiles?.existing;
+      assert.isDefined(existingProfile);
+      assert.isFalse(Object.hasOwn(existingProfile!, "config"));
+      assert.doesNotThrow(() => encodeServerSettingsCodecJson(byok));
+      const configurations = providerConnectionConfigurations(instance);
+      assert.lengthOf(configurations, 2);
+      const inactiveProfile = configurations[1]!;
+      assert.isFalse(Object.hasOwn(inactiveProfile, "config"));
+    }).pipe(
+      Effect.provide(
+        layerServerSettings().pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
 );
 
 const layerServerSettings = (policy?: ManagedPolicyDocument) =>
