@@ -1103,9 +1103,9 @@ const make = Effect.gen(function* () {
                       ...(packed.projectSubpath === ""
                         ? {}
                         : { projectSubpath: packed.projectSubpath }),
-                      ...(packedSubagentBranches.length === 0
-                        ? {}
-                        : { subagentBranches: packedSubagentBranches }),
+                      // Always written, so an absent key means an older record made before it
+                      // existed rather than a move that carried no subagent branches.
+                      subagentBranches: packedSubagentBranches,
                       ...(packedLfs ? { lfs: true } : {}),
                       ...(packedSubagentLfs ? { subagentLfs: true } : {}),
                     },
@@ -1119,17 +1119,29 @@ const make = Effect.gen(function* () {
         });
       }
       const bundle = uploaded ?? handoff.sentBundle;
-      // A retry that could not (or need not) upload its own bundle reuses the one already sent.
-      // Use that bundle's persisted metadata instead of the new pack, which was never delivered,
-      // so re-sent subagent branches never mix with the old bundle.
-      const reusingSentBundle = uploaded == null && handoff.sentBundle !== undefined;
+      // A retry that could not upload its own bundle reuses the sent one's persisted metadata.
+      // An older record has no `subagentBranches` key at all (an explicit `[]` is authoritative):
+      // fall back to this pack's branches rather than lose them. The same goes for the LFS flags.
+      const sentBundle = handoff.sentBundle;
+      const reusingSentBundle = uploaded == null && sentBundle !== undefined;
       const subagentBranches = reusingSentBundle
-        ? (handoff.sentBundle?.subagentBranches ?? [])
+        ? (sentBundle.subagentBranches ?? packedSubagentBranches)
         : packedSubagentBranches;
-      const lfs = reusingSentBundle ? handoff.sentBundle?.lfs === true : packedLfs;
+      const lfs = reusingSentBundle ? (sentBundle.lfs ?? packedLfs) : packedLfs;
       const subagentLfs = reusingSentBundle
-        ? handoff.sentBundle?.subagentLfs === true
+        ? (sentBundle.subagentLfs ?? packedSubagentLfs)
         : packedSubagentLfs;
+      // The report must name the branches this import actually carries. A reusing retry may send
+      // an older bundle whose branches differ from this pack's, and this pack never reached the
+      // other machine.
+      const reportExtras = reusingSentBundle
+        ? subagentBranches.map(({ branch, commit }) => {
+            const packedExtra = packedExtras.find((extra) => extra.branch === branch);
+            return packedExtra === undefined
+              ? { branch, commit, uncommitted: false }
+              : { ...packedExtra, commit };
+          })
+        : packedExtras;
       const continuation =
         handoff.continuationPrompt ??
         (bundle === undefined
@@ -1158,7 +1170,7 @@ const make = Effect.gen(function* () {
           threadId,
           scope,
           resolved,
-          reports: subagentReports(subagents, packedExtras),
+          reports: subagentReports(subagents, reportExtras),
         }),
         continuationPrompt: importedContinuationPrompt,
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),

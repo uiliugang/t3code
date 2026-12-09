@@ -231,7 +231,13 @@ const layerOrchestration = (
   );
   return ThreadManagement.layer.pipe(
     Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-    Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),
+    Layer.provideMerge(
+      Layer.merge(
+        layerOrchestrator,
+        // The MCP middleware reads this same service, and gates the `group` an import carries.
+        ServerSettings.layerTest(threadGroupsEnabled ? { threadGroupsEnabled: true } : {}),
+      ),
+    ),
     Layer.provideMerge(EventSink.layer.pipe(Layer.provide(layerStores))),
     Layer.provideMerge(layerStores),
   );
@@ -261,6 +267,7 @@ const serveBox = (
   projects: ReadonlyArray<Project> = [projectAt("project:box", boxRepo)],
   useThreadWorkingDirectory = false,
   descriptor: ExecutionEnvironmentDescriptor = box,
+  threadGroupsEnabled = false,
 ) =>
   Effect.gen(function* () {
     // Resolved, as the server resolves a real state dir; macOS /var is a symlink.
@@ -270,7 +277,13 @@ const serveBox = (
     const core = yield* Layer.mergeAll(
       ThreadImportService.layer.pipe(
         Layer.provideMerge(
-          layerOrchestration("box", useThreadWorkingDirectory ? undefined : boxRepo, captured),
+          layerOrchestration(
+            "box",
+            useThreadWorkingDirectory ? undefined : boxRepo,
+            captured,
+            undefined,
+            threadGroupsEnabled,
+          ),
         ),
       ),
       VcsProcess.layer,
@@ -331,6 +344,10 @@ const serveBox = (
       ServerHttp.layerAttachmentUploadRoute,
       serverConfig,
     ).pipe(Effect.provide(Layer.merge(layerCore, layerUploads)));
+    // The served peer's /mcp reads its own auth-context settings, not the ones in `core`.
+    if (threadGroupsEnabled) {
+      yield* served.settings.updateSettings({ threadGroupsEnabled: true }).pipe(Effect.orDie);
+    }
     return {
       ...served,
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
@@ -2945,13 +2962,160 @@ it.live("a retried move resends the subagent branches stored on the bundle it al
   ).pipe(Effect.provide(layerTestHost)),
 );
 
+it.live(
+  "a retried move restores subagent branches from a sent bundle recorded before they existed",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fetch = yield* FetchHttpClient.Fetch;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const destination = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+        // The first import attempt never reaches the box; the retry after the record was
+        // downgraded does. The first upload succeeds, the retried one fails.
+        const dropped = yield* Ref.make(2);
+        const uploads = { fail: false };
+        const source = yield* makeLaptop(
+          laptopRepo,
+          turns,
+          undefined,
+          undefined,
+          undefined,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          false,
+          false,
+          dropped,
+        ).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, (input, init) => {
+            const url = new URL(String(input));
+            if (!uploads.fail || !url.pathname.startsWith("/api/attachments/upload/")) {
+              return fetch(input, init);
+            }
+            return Promise.resolve(
+              new Response("Upload exceeds the destination limit.", {
+                status: 413,
+                headers: { "content-type": "text/plain" },
+              }),
+            );
+          }),
+        );
+        yield* linkTo(source.links, destination, "full-access");
+        yield* seedThread(source, laptopRepo);
+
+        // A subagent worked in a checkout of its own.
+        const own = path.join(root, "laptop-subagent");
+        yield* git(laptopRepo, ["worktree", "add", "--quiet", "-b", "sub/bisect", own]);
+        yield* fileSystem.writeFileString(path.join(own, "bisect.md"), "# first bad commit\n");
+        yield* git(own, ["add", "bisect.md"]);
+        yield* git(own, ["commit", "--quiet", "-m", "Bisect the flake"]);
+        const childId = ThreadId.make("thread:laptop-subagent");
+        yield* source.orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make("command:create:laptop-subagent"),
+          threadId: childId,
+          projectId: ProjectId.make("project:laptop"),
+          title: "Bisect the flake",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: "sub/bisect",
+          worktreePath: own,
+        });
+        const now = yield* DateTime.now;
+        yield* source.sink.write({
+          events: [
+            {
+              type: "subagent.updated",
+              threadId,
+              id: EventId.make("event:handoff-subagent-branch"),
+              occurredAt: now,
+              payload: {
+                id: NodeId.make("native-task:handoff-subagent-branch"),
+                threadId,
+                runId: null,
+                parentNodeId: NodeId.make("node:handoff-root"),
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: modelSelection.instanceId,
+                providerThreadId: null,
+                childThreadId: childId,
+                nativeTaskRef: null,
+                prompt: "Bisect the flake in your own checkout.",
+                title: null,
+                model: null,
+                status: "completed",
+                result: "Found the first bad commit.",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+
+        const failed = yield* source.handoff
+          .start({ threadId, environmentId: box.environmentId })
+          .pipe(Effect.flip);
+        expect(failed.message).toContain("stopped answering");
+        const departing = (yield* source.orchestrator.getThreadProjection(threadId)).thread.handoff;
+        expect(departing).toMatchObject({ state: "departing", confirmingImport: true });
+        if (departing?.state !== "departing" || departing.sentBundle === undefined) return;
+        const sentBranch = `t3code/moved/${departing.handoffId.slice(0, 8)}/1-sub-bisect`;
+        expect(departing.sentBundle.subagentBranches).toHaveLength(1);
+
+        // A record written before `subagentBranches` existed: it has no key at all.
+        const oldBundle = {
+          attachmentId: departing.sentBundle.attachmentId,
+          branch: departing.sentBundle.branch,
+          tip: departing.sentBundle.tip,
+          snapshot: departing.sentBundle.snapshot,
+        };
+        yield* source.orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make("command:handoff:old-bundle"),
+          threadId,
+          expected: "departing",
+          handoff: { ...departing, sentBundle: oldBundle },
+        });
+
+        // The source checkout is still there, so the retry packs the branch again; the upload
+        // fails, so it reuses the old bundle and must carry that branch from the new pack.
+        uploads.fail = true;
+        yield* source.handoff.settle(threadId);
+
+        const moved = (yield* source.orchestrator.getThreadProjection(threadId)).thread.handoff;
+        expect(moved?.state).toBe("departed");
+        if (moved?.state !== "departed") return;
+        const there = yield* idle(destination.orchestrator, moved.threadId);
+        expect(there.thread.movedSubagentBranches).toEqual([sentBranch]);
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
+);
+
 it.live("a move keeps the thread's group when the peer supports thread groups", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const path = yield* Path.Path;
       const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const { root, laptopRepo, boxRepo } = yield* makeRepos;
-      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      // Thread groups is on at both ends: the destination must keep the group the import carries.
+      const b = yield* serveBox(
+        boxRepo,
+        path.join(root, "box-state"),
+        turns,
+        undefined,
+        false,
+        box,
+        true,
+      );
       const imports = yield* Ref.make<ReadonlyArray<unknown>>([]);
       const a = yield* makeLaptop(
         laptopRepo,
@@ -2987,6 +3151,9 @@ it.live("a move keeps the thread's group when the peer supports thread groups", 
           typeof input === "object" && input !== null && "group" in input,
       );
       expect(withGroup?.group).toEqual({ id: "team", name: "Team" });
+      // And the destination keeps it on the thread it created.
+      const there = yield* idle(b.orchestrator, moved.threadId);
+      expect(there.thread.group).toEqual({ id: "team", name: "Team" });
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );
