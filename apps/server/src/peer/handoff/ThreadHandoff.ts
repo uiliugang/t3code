@@ -915,6 +915,9 @@ const make = Effect.gen(function* () {
       if (recovering.get(threadId)?.handoffId === handoff.handoffId) recovering.delete(threadId);
     };
     let uncertain = handoff.confirmingImport === true;
+    // The exact prompt the import carried, LFS guidance included, so a target that accepted the
+    // thread but started no first turn still hands the user the full recovery instructions.
+    let sentContinuationPrompt: string | undefined;
     if (uncertain) {
       const attempts = (recovering.get(threadId)?.attempts ?? 0) + 1;
       if (attempts > MAX_CONFIRM_IMPORT_ATTEMPTS) {
@@ -1065,6 +1068,16 @@ const make = Effect.gen(function* () {
           message: NOISE_UPLOAD_LIMIT_MESSAGE,
         });
       }
+      // The bundle's own metadata travels with it, so a retry that reuses the sent bundle keeps
+      // the exact subagent branches and LFS guidance it carried, even if the source is gone.
+      const packedExtras = packed?.extras ?? [];
+      const packedSubagentBranches = packedExtras.flatMap(({ branch, commit }) =>
+        commit === null ? [] : [{ branch, commit }],
+      );
+      const packedLfs = packed?.lfs === true;
+      const packedSubagentLfs = packedExtras.some(
+        (extra) => extra.commit !== null && extra.lfs === true,
+      );
       const uploaded =
         packed === undefined
           ? undefined
@@ -1090,6 +1103,11 @@ const make = Effect.gen(function* () {
                       ...(packed.projectSubpath === ""
                         ? {}
                         : { projectSubpath: packed.projectSubpath }),
+                      ...(packedSubagentBranches.length === 0
+                        ? {}
+                        : { subagentBranches: packedSubagentBranches }),
+                      ...(packedLfs ? { lfs: true } : {}),
+                      ...(packedSubagentLfs ? { subagentLfs: true } : {}),
                     },
               ),
               Effect.catch(orSentBundle),
@@ -1101,20 +1119,30 @@ const make = Effect.gen(function* () {
         });
       }
       const bundle = uploaded ?? handoff.sentBundle;
-      const extras = packed?.extras ?? [];
-      const subagentBranches = extras.flatMap(({ branch, commit }) =>
-        commit === null ? [] : [{ branch, commit }],
-      );
+      // A retry that could not (or need not) upload its own bundle reuses the one already sent.
+      // Use that bundle's persisted metadata instead of the new pack, which was never delivered,
+      // so re-sent subagent branches never mix with the old bundle.
+      const reusingSentBundle = uploaded == null && handoff.sentBundle !== undefined;
+      const subagentBranches = reusingSentBundle
+        ? (handoff.sentBundle?.subagentBranches ?? [])
+        : packedSubagentBranches;
+      const lfs = reusingSentBundle ? handoff.sentBundle?.lfs === true : packedLfs;
+      const subagentLfs = reusingSentBundle
+        ? handoff.sentBundle?.subagentLfs === true
+        : packedSubagentLfs;
       const continuation =
         handoff.continuationPrompt ??
         (bundle === undefined
           ? "This thread was moved here with its conversation. Continue where it left off."
           : DEFAULT_CONTINUATION);
-      const lfsNotice = packed?.lfs
+      const lfsNotice = lfs
         ? ` Git LFS files in this checkout arrived as pointers. ${LFS_DOWNLOAD_GUIDANCE}`
-        : extras.some((extra) => extra.commit !== null && extra.lfs)
+        : subagentLfs
           ? ` Some moved subagent branches contain Git LFS pointers. ${LFS_DOWNLOAD_GUIDANCE}`
           : "";
+      const importedContinuationPrompt =
+        continuation.slice(0, 120_000 - lfsNotice.length) + lfsNotice;
+      sentContinuationPrompt = importedContinuationPrompt;
       const importArgs = {
         source: {
           environmentId: hereId,
@@ -1130,9 +1158,9 @@ const make = Effect.gen(function* () {
           threadId,
           scope,
           resolved,
-          reports: subagentReports(subagents, extras),
+          reports: subagentReports(subagents, packedExtras),
         }),
-        continuationPrompt: continuation.slice(0, 120_000 - lfsNotice.length) + lfsNotice,
+        continuationPrompt: importedContinuationPrompt,
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
         ...(bundle === undefined ? {} : { bundle }),
       };
@@ -1210,7 +1238,10 @@ const make = Effect.gen(function* () {
       label: handoff.label,
       threadId: result.success.threadId,
       ...(result.success.runId === null
-        ? { continuationPrompt: handoff.continuationPrompt ?? DEFAULT_CONTINUATION }
+        ? {
+            continuationPrompt:
+              sentContinuationPrompt ?? handoff.continuationPrompt ?? DEFAULT_CONTINUATION,
+          }
         : {}),
     };
     yield* setHandoff(threadId, "departing", departed, "departed");

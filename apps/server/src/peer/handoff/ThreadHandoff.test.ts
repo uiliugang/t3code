@@ -17,6 +17,7 @@ import {
   type Project,
   type TaskFolder,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -352,6 +353,10 @@ const makeLaptop = (
   // Pretends to be an older peer that does not accept `threadImport`'s `group`.
   refuseGroupImport = false,
   threadGroupsEnabled = false,
+  // Drops the first N import calls before they reach the peer, as a transport failure does.
+  dropImportRequests?: Ref.Ref<number>,
+  // Records every import call's arguments, so a test can read what the move actually sent.
+  capturedImportInputs?: Ref.Ref<ReadonlyArray<unknown>>,
 ) =>
   Effect.gen(function* () {
     const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
@@ -370,7 +375,11 @@ const makeLaptop = (
       Layer.build,
     );
     const forwarding =
-      lostImportReplies === undefined && !suppressImportRun && !refuseGroupImport
+      lostImportReplies === undefined &&
+      dropImportRequests === undefined &&
+      capturedImportInputs === undefined &&
+      !suppressImportRun &&
+      !refuseGroupImport
         ? PeerForwarding.layer
         : Layer.effect(
             PeerForwarding.PeerForwarding,
@@ -379,20 +388,38 @@ const makeLaptop = (
               return PeerForwarding.PeerForwarding.of({
                 ...peer,
                 call: (scope, tool, environmentId, input) =>
-                  (refuseGroupImport &&
-                  tool.name === "t3_thread_import" &&
-                  typeof input === "object" &&
-                  input !== null &&
-                  "group" in input
-                    ? Effect.fail(
-                        new OrchestratorMcpFailure({
-                          code: "invalid_request",
-                          message:
-                            "Invalid parameters for tool 't3_thread_import': Unknown arguments \"group\". Accepted arguments: source, projectId.",
-                        }),
+                  (dropImportRequests !== undefined && tool.name === "t3_thread_import"
+                    ? Ref.getAndUpdate(dropImportRequests, (count) => Math.max(0, count - 1)).pipe(
+                        Effect.flatMap((count) =>
+                          count > 0
+                            ? Effect.fail(
+                                new OrchestratorMcpFailure({
+                                  code: "orchestration_error",
+                                  message: "The linked environment stopped answering.",
+                                }),
+                              )
+                            : peer.call(scope, tool, environmentId, input),
+                        ),
                       )
-                    : peer.call(scope, tool, environmentId, input)
+                    : refuseGroupImport &&
+                        tool.name === "t3_thread_import" &&
+                        typeof input === "object" &&
+                        input !== null &&
+                        "group" in input
+                      ? Effect.fail(
+                          new OrchestratorMcpFailure({
+                            code: "invalid_request",
+                            message:
+                              "Invalid parameters for tool 't3_thread_import': Unknown arguments \"group\". Accepted arguments: source, projectId.",
+                          }),
+                        )
+                      : peer.call(scope, tool, environmentId, input)
                   ).pipe(
+                    Effect.tap(() =>
+                      tool.name === "t3_thread_import" && capturedImportInputs !== undefined
+                        ? Ref.update(capturedImportInputs, (inputs) => [...inputs, input])
+                        : Effect.void,
+                    ),
                     Effect.map((result) =>
                       suppressImportRun &&
                       tool.name === "t3_thread_import" &&
@@ -2808,6 +2835,197 @@ it.live("a move keeps the thread's group, but lands ungrouped on a peer that rej
       yield* a.handoff.start({ threadId, environmentId: box.environmentId });
       const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
       expect(moved?.state).toBe("departed");
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a retried move resends the subagent branches stored on the bundle it already sent", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const destination = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      // The first import attempt never reaches the box; the retry after the source is gone does.
+      const dropped = yield* Ref.make(2);
+      const source = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        false,
+        dropped,
+      );
+      yield* linkTo(source.links, destination, "full-access");
+      yield* seedThread(source, laptopRepo);
+
+      // A subagent worked in a checkout of its own.
+      const own = path.join(root, "laptop-subagent");
+      yield* git(laptopRepo, ["worktree", "add", "--quiet", "-b", "sub/bisect", own]);
+      yield* fileSystem.writeFileString(path.join(own, "bisect.md"), "# first bad commit\n");
+      yield* git(own, ["add", "bisect.md"]);
+      yield* git(own, ["commit", "--quiet", "-m", "Bisect the flake"]);
+      const childId = ThreadId.make("thread:laptop-subagent");
+      yield* source.orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "agent",
+        creationSource: "mcp",
+        commandId: CommandId.make("command:create:laptop-subagent"),
+        threadId: childId,
+        projectId: ProjectId.make("project:laptop"),
+        title: "Bisect the flake",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: "sub/bisect",
+        worktreePath: own,
+      });
+      const now = yield* DateTime.now;
+      yield* source.sink.write({
+        events: [
+          {
+            type: "subagent.updated",
+            threadId,
+            id: EventId.make("event:handoff-subagent-branch"),
+            occurredAt: now,
+            payload: {
+              id: NodeId.make("native-task:handoff-subagent-branch"),
+              threadId,
+              runId: null,
+              parentNodeId: NodeId.make("node:handoff-root"),
+              origin: "app_owned",
+              createdBy: "agent",
+              driver: ProviderDriverKind.make("codex"),
+              providerInstanceId: modelSelection.instanceId,
+              providerThreadId: null,
+              childThreadId: childId,
+              nativeTaskRef: null,
+              prompt: "Bisect the flake in your own checkout.",
+              title: null,
+              model: null,
+              status: "completed",
+              result: "Found the first bad commit.",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          },
+        ],
+      });
+
+      const failed = yield* source.handoff
+        .start({ threadId, environmentId: box.environmentId })
+        .pipe(Effect.flip);
+      expect(failed.message).toContain("stopped answering");
+      const departing = (yield* source.orchestrator.getThreadProjection(threadId)).thread.handoff;
+      expect(departing).toMatchObject({ state: "departing", confirmingImport: true });
+      if (departing?.state !== "departing") return;
+      const sentBranch = `t3code/moved/${departing.handoffId.slice(0, 8)}/1-sub-bisect`;
+      expect(departing.sentBundle?.subagentBranches).toHaveLength(1);
+      expect(departing.sentBundle?.subagentBranches?.[0]?.branch).toBe(sentBranch);
+      expect(departing.sentBundle?.subagentBranches?.[0]?.commit).toEqual(expect.any(String));
+
+      // The source checkout is gone before the retried import.
+      yield* fileSystem.remove(laptopRepo, { recursive: true });
+      yield* source.handoff.settle(threadId);
+
+      const moved = (yield* source.orchestrator.getThreadProjection(threadId)).thread.handoff;
+      expect(moved?.state).toBe("departed");
+      if (moved?.state !== "departed") return;
+      const there = yield* idle(destination.orchestrator, moved.threadId);
+      expect(there.thread.movedSubagentBranches).toEqual([sentBranch]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a move keeps the thread's group when the peer supports thread groups", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const imports = yield* Ref.make<ReadonlyArray<unknown>>([]);
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        true,
+        undefined,
+        imports,
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      yield* a.orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make("command:group:join"),
+        threadId,
+        group: { id: "team", name: "Team" },
+      });
+      yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+      const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+      expect(moved?.state).toBe("departed");
+      if (moved?.state !== "departed") return;
+      // The import the move sent carries the thread's group, so a peer with Thread groups on
+      // keeps it instead of landing the thread ungrouped.
+      const withGroup = (yield* Ref.get(imports)).find(
+        (input): input is { readonly group?: { readonly id: string; readonly name: string } } =>
+          typeof input === "object" && input !== null && "group" in input,
+      );
+      expect(withGroup?.group).toEqual({ id: "team", name: "Team" });
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a manual recovery prompt keeps the LFS download guidance", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const destination = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      // The destination accepts the thread but starts no first run, so the prompt is manual.
+      const source = yield* makeLaptop(laptopRepo, turns, undefined, undefined, undefined, true);
+      yield* linkTo(source.links, destination, "full-access");
+      yield* seedThread(source, laptopRepo);
+
+      // The moved work holds an LFS pointer the remote already carries, so the move proceeds.
+      yield* fileSystem.writeFileString(
+        path.join(laptopRepo, "asset.bin"),
+        `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 123\n`,
+      );
+      yield* git(laptopRepo, ["add", "asset.bin"]);
+      yield* git(laptopRepo, ["commit", "--quiet", "-m", "Add LFS asset"]);
+      yield* git(laptopRepo, ["push", "--quiet", "--no-verify", "origin", "HEAD"]);
+
+      const result = yield* source.handoff.start({ threadId, environmentId: box.environmentId });
+      expect(result.state).toBe("departed");
+      if (result.state !== "departed") return;
+      expect(result.continuationPrompt).toContain(
+        "Git LFS files in this checkout arrived as pointers.",
+      );
+      expect(result.continuationPrompt).toContain("LFS endpoint already trusted on this machine");
+      expect(
+        (yield* source.orchestrator.getThreadProjection(threadId)).thread.handoff,
+      ).toMatchObject({
+        state: "departed",
+        continuationPrompt: result.continuationPrompt,
+      });
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

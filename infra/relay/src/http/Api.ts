@@ -1444,10 +1444,10 @@ export const layerServerApi = HttpApiBuilder.group(
         }
         return principal;
       });
-    const verifyActivity = Effect.fnUntraced(function* (
+    const verifyActivitySignature = Effect.fnUntraced(function* (
+      principal: typeof RelayEnvironmentPrincipal.Service,
       input: EnvironmentPublishSignatures.ActivityPublication,
     ) {
-      const principal = yield* requireOwnEnvironment(input.environmentId);
       yield* publishSignatures
         .verify({ ...input, environmentPublicKey: principal.environmentPublicKey })
         .pipe(
@@ -1473,19 +1473,23 @@ export const layerServerApi = HttpApiBuilder.group(
         );
       return principal.environmentPublicKey;
     });
+    const verifyActivity = Effect.fnUntraced(function* (
+      input: EnvironmentPublishSignatures.ActivityPublication,
+    ) {
+      const principal = yield* requireOwnEnvironment(input.environmentId);
+      return yield* verifyActivitySignature(principal, input);
+    });
     const activityHandlers = handlers.handle(
       "publishAgentActivity",
       Effect.fn("relay.api.server.publishAgentActivity")(
         function* (args) {
           const { params, payload } = args;
-          // Verify authentication and environment ownership before spending a token from the
-          // target environment's quota. Otherwise any caller could exhaust another environment's
-          // budget and force its own publishes into 429s.
-          const environmentPublicKey = yield* verifyActivity({
-            environmentId: params.environmentId,
-            threadId: params.threadId,
-            request: payload,
-          });
+          // Environment ownership is checked before spending a token from the target environment's
+          // quota. Otherwise any caller could exhaust another environment's budget and force its
+          // own publishes into 429s.
+          const principal = yield* requireOwnEnvironment(params.environmentId);
+          // Rate limiting runs before signature and replay verification so a throttled caller
+          // never reaches Ed25519 verification or writes a `relay_dpop_proofs` row.
           if (!(yield* publishRateLimiter.allow(params.environmentId))) {
             yield* HttpEffect.appendPreResponseHandler((_request, response) =>
               Effect.succeed(
@@ -1498,6 +1502,13 @@ export const layerServerApi = HttpApiBuilder.group(
             );
             return yield* new AgentActivityPublisher.AgentActivityPublishRateLimited({});
           }
+          // Verify the signed payload only after the caller is known to be the owning environment
+          // and within its quota.
+          const environmentPublicKey = yield* verifyActivitySignature(principal, {
+            environmentId: params.environmentId,
+            threadId: params.threadId,
+            request: payload,
+          });
           return yield* publisher.publish({
             environmentId: params.environmentId,
             environmentPublicKey,

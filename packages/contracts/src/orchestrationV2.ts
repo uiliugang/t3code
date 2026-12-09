@@ -177,6 +177,12 @@ export const OrchestrationV2WorkflowOrigin = Schema.Struct({
 });
 export type OrchestrationV2WorkflowOrigin = typeof OrchestrationV2WorkflowOrigin.Type;
 
+/** A subagent branch the move sent, kept on the bundle so a retry resends it unchanged. */
+const OrchestrationV2ThreadHandoffSubagentBranch = Schema.Struct({
+  branch: GitRefName,
+  commit: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+});
+
 /** The git work a move sent with its import, so a retry confirms that import as sent. */
 const OrchestrationV2ThreadHandoffBundle = Schema.Struct({
   attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
@@ -185,6 +191,15 @@ const OrchestrationV2ThreadHandoffBundle = Schema.Struct({
   snapshot: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
   /** Where the project sits within its repository; a fork addition kept across a retry. */
   projectSubpath: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
+  /**
+   * The subagent branches this bundle carried. A retry that reuses the sent bundle resends
+   * exactly these, even when the source checkouts are gone or repackaged differently.
+   */
+  subagentBranches: Schema.optionalKey(Schema.Array(OrchestrationV2ThreadHandoffSubagentBranch)),
+  /** Whether the moved work holds Git LFS pointers; keeps the download guidance on a retry. */
+  lfs: Schema.optionalKey(Schema.Boolean),
+  /** Whether any moved subagent branch holds Git LFS pointers. */
+  subagentLfs: Schema.optionalKey(Schema.Boolean),
 });
 
 /**

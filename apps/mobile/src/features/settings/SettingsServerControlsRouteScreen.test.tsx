@@ -227,7 +227,7 @@ describe("SettingsServerControlsRouteScreen", () => {
     expect(autoSettle.disabled).toBe(true);
   });
 
-  it("toggles thread groups only for machines that support them", () => {
+  it("toggles thread groups only for machines that support them", async () => {
     const local = environment("local", "Local");
     local.serverConfig.environment.capabilities.threadGroups = true;
     mocks.targets = [local];
@@ -238,7 +238,9 @@ describe("SettingsServerControlsRouteScreen", () => {
     );
     expect(threadGroups).toBeDefined();
 
-    act(() => threadGroups!.click());
+    await act(async () => {
+      threadGroups!.click();
+    });
 
     expect(mocks.updateSettings).toHaveBeenCalledWith({
       environmentId: "local",
