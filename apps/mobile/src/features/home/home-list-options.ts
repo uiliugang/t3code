@@ -5,6 +5,7 @@ import { Atom } from "effect/reactivity";
 import { createContext, createElement, useContext, useState, type PropsWithChildren } from "react";
 
 import type { ThreadListFilters } from "../../persistence/mobile-preferences";
+import { syncWorkspaceBotEnvironmentId } from "../../state/bot";
 import { saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { HomeProjectSortOrder } from "./homeThreadList";
@@ -57,6 +58,11 @@ export function HomeListOptionsProvider({
     const current = registry.get(optionsAtom);
     const next = { ...current, ...patch };
     registry.set(optionsAtom, next);
+    // Keep the bottom Bot tab on the environment the filter now shows, without waiting for the
+    // asynchronous preference write.
+    if (patch.selectedEnvironmentId !== undefined) {
+      syncWorkspaceBotEnvironmentId(next.selectedEnvironmentId);
+    }
     if (
       next.selectedEnvironmentId !== current.selectedEnvironmentId ||
       next.selectedProjectKeys !== current.selectedProjectKeys

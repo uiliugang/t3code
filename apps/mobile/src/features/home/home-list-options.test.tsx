@@ -1,10 +1,18 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vite-plus/test";
+import { beforeEach, expect, it, vi } from "vite-plus/test";
 
-const harness = vi.hoisted(() => ({ saved: [] as unknown[] }));
+const harness = vi.hoisted(() => ({
+  saved: [] as unknown[],
+  syncedBotEnvironments: [] as Array<EnvironmentId | null>,
+}));
 
+vi.mock("../../state/bot", () => ({
+  syncWorkspaceBotEnvironmentId: (environmentId: EnvironmentId | null) => {
+    harness.syncedBotEnvironments.push(environmentId);
+  },
+}));
 vi.mock("../../state/preferences", () => ({ saveMobilePreferences: {} }));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => async (value: unknown) => {
@@ -17,6 +25,11 @@ import { HomeListOptionsProvider, useHomeListOptions } from "./home-list-options
 
 const ENVIRONMENT = "env-1" as EnvironmentId;
 const AVAILABLE = new Set([ENVIRONMENT]);
+
+beforeEach(() => {
+  harness.saved = [];
+  harness.syncedBotEnvironments = [];
+});
 
 it("saves the scope from every update made in one event", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -56,12 +69,16 @@ it("saves the scope from every update made in one event", async () => {
   });
   expect(controls!.options.selectedEnvironmentId).toBe(ENVIRONMENT);
   expect(controls!.options.selectedProjectKeys).toEqual([first, second]);
+  // Selecting an environment also retargets the bottom Bot tab.
+  expect(harness.syncedBotEnvironments).toEqual([ENVIRONMENT]);
 
   act(() => controls!.setSelectedEnvironmentId(null));
   expect(controls!.options.selectedProjectKeys).toEqual([first, second]);
   expect(harness.saved.at(-1)).toEqual({
     threadListFilters: { environmentId: null, projectKey: null, projectKeys: [first, second] },
   });
+  // Returning to "all environments" clears the Bot tab's environment too.
+  expect(harness.syncedBotEnvironments).toEqual([ENVIRONMENT, null]);
 
   act(() => controls!.setSelectedProjectKeys([first]));
   expect(harness.saved.at(-1)).toEqual({
@@ -71,6 +88,8 @@ it("saves the scope from every update made in one event", async () => {
   expect(harness.saved.at(-1)).toEqual({
     threadListFilters: { environmentId: null, projectKey: null },
   });
+  // Project-only changes must leave the Bot environment untouched.
+  expect(harness.syncedBotEnvironments).toEqual([ENVIRONMENT, null]);
 });
 
 it.each([

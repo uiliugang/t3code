@@ -11,11 +11,10 @@ const { Children, mocks } = vi.hoisted(() => ({
       string,
       { settings: Record<string, unknown>; environment: { label: string } }
     >(),
-    configsAtom: { kind: "configs" },
     dispatch: vi.fn(),
     navigate: vi.fn(),
-    selectedEnvironmentId: null as string | null,
-    setSelectedEnvironmentId: vi.fn(),
+    preferredEnvironmentId: null as string | null,
+    setPreferredBotEnvironmentId: vi.fn(),
   },
 }));
 
@@ -23,8 +22,7 @@ vi.mock("react-native", () => ({
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: (atom: unknown) => (atom === mocks.configsAtom ? mocks.serverConfigs : false),
-  useAtom: () => [mocks.selectedEnvironmentId, mocks.setSelectedEnvironmentId],
+  useAtomValue: () => false,
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ dispatch: mocks.dispatch, navigate: mocks.navigate }),
@@ -44,11 +42,46 @@ vi.mock("../../state/use-thread-selection", async () => {
   const { createContext } = await import("react");
   return { ThreadSelectionOverrideContext: createContext(null) };
 });
-vi.mock("../../state/workspace", () => ({
-  useWorkspaceState: () => ({ environments: mocks.environments }),
-}));
+vi.mock("../../state/bot", () => {
+  const targets = () =>
+    mocks.environments
+      .filter((environment) => environment.connectionState === "connected")
+      .flatMap((environment) => {
+        const config = mocks.serverConfigs.get(environment.environmentId);
+        return config?.settings.botEnabled === true
+          ? [
+              {
+                environmentId: environment.environmentId,
+                label: config.environment.label,
+                settings: config.settings,
+              },
+            ]
+          : [];
+      });
+  const activeTarget = () => {
+    const all = targets();
+    return (
+      (mocks.preferredEnvironmentId !== null
+        ? all.find((target) => target.environmentId === mocks.preferredEnvironmentId)
+        : undefined) ??
+      all[0] ??
+      null
+    );
+  };
+  return {
+    useActiveBotTargets: targets,
+    useActiveBotTarget: activeTarget,
+    useActiveBotName: () => {
+      const name = activeTarget()?.settings.botName;
+      return typeof name === "string" ? name : "Bot";
+    },
+    setPreferredBotEnvironmentId: (environmentId: string | null) => {
+      mocks.preferredEnvironmentId = environmentId;
+      mocks.setPreferredBotEnvironmentId(environmentId);
+    },
+  };
+});
 vi.mock("../../state/server", () => ({
-  environmentServerConfigsAtom: mocks.configsAtom,
   serverEnvironment: {
     ensureBot: { permissionAtom: () => "ensure-bot" },
     mutateWechat: { permissionAtom: () => "mutate-wechat" },
@@ -122,8 +155,8 @@ beforeEach(() => {
   container = document.createElement("div");
   root = createRoot(container);
   mocks.dispatch.mockClear();
-  mocks.setSelectedEnvironmentId.mockClear();
-  mocks.selectedEnvironmentId = null;
+  mocks.setPreferredBotEnvironmentId.mockClear();
+  mocks.preferredEnvironmentId = null;
   mocks.environments = [];
   mocks.serverConfigs.clear();
 });
@@ -180,10 +213,10 @@ it("opens on the preferred environment and switches it from the environment menu
     environment: { label: "Machine B" },
   });
 
-  mocks.selectedEnvironmentId = "env-b";
+  mocks.preferredEnvironmentId = "env-b";
   act(() => root.render(<BotRouteScreen />));
   expect(container.querySelector('[data-testid="appbar-title"]')?.textContent).toBe("Beta");
 
   act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Machine A"]')!.click());
-  expect(mocks.setSelectedEnvironmentId).toHaveBeenCalledWith("env-a");
+  expect(mocks.setPreferredBotEnvironmentId).toHaveBeenCalledWith("env-a");
 });

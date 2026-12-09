@@ -1,34 +1,120 @@
-import { EnvironmentId } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import {
+  DEFAULT_BOT_ICON,
+  DEFAULT_BOT_NAME,
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  type ServerSettings,
+} from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-// state/bot only needs these two atoms lazily inside its computed atoms; stub them
-// so this unit test never loads the connection runtime (and React Native) behind them.
-vi.mock("./server", () => ({
-  environmentServerConfigsAtom: { kind: "server-configs" },
-}));
-vi.mock("./workspace", () => ({
-  workspaceConnections: { environmentsAtom: { kind: "environments" } },
-}));
+import type { Preferences } from "../persistence/mobile-preferences";
+
+interface StubEnvironment {
+  readonly environmentId: EnvironmentId;
+  readonly connectionState: string;
+}
+
+interface StubConfig {
+  readonly environment: { readonly label: string };
+  readonly settings: ServerSettings;
+}
+
+// state/bot only reads these atoms, so stub them with writable atoms. This keeps the unit test off
+// the connection runtime (and React Native) behind the real modules.
+vi.mock("./server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { environmentServerConfigsAtom: Atom.make(new Map<EnvironmentId, StubConfig>()) };
+});
+vi.mock("./workspace", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    workspaceConnections: { environmentsAtom: Atom.make<ReadonlyArray<StubEnvironment>>([]) },
+  };
+});
+vi.mock("./preferences", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return {
+    mobilePreferencesAtom: Atom.make(AsyncResult.success<Preferences>({})),
+  };
+});
 
 import { appAtomRegistry } from "./atom-registry";
-import { preferredBotEnvironmentIdAtom, setPreferredBotEnvironmentId } from "./bot";
+import {
+  activeBotEnabledAtom,
+  activeBotIconAtom,
+  activeBotNameAtom,
+  activeBotTargetAtom,
+  activeBotTargetsAtom,
+  preferredBotEnvironmentIdAtom,
+  setPreferredBotEnvironmentId,
+  syncWorkspaceBotEnvironmentId,
+  workspaceBotEnvironmentIdAtom,
+} from "./bot";
+import { mobilePreferencesAtom } from "./preferences";
+import { environmentServerConfigsAtom } from "./server";
+import { workspaceConnections } from "./workspace";
 
 const envA = EnvironmentId.make("env-a");
 const envB = EnvironmentId.make("env-b");
+const envC = EnvironmentId.make("env-c");
+
+// The mocked atoms carry broader real types than these tests need; narrow them to the writable
+// shape so seeding state stays type-safe.
+const environmentsAtom = workspaceConnections.environmentsAtom as unknown as Atom.Writable<
+  ReadonlyArray<StubEnvironment>
+>;
+const serverConfigsAtom = environmentServerConfigsAtom as unknown as Atom.Writable<
+  ReadonlyMap<EnvironmentId, StubConfig>
+>;
+const preferencesAtom = mobilePreferencesAtom as unknown as Atom.Writable<
+  AsyncResult.AsyncResult<Preferences, never>
+>;
 
 // Control atom without keepAlive: proves the registry's 0ms idle sweep really runs
 // under these fake timers, so the preferred atom's survival is not a false positive.
 const collectedAtom = Atom.make<EnvironmentId | null>(null);
 
+function configFor(
+  label: string,
+  settings: Partial<Pick<ServerSettings, "botEnabled" | "botName" | "botIcon">>,
+): StubConfig {
+  return {
+    environment: { label },
+    settings: { ...DEFAULT_SERVER_SETTINGS, ...settings },
+  };
+}
+
+function setEnvironments(environments: ReadonlyArray<StubEnvironment>): void {
+  appAtomRegistry.set(environmentsAtom, environments);
+}
+
+function setConfigs(configs: ReadonlyArray<readonly [EnvironmentId, StubConfig]>): void {
+  appAtomRegistry.set(serverConfigsAtom, new Map(configs));
+}
+
+function setPersistedFilter(environmentId: EnvironmentId | null): void {
+  appAtomRegistry.set(
+    preferencesAtom,
+    AsyncResult.success<Preferences>({
+      threadListFilters: { environmentId, projectKey: null },
+    }),
+  );
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
-  appAtomRegistry.set(preferredBotEnvironmentIdAtom, null);
   vi.runAllTimers();
+  appAtomRegistry.set(preferredBotEnvironmentIdAtom, null);
+  appAtomRegistry.set(workspaceBotEnvironmentIdAtom, undefined);
+  appAtomRegistry.set(preferencesAtom, AsyncResult.success<Preferences>({}));
+  appAtomRegistry.set(serverConfigsAtom, new Map());
+  appAtomRegistry.set(environmentsAtom, []);
 });
 
 afterEach(() => {
   appAtomRegistry.set(preferredBotEnvironmentIdAtom, null);
+  appAtomRegistry.set(workspaceBotEnvironmentIdAtom, undefined);
   vi.runAllTimers();
   vi.useRealTimers();
 });
@@ -56,6 +142,15 @@ it("keeps the preferred environment after a subscriber mounts and then unmounts"
   expect(appAtomRegistry.get(preferredBotEnvironmentIdAtom)).toBe(envB);
 });
 
+it("keeps the workspace environment across the idle sweep with no subscriber", () => {
+  syncWorkspaceBotEnvironmentId(envB);
+  expect(appAtomRegistry.get(workspaceBotEnvironmentIdAtom)).toBe(envB);
+
+  vi.runAllTimers();
+
+  expect(appAtomRegistry.get(workspaceBotEnvironmentIdAtom)).toBe(envB);
+});
+
 it("resets an atom without keepAlive, proving the idle sweep is active", () => {
   appAtomRegistry.set(collectedAtom, envA);
   expect(appAtomRegistry.get(collectedAtom)).toBe(envA);
@@ -63,4 +158,135 @@ it("resets an atom without keepAlive, proving the idle sweep is active", () => {
   vi.runAllTimers();
 
   expect(appAtomRegistry.get(collectedAtom)).toBeNull();
+});
+
+it("adopts the persisted Home environment filter on cold start", () => {
+  setEnvironments([
+    { environmentId: envA, connectionState: "connected" },
+    { environmentId: envB, connectionState: "connected" },
+  ]);
+  setConfigs([
+    [envA, configFor("哈基米", { botEnabled: true, botName: "哈基米", botIcon: "paw" })],
+    [envB, configFor("七喜", { botEnabled: true, botName: "七喜", botIcon: "cat" })],
+  ]);
+  setPersistedFilter(envB);
+
+  expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envB);
+  expect(appAtomRegistry.get(activeBotNameAtom)).toBe("七喜");
+  expect(appAtomRegistry.get(activeBotIconAtom)).toBe("cat");
+});
+
+it("falls back to another Bot environment when the filter is cleared, ignoring a stale preference", () => {
+  setEnvironments([
+    { environmentId: envA, connectionState: "connected" },
+    { environmentId: envB, connectionState: "connected" },
+  ]);
+  setConfigs([
+    [envA, configFor("哈基米", { botEnabled: true, botName: "哈基米", botIcon: "paw" })],
+    [envB, configFor("七喜", { botEnabled: true, botName: "七喜", botIcon: "cat" })],
+  ]);
+  // The persisted filter still names envB while the asynchronous save of "all environments" has
+  // not landed yet.
+  setPersistedFilter(envB);
+
+  syncWorkspaceBotEnvironmentId(null);
+
+  expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envA);
+  expect(appAtomRegistry.get(activeBotNameAtom)).toBe("哈基米");
+  expect(appAtomRegistry.get(activeBotIconAtom)).toBe("paw");
+});
+
+it("does not flash the stale Bot environment when the filter selects one with Bot disabled", () => {
+  setEnvironments([
+    { environmentId: envA, connectionState: "connected" },
+    { environmentId: envB, connectionState: "connected" },
+    { environmentId: envC, connectionState: "connected" },
+  ]);
+  setConfigs([
+    [envA, configFor("哈基米", { botEnabled: true, botName: "哈基米", botIcon: "paw" })],
+    [envB, configFor("七喜", { botEnabled: true, botName: "七喜", botIcon: "cat" })],
+    [envC, configFor("无 Bot", { botEnabled: false })],
+  ]);
+  setPersistedFilter(envB);
+
+  syncWorkspaceBotEnvironmentId(envC);
+
+  expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envA);
+  expect(appAtomRegistry.get(activeBotNameAtom)).toBe("哈基米");
+});
+
+it("lets an explicit Bot override win, then degrades to the workspace environment", () => {
+  setEnvironments([
+    { environmentId: envA, connectionState: "connected" },
+    { environmentId: envB, connectionState: "connected" },
+  ]);
+  setConfigs([
+    [envA, configFor("哈基米", { botEnabled: true, botName: "哈基米", botIcon: "paw" })],
+    [envB, configFor("七喜", { botEnabled: true, botName: "七喜", botIcon: "cat" })],
+  ]);
+  setPersistedFilter(envA);
+
+  syncWorkspaceBotEnvironmentId(envB);
+  expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envB);
+
+  setPreferredBotEnvironmentId(envA);
+  expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envA);
+
+  // envA drops offline: the override no longer qualifies and the workspace environment takes over.
+  setEnvironments([
+    { environmentId: envA, connectionState: "connecting" },
+    { environmentId: envB, connectionState: "connected" },
+  ]);
+  expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envB);
+  expect(appAtomRegistry.get(activeBotNameAtom)).toBe("七喜");
+
+  // envA returns but has Bot disabled: the stale override still must not point the tab at it.
+  setEnvironments([
+    { environmentId: envA, connectionState: "connected" },
+    { environmentId: envB, connectionState: "connected" },
+  ]);
+  setConfigs([
+    [envA, configFor("哈基米", { botEnabled: false })],
+    [envB, configFor("七喜", { botEnabled: true, botName: "七喜", botIcon: "cat" })],
+  ]);
+  expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envB);
+
+  // Switching the Home filter clears the manual override.
+  syncWorkspaceBotEnvironmentId(envB);
+  expect(appAtomRegistry.get(preferredBotEnvironmentIdAtom)).toBeNull();
+  expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envB);
+});
+
+it("lists only connected environments with Bot enabled", () => {
+  setEnvironments([
+    { environmentId: envA, connectionState: "connected" },
+    { environmentId: envB, connectionState: "connected" },
+    { environmentId: envC, connectionState: "connecting" },
+  ]);
+  setConfigs([
+    [envA, configFor("哈基米", { botEnabled: true, botName: "哈基米", botIcon: "paw" })],
+    [envB, configFor("七喜", { botEnabled: false })],
+    [envC, configFor("未连接", { botEnabled: true, botName: "未连接" })],
+  ]);
+
+  expect(appAtomRegistry.get(activeBotTargetsAtom).map((target) => target.environmentId)).toEqual([
+    envA,
+  ]);
+});
+
+it("reports the default bot name, icon and disabled state when no connected Bot exists", () => {
+  setEnvironments([
+    { environmentId: envA, connectionState: "connected" },
+    { environmentId: envB, connectionState: "connecting" },
+  ]);
+  setConfigs([
+    [envA, configFor("无 Bot", { botEnabled: false })],
+    [envB, configFor("未连接", { botEnabled: true, botName: "未连接" })],
+  ]);
+
+  expect(appAtomRegistry.get(activeBotTargetsAtom)).toEqual([]);
+  expect(appAtomRegistry.get(activeBotTargetAtom)).toBeNull();
+  expect(appAtomRegistry.get(activeBotEnabledAtom)).toBe(false);
+  expect(appAtomRegistry.get(activeBotNameAtom)).toBe(DEFAULT_BOT_NAME);
+  expect(appAtomRegistry.get(activeBotIconAtom)).toBe(DEFAULT_BOT_ICON);
 });
