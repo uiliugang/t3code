@@ -3245,21 +3245,6 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
-    if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
-
-    if (
-      event.key === "Backspace" &&
-      query === "" &&
-      isSubmenu &&
-      !event.repeat &&
-      !event.nativeEvent.isComposing &&
-      event.keyCode !== 229
-    ) {
-      event.preventDefault();
-      popView();
-      return;
-    }
-
     if (
       currentView?.groups[0]?.value === NEW_THREAD_IN_GROUP &&
       !event.nativeEvent.isComposing &&
@@ -3303,6 +3288,19 @@ function OpenCommandPaletteDialog(props: {
     }
 
     if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
+
+    if (
+      event.key === "Backspace" &&
+      query === "" &&
+      isSubmenu &&
+      !event.repeat &&
+      !event.nativeEvent.isComposing &&
+      event.keyCode !== 229
+    ) {
+      event.preventDefault();
+      popView();
+      return;
+    }
 
     if (event.key === "Tab" && isBrowsing && !relativePathNeedsActiveProject) {
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
