@@ -89,6 +89,7 @@ function setup(
   };
   let closed = 0;
   let reads = 0;
+  const readTransitions: boolean[] = [];
   let mcmReads = 0;
   let mcmFailure: Mcm.McmReleaseError["reason"] | undefined;
   let failWrite = false;
@@ -143,9 +144,10 @@ function setup(
             }),
         }),
         Layer.mock(Issues.IssueService)({
-          read: () =>
+          read: (input) =>
             Effect.sync(() => {
               reads++;
+              readTransitions.push(input.includeTransitions ?? true);
               return detail;
             }),
           setState: () =>
@@ -208,6 +210,7 @@ function setup(
     detail: () => detail,
     closed: () => closed,
     reads: () => reads,
+    readTransitions: () => readTransitions,
     mcmReads: () => mcmReads,
     failMcm: (reason: Mcm.McmReleaseError["reason"]) => {
       mcmFailure = reason;
@@ -672,3 +675,112 @@ it.effect(
     }).pipe(Effect.provide(test.layer), Effect.scoped);
   },
 );
+
+it.effect.each(["not-found", "forbidden"] as const)(
+  "parks a version after three consecutive terminal MCM %s lookups and recovers on edit or refresh",
+  (reason) => {
+    const test = setup("meituan", 2);
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const item = test.item();
+      const json = yield* encodeItemJson(item);
+      yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      test.failMcm(reason);
+
+      // The first two failures stay on the bounded 1min / 2min backoff.
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(1);
+      yield* TestClock.adjust("60 seconds");
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(2);
+      yield* TestClock.adjust("2 minutes");
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(3);
+
+      // The third consecutive terminal failure parks this version for good.
+      yield* TestClock.adjust("1 hour");
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(3);
+
+      // Editing the item bumps its version, which makes the parked backoff stale.
+      yield* test.edit();
+      yield* sync.drain();
+      expect(test.mcmReads()).toBe(4);
+
+      // Explicit refresh clears the parked backoff; a repaired plan converges again.
+      test.recoverMcm();
+      test.publish(2);
+      yield* sync.refresh(test.item().id);
+      expect(test.mcmReads()).toBe(5);
+      expect(test.closed()).toBe(1);
+      expect(test.item().delivery?.syncError).toBeNull();
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  },
+);
+
+it.effect("resets the terminal MCM counter when another failure interrupts it", () => {
+  const test = setup("meituan", 2);
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const item = test.item();
+    const json = yield* encodeItemJson(item);
+    yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
+    const sync = yield* DeliverySync.DeliverySyncReactor;
+
+    test.failMcm("not-found");
+    yield* sync.drain();
+    expect(test.mcmReads()).toBe(1);
+    yield* TestClock.adjust("60 seconds");
+    yield* sync.drain();
+    expect(test.mcmReads()).toBe(2);
+
+    // A timeout is not terminal, so it resets the run of terminal failures.
+    test.failMcm("timeout");
+    yield* TestClock.adjust("2 minutes");
+    yield* sync.drain();
+    expect(test.mcmReads()).toBe(3);
+
+    test.failMcm("not-found");
+    yield* TestClock.adjust("4 minutes");
+    yield* sync.drain();
+    expect(test.mcmReads()).toBe(4);
+    yield* TestClock.adjust("8 minutes");
+    yield* sync.drain();
+    expect(test.mcmReads()).toBe(5);
+
+    // Had the timeout not reset the count, this would already be parked. It still probes once
+    // more, and only the third consecutive terminal failure parks the version.
+    yield* TestClock.adjust("16 minutes");
+    yield* sync.drain();
+    expect(test.mcmReads()).toBe(6);
+    yield* TestClock.adjust("1 hour");
+    yield* sync.drain();
+    expect(test.mcmReads()).toBe(6);
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});
+
+it.effect("reads ONES transitions only when completing an open issue", () => {
+  const test = setup("meituan", 2);
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const item = test.item();
+    const json = yield* encodeItemJson(item);
+    yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, 0, ${json})`;
+    const sync = yield* DeliverySync.DeliverySyncReactor;
+
+    // Without a complete release this drain only plans MCM work, so it needs no transitions.
+    yield* sync.drain();
+    expect(test.readTransitions().every((value) => value === false)).toBe(true);
+
+    test.publish(2);
+    yield* sync.drain();
+    expect(test.readTransitions().some((value) => value === true)).toBe(true);
+    expect(test.closed()).toBe(1);
+
+    // The issue is now done, so later drains stay on the light read.
+    const settled = test.readTransitions().length;
+    yield* sync.drain();
+    expect(test.readTransitions().slice(settled).includes(true)).toBe(false);
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});

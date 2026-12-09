@@ -349,4 +349,67 @@ describe("MEP issue board", () => {
         expect(calls.filter((args) => args[0] === "workitem-create")).toHaveLength(2);
       }),
   );
+  it.effect("queries workflow transitions only when the caller needs them", () =>
+    Effect.gen(function* () {
+      const calls: ReadonlyArray<string>[] = [];
+      const board = yield* Board.make.pipe(
+        Effect.provide(
+          TestHost.layer({
+            process: {
+              run: (input) => {
+                calls.push(input.args);
+                return Effect.succeed(
+                  TestHost.processOutput(
+                    input.args[0] === "workitem-create"
+                      ? "工作项 ID： 9"
+                      : input.args[0] === "field-opt"
+                        ? '[{"value":"DONE","displayValue":"完成","extra":{"category":"DONE"}}]'
+                        : JSON.stringify(row),
+                  ),
+                );
+              },
+            },
+          }),
+        ),
+      );
+      const light = yield* board.read({
+        cwd: "/repo",
+        source,
+        id: "1",
+        includeTransitions: false,
+      });
+      expect(light.transitions).toEqual([]);
+      expect(calls.some((args) => args[0] === "field-opt")).toBe(false);
+
+      const full = yield* board.read({ cwd: "/repo", source, id: "1" });
+      expect(full.transitions).toEqual([{ value: "DONE", label: "完成", category: "DONE" }]);
+      expect(calls.filter((args) => args[0] === "field-opt")).toHaveLength(1);
+
+      // A numeric-id search and the post-create verification only return the issue fields.
+      calls.length = 0;
+      expect(
+        (yield* board.search({
+          cwd: "/repo",
+          source,
+          assignee: "all",
+          query: "#1",
+          page: 1,
+        })).issues.map((issue) => issue.id),
+      ).toEqual(["1"]);
+      const created = yield* board.create({
+        cwd: "/repo",
+        source,
+        projectId: ProjectId.make("p"),
+        provider: "meituan",
+        type: "REQUIREMENT",
+        subtype: "267596",
+        title: "Title",
+        body: "",
+        assignees: [],
+        fields: {},
+      });
+      expect(created.id).toBe("1");
+      expect(calls.some((args) => args[0] === "field-opt")).toBe(false);
+    }),
+  );
 });

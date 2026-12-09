@@ -91,7 +91,9 @@ export class IssueService extends Context.Service<
     readonly list: (
       input: RequirementIssueListInput,
     ) => Effect.Effect<typeof RequirementIssueListResult.Type, RequirementIssueError>;
-    readonly read: (input: typeof IssueReadInput.Type) => ReturnType<Board["read"]>;
+    readonly read: (
+      input: typeof IssueReadInput.Type & { readonly includeTransitions?: boolean },
+    ) => ReturnType<Board["read"]>;
     readonly people: (input: typeof IssuePeopleInput.Type) => ReturnType<Board["people"]>;
     readonly metadata: (input: typeof IssueMetadataInput.Type) => ReturnType<Board["metadata"]>;
     readonly create: (
