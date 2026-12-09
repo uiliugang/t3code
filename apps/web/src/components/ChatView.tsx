@@ -673,6 +673,7 @@ export default function ChatView(props: ChatViewProps) {
     reportFailure: false,
   });
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
+  const canWriteServerSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const setThreadRuntimeMode = useOrchestrationCommand(threadEnvironment.setRuntimeMode, {
     reportFailure: false,
   });
@@ -4368,7 +4369,7 @@ export default function ChatView(props: ChatViewProps) {
             ? botSupervisionDropTargetProps(routeThreadKey, {
                 environmentId,
                 alreadySupervised: isCurrentThreadSupervisedByBot,
-                canManage: readEnvironmentScope(environmentId, AuthSettingsWriteScope),
+                canManage: canWriteServerSettings,
               })
             : {})}
           className="relative flex min-h-0 min-w-0 flex-1"

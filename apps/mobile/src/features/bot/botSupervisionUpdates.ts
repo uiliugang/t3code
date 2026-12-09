@@ -23,6 +23,7 @@ export interface MobileBotSupervisionUpdateDeps {
 function createMobileBotSupervisionUpdates(deps: MobileBotSupervisionUpdateDeps) {
   const latestSettings = new Map<EnvironmentId, ServerSettings>();
   const queues = new Map<EnvironmentId, Promise<unknown>>();
+  const inFlightThreadKeys = new Set<string>();
 
   return {
     update(
@@ -30,6 +31,10 @@ function createMobileBotSupervisionUpdates(deps: MobileBotSupervisionUpdateDeps)
       threadId: ThreadId,
       action: "pause" | "resume",
     ): Promise<MobileBotSupervisionUpdateResult | null> {
+      const key = `${environmentId}:${threadId}`;
+      if (inFlightThreadKeys.has(key)) return Promise.resolve(null);
+      inFlightThreadKeys.add(key);
+
       const previous = queues.get(environmentId) ?? Promise.resolve();
       const next = previous
         .catch(() => {})
@@ -45,7 +50,13 @@ function createMobileBotSupervisionUpdates(deps: MobileBotSupervisionUpdateDeps)
         });
       queues.set(environmentId, next);
       return next.finally(() => {
-        if (queues.get(environmentId) === next) queues.delete(environmentId);
+        if (queues.get(environmentId) === next) {
+          queues.delete(environmentId);
+          // The queue drained, so the cached reply is no longer authoritative: a later write must
+          // re-read live settings to pick up changes made outside this queue.
+          latestSettings.delete(environmentId);
+        }
+        inFlightThreadKeys.delete(key);
       });
     },
   };

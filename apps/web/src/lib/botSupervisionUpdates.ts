@@ -52,7 +52,12 @@ export function createBotSupervisionUpdates(deps: BotSupervisionUpdateDeps) {
         });
       queues.set(environmentId, next);
       return next.finally(() => {
-        if (queues.get(environmentId) === next) queues.delete(environmentId);
+        if (queues.get(environmentId) === next) {
+          queues.delete(environmentId);
+          // The queue drained, so the cached reply is no longer authoritative: a later write must
+          // re-read live settings to pick up changes made outside this queue.
+          latestSettings.delete(environmentId);
+        }
         inFlightThreadKeys.delete(key);
       });
     },

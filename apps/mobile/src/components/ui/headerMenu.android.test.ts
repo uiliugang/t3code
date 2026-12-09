@@ -251,6 +251,30 @@ it("keeps only the leading compact primary menu when two would crowd the title",
   });
 });
 
+it("counts a direct action toward the overflow slot so two primary menus cannot crowd a narrow row", () => {
+  const supervisedBot: AppBarMenu = {
+    title: "Qixi",
+    icon: "cat",
+    statusDot: "active",
+    primaryInCompactAndroid: true,
+    items: [],
+  };
+  // 240dp beside a 144dp title fits two 48dp buttons; one goes to the action/overflow button.
+  expect(
+    splitAndroidHeaderControls([file], [supervisedBot, git], {
+      windowWidth: 320,
+      availableWidth: 240,
+      titleFontSize: 18,
+      buttonWidth: 48,
+    }),
+  ).toEqual({
+    visibleActions: [],
+    visibleMenus: [supervisedBot],
+    overflowActions: [file],
+    overflowMenus: [git],
+  });
+});
+
 it("restores the original menu order when unwrapping a single overflow menu", () => {
   expect(
     splitAndroidHeaderControls([], [terminal, git], {

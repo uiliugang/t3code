@@ -301,6 +301,34 @@ describe("createBotSupervisionUpdates", () => {
     expect(current.botWatchedThreadIds).toEqual(["thread-1" as ThreadId, "thread-2" as ThreadId]);
   });
 
+  it("re-reads live settings after the queue drains instead of reusing the stale reply", async () => {
+    let current = botSettings();
+    const patches: Array<{ readonly botWatchedThreadIds: ReadonlyArray<ThreadId> }> = [];
+    const updates = createBotSupervisionUpdates({
+      readSettings: () => current,
+      update: async (_environmentId, patch) => {
+        patches.push(patch);
+        current = { ...current, ...patch };
+        return AsyncResult.success(current);
+      },
+    });
+
+    await updates.update(ENVIRONMENT_ID, "thread-1" as ThreadId, "resume");
+    // Another surface (settings page, sidebar menu, another device) writes while the queue is idle.
+    current = {
+      ...current,
+      botWatchedThreadIds: [...current.botWatchedThreadIds, "external-thread" as ThreadId],
+    };
+
+    await updates.update(ENVIRONMENT_ID, "thread-2" as ThreadId, "resume");
+
+    expect(patches[1]!.botWatchedThreadIds).toEqual([
+      "thread-1" as ThreadId,
+      "external-thread" as ThreadId,
+      "thread-2" as ThreadId,
+    ]);
+  });
+
   it("ignores a duplicate request for the same thread while one is in flight", async () => {
     let release = () => {};
     const gate = new Promise<void>((resolve) => {

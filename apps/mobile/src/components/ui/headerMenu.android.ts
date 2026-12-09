@@ -63,8 +63,10 @@ export function splitAndroidHeaderControls(
         Math.floor((availableWidth - minimumTitleWidth) / buttonWidth),
       );
       let keepCount = primaryMenus.length;
-      const reservedOverflowSlots = overflowMenuCount > 0 ? 1 : 0;
-      while (keepCount > 1 && keepCount + reservedOverflowSlots > availableSlots) {
+      while (keepCount > 1) {
+        const hasOverflow =
+          actions.length > 0 || overflowMenuCount > 0 || keepCount < primaryMenus.length;
+        if (keepCount + (hasOverflow ? 1 : 0) <= availableSlots) break;
         keepCount -= 1;
       }
       visiblePrimaryMenus = primaryMenus.slice(0, keepCount);
