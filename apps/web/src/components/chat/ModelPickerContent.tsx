@@ -95,6 +95,16 @@ type ModelPickerItem = {
   isUnavailable?: boolean | undefined;
 };
 
+function isAdditiveModelSelectEvent(
+  event: Event | { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean },
+): boolean {
+  return (
+    ("shiftKey" in event && event.shiftKey === true) ||
+    ("metaKey" in event && event.metaKey === true) ||
+    ("ctrlKey" in event && event.ctrlKey === true)
+  );
+}
+
 export function resolveModelPickerSelectedModel(input: {
   driverKind: ProviderDriverKind | undefined;
   model: string;
@@ -1077,7 +1087,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       }
       const model = parseModelPickerModelKey(highlightedModelKeyRef.current);
       if (model) {
-        handleModelSelect(model.slug, model.instanceId, e.shiftKey);
+        handleModelSelect(model.slug, model.instanceId, isAdditiveModelSelectEvent(e));
       }
       return;
     }
@@ -1178,7 +1188,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               handleModelSelect(
                 model.slug,
                 model.instanceId,
-                "shiftKey" in details.event && details.event.shiftKey === true,
+                isAdditiveModelSelectEvent(details.event),
               );
             }
           }}
