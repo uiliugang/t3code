@@ -243,6 +243,27 @@ function HorizontalModelPickerSidebar(props: SidebarProps & { onFocusList?: () =
           setHoveredInstanceId={setHoveredInstanceId}
         />
       ))}
+      {props.onAddProvider ? (
+        <div className="relative shrink-0">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Toolbar.Button
+                  className="relative isolate flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground focus-visible:bg-foreground/10 focus-visible:text-foreground focus-visible:outline-none"
+                  onClick={props.onAddProvider}
+                  type="button"
+                  aria-label={m(msg("Add provider"))}
+                >
+                  <PlusIcon className="size-5 shrink-0" aria-hidden />
+                </Toolbar.Button>
+              }
+            />
+            <TooltipPopup side="top" sideOffset={PICKER_TOOLTIP_SIDE_OFFSET} align="center">
+              <T>Add provider</T>
+            </TooltipPopup>
+          </Tooltip>
+        </div>
+      ) : null}
     </Toolbar.Root>
   );
 }
