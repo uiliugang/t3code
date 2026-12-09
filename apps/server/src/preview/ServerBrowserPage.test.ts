@@ -574,6 +574,7 @@ describe("server browser click", () => {
     readonly click?: (options: unknown) => Promise<unknown>;
     readonly mouseClick?: (x: number, y: number, options: unknown) => Promise<unknown>;
     readonly scroll?: () => Promise<void>;
+    readonly isClosed?: () => boolean;
   }) => {
     const frame = {};
     const listeners = new Map<string, Set<(...args: Array<unknown>) => void>>();
@@ -594,6 +595,7 @@ describe("server browser click", () => {
     const listenerCount = (event: string) => listeners.get(event)?.size ?? 0;
     const page = {
       mainFrame: () => frame,
+      ...(options.isClosed === undefined ? {} : { isClosed: options.isClosed }),
       on,
       off,
       once: on,
@@ -665,6 +667,46 @@ describe("server browser click", () => {
     ).rejects.toMatchObject({
       tag: "PreviewAutomationExecutionError",
       message: expect.stringContaining("navigated before the click"),
+    });
+    expect(clicks).toHaveLength(0);
+  });
+
+  it("fails fast when the page navigates while the pointer moves to the click point", async () => {
+    const clicks: Array<unknown> = [];
+    const { page, frame, emit, listenerCount } = makeClickPage({
+      click: async (options) => {
+        clicks.push(options);
+      },
+    });
+    const pointer = () => {
+      queueMicrotask(() => emit("framenavigated", frame));
+      return hang();
+    };
+
+    await expect(
+      ServerBrowserPage.click(page, { selector: "#save", timeoutMs: 15_000 }, pointer),
+    ).rejects.toMatchObject({
+      tag: "PreviewAutomationExecutionError",
+      message: expect.stringContaining("navigated before the click"),
+    });
+    expect(clicks).toHaveLength(0);
+    for (const event of ["framenavigated", "close", "crash", "dialog"]) {
+      expect(listenerCount(event)).toBe(0);
+    }
+  });
+
+  it("fails fast when the page is already closed", async () => {
+    const clicks: Array<unknown> = [];
+    const { page } = makeClickPage({
+      isClosed: () => true,
+      click: async (options) => {
+        clicks.push(options);
+      },
+    });
+
+    await expect(ServerBrowserPage.click(page, { selector: "#save" })).rejects.toMatchObject({
+      tag: "PreviewAutomationExecutionError",
+      message: expect.stringContaining("closed"),
     });
     expect(clicks).toHaveLength(0);
   });

@@ -969,10 +969,14 @@ const canWatchPageEvents = (page: Page) =>
   typeof page.off === "function" &&
   typeof page.mainFrame === "function";
 
-/** Locator work must stop as soon as the page it targets navigates away or closes. */
+/**
+ * Locator work must stop as soon as the page it targets navigates away or closes. A
+ * coordinate click is allowed to navigate the page, so it watches only close and crash.
+ */
 const watchTargetPoint = (
   page: Page,
   mainFrame: Frame,
+  options: { readonly navigation: boolean },
 ): { readonly raced: Promise<never>; readonly dispose: () => void } => {
   let dispose = constVoid;
   const raced = new Promise<never>((_, reject) => {
@@ -994,12 +998,15 @@ const watchTargetPoint = (
       page.off("close", onClose);
       page.off("crash", onCrash);
     };
-    page.on("framenavigated", onNavigate);
+    if (options.navigation) page.on("framenavigated", onNavigate);
     page.on("close", onClose);
     page.on("crash", onCrash);
   });
   return { raced, dispose };
 };
+
+/** Synchronous pointer work must not wait on a page that already closed. */
+const pageAlreadyClosed = (page: Page) => typeof page.isClosed === "function" && page.isClosed();
 
 const clickTarget = async (
   page: Page,
@@ -1008,22 +1015,32 @@ const clickTarget = async (
   timeout: () => number,
   pointer: PointerReporter,
 ) => {
+  if (pageAlreadyClosed(page)) throw pageEventErrors.closed();
   const mainFrame = canWatchPageEvents(page) ? page.mainFrame() : undefined;
   const pointAttempt = targetPoint(page, locator, input, timeout);
   // A lifecycle event can win the race below, so handle the point attempt's rejection here too.
   void pointAttempt.catch(constVoid);
+  // Live until the click is dispatched: the pointer may wait on a cursor animation, and a
+  // navigation or close during that wait would otherwise be seen only after the click timeout.
   const pointWatch =
-    locator === null || mainFrame === undefined ? undefined : watchTargetPoint(page, mainFrame);
+    mainFrame === undefined
+      ? undefined
+      : watchTargetPoint(page, mainFrame, { navigation: locator !== null });
   let point: { readonly x: number; readonly y: number };
   try {
     point =
       pointWatch === undefined
         ? await pointAttempt
         : await Promise.race([pointAttempt, pointWatch.raced]);
+    const pointerAttempt = pointer(point, "click");
+    // The watch may win the race; a late pointer rejection must not go unhandled.
+    void pointerAttempt.catch(constVoid);
+    await (pointWatch === undefined
+      ? pointerAttempt
+      : Promise.race([pointerAttempt, pointWatch.raced]));
   } finally {
     pointWatch?.dispose();
   }
-  await pointer(point, "click");
   const options = { button: input.button ?? "left", clickCount: input.clickCount ?? 1 } as const;
   const clicked =
     locator === null

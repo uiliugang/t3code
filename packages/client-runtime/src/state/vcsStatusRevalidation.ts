@@ -15,8 +15,12 @@ interface CoordinatorTarget {
 
 interface CoordinatorState {
   readonly activeTargets: Map<string, CoordinatorTarget>;
-  readonly inFlight: Set<string>;
+  /** Counts overlapping refreshes per checkout; a forced reconnect can overlap a wake refresh. */
+  readonly inFlight: Map<string, number>;
   readonly lastRefreshedAt: Map<string, number>;
+  /** Wake targets queued for this registry's shared worker pool. */
+  readonly pendingWakeKeys: Set<string>;
+  activeWakeWorkers: number;
   unsubscribeWake: (() => void) | undefined;
   wakeTimer: ReturnType<typeof setTimeout> | undefined;
 }
@@ -49,15 +53,16 @@ export function createVcsStatusRevalidationAtomFamily<
   const wakeMaxConcurrency = input.wakeMaxConcurrency ?? Number.POSITIVE_INFINITY;
 
   const coordinators = new WeakMap<AtomRegistry.AtomRegistry, CoordinatorState>();
-  const targets = new Map<string, VcsStatusRevalidationTarget>();
 
   const coordinatorFor = (registry: AtomRegistry.AtomRegistry): CoordinatorState => {
     let state = coordinators.get(registry);
     if (state === undefined) {
       state = {
         activeTargets: new Map(),
-        inFlight: new Set(),
+        inFlight: new Map(),
         lastRefreshedAt: new Map(),
+        pendingWakeKeys: new Set(),
+        activeWakeWorkers: 0,
         unsubscribeWake: undefined,
         wakeTimer: undefined,
       };
@@ -72,14 +77,14 @@ export function createVcsStatusRevalidationAtomFamily<
     key: string,
     options: { readonly force?: boolean } = {},
   ): Promise<void> => {
-    const alreadyInFlight = state.inFlight.has(key);
-    if (alreadyInFlight && options.force !== true) return;
+    const inFlight = state.inFlight.get(key) ?? 0;
+    if (inFlight > 0 && options.force !== true) return;
     const entry = state.activeTargets.get(key);
     if (entry === undefined) return;
-    // A forced reconnect may overlap an in-flight wake refresh; only the run that
-    // owns the slot clears it, so a forced run never drops another's dedupe.
-    const ownsSlot = !alreadyInFlight;
-    if (ownsSlot) state.inFlight.add(key);
+    // A forced reconnect bypasses the cooldown and may run alongside an in-flight wake
+    // refresh. Counting runs per checkout keeps the in-flight state until the last one
+    // settles, so no overlap clears another's dedupe slot.
+    state.inFlight.set(key, inFlight + 1);
     state.lastRefreshedAt.set(key, Date.now());
     try {
       const { environmentId, cwd } = entry.target;
@@ -92,8 +97,33 @@ export function createVcsStatusRevalidationAtomFamily<
       );
       input.onRefreshed?.(result);
     } finally {
-      if (ownsSlot) state.inFlight.delete(key);
+      const remaining = (state.inFlight.get(key) ?? 1) - 1;
+      if (remaining <= 0) state.inFlight.delete(key);
+      else state.inFlight.set(key, remaining);
       state.lastRefreshedAt.set(key, Date.now());
+    }
+  };
+
+  const wakeWorker = async (
+    state: CoordinatorState,
+    registry: AtomRegistry.AtomRegistry,
+  ): Promise<void> => {
+    try {
+      for (;;) {
+        const next = state.pendingWakeKeys.values().next();
+        if (next.done === true) return;
+        const key = next.value;
+        state.pendingWakeKeys.delete(key);
+        // The target may have unmounted, been refreshed by a reconnect, or been
+        // refreshed by an earlier worker while it waited in the shared queue.
+        if (!state.activeTargets.has(key) || state.inFlight.has(key)) continue;
+        const last = state.lastRefreshedAt.get(key);
+        if (wakeCooldownMs > 0 && last !== undefined && Date.now() - last < wakeCooldownMs)
+          continue;
+        await refreshTarget(state, registry, key).catch(() => undefined);
+      }
+    } finally {
+      state.activeWakeWorkers -= 1;
     }
   };
 
@@ -105,28 +135,22 @@ export function createVcsStatusRevalidationAtomFamily<
         state.lastRefreshedAt.delete(key);
       }
     }
-    const keys: Array<string> = [];
+    // The queue is shared across wake rounds, so a second wake while workers are busy
+    // only tops up the pool instead of starting a parallel one.
     for (const key of state.activeTargets.keys()) {
-      if (state.inFlight.has(key)) continue;
+      if (state.inFlight.has(key) || state.pendingWakeKeys.has(key)) continue;
       const last = state.lastRefreshedAt.get(key);
       if (wakeCooldownMs > 0 && last !== undefined && now - last < wakeCooldownMs) continue;
-      keys.push(key);
+      state.pendingWakeKeys.add(key);
     }
-    if (keys.length === 0) return;
-    const concurrency = Number.isFinite(wakeMaxConcurrency)
-      ? Math.max(1, Math.min(Math.floor(wakeMaxConcurrency), keys.length))
-      : keys.length;
-    let next = 0;
-    const worker = async (): Promise<void> => {
-      for (;;) {
-        const key = keys[next++];
-        if (key === undefined) return;
-        // The target may have unmounted or another refresh may own it while queued.
-        if (!state.activeTargets.has(key) || state.inFlight.has(key)) continue;
-        await refreshTarget(state, registry, key).catch(() => undefined);
-      }
-    };
-    void Promise.all(Array.from({ length: concurrency }, () => worker()));
+    const cap = Number.isFinite(wakeMaxConcurrency)
+      ? Math.max(1, Math.floor(wakeMaxConcurrency))
+      : Number.POSITIVE_INFINITY;
+    const desired = Math.min(cap, state.pendingWakeKeys.size);
+    while (state.activeWakeWorkers < desired) {
+      state.activeWakeWorkers += 1;
+      void wakeWorker(state, registry);
+    }
   };
 
   const ensureWakeSubscription = (
@@ -149,17 +173,15 @@ export function createVcsStatusRevalidationAtomFamily<
       clearTimeout(state.wakeTimer);
       state.wakeTimer = undefined;
     }
+    state.pendingWakeKeys.clear();
     const unsubscribe = state.unsubscribeWake;
     state.unsubscribeWake = undefined;
     unsubscribe?.();
   };
 
   const family = Atom.family((key: string) => {
-    const target = targets.get(key);
-    if (target === undefined) {
-      throw new Error(`Unknown VCS status revalidation target: ${key}`);
-    }
-    const { environmentId } = target;
+    const [environmentId, cwd] = JSON.parse(key) as [EnvironmentId, string];
+    const target: VcsStatusRevalidationTarget = { environmentId, cwd };
 
     const registrationAtom = Atom.make((get) => {
       const state = coordinatorFor(get.registry);
@@ -167,6 +189,7 @@ export function createVcsStatusRevalidationAtomFamily<
       ensureWakeSubscription(state, get.registry);
       get.addFinalizer(() => {
         state.activeTargets.delete(key);
+        state.pendingWakeKeys.delete(key);
         if (state.activeTargets.size === 0) {
           teardownWake(state);
         }
@@ -176,8 +199,9 @@ export function createVcsStatusRevalidationAtomFamily<
     return Atom.make((get) => {
       get(registrationAtom);
       const connected = input.connected;
-      // Rebuilds only when the connection flag flips, so each reconnect refreshes
-      // once. Reconnects bypass the wake cooldown but still reuse in-flight dedupe.
+      // Rebuilds only when the connection flag flips, so each reconnect refreshes once.
+      // A reconnect bypasses the wake cooldown and may run alongside an in-flight wake
+      // refresh; it is never deduped against one.
       if (connected !== undefined && get(connected(environmentId))) {
         void refreshTarget(coordinatorFor(get.registry), get.registry, key, {
           force: true,
@@ -189,11 +213,6 @@ export function createVcsStatusRevalidationAtomFamily<
   const idle = Atom.make<void>(undefined).pipe(Atom.withLabel("vcs-status-revalidation:idle"));
   return (rawTarget: VcsStatusRevalidationTarget | null): Atom.Atom<void> => {
     if (rawTarget === null) return idle;
-    const key = keyOf(rawTarget);
-    targets.set(key, {
-      environmentId: rawTarget.environmentId,
-      cwd: rawTarget.cwd,
-    });
-    return family(key);
+    return family(keyOf(rawTarget));
   };
 }

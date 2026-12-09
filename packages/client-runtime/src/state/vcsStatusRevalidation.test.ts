@@ -241,6 +241,72 @@ describe("createVcsStatusRevalidationAtomFamily", () => {
     }
   });
 
+  it("shares wake concurrency across overlapping wake rounds without re-refreshing a checkout", async () => {
+    vi.useFakeTimers();
+    try {
+      const wakes = new Set<() => void>();
+      const resolvers: Array<() => void> = [];
+      let active = 0;
+      let peak = 0;
+      const run = vi.fn(() =>
+        Effect.promise(
+          () =>
+            new Promise<void>((resolve) => {
+              active++;
+              peak = Math.max(peak, active);
+              resolvers.push(() => {
+                active--;
+                resolve();
+              });
+            }),
+        ),
+      );
+      const family = createVcsStatusRevalidationAtomFamily({
+        refreshStatus: { label: "refresh-status", run },
+        subscribeWake: (wake: () => void) => {
+          wakes.add(wake);
+          return () => wakes.delete(wake);
+        },
+        wakeDebounceMs: 0,
+        wakeMaxConcurrency: 2,
+      });
+      const registry = AtomRegistry.make();
+      const cwds = ["/a", "/b", "/c", "/d", "/e"] as const;
+      const unmounts = cwds.map((cwd) => registry.mount(family({ environmentId, cwd })));
+      const flush = async () => {
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      };
+
+      for (const listener of wakes) listener();
+      vi.runAllTimers();
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(peak).toBe(2);
+
+      // The first two are still in flight; a second wake must top up the same pool, not
+      // start a parallel one.
+      for (const listener of wakes) listener();
+      vi.runAllTimers();
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(peak).toBe(2);
+
+      for (let step = 0; step < cwds.length; step++) {
+        resolvers.shift()!();
+        await flush();
+      }
+      expect(run).toHaveBeenCalledTimes(cwds.length);
+      const refreshed = (run.mock.calls as Array<ReadonlyArray<unknown>>).map(
+        (call) => (call[1] as { input: { cwd: string } }).input.cwd,
+      );
+      expect(refreshed.toSorted()).toEqual([...cwds].toSorted());
+      expect(peak).toBeLessThanOrEqual(2);
+
+      for (const unmount of unmounts) unmount();
+      registry.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not re-enter a checkout that is already refreshing when another wake arrives", async () => {
     vi.useFakeTimers();
     try {
