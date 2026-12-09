@@ -89,6 +89,7 @@ const applicationServerSettingsTransferPolicy = {
   keepAwakeWhileAgentsWork: "portable",
   requireConnectDeviceApproval: "portable",
   enableAgentBrowserAccess: "portable",
+  defaultBrowserBackendId: "local",
   cloudSpeechCredentials: "local",
   speechModelId: "portable",
   speechAcceleration: "local",

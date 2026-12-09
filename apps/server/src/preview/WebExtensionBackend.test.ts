@@ -1,0 +1,369 @@
+import { describe, expect, it } from "@effect/vitest";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  ThreadId,
+  WEB_EXTENSION_SUPPORTED_OPERATIONS,
+  type BrowserBridgeHello,
+  type BrowserBridgeServerMessage,
+  type PreviewAutomationStatus,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import type * as Scope from "effect/Scope";
+
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { BrowserBackendRegistry, layer as registryLayer } from "./BrowserBackendRegistry.ts";
+import * as PreviewManager from "./Manager.ts";
+import * as WebExtensionBackend from "./WebExtensionBackend.ts";
+import type { ServerBrowserOperationError } from "./ServerBrowserPage.ts";
+
+const threadId = ThreadId.make("thread-1");
+
+const hello = (overrides: Partial<BrowserBridgeHello> = {}): BrowserBridgeHello => ({
+  bridgeId: "zen",
+  browserName: "Zen",
+  supportedOperations: [...WEB_EXTENSION_SUPPORTED_OPERATIONS, "upload", "resize"],
+  containers: [{ id: "work", name: "Work" }],
+  ...overrides,
+});
+
+const settings = (defaultBrowserBackendId: string | null = null) =>
+  Layer.mock(ServerSettings.ServerSettingsService, {
+    getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, defaultBrowserBackendId }),
+  });
+
+const environment = Layer.mock(ServerEnvironment.ServerEnvironment, {
+  getEnvironmentId: Effect.succeed(EnvironmentId.make("environment-1")),
+});
+
+let handoffStarted = Promise.withResolvers<void>();
+
+const manager = Layer.mock(PreviewManager.PreviewManager, {
+  open: (input) =>
+    Effect.succeed({
+      threadId: input.threadId,
+      tabId: "tab-1",
+      navStatus: input.url
+        ? { _tag: "Loading" as const, url: input.url, title: "" }
+        : { _tag: "Idle" as const },
+      canGoBack: false,
+      canGoForward: false,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    }),
+  markBackend: () => Effect.void,
+  reportStatus: () => Effect.void,
+  setHandoff: (input) =>
+    Effect.sync(() => {
+      if (input.handoff !== null) handoffStarted.resolve();
+    }),
+  close: () => Effect.void,
+  events: Stream.empty,
+});
+
+const dependencies = Layer.mergeAll(registryLayer, settings(), environment, manager);
+
+const layer = WebExtensionBackend.layer.pipe(Layer.provideMerge(dependencies));
+
+const program = <A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    WebExtensionBackend.WebExtensionBackend | BrowserBackendRegistry | Scope.Scope
+  >,
+) => effect.pipe(Effect.scoped, Effect.provide(layer));
+
+const takeMessage = <T extends BrowserBridgeServerMessage["type"]>(
+  registration: WebExtensionBackend.WebExtensionRegistration,
+  type: T,
+): Effect.Effect<Extract<BrowserBridgeServerMessage, { type: T }>> =>
+  Effect.gen(function* () {
+    for (;;) {
+      const message = yield* Queue.take(registration.messages);
+      if (message.type === type) return message as Extract<BrowserBridgeServerMessage, { type: T }>;
+    }
+  });
+
+const respond = (
+  registration: WebExtensionBackend.WebExtensionRegistration,
+  requestId: string,
+  result: unknown,
+) =>
+  registration.handleMessage({
+    type: "bridge.response",
+    requestId,
+    ok: true,
+    result,
+  });
+
+const openExtensionTab = Effect.gen(function* () {
+  const backend = yield* WebExtensionBackend.WebExtensionBackend;
+  const registration = yield* backend.register(hello());
+  const opened = yield* backend
+    .openTab({
+      threadId,
+      url: "https://example.com",
+      profileId: "ext:zen/work",
+      agentSessionId: "agent-1",
+    })
+    .pipe(Effect.forkChild);
+  const request = yield* takeMessage(registration, "bridge.request");
+  expect(request.operation).toBe("open");
+  expect(request.input).toMatchObject({ tabId: "tab-1", profileId: "work" });
+  yield* respond(registration, request.requestId, {
+    tabId: "tab-1",
+    url: "https://example.com",
+    title: "Example",
+  });
+  const status = yield* Fiber.join(opened);
+  return { backend, registration, status };
+});
+
+describe("WebExtensionBackend", () => {
+  it.effect(
+    "registers an extension backend with its containers and a filtered capability set",
+    () =>
+      program(
+        Effect.gen(function* () {
+          const backend = yield* WebExtensionBackend.WebExtensionBackend;
+          const registry = yield* BrowserBackendRegistry;
+          yield* backend.register(hello());
+          const descriptors = yield* registry.descriptors;
+          const extension = descriptors.find((descriptor) => descriptor.id === "ext:zen");
+          expect(extension?.kind).toBe("extension");
+          expect(extension?.capabilities.operations).toContain("snapshot");
+          expect(extension?.capabilities.operations).not.toContain("upload");
+          expect(extension?.capabilities.operations).not.toContain("resize");
+          expect(yield* registry.profiles).toEqual([{ id: "ext:zen/work", name: "Zen · Work" }]);
+          const listed = yield* backend.listBackends;
+          expect(listed.backends.find((item) => item.id === "ext:zen")?.profiles).toEqual([
+            { id: "ext:zen/work", name: "Zen · Work" },
+          ]);
+        }),
+      ),
+  );
+
+  it.effect("unregisters the backend when the bridge disconnects", () =>
+    program(
+      Effect.gen(function* () {
+        const backend = yield* WebExtensionBackend.WebExtensionBackend;
+        const registry = yield* BrowserBackendRegistry;
+        yield* Effect.scoped(backend.register(hello()));
+        expect((yield* registry.descriptors).some((item) => item.id === "ext:zen")).toBe(false);
+        expect(yield* backend.isOnline("ext:zen")).toBe(false);
+      }),
+    ),
+  );
+
+  it.effect("opens a tab, maps the container, and marks the manager session", () =>
+    program(
+      Effect.gen(function* () {
+        const { status } = yield* openExtensionTab;
+        expect(status.backendId).toBe("ext:zen");
+        expect(status.backendKind).toBe("extension");
+        expect(status.tabId).toBe("tab-1");
+        expect(status.url).toBe("https://example.com");
+        expect(status.profiles).toEqual([{ id: "ext:zen/work", name: "Zen · Work" }]);
+      }),
+    ),
+  );
+
+  it.effect("compacts, redacts, and diffs extension snapshots", () =>
+    program(
+      Effect.gen(function* () {
+        const { backend, registration } = yield* openExtensionTab;
+        const tree = [
+          "- generic:",
+          '  - button "Save" [ref=e1]',
+          '- link "Docs" [ref=e2]: https://example.com',
+          "- /url: data:text/html,<h1>secret</h1>",
+        ].join("\n");
+        const snapshot = (diff: boolean) =>
+          Effect.gen(function* () {
+            const operation = yield* backend
+              .runOperation({
+                threadId,
+                tabId: "tab-1",
+                operation: "snapshot",
+                input: { diff },
+                agentSessionId: "agent-1",
+                timeoutMs: 2_000,
+              })
+              .pipe(Effect.forkChild);
+            const request = yield* takeMessage(registration, "bridge.request");
+            yield* respond(registration, request.requestId, {
+              url: "https://example.com/data:payload",
+              title: "Example",
+              loading: false,
+              visibleText: "Sign in as hunter2",
+              maskedValues: ["hunter2"],
+              accessibilityTree: tree,
+              consoleEntries: [],
+              networkEntries: [],
+              actionTimeline: [],
+              screenshot: { mimeType: "image/jpeg", data: "AA==", width: 640, height: 480 },
+            });
+            return (yield* Fiber.join(operation)) as PreviewAutomationStatus & {
+              accessibilityTree: string;
+              visibleText: string;
+              isDiff?: boolean;
+            };
+          });
+        const first = yield* snapshot(false);
+        expect(first.accessibilityTree).not.toContain("generic");
+        expect(first.accessibilityTree).toContain('button "Save"');
+        expect(first.accessibilityTree).toContain("data:text/html,…");
+        expect(first.accessibilityTree).not.toContain("<h1>secret</h1>");
+        expect(first.visibleText).toBe("Sign in as ••••••••");
+        const second = yield* snapshot(true);
+        expect(second.isDiff).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect("runs scripts through the extension bridge", () =>
+    program(
+      Effect.gen(function* () {
+        const { backend } = yield* openExtensionTab;
+        const result = yield* backend.runOperation({
+          threadId,
+          tabId: "tab-1",
+          operation: "run",
+          input: { script: "return 1 + 1;" },
+          agentSessionId: "agent-1",
+          timeoutMs: 5_000,
+        });
+        expect(result).toMatchObject({ value: 2, logs: [] });
+      }),
+    ),
+  );
+
+  it.effect("resolves a handoff through the bridge", () =>
+    program(
+      Effect.gen(function* () {
+        const { backend } = yield* openExtensionTab;
+        const pending = yield* backend
+          .runOperation({
+            threadId,
+            tabId: "tab-1",
+            operation: "handoff",
+            input: { reason: "Sign in", kind: "login", timeoutMs: 5_000 },
+            agentSessionId: "agent-1",
+            timeoutMs: 6_000,
+          })
+          .pipe(Effect.forkChild);
+        handoffStarted = Promise.withResolvers<void>();
+        yield* Effect.promise(() => handoffStarted.promise);
+        expect(yield* backend.resolveHandoff("thread-1", "tab-1", "resumed")).toBe(true);
+        const result = yield* Fiber.join(pending);
+        expect(result).toMatchObject({ resumed: true, outcome: "resumed" });
+      }),
+    ),
+  );
+
+  it.effect("aborts a running script when the user takes the browser", () =>
+    program(
+      Effect.gen(function* () {
+        const { backend, registration } = yield* openExtensionTab;
+        const pending = yield* backend
+          .runOperation({
+            threadId,
+            tabId: "tab-1",
+            operation: "run",
+            input: { script: 'await page.eval("return 1");' },
+            agentSessionId: "agent-1",
+            timeoutMs: 10_000,
+          })
+          .pipe(Effect.forkChild);
+        yield* takeMessage(registration, "bridge.request");
+        yield* registration.handleMessage({
+          type: "bridge.tabEvent",
+          threadId,
+          tabId: "tab-1",
+          event: "humanInput",
+        });
+        const exit = yield* Fiber.await(pending);
+        expect(Exit.isFailure(exit)).toBe(true);
+      }),
+    ),
+  );
+
+  it.effect("rejects operations the extension protocol does not carry", () =>
+    program(
+      Effect.gen(function* () {
+        const { backend } = yield* openExtensionTab;
+        const error = yield* backend
+          .runOperation({
+            threadId,
+            tabId: "tab-1",
+            operation: "upload",
+            input: {},
+            agentSessionId: "agent-1",
+            timeoutMs: 1_000,
+          })
+          .pipe(
+            Effect.as(null),
+            Effect.catch((cause: ServerBrowserOperationError) => Effect.succeed(cause)),
+          );
+        expect(error?.tag).toBe("PreviewAutomationUnsupportedClientError");
+      }),
+    ),
+  );
+
+  it.effect("pauses frame delivery for zero active viewers", () =>
+    program(
+      Effect.gen(function* () {
+        const { backend, registration } = yield* openExtensionTab;
+        // The tab starts paused: opening it already sent the zero-FPS state.
+        const initial = yield* takeMessage(registration, "bridge.viewerState");
+        expect(initial).toMatchObject({ activeViewers: 0, paused: true });
+
+        const frames: Array<{ width: number; height: number }> = [];
+        const viewerId = yield* backend.addViewer({
+          threadId,
+          tabId: "tab-1",
+          paused: true,
+          maxWidth: 800,
+          maxHeight: 600,
+          quality: 60,
+          push: (frame) => frames.push(frame),
+        });
+        expect(yield* takeMessage(registration, "bridge.viewerState")).toMatchObject({
+          activeViewers: 0,
+          paused: true,
+        });
+        yield* registration.handleMessage({
+          type: "bridge.frame",
+          threadId,
+          tabId: "tab-1",
+          mimeType: "image/jpeg",
+          data: "AA==",
+          width: 640,
+          height: 480,
+        });
+        expect(frames).toEqual([]);
+
+        yield* backend.setViewerPaused(viewerId, false);
+        expect(yield* takeMessage(registration, "bridge.viewerState")).toMatchObject({
+          activeViewers: 1,
+          paused: false,
+        });
+        yield* registration.handleMessage({
+          type: "bridge.frame",
+          threadId,
+          tabId: "tab-1",
+          mimeType: "image/jpeg",
+          data: "AA==",
+          width: 640,
+          height: 480,
+        });
+        expect(frames).toEqual([{ data: "AA==", width: 640, height: 480, mimeType: "image/jpeg" }]);
+      }),
+    ),
+  );
+});
