@@ -59,7 +59,10 @@ import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import { applyCodexModelCatalog } from "../codexModelCatalog.ts";
 import type { ProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
-import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  mergeProviderInstanceEnvironment,
+  withVendorCliInstallPath,
+} from "@t3tools/provider-core/server/instanceEnvironment";
 import {
   enrichProviderSnapshotWithVersionAdvisory,
   makeCachedProviderMaintenanceResolution,
@@ -80,6 +83,7 @@ import {
 } from "./CodexHomeLayout.ts";
 import { makeCodexByokCatalog } from "./CodexByokCatalog.ts";
 import { makeManagedCodexProvider } from "./CodexManagedProvider.ts";
+import { makeCodexCliAuth } from "../CodexCliAuth.ts";
 import { codexUsageReader } from "./codexUsage.ts";
 import * as CodexInstallation from "../CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "../CodexManagedTokenBroker.ts";
@@ -210,9 +214,8 @@ export const CodexDriver: ProviderDriver<
     const installation = yield* CodexInstallation.CodexInstallation;
     const modelCatalog = yield* ModelCatalog.ModelCatalog;
     const currentCatalog = modelCatalog.current(DRIVER_KIND);
-    const sourceEnvironment = yield* mergeProviderInstanceEnvironment(
-      environment,
-      yield* HostProcess.Environment,
+    const sourceEnvironment = yield* withVendorCliInstallPath(
+      yield* mergeProviderInstanceEnvironment(environment, yield* HostProcess.Environment),
     );
     const byok = codexConnectionMode(config) === "byok";
     const processEnv = { ...sourceEnvironment };
@@ -264,10 +267,13 @@ export const CodexDriver: ProviderDriver<
     const stampIdentity: typeof stampInstance = (draft) => ({
       ...stampInstance(draft),
       // The vendor installer puts `codex` on PATH, so it cannot fill a custom binary path.
-      setup: {
-        canAuthenticate: true,
-        canInstall: ["", "codex"].includes(config.binaryPath.trim()),
-      },
+      // BYOK instances manage their API key and runtime source in dedicated connection settings.
+      setup: byok
+        ? { canAuthenticate: false, canInstall: false }
+        : {
+            canAuthenticate: true,
+            canInstall: ["", "codex"].includes(config.binaryPath.trim()),
+          },
     });
     yield* materializeCodexShadowHome(homeLayout).pipe(
       Effect.mapError(
@@ -584,6 +590,30 @@ export const CodexDriver: ProviderDriver<
     // The auth.json directory. Auth overlays use effectiveHomePath; the continuation key would
     // conflate them with shared homes.
     const accountKey = homeLayout.effectiveHomePath ?? homeLayout.sharedHomePath;
+    const auth = byok
+      ? undefined
+      : yield* makeCodexCliAuth({
+          instanceId,
+          credentialKey: `codex:${accountKey}`,
+          launch: {
+            binaryPath: effectiveConfig.binaryPath,
+            homePath: effectiveConfig.homePath,
+            launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
+            environment: processEnv,
+          },
+          resolveLaunch: resolveRuntime.pipe(
+            Effect.map((runtime) => ({
+              binaryPath: runtime.config.binaryPath,
+              homePath: runtime.config.homePath,
+              launchArgs: resolveCodexLaunchArgs(runtime.config.launchArgs, runtime.environment),
+              environment: runtime.environment,
+            })),
+          ),
+          onChanged: codexHelper.invalidateAll.pipe(
+            Effect.andThen(snapshot.refresh),
+            Effect.ignoreCause({ log: true }),
+          ),
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
     // Redemption spends account credit; serialize by the auth.json directory, keep one idempotency key
     // until the outcome, and bound the wait so a hung app-server cannot hold the account lock.
     const consumeResetCredit: NonNullable<ProviderInstance["consumeResetCredit"]> = () =>
@@ -697,6 +727,7 @@ export const CodexDriver: ProviderDriver<
       snapshot,
       snapshotForCwd,
       ...(byok ? {} : { consumeResetCredit }),
+      ...(auth ? { auth } : {}),
       orchestrationAdapter,
       textGeneration,
       resolveNativeCli: resolveRuntime.pipe(

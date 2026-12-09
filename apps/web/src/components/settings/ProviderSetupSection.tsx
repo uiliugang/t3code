@@ -129,12 +129,16 @@ function ProviderSetupActions({
   const t = useUiTranslation();
   const gt = useGT();
   const target = { environmentId, input: { instanceId } };
-  const authQuery = useEnvironmentQuery(serverEnvironment.providerAuthState(target), useMessages());
+  const canAuthenticate = provider.setup?.canAuthenticate !== false;
+  const authQuery = useEnvironmentQuery(
+    canAuthenticate ? serverEnvironment.providerAuthState(target) : null,
+    useMessages(),
+  );
   const installQuery = useEnvironmentQuery(
     serverEnvironment.providerInstallState(target),
     useMessages(),
   );
-  const auth = authQuery.data;
+  const auth = canAuthenticate ? authQuery.data : null;
   const installation = installQuery.data;
   const commandOptions = { reportFailure: false, reportDefect: false };
   const startInstall = useAtomCommand(serverEnvironment.startProviderInstall, commandOptions);
@@ -155,8 +159,24 @@ function ProviderSetupActions({
   const usesCustomBinary = Boolean(binaryPath?.trim());
   const installed =
     provider.installed || (!usesCustomBinary && installation?.installedVersion != null);
-  const queryError = authQuery.error ?? installQuery.error;
+  const queryError = (canAuthenticate ? authQuery.error : null) ?? installQuery.error;
+  const sectionError = error ?? installQuery.error;
   const actionsDisabled = pendingLabel !== null || queryError !== null;
+  const showCancelButton = Boolean(installActive && installation?.operationId);
+  const showInstallButton = Boolean(
+    !installActive &&
+    provider.setup?.canInstall &&
+    !usesCustomBinary &&
+    (managedRuntime ||
+      !installed ||
+      // The vendor scripts (Claude Code, and Codex outside ChatGPT account mode)
+      // stop at an installed CLI, so they cannot reinstall it.
+      (installation?.installedVersion &&
+        provider.driver !== "claudeAgent" &&
+        provider.driver !== "codex")),
+  );
+  const showPrimaryAction = showCancelButton || showInstallButton;
+  const showRemoveAction = Boolean(installation?.canRemove && !installActive);
   const installationStatusMessage =
     installation === null
       ? gt`Checking ${{ name }}.`
@@ -210,7 +230,9 @@ function ProviderSetupActions({
 
   async function removeRuntime() {
     const confirmed = await ensureLocalApi().dialogs.confirm(
-      gt`Remove the downloaded Antigravity runtime from ${{ environment: environmentLabel }}? Google sign-in and thread history are kept.`,
+      provider.driver === "antigravity"
+        ? gt`Remove the downloaded Antigravity runtime from ${{ environment: environmentLabel }}? Google sign-in and thread history are kept.`
+        : gt`Remove the downloaded ${{ name }} runtime from ${{ environment: environmentLabel }}? Sign-in and thread history are kept.`,
     );
     if (confirmed) {
       await runCommand(gt`Removing runtime`, () => removeInstall(target));
@@ -273,60 +295,57 @@ function ProviderSetupActions({
               </p>
             ) : null}
             <div className="grid min-h-7 grid-cols-[1.75rem_minmax(0,1fr)] gap-2">
-              <div className="col-start-2 row-start-1 grid">
-                {installActive && installation.operationId ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={actionsDisabled}
-                    onClick={() => {
-                      const operationId = installation.operationId;
-                      if (!operationId) return;
-                      void runCommand(gt`Cancelling installation`, () =>
-                        cancelInstall({ environmentId, input: { instanceId, operationId } }),
-                      );
-                    }}
-                  >
-                    {t("Cancel installation")}
-                  </Button>
-                ) : !installActive &&
-                  provider.setup?.canInstall &&
-                  !usesCustomBinary &&
-                  (managedRuntime ||
-                    !installed ||
-                    // The vendor scripts (Claude Code, and Codex outside ChatGPT account mode)
-                    // stop at an installed CLI, so they cannot reinstall it.
-                    (installation?.installedVersion &&
-                      provider.driver !== "claudeAgent" &&
-                      provider.driver !== "codex")) ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={actionsDisabled || authActive}
-                    onClick={() =>
-                      void runCommand(gt`Starting installation`, () => startInstall(target))
-                    }
-                  >
-                    {installation?.installedVersion
-                      ? installation.version &&
-                        installation.version !== installation.installedVersion
-                        ? gt`Update ${{ name }}`
-                        : gt`Reinstall ${{ name }}`
-                      : installation?.phase === "failed" || installation?.phase === "cancelled"
-                        ? gt`Retry installation`
-                        : installed
-                          ? gt`Install managed runtime`
-                          : gt`Install ${{ name }}`}
-                  </Button>
-                ) : null}
-              </div>
-              {installation?.canRemove && !installActive ? (
+              {showPrimaryAction ? (
+                <div className="col-start-2 row-start-1 grid">
+                  {showCancelButton && installation?.operationId ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={actionsDisabled}
+                      onClick={() => {
+                        const operationId = installation.operationId;
+                        if (!operationId) return;
+                        void runCommand(gt`Cancelling installation`, () =>
+                          cancelInstall({ environmentId, input: { instanceId, operationId } }),
+                        );
+                      }}
+                    >
+                      {t("Cancel installation")}
+                    </Button>
+                  ) : showInstallButton ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={actionsDisabled || authActive}
+                      onClick={() =>
+                        void runCommand(gt`Starting installation`, () => startInstall(target))
+                      }
+                    >
+                      {installation?.installedVersion
+                        ? installation.version &&
+                          installation.version !== installation.installedVersion
+                          ? gt`Update ${{ name }}`
+                          : gt`Reinstall ${{ name }}`
+                        : installation?.phase === "failed" || installation?.phase === "cancelled"
+                          ? gt`Retry installation`
+                          : installed
+                            ? gt`Install managed runtime`
+                            : gt`Install ${{ name }}`}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+              {showRemoveAction ? (
                 <SharedTooltipTrigger
                   render={
                     <Button
                       size="icon-sm"
                       variant="ghost"
-                      className="col-start-1 row-start-1"
+                      className={
+                        showPrimaryAction
+                          ? "col-start-1 row-start-1"
+                          : "col-start-2 row-start-1 justify-self-end"
+                      }
                       aria-label={t("Remove downloaded runtime")}
                       disabled={actionsDisabled || authActive}
                       onClick={() => void removeRuntime()}
@@ -342,26 +361,30 @@ function ProviderSetupActions({
         }
       />
 
-      <ProviderAuthenticationSection
-        environmentId={environmentId}
-        environmentLabel={environmentLabel}
-        instanceId={instanceId}
-        provider={provider}
-        readOnly={false}
-      />
+      {canAuthenticate ? (
+        <ProviderAuthenticationSection
+          environmentId={environmentId}
+          environmentLabel={environmentLabel}
+          instanceId={instanceId}
+          provider={provider}
+          readOnly={false}
+        />
+      ) : null}
 
-      {error || queryError ? (
+      {sectionError || queryError ? (
         <div className="grid gap-2 px-3 py-3 sm:px-4">
-          <p role="alert" className="text-destructive [overflow-wrap:anywhere]">
-            {error ?? queryError}
-          </p>
+          {sectionError ? (
+            <p role="alert" className="text-destructive [overflow-wrap:anywhere]">
+              {sectionError}
+            </p>
+          ) : null}
           {queryError ? (
             <Button
               size="sm"
               variant="outline"
               className="w-fit"
               onClick={() => {
-                authQuery.refresh();
+                if (canAuthenticate) authQuery.refresh();
                 installQuery.refresh();
               }}
             >

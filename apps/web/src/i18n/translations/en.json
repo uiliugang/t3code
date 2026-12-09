@@ -13466,6 +13466,13 @@
     ["environment"],
     "? Google sign-in and thread history are kept."
   ],
+  "23f83747b27b66c5": [
+    "Remove the downloaded ",
+    ["name"],
+    " runtime from ",
+    ["environment"],
+    "? Sign-in and thread history are kept."
+  ],
   "f4bdaf05eef27e2a": "Removing runtime",
   "5238c68d252eb7bf": ["Install and manage ", ["name"], "."],
   "eacca1311c486942": [["name"], " download"],
