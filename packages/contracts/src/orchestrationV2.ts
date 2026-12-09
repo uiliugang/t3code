@@ -183,6 +183,8 @@ const OrchestrationV2ThreadHandoffBundle = Schema.Struct({
   branch: Schema.NullOr(GitRefName),
   tip: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
   snapshot: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  /** Where the project sits within its repository; a fork addition kept across a retry. */
+  projectSubpath: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
 });
 
 /**

@@ -1255,6 +1255,104 @@ describe("relay routing fallback", () => {
   );
 });
 
+describe("agent activity publish rate limiting", () => {
+  it.effect("does not spend the target environment's quota for a rejected publish", () =>
+    Effect.gen(function* () {
+      const authenticatedEnvironmentId = "attacker-environment";
+      const targetEnvironmentId = "victim-environment";
+      const allowCalls: string[] = [];
+      const verified: Array<string> = [];
+      const layerPublisher = Layer.succeed(AgentActivityPublisher.AgentActivityPublisher, {
+        publish: () => Effect.succeed({ ok: true as const, deliveries: [] }),
+        replayForLiveActivityRegistration: () => Effect.succeed(null),
+        endIdleLiveActivities: Effect.void,
+      });
+      const layerPublishRateLimiter = Layer.succeed(
+        AgentActivityPublisher.AgentActivityPublishRateLimiter,
+        {
+          allow: (environmentId) =>
+            Effect.sync(() => {
+              allowCalls.push(environmentId);
+              return true;
+            }),
+        },
+      );
+      const layerSignatures = Layer.succeed(
+        EnvironmentPublishSignatures.EnvironmentPublishSignatures,
+        {
+          verify: (input) =>
+            Effect.sync(() => {
+              verified.push(input.environmentId);
+            }),
+        },
+      );
+      const layerAuth = Layer.succeed(RelayEnvironmentAuth, {
+        environmentBearer: (effect) =>
+          effect.pipe(
+            Effect.provideService(RelayEnvironmentPrincipal, {
+              environmentId: authenticatedEnvironmentId,
+              environmentPublicKey: "attacker-public-key",
+            }),
+          ),
+      });
+      const layerRoutes = HttpApiBuilder.layer(
+        HttpApi.make("RelayApi").add(RelayApi.groups.server),
+      ).pipe(
+        Layer.provide(
+          RelayHttpApi.layerServerApi.pipe(
+            HttpRouter.provideRequest(
+              Layer.mergeAll(
+                Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+                Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+                Layer.mock(ManagedEndpointAllocations.ManagedEndpointAllocations, {}),
+                Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+              ),
+            ),
+            Layer.provide([
+              layerPublisher,
+              layerPublishRateLimiter,
+              layerSignatures,
+              Layer.mock(FcmDeliveries.FcmDeliveries, {}),
+              Layer.mock(HeldHooks.HeldHooks, {}),
+            ]),
+          ),
+        ),
+        Layer.provide(layerAuth),
+        Layer.provide([NodeServices.layer, NodeHttpPlatform.layer, Etag.layerWeak]),
+      );
+      const httpEffect = yield* HttpRouter.toHttpEffect(
+        Layer.mergeAll(layerRoutes, RelayHttpApi.layerNotFoundRoute, RelayHttpApi.layerCors),
+      ).pipe(Effect.provideService(HttpRouter.RouterConfig, RELAY_HTTP_ROUTER_CONFIG));
+      const publish = (environmentId: string) =>
+        sendRelayRequest(
+          httpEffect,
+          new Request(
+            `https://relay.test/v1/environments/${environmentId}/threads/thread-1/agent-activity`,
+            {
+              method: "POST",
+              headers: {
+                authorization: "Bearer environment-credential",
+                "content-type": "application/json",
+              },
+              body: '{"state":null,"proof":"signed-proof"}',
+            },
+          ),
+        );
+
+      // A request carrying another environment's credentials is rejected before the quota moves.
+      const rejected = yield* publish(targetEnvironmentId);
+      expect(rejected.status).toBe(401);
+      expect(allowCalls).toEqual([]);
+      expect(verified).toEqual([]);
+
+      // The same caller publishing to its own environment does spend its own quota.
+      const accepted = yield* publish(authenticatedEnvironmentId);
+      expect(accepted.status).toBe(200);
+      expect(allowCalls).toEqual([authenticatedEnvironmentId]);
+    }).pipe(Effect.scoped, Effect.provide(NodeCryptoLayer.layerSignature)),
+  );
+});
+
 describe("relay CORS", () => {
   const origin = "https://app.t3.codes";
 

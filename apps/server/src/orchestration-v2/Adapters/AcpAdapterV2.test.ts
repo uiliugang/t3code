@@ -7975,6 +7975,72 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "keeps the running agent process when the same thread opens a fresh native session",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const selfInvocation = yield* resolveSelfInvocation();
+        const mockAgentPath = yield* bundledMockAgentPath;
+        const instanceId = ProviderInstanceId.make("acp-test-fresh-session-keeps-process");
+        const makeRuntime = makeMockRuntime({
+          childProcessSpawner,
+          mockAgentPath,
+          environment: { T3_ACP_FRESH_SESSION_IDS: "1" },
+        });
+        let closedRuntimes = 0;
+        const adapter = yield* makeAcpAdapterV2({
+          instanceId,
+          flavor: {
+            driver: ACP_TEST_DRIVER,
+            capabilities: AcpProviderCapabilitiesV2,
+            makeRuntime: (runtimeInput) =>
+              Effect.addFinalizer(() =>
+                Effect.sync(() => {
+                  closedRuntimes += 1;
+                }),
+              ).pipe(Effect.andThen(makeRuntime(runtimeInput))),
+          },
+          selfInvocation,
+        });
+        const threadId = ThreadId.make("thread-acp-fresh-session-keeps-process");
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "default" } as const;
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make(
+            "provider-session-acp-fresh-session-keeps-process",
+          ),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+
+        const replaced = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+          existingProviderThread: providerThread,
+          forceNewNativeThread: true,
+        });
+        // The fresh session is distinct, and it opened on the process already running.
+        assert.notEqual(
+          replaced.nativeThreadRef?.nativeId,
+          providerThread.nativeThreadRef?.nativeId,
+        );
+        // Closing the agent's process closes the PTYs of the dev servers it started.
+        assert.equal(closedRuntimes, 0);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("recovers a rolled-back ACP thread when its pre-warm and first fallback fail", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -8103,7 +8169,11 @@ describe("AcpAdapterV2", () => {
       const instanceId = ProviderInstanceId.make("acp-test-deferred-reset-adoption");
       const replacementRuntimeGate = yield* Deferred.make<void>();
       const runtimeInputs: Array<AcpAdapterV2RuntimeInput> = [];
-      const baseRuntime = makeMockRuntime({ childProcessSpawner, mockAgentPath });
+      const baseRuntime = makeMockRuntime({
+        childProcessSpawner,
+        mockAgentPath,
+        environment: { T3_ACP_FRESH_SESSION_IDS: "1" },
+      });
       const adapter = yield* makeAcpAdapterV2({
         instanceId,
         flavor: {
@@ -8175,7 +8245,7 @@ describe("AcpAdapterV2", () => {
       });
       assert.isNotNull(adopted.nativeThreadRef);
       assert.lengthOf(runtimeInputs, 2);
-      // A second forced ensureThread before any turn must spawn a genuine replacement.
+      // A second forced ensureThread before any turn opens a new session on the same process.
       const replaced = yield* runtime.ensureThread({
         threadId,
         modelSelection,
@@ -8184,7 +8254,8 @@ describe("AcpAdapterV2", () => {
         forceNewNativeThread: true,
       });
       assert.isNotNull(replaced.nativeThreadRef);
-      assert.lengthOf(runtimeInputs, 3);
+      assert.lengthOf(runtimeInputs, 2);
+      assert.notEqual(replaced.nativeThreadRef.nativeId, adopted.nativeThreadRef.nativeId);
     }).pipe(Effect.provide(layerTest)),
   );
 

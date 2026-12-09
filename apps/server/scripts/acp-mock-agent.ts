@@ -126,6 +126,9 @@ const supportsSessionLifecycle = process.env.T3_ACP_SESSION_LIFECYCLE === "1";
 const supportsAcpMcp = process.env.T3_ACP_MCP_ACP === "1";
 const supportsHttpMcp = process.env.T3_ACP_MCP_HTTP === "1";
 const supportsV2Management = process.env.T3_ACP_V2_MANAGEMENT === "1";
+// A runtime that opens a second session wants to tell it apart from the one it replaced.
+const freshSessionIds = process.env.T3_ACP_FRESH_SESSION_IDS === "1";
+let createdSessions = 0;
 const failDeleteSession = process.env.T3_ACP_FAIL_DELETE_SESSION === "1";
 const advertisedAuthMethodId = process.env.T3_ACP_AUTH_METHOD_ID?.trim();
 const initializeAuthMethodId =
@@ -631,8 +634,9 @@ const program = Effect.gen(function* () {
           yield* publishCommands;
         }
       }
+      createdSessions += 1;
       return {
-        sessionId,
+        sessionId: freshSessionIds ? `${sessionId}-${createdSessions}` : sessionId,
         configOptions: configOptions(),
       };
     }),

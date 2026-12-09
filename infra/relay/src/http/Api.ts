@@ -1478,6 +1478,14 @@ export const layerServerApi = HttpApiBuilder.group(
       Effect.fn("relay.api.server.publishAgentActivity")(
         function* (args) {
           const { params, payload } = args;
+          // Verify authentication and environment ownership before spending a token from the
+          // target environment's quota. Otherwise any caller could exhaust another environment's
+          // budget and force its own publishes into 429s.
+          const environmentPublicKey = yield* verifyActivity({
+            environmentId: params.environmentId,
+            threadId: params.threadId,
+            request: payload,
+          });
           if (!(yield* publishRateLimiter.allow(params.environmentId))) {
             yield* HttpEffect.appendPreResponseHandler((_request, response) =>
               Effect.succeed(
@@ -1490,11 +1498,6 @@ export const layerServerApi = HttpApiBuilder.group(
             );
             return yield* new AgentActivityPublisher.AgentActivityPublishRateLimited({});
           }
-          const environmentPublicKey = yield* verifyActivity({
-            environmentId: params.environmentId,
-            threadId: params.threadId,
-            request: payload,
-          });
           return yield* publisher.publish({
             environmentId: params.environmentId,
             environmentPublicKey,
