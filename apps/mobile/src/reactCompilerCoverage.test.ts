@@ -183,6 +183,14 @@ describe("React Compiler coverage", () => {
     ).toEqual([true]);
   });
 
+  // The screen's later hooks read these derivations, so a dropped cache re-ran the
+  // filter and rebuilt the facets object on every render.
+  it("caches the pull request list derivations", () => {
+    const file = "src/features/pull-requests/PullRequestsScreen.tsx";
+    expect(compilerCachedCalls(file, "filterPullRequestList")).toEqual([true]);
+    expect(compilerCachedCalls(file, "pullRequestListFacets")).toEqual([true]);
+  });
+
   it("invalidates cached feed rows when only the retry state or callback changes", () => {
     const result = compileLikeMetro("src/features/threads/ThreadFeed.tsx", [], { ast: true });
     expect(result).toHaveProperty("ast");

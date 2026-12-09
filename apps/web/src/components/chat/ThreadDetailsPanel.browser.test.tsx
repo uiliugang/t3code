@@ -80,6 +80,7 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
           worktreePath: state.folder,
           branch: null,
           runtime: null,
+          source: { pendingRuntimeRequest: null },
           pullRequests: state.pullRequests,
         };
   return {
