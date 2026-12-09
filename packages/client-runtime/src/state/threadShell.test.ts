@@ -807,8 +807,13 @@ describe("v2 thread shell lists", () => {
         return () => {};
       },
     });
-    const { threads, snapshotAtom, catalogValueAtom, connectionPhaseAtom, threadGroupsEnabledAtom } =
-      makeHarness([environmentId, remoteEnvironmentId], registry);
+    const {
+      threads,
+      snapshotAtom,
+      catalogValueAtom,
+      connectionPhaseAtom,
+      threadGroupsEnabledAtom,
+    } = makeHarness([environmentId, remoteEnvironmentId], registry);
     const task = {
       ...v2ThreadShell,
       id: ThreadId.make("remote-task"),

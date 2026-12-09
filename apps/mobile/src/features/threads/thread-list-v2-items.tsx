@@ -2321,7 +2321,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         style={slimStyle}
       >
         <View
-          style={[syncDimmed ? SYNC_DIMMED_STYLE : undefined, THREAD_LIST_V2_SLIM_ROW_CONTENT_STYLE]}
+          style={[
+            syncDimmed ? SYNC_DIMMED_STYLE : undefined,
+            THREAD_LIST_V2_SLIM_ROW_CONTENT_STYLE,
+          ]}
           className={cn(
             "flex-row items-center gap-2",
             inFolder

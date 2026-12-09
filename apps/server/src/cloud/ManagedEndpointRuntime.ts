@@ -738,7 +738,9 @@ export const make = Effect.gen(function* () {
     });
   });
 
-  const observeConnectorOutput = Effect.fn("observeConnectorOutput")((connector: ActiveConnector) => {
+  const observeConnectorOutput = Effect.fn("observeConnectorOutput")((
+    connector: ActiveConnector,
+  ) => {
     let rejectedRegistrations = 0;
     const transportWarnings = new Map<
       "QUIC timeouts" | "edge disconnects",

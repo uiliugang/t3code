@@ -42,11 +42,7 @@ import type {
   PullRequestThreadCommentsResult,
   ScopedThreadRef,
 } from "@t3tools/contracts";
-import type {
-  CodeViewAnnotationArgs,
-  CodeViewDiffItem,
-  CodeViewHandle,
-} from "@pierre/diffs/react";
+import type { CodeViewAnnotationArgs, CodeViewDiffItem, CodeViewHandle } from "@pierre/diffs/react";
 import { SOURCE_CONTROL_MEDIA_ASSET } from "@t3tools/contracts";
 import {
   ChevronDownIcon,

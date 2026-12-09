@@ -32,7 +32,6 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { makeStaleWhileRevalidate } from "../environment/staleWhileRevalidate.ts";
-import * as DesktopTelemetryReceiver from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
 export {
   ExternalLauncherError,
@@ -936,15 +935,6 @@ export const make = Effect.gen(function* () {
     ),
     EDITOR_DISCOVERY_CACHE_TTL,
   );
-
-  // Optional: only a server hosted by the desktop app has one, and the CLI builds this layer too.
-  const desktop = yield* Effect.serviceOption(DesktopTelemetryReceiver.DesktopTelemetryReceiver);
-  const revealInDesktopApp = (target: string) =>
-    Option.match(desktop, {
-      onNone: () => Effect.succeed(false),
-      onSome: (receiver) =>
-        receiver.revealItemInFolder(target).pipe(Effect.orElseSucceed(() => false)),
-    });
 
   // Forwarders retain the underlying launcher and discovery spans.
   return ExternalLauncher.of({

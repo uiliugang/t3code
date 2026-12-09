@@ -1518,7 +1518,10 @@ it.layer(
       const input = openInput();
       yield* manager.open(input);
 
-      yield* manager.closeOnSettle({ threadId: input.threadId, shouldClose: Effect.succeed(false) });
+      yield* manager.closeOnSettle({
+        threadId: input.threadId,
+        shouldClose: Effect.succeed(false),
+      });
 
       expect((yield* manager.listMetadata).map((terminal) => terminal.status)).toEqual(["running"]);
     }),

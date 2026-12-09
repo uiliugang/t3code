@@ -112,9 +112,7 @@ const findUnrecordedLaunchers = Effect.fn("cli.uninstall.find_unrecorded_launche
     // Resolved as `t3 install` resolves it.
     path.resolve(environment["T3CODE_INSTALL_BIN_DIR"]?.trim() || path.join(home, ".local", "bin")),
     // A relative PATH entry names a different folder in every working directory.
-    ...(environment["PATH"] ?? "")
-      .split(":")
-      .filter((directory) => path.isAbsolute(directory)),
+    ...(environment["PATH"] ?? "").split(":").filter((directory) => path.isAbsolute(directory)),
   ]
     .map((directory) => path.join(directory, "t3"))
     // A version's own entry on PATH goes with the runtime directory.
@@ -125,7 +123,6 @@ const findUnrecordedLaunchers = Effect.fn("cli.uninstall.find_unrecorded_launche
   }
   return owned;
 });
-
 
 const planUninstall = Effect.fn("cli.uninstall.plan")(function* (input: {
   readonly baseDir: string;

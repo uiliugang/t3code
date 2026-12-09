@@ -343,9 +343,7 @@ function surfaceShortcutTargetsTypingContext(
 
 function DisabledReasonTooltip(props: { reason: string; trigger: ReactElement }) {
   const t = useUiTranslation();
-  return (
-    <SharedTooltipTrigger render={props.trigger} label={t(props.reason)} disabled={false} />
-  );
+  return <SharedTooltipTrigger render={props.trigger} label={t(props.reason)} disabled={false} />;
 }
 
 function SurfaceMenuItem(props: {

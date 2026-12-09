@@ -4370,7 +4370,6 @@ export const make = Effect.gen(function* () {
     };
   });
 
-
   const branchPullRequest: GitManager["Service"]["branchPullRequest"] = Effect.fn(
     "branchPullRequest",
   )(function* ({ cwd, branch }, options) {
