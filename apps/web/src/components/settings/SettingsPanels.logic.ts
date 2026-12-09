@@ -27,6 +27,12 @@ import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import {
+  isDefaultBotDetailsOrder,
+  isDefaultBotDetailsVisibility,
+  resolveBotDetailsOrder,
+  resolveBotDetailsVisibility,
+} from "../bot/botDetailsItems";
+import {
   isDefaultBranchIssuesSettings,
   isDefaultThreadDetailsOrder,
   isDefaultThreadDetailsVisibility,
@@ -296,6 +302,10 @@ export function getChangedUnifiedSettingLabels(
     !isDefaultThreadDetailsVisibility(resolveThreadDetailsVisibility(settings)) ||
     !isDefaultBranchIssuesSettings(settings)
       ? [resolve(msg("Thread details"))]
+      : []),
+    ...(!isDefaultBotDetailsOrder(resolveBotDetailsOrder(settings)) ||
+    !isDefaultBotDetailsVisibility(resolveBotDetailsVisibility(settings))
+      ? [resolve(msg("Bot details"))]
       : []),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
       ? [resolve(msg("Auto-settle inactive threads"))]

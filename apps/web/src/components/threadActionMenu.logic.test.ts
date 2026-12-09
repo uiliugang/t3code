@@ -1,3 +1,4 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { DEFAULT_SERVER_SETTINGS, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -6,6 +7,7 @@ import {
   filterNonBotProjects,
   isBotThread,
   isThreadSupervisedByBot,
+  selectBotSupervisedThreads,
 } from "../lib/bot";
 import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
 
@@ -333,5 +335,298 @@ describe("buildThreadActionMenuItems", () => {
       serverConfigs,
     );
     expect(filtered.map((project) => project.id)).toEqual([scratchProjectId]);
+  });
+
+  it("selects, prioritizes, and separates paused supervised threads", () => {
+    const envId = EnvironmentId.make("env:local");
+    const otherEnvId = EnvironmentId.make("env:remote");
+    const botThreadId = ThreadId.make("bot:1");
+    const makeShell = (
+      id: string,
+      overrides: Partial<EnvironmentThreadShell> & {
+        sourceStatus?: EnvironmentThreadShell["source"]["status"];
+      } = {},
+    ): EnvironmentThreadShell =>
+      ({
+        environmentId: envId,
+        id: ThreadId.make(id),
+        projectId: ProjectId.make("proj:1"),
+        title: id,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        handoff: null,
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        latestRun: null,
+        runtime: null,
+        pullRequests: [],
+        updatedAt: "2026-08-07T10:00:00Z",
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          sideChat: false,
+        },
+        source: { status: overrides.sourceStatus ?? "idle" },
+        ...overrides,
+      }) as unknown as EnvironmentThreadShell;
+
+    const threads = [
+      makeShell("bot:1"),
+      makeShell("idle-older", { updatedAt: "2026-08-07T09:00:00Z" }),
+      makeShell("idle-newer", { updatedAt: "2026-08-07T11:00:00Z" }),
+      makeShell("failed-thread", { sourceStatus: "failed", updatedAt: "2026-08-07T08:00:00Z" }),
+      makeShell("working-thread", {
+        latestRun: { status: "running" } as EnvironmentThreadShell["latestRun"],
+        runtime: { status: "running" } as EnvironmentThreadShell["runtime"],
+        updatedAt: "2026-08-07T07:00:00Z",
+      }),
+      makeShell("attention-thread", {
+        hasPendingUserInput: true,
+        updatedAt: "2026-08-07T06:00:00Z",
+      }),
+      makeShell("paused-thread", { updatedAt: "2026-08-07T12:00:00Z" }),
+      makeShell("archived-thread", { archivedAt: "2026-08-07T12:00:00Z" }),
+      makeShell("subagent-thread", {
+        lineage: {
+          rootThreadId: botThreadId,
+          parentThreadId: botThreadId,
+          relationshipToParent: "subagent",
+          sideChat: false,
+        },
+      }),
+      makeShell("other-env-thread", { environmentId: otherEnvId }),
+    ];
+
+    const globalView = selectBotSupervisedThreads({
+      environmentId: envId,
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botGlobalSupervision: true,
+        botExcludedThreadIds: [ThreadId.make("paused-thread")],
+        botWatchedThreadIds: [],
+      },
+      threads,
+    });
+    expect(globalView.supervised.map((thread) => thread.id)).toEqual([
+      "attention-thread",
+      "working-thread",
+      "failed-thread",
+      "idle-newer",
+      "idle-older",
+    ]);
+    expect(globalView.paused.map((thread) => thread.id)).toEqual(["paused-thread"]);
+
+    const optInView = selectBotSupervisedThreads({
+      environmentId: envId,
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botGlobalSupervision: false,
+        botExcludedThreadIds: [ThreadId.make("paused-thread")],
+        botWatchedThreadIds: [ThreadId.make("idle-older")],
+      },
+      threads,
+    });
+    expect(optInView.supervised.map((thread) => thread.id)).toEqual(["idle-older"]);
+    expect(optInView.paused).toEqual([]);
+  });
+
+  it("excludes settled, leftover bot:, and nested supervised threads", () => {
+    const envId = EnvironmentId.make("env:local");
+    const botThreadId = ThreadId.make("thread:bot:stored");
+    const makeShell = (
+      id: string,
+      overrides: Partial<EnvironmentThreadShell> = {},
+    ): EnvironmentThreadShell =>
+      ({
+        environmentId: envId,
+        id: ThreadId.make(id),
+        projectId: ProjectId.make("proj:1"),
+        title: id,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        handoff: null,
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        latestRun: null,
+        runtime: null,
+        pullRequests: [],
+        updatedAt: "2026-08-07T10:00:00Z",
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          sideChat: false,
+        },
+        source: { status: "idle" },
+        ...overrides,
+      }) as unknown as EnvironmentThreadShell;
+
+    const settledOverrideThread = makeShell("settled-override", {
+      settledOverride: "settled",
+    });
+    const settledAtThread = makeShell("settled-at", {
+      settledAt: "2026-08-07T09:00:00Z",
+    });
+    const legacyBotThread = makeShell("bot:legacy");
+    const nestedThread = makeShell("nested-delegated", {
+      lineage: {
+        rootThreadId: ThreadId.make("parent-thread"),
+        parentThreadId: ThreadId.make("parent-thread"),
+        relationshipToParent: null,
+        sideChat: false,
+      },
+    });
+    const supervisedThread = makeShell("supervised-thread");
+
+    const view = selectBotSupervisedThreads({
+      environmentId: envId,
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botGlobalSupervision: true,
+        botExcludedThreadIds: [],
+        botWatchedThreadIds: [],
+      },
+      threads: [
+        // The stored Bot thread is not a `bot:` id, but its namespace sibling still is Bot itself.
+        makeShell(botThreadId),
+        settledOverrideThread,
+        settledAtThread,
+        legacyBotThread,
+        nestedThread,
+        supervisedThread,
+      ],
+      delegatedUnderParent: new Set([
+        `env:local\u0000${ThreadId.make("nested-delegated")}`,
+        `env:local\u0000${botThreadId}`,
+      ]),
+    });
+
+    expect(view.supervised.map((thread) => thread.id)).toEqual(["supervised-thread"]);
+    expect(view.paused).toEqual([]);
+  });
+
+  it("excludes departed handoff source copies even when the continuation is elsewhere", () => {
+    const envId = EnvironmentId.make("env:local");
+    const otherEnvId = EnvironmentId.make("env:remote");
+    const botThreadId = ThreadId.make("bot:1");
+    const makeShell = (
+      id: string,
+      overrides: Partial<EnvironmentThreadShell> = {},
+    ): EnvironmentThreadShell =>
+      ({
+        environmentId: envId,
+        id: ThreadId.make(id),
+        projectId: ProjectId.make("proj:1"),
+        title: id,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        handoff: null,
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        latestRun: null,
+        runtime: null,
+        pullRequests: [],
+        updatedAt: "2026-08-07T10:00:00Z",
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          sideChat: false,
+        },
+        source: { status: "idle" },
+        ...overrides,
+      }) as unknown as EnvironmentThreadShell;
+
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      botEnabled: true,
+      botThreadId,
+      botGlobalSupervision: true,
+      botExcludedThreadIds: [],
+      botWatchedThreadIds: [],
+    };
+    // A source copy that moved to another machine stays read-only; the conversation continues
+    // under the target environment's thread instead.
+    const departedSource = makeShell("moved-source", {
+      handoff: {
+        state: "departed",
+        handoffId: "handoff:1",
+        environmentId: otherEnvId,
+        label: "Remote",
+        threadId: ThreadId.make("moved-continuation"),
+      },
+    });
+    const ordinaryThread = makeShell("ordinary-thread");
+
+    const withContinuation = selectBotSupervisedThreads({
+      environmentId: envId,
+      settings,
+      threads: [
+        makeShell(botThreadId),
+        departedSource,
+        ordinaryThread,
+        // The continuation lives in the target environment and is online there.
+        makeShell("moved-continuation", { environmentId: otherEnvId }),
+      ],
+    });
+    expect(withContinuation.supervised.map((thread) => thread.id)).toEqual(["ordinary-thread"]);
+    expect(withContinuation.paused).toEqual([]);
+
+    const withoutContinuation = selectBotSupervisedThreads({
+      environmentId: envId,
+      settings,
+      threads: [makeShell(botThreadId), departedSource, ordinaryThread],
+    });
+    // The target environment being offline must not resurrect the local read-only source copy.
+    expect(withoutContinuation.supervised.map((thread) => thread.id)).toEqual(["ordinary-thread"]);
+    expect(withoutContinuation.paused).toEqual([]);
+  });
+
+  it("keeps an explicitly active thread that still carries a settled timestamp", () => {
+    const envId = EnvironmentId.make("env:local");
+    const thread = {
+      environmentId: envId,
+      id: ThreadId.make("pinned-active"),
+      projectId: ProjectId.make("proj:1"),
+      title: "pinned-active",
+      archivedAt: null,
+      settledOverride: "active" as const,
+      settledAt: "2026-08-07T09:00:00Z",
+      handoff: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      latestRun: null,
+      runtime: null,
+      pullRequests: [],
+      updatedAt: "2026-08-07T10:00:00Z",
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        sideChat: false,
+      },
+      source: { status: "idle" },
+    } as unknown as EnvironmentThreadShell;
+
+    const view = selectBotSupervisedThreads({
+      environmentId: envId,
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId: null,
+        botGlobalSupervision: true,
+        botExcludedThreadIds: [],
+        botWatchedThreadIds: [],
+      },
+      threads: [thread],
+    });
+
+    expect(view.supervised.map((entry) => entry.id)).toEqual(["pinned-active"]);
   });
 });

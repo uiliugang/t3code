@@ -651,6 +651,17 @@ describe("movedSettingsPath", () => {
   });
 });
 
+describe("Bot details settings search", () => {
+  it("finds the Bot details card items by English and Chinese names", () => {
+    for (const query of ["bot details", "监督会话"]) {
+      expect(searchSettings(query).find((item) => item.id === "bot-details-items")).toMatchObject({
+        to: "/settings/bot",
+        botOnly: true,
+      });
+    }
+  });
+});
+
 describe("localized settings search", () => {
   it("finds translated settings without changing their navigation targets", () => {
     for (const query of ["语言", "简体中文", "language"]) {

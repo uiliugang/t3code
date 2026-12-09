@@ -786,11 +786,12 @@ export function ThreadRelationshipsPanel(props: {
       ) || keepFinishedRow(row),
   );
   const filteredOutCount =
-    previous.length -
-    filteredPrevious.length +
-    (remotePrevious.length - filteredRemotePrevious.length) +
-    (sideChats.length - filteredSideChats.length) +
-    (related.length - filteredRelated.length);
+    (props.showLineage
+      ? previous.length -
+        filteredPrevious.length +
+        (remotePrevious.length - filteredRemotePrevious.length) +
+        (related.length - filteredRelated.length)
+      : 0) + (props.showSideChats ? sideChats.length - filteredSideChats.length : 0);
   const groups: ReadonlyArray<{
     id: string;
     label: string | null;
